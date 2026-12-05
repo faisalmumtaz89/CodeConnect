@@ -502,6 +502,7 @@ pub(crate) fn request_id(message: &protocol::ws::ClientMessage) -> String {
     use protocol::ws::ClientMessage;
     match message {
         ClientMessage::ListAccounts { request_id }
+        | ClientMessage::ContinueAccount { request_id, .. }
         | ClientMessage::UpdateAccountSettings { request_id, .. }
         | ClientMessage::AddAccount { request_id, .. }
         | ClientMessage::ActivateAccount { request_id, .. }
@@ -594,7 +595,7 @@ pub(crate) struct Facts {
     /// so asked: a read begun before such a call is kept but not taken for fresh.
     signed_at: std::sync::Mutex<(Option<std::time::Instant>, u64)>,
     /// A refresh is running, and whether a call asked for another after it.
-    refreshing: std::sync::Mutex<(bool, bool)>,
+    pub(crate) refresh_lock: tokio::sync::Mutex<()>,
     reading: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Keys forgotten while being read: that read found the old sign-in's facts, so it is not kept.
     dropped: std::sync::Mutex<std::collections::HashSet<String>>,
@@ -651,28 +652,6 @@ impl Facts {
     pub(crate) fn forget_signed(&self) {
         let mut signed_at = self.signed_at.lock().unwrap();
         *signed_at = (None, signed_at.1 + 1);
-    }
-
-    /// Whether this caller runs the refresh: false while one runs, which then goes round once more.
-    pub(crate) fn begin_refresh(&self) -> bool {
-        let mut refreshing = self.refreshing.lock().unwrap();
-        if refreshing.0 {
-            refreshing.1 = true;
-            return false;
-        }
-        *refreshing = (true, false);
-        true
-    }
-
-    /// The refresh's round is over: whether a call asked for another, which the caller then runs.
-    pub(crate) fn end_refresh(&self) -> bool {
-        let mut refreshing = self.refreshing.lock().unwrap();
-        if refreshing.1 {
-            refreshing.1 = false;
-            return true;
-        }
-        refreshing.0 = false;
-        false
     }
 
     /// `key`'s usage windows, as last held; none when nothing is held for it.
@@ -1789,7 +1768,7 @@ fn refused_as(request_id: String, code: &str, message: String) -> protocol::ws::
     }
 }
 
-fn refused(request_id: String, message: String) -> protocol::ws::ServerMessage {
+pub(crate) fn refused(request_id: String, message: String) -> protocol::ws::ServerMessage {
     protocol::ws::ServerMessage::AccountsRefused {
         request_id,
         code: "bad_request".into(),

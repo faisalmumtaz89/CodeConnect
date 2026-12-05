@@ -1213,10 +1213,10 @@ impl Daemon {
         session_uid: &str,
     ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
         let guard = self.move_gate(session_uid).await.lock_owned().await;
-        matches!(
+        (matches!(
             self.db.switch_state(session_uid.to_string()).await,
             Ok(Some(_))
-        )
+        ) || self.store.spread_enabled(session_uid))
         .then_some(guard)
     }
 
@@ -3102,6 +3102,11 @@ impl Daemon {
             .read_owned()
             .await;
         let moving = self.move_guard(&session.uid).await;
+        if !recorded {
+            if let Err(err) = self.store.check_delivery(&session.uid, request_id) {
+                return refuse(err.to_string());
+            }
+        }
         // One deadline for a message's relaunch, a move's end of the old app-server included: a move's runs from the
         // message's arrival, within the apps' wait for an answer, so one that cannot start is refused, nothing sent,
         // before they stop waiting.
@@ -3125,6 +3130,10 @@ impl Daemon {
                         return refuse(crate::claude_host::STILL_ENDING.into());
                     }
                     engine = None;
+                } else if !recorded
+                    && request_id.starts_with(crate::accounts::spread::CONTINUE_PREFIX)
+                {
+                    return refuse("The session could not move to that account.".into());
                 }
             }
         }
@@ -12195,6 +12204,7 @@ mod tests {
             .set_run_limit(
                 child,
                 Some(&protocol::event::RunLimit {
+                    next_account: None,
                     which: protocol::event::LimitKind::FiveHour,
                     at,
                 }),

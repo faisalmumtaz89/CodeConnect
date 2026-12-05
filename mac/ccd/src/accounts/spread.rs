@@ -1,9 +1,15 @@
 //! Placement preferences and the account chosen for one session.
+use super::{AccountEnv, Facts};
+use crate::state::Daemon;
 use crate::store::Store;
 use anyhow::{ensure, Context, Result};
 use protocol::agent::AgentKind;
 use protocol::ws::{AccountPlacement, AccountSettings};
 use rusqlite::{Connection, OptionalExtension};
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::Path;
+use std::sync::Arc;
 
 fn rows(conn: &Connection, prefs: &mut AccountSettings) -> Result<()> {
     let mut query =
@@ -79,7 +85,833 @@ impl Store {
         }
         tx.execute("INSERT INTO account_placement(agent,settings) VALUES (?1,?2) ON CONFLICT(agent) DO UPDATE SET settings=excluded.settings",
             (agent.as_str(),serde_json::to_string(&prefs)?))?;
+        if spread == Some(false) || enabled == Some(false) {
+            tx.execute("DELETE FROM spread_destination WHERE session_uid IN (SELECT session_uid FROM all_sessions WHERE agent=?1)
+                AND (?2 OR account_id IS ?3) AND session_uid NOT IN (SELECT session_uid FROM run_hosts WHERE switching=?4)",
+                (agent.as_str(), spread == Some(false), id, Store::SWITCH_MOVED))?;
+        }
         tx.commit()?;
         Ok(())
+    }
+
+    pub(crate) fn spread_home(
+        &self,
+        root: &Path,
+        agent: &AgentKind,
+        uid: &str,
+    ) -> Result<Option<AccountEnv>> {
+        let dest: Option<(Option<String>, Option<String>)> = self
+            .read()
+            .query_row(
+                "SELECT account_id,slot_id FROM spread_destination WHERE session_uid=?1 AND approved=1",
+                [uid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        match dest {
+            Some((Some(id), Some(slot))) => {
+                ensure!(self.read().query_row("SELECT EXISTS(SELECT 1 FROM accounts WHERE agent=?1 AND id=?2 AND slot_id=?3)",
+                    (agent.as_str(), &id, &slot), |r| r.get::<_,bool>(0))?, "The destination account has changed.");
+                Ok(AccountEnv::for_slot(root, agent.as_str(), &id, &slot)?)
+            }
+            Some(_) => Ok(None),
+            None if !self.spread_enabled(uid) => AccountEnv::active(self, root, agent),
+            None => match self.run_account_id(uid)? {
+                None => Ok(None),
+                Some(_) => {
+                    let account = self
+                        .run_account(uid)?
+                        .context("The account this session used was removed.")?;
+                    Ok(AccountEnv::for_account(root, &account)?)
+                }
+            },
+        }
+    }
+
+    // These ACP providers expose their model menus only on real sessions. Opening a disposable
+    // session to ask would permanently add it to some providers' histories.
+    fn observed_model(
+        &self,
+        agent: &AgentKind,
+        home: Option<&AccountEnv>,
+        model: &str,
+    ) -> Result<bool> {
+        let (id, slot) = home.map(AccountEnv::row_and_slot).unzip();
+        let conn = self.read();
+        let menu: Option<String> = conn
+            .query_row(
+                "SELECT json_extract(h.initialize,'$.models')
+            FROM run_hosts h JOIN all_sessions s USING(session_uid)
+            WHERE s.agent=?1 AND h.account_id IS ?2 AND coalesce(h.slot_id,h.account_id) IS ?3
+            AND json_type(h.initialize,'$.models')='array' ORDER BY s.updated_at DESC LIMIT 1",
+                (agent.as_str(), id, slot),
+                |r| r.get(0),
+            )
+            .optional()?;
+        let models: Vec<serde_json::Value> = serde_json::from_str(menu.as_deref().unwrap_or("[]"))?;
+        Ok(models.iter().any(|m| m["value"] == model))
+    }
+
+    pub(crate) fn exhausted(
+        &self,
+        agent: &AgentKind,
+        id: Option<&str>,
+        model: Option<&str>,
+        now: i64,
+        facts: &Facts,
+    ) -> Result<bool> {
+        let key = id
+            .map(str::to_owned)
+            .unwrap_or_else(|| super::default_key(agent));
+        let reading = facts
+            .known
+            .lock()
+            .unwrap()
+            .get(&key)
+            .filter(|(_, at)| at.elapsed() < super::FACTS_FRESH)
+            .and_then(|(f, _)| f.clone());
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let id = id.unwrap_or("");
+        if let Some(reading) = reading {
+            for w in reading
+                .windows
+                .iter()
+                .filter(|w| w.used_percent < 100 && w.resets_at > now)
+            {
+                tx.execute("DELETE FROM exhausted_accounts WHERE agent=?1 AND account_id=?2 AND minutes=?3 AND model_group='' AND expires IS NULL AND hit_at < ?4",
+                    (agent.as_str(),id,w.window_minutes,&reading.read_at))?;
+            }
+        }
+        let hit = tx.query_row("SELECT EXISTS(SELECT 1 FROM exhausted_accounts WHERE agent=?1 AND account_id=?2 AND (expires IS NULL OR expires>?3) AND (model_group='' OR instr(lower(?4), model_group)>0))",
+            (agent.as_str(),id,now,model.unwrap_or("")), |r|r.get(0))?;
+        tx.commit()?;
+        Ok(hit)
+    }
+}
+
+impl Facts {
+    fn room(&self, key: &str, agent: &AgentKind, model: Option<&str>, now: i64) -> Option<u32> {
+        if !matches!(
+            *agent,
+            AgentKind::Claude | AgentKind::Codex | AgentKind::ANTIGRAVITY
+        ) {
+            return None;
+        }
+        if *agent == AgentKind::ANTIGRAVITY
+            && !model.is_some_and(|s| s.to_ascii_lowercase().contains("gemini"))
+        {
+            return None;
+        }
+        let known = self.known.lock().unwrap();
+        let (facts, at) = known.get(key)?;
+        if at.elapsed() >= super::FACTS_FRESH {
+            return None;
+        }
+        facts
+            .as_ref()?
+            .windows
+            .iter()
+            .filter(|w| {
+                w.resets_at > now
+                    || *agent == AgentKind::ANTIGRAVITY && w.resets_at == 0 && w.used_percent == 0
+            })
+            .map(|w| 100u32.saturating_sub(w.used_percent))
+            .min()
+    }
+}
+
+struct Candidate {
+    home: Option<AccountEnv>,
+    room: Option<u32>,
+}
+
+fn pick(candidates: Vec<Candidate>, current: Option<Option<&str>>) -> Option<Candidate> {
+    let best = candidates.iter().filter_map(|c| c.room).max();
+    let first = candidates.iter().position(|c| c.room == best)?;
+    // A one-point change is within the precision of the provider's rounded percentages.
+    let selected = current
+        .and_then(|id| {
+            candidates.iter().position(|c| {
+                c.home.as_ref().map(AccountEnv::id) == id
+                    && match (c.room, best) {
+                        (Some(room), Some(best)) => best.saturating_sub(room) <= 1,
+                        (None, None) => true,
+                        _ => false,
+                    }
+            })
+        })
+        .unwrap_or(first);
+    candidates.into_iter().nth(selected)
+}
+
+pub(crate) async fn choose(
+    daemon: &Arc<Daemon>,
+    root: &Path,
+    agent: &AgentKind,
+    model: Option<&str>,
+    env: &HashMap<OsString, OsString>,
+    current: Option<Option<&str>>,
+) -> Result<Option<AccountEnv>> {
+    let Some(prefs) = daemon.store.placement(agent)?.filter(|p| p.spread) else {
+        return AccountEnv::active(&daemon.store, root, agent);
+    };
+    crate::start_session::refresh_facts(daemon).await;
+    let accounts = daemon.store.accounts()?;
+    let login_path = crate::start_session::login_shell_path(env).await;
+    let launcher = crate::state::codex_launcher().ok();
+    let now = protocol::time::now_unix_ms() / 1000;
+    let selected = model.filter(|m| !m.is_empty() && *m != "default");
+    let active = daemon.store.active_account(agent.as_str())?.map(|a| a.id);
+    let reference = current.unwrap_or(active.as_deref());
+    let native_menu = matches!(
+        *agent,
+        AgentKind::Claude | AgentKind::Codex | AgentKind::ANTIGRAVITY
+    );
+    let mut reference_route = None;
+    let mut choices = Vec::new();
+    for row in &prefs.rows {
+        let id = row.account_id.as_deref();
+        if !row.enabled && !(id == reference && native_menu) {
+            continue;
+        }
+        if id.is_some_and(|id| {
+            daemon
+                .account_facts
+                .signed
+                .lock()
+                .unwrap()
+                .get(id)
+                .is_some_and(|(signed, shared)| *signed == Some(false) || *shared)
+        }) {
+            continue;
+        }
+        let home = match id {
+            Some(id) => {
+                let Some(account) = accounts
+                    .iter()
+                    .find(|a| a.id == id && a.agent == agent.as_str())
+                else {
+                    continue;
+                };
+                AccountEnv::for_account(root, account)?
+            }
+            None => None,
+        };
+        let configured = daemon.config.agent_bin(agent);
+        if daemon.config.has_explicit_agent_bin(agent) && configured.is_none() {
+            continue;
+        }
+        let offer = crate::start_session::agent_availability_in(
+            agent,
+            &daemon.agents,
+            env,
+            home.as_ref(),
+            configured,
+            login_path.as_deref(),
+            launcher.as_deref(),
+        )
+        .await;
+        let route = daemon.agents.routing(agent, home.as_ref(), selected);
+        if id == reference {
+            reference_route = Some(route.clone());
+        }
+        if !row.enabled
+            || daemon.store.exhausted(
+                agent,
+                id,
+                route.1.as_deref().or(selected),
+                now,
+                &daemon.account_facts,
+            )?
+            || !offer.available
+            || offer.signed_in == Some(false)
+        {
+            continue;
+        }
+        if let Some(model) = selected {
+            let offers = offer.models.iter().any(|offered| offered.value == model)
+                || route.1.as_deref() == Some(model);
+            if !offers
+                && (native_menu || !daemon.store.observed_model(agent, home.as_ref(), model)?)
+            {
+                continue;
+            }
+        }
+        let key = id
+            .map(str::to_owned)
+            .unwrap_or_else(|| super::default_key(agent));
+        let room = daemon
+            .account_facts
+            .room(&key, agent, selected.or(route.1.as_deref()), now);
+        choices.push((Candidate { home, room }, route));
+    }
+    if current.is_none() && reference_route.as_ref().is_none_or(|(_, m)| m.is_none()) {
+        if let Some((_, route)) = choices.first() {
+            reference_route = Some(route.clone());
+        }
+    }
+    let choices = choices
+        .into_iter()
+        .filter(|(candidate, route)| {
+            candidate.home.as_ref().map(AccountEnv::id) == reference
+                || !native_menu
+                    && (selected.is_none_or(|id| {
+                        id.split_once('/').is_some_and(|(provider, model)| {
+                            !provider.is_empty() && !model.is_empty()
+                        })
+                    }) || *agent == AgentKind::Acp(protocol::acp::AcpProvider::Grok))
+                || native_menu
+                    && reference_route.as_ref().is_some_and(|source| {
+                        source.0 == route.0
+                            && (selected.is_some() && source.1.is_none()
+                                || route.1.is_some() && source.1 == route.1)
+                    })
+        })
+        .map(|(c, _)| c)
+        .collect();
+    Ok(pick(choices, current)
+        .context("No enabled account can start this model right now.")?
+        .home)
+}
+
+impl Store {
+    pub(crate) fn save_destination(
+        &self,
+        uid: &str,
+        agent: &AgentKind,
+        home: Option<&AccountEnv>,
+        offered_at: Option<&str>,
+    ) -> Result<()> {
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (id, slot) = home.map(AccountEnv::row_and_slot).unzip();
+        let prefs = saved(&tx, agent)?.context("Spreading is off.")?;
+        ensure!(
+            prefs.spread
+                && prefs
+                    .rows
+                    .iter()
+                    .find(|r| r.account_id.as_deref() == id)
+                    .is_none_or(|r| r.enabled),
+            "This account is no longer enabled."
+        );
+        let label = if let Some(id) = id {
+            tx.query_row("SELECT coalesce(email,label) FROM accounts WHERE id=?1 AND slot_id=?2 AND agent=?3",(id,slot,agent.as_str()),|r|r.get::<_,String>(0))?
+        } else {
+            "Default".into()
+        };
+        let saved = tx.execute("INSERT OR REPLACE INTO spread_destination(session_uid,account_id,slot_id,label,approved,offered_at,move_id)
+            SELECT session_uid,?2,?3,?4,?5 IS NULL,?5,?6 FROM run_hosts WHERE session_uid=?1 AND account_id IS NOT ?2 AND (?5 IS NULL OR limit_at=?5)
+            AND NOT EXISTS (SELECT 1 FROM spread_destination WHERE session_uid=?1 AND approved=1)",
+            rusqlite::params![uid,id,slot,label,offered_at, protocol::uid::uuid_v4()?])?;
+        ensure!(saved == 1, "The session has already moved on.");
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn approve_spread(&self, uid: &str, id: Option<&str>, delivery: &str) -> Result<()> {
+        let row = self
+            .get_session(uid)?
+            .context("That session is no longer here.")?;
+        let prefs = self.placement(&row.agent)?.context("Spreading is off.")?;
+        ensure!(
+            prefs.spread
+                && prefs
+                    .rows
+                    .iter()
+                    .any(|r| r.account_id.as_deref() == id && r.enabled),
+            "This account is no longer enabled."
+        );
+        let changed=self.write().execute("UPDATE spread_destination SET approved=1, delivery=?3 WHERE approved=0 AND session_uid=?1 AND account_id IS ?2 AND offered_at=(SELECT limit_at FROM run_hosts WHERE session_uid=?1) AND (account_id IS NULL OR EXISTS(SELECT 1 FROM accounts a WHERE a.id=spread_destination.account_id AND a.slot_id=spread_destination.slot_id))",(uid,id,delivery))?;
+        ensure!(
+            changed == 1,
+            "This account is no longer available for this session."
+        );
+        Ok(())
+    }
+
+    pub(crate) fn spread_enabled(&self, uid: &str) -> bool {
+        self.read().query_row("SELECT json_extract(p.settings,'$.spread') FROM account_placement p JOIN all_sessions s ON p.agent=s.agent WHERE s.session_uid=?1",[uid],|r|r.get(0)).unwrap_or(false)
+    }
+
+    pub(crate) fn delivery(&self, uid: &str) -> Result<Option<String>> {
+        Ok(self
+            .read()
+            .query_row(
+                "SELECT delivery FROM spread_destination WHERE session_uid=?1 AND approved=1",
+                [uid],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    pub(crate) fn check_delivery(&self, uid: &str, request: &str) -> Result<()> {
+        let pending = self.delivery(uid)?;
+        ensure!(
+            match pending.as_deref() {
+                Some(id) =>
+                    request == id
+                        || self.switch_state(uid)? == Some(Store::SWITCH_FAILED)
+                            && !request.starts_with(CONTINUE_PREFIX),
+                None => !request.starts_with(CONTINUE_PREFIX),
+            },
+            "The session's account has changed. Check its account and try again."
+        );
+        Ok(())
+    }
+
+    pub(crate) fn move_id(&self, uid: &str) -> Result<String> {
+        Ok(self.read().query_row(
+            "SELECT move_id FROM spread_destination WHERE session_uid=?1 AND approved=1",
+            [uid],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub(crate) fn destination(&self, uid: &str) -> Result<Option<protocol::event::RunAccount>> {
+        Ok(self.read().query_row("SELECT account_id,label FROM spread_destination WHERE session_uid=?1 AND approved=1",[uid],|r|Ok(protocol::event::RunAccount{id:r.get(0)?,label:r.get(1)?})).optional()?)
+    }
+
+    pub(crate) fn clear_destination(&self, uid: &str) -> Result<()> {
+        self.write()
+            .execute("DELETE FROM spread_destination WHERE session_uid=?1", [uid])?;
+        Ok(())
+    }
+
+    fn cold(&self, uid: &str, now: i64) -> Result<bool> {
+        let last:Option<String>=self.read().query_row("SELECT max(ts) FROM events WHERE session_uid=?1 AND source='sdk' AND kind IN ('user_message','agent_message','turn_complete','tool_call','tool_result','usage')",[uid],|r|r.get(0))?;
+        Ok(last
+            .as_deref()
+            .and_then(protocol::time::unix_ms_from_rfc3339)
+            .is_some_and(|ms| now - ms >= 3_600_000))
+    }
+}
+
+pub(crate) async fn session_model(daemon: &Daemon, uid: &str, agent: &AgentKind) -> Option<String> {
+    if *agent == AgentKind::Codex {
+        return daemon
+            .db
+            .newest_codex_settings(uid.to_owned())
+            .await
+            .ok()
+            .flatten()
+            .filter(|settings| settings["model_provider"].is_string())?
+            .get("model")?
+            .as_str()
+            .map(str::to_owned);
+    }
+    let selected = daemon.selected_model(uid).await.ok().flatten();
+    if *agent == AgentKind::Claude {
+        if let Some(alias) = &selected {
+            let models = daemon.store.hosted_models(uid).ok().flatten()?;
+            if let Some(id) =
+                crate::claude_host::entry_model_id(&models, alias).filter(|id| id != "default")
+            {
+                return Some(id);
+            }
+        }
+    }
+    selected.filter(|m| m != "default").or_else(|| {
+        daemon
+            .store
+            .session_facts(uid)
+            .ok()?
+            .model
+            .map(|m| m.value)
+            .filter(|m| m != "default")
+    })
+}
+
+pub(crate) async fn cold_destination(
+    daemon: &Arc<Daemon>,
+    uid: &str,
+    agent: &AgentKind,
+    request: &str,
+) -> Result<bool> {
+    if daemon.store.destination(uid)?.is_some() {
+        return Ok(daemon.store.delivery(uid)?.is_none_or(|id| id == request));
+    }
+    if *agent != AgentKind::Claude || !daemon.store.cold(uid, protocol::time::now_unix_ms())? {
+        return Ok(false);
+    }
+    let Some(model) = session_model(daemon, uid, agent)
+        .await
+        .filter(|m| m != "default")
+    else {
+        return Ok(false);
+    };
+    let current = daemon.store.run_account_id(uid)?;
+    let home = choose(
+        daemon,
+        &protocol::root_dir(),
+        agent,
+        Some(&model),
+        &crate::start_session::phone_environment(),
+        Some(current.as_deref()),
+    )
+    .await?;
+    if current.as_deref() == home.as_ref().map(AccountEnv::id) {
+        return Ok(false);
+    }
+    daemon
+        .store
+        .save_destination(uid, agent, home.as_ref(), None)?;
+    Ok(true)
+}
+
+// Antigravity's Gemini weekly window is account-scoped. Only pair a provider quota refusal
+// with a fresh, full window for the model that made the request.
+pub(crate) async fn gemini_reset(
+    daemon: &Daemon,
+    uid: &str,
+    message: &serde_json::Value,
+) -> Option<i64> {
+    let quota = message["result"]["stopReason"] == "rate_limit"
+        || message["error"]["data"]["details"]
+            .as_array()
+            .is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|e| e["@type"] == "type.googleapis.com/google.rpc.QuotaFailure")
+            });
+    if !quota {
+        return None;
+    }
+    let model = session_model(daemon, uid, &AgentKind::ANTIGRAVITY).await?;
+    let key = daemon
+        .store
+        .run_account_id(uid)
+        .ok()?
+        .unwrap_or_else(|| super::default_key(&AgentKind::ANTIGRAVITY));
+    let now = protocol::time::now_unix_ms() / 1000;
+    if daemon
+        .account_facts
+        .room(&key, &AgentKind::ANTIGRAVITY, Some(&model), now)
+        != Some(0)
+    {
+        return None;
+    }
+    daemon
+        .account_facts
+        .windows(&key)
+        .iter()
+        .find(|w| w.window_minutes == 10080 && w.used_percent >= 100 && w.resets_at > now)
+        .map(|w| w.resets_at)
+}
+
+pub(crate) async fn limit(
+    daemon: &Arc<Daemon>,
+    uid: &str,
+    limit: &protocol::event::RunLimit,
+    reset: Option<i64>,
+    current: Option<String>,
+) -> Result<()> {
+    use protocol::event::LimitKind;
+    let (minutes, group) = match limit.which {
+        LimitKind::FiveHour => (300, ""),
+        LimitKind::Weekly => (10080, ""),
+        LimitKind::WeeklyOpus => (10080, "opus"),
+        LimitKind::WeeklySonnet => (10080, "sonnet"),
+        // Metered credit purchases and workspace policy are distinct from a subscription window.
+        _ => return Ok(()),
+    };
+    let Some(row) = daemon.store.get_session(uid)? else {
+        return Ok(());
+    };
+    let key = current
+        .clone()
+        .unwrap_or_else(|| super::default_key(&row.agent));
+    let now = protocol::time::now_unix_ms() / 1000;
+    let end = reset.or_else(|| {
+        if !group.is_empty() {
+            return None;
+        }
+        daemon
+            .account_facts
+            .known
+            .lock()
+            .unwrap()
+            .get(&key)
+            .filter(|(_, at)| at.elapsed() < super::FACTS_FRESH)?
+            .0
+            .as_ref()?
+            .windows
+            .iter()
+            .find(|w| w.window_minutes == minutes && w.resets_at > now)
+            .map(|w| w.resets_at)
+    });
+    if end.is_some_and(|t| t > 0 && t <= now) {
+        return Ok(());
+    }
+    let end = end.filter(|t| *t > now);
+    let group = if row.agent == AgentKind::ANTIGRAVITY {
+        "gemini"
+    } else {
+        group
+    };
+    daemon.store.write().execute("INSERT INTO exhausted_accounts(agent,account_id,minutes,model_group,expires,hit_at)
+        VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(agent,account_id,minutes,model_group) DO UPDATE SET
+        expires=coalesce(max(expires,excluded.expires),excluded.expires,expires), hit_at=excluded.hit_at",
+        (row.agent.as_str(),current.as_deref().unwrap_or(""),minutes,group,end,&limit.at))?;
+    if !matches!(
+        row.agent,
+        AgentKind::Claude | AgentKind::Codex | AgentKind::ANTIGRAVITY
+    ) || !daemon
+        .store
+        .placement(&row.agent)?
+        .is_some_and(|p| p.spread)
+    {
+        return Ok(());
+    }
+    let Some(model) = session_model(daemon, uid, &row.agent)
+        .await
+        .filter(|m| m != "default")
+    else {
+        return Ok(());
+    };
+    let home = choose(
+        daemon,
+        &protocol::root_dir(),
+        &row.agent,
+        Some(&model),
+        &crate::start_session::phone_environment(),
+        Some(current.as_deref()),
+    )
+    .await?;
+    daemon
+        .store
+        .save_destination(uid, &row.agent, home.as_ref(), Some(&limit.at))
+}
+
+pub(crate) const CONTINUE_PREFIX: &str = "account-continue-";
+
+pub(crate) async fn continue_on(
+    daemon: &Arc<Daemon>,
+    uid: &str,
+    id: Option<&str>,
+    request: &str,
+) -> Result<()> {
+    use protocol::ws::{ComposeResult, SendTextResult};
+    let row = daemon
+        .store
+        .get_session(uid)?
+        .context("This session is no longer here.")?;
+    ensure!(
+        matches!(
+            row.agent,
+            AgentKind::Claude | AgentKind::Codex | AgentKind::ANTIGRAVITY
+        ),
+        "This agent cannot resume across accounts."
+    );
+    let delivery = format!("{CONTINUE_PREFIX}{request}");
+    {
+        let _guard = daemon.move_gate(uid).await.lock_owned().await;
+        ensure!(
+            daemon.store.certainly_quiet(uid, &delivery)?
+                && !daemon.has_pending_card(uid).await
+                && !daemon.replaying(uid).await,
+            "This session is still working."
+        );
+        let key = id
+            .map(str::to_owned)
+            .unwrap_or_else(|| super::default_key(&row.agent));
+        let model = session_model(daemon, uid, &row.agent).await;
+        ensure!(
+            !daemon
+                .account_facts
+                .signed
+                .lock()
+                .unwrap()
+                .get(&key)
+                .is_some_and(|(signed, shared)| *signed == Some(false) || *shared)
+                && !daemon.store.exhausted(
+                    &row.agent,
+                    id,
+                    model.as_deref(),
+                    protocol::time::now_unix_ms() / 1000,
+                    &daemon.account_facts
+                )?,
+            "This account is no longer available for this session."
+        );
+        daemon.store.approve_spread(uid, id, &delivery)?;
+    }
+    let text = "Continue";
+    let failure = if row.agent == AgentKind::Codex {
+        match daemon
+            .compose(
+                uid,
+                &delivery,
+                text.into(),
+                &protocol::hash::compose_hash(uid, text),
+                0,
+                &[],
+            )
+            .await
+        {
+            ComposeResult::Rejected { reason } | ComposeResult::Indeterminate { reason } => {
+                Some(reason)
+            }
+            _ => None,
+        }
+    } else {
+        match daemon
+            .send_text(
+                uid,
+                text.into(),
+                Some(&delivery),
+                Some(&protocol::hash::send_text_hash(uid, text, true)),
+                true,
+                0,
+                &[],
+            )
+            .await
+        {
+            SendTextResult::Refused { reason } | SendTextResult::Indeterminate { reason } => {
+                Some(reason)
+            }
+            _ => None,
+        }
+    };
+    if let Some(reason) = failure {
+        daemon.store.write().execute("UPDATE spread_destination SET approved=0, delivery=NULL WHERE session_uid=?1 AND delivery=?2 AND session_uid NOT IN (SELECT session_uid FROM run_hosts WHERE switching IS NOT NULL)",(uid,delivery))?;
+        anyhow::bail!(reason);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::event::{EventKind, Lifecycle, PendingEvent, SessionKey, Source};
+
+    #[test]
+    fn spread_ranks_only_fresh_windows_for_the_selected_agent_and_model() {
+        use protocol::acp::AcpProvider;
+        let facts = Facts::default();
+        let reading = protocol::ws::AccountFacts {
+            email: None,
+            plan: None,
+            limits_available: None,
+            read_at: protocol::time::now_rfc3339(),
+            windows: vec![protocol::ws::UsageWindow {
+                used_percent: 74,
+                window_minutes: 10080,
+                resets_at: 100,
+            }],
+        };
+        facts.read("home", Some(reading));
+        assert_eq!(
+            facts.room("home", &AgentKind::ANTIGRAVITY, Some("gemini-pro"), 1),
+            Some(26)
+        );
+        assert_eq!(
+            facts.room("home", &AgentKind::ANTIGRAVITY, Some("claude-sonnet"), 1),
+            None
+        );
+        for provider in AcpProvider::ALL
+            .iter()
+            .filter(|p| **p != AcpProvider::Antigravity)
+        {
+            assert_eq!(
+                facts.room("home", &AgentKind::Acp(*provider), Some("example"), 1),
+                None
+            );
+        }
+        assert_eq!(facts.room("home", &AgentKind::Claude, None, 101), None);
+        facts.known.lock().unwrap().get_mut("home").unwrap().1 -= super::super::FACTS_FRESH;
+        assert_eq!(facts.room("home", &AgentKind::Codex, None, 1), None);
+    }
+
+    #[test]
+    fn spread_keeps_warm_runs_and_persists_only_the_accepted_limit_destination() {
+        let store = Store::open_temp("spread-move");
+        let db = store.temp_db();
+        let root = db.path().parent().unwrap();
+        let uid = protocol::uid::new().unwrap();
+        let agent = AgentKind::Claude;
+        let now = protocol::time::now_unix_ms();
+        let at = protocol::time::rfc3339_from_unix_ms(now);
+        let row = crate::store::SessionRow {
+            session_uid: uid.clone(),
+            session_id: uid.clone(),
+            cwd: "/tmp".into(),
+            claude_session_id: None,
+            transcript_path: None,
+            lifecycle: Lifecycle::Live,
+            created_at: at.clone(),
+            updated_at: at.clone(),
+            agent: agent.clone(),
+            codex_thread_id: None,
+        };
+        store.begin_run(&row, "first", None, None).unwrap();
+        let other = store.add_account("claude", "Work").unwrap();
+        let home = AccountEnv::for_account(root, &other).unwrap().unwrap();
+        store.activate_account("claude", Some(&other.id)).unwrap();
+        store
+            .update_placement(&agent, None, None, None, Some(true))
+            .unwrap();
+        assert!(store.spread_home(root, &agent, &uid).unwrap().is_none());
+        assert!(!store.cold(&uid, now).unwrap());
+        let mut event = PendingEvent::new(
+            &SessionKey::new(&uid, &uid),
+            EventKind::AgentMessage,
+            serde_json::json!({"text":"Kept"}),
+            Source::Sdk,
+        );
+        event.ts = at.clone();
+        store.append_event(&event).unwrap();
+        assert!(!store.cold(&uid, now + 3_599_999).unwrap());
+        assert!(store.cold(&uid, now + 3_600_000).unwrap());
+        store
+            .set_run_limit(
+                &uid,
+                Some(&protocol::event::RunLimit {
+                    which: protocol::event::LimitKind::Weekly,
+                    at: at.clone(),
+                    next_account: None,
+                }),
+            )
+            .unwrap();
+        store
+            .save_destination(&uid, &agent, Some(&home), Some(&at))
+            .unwrap();
+        assert!(store.destination(&uid).unwrap().is_none());
+        assert_eq!(
+            store.run_limits().unwrap()[0]
+                .1
+                .next_account
+                .as_ref()
+                .unwrap()
+                .id
+                .as_deref(),
+            Some(other.id.as_str())
+        );
+        assert!(store.approve_spread(&uid, None, "wrong").is_err());
+        store
+            .approve_spread(&uid, Some(&other.id), "continue")
+            .unwrap();
+        assert!(store
+            .approve_spread(&uid, Some(&other.id), "again")
+            .is_err());
+        let reopened = Store::open(db.path()).unwrap();
+        assert_eq!(
+            reopened
+                .spread_home(root, &agent, &uid)
+                .unwrap()
+                .unwrap()
+                .folder(),
+            home.folder()
+        );
+        assert_eq!(reopened.run_account_id(&uid).unwrap(), None);
+        assert_eq!(
+            reopened.delivery(&uid).unwrap().as_deref(),
+            Some("continue")
+        );
+        reopened
+            .update_placement(&agent, Some(&other.id), Some(false), None, None)
+            .unwrap();
+        assert!(reopened.destination(&uid).unwrap().is_none());
     }
 }

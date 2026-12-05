@@ -500,16 +500,17 @@ impl CodexAdapter {
         let mode = answer["collaborationMode"]["mode"]
             .as_str()
             .unwrap_or("default");
-        self.settings_fact(
-            thread,
-            json!({
-                "model": answer["model"],
-                "effort": answer["reasoningEffort"],
-                "approval_policy": answer["approvalPolicy"],
-                "sandbox": answer["sandbox"]["type"],
-                "collaboration_mode": mode,
-            }),
-        )
+        let mut settings = json!({
+            "model": answer["model"],
+            "effort": answer["reasoningEffort"],
+            "approval_policy": answer["approvalPolicy"],
+            "sandbox": answer["sandbox"]["type"],
+            "collaboration_mode": mode,
+        });
+        if let Some(provider) = answer["modelProvider"].as_str() {
+            settings["model_provider"] = provider.into();
+        }
+        self.settings_fact(thread, settings)
     }
 
     /// Normalize one app-server frame. Returns zero or more facts: most frames
@@ -971,16 +972,20 @@ impl CodexAdapter {
         ) else {
             return Vec::new();
         };
-        self.settings_fact(
-            tid,
-            json!({
-                "model": settings["model"],
-                "effort": settings["effort"],
-                "approval_policy": settings["approvalPolicy"],
-                "sandbox": settings["sandboxPolicy"]["type"],
-                "collaboration_mode": settings["collaborationMode"]["mode"],
-            }),
-        )
+        let mut report = json!({
+            "model": settings["model"],
+            "effort": settings["effort"],
+            "approval_policy": settings["approvalPolicy"],
+            "sandbox": settings["sandboxPolicy"]["type"],
+            "collaboration_mode": settings["collaborationMode"]["mode"],
+        });
+        if let Some(provider) = settings["modelProvider"]
+            .as_str()
+            .or_else(|| self.settings.as_ref()?.get("model_provider")?.as_str())
+        {
+            report["model_provider"] = provider.into();
+        }
+        self.settings_fact(tid, report)
     }
 
     /// The `codex_settings` fact `settings` names for `thread`, kept as the thread's own. Each

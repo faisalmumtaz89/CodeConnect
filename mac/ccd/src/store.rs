@@ -896,6 +896,7 @@ const SESSION_SCOPED_TABLES: &[&str] = &[
     "mail_wake",
     "mail_runs",
     "run_hosts",
+    "spread_destination",
     "run_titles",
     "run_repos",
     "started_sessions",
@@ -4357,7 +4358,9 @@ impl Store {
     pub fn run_limits(&self) -> Result<Vec<(String, protocol::event::RunLimit)>> {
         let conn = self.read();
         let mut stmt = conn.prepare(
-            "SELECT session_uid, limit_which, limit_at FROM run_hosts WHERE limit_which IS NOT NULL",
+            "SELECT h.session_uid, h.limit_which, h.limit_at, d.label, d.account_id FROM run_hosts h
+             LEFT JOIN spread_destination d ON d.session_uid=h.session_uid AND d.offered_at=h.limit_at AND d.approved=0
+             WHERE h.limit_which IS NOT NULL",
         )?;
         let runs = stmt
             .query_map([], |row| {
@@ -4365,15 +4368,24 @@ impl Store {
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(runs
             .into_iter()
-            .map(|(uid, which, at)| {
+            .map(|(uid, which, at, label, id)| {
                 let which = serde_json::from_value(serde_json::Value::String(which))
                     .unwrap_or(protocol::event::LimitKind::Unknown);
-                (uid, protocol::event::RunLimit { which, at })
+                (
+                    uid,
+                    protocol::event::RunLimit {
+                        which,
+                        at,
+                        next_account: label.map(|label| protocol::event::RunAccount { id, label }),
+                    },
+                )
             })
             .collect())
     }
@@ -4465,8 +4477,7 @@ impl Store {
             .flatten())
     }
 
-    /// The run `session_uid`'s account with its label, while that account is still here: what a test reads.
-    #[cfg(test)]
+    /// The run `session_uid`'s account with its label, while that account is still here.
     pub fn run_account(&self, session_uid: &str) -> Result<Option<Account>> {
         Ok(self
             .read()
@@ -7921,7 +7932,6 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             ON rewind_ops(created_at)
             WHERE state IN ('prepared', 'provider_rewound');
 
-        CREATE TABLE IF NOT EXISTS account_placement(agent TEXT PRIMARY KEY, settings TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS run_hosts(
             session_uid     TEXT PRIMARY KEY,
             request_id      TEXT    NOT NULL UNIQUE,
@@ -7966,6 +7976,9 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             process TEXT,
             discard INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS account_placement(agent TEXT PRIMARY KEY, settings TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS spread_destination(session_uid TEXT PRIMARY KEY, account_id TEXT, slot_id TEXT, label TEXT NOT NULL, approved INTEGER NOT NULL, offered_at TEXT, delivery TEXT, move_id TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS exhausted_accounts(agent TEXT NOT NULL, account_id TEXT NOT NULL, minutes INTEGER NOT NULL, model_group TEXT NOT NULL DEFAULT '', expires INTEGER, hit_at TEXT NOT NULL, PRIMARY KEY(agent,account_id,minutes,model_group));
         CREATE TABLE IF NOT EXISTS account_selection(
             agent      TEXT PRIMARY KEY,
             account_id TEXT NOT NULL

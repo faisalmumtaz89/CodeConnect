@@ -275,6 +275,7 @@ where
         | ClientMessage::SetFolderTrust { .. }
         | ClientMessage::ForgetFolderTrust { .. }
         | ClientMessage::UpdateAccountSettings { .. }
+        | ClientMessage::ContinueAccount { .. }
         | ClientMessage::ListAccounts { .. }
         | ClientMessage::AddAccount { .. }
         | ClientMessage::ActivateAccount { .. }

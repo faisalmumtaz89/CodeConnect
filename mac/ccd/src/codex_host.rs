@@ -953,7 +953,7 @@ async fn link(
                         }
                         let status = frame["params"]["turn"]["status"].as_str().unwrap_or_default();
                         if frame["params"]["turn"]["error"]["codexErrorInfo"] == "usageLimitExceeded" {
-                            crate::claude_host::set_limit(&daemon, &uid, codex_limit(&limits)).await;
+                            crate::claude_host::set_limit(&daemon, &uid, codex_limit(&limits), crate::accounts::codex_windows(&limits).iter().filter(|w|w.used_percent>=100).map(|w|w.resets_at).max()).await;
                         }
                         let (ended, waiting): (Vec<_>, Vec<_>) =
                             std::mem::take(&mut stops).into_iter().partition(|stop| stop.turn == turn);
@@ -2424,6 +2424,15 @@ async fn resumed(
 ) -> Result<Vec<String>, String> {
     let (running, settings) = match adapter.plan_resume_seed(answer, thread) {
         Some(mut seed) => {
+            if !seed.running_turn_ids().is_empty()
+                && daemon
+                    .store
+                    .destination(uid)
+                    .map_err(|e| e.to_string())?
+                    .is_some()
+            {
+                return Err("The session is still working.".into());
+            }
             let items: Vec<&Value> = answer["thread"]["turns"]
                 .as_array()
                 .into_iter()
@@ -2440,6 +2449,14 @@ async fn resumed(
             adapter.apply_resume_seed(&seed);
             let settings = adapter.settings_answered(thread, answer);
             (seed.running_turn_ids().to_vec(), settings)
+        }
+        None if daemon
+            .store
+            .destination(uid)
+            .map_err(|e| e.to_string())?
+            .is_some() =>
+        {
+            return Err("Codex could not verify the thread history. Nothing was sent.".into());
         }
         None => {
             crate::log_info!("{uid}: Codex's resume answer for thread {thread} was not read");
@@ -2619,8 +2636,26 @@ async fn resume_thread(
         &skills,
         starts,
     );
+    let spreading = daemon
+        .store
+        .destination(uid)
+        .map_err(|err| err.to_string())?
+        .is_some();
+    if spreading {
+        let provider = kept
+            .as_ref()
+            .and_then(|settings| settings["model_provider"].as_str())
+            .ok_or("The session’s model provider is unknown.")?;
+        params["modelProvider"] = provider.into();
+    }
     let answer = match client.call("thread/resume", params.clone()).await {
         Ok(answer) => answer,
+        Err(CallError::Rpc { ref message, .. })
+            if message.starts_with("no rollout found")
+                && (spreading || daemon.store.spread_enabled(uid)) =>
+        {
+            return Err(NO_ROLLOUT_AFTER_A_MESSAGE.into());
+        }
         Err(CallError::Rpc { message, .. }) if message.starts_with("no rollout found") => {
             return new_thread(
                 daemon,
@@ -2635,6 +2670,22 @@ async fn resume_thread(
         Err(err) => return Err(format!("Codex did not resume the thread: {err}")),
     };
     let mut adapter = CodexAdapter::new(SessionKey::new(uid, uid));
+    if spreading {
+        if model.as_deref() != answer["model"].as_str()
+            || params["modelProvider"] != answer["modelProvider"]
+        {
+            return Err(
+                "Codex resumed with a different model or provider. Nothing was sent.".into(),
+            );
+        }
+        if let Some(settings) = &kept {
+            if settings["approval_policy"] != answer["approvalPolicy"]
+                || settings["sandbox"] != answer["sandbox"]["type"]
+            {
+                return Err("Codex resumed with different permissions. Nothing was sent.".into());
+            }
+        }
+    }
     let running = resumed(
         daemon,
         uid,
@@ -2792,8 +2843,7 @@ pub(crate) async fn relaunch(
     };
     // The account Codex's starts use now (306 Slice E): a run relaunched, by a message or by a switch, goes on the
     // active one, and records it. Every account's home shares the person's threads (Slice A).
-    let account = match crate::accounts::AccountEnv::active(&daemon.store, root, &AgentKind::Codex)
-    {
+    let account = match daemon.store.spread_home(root, &AgentKind::Codex, uid) {
         Ok(account) => account,
         Err(err) => {
             crate::log_error!("{uid}: could not read its account to relaunch it: {err:#}");
@@ -3042,10 +3092,14 @@ async fn launch_again(
     let other_account = recorded != account.map(|account| account.id().to_string());
     let client = bring_up(daemon, uid, &launch, &folders, log, deadline, launched).await?;
     // On another account the run's menu becomes its plan's, and a model the plan lacks gives way to its default.
+    let spreading = daemon.store.destination(uid).ok().flatten().is_some();
     let mut changed_model = None;
     let resumed_on = match (other_account, &model) {
         (true, Some(model)) => {
             let (default, listed) = offered_or_default(&client, model).await?;
+            if !listed.iter().any(|entry| entry["model"] == model.as_str()) && spreading {
+                return Err("This account no longer offers the session's model.".into());
+            }
             let was = daemon
                 .db
                 .hosted_models(uid.clone())
@@ -3076,8 +3130,13 @@ async fn launch_again(
                     (default.clone(), name(&listed, default)),
                 ));
             }
-            default
+            if spreading {
+                Some(model.clone())
+            } else {
+                default
+            }
         }
+        (true, None) if spreading => return Err("The session’s model is unknown.".into()),
         _ => None,
     };
     // The run's effort needs nothing here: Codex's own resume restores the thread's effort (seen on 0.170.0 on
@@ -9457,8 +9516,8 @@ mod tests {
 
     /// The person's message `said` (in flight) moving the run: its app-server `leader` ended by the move, the
     /// stand-in's end of its link `ws` closed as the app-server's would be. Fails if the message is answered first.
-    async fn ended_by_the_move(
-        said: &mut tokio::task::JoinHandle<protocol::ws::ComposeResult>,
+    async fn ended_by_the_move<T: std::fmt::Debug>(
+        said: &mut tokio::task::JoinHandle<T>,
         leader: i32,
         ws: Socket,
     ) {
@@ -10121,6 +10180,192 @@ mod tests {
             );
             drop(ws);
         }
+    }
+
+    #[tokio::test]
+    async fn spread_refuses_a_failed_resume_before_any_turn_or_new_thread() {
+        spread_resume(SpreadReply::Missing).await;
+    }
+
+    #[tokio::test]
+    async fn spread_continues_the_same_thread_once_and_names_the_account_after_resume() {
+        spread_resume(SpreadReply::Same).await;
+    }
+
+    #[tokio::test]
+    async fn spread_refuses_a_changed_provider_and_an_incomplete_history() {
+        spread_resume(SpreadReply::OtherProvider).await;
+        spread_resume(SpreadReply::Unreadable).await;
+    }
+
+    enum SpreadReply {
+        Same,
+        Missing,
+        OtherProvider,
+        Unreadable,
+    }
+
+    async fn spread_resume(reply: SpreadReply) {
+        let _env = crate::ProcessEnvRead::take();
+        let mut rig = rig();
+        rig.daemon = relauncher(&rig);
+        let (uid, mut ws) =
+            engine_run_on(&rig, "req-continue", "thr-keep", "turn-1", "exec sleep 30").await;
+        let mut report = settings_report(
+            "gpt-test",
+            "medium",
+            "on-request",
+            "workspaceWrite",
+            "default",
+        );
+        report["params"]["threadSettings"]["modelProvider"] = "openai".into();
+        tell(&mut ws, &report).await;
+        turn_over(&rig.daemon, &uid, &mut ws, "thr-keep", "turn-1", &[]).await;
+        let leader = leader_of(&rig.daemon, &uid).await;
+        let store = &rig.daemon.store;
+        let account = store.add_account("codex", "Work").unwrap();
+        let home = crate::accounts::AccountEnv::for_account(&rig.root, &account)
+            .unwrap()
+            .unwrap();
+        store
+            .update_placement(&AgentKind::Codex, None, None, None, Some(true))
+            .unwrap();
+        let at = protocol::time::now_rfc3339();
+        store
+            .set_run_limit(
+                &uid,
+                Some(&protocol::event::RunLimit {
+                    which: protocol::event::LimitKind::Weekly,
+                    at: at.clone(),
+                    next_account: None,
+                }),
+            )
+            .unwrap();
+        store
+            .save_destination(&uid, &AgentKind::Codex, Some(&home), Some(&at))
+            .unwrap();
+        rig.daemon
+            .account_facts
+            .keep_agent_signed(&account.id, Some(false));
+        assert!(
+            crate::accounts::spread::continue_on(&rig.daemon, &uid, Some(&account.id), "late")
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("no longer available")
+        );
+        assert!(store.destination(&uid).unwrap().is_none());
+        rig.daemon
+            .account_facts
+            .keep_agent_signed(&account.id, Some(true));
+        let daemon = Arc::clone(&rig.daemon);
+        let session = uid.clone();
+        let mut next = tokio::spawn(async move {
+            crate::accounts::spread::continue_on(&daemon, &session, Some(&account.id), "once").await
+        });
+        // The live stand-in exits on the shutdown for the accepted move.
+        ended_by_the_move(&mut next, leader, ws).await;
+        let dir = run_folder(&rig).await;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while launches(&rig) < 2 {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(POLL).await;
+        }
+        let listener = UnixListener::bind(dir.join("as.sock")).unwrap();
+        let (stream, _) = tokio::time::timeout(Duration::from_secs(20), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let init = asked(&mut ws, "initialize").await;
+        answer(&mut ws, &init, json!({"userAgent":"stand-in"})).await;
+        let list = asked(&mut ws, "model/list").await;
+        answer(
+            &mut ws,
+            &list,
+            json!({"data":[{"model":"gpt-test","isDefault":true}]}),
+        )
+        .await;
+        let skills = asked(&mut ws, "skills/list").await;
+        answer(&mut ws, &skills, json!({"data":[]})).await;
+        let resume = asked(&mut ws, "thread/resume").await;
+        assert_eq!(resume["params"]["threadId"], "thr-keep");
+        assert_eq!(resume["params"]["model"], "gpt-test");
+        assert_eq!(resume["params"]["modelProvider"], "openai");
+        if matches!(reply, SpreadReply::Missing) {
+            tell(&mut ws,&json!({"id":resume["id"],"error":{"code":-32600,"message":"no rollout found for thread id thr-keep"}})).await;
+        } else {
+            let mut resumed = resume_answer_as_asked(&resume);
+            resumed["thread"]["id"] = "thr-keep".into();
+            resumed["thread"]["sessionId"] = "thr-keep".into();
+            resumed["model"] = "gpt-test".into();
+            if matches!(reply, SpreadReply::OtherProvider) {
+                resumed["modelProvider"] = "other".into();
+            }
+            if matches!(reply, SpreadReply::Unreadable) {
+                resumed["thread"]["turns"] = json!([]);
+            }
+            answer(&mut ws, &resume, resumed).await;
+        }
+        if matches!(reply, SpreadReply::Same) {
+            let turn = asked(&mut ws, "turn/start").await;
+            assert_eq!(
+                turn["params"]["input"],
+                json!([{"type":"text","text":"Continue"}])
+            );
+            answer(&mut ws, &turn, json!({"turn":{"id":"resumed"}})).await;
+            tokio::time::timeout(Duration::from_secs(12), next)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                store.run_account_id(&uid).unwrap().as_deref(),
+                Some(home.id())
+            );
+            let events = rig
+                .daemon
+                .db
+                .events_after(uid.clone(), 0, 10_000)
+                .await
+                .unwrap();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| e.payload["message"] == "Continued on Work")
+                    .count(),
+                1
+            );
+            assert!(crate::accounts::spread::continue_on(
+                &rig.daemon,
+                &uid,
+                Some(home.id()),
+                "twice"
+            )
+            .await
+            .is_err());
+            return;
+        }
+        assert!(tokio::time::timeout(Duration::from_secs(12), next)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err());
+        assert_eq!(
+            store
+                .get_session(&uid)
+                .unwrap()
+                .unwrap()
+                .codex_thread_id
+                .as_deref(),
+            Some("thr-keep")
+        );
+        assert_eq!(store.run_account_id(&uid).unwrap(), None);
+        assert!(store
+            .run_limits()
+            .unwrap()
+            .iter()
+            .all(|(_, limit)| limit.next_account.is_none()));
     }
 
     /// **An empty Codex run's first message goes on the account it is on** (306, decision 311 v4; G2): a run started

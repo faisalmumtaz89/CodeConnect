@@ -612,6 +612,12 @@ pub enum ClientMessage {
     ListAccounts {
         request_id: String,
     },
+    /// Accept the verified destination for a session stopped by its subscription limit.
+    ContinueAccount {
+        request_id: String,
+        session_uid: String,
+        account_id: Option<String>,
+    },
     /// Change one placement preference for this agent on the computer.
     UpdateAccountSettings {
         request_id: String,
