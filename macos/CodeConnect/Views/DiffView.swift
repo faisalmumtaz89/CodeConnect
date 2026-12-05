@@ -120,9 +120,7 @@ struct FileDiffView: View {
                 switch row {
                 case .header(let hunk, _): header(hunk)
                 case .line(let line, _):
-                    if expanded == nil || line.kind != .context || !line.text.isEmpty {
-                        DiffLine(line: line, digits: digits, inCard: expanded == nil)
-                    }
+                    DiffLine(line: line, digits: digits, inCard: expanded == nil)
                 case .folded(let count, let fold, _): foldedRow(count: count, fold: fold)
                 case .note(let text, _): quiet(text, mono: false)
                 }

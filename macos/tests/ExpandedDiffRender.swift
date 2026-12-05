@@ -26,6 +26,10 @@ struct ExpandedDiffRender {
         AppearanceStore.shared.configure(defaults: nil, systemIsDark: true)
         let blank = try render(middle: " ")
         var failures: [String] = []
+        let space = try render(middle: "  ")
+        if blank.pixelsHigh != space.pixelsHigh {
+            failures.append("Empty context line changed the patch height from \(space.pixelsHigh) to \(blank.pixelsHigh)")
+        }
         // The sign and code use the change color. Only the gutter has neutral text on the tinted row.
         for deletion in [true, false] {
             let rows = (0..<blank.pixelsHigh).filter { y in
