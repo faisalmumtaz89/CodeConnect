@@ -44,8 +44,8 @@ final class SessionShowAllUITests: XCTestCase {
             drag(timeline, fromY: 0.65, toY: 0.15)
         }
 
-        let showAll = app.buttons.matching(
-            NSPredicate(format: "label CONTAINS[c] %@", "show all 60 lines")).firstMatch
+        // The same output wraps to a different line count at each available width.
+        let showAll = timeline.buttons.matching(NSPredicate(format: "label MATCHES[c] 'show all [0-9]+ lines'")).firstMatch
         let lineOne = app.staticTexts.matching(
             NSPredicate(format: "label CONTAINS %@", "pass_01 ")).firstMatch
         let later = app.buttons.matching(

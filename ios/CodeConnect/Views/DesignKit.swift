@@ -172,21 +172,10 @@ extension View {
     ///
     /// Apply once, at the app's root. `UIUserInterfaceStyle = Dark` in
     /// Support/Info.plist covers the UIKit side.
-    @ViewBuilder
     func ccAppearance() -> some View {
-        let root = preferredColorScheme(.dark)
+        preferredColorScheme(.dark)
             .tint(CC.color.accent)
             .background(CC.color.bg.ignoresSafeArea())
-        // Our header and tabs are horizontal. Keep the system status bar on that axis too.
-        #if canImport(SwiftUI, _version: 8.0.85) // iOS 27.1 SDK
-            if #available(iOS 27.1, *) {
-                root.toolbarVerticalBehavior(.disabled)
-            } else {
-                root
-            }
-        #else
-            root
-        #endif
     }
 
     /// The navigation bar, expressed the way iOS 26 wants it.

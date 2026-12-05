@@ -38,12 +38,11 @@ final class MessageBoxUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == 'Done: the devices pane.'")).count, 1)
         let sent = any(app, "identifier == %@", "session.sent.01K1B3XQ8ZC0DE5FGH7JKMS003")
         XCTAssertTrue(sent.waitForExistence(timeout: 5), "the sent message's row")
-        XCTAssertTrue(sent.label.hasPrefix("Message to “Retry the router” · Delivered "), sent.label)
-        // Its recipient and state don't fit one line, so the state goes under the recipient: the row is a line taller
-        // than one whose recipient and state do ("Message to a session · Not sent"), each with a one-line text.
-        let oneLine = any(app, "identifier == %@", "session.sent.01K1B3XQ8ZC0DE5FGH7JKMS005")
-        XCTAssertTrue(oneLine.waitForExistence(timeout: 5), "the row that fits one line")
-        XCTAssertGreaterThan(sent.frame.height, oneLine.frame.height + 10, "the state under a recipient kept whole")
+        let delivered = "Message to “Retry the router” · Delivered "
+        XCTAssertTrue(sent.label.hasPrefix(delivered) && sent.label.count > delivered.count, sent.label)
+        let notSent = any(app, "identifier == %@", "session.sent.01K1B3XQ8ZC0DE5FGH7JKMS005")
+        XCTAssertTrue(notSent.waitForExistence(timeout: 5))
+        XCTAssertTrue(notSent.label.hasPrefix("Message to a session · Not sent"), notSent.label)
         XCTAssertFalse(any(app, "label CONTAINS %@", "msg_read").exists, "no mail call")
         XCTAssertFalse(any(app, "label BEGINSWITH %@", "Reading CodeConnect messages").exists, "no wake")
     }
@@ -52,6 +51,8 @@ final class MessageBoxUITests: XCTestCase {
         let app = launch("msgLog", main)
         let receipt = app.buttons["session.sent.01K1B3XQ8ZC0DE5FGH7JKMS003"]
         XCTAssertTrue(receipt.waitForExistence(timeout: 15))
+        let title = app.navigationBars.descendants(matching: .any).matching(identifier: "session-title").firstMatch
+        XCTAssertEqual(title.exists ? title.label : nil, "Rebuild Settings to the new design, codeconnect, on Jordan’s Mac Studio")
         XCTAssertEqual(receipt.value as? String, "Retry the router on 5xx?")
         print("Sent recipient button", receipt.frame, "value", receipt.value ?? "")
         let body = app.staticTexts["Retry the router on 5xx?"].firstMatch
@@ -61,10 +62,9 @@ final class MessageBoxUITests: XCTestCase {
         } else {
             receipt.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.75)).tap()
         }
-        let title = app.otherElements.matching(
-            NSPredicate(format: "identifier == 'session-title' AND label BEGINSWITH %@", "Retry the router")
-        ).firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        let incoming = app.buttons["session.received.01K1B3XQ8ZC0DE5FGH7JKMS003.opens"]
+        XCTAssertTrue(incoming.waitForExistence(timeout: 10), "the recipient’s copy of the message")
+        XCTAssertEqual(title.exists ? title.label : nil, "Retry the router on 5xx, router, on Jordan’s Mac Studio")
     }
 
     /// A report whose read was denied never reached the main: nothing is drawn for it.

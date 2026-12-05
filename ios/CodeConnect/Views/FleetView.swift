@@ -187,8 +187,8 @@ struct FleetView: View {
         }
     }
 
-    private func navigation(_ list: some View, _ screen: FleetScreen) -> some View {
-        list
+    @ViewBuilder private func navigation(_ list: some View, _ screen: FleetScreen) -> some View {
+        let home = list
             // Opaque `bg` *and* a hard scroll edge, welded together in the kit
             // because either one alone is a different wrong bar.
             .ccNavigationChrome()
@@ -199,6 +199,16 @@ struct FleetView: View {
                 destination(route).ccBackButton(to: RunListWords.sessions)
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { footer(screen) }
+        // Home’s custom header and tabs use the full width between horizontal system bars.
+        #if canImport(SwiftUI, _version: 8.0.85) // iOS 27.1 SDK
+            if #available(iOS 27.1, *) {
+                home.toolbarVerticalBehavior(.disabled)
+            } else {
+                home
+            }
+        #else
+            home
+        #endif
     }
 
     // One chat per session. A link that swaps the chat on top for
