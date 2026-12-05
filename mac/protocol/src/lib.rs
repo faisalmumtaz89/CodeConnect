@@ -1089,7 +1089,10 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     ([`rewind::SessionRewindState`]); [`ws::ClientMessage::History`] adds `skip_cut` so pages skip excised
 ///     spans cleanly while keeping the SQLite event log strictly append-only. A daemon below 77
 ///     sends none of these.
-pub const PROTOCOL_MINOR: u32 = 77;
+///
+///   * `78` — [`ws::ServerMessage::SessionTitle`]: a run's title written by an AI from its first message, pushed at
+///     once to each connection that has read the session list, and its [`event::SessionSummary`] `title` from then on.
+pub const PROTOCOL_MINOR: u32 = 78;
 
 #[cfg(test)]
 mod ledger_tests {

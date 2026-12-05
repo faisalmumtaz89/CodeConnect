@@ -30,4 +30,20 @@ final class RunTitleTests: XCTestCase {
         XCTAssertNil(untitled.title)
         XCTAssertEqual(row(untitled).title, "tmp")
     }
+
+    /// The title an AI wrote from a run's first message (minor 78) takes that message's place on screen at once, for
+    /// that run only; one for a run this computer does not list changes nothing.
+    @MainActor
+    func testAnAITitleTakesTheFirstLinesPlaceAtOnce() throws {
+        let model = AppModel(cache: EventCache())
+        model.connection.simulateConnectedForTesting()
+        let listed = try summary(title: true)
+        model.connection.injectForTesting(.sessions([listed]))
+        XCTAssertEqual(model.shownSummary(for: listed.sessionKey)?.title, "fix the tests")
+        let frame = #"{"type":"session_title","session_uid":"\#(listed.sessionUID)","title":"Test suite fixes"}"#
+        model.connection.injectForTesting(try JSONDecoder().decode(ServerMessage.self, from: Data(frame.utf8)))
+        XCTAssertEqual(model.shownSummary(for: listed.sessionKey)?.title, "Test suite fixes")
+        model.connection.injectForTesting(.sessionTitle(sessionUID: "a run not listed", title: "Elsewhere"))
+        XCTAssertEqual(model.shownSummary(for: listed.sessionKey)?.title, "Test suite fixes")
+    }
 }

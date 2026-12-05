@@ -396,6 +396,7 @@ where
     // request: an app too old to read the frame never asks, and an iPhone's warns of every frame it can't read.
     // Subscribed at that first request, so nothing older than its answer follows it.
     let mut accounts_pushed: Option<broadcast::Receiver<ServerMessage>> = None;
+    let mut titles_pushed: Option<broadcast::Receiver<ServerMessage>> = None;
     let mut watermarks: HashMap<String, u64> = HashMap::new();
     let mut authed = false;
     // Which device this connection belongs to, if any.
@@ -874,6 +875,11 @@ where
                     continue;
                 }
 
+                // A connection that has read the session list is told each title an AI writes from then on.
+                if titles_pushed.is_none() && matches!(parsed, ClientMessage::Sessions) {
+                    titles_pushed = Some(daemon.titles_tx.subscribe());
+                }
+
                 // Starting, the folder and project frames that choose where, and the
                 // folders' answers to "trust this folder?": any paired device, on any
                 // transport the listener admits, with the authority that saying and
@@ -1113,6 +1119,20 @@ where
                 match pushed {
                     Ok(listing) => send(&mut sink, &listing).await?,
                     // Those missed are older than the ones still queued, which follow.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                }
+            }
+
+            titled = async {
+                match titles_pushed.as_mut() {
+                    Some(titles) => titles.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match titled {
+                    Ok(title) => send(&mut sink, &title).await?,
+                    // A title missed is in the session list the app reads next.
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 }
@@ -6171,6 +6191,92 @@ mod tests {
         assert_eq!(reply["agents"][0]["signed_in"], true, "{reply}");
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// **A run's first message is titled by an AI, and the title reaches a connected app at once**: ccd files the
+    /// message with its first line as the run's title, asks Claude's small model (a stand-in) for a better one, keeps
+    /// it, and pushes `session_title` to the connection that read the list; the next list says it too.
+    ///
+    /// **Mutation:** subscribe no connection to titles, and the phone hears none.
+    #[tokio::test]
+    async fn a_first_messages_ai_title_reaches_a_connected_app_at_once() {
+        let _env = crate::ProcessEnvRead::take();
+        let dir =
+            std::env::temp_dir().join(format!("cc-ws-title-{}", protocol::uid::new().unwrap()));
+        let (claude, _) = crate::start_session::test_claude(&dir);
+        std::fs::write(
+            format!("{}.ask", claude.display()),
+            "Settings dark mode toggle\n",
+        )
+        .unwrap();
+        let codex = crate::start_session::test_codex(&claude);
+        let (server, _device) = live_server(protocol::config::Config {
+            claude_bin: Some(claude.display().to_string()),
+            codex_bin: Some(codex.display().to_string()),
+            ..Default::default()
+        })
+        .await;
+        let _ = server
+            .daemon
+            .relaunch_from
+            .set((dir.join("root"), Err("this test relaunches nothing".into())));
+        let (mut phone, _ack) = server
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        let list = serde_json::to_string(&ClientMessage::Sessions).unwrap();
+        phone.send(Message::Text(list.clone())).await.unwrap();
+        assert_eq!(next_json(&mut phone).await.unwrap()["type"], "sessions");
+
+        let uid = protocol::uid::new().unwrap();
+        let session = protocol::event::SessionKey::new(&uid, "cc-1");
+        let now = protocol::time::now_rfc3339();
+        let row = crate::store::SessionRow {
+            session_uid: uid.clone(),
+            session_id: "cc-1".into(),
+            cwd: "/tmp".into(),
+            claude_session_id: None,
+            transcript_path: None,
+            lifecycle: protocol::event::Lifecycle::Live,
+            created_at: now.clone(),
+            updated_at: now,
+            agent: protocol::agent::AgentKind::Claude,
+            codex_thread_id: None,
+        };
+        server.store.begin_run(&row, &uid, None, None).unwrap();
+        let mut first = protocol::event::PendingEvent::new(
+            &session,
+            EventKind::UserMessage,
+            serde_json::json!({"text": "Add a dark mode toggle to the settings page"}),
+            Source::Daemon,
+        );
+        first.source_event_id = Some("s1".into());
+        server.daemon.ingest(first).await.unwrap();
+
+        let titled = loop {
+            let frame = next_json(&mut phone)
+                .await
+                .expect("no title reached the phone");
+            if frame["type"] == "session_title" {
+                break frame;
+            }
+        };
+        assert_eq!(titled["session_uid"], uid.as_str());
+        assert_eq!(titled["title"], "Settings dark mode toggle");
+        phone.send(Message::Text(list)).await.unwrap();
+        let listed = loop {
+            let frame = next_json(&mut phone).await.unwrap();
+            if frame["type"] == "sessions" {
+                break frame;
+            }
+        };
+        let run = listed["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|run| run["session_uid"] == uid.as_str())
+            .cloned();
+        assert_eq!(run.unwrap()["title"], "Settings dark mode toggle");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **A machine-stats sample holds nothing up**: it is advertised, its answer

@@ -2096,7 +2096,7 @@ pub(crate) fn startable(
 /// Find the claude a start runs ([`claude_path`]) and ask it its version and its
 /// sign-in, each from the user's login shell in `environment`. Each is run itself,
 /// never through `codeconnect`. An error is the refusal's reason and its sentence.
-async fn claude_probe(
+pub(crate) async fn claude_probe(
     environment: &HashMap<OsString, OsString>,
     account: Option<&crate::accounts::AccountEnv>,
     claude_bin: Option<&str>,
@@ -3120,6 +3120,15 @@ pub(crate) async fn agent_output(
     mut command: tokio::process::Command,
     wait: std::time::Duration,
 ) -> Option<std::process::Output> {
+    child_output(crate::spawn::spawn(&mut command).ok()?, wait).await
+}
+
+/// The agent process `child` ([`agent_command`]) run to its end within `wait`, with what it printed; past `wait`, its
+/// group is ended and there is none.
+pub(crate) async fn child_output(
+    mut child: tokio::process::Child,
+    wait: std::time::Duration,
+) -> Option<std::process::Output> {
     async fn all<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>) -> Vec<u8> {
         let mut bytes = Vec::new();
         if let Some(mut pipe) = pipe {
@@ -3127,7 +3136,6 @@ pub(crate) async fn agent_output(
         }
         bytes
     }
-    let mut child = crate::spawn::spawn(&mut command).ok()?;
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let ran = tokio::time::timeout(wait, async {
         let (stdout, stderr) = tokio::join!(all(stdout), all(stderr));

@@ -877,9 +877,10 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     /// repository, before the first read, when there were more untracked files than the daemon lists at once, and
     /// from an older daemon.
     public internal(set) var diffStat: DiffStat?
-    /// The run's title (minor 63): the first line of the first message the person sent it through CodeConnect. `nil`
-    /// for a run with none yet (one started at its computer) and from an older daemon; read through `FleetRow.title`.
-    public let title: String?
+    /// The run's title (minor 63): the first line of the first message the person sent it through CodeConnect, until an
+    /// AI writes a better one from that message (minor 78, `ServerMessage.sessionTitle`). `nil` for a run with none yet
+    /// (one started at its computer) and from an older daemon; read through `FleetRow.title`.
+    public internal(set) var title: String?
     /// The run was archived (minor 67): it ended, and its worktree and local branch are gone, so it has no folder to
     /// pick up again. False from an older daemon.
     public let archived: Bool
@@ -3581,6 +3582,9 @@ extension CommandCatalogResult: Codable {
 public enum ServerMessage: Sendable {
     case helloAck(HelloAck)
     case sessions([SessionSummary])
+    /// The run `sessionUID`'s title an AI wrote from its first message (minor 78), in place of that message's first
+    /// line; the next list says it too.
+    case sessionTitle(sessionUID: String, title: String)
     case event(Event)
     /// The end of one `history` page, after its events (minor 23). `sessionID`
     /// and `requestID` are echoed as the phone sent them. `firstSeq` is the
@@ -3675,6 +3679,7 @@ extension ServerMessage: Decodable {
         case machineID = "machine_id"
         case machineHome = "machine_home"
         case sessions
+        case title
         case event
         case requestID = "request_id"
         case sessionID = "session_id"
@@ -3754,6 +3759,10 @@ extension ServerMessage: Decodable {
                     note: try c.decodeIfPresent(String.self, forKey: .note)))
         case "sessions":
             self = .sessions(try c.decode([SessionSummary].self, forKey: .sessions))
+        case "session_title":
+            self = .sessionTitle(
+                sessionUID: try c.decode(String.self, forKey: .sessionUID),
+                title: try c.decode(String.self, forKey: .title))
         case "event":
             self = .event(try c.decode(Event.self, forKey: .event))
         case "history_end":
