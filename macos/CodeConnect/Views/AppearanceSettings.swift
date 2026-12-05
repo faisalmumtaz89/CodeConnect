@@ -24,6 +24,41 @@ enum AppearancePreviewMode: String, CaseIterable, Equatable, Identifiable {
     }
 }
 
+/// Equal-width preview columns that wrap as the page narrows. Keep fractional row heights when the interface scales.
+private struct PreviewGrid: Layout {
+    let minimumWidth: CGFloat
+    let gap: CGFloat
+
+    private func columns(in width: CGFloat, count: Int) -> Int {
+        max(1, Int(min(CGFloat(count), (width + gap) / (minimumWidth + gap))))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let idealWidth = CGFloat(subviews.count) * (minimumWidth + gap) - gap
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? idealWidth
+        let columns = columns(in: width, count: subviews.count)
+        let cell = ProposedViewSize(width: (width + gap) / CGFloat(columns) - gap, height: nil)
+        let height = subviews.map { $0.sizeThatFits(cell).height }.max() ?? 0
+        let rows = (subviews.count + columns - 1) / columns
+        return CGSize(width: width, height: CGFloat(rows) * height + CGFloat(rows - 1) * Theme.size(16))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let columns = columns(in: bounds.width, count: subviews.count)
+        let stride = (bounds.width + gap) / CGFloat(columns)
+        let cell = ProposedViewSize(width: stride - gap, height: nil)
+        let rows = (subviews.count + columns - 1) / columns
+        let rowStride = (bounds.height + Theme.size(16)) / CGFloat(rows)
+        for (index, tile) in subviews.enumerated() {
+            let x = bounds.minX + CGFloat(index % columns) * stride + (stride - gap) / 2
+            let y = bounds.minY + CGFloat(index / columns) * rowStride
+            tile.place(at: CGPoint(x: x, y: y), anchor: .top, proposal: cell)
+        }
+    }
+}
+
 /// Settings › Appearance: Mode (System, Light, Dark), the theme (six built-ins, then custom themes, each a tiny window
 /// in its own colours), the start screen's background, interface size, reading text, and code font.
 struct AppearanceSettings: View {
@@ -100,7 +135,7 @@ struct AppearanceSettings: View {
             } else {
                 ScrollViewReader { reader in
                     ScrollView {
-                        SettingsColumn(title: "Appearance", intro: "How CodeConnect looks on this Mac.") {
+                        SettingsColumn(title: "Appearance", intro: "How CodeConnect looks on this Mac.", bottomInset: 90) {
                             modeGroup
                             themeGroup
                             startScreenGroup
@@ -253,7 +288,7 @@ struct AppearanceSettings: View {
             }
         } rows: {
             // Six to a row at the page's full width; fewer when the window is narrower, so no ring overlaps another.
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: MiniWindow.size.width + Theme.size(7)), spacing: 0)], spacing: Theme.size(16)) {
+            PreviewGrid(minimumWidth: MiniWindow.size.width + Theme.size(7), gap: 0) {
                 ForEach(themes) { theme in
                     let compatible = !isBrowsingSeparateSlots || theme.hasPalette(for: previewPolarity)
                     ThemeTile(
@@ -303,10 +338,7 @@ struct AppearanceSettings: View {
             line: "A background behind the input field, on the home screen only. Optional, and drawn in the theme’s own greys, so any one goes with any theme."
         ) {
             // Five to a row at the page's full width; fewer when the window is narrower, so none spills off the card.
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: StartPreview.size.width + Theme.size(7)), spacing: Theme.size(12), alignment: .leading)],
-                alignment: .leading, spacing: Theme.size(16)
-            ) {
+            PreviewGrid(minimumWidth: StartPreview.size.width + Theme.size(7), gap: Theme.size(12)) {
                 ForEach(StartAnimationStyle.allCases) { style in
                     let chosen = start.style == style
                     let id = "settings.appearance.start.\(style.rawValue)"
@@ -322,7 +354,7 @@ struct AppearanceSettings: View {
                             }
                             HStack(spacing: Theme.size(6)) {
                                 Text(style.label)
-                                    .font(Theme.ui(13))
+                                    .font(Theme.ui(13)).modifier(SettingsLineBox(fontSize: 13))
                                     .foregroundStyle(chosen ? Theme.text : Theme.text2)
                                 Spacer(minLength: 0)
                                 if chosen {
@@ -1049,7 +1081,7 @@ struct ThemeTile: View {
                     MiniWindow(palette: palette)
                 }
                 Text(theme.name.displaySafe)
-                    .font(Theme.ui(12.5))
+                    .font(Theme.ui(12.5)).modifier(SettingsLineBox(fontSize: 12.5))
                     .foregroundStyle(chosen ? Theme.text : Theme.text2)
                     .fadingLine()
                     .frame(maxWidth: MiniWindow.size.width + Theme.size(7))

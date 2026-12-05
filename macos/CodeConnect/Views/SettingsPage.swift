@@ -133,6 +133,19 @@ enum SettingsNavigationTarget: Equatable {
     case close
 }
 
+/// Inter's line box, with the ascent and descent each rounded to the display's pixel grid at the chosen interface size.
+struct SettingsLineBox: ViewModifier {
+    let fontSize: CGFloat
+    @Environment(\.displayScale) private var displayScale
+
+    func body(content: Content) -> some View {
+        let font = Theme.uiFont(fontSize)
+        let ascent = (font.ascender * displayScale).rounded()
+        let descent = (-font.descender * displayScale).rounded()
+        return content.lineHeight(.exact(points: (ascent + descent) / displayScale))
+    }
+}
+
 /// The section chosen, in its page column (`SettingsColumn`). Appearance manages its own scroll container so the
 /// Theme Editor can pin its live preview stage above scrolling color rows.
 struct SettingsPage: View {
@@ -172,6 +185,7 @@ struct SettingsPage: View {
 struct SettingsColumn<Content: View>: View {
     let title: String
     var intro: String? = nil
+    var bottomInset: CGFloat = 60
     @ViewBuilder let content: Content
 
     static var width: CGFloat { Theme.size(720) }
@@ -180,11 +194,11 @@ struct SettingsColumn<Content: View>: View {
         VStack(alignment: .leading, spacing: Theme.size(36)) {
             VStack(alignment: .leading, spacing: Theme.size(8)) {
                 Text(title).font(Theme.ui(22, .medium)).tracking(Theme.size(-0.22)).foregroundStyle(Theme.text)
-                    .lineHeight(.exact(points: Theme.size(27)))
+                    .modifier(SettingsLineBox(fontSize: 22))
                     .accessibilityAddTraits(.isHeader)
                 if let intro {
                     Text(intro).font(Theme.ui(14)).foregroundStyle(Theme.text3)
-                        .lineHeight(.exact(points: Theme.size(17))).fixedSize(horizontal: false, vertical: true)
+                        .modifier(SettingsLineBox(fontSize: 14)).fixedSize(horizontal: false, vertical: true)
                 }
             }
             content
@@ -192,7 +206,7 @@ struct SettingsColumn<Content: View>: View {
         .frame(maxWidth: Self.width, alignment: .leading)
         .padding(.horizontal, Theme.size(32))
         .padding(.top, Theme.size(64))
-        .padding(.bottom, Theme.size(60))
+        .padding(.bottom, Theme.size(bottomInset))
         .frame(maxWidth: .infinity)
     }
 }
@@ -213,12 +227,12 @@ struct SettingsGroup<Accessory: View, Rows: View>: View {
                     VStack(alignment: .leading, spacing: Theme.size(4)) {
                         if let title {
                             Text(title).font(Theme.ui(14, .medium)).foregroundStyle(Theme.text)
-                                .lineHeight(.exact(points: Theme.size(17)))
+                                .modifier(SettingsLineBox(fontSize: 14))
                                 .accessibilityAddTraits(.isHeader)
                         }
                         if let line {
                             Text(line).font(Theme.ui(13)).foregroundStyle(Theme.text3)
-                                .lineHeight(.exact(points: Theme.size(15.5)))
+                                .modifier(SettingsLineBox(fontSize: 13))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -247,7 +261,10 @@ struct SettingsCard<Rows: View>: View {
         VStack(spacing: 0) {
             Group(subviews: rows) { subviews in
                 ForEach(Array(subviews.enumerated()), id: \.offset) { index, subview in
-                    if index > 0 { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, Theme.size(16)) }
+                    if index > 0 {
+                        Rectangle().fill(Theme.hairline).frame(height: 1)
+                            .frame(height: Theme.size(1)).padding(.horizontal, Theme.size(16))
+                    }
                     subview
                 }
             }
