@@ -29,7 +29,7 @@ import SwiftUI
     func items(file: UnifiedDiff.FileDiff, hunk: UnifiedDiff.Hunk, id: String) -> [RowMenu.Item] {
         let hunkID = Self.id(file: file, hunk: hunk)
         var items: [RowMenu.Item] = []
-        if comments {
+        if comments && !file.pathIsAmbiguous {
             items.append(RowMenu.Item(
                 id: "\(id).comment", title: "Comment to \(agent)", symbol: PanelSymbol.comment, destructive: false
             ) { [self] in

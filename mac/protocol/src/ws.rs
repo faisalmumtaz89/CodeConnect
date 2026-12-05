@@ -279,6 +279,8 @@ pub enum ClientMessage {
         /// so only of a daemon whose [`RunGit`] carried `from_base`. False: against `HEAD`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         from_base: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        byte_paths: bool,
     },
     /// **A run's repository as its Changes panel shows it** (minor 58, `changes`), answered
     /// with one [`ServerMessage::RunGit`]: branch, head, base, the changed files' lines, how
@@ -852,6 +854,9 @@ pub enum ServerMessage {
         /// not list them, outside a repository, and from an older daemon.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         files: Option<Vec<DiffFile>>,
+        /// This response used byte-aware path handling, even if every name was UTF-8.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        byte_paths: bool,
         /// `files` stops short of the tree's changes: more than [`MAX_DIFF_FILES`], more
         /// untracked names than the daemon lists at once, or more than one message carries.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1487,6 +1492,8 @@ pub struct DiffFile {
     /// Where a renamed or copied file came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byte_path: Option<BytePath>,
     pub status: DiffFileStatus,
     /// Lines added and removed, as `git diff --numstat` counts them; an untracked file's
     /// every line is added. Absent for a binary file, for an untracked one that is not a
@@ -1497,6 +1504,17 @@ pub struct DiffFile {
     pub removed: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub binary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BytePath {
+    /// Standard base64 of the exact repository-relative pathname bytes.
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_key: Option<String>,
+    /// This file's captured patch, with readable path labels. None if not captured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
 }
 
 /// What happened to a [`DiffFile`], from git's own status letter.
@@ -3347,9 +3365,13 @@ mod tests {
             crate::PROTOCOL_MINOR >= 78,
             "a run's AI-written title (`session_title`) is minor 78"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 79,
+            "exact Git path identity (`byte_paths` on `get_diff`) is minor 79"
+        );
         // The equality is the point: every bump has to come here and say what it
         // added, so the list above stays a record rather than a guess.
-        assert_eq!(crate::PROTOCOL_MINOR, 78);
+        assert_eq!(crate::PROTOCOL_MINOR, 79);
     }
 
     /// **The tags, pinned on this side too.**
@@ -5240,7 +5262,11 @@ mod tests {
             ClientMessage::GetDiff {
                 session_id,
                 from_base,
-            } => assert_eq!((session_id.as_str(), from_base), ("cc-1", false)),
+                byte_paths,
+            } => assert_eq!(
+                (session_id.as_str(), from_base, byte_paths),
+                ("cc-1", false, false)
+            ),
             other => panic!("wrong message: {other:?}"),
         }
 
@@ -5251,12 +5277,14 @@ mod tests {
             captured_at: "2026-07-31T10:00:00.000Z".into(),
             note: None,
             files: None,
+            byte_paths: false,
             files_truncated: false,
         };
         let encoded = serde_json::to_string(&reply).unwrap();
         assert!(encoded.contains("\"type\":\"diff\""), "{encoded}");
         assert!(!encoded.contains("note"), "an absent note must not be sent");
         assert!(!encoded.contains("files"), "{encoded}");
+        assert!(!encoded.contains("byte_paths"), "{encoded}");
         match serde_json::from_str(&encoded).unwrap() {
             ServerMessage::Diff {
                 files,
@@ -5279,6 +5307,7 @@ mod tests {
             DiffFile {
                 path: "b.txt".into(),
                 old_path: Some("a.txt".into()),
+                byte_path: None,
                 status: DiffFileStatus::Renamed,
                 added: Some(0),
                 removed: Some(0),
@@ -5287,6 +5316,7 @@ mod tests {
             DiffFile {
                 path: "img.png".into(),
                 old_path: None,
+                byte_path: None,
                 status: DiffFileStatus::TypeChanged,
                 added: None,
                 removed: None,
@@ -5300,6 +5330,7 @@ mod tests {
             captured_at: "t".into(),
             note: None,
             files: Some(files),
+            byte_paths: true,
             files_truncated: true,
         };
         let encoded = serde_json::to_value(&reply).unwrap();
@@ -5311,6 +5342,7 @@ mod tests {
             ])
         );
         assert_eq!(encoded["files_truncated"], true);
+        assert_eq!(encoded["byte_paths"], true);
         let decoded: ServerMessage = serde_json::from_value(encoded.clone()).unwrap();
         assert_eq!(serde_json::to_value(&decoded).unwrap(), encoded);
     }
@@ -5502,6 +5534,7 @@ mod tests {
             captured_at: "t".into(),
             note: Some("not a git repository".into()),
             files: None,
+            byte_paths: false,
             files_truncated: false,
         })
         .unwrap();

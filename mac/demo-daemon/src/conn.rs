@@ -446,7 +446,7 @@ where
             // waiter on the string it chose, uid or name.
             send(sink, &ServerMessage::SendTextResult { session_id, result }).await?;
         }
-        ClientMessage::GetDiff { session_id, .. } => match fleet.resolve(&session_id) {
+        ClientMessage::GetDiff { session_id, byte_paths, .. } => match fleet.resolve(&session_id) {
             Some(_) => {
                 send(
                     sink,
@@ -457,6 +457,7 @@ where
                         captured_at: protocol::time::now_rfc3339(),
                         note: None,
                         files: None,
+                        byte_paths,
                         files_truncated: false,
                     },
                 )

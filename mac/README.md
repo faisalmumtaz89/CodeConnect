@@ -1317,7 +1317,7 @@ to probe credentials.
   `SendTextResult` gains `duplicate` and `indeterminate`, neither of which can
   reach a client that did not send a `request_id`.
 
-* **`get_diff{session_id, from_base?}`** → `diff{session_id, unified, truncated, captured_at, note, files?, files_truncated?}`.
+* **`get_diff{session_id, from_base?, byte_paths?}`** → `diff{session_id, unified, truncated, captured_at, note, files?, files_truncated?, byte_paths?}`.
   `git -C <session cwd> diff HEAD` plus a listing of untracked file names, capped
   at 512KB. From `>= 53`, `files` lists every changed file from the repository's
   top, with its status and lines (an untracked file's from the file itself, regular
@@ -1330,6 +1330,21 @@ to probe credentials.
   for the request) instead of `HEAD`, so a branch's committed work is in the diff
   and `files` too; with no base or merge-base it compares with `HEAD` and `note`
   says so. A client sends it only to a daemon whose `run_git` carried `from_base`.
+
+  From minor 79, `byte_paths: true` includes a file whose current or former name
+  is not UTF-8. Its `path` and `old_path` are display labels: an exceptional name
+  starts with `./$'`, with its non-UTF-8 bytes in octal, so it cannot be mistaken
+  for a normalized Git pathname with literal escapes. These labels are for people,
+  not for evaluating in a shell or accessing a file. `byte_path.key`
+  and the optional `old_key` are the exact repository-relative bytes in standard
+  base64. Its captured block, if any, is in `byte_path.patch` instead of
+  `unified`. The response acknowledges the opt-in with `byte_paths: true`, even
+  when all filenames are UTF-8. Without this acknowledgement, a client cannot
+  assume an incomplete capture preserved the distinction between an invalid byte
+  and a literal replacement character. No path from the response is accepted as
+  a diff request. Without the opt-in, the daemon omits those rows and blocks
+  rather than linking to a different file; ordinary UTF-8 files retain their
+  existing representation.
 
   The cap is applied **at the read**, not after it. `Command::output()` reads a
   child to EOF into memory and only then lets the caller trim, so the cap bounded

@@ -977,6 +977,7 @@ struct DiffDocumentView: View {
                     CCDiffFileChip(file: file, maxWidth: maxWidth) {
                         scrollTarget = file.id
                     }
+                    .disabled(file.pathIsAmbiguous)
                 }
             }
             .padding(.horizontal, CC.space.md)
@@ -1156,7 +1157,7 @@ struct DiffDocumentView: View {
             CCHunkHeader(
                 header: hunk.header, fontSize: metrics.fontSize,
                 actions: CCHunkActions(
-                    comment: { comment = DiffCommentTarget(file: file, hunk: hunk) },
+                    comment: file.pathIsAmbiguous ? nil : { comment = DiffCommentTarget(file: file, hunk: hunk) },
                     copyHunk: { CCPasteboard.copy(hunk.text) },
                     copyPath: { CCPasteboard.copy(file.displayPath) }))
 
@@ -1190,7 +1191,7 @@ struct DiffDocumentView: View {
         }
         .ccSurface(.surface, radius: CC.radius.md)
         .accessibilityAction(named: "Comment to agent") {
-            comment = DiffCommentTarget(file: file, hunk: hunk)
+            if !file.pathIsAmbiguous { comment = DiffCommentTarget(file: file, hunk: hunk) }
         }
     }
 

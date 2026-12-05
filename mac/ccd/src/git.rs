@@ -11,10 +11,13 @@
 //! not look the same on the phone — an empty screen with no explanation is the
 //! failure mode this exists to avoid.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
 
 /// launchd gives the daemon no PATH, so git is looked for where it lives.
 const GIT_CANDIDATES: &[&str] = &[SHIM_GIT, "/opt/homebrew/bin/git", "/usr/local/bin/git"];
@@ -1545,11 +1548,13 @@ async fn files(git: &Path, cwd: &str, against: Option<&str>, timeout: Duration) 
     };
     let mut args = diff_args(None);
     args.extend(["--no-relative", "-z", "--raw", "--numstat", against]);
-    let tracked = run(git, cwd, &args, timeout, LISTING_CAP).await.ok()?;
-    let untracked = run(git, cwd, UNTRACKED_ARGS, timeout, LISTING_CAP)
+    let tracked = run_bytes(git, cwd, &args, timeout, LISTING_CAP)
         .await
         .ok()?;
-    let top = run(
+    let untracked = run_bytes(git, cwd, UNTRACKED_ARGS, timeout, LISTING_CAP)
+        .await
+        .ok()?;
+    let top = run_bytes(
         git,
         cwd,
         &["rev-parse", "--show-toplevel"],
@@ -1561,13 +1566,12 @@ async fn files(git: &Path, cwd: &str, against: Option<&str>, timeout: Duration) 
     if !tracked.ok || tracked.stdout_truncated || !untracked.ok || !top.ok || top.stdout_truncated {
         return None;
     }
-    let top = PathBuf::from(top.stdout.trim_end_matches('\n'));
-    let mut names: Vec<String> = untracked.stdout.split('\0').map(String::from).collect();
-    // The last name is whole only when the listing ended with its NUL: a cut one is dropped.
-    names.pop();
-    let (new_files, uncounted) = tokio::task::spawn_blocking(move || count_untracked(&top, names))
-        .await
-        .ok()?;
+    let (new_files, uncounted) = tokio::task::spawn_blocking(move || {
+        let top = OsStr::from_bytes(top.stdout.strip_suffix(b"\n").unwrap_or(&top.stdout));
+        count_untracked(Path::new(top), &untracked.stdout)
+    })
+    .await
+    .ok()?;
     let mut files = parse_raw_numstat(&tracked.stdout);
     files.extend(new_files);
     Some(Files {
@@ -1580,76 +1584,67 @@ async fn files(git: &Path, cwd: &str, against: Option<&str>, timeout: Duration) 
 /// `git diff -z --raw --numstat`: every file's raw entry (`:modes shas status`, then its
 /// path, or a rename's or copy's two), then every file's counts (`added\tremoved\tpath`, or
 /// for two paths an empty third column followed by both). A binary file counts `-`.
-fn parse_raw_numstat(listing: &str) -> Vec<protocol::ws::DiffFile> {
+fn parse_raw_numstat(listing: &[u8]) -> Vec<protocol::ws::DiffFile> {
     use protocol::ws::{DiffFile, DiffFileStatus};
-    let tokens: Vec<&str> = listing.split('\0').collect();
+    let mut tokens = listing.split(|&b| b == 0).peekable();
     let mut entries = Vec::new();
-    let mut at = 0;
-    while let Some(header) = tokens.get(at).filter(|token| token.starts_with(':')) {
+    while let Some(header) = tokens.next_if(|token| token.starts_with(b":")) {
         let letter = header
-            .rsplit(' ')
+            .rsplit(|&b| b == b' ')
             .next()
-            .and_then(|code| code.chars().next());
+            .and_then(|code| code.first());
         let status = match letter {
-            Some('A') => DiffFileStatus::Added,
-            Some('D') => DiffFileStatus::Deleted,
-            Some('R') => DiffFileStatus::Renamed,
-            Some('C') => DiffFileStatus::Copied,
-            Some('T') => DiffFileStatus::TypeChanged,
+            Some(b'A') => DiffFileStatus::Added,
+            Some(b'D') => DiffFileStatus::Deleted,
+            Some(b'R') => DiffFileStatus::Renamed,
+            Some(b'C') => DiffFileStatus::Copied,
+            Some(b'T') => DiffFileStatus::TypeChanged,
             _ => DiffFileStatus::Modified,
         };
-        let paths = if matches!(letter, Some('R' | 'C')) {
-            2
-        } else {
-            1
-        };
-        let named: Vec<&str> = tokens.iter().skip(at + 1).take(paths).copied().collect();
-        if named.len() < paths {
+        let Some(first) = tokens.next() else {
             break;
-        }
-        at += 1 + paths;
-        let (old_path, path) = match named.as_slice() {
-            [old, new] => (Some(old.to_string()), new.to_string()),
-            [path] => (None, path.to_string()),
-            _ => break,
+        };
+        let (old_path, path) = if matches!(letter, Some(b'R' | b'C')) {
+            let Some(new) = tokens.next() else { break };
+            (Some(first), new)
+        } else {
+            (None, first)
         };
         entries.push((path, old_path, status));
     }
     let mut counts = std::collections::HashMap::new();
-    while let Some(token) = tokens.get(at) {
-        let mut columns = token.splitn(3, '\t');
+    while let Some(token) = tokens.next() {
+        let mut columns = token.splitn(3, |&b| b == b'\t');
         let (Some(added), Some(removed), Some(path)) =
             (columns.next(), columns.next(), columns.next())
         else {
-            at += 1;
             continue;
         };
         let path = if path.is_empty() {
-            at += 2;
-            tokens.get(at).copied().unwrap_or_default()
+            let Some(new) = tokens.nth(1) else { break };
+            new
         } else {
             path
         };
-        at += 1;
         counts.insert(
             path,
             (
-                added.parse::<u64>().ok(),
-                removed.parse::<u64>().ok(),
-                added == "-",
+                std::str::from_utf8(added).ok().and_then(|n| n.parse().ok()),
+                std::str::from_utf8(removed)
+                    .ok()
+                    .and_then(|n| n.parse().ok()),
+                added == b"-",
             ),
         );
     }
     entries
         .into_iter()
         .map(|(path, old_path, status)| {
-            let (added, removed, binary) = counts
-                .get(path.as_str())
-                .copied()
-                .unwrap_or((None, None, false));
+            let (added, removed, binary) = counts.get(path).copied().unwrap_or((None, None, false));
             DiffFile {
-                path,
-                old_path,
+                path: display_path(path),
+                old_path: old_path.map(display_path),
+                byte_path: byte_path(path, old_path),
                 status,
                 added,
                 removed,
@@ -1667,7 +1662,7 @@ fn parse_raw_numstat(listing: &str) -> Vec<protocol::ws::DiffFile> {
 /// Every byte read counts against [`UNTRACKED_READ_BUDGET`]: a file larger than what is left
 /// of it is not opened, and it and a file that cannot be read have no count; later files
 /// still may.
-fn count_untracked(top: &Path, names: Vec<String>) -> (Vec<protocol::ws::DiffFile>, bool) {
+fn count_untracked(top: &Path, listing: &[u8]) -> (Vec<protocol::ws::DiffFile>, bool) {
     use std::io::Read;
     let mut budget = UNTRACKED_READ_BUDGET;
     // `None` for a regular file left uncounted, else its lines (none for one that is not a
@@ -1706,15 +1701,19 @@ fn count_untracked(top: &Path, names: Vec<String>) -> (Vec<protocol::ws::DiffFil
         Some((Some(breaks + unended), false))
     };
     let mut uncounted = false;
-    let mut files = Vec::with_capacity(names.len());
-    for path in names {
-        let (added, binary) = lines_of(&top.join(&path)).unwrap_or_else(|| {
+    let mut files = Vec::new();
+    for name in listing.split_inclusive(|&b| b == 0) {
+        let Some(path) = name.strip_suffix(b"\0") else {
+            break;
+        };
+        let (added, binary) = lines_of(&top.join(OsStr::from_bytes(path))).unwrap_or_else(|| {
             uncounted = true;
             (None, false)
         });
         files.push(protocol::ws::DiffFile {
-            path,
+            path: display_path(path),
             old_path: None,
+            byte_path: byte_path(path, None),
             status: protocol::ws::DiffFileStatus::Untracked,
             added,
             removed: added.map(|_| 0),
@@ -1722,6 +1721,42 @@ fn count_untracked(top: &Path, names: Vec<String>) -> (Vec<protocol::ws::DiffFil
         });
     }
     (files, uncounted)
+}
+
+fn display_path(path: &[u8]) -> String {
+    if let Ok(name) = std::str::from_utf8(path) {
+        return name.to_owned();
+    }
+    use std::fmt::Write;
+    let mut name = String::from("./$'");
+    for chunk in path.utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            match ch {
+                '\'' | '\\' => {
+                    name.push('\\');
+                    name.push(ch);
+                }
+                c if c.is_ascii_control() => {
+                    write!(name, "\\{:03o}", c as u8).unwrap();
+                }
+                c => name.push(c),
+            }
+        }
+        for octet in chunk.invalid() {
+            write!(name, "\\{octet:03o}").unwrap();
+        }
+    }
+    name.push('\'');
+    name
+}
+
+fn byte_path(path: &[u8], old: Option<&[u8]>) -> Option<protocol::ws::BytePath> {
+    (std::str::from_utf8(path).is_err() || old.is_some_and(|p| std::str::from_utf8(p).is_err()))
+        .then(|| protocol::ws::BytePath {
+            key: STANDARD.encode(path),
+            old_key: old.map(|p| STANDARD.encode(p)),
+            patch: None,
+        })
 }
 
 /// Ceiling for a listing of worktrees or branch names.
@@ -2119,10 +2154,10 @@ async fn collect_inner(
     // The untracked names and the file list are read while the diff is. Each answer is taken in
     // the order of the reads that need it, so a failure is answered once the reads before it
     // have answered, and the reads still running are dropped with their git children.
-    let tracked = run(&git, cwd, &tracked_args, timeout, diff_cap);
+    let tracked = run_bytes(&git, cwd, &tracked_args, timeout, diff_cap);
     let rest = async {
         futures_util::future::try_join(
-            run(
+            run_bytes(
                 &git,
                 cwd,
                 &[
@@ -2163,13 +2198,45 @@ async fn collect_inner(
         None => rest.await,
     }?;
 
-    let mut unified = tracked.stdout;
+    let files_truncated = listed.as_ref().is_some_and(|listed| {
+        listed.truncated || listed.files.len() > protocol::ws::MAX_DIFF_FILES
+    });
+    let mut files = listed.map(|listed| listed.files);
+    let bytes = &tracked.stdout;
+    let exceptional = files
+        .iter()
+        .flatten()
+        .any(|f| f.byte_path.is_some() && f.status != protocol::ws::DiffFileStatus::Untracked);
+    let (mut unified, mut omitted) = match std::str::from_utf8(bytes) {
+        Ok(text) if !exceptional => (text.to_owned(), false),
+        _ => {
+            let prefix = if exceptional {
+                patch_prefix(&git, cwd, timeout).await
+            } else {
+                None
+            };
+            split_byte_patches(
+                bytes,
+                files.as_deref_mut().unwrap_or_default(),
+                prefix.as_deref(),
+            )
+        }
+    };
+    if let Some(files) = files.as_mut() {
+        omitted |= files.iter().skip(protocol::ws::MAX_DIFF_FILES).any(|file| {
+            file.byte_path
+                .as_ref()
+                .is_some_and(|key| key.patch.is_some())
+        });
+        files.truncate(protocol::ws::MAX_DIFF_FILES);
+    }
     if untracked.ok {
         // Names only. Their contents are not diff output, and a phone rendering
         // a unified diff would have nowhere sensible to put a whole new file.
         let names: Vec<&str> = untracked
             .stdout
-            .lines()
+            .split(|&c| c == b'\n')
+            .filter_map(|line| std::str::from_utf8(line).ok())
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .collect();
@@ -2192,21 +2259,23 @@ async fn collect_inner(
     // Either the child produced more than we were willing to read, or the
     // assembled text is over `max_bytes`. Both are the same fact to a client:
     // what it is looking at is incomplete.
-    let truncated =
-        tracked.stdout_truncated || untracked.stdout_truncated || unified.len() > max_bytes;
-    if unified.len() > max_bytes {
-        truncate_on_char_boundary(&mut unified, max_bytes);
+    let mut truncated = omitted
+        || tracked.stdout_truncated
+        || untracked.stdout_truncated
+        || unified.len() > max_bytes;
+    truncate_on_char_boundary(&mut unified, max_bytes);
+    let mut room = max_bytes - unified.len();
+    for patch in files
+        .iter_mut()
+        .flatten()
+        .filter_map(|f| f.byte_path.as_mut()?.patch.as_mut())
+    {
+        truncated |= patch.len() > room;
+        truncate_on_char_boundary(patch, room);
+        room -= patch.len();
     }
     if truncated {
         unified.push_str("\nDiff truncated by CodeConnect\n");
-    }
-
-    let files_truncated = listed.as_ref().is_some_and(|listed| {
-        listed.truncated || listed.files.len() > protocol::ws::MAX_DIFF_FILES
-    });
-    let mut files = listed.map(|listed| listed.files);
-    if let Some(files) = files.as_mut() {
-        files.truncate(protocol::ws::MAX_DIFF_FILES);
     }
 
     Ok(Diff {
@@ -2216,6 +2285,163 @@ async fn collect_inner(
         files,
         files_truncated,
     })
+}
+
+async fn patch_prefix(git: &Path, cwd: &str, timeout: Duration) -> Option<Vec<u8>> {
+    let relative = run(
+        git,
+        cwd,
+        &["config", "--type=bool", "--get", "diff.relative"],
+        timeout,
+        PROBE_CAP,
+    )
+    .await
+    .ok()?;
+    if relative.code == Some(1) || (relative.ok && relative.stdout.trim() == "false") {
+        return Some(Vec::new());
+    }
+    if !relative.ok || relative.stdout.trim() != "true" {
+        return None;
+    }
+    let prefix = run_bytes(
+        git,
+        cwd,
+        &["rev-parse", "--show-prefix"],
+        timeout,
+        PROBE_CAP,
+    )
+    .await
+    .ok()?;
+    (prefix.ok && !prefix.stdout_truncated).then(|| {
+        prefix
+            .stdout
+            .strip_suffix(b"\n")
+            .unwrap_or(&prefix.stdout)
+            .to_vec()
+    })
+}
+
+fn git_header_path(prefix: &[u8], path: &[u8]) -> Vec<u8> {
+    if !path
+        .iter()
+        .any(|b| b.is_ascii_control() || matches!(b, b'"' | b'\\'))
+    {
+        return [prefix, path].concat();
+    }
+    let mut out = [b"\"".as_slice(), prefix].concat();
+    for &byte in path {
+        let escape = match byte {
+            7 => b'a',
+            8 => b'b',
+            9 => b't',
+            10 => b'n',
+            11 => b'v',
+            12 => b'f',
+            13 => b'r',
+            b'"' | b'\\' => byte,
+            c if c.is_ascii_control() => {
+                out.extend([
+                    b'\\',
+                    b'0' + (c >> 6),
+                    b'0' + ((c >> 3) & 7),
+                    b'0' + (c & 7),
+                ]);
+                continue;
+            }
+            c => {
+                out.push(c);
+                continue;
+            }
+        };
+        out.extend([b'\\', escape]);
+    }
+    out.push(b'"');
+    out
+}
+
+fn split_byte_patches(
+    bytes: &[u8],
+    files: &mut [protocol::ws::DiffFile],
+    prefix: Option<&[u8]>,
+) -> (String, bool) {
+    let mut headers = std::collections::HashMap::new();
+    for (i, file) in files.iter().enumerate() {
+        let (Some(key), Some(prefix)) = (&file.byte_path, prefix) else {
+            continue;
+        };
+        if file.status == protocol::ws::DiffFileStatus::Untracked {
+            continue;
+        }
+        let path = STANDARD
+            .decode(&key.key)
+            .expect("daemon-generated byte key");
+        let old = key
+            .old_key
+            .as_ref()
+            .map(|p| STANDARD.decode(p).expect("daemon-generated byte key"));
+        let new = path.strip_prefix(prefix);
+        let old = old.as_deref().unwrap_or(&path).strip_prefix(prefix);
+        if file.status == protocol::ws::DiffFileStatus::Copied && new.is_none() {
+            continue;
+        }
+        let (Some(src), Some(dst)) = (old.or(new), new.or(old)) else {
+            continue;
+        };
+        let header = [
+            b"diff --git ".as_slice(),
+            &git_header_path(b"a/", src),
+            b" ",
+            &git_header_path(b"b/", dst),
+        ]
+        .concat();
+        headers
+            .entry(header)
+            .and_modify(|v| *v = None)
+            .or_insert(Some(i));
+    }
+    let mut ordinary = String::new();
+    let mut omitted = false;
+    let mut current = Some(None);
+    let mut in_header = true;
+    for line in bytes.split_inclusive(|&c| c == b'\n') {
+        if line.starts_with(b"diff --git ") {
+            in_header = true;
+            current = match headers.get(line.strip_suffix(b"\n").unwrap_or(line)) {
+                Some(Some(index)) => Some(Some(*index)),
+                None if std::str::from_utf8(line).is_ok() => Some(None),
+                _ => {
+                    omitted = true;
+                    None
+                }
+            };
+        } else if line.starts_with(b"@@") {
+            in_header = false;
+        }
+        match current {
+            Some(None) => ordinary.push_str(&String::from_utf8_lossy(line)),
+            Some(Some(i)) => {
+                let patch = files[i]
+                    .byte_path
+                    .as_mut()
+                    .unwrap()
+                    .patch
+                    .get_or_insert_with(String::new);
+                if in_header {
+                    use std::fmt::Write;
+                    for chunk in line.utf8_chunks() {
+                        patch.push_str(chunk.valid());
+                        for octet in chunk.invalid() {
+                            write!(patch, "\\{octet:03o}").unwrap();
+                        }
+                    }
+                } else {
+                    patch.push_str(&String::from_utf8_lossy(line));
+                }
+            }
+            None => {}
+        }
+    }
+    (ordinary, omitted)
 }
 
 /// The diff invocation, with every hook that could run somebody else's code
@@ -2306,14 +2532,26 @@ where
 }
 
 #[derive(Debug)]
-pub(crate) struct Output {
+pub(crate) struct Output<T = String> {
     pub(crate) ok: bool,
-    pub(crate) stdout: String,
+    pub(crate) stdout: T,
     pub(crate) stderr: String,
     /// The child produced more than the cap and was stopped.
     pub(crate) stdout_truncated: bool,
     /// Its exit code; `None` when it was stopped (at the cap, or by a signal).
     pub(crate) code: Option<i32>,
+}
+
+impl Output<Vec<u8>> {
+    fn into_text(self) -> Output {
+        Output {
+            stdout: String::from_utf8_lossy(&self.stdout).into_owned(),
+            ok: self.ok,
+            stderr: self.stderr,
+            stdout_truncated: self.stdout_truncated,
+            code: self.code,
+        }
+    }
 }
 
 /// Run `command`, any short read-only child of ccd's (`gh`), as [`run`] runs git's: bounded
@@ -2324,7 +2562,9 @@ pub(crate) async fn run_program(
     timeout: Duration,
     stdout_cap: usize,
 ) -> Result<Output> {
-    run_child(command, label, timeout, stdout_cap, false).await
+    run_child(command, label, timeout, stdout_cap, false)
+        .await
+        .map(Output::into_text)
 }
 
 /// Run one git subcommand against `cwd`, bounded in time **and in bytes**.
@@ -2354,6 +2594,18 @@ async fn run(
     timeout: Duration,
     stdout_cap: usize,
 ) -> Result<Output> {
+    run_bytes(git, cwd, args, timeout, stdout_cap)
+        .await
+        .map(Output::into_text)
+}
+
+async fn run_bytes(
+    git: &Path,
+    cwd: &str,
+    args: &[&str],
+    timeout: Duration,
+    stdout_cap: usize,
+) -> Result<Output<Vec<u8>>> {
     let mut command = tokio::process::Command::new(git);
     command.arg("-C").arg(cwd).args(args);
     run_child(command, args, timeout, stdout_cap, false).await
@@ -2395,7 +2647,9 @@ async fn run_write(
     let mut argv: Vec<&OsStr> = vec![git.as_os_str(), OsStr::new("-C"), OsStr::new(cwd)];
     argv.extend(args.iter().map(OsStr::new));
     let command = crate::start_session::login_shell_write_command(environment, &argv);
-    run_child(command, args, timeout, WRITE_OUTPUT_CAP, true).await
+    run_child(command, args, timeout, WRITE_OUTPUT_CAP, true)
+        .await
+        .map(Output::into_text)
 }
 
 /// Run `command`, a git child (`args` names it in errors), as [`run`] describes.
@@ -2405,7 +2659,7 @@ async fn run_child(
     timeout: Duration,
     stdout_cap: usize,
     drain: bool,
-) -> Result<Output> {
+) -> Result<Output<Vec<u8>>> {
     // Git will happily block on a credential prompt or a pager. Neither has a
     // terminal here, and either would hang the request until the timeout.
     command
@@ -2458,7 +2712,7 @@ async fn run_child(
         out_bytes.truncate(stdout_cap);
         return Ok(Output {
             ok: status.is_some_and(|status| status.success()),
-            stdout: String::from_utf8_lossy(&out_bytes).into_owned(),
+            stdout: out_bytes,
             stderr: String::from_utf8_lossy(&err_bytes).into_owned(),
             stdout_truncated,
             code: status.and_then(|status| status.code()),
@@ -2518,9 +2772,7 @@ async fn run_child(
         // A child we killed at the cap has no meaningful exit status, and it
         // did produce the output we asked for — so it counts as success.
         ok: stdout_truncated || status.is_some_and(|status| status.success()),
-        // Paths and diffs are not guaranteed UTF-8; lossy keeps a mangled
-        // filename from failing the whole request.
-        stdout: String::from_utf8_lossy(&out_bytes).into_owned(),
+        stdout: out_bytes,
         stderr: String::from_utf8_lossy(&err_bytes).into_owned(),
         stdout_truncated,
         code: if stdout_truncated {
@@ -2926,6 +3178,7 @@ mod tests {
         protocol::ws::DiffFile {
             path: path.into(),
             old_path: old_path.map(String::from),
+            byte_path: None,
             status,
             added: counts.map(|(added, _)| added),
             removed: counts.map(|(_, removed)| removed),
@@ -2945,7 +3198,7 @@ mod tests {
             :100644 100644 28ce6a8 28ce6a8 R100\0mv-src.txt\0mv-dst.txt\0\
             -\t-\tbin.dat\x000\t1\tgone.txt\x002\t1\tkeep.txt\x000\t0\t\0mv-src.txt\0mv-dst.txt\0";
         assert_eq!(
-            parse_raw_numstat(listing),
+            parse_raw_numstat(listing.as_bytes()),
             [
                 file("bin.dat", None, Modified, None, true),
                 file("gone.txt", None, Deleted, Some((0, 1)), false),
@@ -2959,7 +3212,161 @@ mod tests {
                 ),
             ]
         );
-        assert_eq!(parse_raw_numstat(""), []);
+        assert_eq!(parse_raw_numstat(b""), []);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn byte_paths_keep_their_own_counts_contents_and_patches() {
+        let dir = temp_dir("byte-paths");
+        git_sync(&dir, &["init", "-q", "-b", "main"]);
+        let names = [
+            (b"note-\xfe".as_slice(), 1),
+            (b"note-\xff", 3),
+            ("note-�".as_bytes(), 5),
+            ("café".as_bytes(), 7),
+            (br"note-\376", 9),
+            (br#""note-\376""#, 11),
+        ];
+        for (name, _) in names {
+            std::fs::write(dir.join(OsStr::from_bytes(name)), "base\n").unwrap();
+        }
+        git_sync(&dir, &["add", "."]);
+        git_sync(&dir, &["commit", "-qm", "base"]);
+        std::fs::create_dir(dir.join("new")).unwrap();
+        for (name, count) in names {
+            let path = OsStr::from_bytes(name);
+            let text = format!("marker-{count}\n").repeat(count);
+            std::fs::write(dir.join(path), format!("base\n{text}")).unwrap();
+            std::fs::write(dir.join("new").join(path), text).unwrap();
+        }
+        let diff = diff_of(&dir, 65536).await;
+        assert!(!diff.truncated && !diff.files_truncated);
+        let files = diff.files.unwrap();
+        assert_eq!(files.len(), 12);
+        for (name, count) in names {
+            for prefix in [b"".as_slice(), b"new/"] {
+                let raw = [prefix, name].concat();
+                let file = files
+                    .iter()
+                    .find(|f| match &f.byte_path {
+                        Some(key) => key.key == STANDARD.encode(&raw),
+                        None => f.path.as_bytes() == raw,
+                    })
+                    .unwrap();
+                assert_eq!((file.added, file.removed), (Some(count as u64), Some(0)));
+                if let Some(key) = &file.byte_path {
+                    if prefix.is_empty() {
+                        let patch = key.patch.as_deref().unwrap();
+                        assert_eq!(patch.matches(&format!("+marker-{count}\n")).count(), count);
+                        assert!(!diff.unified.contains(&format!("+marker-{count}\n")));
+                    } else {
+                        assert!(key.patch.is_none());
+                    }
+                }
+            }
+        }
+        assert!(diff.unified.contains("+++ b/note-�\n"));
+        assert_eq!(run_git_of(&dir).await.unwrap().changed.added, 72);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_byte_path_keeps_both_halves_of_a_type_change_and_a_relative_rename() {
+        let dir = temp_dir("byte-rename");
+        let old = dir.join(OsStr::from_bytes(b"from-\xfe"));
+        let kind = dir.join(OsStr::from_bytes(b"kind-\xff"));
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        git_sync(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(&old, "rename marker\n").unwrap();
+        std::fs::write(&kind, "regular marker\n").unwrap();
+        git_sync(&dir, &["add", "."]);
+        git_sync(&dir, &["commit", "-qm", "base"]);
+        std::fs::rename(old, dir.join("sub/name")).unwrap();
+        std::fs::remove_file(&kind).unwrap();
+        std::os::unix::fs::symlink("test-target", kind).unwrap();
+        git_sync(&dir, &["add", "-A"]);
+        std::fs::write(dir.join("name"), "unrelated\n").unwrap();
+        git_sync(&dir, &["config", "diff.relative", "true"]);
+        let sub = diff_of(&dir.join("sub"), 65536).await;
+        assert!(!sub.unified.contains("rename marker"));
+        let files = sub.files.unwrap();
+        let moved = files.iter().find(|f| f.path == "sub/name").unwrap();
+        assert!(moved
+            .byte_path
+            .as_ref()
+            .unwrap()
+            .patch
+            .as_deref()
+            .unwrap()
+            .contains("+rename marker"));
+        assert!(files
+            .iter()
+            .any(|f| f.path == "name" && f.byte_path.is_none()));
+        let all = diff_of(&dir, 65536).await;
+        let files = all.files.unwrap();
+        let change = files
+            .iter()
+            .find(|f| f.status == protocol::ws::DiffFileStatus::TypeChanged)
+            .unwrap();
+        let patch = change.byte_path.as_ref().unwrap().patch.as_deref().unwrap();
+        assert!(
+            patch.contains("-regular marker") && patch.contains("+test-target"),
+            "{patch}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_copy_outside_a_relative_diff_cannot_take_its_sources_patch() {
+        let dir = temp_dir("byte-copy");
+        let sub = dir.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let src = sub.join("name");
+        std::fs::write(&src, "base\n").unwrap();
+        git_sync(&dir, &["init", "-q", "-b", "main"]);
+        git_sync(&dir, &["add", "."]);
+        git_sync(&dir, &["commit", "-qm", "base"]);
+        std::fs::copy(&src, dir.join(OsStr::from_bytes(b"copy-\xfe"))).unwrap();
+        std::fs::write(src, "source marker\n").unwrap();
+        git_sync(&dir, &["add", "-A"]);
+        git_sync(&dir, &["config", "diff.renames", "copies"]);
+        git_sync(&dir, &["config", "diff.relative", "true"]);
+        let diff = diff_of(&sub, 65536).await;
+        assert!(diff.unified.contains("+source marker"));
+        let files = diff.files.unwrap();
+        let copied = files
+            .iter()
+            .find(|f| f.status == protocol::ws::DiffFileStatus::Copied)
+            .unwrap();
+        assert!(copied.byte_path.as_ref().unwrap().patch.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_expanding_byte_patch_fits_the_configured_budget() {
+        let dir = temp_dir("byte-budget");
+        git_sync(&dir, &["init", "-q", "-b", "main"]);
+        let name = dir.join(OsStr::from_bytes(b"name-\xfe"));
+        std::fs::write(&name, "base\n").unwrap();
+        git_sync(&dir, &["add", "."]);
+        git_sync(&dir, &["commit", "-qm", "base"]);
+        std::fs::write(name, vec![0xff; 700]).unwrap();
+        let capture = diff_of(&dir, 1024).await;
+        assert!(capture.truncated);
+        let files = capture.files.unwrap();
+        let patch = files[0]
+            .byte_path
+            .as_ref()
+            .unwrap()
+            .patch
+            .as_deref()
+            .unwrap();
+        assert!(!patch.is_empty() && patch.len() <= 1024);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// **Every changed file, from the repository's top, with its lines**, read from a

@@ -91,4 +91,121 @@ final class ChangedFilesTests: XCTestCase {
         XCTAssertEqual(rows.map(\.removed), [1, 0, 1])
         XCTAssertEqual(rows.map { $0.diff?.status }, [.deleted, .renamed, .modified])
     }
+
+    func testDuplicateLegacyPathsCannotSelectOrCommentButExactUTF8SiblingsCan() throws {
+        let names = ["note-�", "note-�", "café", "cafe\u{301}"]
+        for order in [Array(names.indices), Array(names.indices.reversed())] {
+            let text = order.map { i in
+                "diff --git a/\(names[i]) b/\(names[i])\n--- a/\(names[i])\n+++ b/\(names[i])\n@@ -0,0 +1 @@\n+marker-\(i)\n"
+            }.joined()
+            let raw = SessionDiff(sessionID: "s", unified: text, truncated: false, capturedAt: "", note: nil,
+                                  files: try diff(files: "[" + names.map { #"{"path":"\#($0)","status":"modified"}"# }.joined(separator: ",") + "]").files)
+            let parsed = raw.parsed
+            let rows = ChangedFile.rows(raw, parsed)
+            XCTAssertEqual(Set(rows.map(\.id)).count, 4)
+            XCTAssertEqual(Set(parsed.files.map(\.id)).count, 4)
+            XCTAssertEqual(rows.filter { $0.path == "note-�" && $0.diff == nil }.count, 2)
+            XCTAssertEqual(parsed.files.filter(\.pathIsAmbiguous).count, 2)
+            for i in 2..<4 {
+                let row = try XCTUnwrap(rows.first { $0.path.utf8.elementsEqual(names[i].utf8) })
+                XCTAssertEqual(row.diff?.hunks.first?.lines.first?.text, "marker-\(i)")
+            }
+        }
+    }
+
+    func testAPartialLegacyCaptureCannotProveWhichReplacementNameItContains() throws {
+        let paths = ["plain.txt", "note-�"]
+        let text = paths.map { "diff --git a/\($0) b/\($0)\n" }.joined()
+        for cut in ["truncated", "files_truncated"] {
+            for acknowledgement: Bool? in [nil, true, nil, false] {
+                var frame: [String: Any] = [
+                    "session_id": "test", "unified": text, cut: true,
+                    "files": paths.map { ["path": $0, "status": "modified"] },
+                ]
+                if let acknowledgement { frame["byte_paths"] = acknowledgement }
+                let data = try JSONSerialization.data(withJSONObject: frame)
+                let raw = try JSONDecoder().decode(SessionDiff.self, from: data)
+                let parsed = raw.parsed
+                let rows = ChangedFile.rows(raw, parsed)
+                XCTAssertNotNil(rows.first { $0.path == "plain.txt" }?.diff)
+                let literal = try XCTUnwrap(rows.first { $0.path == "note-�" })
+                XCTAssertEqual(literal.diff != nil, acknowledgement == true)
+                XCTAssertEqual(parsed.files.first { $0.newPath == "note-�" }?.pathIsAmbiguous, acknowledgement != true)
+            }
+        }
+    }
+
+    func testBytePathBlocksUseTheirOwnKeysAndKeepLabelsInComments() throws {
+        let names = [Data([0x78, 0xfe]), Data([0x78, 0xff])]
+        let labels = ["./$'x\\376'", "./$'x\\377'"]
+        for order in [[0, 1], [1, 0]] {
+            let entries = order.map { i -> [String: Any] in
+                let patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1 @@\n+marker-\(i)\n"
+                return ["status": "modified", "path": labels[i], "added": 1, "removed": 0,
+                        "byte_path": ["key": names[i].base64EncodedString(), "patch": patch]]
+            }
+            let data = try JSONSerialization.data(withJSONObject: ["session_id": "s", "files": entries])
+            let raw = try JSONDecoder().decode(SessionDiff.self, from: data)
+            var parsed = raw.parsed
+            parsed.files.reverse()
+            let rows = ChangedFile.rows(raw, parsed)
+            XCTAssertEqual(Set(rows.map(\.id)).count, 2)
+            for i in names.indices {
+                let block = try XCTUnwrap(rows.first { $0.path == labels[i] }?.diff)
+                let hunk = try XCTUnwrap(block.hunks.first)
+                XCTAssertEqual(block.displayPath, labels[i])
+                XCTAssertEqual(block.shortName, labels[i])
+                XCTAssertEqual(hunk.lines.first?.text, "marker-\(i)")
+                XCTAssertEqual(ChangesWords.commentAnchor(file: block, hunk: hunk), "In `\(labels[i])` line 1")
+            }
+        }
+    }
+
+    func testOneTypeChangeKeepsItsDeletionAndAdditionAsOneSelectableFile() throws {
+        let deleted = """
+            diff --git a/café.txt b/café.txt
+            deleted file mode 100644
+            index 7c7b33b..0000000
+            --- a/café.txt
+            +++ /dev/null
+            @@ -1 +0,0 @@
+            -old marker
+
+            """
+        let added = """
+            diff --git a/café.txt b/café.txt
+            new file mode 120000
+            index 0000000..988bb7c
+            --- /dev/null
+            +++ b/café.txt
+            @@ -0,0 +1 @@
+            +nonexistent-test-owned-target
+
+            """
+        let typeChange = #"{"path":"café.txt","status":"type_changed"}"#
+        let modified = #"{"path":"café.txt","status":"modified"}"#
+        for (text, records, selectable) in [
+            (deleted + added, [typeChange], true), (added + deleted, [typeChange], true),
+            (deleted + added, [typeChange, typeChange], false), (deleted + added, [modified], false),
+            (deleted + deleted, [typeChange], false),
+        ] {
+            let listed = try diff(files: "[" + records.joined(separator: ",") + "]")
+            let raw = SessionDiff(sessionID: "s", unified: text, truncated: false, capturedAt: "", note: nil, files: listed.files)
+            let parsed = raw.parsed
+            let rows = ChangedFile.rows(raw, parsed)
+            if selectable {
+                XCTAssertEqual(parsed.files.count, 1)
+                let block = try XCTUnwrap(rows.first?.diff)
+                XCTAssertFalse(block.pathIsAmbiguous)
+                XCTAssertEqual(block.displayPath, "café.txt")
+                XCTAssertEqual(block.hunks.flatMap(\.lines).map(\.text), ["old marker", "nonexistent-test-owned-target"])
+                XCTAssertEqual(block.additions, 1)
+                XCTAssertEqual(block.deletions, 1)
+            } else {
+                XCTAssertEqual(parsed.files.count, 2)
+                XCTAssertTrue(parsed.files.allSatisfy(\.pathIsAmbiguous))
+                XCTAssertTrue(rows.allSatisfy { $0.diff == nil })
+            }
+        }
+    }
 }

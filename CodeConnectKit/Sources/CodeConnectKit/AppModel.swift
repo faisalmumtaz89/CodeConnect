@@ -1676,7 +1676,7 @@ public final class AppModel {
     /// The fixture's diff on its own run, or with `-CC_FIXTURE_DIFF_ALL YES` on every run, as the sample fleet's.
     private func applyFixtureDiff() {
         guard let diff = Fixtures.diff() else { return }
-        let parsed = UnifiedDiff.parse(diff.unified)
+        let parsed = diff.parsed
         let keys = UserDefaults.standard.bool(forKey: "CC_FIXTURE_DIFF_ALL") ? Array(states.keys) : [diff.sessionID]
         for key in keys { review(for: key).diff = .loaded(diff, parsed: parsed, fetchedAt: Date()) }
     }
@@ -1710,7 +1710,7 @@ public final class AppModel {
                 connection.ingest(message)
                 continue
             }
-            let parsed = UnifiedDiff.parse(diff.unified)
+            let parsed = diff.parsed
             let stat = DiffStat(added: UInt64(parsed.additions), removed: UInt64(parsed.deletions))
             let changes = DiffState.loaded(diff, parsed: parsed, fetchedAt: Date())
             for index in runs.indices { runs[index].diffStat = stat }
@@ -5004,7 +5004,7 @@ public final class AppModel {
                 do {
                     let diff = try await connection.diff(session: key, fromBase: fromBase)
                     guard generation == review.diffGeneration else { continue }
-                    review.diff = .loaded(diff, parsed: UnifiedDiff.parse(diff.unified), fetchedAt: Date())
+                    review.diff = .loaded(diff, parsed: diff.parsed, fetchedAt: Date())
                 } catch {
                     guard generation == review.diffGeneration else { continue }
                     // A daemon that does not know `get_diff` never answers it. If it
