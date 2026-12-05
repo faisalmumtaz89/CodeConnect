@@ -206,11 +206,18 @@ struct MessageEditPanel: View {
                 .disabled(edit.sending)
                 .accessibilityLabel(RewindWords.editTitle)
                 .accessibilityIdentifier("session.edit.field")
-            } leading: {
                 if let note = edit.note ?? edit.scope.error {
-                    Text(note).font(Theme.ui(12)).foregroundStyle(Theme.amber).fadingLines(2)
-                        .accessibilityIdentifier("session.edit.note").yields(0)
+                    let detail = Text(verbatim: note).font(Theme.ui(12)).foregroundStyle(Theme.amber)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    ViewThatFits(in: .vertical) {
+                        detail
+                        ScrollView { detail.frame(maxWidth: .infinity, alignment: .leading) }
+                    }
+                    .frame(maxHeight: Theme.size(100), alignment: .leading)
+                    .accessibilityIdentifier("session.edit.note")
                 }
+            } leading: {
+                EmptyView()
             } trailing: {
                 ActionButton(title: RewindWords.cancel, key: "Esc", prominent: false, id: "session.edit.cancel") { edit.close() }
                     .disabled(edit.sending)

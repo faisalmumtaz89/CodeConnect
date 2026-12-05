@@ -162,6 +162,8 @@ public struct SessionRewindState: Codable, Sendable, Hashable {
 }
 
 public struct RewindFiles: Codable, Hashable, Sendable {
+    /// Echoed to the daemon when confirming this preview. Older daemons omit it.
+    private let fingerprints: [String]?
     public let paths: [String]
     public let insertions: UInt64
     public let deletions: UInt64

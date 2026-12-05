@@ -24,6 +24,15 @@ final class RewindTimelineTests: XCTestCase {
                 + #""cut":{"from_seq":\#(from),"through_seq":\#(through)}}"#)
     }
 
+    func testFileConfirmationSurvivesTheRoundTripToTheDaemon() throws {
+        let preview = Data(#"{"paths":["notes.txt"],"insertions":1,"deletions":1,"fingerprints":["confirmed-content"]}"#.utf8)
+        let files = try JSONDecoder().decode(RewindFiles.self, from: preview)
+        let send = ClientMessage.rewind(session: "run", requestID: "edit", promptSeq: 1, editedPrompt: "go", expectedEpoch: 0, restoreFiles: files)
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(send)) as? [String: Any])
+        let confirmation = try XCTUnwrap(frame["restore_files"] as? [String: Any])
+        XCTAssertEqual(confirmation["fingerprints"] as? [String], ["confirmed-content"])
+    }
+
     func testLargeFilePreviewAndCountedNotice() throws {
         let paths = (0..<135).map { "/project/File-\($0).swift" }
         let data = try JSONSerialization.data(withJSONObject: [

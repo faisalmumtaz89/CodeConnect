@@ -1478,10 +1478,12 @@ public final class DaemonConnection {
 
     // MARK: - Rewind (minor 77)
 
-    /// Rewind `session` back to before `promptSeq` and send `editedPrompt` as the next turn (minor 77), fenced by
-    /// `expectedEpoch`. Idempotent per `(session, requestID)`. No frame leaves unless the daemon advertised `rewind`.
+    private var canConfirmRewindFiles: Bool {
+        capabilities?.supportsRewindFiles == true && (helloAck?.protocolMinor ?? 0) >= 81
+    }
+
     public func previewRewind(session: String, promptSeq: UInt64, epoch: UInt64) async throws -> RewindFiles? {
-        guard capabilities?.supportsRewindFiles == true else { return nil }
+        guard canConfirmRewindFiles else { return nil }
         let id = UUID().uuidString
         let result = try await request(key: id, store: \.rewindWaiters,
             send: .previewRewind(session: session, requestID: id, promptSeq: promptSeq, expectedEpoch: epoch),
@@ -1493,10 +1495,12 @@ public final class DaemonConnection {
         }
     }
 
+    /// Rewind `session` back to before `promptSeq` and send `editedPrompt` as the next turn (minor 77), fenced by
+    /// `expectedEpoch`. Idempotent per `(session, requestID)`. No frame leaves unless the daemon advertised `rewind`.
     public func rewind(
         session: String, requestID: String, promptSeq: UInt64, editedPrompt: String, expectedEpoch: UInt64, restoreFiles: RewindFiles? = nil
     ) async throws -> RewindResult {
-        guard capabilities?.supportsRewind == true, restoreFiles == nil || capabilities?.supportsRewindFiles == true else {
+        guard capabilities?.supportsRewind == true, restoreFiles == nil || canConfirmRewindFiles else {
             throw ConnectionError.incompatible(
                 "\(HostDevice.current.computer("This computer", named: helloAck?.machineName)) has an older CodeConnect that cannot rewind sessions. Update CodeConnect on it, then try again."
             )
