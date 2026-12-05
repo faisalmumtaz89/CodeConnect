@@ -2980,7 +2980,7 @@ public enum ClientMessage: Sendable {
     case listAccounts(requestID: String)
     /// Adds an account for `agent` named `label` (1 to 64 characters); it is not made the one its starts use.
     /// Answered `accounts` or `accounts_refused`.
-    case addAccount(requestID: String, agent: String, label: String)
+    case addAccount(requestID: String, agent: String)
     /// Makes `accountID` the account `agent`'s next starts use, or its Default for nil. Answered `accounts` or
     /// `accounts_refused`.
     case activateAccount(requestID: String, agent: String, accountID: String?)
@@ -3051,7 +3051,7 @@ extension ClientMessage: Encodable {
         case submit
         case turnID = "turn_id"
         case trust
-        case label
+        case wait
         case accountID = "account_id"
         case attachments
         case uploadID = "upload_id"
@@ -3303,11 +3303,10 @@ extension ClientMessage: Encodable {
         case .listAccounts(let requestID):
             try c.encode("list_accounts", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
-        case .addAccount(let requestID, let agent, let label):
+        case .addAccount(let requestID, let agent):
             try c.encode("add_account", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(agent, forKey: .agent)
-            try c.encode(label, forKey: .label)
         case .activateAccount(let requestID, let agent, let accountID):
             try c.encode("activate_account", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
@@ -3315,6 +3314,7 @@ extension ClientMessage: Encodable {
             // Null names the Default, as the daemon reads an absent or null id.
             try c.encode(accountID, forKey: .accountID)
         case .signInAccount(let requestID, let accountID):
+            try c.encode(true, forKey: .wait)
             try c.encode("sign_in_account", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(accountID, forKey: .accountID)

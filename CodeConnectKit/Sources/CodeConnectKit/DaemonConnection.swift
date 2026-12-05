@@ -1167,8 +1167,8 @@ public final class DaemonConnection {
     }
 
     /// Adds an account for `agent` named `label`; every account, once added. Not made the one its starts use.
-    public func addAccount(agent: StartAgent, label: String) async throws -> AccountBook {
-        try await accountsRequest { .addAccount(requestID: $0, agent: agent.rawValue, label: label) }
+    public func addAccount(agent: StartAgent) async throws -> AccountBook {
+        try await accountLogin { .addAccount(requestID: $0, agent: agent.rawValue) }
     }
 
     /// Makes `accountID` the account `agent`'s next starts use, nil its Default; every account, once made.
@@ -1184,7 +1184,7 @@ public final class DaemonConnection {
     /// Starts `accountID`'s sign-in with its agent's own login in a browser on the computer; every account, that one
     /// signing in. Its end comes in a pushed listing.
     public func signInAccount(accountID: String) async throws -> AccountBook {
-        try await accountsRequest { .signInAccount(requestID: $0, accountID: accountID) }
+        try await accountLogin { .signInAccount(requestID: $0, accountID: accountID) }
     }
 
     /// Starts `agent`'s own sign-in in a browser on the computer (minor 51, Antigravity); every account, its sign-in
@@ -1198,13 +1198,20 @@ public final class DaemonConnection {
         try await accountsRequest { .signOutAgent(requestID: $0, agent: agent) }
     }
 
+    private func accountLogin(_ message: (String) -> ClientMessage) async throws -> AccountBook {
+        guard profile.protocolMinor >= 82 else {
+            throw ConnectionError.transport("Update CodeConnect on this computer to sign in to an account.")
+        }
+        return try await accountsRequest(timeout: .seconds(720), message)
+    }
+
     /// One accounts request at a time: a change is never sent while another is still unanswered.
-    private func accountsRequest(_ message: (String) -> ClientMessage) async throws -> AccountBook {
+    private func accountsRequest(timeout: Duration = requestTimeout, _ message: (String) -> ClientMessage) async throws -> AccountBook {
         if accountsWaiters.values.contains(where: { $0.contains { $0.continuation != nil } }) {
             throw ConnectionError.transport("A request for this is already in flight")
         }
         let requestID = "ac-" + UUID().uuidString
-        return try await request(key: requestID, store: \.accountsWaiters, send: message(requestID))
+        return try await request(key: requestID, store: \.accountsWaiters, send: message(requestID), timeout: timeout)
     }
 
     /// On-demand `git diff` for one run. Correlated by the reference like the

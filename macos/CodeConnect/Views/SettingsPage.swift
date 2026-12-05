@@ -862,7 +862,7 @@ private struct AgentSignInGroup: View {
 /// one. "Add Account" is the group's quiet last row: it adds an account and starts its sign-in in the browser at once,
 /// no name asked (the row reads its email once signed in). Under the group, a switch in progress in words. An agent with
 /// a sign-in of its own (Antigravity) shows it on its Default: its line, Sign In and Sign Out, the sign-out confirmed.
-private struct AgentAccounts: View {
+struct AgentAccounts: View {
     let model: AppModel
     let agent: StartAgent
     @State private var removing: AgentAccount?
@@ -894,19 +894,19 @@ private struct AgentAccounts: View {
                         model: model, agent: agent, id: nil, facts: book.defaultFacts(for: agent), label: "Default",
                         signedOut: signIn?.signedOut ?? false, signingIn: signIn?.signingIn ?? false,
                         note: signIn?.line(plan: book.defaultFacts(for: agent)?.plan), columns: columns,
-                        inUse: active == nil, choosable: signIn.map { $0.choosable || $0.signedOut } ?? true,
+                        inUse: active == nil, choosable: signIn?.choosable ?? true,
                         choose: { await model.chooseDefault(agent) },
                         acts: model.signsAgentsIn ? signIn?.acts ?? [] : [], remove: {},
                         signOut: { signingOut = true })
                     ForEach(book.accounts(for: agent)) { account in
                         AccountRow(
-                            model: model, agent: agent, id: account.id, facts: account.facts, label: account.label,
+                            model: model, agent: agent, id: account.id, facts: account.facts, label: account.email ?? account.label,
                             signedOut: account.signedOut, signingIn: account.signingIn,
-                            note: note(account, in: book), columns: columns, inUse: active == account.id,
-                            choose: { await model.choose(account) }, acts: AccountRowAct.acts(for: account),
+                            note: account.notSeparate ? AccountSwitchWords.notSeparate : nil, columns: columns, inUse: active == account.id,
+                            choosable: !account.signedOut && !account.signingIn, choose: { await model.choose(account) }, acts: AccountRowAct.acts(for: account),
                             remove: { removing = account })
                     }
-                    Button { Task { await model.addAndSignIn(agent: agent) } } label: {
+                    Button { Task { await model.addAccount(agent: agent) } } label: {
                         HStack(spacing: Theme.size(14)) {
                             Image(systemName: "plus").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
                                 .frame(width: AccountRow.lead)
@@ -961,12 +961,6 @@ private struct AgentAccounts: View {
             if let fixture = AccountSwitch.fixture { return fixture }
         #endif
         return model.accountSwitch(for: agent)
-    }
-
-    /// A row's quiet second line when the account isn't a sign-in of its own.
-    private func note(_ account: AgentAccount, in book: AccountBook) -> String? {
-        if account.notSeparate { return AccountSwitchWords.notSeparate }
-        return account.sameAsAnother ? AccountSwitchWords.sameSignIn : nil
     }
 
     private func line(_ text: String, _ color: Color, id: String) -> some View {
@@ -1045,7 +1039,7 @@ private struct AccountRow: View {
     var body: some View {
         let canChoose = !inUse && choosable
         Button {
-            guard !inUse else { return }
+            guard canChoose else { return }
             Task { await choose() }
         } label: {
             HStack(spacing: Theme.size(8)) {
@@ -1099,6 +1093,18 @@ private struct AccountRow: View {
             }
         }
         .overlay(alignment: .trailing) {
+            if signedOut, id != nil || acts.contains(.signIn) {
+                Button(id == nil ? "Sign In" : "Sign In Again") {
+                    Task {
+                        if let id { await model.signInAccount(accountID: id) }
+                        else { await model.signInAgent(agent) }
+                    }
+                }
+                    .buttonStyle(.hover(radius: Theme.size(5), id: "\(rowID).reconnect"))
+                    .font(Theme.ui(13)).padding(.trailing, Theme.size(50))
+                    .disabled(model.accountsBusy)
+                    .accessibilityIdentifier("\(rowID).reconnect")
+            }
             if !acts.isEmpty, lit || menuOpen || HoverButtonStyle.forced(moreID) {
                 more.padding(.trailing, Theme.size(16) + (Self.slot - RunMore.width) / 2)
             }

@@ -14,8 +14,8 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
     public let signingIn: Bool
     /// Its agent says it is signed in, but with the computer's own credential, so it is not a separate account.
     public let notSeparate: Bool
-    /// Another of its agent's accounts on the computer, the Default included, is signed in as the same address.
-    public let sameAsAnother: Bool
+    /// The verified address kept while the account is signed out.
+    public let email: String?
     /// What its agent says of it; nil until the computer has read it.
     public let facts: AccountFacts?
 
@@ -28,7 +28,7 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
         case signedIn = "signed_in"
         case signingIn = "signing_in"
         case notSeparate = "not_separate"
-        case sameAsAnother = "same_as_another"
+        case email
     }
 
     public init(from decoder: Decoder) throws {
@@ -40,7 +40,7 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
         // Each omitted when false.
         signingIn = try c.decodeIfPresent(Bool.self, forKey: .signingIn) ?? false
         notSeparate = try c.decodeIfPresent(Bool.self, forKey: .notSeparate) ?? false
-        sameAsAnother = try c.decodeIfPresent(Bool.self, forKey: .sameAsAnother) ?? false
+        email = try c.decodeIfPresent(String.self, forKey: .email)
         facts = try c.decodeIfPresent(AccountFacts.self, forKey: .facts)
     }
 }
@@ -272,10 +272,6 @@ public enum AccountSwitchWords {
     public static let notReported = "Not reported yet"
     /// A row's second line while its sign-in waits on the browser; the computer ends it after ten minutes.
     public static let signingIn = "Finish signing in in your browser. This stops by itself after 10 minutes."
-
-    /// A row's second line when another account is signed in as the same address: the row's title already is that
-    /// address, so the line names none.
-    public static let sameSignIn = "The same sign-in as another account here"
 
     /// A row's second line when Codex keeps its sign-in in the computer's own store.
     public static let notSeparate = "Uses this computer's own Codex sign-in, so it isn't a separate account"
