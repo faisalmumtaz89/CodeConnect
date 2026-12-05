@@ -1117,6 +1117,7 @@ public enum StartedSessionWords {
         "\(title) · \(commits == 1 ? "1 commit" : "\(commits) commits") not merged"
     }
     public static func staysUncommitted(_ title: String) -> String { "\(title) · has uncommitted changes" }
+    public static func staysUnarchivable(_ title: String) -> String { "\(title) · can’t be archived" }
     public static func staysWorking(_ title: String) -> String { "\(title) · is working" }
     public static func staysUnread(_ title: String) -> String { "\(title) · couldn’t be read" }
 }
