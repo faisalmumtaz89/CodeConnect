@@ -64,7 +64,7 @@ struct FleetFilterMenu: View {
             }
         } label: {
             HStack(spacing: 6) {
-                if let shown { ComputerKindMark(os: shown.os, size: 16) }
+                if let shown { ComputerKindMark(os: shown.os, size: 18) }
                 Text(shown?.name ?? RunListWords.allTitle)
                     .ccType(CC.type.homeTitle, color: nil)
                     .ccFade()
@@ -101,13 +101,11 @@ struct FleetFilterMenu: View {
 /// nothing.
 struct ComputerKindMark: View {
     let os: String?
-    var size: CGFloat = 12
 
     @ScaledMetric private var scaled: CGFloat
 
     init(os: String?, size: CGFloat = 12) {
         self.os = os
-        self.size = size
         _scaled = ScaledMetric(wrappedValue: size, relativeTo: .footnote)
     }
 
@@ -120,10 +118,18 @@ struct ComputerKindMark: View {
         }
     }
 
+    private var image: Image? {
+        switch os {
+        case "macos": Image("home-mac")
+        case "linux": Image("home-server")
+        default: Self.symbol(os).map { Image(systemName: $0) }
+        }
+    }
+
     var body: some View {
-        if let symbol = Self.symbol(os) {
-            Image(systemName: symbol)
-                .font(.system(size: scaled))
+        if let image {
+            image.renderingMode(.template).resizable().scaledToFit()
+                .frame(width: scaled, height: scaled)
                 .accessibilityHidden(true)
         }
     }
