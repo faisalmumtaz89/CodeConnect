@@ -742,8 +742,7 @@ extension ThemePalette {
         onAccent: ThemeColor(0x000000), pane: ThemeColor(0x151517),
         link: ThemeColor(0xEDEDED), diffAddBg: ThemeColor(Hex.successMuted),
         diffRemoveBg: ThemeColor(Hex.dangerMuted), inputTop: ThemeColor(0x131316),
-        inputBottom: ThemeColor(0x101013), usageTrack: ThemeColor(0x2C2C33),
-        usageFill: ThemeColor(0xD4D4D8),
+        inputBottom: ThemeColor(0x101013),
         chromeInk: ThemeColor(0xFFFFFF)
     )
 
@@ -1127,7 +1126,7 @@ public struct ResolvedPalette: Equatable, Sendable {
     public let inputRimStops: [Color]
     public let inputRimDropStops: [Color]
     public let inputDisabledSubmit: Color
-    public let cardFill: Color
+    public var cardFill: Color { sheet }
     public let cardMuted: Color
     public let usageTrack: Color
     public let usageFill: Color
@@ -1136,6 +1135,8 @@ public struct ResolvedPalette: Equatable, Sendable {
     public let menuFieldFill: Color
     public let effortTrackFill: Color
     public let dropDashBorder: Color
+    public let fileBadgeFill: Color
+    public let controlBorder: Color
     public let badgeBorder: Color
     public let guideLine: Color
     public let startedFill: Color
@@ -1265,7 +1266,6 @@ public struct ResolvedPalette: Equatable, Sendable {
         if legacy {
             self.submitFill = ThemeColor(0xF4F4F5).color
             self.onSubmit = baseWindow.color
-            self.cardFill = ThemeColor(0x141418).color
             self.cardMuted = ThemeColor(0x8A8A93).color
             self.keyCapOnProminentText = Color.black.opacity(0.6)
             self.keyCapOnProminentFill = Color.black.opacity(0.08)
@@ -1273,7 +1273,6 @@ public struct ResolvedPalette: Equatable, Sendable {
         } else {
             self.submitFill = baseAccent.color
             self.onSubmit = baseOnAccent.color
-            self.cardFill = baseSheet.color
             self.cardMuted = baseText3.color
             self.keyCapOnProminentText = baseOnAccent.color(opacity: 0.92)
             self.keyCapOnProminentFill = baseOnAccent.color(opacity: dark ? 0.12 : 0.16)
@@ -1322,9 +1321,11 @@ public struct ResolvedPalette: Equatable, Sendable {
         }
         self.inputDisabledSubmit = baseChromeInk.color(opacity: dark ? 0.06 : 0.07)
 
-        let resolvedTrack = raw.usageTrack ?? baseWindow.mixed(with: baseChromeInk, amount: dark ? 0.13 : 0.12)
-        let resolvedFill = raw.usageFill ?? baseText
-        self.usageTrack = increasedContrast ? baseChromeInk.color(opacity: dark ? 0.32 : 0.38) : resolvedTrack.color
+        let resolvedTrack = raw.usageTrack?.color ?? (legacy
+            ? baseChromeInk.color(opacity: 0.10)
+            : baseWindow.mixed(with: baseChromeInk, amount: dark ? 0.13 : 0.12).color)
+        let resolvedFill = raw.usageFill ?? (legacy ? baseText2 : baseText)
+        self.usageTrack = increasedContrast ? baseChromeInk.color(opacity: dark ? 0.32 : 0.38) : resolvedTrack
         self.usageFill = resolvedFill.color
 
         self.searchHighlight = dark ? baseAmber.color(opacity: 0.22) : ThemeColor(0xF59E0B).color(opacity: 0.24)
@@ -1332,6 +1333,8 @@ public struct ResolvedPalette: Equatable, Sendable {
         self.menuFieldFill = dark ? Color.white.opacity(0.04) : baseCode.color
         self.effortTrackFill = dark ? baseWindow.color(opacity: 0.6) : baseCode.color
         self.dropDashBorder = baseChromeInk.color(opacity: dark ? 0.22 : 0.24)
+        self.fileBadgeFill = legacy ? ThemeColor(0x2E2E33).color : baseRaised.color
+        self.controlBorder = legacy ? baseChromeInk.color(opacity: 0.08) : self.cardBorder
         self.badgeBorder = baseChromeInk.color(opacity: dark ? 0.18 : 0.16)
         self.guideLine = baseChromeInk.color(opacity: increasedContrast ? (dark ? 0.24 : 0.32) : (dark ? 0.14 : 0.16))
         self.startedFill = baseChromeInk.color(opacity: dark ? 0.03 : 0.035)

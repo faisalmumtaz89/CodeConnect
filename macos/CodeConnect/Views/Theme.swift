@@ -103,10 +103,18 @@ enum Theme {
     private static var monoFontCache: [MonoFontKey: NSFont] = [:]
     private static var verifiedMonoNameCache: [String: String?] = [:]
 
+    // AppKit reads its smoothing level when NSApplication starts. Register an app-local default.
+    static func configureTextRendering() {
+        UserDefaults.standard.register(defaults: ["AppleFontSmoothing": 0])
+    }
+
+    // The board’s Inter faces use the text optical master (OpenType “opsz” 14) at every size.
+    private static let textOpticalSize = [NSNumber(value: 0x6F70737A): 14]
+
     /// Regular stays unweighted so `.bold().italic()` resolves Inter Variable 700 italic cleanly.
     static func ui(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        let size = Self.size(size)
-        return weight == .regular ? .custom(wordsFace, fixedSize: size) : .custom(wordsFace, fixedSize: size).weight(weight)
+        let face = Font(uiFont(size) as CTFont)
+        return weight == .regular ? face : face.weight(weight)
     }
 
     /// Conversation reading prose face, offset by the user's Reading text size preference.
@@ -150,7 +158,9 @@ enum Theme {
         let key = UIFontKey(size: size, weight: weight.rawValue)
         if let cached = uiFontCache[key] { return cached }
         let descriptor = NSFont(name: wordsFace, size: size)?.familyName.map {
-            NSFontDescriptor(fontAttributes: [.family: $0, .traits: [NSFontDescriptor.TraitKey.weight: weight]])
+            NSFontDescriptor(fontAttributes: [
+                .family: $0, .traits: [NSFontDescriptor.TraitKey.weight: weight], .variation: textOpticalSize,
+            ])
         }
         let font = descriptor.flatMap { NSFont(descriptor: $0, size: size) } ?? .systemFont(ofSize: size, weight: weight)
         if uiFontCache.count >= 32 { uiFontCache.removeAll(keepingCapacity: true) }

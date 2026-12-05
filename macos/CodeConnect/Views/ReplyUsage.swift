@@ -74,19 +74,19 @@ struct ReplyUsage: View {
         .padding(.horizontal, Theme.size(13))
         .background {
             BoxShadow(radius: Theme.size(12))
-            RoundedRectangle(cornerRadius: Theme.size(12)).fill(Card.fill)
+            RoundedRectangle(cornerRadius: Theme.size(12)).fill(Theme.palette.cardFill)
         }
-        .overlay(RoundedRectangle(cornerRadius: Theme.size(12)).strokeBorder(Card.border))
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(12)).strokeBorder(Theme.menuBorder))
     }
 
     /// A card row: its label muted in a 62 pt column, its value bright in Menlo beside it, then the rest muted at the
     /// trailing side.
     private func row(_ label: String, value: String? = nil, rest: String? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.size(8)) {
-            Text(label).font(Theme.ui(12)).foregroundStyle(Card.muted).frame(width: Theme.size(62), alignment: .leading)
+            Text(label).font(Theme.ui(12)).foregroundStyle(Theme.palette.cardMuted).frame(width: Theme.size(62), alignment: .leading)
             if let value { Text(value).font(Theme.mono(11.5)).foregroundStyle(Theme.text) }
             Spacer(minLength: Theme.size(8))
-            if let rest { Text(rest).font(Theme.ui(11.5)).foregroundStyle(Card.muted).fadingLine() }
+            if let rest { Text(rest).font(Theme.ui(11.5)).foregroundStyle(Theme.palette.cardMuted).fadingLine() }
         }
         .padding(.vertical, Theme.size(4))
     }
@@ -100,9 +100,9 @@ struct UsageRing: View {
     var body: some View {
         ZStack {
             // Inside its frame: the track's border and the share's arc stand within the 14 pt, never across its edge.
-            Circle().strokeBorder(Theme.palette.usageTrack, lineWidth: 2.4)
-            Circle().inset(by: Theme.size(1.2)).trim(from: 0, to: CGFloat(percent) / 100)
-                .stroke(red ? Theme.red : Theme.palette.usageFill, style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+            Circle().strokeBorder(Theme.palette.usageTrack, lineWidth: Theme.size(2.6))
+            Circle().inset(by: Theme.size(1.3)).trim(from: 0, to: CGFloat(percent) / 100)
+                .stroke(red ? Theme.red : Theme.palette.usageFill, lineWidth: Theme.size(2.6))
                 .rotationEffect(.degrees(-90))
         }
         .frame(width: Theme.size(14), height: Theme.size(14))
