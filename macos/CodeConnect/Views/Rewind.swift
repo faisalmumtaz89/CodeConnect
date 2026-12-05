@@ -179,16 +179,22 @@ struct MessageEditPanel: View {
                 }
                 Text(RewindWords.goesBack(agent: agent)).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: Theme.size(8)) {
-                    Text("Conversation only").foregroundStyle(Theme.text)
-                    Text("Files stay as they are").foregroundStyle(Theme.text3)
+                HStack(spacing: Theme.size(10)) {
+                    Circle().strokeBorder(Theme.text2)
+                        .overlay(Circle().fill(Theme.text).frame(width: Theme.size(6), height: Theme.size(6)))
+                        .frame(width: Theme.size(13), height: Theme.size(13))
+                        .accessibilityHidden(true)
+                    Text("Conversation only").font(Theme.ui(12.5)).foregroundStyle(Theme.text)
+                    Text("Files stay as they are").font(Theme.ui(12)).foregroundStyle(Theme.text3)
                 }
-                .font(Theme.ui(12.5))
+                .padding(.horizontal, Theme.size(8))
+                .padding(.vertical, Theme.size(6))
                 .padding(.top, Theme.size(4))
+                .accessibilityElement(children: .combine)
             }
             .padding(.horizontal, Theme.size(28))
             .padding(.top, Theme.size(16))
-            .padding(.bottom, Theme.size(14))
+            .padding(.bottom, Theme.size(34))
             InputBox(barHeight: 46) {
                 TextField(
                     "", text: Binding(get: { edit.text }, set: { edit.text = $0 }), axis: .vertical
