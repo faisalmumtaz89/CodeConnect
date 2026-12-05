@@ -2430,10 +2430,12 @@ async fn resumed(
     let (running, settings) = match adapter.plan_resume_seed(answer, thread) {
         Some(mut seed) => {
             let events = seed.take_events();
-            let items: Vec<&Value> = answer["thread"]["turns"]
+            let turns = answer["thread"]["turns"]
                 .as_array()
-                .into_iter()
-                .flatten()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let items: Vec<&Value> = turns
+                .iter()
                 .filter_map(|turn| turn["items"].as_array())
                 .flatten()
                 .collect();
@@ -2441,14 +2443,9 @@ async fn resumed(
                 if !seed.running_turn_ids().is_empty() {
                     return Err("The session is still working.".into());
                 }
-                let client_items = items
-                    .iter()
-                    .filter(|item| item["type"] == "userMessage")
-                    .filter_map(|item| Some((item["clientId"].as_str()?, item["id"].as_str()?)))
-                    .collect();
                 if !daemon
                     .store
-                    .codex_history_intact(uid, &events, &client_items)
+                    .codex_history_intact(uid, &events, turns)
                     .map_err(|e| e.to_string())?
                 {
                     return Err(
@@ -10226,7 +10223,17 @@ mod tests {
         spread_resume(SpreadReply::MissingPrompt).await;
     }
 
+    #[tokio::test]
+    async fn spread_checks_a_recorded_web_search_before_continuing() {
+        spread_resume(SpreadReply::Search).await;
+        spread_resume(SpreadReply::ChangedSearch).await;
+        spread_resume(SpreadReply::MissingSearch).await;
+    }
+
     enum SpreadReply {
+        Search,
+        ChangedSearch,
+        MissingSearch,
         MissingPrompt,
         Same,
         Partial,
@@ -10259,22 +10266,36 @@ mod tests {
         tell(&mut ws, &report).await;
         let answer_item = json!({"type":"agentMessage","id":"msg-final","text":"The agreed value is seven.","phase":"final_answer"});
         let completed = json!({"method":"item/completed","params":{"threadId":"thr-keep","turnId":"turn-1","item":answer_item}});
-        turn_over(
-            &rig.daemon,
-            &uid,
-            &mut ws,
-            "thr-keep",
-            "turn-1",
-            &[completed],
-        )
-        .await;
-        assert!(rig
-            .daemon
-            .store
-            .events_after(&uid, 0, 10000)
-            .unwrap()
+        let mut frames = Vec::new();
+        let mut search = None;
+        if matches!(
+            reply,
+            SpreadReply::Search | SpreadReply::ChangedSearch | SpreadReply::MissingSearch
+        ) {
+            let capture: Value = serde_json::from_str(include_str!(
+                "../../../fixtures/codex/resume-web-search-0.164.0.json"
+            ))
+            .unwrap();
+            let item = capture["result"]["thread"]["turns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|turn| turn["items"].as_array().unwrap())
+                .find(|item| item["type"] == "webSearch")
+                .unwrap()
+                .clone();
+            frames.push(json!({"method":"item/completed","params":{"threadId":"thr-keep","turnId":"turn-1","item":item}}));
+            search = Some(item);
+        }
+        frames.push(completed);
+        turn_over(&rig.daemon, &uid, &mut ws, "thr-keep", "turn-1", &frames).await;
+        let source_history = rig.daemon.store.events_after(&uid, 0, 10000).unwrap();
+        assert!(source_history
             .iter()
             .any(|e| e.item_id.as_deref() == Some("msg-final")));
+        if let Some(item) = &search {
+            assert!(source_history.iter().any(|e| e.payload == *item));
+        }
 
         let text = "Use the approved value";
         let said = saying(&rig.daemon, &uid, "source-instruction", text);
@@ -10377,6 +10398,14 @@ mod tests {
             finished["id"] = "turn-1".into();
             finished["rootTurnId"] = "turn-1".into();
             finished["items"] = json!([{"id":"um-turn-1","type":"userMessage","content":[{"type":"text","text":"hello","text_elements":[]}]}]);
+            if let Some(mut item) = search {
+                if matches!(reply, SpreadReply::ChangedSearch) {
+                    item["query"] = "different search".into();
+                }
+                if !matches!(reply, SpreadReply::MissingSearch) {
+                    finished["items"].as_array_mut().unwrap().push(item);
+                }
+            }
             if !matches!(reply, SpreadReply::Partial) {
                 finished["items"].as_array_mut().unwrap().push(answer_item);
             }
@@ -10400,7 +10429,7 @@ mod tests {
             }
             answer(&mut ws, &resume, resumed).await;
         }
-        if matches!(reply, SpreadReply::Same) {
+        if matches!(reply, SpreadReply::Same | SpreadReply::Search) {
             let turn = asked(&mut ws, "turn/start").await;
             assert_eq!(
                 turn["params"]["input"],

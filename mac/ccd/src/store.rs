@@ -2173,9 +2173,32 @@ impl Store {
         &self,
         uid: &str,
         destination: &[PendingEvent],
-        client_items: &std::collections::HashMap<&str, &str>,
+        turns: &[serde_json::Value],
     ) -> Result<bool> {
-        let returned: std::collections::HashMap<_, _> = destination
+        use std::collections::HashMap;
+        let mut client_items = HashMap::new();
+        let mut raw_items = HashMap::new();
+        for turn in turns {
+            let Some(turn_id) = turn["id"].as_str() else {
+                return Ok(false);
+            };
+            let stopped = matches!(turn["status"].as_str(), Some("failed" | "interrupted"));
+            for item in turn["items"].as_array().into_iter().flatten() {
+                let Some(id) = item["id"].as_str() else {
+                    return Ok(false);
+                };
+                raw_items
+                    .entry((turn_id, id))
+                    .and_modify(|item| *item = None)
+                    .or_insert(Some((item, stopped)));
+                if item["type"] == "userMessage" {
+                    if let Some(client) = item["clientId"].as_str() {
+                        client_items.insert(client, id);
+                    }
+                }
+            }
+        }
+        let returned: HashMap<_, _> = destination
             .iter()
             .map(|e| {
                 (
@@ -2186,8 +2209,7 @@ impl Store {
             .collect();
         let conn = self.read();
         let mut query = conn.prepare_cached(
-            "SELECT turn_id,item_id,kind,json_extract(payload,'$.text'),json_extract(payload,'$.status'),
-                    CASE WHEN source='daemon' THEN substr(source_event_id,5) END
+            "SELECT turn_id,item_id,kind,payload,CASE WHEN source='daemon' THEN substr(source_event_id,5) END
              FROM events e WHERE session_uid=?1 AND turn_id IS NOT NULL
              AND ((source='codex' AND (item_id IS NOT NULL OR kind='turn_complete'))
                   OR (source='daemon' AND kind='user_message' AND source_event_id LIKE 'say:%'
@@ -2201,6 +2223,33 @@ impl Store {
             let turn: String = row.get(0)?;
             let item: Option<String> = row.get(1)?;
             let kind: String = row.get(2)?;
+            let recorded: serde_json::Value = serde_json::from_str(row.get_ref(3)?.as_str()?)?;
+            // Live Codex stores unmodeled item kinds verbatim. A resume can verify those
+            // against its raw items without seeding new timeline events from them.
+            if let Some(item_type) = kind.strip_prefix("codex_") {
+                let Some((raw, stopped)) = item
+                    .as_deref()
+                    .and_then(|id| raw_items.get(&(turn.as_str(), id)))
+                    .copied()
+                    .flatten()
+                else {
+                    return Ok(false);
+                };
+                if raw["type"] != item_type
+                    || !recorded.as_object().is_some_and(|fields| {
+                        fields.iter().all(|(key, value)| {
+                            raw.get(key) == Some(value)
+                                || stopped
+                                    && key == "interrupted"
+                                    && value == true
+                                    && raw.get(key).is_none()
+                        })
+                    })
+                {
+                    return Ok(false);
+                }
+                continue;
+            }
             // A resumed tool is represented by its final result, including its originating call.
             let expected = if kind == "tool_call" {
                 "tool_result"
@@ -2208,7 +2257,7 @@ impl Store {
                 &kind
             };
             // An acknowledged phone message is filed once, under the client ID that Codex echoed.
-            let client_id: Option<String> = row.get(5)?;
+            let client_id: Option<String> = row.get(4)?;
             let item = match client_id {
                 Some(ref id) => client_items.get(id.as_str()).copied(),
                 None => item.as_deref(),
@@ -2216,11 +2265,26 @@ impl Store {
             let Some(payload) = returned.get(&(Some(turn.as_str()), item, expected)) else {
                 return Ok(false);
             };
-            if matches!(kind.as_str(), "user_message" | "agent_message")
-                && row.get::<_, Option<String>>(3)?.as_deref() != payload["text"].as_str()
-                || kind == "turn_complete"
-                    && row.get::<_, Option<String>>(4)?.as_deref() != payload["status"].as_str()
-            {
+            let fields: &[&str] = match kind.as_str() {
+                "user_message" | "agent_message" => &["text"],
+                "turn_complete" => &["status"],
+                "reasoning" => &["summary", "content"],
+                "tool_call" => &["tool", "command"],
+                "tool_result" => &[
+                    "tool",
+                    "status",
+                    "changes",
+                    "command",
+                    "exit_code",
+                    "aggregated_output",
+                ],
+                _ => return Ok(false),
+            };
+            if fields.iter().any(|key| {
+                recorded
+                    .get(key)
+                    .is_some_and(|value| payload.get(key) != Some(value))
+            }) {
                 return Ok(false);
             }
         }
@@ -9352,6 +9416,43 @@ mod tests {
         let mut event = PendingEvent::new(session, kind, json!({"x": 1}), Source::Hook);
         event.source_event_id = id.map(|s| s.to_string());
         event
+    }
+
+    #[test]
+    fn spread_checks_the_recorded_reasoning_and_tool_output() {
+        for (kind, field, original, changed) in [
+            (
+                EventKind::Reasoning,
+                "content",
+                json!(["original"]),
+                json!(["changed"]),
+            ),
+            (
+                EventKind::ToolResult,
+                "aggregated_output",
+                json!("original"),
+                json!("changed"),
+            ),
+        ] {
+            let (store, _db) = temp_store();
+            let session = key("01", "history");
+            store
+                .begin_run(&codex_session_row(&session), &session.uid, None, None)
+                .unwrap();
+            let mut event =
+                PendingEvent::new(&session, kind, json!({field: original}), Source::Codex)
+                    .with_turn_id(Some("turn".into()))
+                    .with_item_id(Some("item".into()));
+            assert!(store.append_event(&event).unwrap().is_some());
+            let intact = |event| {
+                store
+                    .codex_history_intact(&session.uid, &[event], &[])
+                    .unwrap()
+            };
+            assert!(intact(event.clone()));
+            event.payload[field] = changed;
+            assert!(!intact(event), "{field}");
+        }
     }
 
     /// **The generalized ledger's conflict law**: a retry under
