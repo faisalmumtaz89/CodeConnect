@@ -7,6 +7,7 @@ import SwiftUI
 struct Prose: View {
     let text: String
     let isInterrupted: Bool
+    var recipient: String?
     /// The session's folder when it runs on this Mac (`replyFolder`): file links open from there.
     @Environment(\.replyFolder) private var folder
 
@@ -50,7 +51,9 @@ struct Prose: View {
             ForEach(Array(Flow.of(AgentProse.segments(text)).enumerated()), id: \.offset) { _, flow in
                 switch flow {
                 case .words(let segments):
-                    ReplyText(string: Self.flow(segments, fileLinks: folder != nil), folder: folder)
+                    ReplyText(
+                        string: Self.flow(segments, fileLinks: folder != nil),
+                        folder: folder, recipient: recipient)
                         .frame(maxWidth: Self.measure, alignment: .leading)
                 case .code(let code):
                     CodeBlock(text: code)

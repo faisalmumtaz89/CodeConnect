@@ -48,6 +48,25 @@ final class MessageBoxUITests: XCTestCase {
         XCTAssertFalse(any(app, "label BEGINSWITH %@", "Reading CodeConnect messages").exists, "no wake")
     }
 
+    func testSentMessageBodyOpensItsRecipient() {
+        let app = launch("msgLog", main)
+        let receipt = app.buttons["session.sent.01K1B3XQ8ZC0DE5FGH7JKMS003"]
+        XCTAssertTrue(receipt.waitForExistence(timeout: 15))
+        XCTAssertEqual(receipt.value as? String, "Retry the router on 5xx?")
+        print("Sent recipient button", receipt.frame, "value", receipt.value ?? "")
+        let body = app.staticTexts["Retry the router on 5xx?"].firstMatch
+        if body.exists {
+            XCTAssertTrue(receipt.frame.contains(CGPoint(x: body.frame.midX, y: body.frame.midY)))
+            body.tap()
+        } else {
+            receipt.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.75)).tap()
+        }
+        let title = app.otherElements.matching(
+            NSPredicate(format: "identifier == 'session-title' AND label BEGINSWITH %@", "Retry the router")
+        ).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+    }
+
     /// A report whose read was denied never reached the main: nothing is drawn for it.
     func testAReportWhoseReadWasDeniedDrawsNothing() {
         let app = launch("msgLogDenied", main)

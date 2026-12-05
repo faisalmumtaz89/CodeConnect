@@ -313,10 +313,7 @@ struct SentRow: View {
                 Spacer(minLength: 0)
             }
             if !mail.text.isEmpty {
-                Text(verbatim: mail.text.displaySafe)
-                    .ccType(CC.type.footnote)
-                    .foregroundStyle(CC.text.tertiary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Prose(text: mail.text.displaySafe)
                     .padding(.leading, TimelineSpine.mark + CC.space.sm)
             }
         }

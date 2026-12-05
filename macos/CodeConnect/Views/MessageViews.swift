@@ -159,9 +159,8 @@ struct SentRow: View {
             }
             .frame(height: Theme.size(17))
             if !mail.text.isEmpty {
-                Text(verbatim: mail.text.displaySafe).font(Theme.ui(13)).foregroundStyle(Theme.text2)
-                    .lineHeight(.exact(points: Theme.size(13 * 1.45)))
-                    .fixedSize(horizontal: false, vertical: true).padding(.leading, Theme.size(21))
+                Prose(text: mail.text.displaySafe, isInterrupted: false, recipient: to?.id)
+                    .padding(.leading, Theme.size(21))
             }
         }
         if let to {
