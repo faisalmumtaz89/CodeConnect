@@ -45,6 +45,40 @@ fn saved(conn: &Connection, agent: &AgentKind) -> Result<Option<AccountSettings>
     Ok(json.map(|s| serde_json::from_str(&s)).transpose()?)
 }
 
+pub(crate) enum ResumeHome {
+    Use(Option<AccountEnv>),
+    Choose,
+}
+
+/// Keep the assigned home when it still exists. Only a removed row needs a model lookup and placement.
+pub(crate) async fn spread_home(
+    daemon: &Arc<Daemon>,
+    root: &Path,
+    agent: &AgentKind,
+    uid: &str,
+    model: impl std::future::Future<Output = Result<Option<String>>>,
+) -> Result<Option<AccountEnv>> {
+    match daemon
+        .db
+        .resume_home(root.to_owned(), agent.clone(), uid.to_owned())
+        .await?
+    {
+        ResumeHome::Use(home) => Ok(home),
+        ResumeHome::Choose => {
+            let environment = crate::start_session::phone_environment();
+            choose(
+                daemon,
+                root,
+                agent,
+                model.await?.as_deref(),
+                &environment,
+                None,
+            )
+            .await
+        }
+    }
+}
+
 impl Store {
     pub(crate) fn placement(&self, agent: &AgentKind) -> Result<Option<AccountSettings>> {
         let conn = self.read();
@@ -98,12 +132,12 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn spread_home(
+    pub(crate) fn resume_home(
         &self,
         root: &Path,
         agent: &AgentKind,
         uid: &str,
-    ) -> Result<Option<AccountEnv>> {
+    ) -> Result<ResumeHome> {
         let dest: Option<(Option<String>, Option<String>)> = self
             .read()
             .query_row(
@@ -116,18 +150,23 @@ impl Store {
             Some((Some(id), Some(slot))) => {
                 ensure!(self.read().query_row("SELECT EXISTS(SELECT 1 FROM accounts WHERE agent=?1 AND id=?2 AND slot_id=?3)",
                     (agent.as_str(), &id, &slot), |r| r.get::<_,bool>(0))?, "The destination account has changed.");
-                Ok(AccountEnv::for_slot(root, agent.as_str(), &id, &slot)?)
+                Ok(ResumeHome::Use(AccountEnv::for_slot(
+                    root,
+                    agent.as_str(),
+                    &id,
+                    &slot,
+                )?))
             }
-            Some(_) => Ok(None),
-            None if !self.spread_enabled(uid) => AccountEnv::active(self, root, agent),
+            Some(_) => Ok(ResumeHome::Use(None)),
+            None if !self.spread_enabled(uid) => {
+                Ok(ResumeHome::Use(AccountEnv::active(self, root, agent)?))
+            }
             None => match self.run_account_id(uid)? {
-                None => Ok(None),
-                Some(_) => {
-                    let account = self
-                        .run_account(uid)?
-                        .context("The account this session used was removed.")?;
-                    Ok(AccountEnv::for_account(root, &account)?)
-                }
+                None => Ok(ResumeHome::Use(None)),
+                Some(_) => match self.run_account(uid)? {
+                    Some(account) => Ok(ResumeHome::Use(AccountEnv::for_account(root, &account)?)),
+                    None => Ok(ResumeHome::Choose),
+                },
             },
         }
     }
@@ -969,7 +1008,10 @@ mod tests {
         store
             .update_placement(&agent, None, None, None, Some(true))
             .unwrap();
-        assert!(store.spread_home(root, &agent, &uid).unwrap().is_none());
+        assert!(matches!(
+            store.resume_home(root, &agent, &uid).unwrap(),
+            ResumeHome::Use(None)
+        ));
         assert!(!store.cold(&uid, now).unwrap());
         let mut event = PendingEvent::new(
             &SessionKey::new(&uid, &uid),
@@ -1013,13 +1055,8 @@ mod tests {
             .approve_spread(&uid, Some(&other.id), "again")
             .is_err());
         let reopened = Store::open(db.path()).unwrap();
-        assert_eq!(
-            reopened
-                .spread_home(root, &agent, &uid)
-                .unwrap()
-                .unwrap()
-                .folder(),
-            home.folder()
+        assert!(
+            matches!(reopened.resume_home(root, &agent, &uid).unwrap(), ResumeHome::Use(Some(approved)) if approved.folder() == home.folder())
         );
         assert_eq!(reopened.run_account_id(&uid).unwrap(), None);
         assert_eq!(

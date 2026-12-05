@@ -106,6 +106,7 @@ macro_rules! db_ops {
 
 db_ops! {
     fn has_slot_cleanup() -> bool;
+    fn resume_home(root: std::path::PathBuf, agent: protocol::agent::AgentKind, uid: String) -> crate::accounts::spread::ResumeHome;
     /// Append one fact. `None` means it was a duplicate.
     fn append_event(pending: PendingEvent) -> Option<Event>;
     fn max_seq(session_uid: String) -> u64;

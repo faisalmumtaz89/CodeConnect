@@ -2856,13 +2856,19 @@ pub(crate) async fn relaunch(
     };
     // The account Codex's starts use now (306 Slice E): a run relaunched, by a message or by a switch, goes on the
     // active one, and records it. Every account's home shares the person's threads (Slice A).
-    let account = match daemon.store.spread_home(root, &AgentKind::Codex, uid) {
-        Ok(account) => account,
-        Err(err) => {
-            crate::log_error!("{uid}: could not read its account to relaunch it: {err:#}");
-            return false;
-        }
-    };
+    let account =
+        match crate::accounts::spread::spread_home(daemon, root, &AgentKind::Codex, uid, async {
+            let settings = daemon.db.newest_codex_settings(uid.to_owned()).await?;
+            Ok(settings.and_then(|s| s["model"].as_str().map(str::to_owned)))
+        })
+        .await
+        {
+            Ok(account) => account,
+            Err(err) => {
+                crate::log_error!("{uid}: could not read its account to relaunch it: {err:#}");
+                return false;
+            }
+        };
     // A run moved by a switch of account keeps its mode, and a start that cannot go through says so (306 S9).
     let switching = crate::switch::switched(daemon, uid).await;
     let mut run = match daemon
@@ -9353,6 +9359,15 @@ mod tests {
     /// same thread (every account's home shares the person's threads), and the run records B.
     #[tokio::test]
     async fn a_relaunched_run_goes_on_the_active_account() {
+        codex_account_relaunch(false).await;
+    }
+
+    #[tokio::test]
+    async fn spread_removed_account_codex_resume() {
+        codex_account_relaunch(true).await;
+    }
+
+    async fn codex_account_relaunch(spread: bool) {
         let _env = crate::ProcessEnvRead::take();
         let rig = rig();
         let capture: serde_json::Value = serde_json::from_str(FOLLOW_UP).unwrap();
@@ -9426,6 +9441,22 @@ mod tests {
             .unwrap());
         app_server_ended(&rig, &uid, ws).await;
         let daemon = relauncher(&rig);
+        if spread {
+            daemon.store.remove_account(&a.id).unwrap();
+            crate::start_session::test_account_offer(
+                &daemon,
+                &rig.root,
+                &AgentKind::Codex,
+                &b,
+                "0.167.0",
+                "gpt-test",
+            );
+
+            daemon
+                .store
+                .update_placement(&AgentKind::Codex, None, Some(false), None, Some(true))
+                .unwrap();
+        }
         let mut said = saying(&daemon, &uid, "say-again", "on B now?");
         let (mut ws, resumed) = tokio::select! {
             served = relaunch_served(&rig, 2, after.clone()) => served,

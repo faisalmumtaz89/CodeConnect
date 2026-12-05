@@ -3738,6 +3738,43 @@ pub(crate) fn claude_env_log() -> PathBuf {
     std::env::temp_dir().join("claude-env.log")
 }
 
+/// Cached reads for a host test whose stand-in handles the session protocol only.
+#[cfg(test)]
+pub(crate) fn test_account_offer(
+    daemon: &Daemon,
+    root: &Path,
+    agent: &AgentKind,
+    account: &crate::store::Account,
+    version: &str,
+    model: &str,
+) {
+    let facts = &daemon.account_facts;
+    for kind in [AgentKind::Claude, AgentKind::Codex, AgentKind::ANTIGRAVITY] {
+        facts.read(&crate::accounts::default_key(&kind), None);
+    }
+    facts.read(&account.id, None);
+    facts.keep_signed(
+        &crate::accounts::listing(&daemon.store, None),
+        facts.signed_stale().unwrap(),
+    );
+    let home = crate::accounts::AccountEnv::for_account(root, account).unwrap();
+    daemon.agents.keep(
+        agent,
+        home.as_ref(),
+        version,
+        Offer {
+            default_model: Some(model.into()),
+            models: vec![AgentModel {
+                value: model.into(),
+                label: model.into(),
+                detail: None,
+            }],
+            signed_in: Some(true),
+            ..Default::default()
+        },
+    );
+}
+
 /// A Claude Code for tests, `<dir>/bin/claude`, and the environment a start finds it
 /// in. It says it is 2.1.268 and signed in unless `<claude>.version`,
 /// `<claude>.version_exit`, `<claude>.auth` or `<claude>.auth_exit` say otherwise,
