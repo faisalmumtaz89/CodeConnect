@@ -55,6 +55,17 @@ struct NumericGround: View {
         var ripples: [NumericField.Ripple] = []
     }
 
+    #if DEBUG
+        @Environment(\.numericFieldMoment) private var renderMoment
+    #endif
+
+    private func moment(at date: Date, still: Bool) -> NumericField.Moment {
+        #if DEBUG
+            if let renderMoment { return renderMoment }
+        #endif
+        return NumericField.moment(at: date, still: still, hover: traces.hover, ripples: traces.ripples)
+    }
+
     var body: some View {
         let start = effectiveStart
         let style = start.style
@@ -68,8 +79,7 @@ struct NumericGround: View {
                 Color.clear
             } else {
                 TimelineView(NumericField.schedule(still: isStill, active: isActive)) { timeline in
-                    let baseMoment = NumericField.moment(
-                        at: timeline.date, still: isStill, hover: traces.hover, ripples: traces.ripples)
+                    let baseMoment = moment(at: timeline.date, still: isStill)
                     switch style {
                     case .digits:
                         numericCanvas(stops: stops, alphaScale: alphaScale, moment: baseMoment)
@@ -148,14 +158,15 @@ struct NumericGround: View {
                 guard let symbol = ctx.resolveSymbol(id: Self.symbol(mark.glyph, mark.stop)) else { continue }
                 var placed = ctx
                 placed.opacity = mark.opacity * alphaScale
-                placed.draw(symbol, at: mark.point, anchor: .center)
+                // SVG text on this grid has its baseline 3.4 pt below the cell centre.
+                placed.draw(symbol, at: CGPoint(x: mark.point.x, y: mark.point.y - 0.5), anchor: .center)
             }
         } symbols: {
             // One list, so every symbol's id is its own (a ForEach inside a ForEach repeats the inner ids).
             ForEach(0..<(NumericField.glyphs.count * NumericField.stops.count), id: \.self) { id in
-                // Fixed 9.8pt Menlo matches NumericField's 8.4×11.6 grid; Menlo has no medium face so medium draws bold.
+                // Menlo Regular sits on the field’s fixed 8.4 × 11.6 grid.
                 Text(NumericField.glyphs[id / NumericField.stops.count])
-                    .font(Theme.fixedMenlo(9.8).weight(.medium))
+                    .font(Theme.fixedMenlo(9.8))
                     .foregroundStyle(stops[id % stops.count].color)
                     .tag(id)
             }
@@ -234,3 +245,10 @@ struct NumericGround: View {
 
     private static func symbol(_ glyph: Int, _ stop: Int) -> Int { glyph * NumericField.stops.count + stop }
 }
+
+#if DEBUG
+    extension EnvironmentValues {
+        /// A repeatable instant of the pointer and clock for offscreen renders.
+        @Entry var numericFieldMoment: NumericField.Moment? = nil
+    }
+#endif
