@@ -370,7 +370,8 @@ struct UpdateCard: View {
             HStack(spacing: Theme.size(8)) {
                 Image(systemName: mark).font(.system(size: Theme.size(12.5))).foregroundStyle(markColor)
                     .frame(width: Theme.size(13), height: Theme.size(13))
-                Text(title).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text).fadingLine()
+                Text(title).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text)
+                    .lineHeight(.exact(points: Theme.size(15.5))).fadingLine()
                 Spacer(minLength: Theme.size(4))
                 switch card {
                 case .ready(let version), .restarting(let version):
@@ -391,9 +392,8 @@ struct UpdateCard: View {
                 }
             }
             if let line {
-                Text(line).font(Theme.ui(12)).foregroundStyle(Theme.text3).lineSpacing(Theme.size(2.5))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.vertical, Theme.size(1))
+                Text(line).font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                    .lineHeight(.exact(points: Theme.size(17))).fixedSize(horizontal: false, vertical: true)
                     .padding(.top, Theme.size(4)).padding(.leading, Theme.size(21))
                     .accessibilityIdentifier("update.line")
             }
