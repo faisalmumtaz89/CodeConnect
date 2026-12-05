@@ -1056,7 +1056,7 @@ struct SessionDetailView: View {
                 // ended. One editor per message: Edit on another message starts from that message's words.
                 if let target = rewindTarget {
                     MessageEditor(
-                        model: model, key: key, seq: target.seq, onClose: { rewindTarget = nil }, text: target.text)
+                        model: model, key: key, seq: target.seq, onClose: { rewindTarget = nil }, text: AttachedFiles.split(target.text).words, attachments: AttachedFiles.split(target.text).paths)
                         .id(target.seq)
                 } else if summary?.takesNoReply == true {
                     // A session that takes no reply has no reply box, as on the Mac: one quiet line in its place says
@@ -1364,7 +1364,7 @@ struct SessionDetailView: View {
         guard let item = model.shown(for: key)?.timeline.first(where: { $0.seq == seq }),
             case .userMessage(let text, _) = item.content
         else { return "" }
-        return AttachedFiles.split(text).words
+        return text
     }
 
     /// **What the header carried only sometimes**, under the bar and only while
@@ -2653,6 +2653,8 @@ private struct MessageEditor: View {
     let seq: UInt64
     let onClose: () -> Void
     @State var text: String
+    @State var attachments: [String]
+    @State private var scope = RewindSelection()
     @State private var error: String?
     @State private var sending = false
     /// The conversation already went back: Send now only sends the words.
@@ -2667,10 +2669,49 @@ private struct MessageEditor: View {
                 CCIcon("pencil-simple", size: 13, weight: .medium).foregroundStyle(CC.text.secondary)
                 Text(RewindWords.editTitle).ccType(CC.type.callout).foregroundStyle(CC.text.primary)
             }
-            Text(RewindWords.goesBack(agent: model.shownSummary(for: key)?.agent ?? .claude))
+            Text(scope.explanation(agent: model.shownSummary(for: key)?.agent ?? .claude))
                 .ccType(CC.type.footnote)
                 .foregroundStyle(CC.text.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if let files = scope.files {
+                VStack(alignment: .leading, spacing: CC.space.xs) {
+                    Button { scope.restore = true } label: {
+                        Label("\(RewindWords.codeScope) · \(files.scopeLabel)  +\(files.insertions) −\(files.deletions)",
+                            systemImage: scope.restore ? "largecircle.fill.circle" : "circle")
+                    }
+                    if scope.restore {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: CC.space.xs) {
+                                ForEach(scope.expanded ? files.paths[...] : files.paths.prefix(4), id: \.self) { path in
+                                    Text(verbatim: files.displayPath(path, in: model.shownSummary(for: key)?.cwd ?? ""))
+                                }
+                                if files.paths.count > 4 {
+                                    Button(scope.expanded ? "Show fewer files" : files.showMore) { scope.expanded.toggle() }
+                                }
+                            }
+                        }
+                        .frame(maxHeight: scope.expanded ? 150 : CGFloat(min(files.paths.count, 4) + (files.paths.count > 4 ? 1 : 0)) * 23)
+                    }
+                    Button { scope.restore = false } label: {
+                        Label(RewindWords.chatScope + " · " + RewindWords.filesStay,
+                            systemImage: !scope.restore ? "largecircle.fill.circle" : "circle")
+                    }
+                }
+                .ccType(CC.type.footnote).foregroundStyle(CC.text.primary)
+                .disabled(sending || rewound)
+            }
+            if !attachments.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack {
+                        ForEach(attachments, id: \.self) { path in
+                            let name = (path as NSString).lastPathComponent
+                            Button { attachments.removeAll { $0 == path } } label: { Label(name, systemImage: "xmark.circle") }
+                                .accessibilityLabel("Remove " + name)
+                        }
+                    }
+                }
+                .disabled(sending)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 TextEditor(text: $text)
                     .ccType(CC.type.reading)
@@ -2682,7 +2723,7 @@ private struct MessageEditor: View {
                     .padding(.top, 8)
                     .padding(.horizontal, 10)
                     .accessibilityIdentifier("edit-message-field")
-                if let error {
+                if let error = error ?? scope.error {
                     Text(error)
                         .ccType(CC.type.footnote)
                         .foregroundStyle(CC.color.warning)
@@ -2694,6 +2735,7 @@ private struct MessageEditor: View {
                     Spacer(minLength: 0)
                     CCButton(RewindWords.cancel, variant: .ghost, size: .sm, action: onClose)
                     CCButton(RewindWords.send, size: .md, isLoading: sending, action: send)
+                        .disabled(!scope.ready || (words.isEmpty && attachments.isEmpty))
                         .accessibilityIdentifier("edit-message-send")
                 }
                 .frame(height: 56)
@@ -2707,25 +2749,27 @@ private struct MessageEditor: View {
         .padding(.top, 16)
         .padding(.bottom, 8)
         .onAppear { focused = true }
+        .task { await scope.load(model: model, key: key, seq: seq) }
     }
 
     private func send() {
+        guard scope.ready, !sending else { return }
         sending = true
         error = nil
         Task {
             defer { sending = false }
             if rewound {
-                if await model.sendEdit(sessionKey: key, promptSeq: seq, text: words) { onClose() } else {
+                if await model.sendEdit(sessionKey: key, promptSeq: seq, text: words, attachments: attachments) { onClose() } else {
                     error = RewindWords.notSent
                 }
                 return
             }
-            switch await model.rewind(sessionKey: key, promptSeq: seq, editedPrompt: words) {
+            switch await model.rewind(sessionKey: key, promptSeq: seq, editedPrompt: words, restoreFiles: scope.selectedFiles, epoch: scope.epoch, attachments: attachments) {
             case .applied(sent: true): onClose()
             case .applied(sent: false):
                 rewound = true
                 error = RewindWords.notSent
-            case .refused(let reason), .failed(let reason): error = reason
+            case .refused(let reason), .failed(let reason): error = RewindWords.failed(reason)
             }
         }
     }
