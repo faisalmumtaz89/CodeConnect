@@ -35,6 +35,9 @@ struct ListLayout: Equatable {
 /// the list is grouped by (`SessionList`), with no headings but Group by Status's labels, each group's finished sessions
 /// revealed in place ("N more in <group> ›"); in its foot this Mac's Tailscale and Settings.
 struct FleetList: View {
+    /// Content width beside another pane. The trailing divider completes the 256 pt column.
+    static var width: CGFloat { Theme.size(256) - 1 }
+
     @Environment(Machines.self) private var machines
     @Binding var layout: ListLayout
     /// The computer the list is narrowed to, if any; the Mac narrows by computer alone.
@@ -115,14 +118,14 @@ struct FleetList: View {
                 // The computer's name has the row's room before the spacer does.
                 ComputerFilter(filter: $filter, addComputer: addComputer).layoutPriority(1)
                 Spacer(minLength: Theme.size(4))
-                tool("magnifyingglass", id: "fleet.search", help: "\(RunListWords.search) (⌘F)", label: RunListWords.search,
+                tool(.sidebarSearch, id: "fleet.search", help: "\(RunListWords.search) (⌘F)", label: RunListWords.search,
                     on: layout.search != nil, action: openSearch)
                     .keyboardShortcut("f", modifiers: .command)
-                tool("square.and.pencil", id: "fleet.newRun", help: "New Session (⌘N)", label: "New Session", action: newRun)
+                tool(.sidebarCompose, id: "fleet.newRun", help: "New Session (⌘N)", label: "New Session", action: newRun)
             }
             .padding(.leading, Theme.size(14))
             .padding(.trailing, Theme.size(13.5))
-            .frame(width: Theme.size(256), height: Theme.size(40))
+            .frame(width: Self.width, height: Theme.size(40))
             .frame(maxWidth: .infinity, alignment: .leading)
             // Once the list has scrolled from its top, a hairline under the tools: the headings went up with the list.
             .overlay(alignment: .bottom) {
@@ -394,13 +397,14 @@ struct FleetList: View {
                 // 12 from the group above: its last row keeps 2 of them, a "N more" line none.
                 let above = index > 0 ? list.groups[index - 1] : nil
                 statusLabel(
-                    bucket, count: group.count,
-                    top: above.map { $0.more > 0 || $0.showsFewer ? 12 : 10 } ?? 4)
+                    bucket, count: group.entries.count + group.more,
+                    top: above.map { $0.more > 0 || $0.showsFewer ? 12 : 10 } ?? 2)
             } else if index > 0 {
                 Color.clear.frame(height: Theme.size(8))
             }
             ForEach(group.entries) { entry in
-                entryRows(entry, context: context, selectable: selectable, highlight: highlight)
+                entryRows(entry, context: context, selectable: selectable, highlight: highlight,
+                          computerFirst: layout.grouping == .computer && highlight == nil)
             }
             more(group)
         }
@@ -408,13 +412,17 @@ struct FleetList: View {
 
     /// A session's row, and under it, unfolded, the sessions it started, on its guide line.
     @ViewBuilder private func entryRows(
-        _ entry: SessionList.Entry, context: MenuContext, selectable: [String], highlight: String? = nil
+        _ entry: SessionList.Entry, context: MenuContext, selectable: [String], highlight: String? = nil,
+        computerFirst: Bool = false
     ) -> some View {
-        runRow(entry.row, entry: entry, context: context, choosable: selectable.contains(entry.row.id), highlight: highlight)
+        let reserveMark = entry.open && (RowMark.shows(entry.row) || entry.children.contains(where: RowMark.shows))
+        runRow(entry.row, entry: entry, computerFirst: computerFirst, reserveMark: reserveMark, context: context,
+               choosable: selectable.contains(entry.row.id), highlight: highlight)
         if entry.open {
             ForEach(Array(entry.children.enumerated()), id: \.element.id) { index, child in
                 runRow(
-                    child, guide: .init(first: index == 0, more: index + 1 < entry.children.count), context: context,
+                    child, guide: .init(first: index == 0, more: index + 1 < entry.children.count),
+                    reserveMark: reserveMark, context: context,
                     choosable: selectable.contains(child.id), highlight: highlight)
             }
         }
@@ -511,7 +519,8 @@ struct FleetList: View {
                 Text(chevron && title.hasSuffix(" ›") ? String(title.dropLast(2)) : title).font(Theme.ui(12))
                     .foregroundStyle(Theme.text3)
                 if chevron {
-                    Image(systemName: "chevron.right").font(.system(size: Theme.size(7), weight: .semibold)).foregroundStyle(Theme.faint)
+                    Image(.sidebarChevron).resizable().frame(width: Theme.size(8), height: Theme.size(8))
+                        .foregroundStyle(Theme.faint)
                 }
             }
         }
@@ -524,10 +533,10 @@ struct FleetList: View {
     /// One of the tools row's buttons: an 11 pt glyph in a 13 pt box, in a 28 pt square, the selection's fill and the brightest ink
     /// while it is `on`.
     private func tool(
-        _ symbol: String, id: String, help: String, label: String, on: Bool = false, action: @escaping () -> Void
+        _ image: ImageResource, id: String, help: String, label: String, on: Bool = false, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: Theme.size(11)))
+            Image(image).resizable()
                 .foregroundStyle(on ? Theme.text : Theme.text2)
                 .frame(width: Theme.size(13), height: Theme.size(13))
                 .frame(width: Theme.size(28), height: Theme.size(28))
@@ -569,7 +578,8 @@ struct FleetList: View {
     /// what can be done to it and to its project. A parent (`entry` with sub-sessions) carries a chevron in the row's
     /// left gutter that unfolds them; a sub-session sits on its parent's `guide` line.
     private func runRow(
-        _ row: FleetRow, entry: SessionList.Entry? = nil, guide: FleetLine.Guide? = nil, context: MenuContext,
+        _ row: FleetRow, entry: SessionList.Entry? = nil, guide: FleetLine.Guide? = nil,
+        computerFirst: Bool = false, reserveMark: Bool = false, context: MenuContext,
         choosable: Bool, highlight: String? = nil
     ) -> some View {
         let selected = opened == row.id
@@ -599,8 +609,8 @@ struct FleetList: View {
         return Button(action: activate) {
             FleetLine(
                 row: row, project: SessionList.projectName(row),
-                computerFirst: layout.grouping == .computer && highlight == nil, selected: selected,
-                bright: entry?.needsYou ?? SessionList.needsYou(row), mark: entry?.markOf ?? row,
+                computerFirst: computerFirst, selected: selected,
+                bright: entry?.needsYou ?? SessionList.needsYou(row), mark: entry?.markOf ?? row, reserveMark: reserveMark,
                 subSessions: parent.flatMap { $0.open ? nil : $0.children.count }, roomForMore: more && !selecting,
                 os: model?.machineOS, offline: offline,
                 chosen: selecting && choosable ? chosen.contains(row.id) : nil,
@@ -628,6 +638,16 @@ struct FleetList: View {
                     .padding(.top, FleetLine.firstLineMiddle - Theme.size(11))
             }
         }
+        // The same menu, at the pointer; none while choosing.
+        .onRightClick { point in
+            guard !selecting else { return }
+            menu.toggle(
+                CGRect(origin: point, size: .zero), owner: "fleet.row.\(row.id).more",
+                items: rowMenu(row, context: context, endable: endable, removable: removable, perform: act))
+        }
+        .onHover { hovered = $0 ? row.id : (hovered == row.id ? nil : hovered) }
+        .modifier(FleetLine.Branch(guide: guide))
+        .padding(.horizontal, Theme.size(8))
         // A parent's chevron, in the row's left gutter, so the text edge never moves.
         .overlay(alignment: .topLeading) {
             // Search shows every match unfolded: no chevron there.
@@ -635,10 +655,13 @@ struct FleetList: View {
                 Button {
                     if parent.open { layout.opened.remove(parent.id) } else { layout.opened.insert(parent.id) }
                 } label: {
-                    Image(systemName: "chevron.right").font(.system(size: Theme.size(7), weight: .semibold))
+                    Image(.sidebarChevron).resizable()
+                        .frame(width: Theme.size(8), height: Theme.size(8))
                         .foregroundStyle(Theme.text3)
                         .rotationEffect(.degrees(parent.open ? 90 : 0))
-                        .frame(width: Theme.size(12), height: Theme.size(26))
+                        .padding(.top, Theme.size(9))
+                        .padding(.leading, Theme.size(10))
+                        .frame(width: Theme.size(20), height: FleetLine.height, alignment: .topLeading)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.hover(radius: Theme.size(4), id: "fleet.row.\(row.id).subSessions"))
@@ -648,15 +671,6 @@ struct FleetList: View {
                 .accessibilityIdentifier("fleet.row.\(row.id).subSessions")
             }
         }
-        // The same menu, at the pointer; none while choosing.
-        .onRightClick { point in
-            guard !selecting else { return }
-            menu.toggle(
-                CGRect(origin: point, size: .zero), owner: "fleet.row.\(row.id).more",
-                items: rowMenu(row, context: context, endable: endable, removable: removable, perform: act))
-        }
-        .onHover { hovered = $0 ? row.id : (hovered == row.id ? nil : hovered) }
-        .padding(.horizontal, Theme.size(8))
         // 2 pt from the row below, so a lit row never touches the open one.
         .padding(.bottom, Theme.size(2))
     }
@@ -710,7 +724,7 @@ struct FleetList: View {
                 Text(RunListWords.searchCovers).font(Theme.ui(12)).foregroundStyle(Theme.text3).lineSpacing(Theme.size(2.5))
                     .padding(.leading, Theme.size(20))
                     .padding(.trailing, Theme.size(20.5))
-                    .padding(.top, Theme.size(8))
+                    .padding(.top, Theme.size(14))
                     .accessibilityIdentifier("fleet.search.covers")
             }
             .padding(.bottom, Theme.size(4))
@@ -989,7 +1003,7 @@ private struct SessionsMenu: View {
 /// Sessions' menu: Group by (Project, Computer, Status, None) and Sort by (Latest activity, Created), the choice ticked;
 /// then Hidden Projects while any project is hidden, which shows them in the menu's place, a click on one bringing it
 /// back; and Archive N Ended Sessions while the list has any.
-private struct SessionsMenuPanel: View {
+struct SessionsMenuPanel: View {
     @Binding var grouping: SessionList.Grouping
     @Binding var sort: SessionList.Sort
     @Binding var hidden: [String: String]
@@ -1019,15 +1033,15 @@ private struct SessionsMenuPanel: View {
                     .accessibilityIdentifier("fleet.sessions.hidden.\(project.value)")
                 }
             } else {
-                MenuHeader(text: RunListWords.groupBy)
+                heading(RunListWords.groupBy)
                 ForEach(Array(SessionList.Grouping.allCases.enumerated()), id: \.element) { index, choice in
                     item(
                         index, id: "fleet.sessions.group.\(choice.rawValue)", chosen: grouping == choice,
                         title: RunListWords.grouping(choice), note: choice == .none ? RunListWords.noneNote : nil
                     ) { grouping = choice }
                 }
-                MenuDivider().padding(.vertical, Theme.size(4))
-                MenuHeader(text: RunListWords.sortBy)
+                divider
+                heading(RunListWords.sortBy)
                 ForEach(Array(SessionList.Sort.allCases.enumerated()), id: \.element) { index, choice in
                     item(
                         4 + index, id: "fleet.sessions.sort.\(choice.rawValue)", chosen: sort == choice,
@@ -1035,7 +1049,7 @@ private struct SessionsMenuPanel: View {
                     ) { sort = choice }
                 }
                 if !hidden.isEmpty || archive > 0 {
-                    MenuDivider().padding(.vertical, Theme.size(4))
+                    divider
                 }
                 if !hidden.isEmpty {
                     item(6, id: "fleet.sessions.hiddenProjects", chosen: nil, title: RunListWords.showHiddenProjects, closes: false) {
@@ -1047,7 +1061,21 @@ private struct SessionsMenuPanel: View {
                 }
             }
         }
+        // The card supplies 5 pt of padding. Its 1 pt border also stands outside the rows.
+        .padding(Theme.size(1))
         .frame(minWidth: Theme.size(222))
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title).font(Theme.ui(11, .medium)).foregroundStyle(Theme.text3)
+            .frame(height: Theme.size(14))
+            .padding(.leading, Theme.size(32))
+            .padding(.top, Theme.size(6))
+            .padding(.bottom, Theme.size(2))
+    }
+
+    private var divider: some View {
+        MenuDivider(color: Theme.menuBorder.opacity(0.8)).padding(.vertical, Theme.size(5))
     }
 
     /// The menu's row `index`: ticked when `chosen`, in the ticks' column when not; a click acts and, unless it shows
@@ -1061,14 +1089,14 @@ private struct SessionsMenuPanel: View {
             action()
         }
         return Button(action: choose) {
-            MenuRow(chosen: chosen ?? false) {
+            MenuRow(chosen: chosen ?? false, checkWidth: 14) {
                 Text(title).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
             } trailing: {
                 if let note { Text(note).font(Theme.ui(12)).foregroundStyle(Theme.text3) }
             }
         }
         .buttonStyle(.panelRow)
-        .panelRow(index, id: id, choose: choose)
+        .panelRow(index, id: id, gap: 0, choose: choose)
         .accessibilityIdentifier(id)
         .accessibilityAddTraits(chosen == true ? .isSelected : [])
     }
@@ -1095,15 +1123,21 @@ private struct ComputerFilter: View {
         Button { open.toggle() } label: {
             HStack(spacing: Theme.size(5)) {
                 // A mark only for the one computer the list is narrowed to (S14a).
-                if let chosen { ComputerMark(os: chosen.machineOS, size: 12).foregroundStyle(Theme.text2) }
+                if let chosen {
+                    Image(chosen.machineOS == "linux" ? .sidebarServer : .sidebarMac)
+                        .resizable().frame(width: Theme.size(12), height: Theme.size(12))
+                        .foregroundStyle(Theme.text2).accessibilityHidden(true)
+                }
                 // The name cut at its end.
-                Text(chosen?.machineName ?? RunListWords.allTitle).font(Theme.ui(13)).foregroundStyle(Theme.text2)
+                Text(chosen?.machineName ?? RunListWords.allTitle).font(Theme.ui(13))
+                    .foregroundStyle(chosen == nil ? Theme.text2 : Theme.text)
                     .fadingLine()
-                Image(systemName: "chevron.down").font(.system(size: Theme.size(8), weight: .semibold)).foregroundStyle(Theme.faint)
+                Image(.sidebarChevron).resizable().frame(width: Theme.size(8), height: Theme.size(8))
+                    .rotationEffect(.degrees(90)).foregroundStyle(Theme.faint)
             }
             .padding(.horizontal, Theme.size(6))
             .frame(height: Theme.size(28))
-            .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(7)))
+            .background(open || chosen != nil ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(7)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.hover(radius: Theme.size(7), id: "fleet.computers"))
@@ -1370,7 +1404,7 @@ extension TailscaleNote.Status {
 /// and its computer's mark and name, and flush at the line's end its agent's icon and its state's mark (`RowMark`),
 /// when it has one. A running session has no mark: its title shimmers (`Shimmer`). Text too long for its line fades out
 /// (`Fading`).
-private struct FleetLine: View {
+struct FleetLine: View {
     let row: FleetRow
     /// Its project's name, on its second line.
     let project: String
@@ -1382,9 +1416,11 @@ private struct FleetLine: View {
     var bright = false
     /// The session whose state mark it shows: itself, or folded, its most urgent sub-session.
     let mark: FleetRow
+    /// Keep the agent icons aligned when another row in the expanded family has a mark.
+    var reserveMark = false
     /// Folded, how many sub-sessions it has: its second line says so after its agent.
     var subSessions: Int? = nil
-    /// The session's "…" stands in its age's place, which hides while it shows: nothing else in the row moves.
+    /// The session's "…" stands in its age's place on hover.
     let roomForMore: Bool
     /// Its computer's system ("linux" or a Mac's), for its mark.
     var os: String? = nil
@@ -1417,6 +1453,30 @@ private struct FleetLine: View {
         let more: Bool
     }
 
+    struct Branch: ViewModifier {
+        let guide: Guide?
+
+        func body(content: Content) -> some View {
+            content
+                .padding(.leading, guide == nil ? 0 : FleetLine.nestIndent)
+                .background(alignment: .topLeading) {
+                    if let guide {
+                        Path { path in
+                            let x = Theme.size(6.5)
+                            let y = FleetLine.firstLineMiddle + Theme.size(0.5)
+                            path.move(to: CGPoint(x: x, y: guide.first ? -Theme.size(2) : 0))
+                            path.addLine(to: CGPoint(x: x, y: guide.more ? FleetLine.height + Theme.size(2) : y))
+                            path.move(to: CGPoint(x: x, y: y))
+                            path.addLine(to: CGPoint(x: FleetLine.nestIndent, y: y))
+                        }
+                        .stroke(Theme.palette.guideLine, lineWidth: Theme.size(1))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
+                }
+        }
+    }
+
     private var since: Date { row.lastActive }
 
     /// Its title, search's words in the brightest ink on amber where they first come in it.
@@ -1439,15 +1499,15 @@ private struct FleetLine: View {
                 // The name fills the row up to its age: no spacer of its own, which would cost the row's gap twice. The
                 // band sweeps the faded name, so it is never drawn inside the fade's canvas.
                 Shimmer(on: moving) {
-                    Text(lit).font(Theme.ui(13)).fadingLine()
+                    Fading(clearEnd: 0) { Text(lit).font(Theme.ui(13)) }
                 } base: { offline ? Theme.text3 : (selected || bright) && !moving ? Theme.text : Theme.text2 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Text(time(now: AgeTick.renderTime(lastTick: lastTick)))
                     .font(Theme.ui(12))
                     .foregroundStyle(Theme.text3)
                     .monospacedDigit()
-                    // As wide as the "…" that stands in its place, so the "…" never covers the title.
-                    .frame(minWidth: RunMore.width, alignment: .trailing)
+                    // The menu needs its full hit area only while it stands in for the age.
+                    .frame(minWidth: roomForMore ? RunMore.width : nil, alignment: .trailing)
                     .opacity(roomForMore ? 0 : 1)
             }
             // Its project, then its computer by its everyday name (grouped by computer, the other way round): the
@@ -1461,7 +1521,7 @@ private struct FleetLine: View {
                 } else if computerFirst {
                     computer(dot: false)
                     Fading {
-                        HStack(spacing: Theme.size(4)) {
+                        HStack(spacing: Theme.size(6)) {
                             separator
                             Text(project)
                         }
@@ -1475,10 +1535,10 @@ private struct FleetLine: View {
                     }
                     .layoutPriority(1)
                 }
-                Spacer(minLength: Theme.size(6))
+                Spacer(minLength: 0)
                 // A row with no mark keeps it, with no width, for VoiceOver, which reads it as the session's state.
-                let marked = RowMark.shows(status: mark.status, limited: mark.summary.atLimit)
-                HStack(spacing: Theme.size(6)) {
+                let marked = reserveMark || RowMark.shows(mark)
+                HStack(spacing: 0) {
                     Group {
                         if let chosen {
                             ChooseBox(on: chosen).accessibilityIdentifier("fleet.row.\(row.id).chosen")
@@ -1489,43 +1549,28 @@ private struct FleetLine: View {
                     .frame(height: Theme.size(16))
                     if let subSessions {
                         HStack(spacing: Theme.size(3)) {
-                            Image(systemName: "arrow.turn.down.right").font(.system(size: Theme.size(9)))
+                            Image(.sidebarSubSessions).resizable().frame(width: Theme.size(10), height: Theme.size(10))
                             Text("\(subSessions)").monospacedDigit()
                         }
+                        .padding(.leading, Theme.size(6))
                     }
+                    RowMark(status: mark.status, limited: mark.summary.atLimit)
+                        .frame(width: marked ? nil : 0)
+                        .padding(.leading, marked ? Theme.size(6) : 0)
+                        .accessibilityIdentifier("fleet.row.\(row.id).status")
                 }
                 // The icons at the right never shrink: the text before them gives way.
                 .fixedSize()
-                .padding(.trailing, marked ? Theme.size(6) : 0)
-                RowMark(status: mark.status, limited: mark.summary.atLimit)
-                    .frame(width: marked ? nil : 0)
-                    .accessibilityIdentifier("fleet.row.\(row.id).status")
             }
             .font(Theme.ui(12))
             .foregroundStyle(Theme.text3)
             .frame(height: Theme.size(16))
         }
         .opacity(greyed ? 0.45 : 1)
-        .padding(.leading, Theme.size(12))
-        .padding(.trailing, Theme.size(12.5))
+        .padding(.horizontal, Theme.size(12))
         .frame(height: Self.height)
         .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(8)))
         .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(selected ? Theme.selectedBorder : .clear))
-        // A sub-session: 22 pt in, on its parent's guide line, which comes down from the parent's chevron, ticks into
-        // each sub-session at its title, and ends at the last.
-        .padding(.leading, guide == nil ? 0 : Self.nestIndent)
-        .overlay(alignment: .topLeading) {
-            if let guide {
-                Path { path in
-                    let x = Theme.size(6)
-                    path.move(to: CGPoint(x: x, y: guide.first ? Theme.size(17) - Self.height - Theme.size(2) : 0))
-                    path.addLine(to: CGPoint(x: x, y: guide.more ? Self.height + Theme.size(2) : Self.firstLineMiddle))
-                    path.move(to: CGPoint(x: x, y: Self.firstLineMiddle))
-                    path.addLine(to: CGPoint(x: Self.nestIndent + x, y: Self.firstLineMiddle))
-                }
-                .stroke(Theme.palette.guideLine, lineWidth: 1)
-            }
-        }
         .task(id: AgeClock(since: since, scale: .age)) {
             await AgeTick.follow(AgeClock(since: since, scale: .age)) { lastTick = $0 }
         }
@@ -1537,7 +1582,9 @@ private struct FleetLine: View {
         HStack(spacing: Theme.size(4)) {
             Fading {
                 HStack(spacing: Theme.size(4)) {
-                    ComputerMark(os: os, size: 10)
+                    Image(os == "linux" ? .sidebarServer : .sidebarMac)
+                        .resizable().frame(width: Theme.size(10), height: Theme.size(10))
+                        .accessibilityHidden(true)
                     Text(SessionList.everydayName(row.machineName ?? ""))
                 }
             }
@@ -1551,8 +1598,12 @@ private struct FleetLine: View {
 
     /// At a usage limit, when it resets ("6:00 PM", "Mon"); else how long since the session last did anything.
     private func time(now: Date) -> String {
-        guard row.summary.atLimit, let resets else { return Format.age(since: since, now: now) }
-        return Format.clock(resets, now: now)
+        if row.summary.atLimit, let resets { return Format.clock(resets, now: now) }
+        let elapsed = now.timeIntervalSince(since)
+        if elapsed < 1 { return "now" }
+        let week: TimeInterval = 7 * 24 * 60 * 60
+        if elapsed >= week { return "\(Int(elapsed / week))w" }
+        return Format.age(elapsed)
     }
 }
 
@@ -1591,6 +1642,10 @@ private struct ProjectThenComputer: Layout {
 struct RowMark: View {
     let status: FleetStatus
     var limited = false
+
+    static func shows(_ row: FleetRow) -> Bool {
+        shows(status: row.status, limited: row.summary.atLimit)
+    }
 
     static func shows(status: FleetStatus, limited: Bool) -> Bool {
         limited || [.blocked, .idle, .failed].contains(status)

@@ -78,7 +78,7 @@ struct MessageMore: ViewModifier {
     @Environment(\.messageEdit) private var edit
     @Environment(RowMenu.self) private var menu
     @State private var hovering = false
-    @State private var frame: CGRect = .zero
+    @State private var anchor = MenuAnchor.Position()
 
     private var id: String { "session.message.\(item.id).more" }
     private var open: Bool { menu.shown?.owner == id }
@@ -88,7 +88,7 @@ struct MessageMore: ViewModifier {
         content
             .overlay(alignment: .trailing) {
                 if hovering || open {
-                    Button { menu.toggle(frame, owner: id, items: items, trailing: true) } label: {
+                    Button(action: showMenu) {
                         PanelGlyph("ellipsis", size: 11)
                             .foregroundStyle(Theme.text2)
                             .frame(width: Theme.size(26), height: Theme.size(18))
@@ -97,8 +97,8 @@ struct MessageMore: ViewModifier {
                     }
                     .buttonStyle(.hover(radius: Theme.size(5), id: id))
                     .help("More")
-                    .padding(.trailing, Theme.size(6))
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+                    .background(MenuAnchor(position: anchor).allowsHitTesting(false).accessibilityHidden(true))
+                    .padding(.trailing, Theme.size(6) + 1)
                     .accessibilityLabel("Message actions")
                     .accessibilityIdentifier(id)
                     .accessibilityValue(open ? "open" : "closed")
@@ -107,6 +107,12 @@ struct MessageMore: ViewModifier {
             .onHover { hovering = $0 }
             .accessibilityAction(named: RewindWords.copyAction) { copy() }
             .modifier(EditAction(offered: editable) { start() })
+    }
+
+    private func showMenu() {
+        if let rect = anchor.rect {
+            menu.toggle(rect, owner: id, items: items, trailing: true, minimumWidth: Theme.size(180))
+        }
     }
 
     private var items: [RowMenu.Item] {
@@ -173,10 +179,22 @@ struct MessageEditPanel: View {
                 }
                 Text(RewindWords.goesBack(agent: agent)).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
                     .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: Theme.size(10)) {
+                    Circle().strokeBorder(Theme.text2)
+                        .overlay(Circle().fill(Theme.text).frame(width: Theme.size(6), height: Theme.size(6)))
+                        .frame(width: Theme.size(13), height: Theme.size(13))
+                        .accessibilityHidden(true)
+                    Text("Conversation only").font(Theme.ui(12.5)).foregroundStyle(Theme.text)
+                    Text("Files stay as they are").font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                }
+                .padding(.horizontal, Theme.size(8))
+                .padding(.vertical, Theme.size(6))
+                .padding(.top, Theme.size(4))
+                .accessibilityElement(children: .combine)
             }
-            .padding(.horizontal, Theme.size(24))
+            .padding(.horizontal, Theme.size(28))
             .padding(.top, Theme.size(16))
-            .padding(.bottom, Theme.size(14))
+            .padding(.bottom, Theme.size(34))
             InputBox(barHeight: 46) {
                 TextField(
                     "", text: Binding(get: { edit.text }, set: { edit.text = $0 }), axis: .vertical
@@ -184,6 +202,7 @@ struct MessageEditPanel: View {
                 .textFieldStyle(.plain)
                 .font(Theme.ui(15))
                 .lineSpacing(InputBoxLayout.lineSpacing)
+                .frame(minHeight: Theme.size(22), alignment: .leading)
                 .foregroundStyle(Theme.text)
                 .lineLimit(1...5)
                 .focused($focused)

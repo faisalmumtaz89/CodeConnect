@@ -19,6 +19,21 @@ final class ChangesStateWordsTests: XCTestCase {
         return try JSONDecoder().decode(RunGit.self, from: Data(json.utf8))
     }
 
+    func testAMergedPullRequestNamesOnlyTheMethodItsComputerConfirmed() throws {
+        let now = try XCTUnwrap(ISO8601.parse("2026-11-26T12:02:00Z"))
+        func detail(_ fields: String) throws -> String? {
+            let json = #"{"number":12,"url":"https://github.com/acme/app/pull/12","state":"merged","base":"main","head_oid":"abc1234","merged_at":"2026-11-26T12:00:00Z"\#(fields)}"#
+            let pr = try XCTUnwrap(git(pr: json).pullRequest)
+            return ChangesWords.mergeDetail(pr, now: now)
+        }
+        let commit = #","merge_oid":"3f2a1c9fa7d5ad2e93bd43883c196106a1c08831""#
+        XCTAssertEqual(try detail(commit + #","merged_method":"squash""#), "Squashed as 3f2a1c9 · 2m ago")
+        XCTAssertEqual(try detail(commit + #","merged_method":"rebase""#), "Rebased as 3f2a1c9 · 2m ago")
+        XCTAssertEqual(try detail(commit), "Merged as 3f2a1c9 · 2m ago")
+        XCTAssertEqual(try detail(commit + #","merged_method":"future""#), "Merged as 3f2a1c9 · 2m ago")
+        XCTAssertEqual(try detail(""), "Merged 2m ago")
+    }
+
     func testTheDesignsTwoStatesBeforeAPullRequest() throws {
         XCTAssertEqual(ChangesWords.state(try git(files: 1, ahead: 0)), "1 file changed · nothing committed", "08")
         XCTAssertEqual(ChangesWords.state(try git(files: 0, ahead: 1)), "1 commit · not pushed", "09")
@@ -95,6 +110,12 @@ final class ChangesStateWordsTests: XCTestCase {
         XCTAssertEqual(ChangesWords.checksNote(failing), "6 of 7 checks passed · ui-tests failed", "07")
         XCTAssertEqual(ChangesWords.checksTab(failing.pullRequest!.checks!), "Checks 6/7", "07")
         let five = Array(passed.dropLast())
+        let label = "ui-tests · LiveDaemonUITests"
+        let single = try git(ahead: 1, pushed: true, pr: pr(checks: passed + [check(label, "fail")]))
+        XCTAssertEqual(ChangesWords.checksNote(single), "6 of 7 checks passed · ui-tests failed")
+        let ambiguous = try git(ahead: 1, pushed: true, pr: pr(checks: [check(label, "fail"), check("ui-tests · Desktop", "pass")]))
+        XCTAssertEqual(ChangesWords.checksNote(ambiguous), "1 of 2 checks passed · ui-tests · LiveDaemonUITests failed")
+
         let two = try git(ahead: 1, pushed: true, pr: pr(checks: five + [check("lint2", "fail"), check("ui", "fail")]))
         XCTAssertEqual(ChangesWords.state(two), "PR #412 · 2 checks failed")
         XCTAssertEqual(ChangesWords.checksNote(two), "5 of 7 checks passed · lint2, ui failed")
@@ -271,6 +292,12 @@ final class ChangesStateWordsTests: XCTestCase {
     /// computer will open it in (a fork's parent when it has one), so a pull request into another repository is never a
     /// surprise.
     func testCreatePRNamesItsRepositoryBeforeThePress() {
+        XCTAssertEqual(
+            ChangesWords.pullRequestTarget(repo: "Acme/App", base: "main", origin: "github.com/acme/app"),
+            "Pushes the branch, then opens a PR into main")
+        XCTAssertEqual(
+            ChangesWords.pullRequestTarget(repo: "upstream/app", base: "main", origin: "github.com/acme/app"),
+            "Pushes the branch, then opens a PR into main on upstream/app")
         XCTAssertEqual(
             ChangesWords.pullRequestTarget(repo: "acme/app", base: "main"),
             "Pushes the branch, then opens a PR into main on acme/app")

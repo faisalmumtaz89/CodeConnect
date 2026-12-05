@@ -2,7 +2,7 @@ import CodeConnectKit
 import SwiftUI
 
 /// One file's diff as Kit parses it (`UnifiedDiff.FileDiff`): its path and what happened to it, its lines added and
-/// removed, then each hunk with added lines on green and removed ones on red, every line numbered old and new. Unchanged stretches Kit folds are one
+/// removed, then each hunk with added lines on green and removed ones on red, with old and new line numbers. Unchanged stretches Kit folds are one
 /// line saying how many, which a click opens; this file's opened stretches stay open while it is shown, as the iPhone's
 /// do. In a run's Changes tab each hunk's header carries the hunk's acts (`HunkActions`), as the iPhone's does. What it draws and speaks from the diff is `displaySafe`: a file's name, lines and hunk headers
 /// come from the repository, and the characters that reorder a line would draw different code from what the bytes say.
@@ -18,6 +18,8 @@ struct FileDiffView: View {
     /// Whether its lines show, where the list it stands in can fold it to its header (a run's Changes panel); with
     /// none, they always show (an approval card's diff).
     var expanded: Binding<Bool>?
+    /// The daemon’s full file counts, including changes outside the captured patch.
+    var listed: ChangedFile?
     /// The folded stretches opened here, by hunk and segment.
     @State private var opened: Set<String> = []
     /// What the hunks can do here: a run's Changes tab gives them; an approval card's diff has none.
@@ -75,6 +77,7 @@ struct FileDiffView: View {
                 lines
             }
         }
+        .padding(expanded == nil ? 0 : 1)
         .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(8)))
         .clipShape(RoundedRectangle(cornerRadius: Theme.size(8)))
         .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.hairline))
@@ -93,27 +96,35 @@ struct FileDiffView: View {
         HStack(spacing: Theme.size(6)) {
             PanelGlyph(mark, size: mark == "doc" ? 11 : 8).foregroundStyle(Theme.text3).accessibilityHidden(true)
             Text((path ?? file.displayPath).displaySafe).font(Theme.mono(11.5)).fadingLine(start: true)
-            Text((status ?? file.status).label).font(Theme.ui(11)).foregroundStyle(Theme.text3)
+            Text((status ?? file.status).label).font(Theme.ui(11)).foregroundStyle(Theme.text3).fixedSize()
             Spacer(minLength: Theme.size(8))
-            LineDelta(added: UInt64(file.additions), removed: UInt64(file.deletions))
+            LineDelta(added: listed?.added ?? UInt64(file.additions), removed: listed?.removed ?? UInt64(file.deletions))
         }
         .foregroundStyle(Theme.text2)
         .padding(.horizontal, Theme.size(12))
-        .frame(height: Theme.size(30))
+        .frame(height: Theme.size(expanded == nil ? 30 : 33))
+        .background(expanded == nil ? .clear : Theme.text.opacity(0.02))
     }
 
     private var lines: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let rows = rows
+        let lastNumber = rows.reduce(0) { highest, row in
+            guard case .line(let line, _) = row else { return highest }
+            return max(highest, line.oldNumber ?? 0, line.newNumber ?? 0)
+        }
+        let digits = max(4, String(lastNumber).count)
+        return VStack(alignment: .leading, spacing: 0) {
             ForEach(rows) { row in
                 switch row {
                 case .header(let hunk, _): header(hunk)
-                case .line(let line, _): DiffLine(line: line)
+                case .line(let line, _):
+                    DiffLine(line: line, digits: digits, inCard: expanded == nil)
                 case .folded(let count, let fold, _): foldedRow(count: count, fold: fold)
                 case .note(let text, _): quiet(text, mono: false)
                 }
             }
         }
-        .padding(.vertical, Theme.size(6))
+        .padding(.vertical, expanded == nil ? Theme.size(6) : 0)
         .textSelection(.enabled)
     }
 
@@ -157,18 +168,24 @@ struct FileDiffView: View {
 
 private struct DiffLine: View {
     let line: UnifiedDiff.Line
+    let digits: Int
+    let inCard: Bool
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.size(8)) {
+        HStack(alignment: .firstTextBaseline, spacing: inCard ? Theme.size(8) : 0) {
             // A line number is a coordinate to look up, not a fact to read: the dimmest text, a point under the code.
-            Text(numbers).font(Theme.code(11).monospacedDigit()).foregroundStyle(Theme.text3).accessibilityHidden(true)
-            Text(mark).foregroundStyle(color).frame(width: Theme.size(8), alignment: .leading).accessibilityHidden(true)
-            Text(shown.isEmpty ? " " : shown).foregroundStyle(color)
+            Text(verbatim: numbers).font(Theme.code(11).monospacedDigit()).foregroundStyle(Theme.text3)
+                .fixedSize().accessibilityHidden(true)
+            Text(mark).foregroundStyle(color).frame(width: Theme.size(inCard ? 8 : 26), alignment: inCard ? .leading : .center).accessibilityHidden(true)
+            Text(verbatim: shown.isEmpty ? " " : shown).foregroundStyle(color)
+                .lineSpacing(inCard ? 0 : Theme.size(5))
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .font(Theme.code(12))
-        .padding(.horizontal, Theme.size(12))
-        .padding(.vertical, Theme.size(1.5))
+        .font(Theme.code(inCard ? 12 : 11.5))
+        .padding(.leading, Theme.size(12))
+        .padding(.trailing, Theme.size(inCard ? 12 : 10))
+        .padding(.vertical, Theme.size(inCard ? 1.5 : 2.5))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(background, in: Rectangle())
         .accessibilityElement(children: .ignore)
@@ -177,12 +194,12 @@ private struct DiffLine: View {
 
     private var shown: String { line.text.displaySafe }
 
-    /// The line's old and new numbers, each right-aligned in four places, as the iPhone's gutter prints them; a side
+    /// The line's old and new numbers, each right-aligned in at least four places, as the iPhone's gutter prints them; a side
     /// the line is not on is blank.
     private var numbers: String {
         func padded(_ number: Int?) -> String {
             let text = number.map(String.init) ?? ""
-            return String(repeating: " ", count: max(0, 4 - text.count)) + text
+            return String(repeating: " ", count: max(0, digits - text.count)) + text
         }
         return "\(padded(line.oldNumber)) \(padded(line.newNumber))"
     }

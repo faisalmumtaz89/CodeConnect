@@ -78,7 +78,9 @@ struct MainWindow: View {
                 let showsStart = open == nil
                 if showsList {
                     // Its computer menu opens over the pane beside it.
-                    runList(besideAPane: showsRun || showsStart).zIndex(1)
+                    let besideAPane = showsRun || showsStart
+                    runList(besideAPane: besideAPane).zIndex(1)
+                    if besideAPane { sidebarRule.background(Theme.sidebar) }
                 }
                 if let open, let model, showsRun {
                     SessionPane(row: open, model: model, changesOpen: changesOpen(of: open.id))
@@ -153,7 +155,7 @@ struct MainWindow: View {
                 if listHidden { runHidden = false }
             }
             .disabled(!runIsOpen || settings != nil)
-            .padding(.leading, hidden ? Theme.size(84) : Theme.size(256) - Theme.size(13.5) - Theme.size(28))
+            .padding(.leading, hidden ? Theme.size(84) : FleetList.width - Theme.size(13.5) - Theme.size(28))
             .padding(.top, (Theme.titleRowHeight - Theme.size(28)) / 2)
         }
         .focusedSceneValue(\.runIsOpen, runIsOpen)
@@ -342,8 +344,7 @@ struct MainWindow: View {
             },
             addComputer: { adding = .computer }, openSettings: { settings = .general }
         )
-        .frame(width: besideAPane ? Theme.size(256) : nil)
-        .overlay(alignment: .trailing) { if besideAPane { sidebarRule } }
+        .frame(width: besideAPane ? FleetList.width : nil)
         .environment(\.headerClearance, clearance(first: true))
         .onKeyPress(keys: [.return]) { press in
             // Not while a field in the list has the keyboard (search's): its Return is its own.
@@ -480,7 +481,7 @@ struct ActionButton: View {
                 if let key { KeyCap(key, onLight: prominent) }
             }
             .foregroundStyle(prominent ? Theme.onProminent : destructive ? Theme.red : Theme.text)
-            .padding(.horizontal, small ? Theme.size(8) : Theme.size(10))
+            .padding(.horizontal, Theme.size(small ? 8 : 10) + 1)
             .frame(height: small ? Theme.size(22) : Theme.size(26))
             .background(prominent ? Theme.prominentFill : Theme.buttonFill, in: RoundedRectangle(cornerRadius: Theme.size(6)))
             .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(prominent ? Color.clear : Theme.buttonBorder))

@@ -203,10 +203,12 @@ struct SegmentedTrack<Option: Equatable, Segment: View>: View {
     let choose: (Option) -> Void
     /// The track's corners; a segment's are this less the track's inset.
     var radius: CGFloat = trackRadius
+    var spacing: CGFloat = trackInset
+    var border: Color = Theme.hairline
     @ViewBuilder let segment: (Option, Bool) -> Segment
 
     var body: some View {
-        HStack(spacing: trackInset) {
+        HStack(spacing: spacing) {
             ForEach(Array(options.enumerated()), id: \.offset) { offset, option in
                 let isChosen = option == chosen
                 let offered = offers?(option) ?? !isChosen
@@ -235,7 +237,7 @@ struct SegmentedTrack<Option: Equatable, Segment: View>: View {
         }
         .padding(trackInset)
         .background(fill, in: RoundedRectangle(cornerRadius: radius))
-        .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(Theme.hairline))
+        .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(border))
     }
 }
 
@@ -540,10 +542,11 @@ extension View {
     /// Row `index` of an open panel, in reading order, which `choose` chooses as a click does: lit when it is the panel's
     /// light, its `MenuRow` filled or, on a track's segment, by lightening (`lifts`). A disabled row, or one `choosable` says
     /// isn't, never lights. A test launch's `-CC_HOVER id` lights it as the pointer does.
-    func panelRow(_ index: Int, id: String, choosable: Bool = true, lifts: Bool = false, choose: @escaping () -> Void)
-        -> some View
-    {
-        modifier(PanelRow(index: index, id: id, choosable: choosable, lifts: lifts, choose: choose))
+    func panelRow(
+        _ index: Int, id: String, choosable: Bool = true, lifts: Bool = false, gap: CGFloat = MenuMetrics.rowGap,
+        choose: @escaping () -> Void
+    ) -> some View {
+        modifier(PanelRow(index: index, id: id, choosable: choosable, lifts: lifts, gap: gap, choose: choose))
     }
 }
 
@@ -552,6 +555,7 @@ private struct PanelRow: ViewModifier {
     let id: String
     let choosable: Bool
     let lifts: Bool
+    let gap: CGFloat
     let choose: () -> Void
     @Environment(\.panelLight) private var light
     @Environment(\.isEnabled) private var isEnabled
@@ -578,7 +582,7 @@ private struct PanelRow: ViewModifier {
             }
             .brightness(lit && lifts && isDark ? Theme.segmentLift : 0)
             .onHover { if $0 && active { light?.enter(index) } }
-            .padding(.top, lifts ? 0 : MenuMetrics.rowGap)
+            .padding(.top, lifts ? 0 : gap)
             .onAppear {
                 register()
                 if active && HoverButtonStyle.forced(id) { light?.enter(index) }
@@ -612,6 +616,7 @@ struct ComputerMark: View {
 enum MenuMetrics {
     /// The card's padding round its rows.
     static var inset: CGFloat { Theme.size(5) }
+    static var borderedInset: CGFloat { inset + 1 }
     static var cardRadius: CGFloat { Theme.size(9) }
     /// A row of one line; one with a second line under it.
     static var rowHeight: CGFloat { Theme.size(28) }
@@ -625,9 +630,9 @@ extension View {
     /// Every menu's card, whatever it holds: the sheet's fill, a fine border, corners of 9, its rows 5 pt in, and one
     /// polarity-calibrated shadow.
     @MainActor
-    func menuCard() -> some View {
+    func menuCard(inset: CGFloat = MenuMetrics.inset) -> some View {
         let p = Theme.palette
-        return padding(MenuMetrics.inset)
+        return padding(inset)
             .background {
                 RoundedRectangle(cornerRadius: MenuMetrics.cardRadius).fill(Theme.sheet)
                     .shadow(color: p.menuShadowColor, radius: p.menuShadowRadius, y: p.menuShadowY)
@@ -656,7 +661,9 @@ struct MenuHeader: View {
 
 /// A menu card's divider: a fine white line, 4 pt in from the card's sides.
 struct MenuDivider: View {
-    var body: some View { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, Theme.size(4)) }
+    var color = Theme.hairline
+
+    var body: some View { Rectangle().fill(color).frame(height: 1).padding(.horizontal, Theme.size(4)) }
 }
 
 extension View {
@@ -681,6 +688,7 @@ struct MenuRow<Content: View, Second: View, Trailing: View>: View {
     let second: Second
     let trailing: Trailing
     private let twoLines: Bool
+    private let checkWidth: CGFloat
     @Environment(\.menuRowLit) private var lit
     @Environment(\.menuRowExternalGap) private var externalGap
 
@@ -691,7 +699,8 @@ struct MenuRow<Content: View, Second: View, Trailing: View>: View {
         self.init(chosen: chosen, twoLines: true, content: content(), second: second(), trailing: trailing())
     }
 
-    private init(chosen: Bool?, twoLines: Bool, content: Content, second: Second, trailing: Trailing) {
+    private init(chosen: Bool?, checkWidth: CGFloat = 12, twoLines: Bool, content: Content, second: Second, trailing: Trailing) {
+        self.checkWidth = checkWidth
         self.chosen = chosen
         self.twoLines = twoLines
         self.content = content
@@ -703,7 +712,7 @@ struct MenuRow<Content: View, Second: View, Trailing: View>: View {
         HStack(spacing: Theme.size(8)) {
             if let chosen {
                 PanelGlyph("checkmark", size: 11).foregroundStyle(Theme.text)
-                    .frame(width: Theme.size(12))
+                    .frame(width: Theme.size(checkWidth))
                     .opacity(chosen ? 1 : 0)
                     .accessibilityHidden(true)
             }
@@ -729,8 +738,8 @@ extension MenuRow where Trailing == EmptyView {
 }
 
 extension MenuRow where Second == EmptyView {
-    init(chosen: Bool? = nil, @ViewBuilder content: () -> Content, @ViewBuilder trailing: () -> Trailing) {
-        self.init(chosen: chosen, twoLines: false, content: content(), second: EmptyView(), trailing: trailing())
+    init(chosen: Bool? = nil, checkWidth: CGFloat = 12, @ViewBuilder content: () -> Content, @ViewBuilder trailing: () -> Trailing) {
+        self.init(chosen: chosen, checkWidth: checkWidth, twoLines: false, content: content(), second: EmptyView(), trailing: trailing())
     }
 }
 
@@ -896,6 +905,7 @@ enum PanelSymbol {
 /// `MenuRow`, lit as every panel's row is (`panelRow`, row `index`). A destructive act's mark and label are red.
 struct PanelItem: View {
     let index: Int
+    var gap = MenuMetrics.rowGap
     let title: String
     let symbol: String
     var destructive = false
@@ -913,7 +923,7 @@ struct PanelItem: View {
             }
         }
         .buttonStyle(.panelRow)
-        .panelRow(index, id: id, choose: perform)
+        .panelRow(index, id: id, gap: gap, choose: perform)
         .accessibilityIdentifier(id)
     }
 }
@@ -970,6 +980,25 @@ private struct RightClick: NSViewRepresentable {
     }
 }
 
+/// A menu button’s current bounds in the content view, including when it sits in a separately hosted table row.
+struct MenuAnchor: NSViewRepresentable {
+    @MainActor final class Position {
+        fileprivate weak var view: NSView?
+
+        var rect: CGRect? {
+            guard let view, let content = view.window?.contentView else { return nil }
+            var rect = content.convert(view.bounds, from: view)
+            if !content.isFlipped { rect.origin.y = content.bounds.maxY - rect.maxY }
+            return rect
+        }
+    }
+
+    let position: Position
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) { position.view = view }
+}
+
 /// The one "…" panel the main window shows for a row: where it was asked for, what it holds, and whose it is. A row
 /// opens it at the click with what it knows (its "…"'s frame, or a point where a right-click landed) and the items it
 /// builds over its own subject, so the panel never looks its row up.
@@ -995,15 +1024,22 @@ private struct RightClick: NSViewRepresentable {
         var panel: ((CGFloat) -> AnyView)? = nil
         /// A panel that opens below its rect, as a menu does, rather than above it where it fits.
         var below = false
+        var minimumWidth: CGFloat?
+        /// A corner to attach the item card to while the button’s rect still owns dismissal and flipping.
+        var attachment: CGPoint?
+        var inset: CGFloat { minimumWidth == nil ? MenuMetrics.inset : MenuMetrics.borderedInset }
     }
 
     private(set) var shown: Shown?
 
     /// Opens `items` by `rect`, in the window's coordinates, ending at the rect's trailing edge when `trailing`; the same
     /// control asking again closes it.
-    func toggle(_ rect: CGRect, owner: String, items: [Item], trailing: Bool = false) {
+    func toggle(
+        _ rect: CGRect, owner: String, items: [Item], trailing: Bool = false, minimumWidth: CGFloat? = nil,
+        attachment: CGPoint? = nil
+    ) {
         shown = shown?.owner == owner && shown?.rect == rect
-            ? nil : Shown(owner: owner, rect: rect, items: items, trailing: trailing)
+            ? nil : Shown(owner: owner, rect: rect, items: items, trailing: trailing, minimumWidth: minimumWidth, attachment: attachment)
     }
 
     /// Opens `panel`, made for the room it is given, by `rect`, in the window's coordinates, `below` it as a menu
@@ -1054,19 +1090,19 @@ private struct RowMenuHost: ViewModifier {
                                             MenuDivider().padding(.vertical, Theme.size(4))
                                         }
                                         PanelItem(
-                                            index: index, title: item.title, symbol: item.symbol,
-                                            destructive: item.destructive, id: item.id
+                                            index: index, gap: index == 0 && shown.minimumWidth != nil ? 0 : MenuMetrics.rowGap,
+                                            title: item.title, symbol: item.symbol, destructive: item.destructive, id: item.id
                                         ) {
                                             menu.close()
                                             item.perform()
                                         }
                                     }
                                 }
-                                .frame(minWidth: Self.minWidth - 2 * MenuMetrics.inset)
+                                .frame(minWidth: (shown.minimumWidth ?? Self.minWidth) - 2 * shown.inset)
                             }
                         }
                         .fixedSize()
-                        .menuCard()
+                        .menuCard(inset: shown.inset)
                         // The card takes every click inside it: one on a header or a gap does nothing, rather than
                         // reaching what is under it.
                         .contentShape(RoundedRectangle(cornerRadius: MenuMetrics.cardRadius))
@@ -1091,14 +1127,14 @@ private struct RowMenuHost: ViewModifier {
         let rect = shown.rect
         let point = rect.size == .zero
         let gap = point ? 0 : Theme.panelGap
-        let below = rect.maxY + gap
+        let below = shown.attachment?.y ?? (rect.maxY + gap)
         let above = rect.minY - gap - size.height
         let fitsBelow =
             shown.panel == nil
             ? below + size.height <= bounds.maxY || above < bounds.minY
             : shown.below || !panelAbove(rect, in: bounds)
         let y = fitsBelow ? below : above
-        let leading = shown.trailing && !point ? rect.maxX - size.width : rect.minX
+        let leading = shown.trailing && !point ? (shown.attachment?.x ?? rect.maxX) - size.width : rect.minX
         return CGPoint(x: PanelPlace.place(widest: size.width, leading: leading, box: bounds).x, y: y)
     }
 }
@@ -1230,6 +1266,7 @@ extension NSApplication {
 /// or a branch. It takes no more room than it needs.
 struct Fading<Label: View>: View {
     var start = false
+    var clearEnd: CGFloat = 4
     @ViewBuilder let label: Label
 
     var body: some View {
@@ -1247,7 +1284,7 @@ struct Fading<Label: View>: View {
                     if cut {
                         context.clipToLayer { mask in
                             mask.fill(Path(room), with: .linearGradient(
-                                Gradient(stops: fadeStops(room: size.width)),
+                                Gradient(stops: fadeStops(room: size.width, clearEnd: clearEnd)),
                                 startPoint: CGPoint(x: start ? size.width : 0, y: 0),
                                 endPoint: CGPoint(x: start ? 0 : size.width, y: 0)))
                         }
@@ -1275,12 +1312,12 @@ private struct UpToWhole: Layout {
     }
 }
 
-/// The stops that fade a line `room` wide over its last 28 pt, clear for the last 4.
-private func fadeStops(room: CGFloat) -> [Gradient.Stop] {
+/// The stops for a 24 pt fade followed by the clear space at the edge of the line.
+private func fadeStops(room: CGFloat, clearEnd: CGFloat = 4) -> [Gradient.Stop] {
     [
         .init(color: .black, location: 0),
-        .init(color: .black, location: max(0, 1 - Theme.size(28) / max(room, 1))),
-        .init(color: .clear, location: max(0, 1 - Theme.size(4) / max(room, 1))),
+        .init(color: .black, location: max(0, 1 - Theme.size(24 + clearEnd) / max(room, 1))),
+        .init(color: .clear, location: max(0, 1 - Theme.size(clearEnd) / max(room, 1))),
         .init(color: .clear, location: 1),
     ]
 }

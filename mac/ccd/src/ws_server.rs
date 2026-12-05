@@ -2663,14 +2663,31 @@ fn fitted_hunks(
     budget: usize,
 ) -> (Vec<protocol::ws::ConflictHunk>, bool) {
     // The array as encoded: its brackets, and a comma or bracket after each hunk.
-    let mut used = 1;
-    let fit = hunks
-        .iter()
-        .take_while(|hunk| {
-            used += serde_json::to_string(hunk).map_or(usize::MAX, |text| text.len()) + 1;
-            used <= budget
-        })
-        .count();
+    let fitting = |list: &[protocol::ws::ConflictHunk]| {
+        let mut used = 1;
+        list.iter()
+            .take_while(|hunk| {
+                used += serde_json::to_vec(hunk)
+                    .expect("conflict lines encode")
+                    .len()
+                    + 1;
+                used <= budget
+            })
+            .count()
+    };
+    let mut fit = fitting(&hunks);
+    if fit < hunks.len()
+        && hunks
+            .iter()
+            .any(|h| h.before.is_some() || h.after.is_some())
+    {
+        // Context must not displace the conflicting lines an older client could read.
+        for hunk in &mut hunks {
+            hunk.before = None;
+            hunk.after = None;
+        }
+        fit = fitting(&hunks);
+    }
     let complete = fit == hunks.len();
     hunks.truncate(fit);
     (hunks, complete)
@@ -8370,10 +8387,18 @@ mod tests {
         let hunk = |text: &str| protocol::ws::ConflictHunk {
             ours: text.into(),
             theirs: String::new(),
+            before: None,
+            after: None,
         };
         let encoded =
             |hunks: &[protocol::ws::ConflictHunk]| serde_json::to_string(hunks).unwrap().len();
         let hunks = vec![hunk("ab"), hunk("cd"), hunk("ef")];
+        let mut with_context = hunks.clone();
+        with_context[0].before = Some("x".repeat(100));
+        assert_eq!(
+            fitted_hunks(with_context, encoded(&hunks)),
+            (hunks.clone(), true)
+        );
         let all = encoded(&hunks);
         assert_eq!(fitted_hunks(hunks.clone(), all), (hunks.clone(), true));
         assert_eq!(

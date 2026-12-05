@@ -107,6 +107,7 @@ macro_rules! db_ops {
 db_ops! {
     /// Append one fact. `None` means it was a duplicate.
     fn append_event(pending: PendingEvent) -> Option<Event>;
+    fn merge_receipt(session_uid: String, outcome: String) -> Option<String>;
     fn max_seq(session_uid: String) -> u64;
     fn untold_commits(session_uid: String) -> Vec<(u64, String, u64)>;
     fn commits_told(session_uid: String, request_id: String, through: u64) -> ();

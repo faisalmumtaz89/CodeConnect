@@ -73,5 +73,7 @@ final class ArchiveTests: XCTestCase {
         XCTAssertEqual(ask.items.map(\.mark), ["folder", "arrow.triangle.branch", "terminal"])
         XCTAssertEqual(ask.note, "Files git ignores in it, like .env, are deleted too.")
         XCTAssertEqual(ask.confirm, "Archive")
+        XCTAssertEqual(FleetWords.archiveAsk("Review", agent: "Codex", mergedPR: 412).note,
+            "PR #412 is merged. Ignored files like .env are deleted.")
     }
 }

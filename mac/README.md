@@ -1388,7 +1388,10 @@ to probe credentials.
   commit, in the same workflow and for the same event, is listed once, as the
   run started last; statuses are never merged. The query reads each check run's
   workflow, so a token without `Actions: read` (a GitHub App's, say) gets the
-  pull request with no `checks`. From `>= 64` an open `pr` also carries `merge_state`
+  pull request with no `checks`. From `>= 80` a merged PR also carries its head's checks and
+  GitHub's resulting commit (`merge_oid`) when available. `merged_method` is present when this session's
+  completed merge recorded that same PR, head and result commit. A queued or unconfirmed merge records no method.
+  From `>= 64` an open `pr` also carries `merge_state`
   (`clean|blocked|behind|dirty|unstable|draft|has_hooks|unknown`: GitHub's
   `mergeStateStatus`, `draft` from `isDraft`, `unknown` while GitHub works it
   out, as just after a push) and `merge_methods` (what the repository allows, in
@@ -1429,7 +1432,8 @@ to probe credentials.
   paired devices only) → `conflict{session_id, path, hunks?, hunks_complete, note?}`:
   the same merge again (nothing fetched; the two ids must be commit ids), and
   `path`'s blocks in it as `{ours, theirs}`, a block counted only when its markers
-  carry the two commits compared; as many as fit 64 KB encoded, `hunks_complete`
+  carry the two commits compared. From `>= 80`, optional `before` and `after` give one adjacent line
+  outside the markers, without its line ending. Context yields to the sides when space is short; as many blocks as fit 64 KB encoded, `hunks_complete`
   saying whether that is all. `hunks` empty: no lines to show (binary, deleted on
   one side, renamed). No `hunks`, a `note`: not conflicted there, over 1 MB,
   marker-like lines of its own (a quoted marker, a title underlined as wide as
@@ -1494,7 +1498,9 @@ to probe credentials.
   queue holds open. On a branch whose merge queue is required, gh enqueues it
   (GitHub's auto-merge), and the queue merges it later by the method the queue is
   set to, which may not be `method`; the head is checked when GitHub accepts it, so
-  a later push to the queued pull request can change what lands. `done` carries no state: the panel's next
+  a later push to the queued pull request can change what lands. From `>= 80`, a direct merge
+  confirmed by gh and the subsequent PR read carries the result commit in `done{pr, sha}`.
+  The panel’s next
   `get_run_git` reads it open with `merge_queued`, or merged when the commit
   checked out is its head (with newer local commits it reads no pull request, as
   for any branch with new work). Refused, with nothing merged, when

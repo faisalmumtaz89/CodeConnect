@@ -2540,6 +2540,8 @@ public struct ConflictReply: Sendable, Hashable {
 
 /// One conflicting stretch of a file: the lines on the branch checked out, then the base's.
 public struct ConflictHunk: Decodable, Sendable, Hashable {
+    public var before: String? = nil
+    public var after: String? = nil
     public let ours: String
     public let theirs: String
 }
@@ -2600,7 +2602,10 @@ public struct RunGit: Decodable, Sendable, Hashable {
         public let base: String
         public let headOID: String
         public let mergedAt: String?
-        /// An open one's checks at its head (minor 62), failed first; nil when not read (closed or merged, an older
+        public let mergeOID: String?
+        public var mergedMethod: MergeMethod? { mergedMethodName.flatMap(MergeMethod.init(rawValue:)) }
+        private let mergedMethodName: String?
+        /// The pull request's checks at its head (minor 62), failed first; nil when not read (closed without merging, an older
         /// daemon, GitHub not answering).
         public let checks: [Check]?
         /// False when there were more than 100, or the head moved while they were read.
@@ -2672,6 +2677,8 @@ public struct RunGit: Decodable, Sendable, Hashable {
         private enum CodingKeys: String, CodingKey {
             case number, url, state, base
             case headOID = "head_oid"
+            case mergeOID = "merge_oid"
+            case mergedMethodName = "merged_method"
             case mergedAt = "merged_at"
             case checks
             case checksComplete = "checks_complete"

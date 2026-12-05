@@ -6789,6 +6789,15 @@ impl Store {
             .map(|state| state.status))
     }
 
+    /// The method claim of a completed merge whose recorded result names this exact PR and resulting commit.
+    pub fn merge_receipt(&self, session_uid: &str, outcome: &str) -> Result<Option<String>> {
+        Ok(self.read().query_row(
+            "SELECT claimed_hash FROM mutation_ledger WHERE session_uid = ?1 AND operation_kind = 'git_action'
+               AND route = 'merge' AND status = 'done' AND outcome = ?2 LIMIT 1",
+            params![session_uid, outcome], |row| row.get(0)
+        ).optional()?)
+    }
+
     /// **Where one claim of any kind stands, durably.**
     ///
     /// The general form of [`Store::answer_status`], read by every path that must
