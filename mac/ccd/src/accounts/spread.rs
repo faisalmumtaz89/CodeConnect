@@ -130,12 +130,11 @@ impl Store {
 
     // These ACP providers expose their model menus only on real sessions. Opening a disposable
     // session to ask would permanently add it to some providers' histories.
-    fn observed_model(
+    pub(crate) fn observed_models(
         &self,
         agent: &AgentKind,
         home: Option<&AccountEnv>,
-        model: &str,
-    ) -> Result<bool> {
+    ) -> Result<Vec<protocol::ws::AgentModel>> {
         let (id, slot) = home.map(AccountEnv::row_and_slot).unzip();
         let conn = self.read();
         let menu: Option<String> = conn
@@ -149,7 +148,22 @@ impl Store {
             )
             .optional()?;
         let models: Vec<serde_json::Value> = serde_json::from_str(menu.as_deref().unwrap_or("[]"))?;
-        Ok(models.iter().any(|m| m["value"] == model))
+        Ok(models
+            .into_iter()
+            .filter_map(|m| {
+                let value = m["value"].as_str()?.to_owned();
+                Some(protocol::ws::AgentModel {
+                    label: m["displayName"]
+                        .as_str()
+                        .or(m["label"].as_str())
+                        .or(m["name"].as_str())
+                        .unwrap_or(&value)
+                        .to_owned(),
+                    detail: None,
+                    value,
+                })
+            })
+            .collect())
     }
 
     pub(crate) fn exhausted(
@@ -245,6 +259,40 @@ fn pick(candidates: Vec<Candidate>, current: Option<Option<&str>>) -> Option<Can
     candidates.into_iter().nth(selected)
 }
 
+/// An eligible row's home. Default is represented by an empty home.
+pub(crate) fn row_home(
+    daemon: &Daemon,
+    root: &Path,
+    agent: &AgentKind,
+    id: Option<&str>,
+    accounts: &[crate::store::Account],
+) -> Result<Option<Option<AccountEnv>>> {
+    if id.is_some_and(|id| {
+        daemon
+            .account_facts
+            .signed
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|(signed, shared)| *signed == Some(false) || *shared)
+    }) {
+        return Ok(None);
+    }
+    let home = match id {
+        Some(id) => {
+            let Some(account) = accounts
+                .iter()
+                .find(|a| a.id == id && a.agent == agent.as_str())
+            else {
+                return Ok(None);
+            };
+            AccountEnv::for_account(root, account)?
+        }
+        None => None,
+    };
+    Ok(Some(home))
+}
+
 pub(crate) async fn choose(
     daemon: &Arc<Daemon>,
     root: &Path,
@@ -275,28 +323,8 @@ pub(crate) async fn choose(
         if !row.enabled && !(id == reference && native_menu) {
             continue;
         }
-        if id.is_some_and(|id| {
-            daemon
-                .account_facts
-                .signed
-                .lock()
-                .unwrap()
-                .get(id)
-                .is_some_and(|(signed, shared)| *signed == Some(false) || *shared)
-        }) {
+        let Some(home) = row_home(daemon, root, agent, id, &accounts)? else {
             continue;
-        }
-        let home = match id {
-            Some(id) => {
-                let Some(account) = accounts
-                    .iter()
-                    .find(|a| a.id == id && a.agent == agent.as_str())
-                else {
-                    continue;
-                };
-                AccountEnv::for_account(root, account)?
-            }
-            None => None,
         };
         let configured = daemon.config.agent_bin(agent);
         if daemon.config.has_explicit_agent_bin(agent) && configured.is_none() {
@@ -333,7 +361,12 @@ pub(crate) async fn choose(
             let offers = offer.models.iter().any(|offered| offered.value == model)
                 || route.1.as_deref() == Some(model);
             if !offers
-                && (native_menu || !daemon.store.observed_model(agent, home.as_ref(), model)?)
+                && (native_menu
+                    || !daemon
+                        .store
+                        .observed_models(agent, home.as_ref())?
+                        .iter()
+                        .any(|m| m.value == model))
             {
                 continue;
             }
@@ -355,24 +388,32 @@ pub(crate) async fn choose(
         .into_iter()
         .filter(|(candidate, route)| {
             candidate.home.as_ref().map(AccountEnv::id) == reference
-                || !native_menu
-                    && (selected.is_none_or(|id| {
-                        id.split_once('/').is_some_and(|(provider, model)| {
-                            !provider.is_empty() && !model.is_empty()
-                        })
-                    }) || *agent == AgentKind::Acp(protocol::acp::AcpProvider::Grok))
-                || native_menu
-                    && reference_route.as_ref().is_some_and(|source| {
-                        source.0 == route.0
-                            && (selected.is_some() && source.1.is_none()
-                                || route.1.is_some() && source.1 == route.1)
-                    })
+                || same_route(agent, selected, reference_route.as_ref(), route)
         })
         .map(|(c, _)| c)
         .collect();
     Ok(pick(choices, current)
         .context("No enabled account can start this model right now.")?
         .home)
+}
+
+pub(crate) fn same_route(
+    agent: &AgentKind,
+    selected: Option<&str>,
+    source: Option<&(Option<String>, Option<String>)>,
+    target: &(Option<String>, Option<String>),
+) -> bool {
+    match *agent {
+        AgentKind::Claude | AgentKind::Codex | AgentKind::ANTIGRAVITY => source.is_some_and(|s| {
+            s.0 == target.0
+                && (selected.is_some() && s.1.is_none() || target.1.is_some() && s.1 == target.1)
+        }),
+        AgentKind::Acp(protocol::acp::AcpProvider::Grok) => true,
+        _ => selected.is_none_or(|id| {
+            id.split_once('/')
+                .is_some_and(|(p, m)| !p.is_empty() && !m.is_empty())
+        }),
+    }
 }
 
 impl Store {
