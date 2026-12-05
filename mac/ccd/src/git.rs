@@ -1075,7 +1075,8 @@ fn conflict_blocks(
             .any(|marker| line.starts_with(marker))
     };
     let mut hunks = Vec::new();
-    let mut lines = text.split_inclusive('\n');
+    let mut lines = text.split_inclusive('\n').peekable();
+    let mut before = None;
     while let Some(line) = lines.next() {
         let line_text = line.trim_end_matches(['\n', '\r']);
         let Some(width) = opening(line_text) else {
@@ -1083,6 +1084,7 @@ fn conflict_blocks(
             if !line_text.starts_with('=') && looks_like_marker(line_text) {
                 return None;
             }
+            before = Some(line_text);
             continue;
         };
         let separator = "=".repeat(width);
@@ -1122,7 +1124,16 @@ fn conflict_blocks(
         if !closed {
             return None;
         }
-        hunks.push(protocol::ws::ConflictHunk { ours, theirs });
+        let after = lines
+            .peek()
+            .map(|line| line.trim_end_matches(['\n', '\r']))
+            .filter(|line| opening(line).is_none());
+        hunks.push(protocol::ws::ConflictHunk {
+            ours,
+            theirs,
+            before: before.take().map(str::to_owned),
+            after: after.map(str::to_owned),
+        });
     }
     Some(hunks)
 }
@@ -3569,17 +3580,29 @@ mod tests {
     #[test]
     fn a_conflict_block_is_the_merges_own() {
         let (head, base) = ("a".repeat(40), "b".repeat(40));
-        let hunk = |ours: &str, theirs: &str| protocol::ws::ConflictHunk {
-            ours: ours.into(),
-            theirs: theirs.into(),
+        let hunk = |ours: &str, theirs: &str, before: Option<&str>, after: Option<&str>| {
+            protocol::ws::ConflictHunk {
+                before: before.map(str::to_owned),
+                after: after.map(str::to_owned),
+                ours: ours.into(),
+                theirs: theirs.into(),
+            }
         };
         let merged = format!(
             "one\n<<<<<<< {head}\nFEAT\n=======\nMAIN\n>>>>>>> {base}\ntwo\n\
              <<<<<<<<<< {head}:new.txt\nx\r\n==========\n>>>>>>>>>> {base}:old.txt\n"
         );
+        let reply = serde_json::to_value(conflict_blocks(&merged, &head, &base).unwrap()).unwrap();
+        assert_eq!(reply[0]["before"], "one");
+        assert_eq!(reply[0]["after"], "two");
+        assert_eq!(reply[1]["before"], "two");
+        assert!(reply[1].get("after").is_none());
         assert_eq!(
             conflict_blocks(&merged, &head, &base),
-            Some(vec![hunk("FEAT\n", "MAIN\n"), hunk("x\r\n", "")])
+            Some(vec![
+                hunk("FEAT\n", "MAIN\n", Some("one"), Some("two")),
+                hunk("x\r\n", "", Some("two"), None)
+            ])
         );
         assert_eq!(conflict_blocks("no markers\n", &head, &base), Some(vec![]));
         let quoted = format!(
@@ -3593,7 +3616,7 @@ mod tests {
             format!("Title\n=======\n\n<<<<<<< {head}\nFEAT\n=======\nMAIN\n>>>>>>> {base}\n");
         assert_eq!(
             conflict_blocks(&underlined, &head, &base),
-            Some(vec![hunk("FEAT\n", "MAIN\n")]),
+            Some(vec![hunk("FEAT\n", "MAIN\n", Some(""), None)]),
             "a heading's underline is not a marker"
         );
         let entries = format!(
@@ -3604,7 +3627,9 @@ mod tests {
             conflict_blocks(&entries, &head, &base),
             Some(vec![hunk(
                 "1.1.0\n=====\n\n- feat\n",
-                "1.0.1\n==================\n\n- fix\n"
+                "1.0.1\n==================\n\n- fix\n",
+                Some(""),
+                None
             )]),
             "underlines inside a block are its lines"
         );
@@ -3676,7 +3701,9 @@ mod tests {
             hunks,
             [protocol::ws::ConflictHunk {
                 ours: "FEAT\n".into(),
-                theirs: "MAIN\n".into()
+                theirs: "MAIN\n".into(),
+                before: Some("1".into()),
+                after: None
             }]
         );
         assert_eq!(
@@ -3736,7 +3763,9 @@ mod tests {
             conflict_hunks(cwd, None, &head, &base, "sub/a.txt", timeout).await,
             Ok(vec![protocol::ws::ConflictHunk {
                 ours: "FEAT\n".into(),
-                theirs: "MAIN\n".into()
+                theirs: "MAIN\n".into(),
+                before: Some("\u{FFFD} kept".into()),
+                after: None
             }])
         );
         assert!(

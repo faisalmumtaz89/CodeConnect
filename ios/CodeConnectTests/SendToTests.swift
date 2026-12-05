@@ -34,6 +34,15 @@ final class SendToTests: XCTestCase {
     }
 
     /// A conflict: each stretch, this branch's lines then the base's, each in its own block, then the words.
+    func testAConflictReplyPreservesBlankContextAndAnAbsentFileEdge() throws {
+        let json = #"{"type":"conflict","session_id":"cc-1","path":"a.txt","hunks":[{"ours":"a","theirs":"b","before":"","after":"    footer"},{"ours":"c","theirs":"d"}],"hunks_complete":true}"#
+        let message = try JSONDecoder().decode(ServerMessage.self, from: Data(json.utf8))
+        guard case .conflict(let reply) = message else { return XCTFail("Expected conflict") }
+        let hunks = try XCTUnwrap(reply.hunks)
+        XCTAssertEqual(hunks.map(\.before), ["", nil])
+        XCTAssertEqual(hunks.map(\.after), ["    footer", nil])
+    }
+
     func testAConflictSendsBothSidesOfEachStretch() {
         let hunks = [ConflictHunk(ours: "FEAT\n", theirs: "MAIN\n")]
         XCTAssertEqual(

@@ -14041,7 +14041,9 @@ mod tests {
             daemon.conflict(uid, "a.txt", &head, &base).await.unwrap(),
             Ok(vec![protocol::ws::ConflictHunk {
                 ours: "FEAT\n".into(),
-                theirs: "MAIN\n".into()
+                theirs: "MAIN\n".into(),
+                before: Some("1".into()),
+                after: None
             }])
         );
 

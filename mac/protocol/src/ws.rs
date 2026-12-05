@@ -1858,6 +1858,11 @@ pub struct RunConflicts {
 pub struct ConflictHunk {
     pub ours: String,
     pub theirs: String,
+    /// The adjacent lines outside this block, without their line endings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
 }
 
 /// A [`RunGit`]'s base branch: a remote's default branch, or for a started run (minor 73) the branch of the session
@@ -3361,7 +3366,7 @@ mod tests {
         assert_eq!(
             crate::PROTOCOL_MINOR,
             80,
-            "merged PR details are minor 80"
+            "merged PR details and conflict context are minor 80"
         );
     }
 

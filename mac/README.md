@@ -1432,7 +1432,8 @@ to probe credentials.
   paired devices only) → `conflict{session_id, path, hunks?, hunks_complete, note?}`:
   the same merge again (nothing fetched; the two ids must be commit ids), and
   `path`'s blocks in it as `{ours, theirs}`, a block counted only when its markers
-  carry the two commits compared; as many as fit 64 KB encoded, `hunks_complete`
+  carry the two commits compared. From `>= 80`, optional `before` and `after` give one adjacent line
+  outside the markers, without its line ending. Context yields to the sides when space is short; as many blocks as fit 64 KB encoded, `hunks_complete`
   saying whether that is all. `hunks` empty: no lines to show (binary, deleted on
   one side, renamed). No `hunks`, a `note`: not conflicted there, over 1 MB,
   marker-like lines of its own (a quoted marker, a title underlined as wide as

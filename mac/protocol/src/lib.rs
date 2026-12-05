@@ -1096,7 +1096,7 @@ pub const PROTOCOL_MISMATCH: &str =
 ///   * `79` — Claude checkpoint preview and file restoration when the daemon advertises `rewind_files`.
 ///
 ///   * `80` — A merged [`ws::PullRequest`] carries its result commit, the confirmed method when known,
-///     and its head's checks.
+///     and its head's checks. A [`ws::ConflictHunk`] can include the line before and after its markers.
 pub const PROTOCOL_MINOR: u32 = 80;
 
 #[cfg(test)]

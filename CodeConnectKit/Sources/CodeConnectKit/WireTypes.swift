@@ -2540,6 +2540,8 @@ public struct ConflictReply: Sendable, Hashable {
 
 /// One conflicting stretch of a file: the lines on the branch checked out, then the base's.
 public struct ConflictHunk: Decodable, Sendable, Hashable {
+    public var before: String? = nil
+    public var after: String? = nil
     public let ours: String
     public let theirs: String
 }

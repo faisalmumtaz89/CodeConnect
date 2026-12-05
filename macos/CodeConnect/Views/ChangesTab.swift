@@ -267,7 +267,13 @@ struct ChangesPanel: View {
             if banded { Band(count: files.count, cut: raw.truncated || raw.filesTruncated, back: back) }
             Document(
                 raw: raw, diff: parsed, files: files,
-                conflicts: conflicted.map { ConflictBlocks(key: key, model: model, compared: $0) }
+                conflicts: conflicted.map { compared in
+                    let conflictPaths = Set(compared.files)
+                    let listed = files.map(\.path).filter(conflictPaths.contains)
+                    let listedPaths = Set(listed)
+                    return ConflictBlocks(key: key, model: model, compared: compared,
+                        paths: listed + compared.files.filter { !listedPaths.contains($0) })
+                }
             )
             .environment(hunks)
         }
@@ -600,12 +606,19 @@ private struct ConflictBlocks: View {
     let model: AppModel
     let compared: RunConflicts
 
+    var paths: [String]? = nil
+    @State private var active: String?
+
     var body: some View {
+        let ordered = paths ?? compared.files
+        let selected = active.flatMap { ordered.contains($0) ? $0 : nil } ?? ordered.first
         if compared.files.isEmpty {
             Text(ChangesWords.conflictsUnnamed).font(Theme.ui(12)).foregroundStyle(Theme.text3)
         }
-        ForEach(compared.files, id: \.self) { path in
-            ConflictBlock(key: key, model: model, path: path, base: compared.base.name.displaySafe)
+        ForEach(ordered, id: \.self) { path in
+            ConflictBlock(key: key, model: model, path: path, base: compared.base.name.displaySafe,
+                active: path == selected, select: { active = path })
+                .padding(.top, path == ordered.first ? 0 : Theme.size(2))
         }
     }
 }
@@ -615,21 +628,32 @@ private struct ConflictBlock: View {
     let model: AppModel
     let path: String
     let base: String
+    let active: Bool
+    let select: () -> Void
+    @State private var hovered = false
 
     var body: some View {
         let reply = model.conflict(for: key, path: path)
         VStack(alignment: .leading, spacing: Theme.size(8)) {
             HStack(spacing: Theme.size(8)) {
-                Text(ChangesWords.conflictTitle(path)).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
+                Button(action: select) {
+                    Text(ChangesWords.conflictTitle(path)).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
+                }
+                .buttonStyle(.hover(id: "changes.conflict.select.\(path)"))
+                .accessibilityLabel(ChangesWords.conflictTitle(path))
+                .accessibilityIdentifier("changes.conflict.select.\(path)")
                 Spacer(minLength: Theme.size(8))
                 // Its hunks, once read, are what is sent.
-                if let hunks = reply?.hunks {
+                if active || hovered, let hunks = reply?.hunks {
                     SendToRun(
                         model: model, key: key,
                         title: ChangesWords.askToResolve(
                             model.shownSummary(for: key)?.agent.displayName ?? "the agent"),
                         id: "changes.conflict.resolve.\(path)"
-                    ) { ChangesWords.sendConflict(nil, path: path, base: base, hunks: hunks) }
+                    ) {
+                        select()
+                        return ChangesWords.sendConflict(nil, path: path, base: base, hunks: hunks)
+                    }
                 }
             }
             .padding(.horizontal, Theme.size(2))
@@ -637,8 +661,10 @@ private struct ConflictBlock: View {
                 if let hunks = reply?.hunks {
                     if hunks.isEmpty { quiet(ChangesWords.conflictNoLines) }
                     ForEach(Array(hunks.enumerated()), id: \.offset) { _, hunk in
+                        if let before = hunk.before { context(before) }
                         side(ChangesWords.conflictThisBranch, hunk.ours)
                         side(base, hunk.theirs)
+                        if let after = hunk.after { context(after) }
                     }
                     if reply?.hunksComplete == false { quiet(ChangesWords.conflictMore) }
                 } else if let note = reply?.note {
@@ -648,13 +674,22 @@ private struct ConflictBlock: View {
                 }
             }
             .padding(.vertical, Theme.size(8))
+            .padding(1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(7)))
             .overlay(RoundedRectangle(cornerRadius: Theme.size(7)).strokeBorder(Theme.hairline))
         }
+        .onHover { hovered = $0 }
         .task(id: path) { model.loadConflict(key: key, path: path) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("changes.conflict.\(path)")
+    }
+
+    private func context(_ line: String) -> some View {
+        Text(verbatim: line.displaySafe).font(Theme.code(11.5)).foregroundStyle(Theme.text2)
+            .fadingLine()
+            .padding(.leading, Theme.size(13))
+            .frame(minHeight: Theme.size(19))
     }
 
     /// One side's lines under its name, each marked at its leading edge.
@@ -1141,7 +1176,10 @@ private struct Document: View {
         let listed = Dictionary(files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         let captures = files.compactMap(\.diff)
         let named = Set(captures.map(\.id))
-        let blocks = captures + diff.files.filter { !named.contains($0.id) }
+        // A conflict opens on its competing lines. Choosing a file in the list opens the regular patch.
+        // A patch without a file row has no other way to open, so keep it in the document.
+        let opened = selected.flatMap { listed[$0]?.diff } != nil
+        let blocks = (conflicts == nil || opened ? captures : []) + diff.files.filter { !named.contains($0.id) }
         let chosen = selected.flatMap { listed[$0]?.diff == nil ? nil : $0 } ?? files.first(where: { $0.diff != nil })?.id
         ScrollViewReader { reader in
             ScrollView {
@@ -1153,7 +1191,10 @@ private struct Document: View {
                             FileRow(file: file, selected: file.id == chosen) { block in
                                 selected = file.id
                                 folded.remove(block)
-                                withAnimation(.easeOut(duration: 0.2)) { reader.scrollTo("block:\(block)", anchor: .top) }
+                                Task { @MainActor in
+                                    await Task.yield()
+                                    withAnimation(.easeOut(duration: 0.2)) { reader.scrollTo("block:\(block)", anchor: .top) }
+                                }
                             }
                         }
                     }
