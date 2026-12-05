@@ -107,9 +107,11 @@ public struct UnifiedDiff: Sendable, Hashable {
             self.notes = notes
         }
 
+        public var actionPath: String { newPath ?? oldPath ?? id }
+
         public var displayPath: String {
             if status == .renamed, let oldPath, let newPath { return "\(oldPath) → \(newPath)" }
-            return newPath ?? oldPath ?? id
+            return actionPath
         }
 
         /// Just the file name, for a chip that has to fit on a phone.

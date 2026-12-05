@@ -1158,7 +1158,7 @@ struct DiffDocumentView: View {
                 actions: CCHunkActions(
                     comment: { comment = DiffCommentTarget(file: file, hunk: hunk) },
                     copyHunk: { CCPasteboard.copy(hunk.text) },
-                    copyPath: { CCPasteboard.copy(file.displayPath) }))
+                    copyPath: { CCPasteboard.copy(file.actionPath) }))
 
             ForEach(plan.segments) { segment in
                 let id = foldID(file: file, hunk: hunk, segment: segment)
