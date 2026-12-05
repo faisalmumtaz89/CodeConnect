@@ -243,7 +243,8 @@ struct StartAskBlock: View {
         .foregroundStyle(danger ? Theme.red : changed ? Theme.text : Theme.text2)
         .lineLimit(1)
         .fixedSize()
-        .padding(.horizontal, Theme.size(6))
+        .padding(.leading, Theme.size(6))
+        .padding(.trailing, Theme.size(5.5))
         .frame(height: Theme.size(24))
         if let opens {
             let words = [text, after].compactMap { $0 }.joined(separator: " · ")
