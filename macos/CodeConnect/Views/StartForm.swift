@@ -286,7 +286,8 @@ struct StartForm: View {
                     start: { answer(sentStart.start, $0, in: StartContext(model: sentStart.owner)) },
                     cancel: { backToForm(from: sentStart.start) }
                 )
-                .padding(.bottom, Theme.size(20))
+                .padding(.bottom, Theme.size(24))
+                .zIndex(1)
             }
             if let context {
                 AgentNotice(context: context, elsewhere: !isThisMac(context))
@@ -819,16 +820,16 @@ private struct TrustCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(FolderWords.question(folder)).font(Theme.ui(14, .semibold)).foregroundStyle(Theme.text)
+            Text(FolderWords.question(folder)).font(Theme.ui(15, .semibold)).foregroundStyle(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(FolderWords.body(computer)).font(Theme.ui(12.5)).foregroundStyle(Theme.text2).lineSpacing(Theme.size(3))
+            Text(FolderWords.body(computer)).font(Theme.ui(13)).foregroundStyle(Theme.text2).lineSpacing(Theme.size(5))
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, Theme.size(8))
             VStack(alignment: .leading, spacing: Theme.size(2)) {
                 choice(.trusted)
                 choice(.notTrusted)
             }
-            .padding(.top, Theme.size(10))
+            .padding(.top, Theme.size(14))
             HStack(spacing: Theme.size(8)) {
                 Text(FolderWords.footnote).font(Theme.ui(12)).foregroundStyle(Theme.text3)
                     .fixedSize(horizontal: false, vertical: true)
@@ -838,13 +839,17 @@ private struct TrustCard: View {
                 ActionButton(title: "Start", key: "\u{21A9}", prominent: true, id: "folder.start") { start(trust) }
                     .keyboardShortcut(keys ? .defaultAction : nil)
             }
-            .padding(.top, Theme.size(12))
+            .padding(.top, Theme.size(14))
         }
-        .padding(.horizontal, Theme.size(18))
-        .padding(.vertical, Theme.size(16))
+        .padding(.horizontal, Theme.size(19))
+        .padding(.top, Theme.size(19))
+        .padding(.bottom, Theme.size(15))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.sheet, in: RoundedRectangle(cornerRadius: Theme.size(14)))
-        .overlay(RoundedRectangle(cornerRadius: Theme.size(14)).strokeBorder(Theme.hairline))
+        .background {
+            RoundedRectangle(cornerRadius: Theme.size(12)).fill(Theme.sheet)
+                .shadow(color: Theme.palette.confirmShadowDeep, radius: Theme.size(32), y: Theme.size(24))
+        }
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(12)).strokeBorder(Theme.menuBorder))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("folder.question")
     }
@@ -858,18 +863,18 @@ private struct TrustCard: View {
         } label: {
             HStack(spacing: Theme.size(10)) {
                 ZStack {
-                    Circle().strokeBorder(chosen ? Theme.text : Theme.text3, lineWidth: 1.2)
+                    Circle().strokeBorder(chosen ? Theme.text : Theme.text3, lineWidth: Theme.size(1.5))
                     if chosen { Circle().fill(Theme.text).padding(Theme.size(3.5)) }
                 }
                 .frame(width: Theme.size(13), height: Theme.size(13))
                 .accessibilityHidden(true)
-                Text(trusts ? FolderWords.trust : FolderWords.distrust).font(Theme.ui(12.5, .medium))
+                Text(trusts ? FolderWords.trust : FolderWords.distrust).font(Theme.ui(12.5))
                     .foregroundStyle(Theme.text)
                 Text(trusts ? FolderWords.trustDetail : FolderWords.distrustDetail).font(Theme.ui(12))
                     .foregroundStyle(Theme.text3).fadingLine()
             }
             .padding(.horizontal, Theme.size(8))
-            .padding(.vertical, Theme.size(6))
+            .padding(.vertical, Theme.size(7))
             .contentShape(Rectangle())
         }
         .buttonStyle(.hover(radius: Theme.size(7), choosable: !chosen, id: "folder.\(trusts ? "trust" : "distrust")"))
