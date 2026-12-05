@@ -1988,7 +1988,7 @@ async fn preflight_codex_rewind(
     if obj.get("id").and_then(Value::as_str) != Some(thread) {
         return Err(CodexRewindError::InvalidTarget);
     }
-    if obj.get("historyMode").and_then(Value::as_str) == Some("legacy") {
+    if obj.get("historyMode").and_then(Value::as_str) != Some("paginated") {
         return Err(CodexRewindError::HistoryNotPaginated);
     }
     let status_type = obj
@@ -2422,6 +2422,7 @@ async fn resumed(
     thread: &str,
     kept: Option<&Value>,
 ) -> Result<Vec<String>, String> {
+    daemon.codex_history_mode(uid, &answer["thread"]).await;
     let (running, settings) = match adapter.plan_resume_seed(answer, thread) {
         Some(mut seed) => {
             let items: Vec<&Value> = answer["thread"]["turns"]
@@ -2694,6 +2695,7 @@ async fn new_thread(
         .call("thread/start", params)
         .await
         .map_err(|err| format!("Codex did not start a thread: {err}"))?;
+    daemon.codex_history_mode(&uid, &started["thread"]).await;
     let thread = started["thread"]["id"]
         .as_str()
         .ok_or("Codex's thread/start named no thread")?
@@ -3196,6 +3198,9 @@ async fn send_first(
         .call("thread/start", params)
         .await
         .map_err(|err| format!("Codex did not start a thread: {err}"))?;
+    daemon
+        .codex_history_mode(&send.uid, &started["thread"])
+        .await;
     let thread = started["thread"]["id"]
         .as_str()
         .ok_or("Codex's thread/start named no thread")?;

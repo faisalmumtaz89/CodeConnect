@@ -828,14 +828,14 @@ where
 
                 // Rewind: off the loop (it runs provider RPCs and holds session_control_gate)
                 // and restricted to paired devices, matching `git_action` and `start_session`.
-                if let ClientMessage::Rewind {
-                    session_id,
-                    request_id,
-                    prompt_seq,
-                    expected_epoch,
-                    edited_prompt,
-                } = parsed
-                {
+                if matches!(&parsed, ClientMessage::Rewind { .. } | ClientMessage::PreviewRewind { .. }) {
+                    let (session_id, request_id, prompt_seq, expected_epoch, edit) = match parsed {
+                        ClientMessage::Rewind { session_id, request_id, prompt_seq, expected_epoch, edited_prompt, restore_files } =>
+                            (session_id, request_id, prompt_seq, expected_epoch, Some((edited_prompt, restore_files))),
+                        ClientMessage::PreviewRewind { session_id, request_id, prompt_seq, expected_epoch } =>
+                            (session_id, request_id, prompt_seq, expected_epoch, None),
+                        _ => unreachable!(),
+                    };
                     if device_id.is_none() {
                         send(
                             &mut sink,
@@ -860,15 +860,10 @@ where
                     let replies = replies_tx.clone();
                     tokio::spawn(async move {
                         let _permit = permit;
-                        let result = daemon
-                            .execute_rewind(
-                                &session_id,
-                                &request_id,
-                                prompt_seq,
-                                expected_epoch,
-                                edited_prompt,
-                            )
-                            .await;
+                        let result = match edit {
+                            Some((text, files)) => daemon.execute_rewind(&session_id, &request_id, prompt_seq, expected_epoch, text, files).await,
+                            None => daemon.preview_rewind(&session_id, prompt_seq, expected_epoch).await,
+                        };
                         let _ = replies.send(ServerMessage::RewindResult {
                             session_id,
                             request_id,
@@ -1800,12 +1795,33 @@ where
             )
             .await?;
         }
+        ClientMessage::PreviewRewind {
+            session_id,
+            request_id,
+            prompt_seq,
+            expected_epoch,
+        } => {
+            let reply = if device_id.is_none() {
+                refused_rewind(session_id, request_id, REWIND_UNPAIRED)
+            } else {
+                let result = daemon
+                    .preview_rewind(&session_id, prompt_seq, expected_epoch)
+                    .await;
+                ServerMessage::RewindResult {
+                    session_id,
+                    request_id,
+                    result,
+                }
+            };
+            send(sink, &reply).await?;
+        }
         ClientMessage::Rewind {
             session_id,
             request_id,
             prompt_seq,
             expected_epoch,
             edited_prompt,
+            restore_files,
         } => {
             let reply = if device_id.is_none() {
                 refused_rewind(session_id, request_id, REWIND_UNPAIRED)
@@ -1817,6 +1833,7 @@ where
                         prompt_seq,
                         expected_epoch,
                         edited_prompt,
+                        restore_files,
                     )
                     .await;
                 ServerMessage::RewindResult {
@@ -2651,6 +2668,7 @@ pub(crate) fn capabilities(
             .collect(),
         // Conversation rewind, offered to paired devices only.
         rewind: paired,
+        rewind_files: paired,
     }
 }
 
@@ -8969,6 +8987,7 @@ mod tests {
         let mut backlog = Backlog::default();
         let mut history = History::default();
         let request = || ClientMessage::Rewind {
+            restore_files: None,
             session_id: "nonexistent".into(),
             request_id: "r2".into(),
             prompt_seq: 1,

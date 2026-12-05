@@ -10,8 +10,10 @@
 {"dir":"to_host","message":{"decision":{"behavior":"deny","interrupt":true,"message":"Not now"},"tool_use_id":"toolu_02","type":"answer","uuid":"c-deny"}}
 {"dir":"to_host","message":{"effort":"high","model":"sonnet","type":"set_model","uuid":"c-model"}}
 {"dir":"to_host","message":{"mode":"plan","type":"set_mode","uuid":"c-mode"}}
+{"dir":"to_host","message":{"dry_run":true,"type":"rewind_files","user_message_id":"prompt-1","uuid":"c-preview"}}
 {"dir":"to_host","message":{"turn_id":"9d1f0000-0000-4000-8000-000000000002","type":"interrupt","uuid":"c-interrupt"}}
 {"dir":"to_host","message":{"type":"stop","uuid":"c-stop"}}
+{"dir":"from_host","message":{"result":{"Err":"checkpoint unavailable"},"seq":9,"type":"file_checkpoint","uuid":"c-preview"}}
 {"dir":"from_host","message":{"message":{"session_id":"5f0c1e2a-0000-4000-8000-000000000001","subtype":"init","type":"system","uuid":"9d1f0000-0000-4000-8000-000000000002"},"seq":1,"type":"sdk"}}
 {"dir":"from_host","message":{"message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"content":{"text":"Done.","type":"text"},"sessionUpdate":"agent_message_chunk"}}},"seq":1,"turn":"c-say","type":"acp"}}
 {"dir":"from_host","message":{"message":{"id":3,"jsonrpc":"2.0","result":{"stopReason":"end_turn"}},"seq":2,"type":"acp"}}

@@ -32,6 +32,7 @@ pub fn base_options(trust: Trust) -> StartOptions {
         resume: None,
         resume_session_at: None,
         fork_session: false,
+        enable_file_checkpointing: false,
         model: None,
         effort: None,
         permission_mode: None,

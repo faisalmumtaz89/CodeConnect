@@ -8,6 +8,8 @@ import SwiftUI
     /// The message being edited.
     private(set) var item: TimelineItem?
     var text = ""
+    var attachments: [String] = []
+    var scope = RewindSelection()
     /// A send on its way.
     private(set) var sending = false
     /// Why the last send did not go, in the panel's one line.
@@ -18,7 +20,10 @@ import SwiftUI
     func open(_ item: TimelineItem, text: String) {
         guard !sending else { return }
         self.item = item
-        self.text = text
+        let contents = AttachedFiles.split(text)
+        self.text = contents.words
+        attachments = contents.paths
+        scope = RewindSelection()
         note = nil
         rewound = false
     }
@@ -38,17 +43,17 @@ import SwiftUI
     /// Sends the edit: the run goes back to before the message with the edited words as the next one, or, once it has
     /// gone back and the words did not go, the words alone.
     func send(model: AppModel, key: String) {
-        guard let item, !sending, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard let item, scope.ready, !sending, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
         let words = text
         sending = true
         note = nil
         Task {
             defer { sending = false }
             if rewound {
-                if await model.sendEdit(sessionKey: key, promptSeq: item.seq, text: words) { close() } else { note = RewindWords.notSent }
+                if await model.sendEdit(sessionKey: key, promptSeq: item.seq, text: words, attachments: attachments) { close() } else { note = RewindWords.notSent }
                 return
             }
-            switch await model.rewind(sessionKey: key, promptSeq: item.seq, editedPrompt: words) {
+            switch await model.rewind(sessionKey: key, promptSeq: item.seq, editedPrompt: words, restoreFiles: scope.selectedFiles, epoch: scope.epoch, attachments: attachments) {
             case .applied(let sent):
                 if sent {
                     close()
@@ -57,7 +62,7 @@ import SwiftUI
                     note = RewindWords.notSent
                 }
             case .refused(let reason), .failed(let reason):
-                note = reason
+                note = RewindWords.failed(reason)
             }
         }
     }
@@ -82,7 +87,7 @@ struct MessageMore: ViewModifier {
 
     private var id: String { "session.message.\(item.id).more" }
     private var open: Bool { menu.shown?.owner == id }
-    private var editable: Bool { edit.map { !$0.sending } == true && model.canRewind(sessionKey: key) }
+    private var editable: Bool { edit.map { !$0.sending } == true && model.canRewind(sessionKey: key, promptSeq: item.seq) }
 
     func body(content: Content) -> some View {
         content
@@ -132,7 +137,7 @@ struct MessageMore: ViewModifier {
 
     private var words: String { AttachedFiles.split(text).words }
 
-    private func start() { edit?.open(item, text: words) }
+    private func start() { edit?.open(item, text: text) }
 
     private func copy() {
         NSPasteboard.general.clearContents()
@@ -171,31 +176,20 @@ struct MessageEditPanel: View {
     var body: some View {
         let agent = model.shownSummary(for: key)?.agent ?? .claude
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: Theme.size(6)) {
-                HStack(spacing: Theme.size(8)) {
-                    PanelGlyph("pencil", size: 13).foregroundStyle(Theme.text2)
-                        .accessibilityHidden(true)
-                    Text(RewindWords.editTitle).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
-                }
-                Text(RewindWords.goesBack(agent: agent)).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: Theme.size(10)) {
-                    Circle().strokeBorder(Theme.text2)
-                        .overlay(Circle().fill(Theme.text).frame(width: Theme.size(6), height: Theme.size(6)))
-                        .frame(width: Theme.size(13), height: Theme.size(13))
-                        .accessibilityHidden(true)
-                    Text("Conversation only").font(Theme.ui(12.5)).foregroundStyle(Theme.text)
-                    Text("Files stay as they are").font(Theme.ui(12)).foregroundStyle(Theme.text3)
-                }
-                .padding(.horizontal, Theme.size(8))
-                .padding(.vertical, Theme.size(6))
-                .padding(.top, Theme.size(4))
-                .accessibilityElement(children: .combine)
+            if edit.scope.expanded && edit.scope.restore {
+                RewindFilesScroll { choices(agent: agent) }
+                    .frame(height: Theme.size(300))
+                    .background(Theme.window)
+                    .zIndex(1)
+                    .padding(.bottom, Theme.size(14))
+            } else {
+                choices(agent: agent).padding(.bottom, Theme.size(34))
             }
-            .padding(.horizontal, Theme.size(28))
-            .padding(.top, Theme.size(16))
-            .padding(.bottom, Theme.size(34))
             InputBox(barHeight: 46) {
+                if !edit.attachments.isEmpty {
+                    SentFiles(paths: edit.attachments) { path in edit.attachments.removeAll { $0 == path } }
+                        .disabled(edit.sending)
+                }
                 TextField(
                     "", text: Binding(get: { edit.text }, set: { edit.text = $0 }), axis: .vertical
                 )
@@ -212,25 +206,36 @@ struct MessageEditPanel: View {
                 .disabled(edit.sending)
                 .accessibilityLabel(RewindWords.editTitle)
                 .accessibilityIdentifier("session.edit.field")
-            } leading: {
-                if let note = edit.note {
-                    Text(note).font(Theme.ui(12)).foregroundStyle(Theme.amber).fadingLines(2)
-                        .accessibilityIdentifier("session.edit.note").yields(0)
+                if let note = edit.note ?? edit.scope.error {
+                    let detail = Text(verbatim: note).font(Theme.ui(12)).foregroundStyle(Theme.amber)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    ViewThatFits(in: .vertical) {
+                        detail
+                        ScrollView { detail.frame(maxWidth: .infinity, alignment: .leading) }
+                    }
+                    .frame(maxHeight: Theme.size(100), alignment: .leading)
+                    .accessibilityIdentifier("session.edit.note")
                 }
+            } leading: {
+                EmptyView()
             } trailing: {
                 ActionButton(title: RewindWords.cancel, key: "Esc", prominent: false, id: "session.edit.cancel") { edit.close() }
                     .disabled(edit.sending)
                 ActionButton(
                     title: RewindWords.send, key: "⌘↩", prominent: true, id: "session.edit.send"
                 ) { edit.send(model: model, key: key) }
+                .fixedSize()
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(edit.sending || edit.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(edit.sending || !edit.scope.ready || (edit.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && edit.attachments.isEmpty))
             }
             .padding(.horizontal, Theme.size(28))
             .padding(.bottom, Theme.size(20))
         }
         .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, Theme.size(4)) }
         .onConversationColumn()
+        .task(id: edit.item?.seq) {
+            if let item = edit.item { await edit.scope.load(model: model, key: key, seq: item.seq) }
+        }
         .onAppear { DispatchQueue.main.async { giveKeyboard($focused) } }
         // AppKit selects a field's words when it takes the keyboard, which can come after the caret was placed (a window
         // made key late): the first time it holds the keyboard, the caret goes to the end again.
@@ -241,5 +246,125 @@ struct MessageEditPanel: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("session.edit")
+    }
+
+    private func choices(agent: AgentKind) -> some View {
+        VStack(alignment: .leading, spacing: Theme.size(6)) {
+            HStack(spacing: Theme.size(8)) {
+                PanelGlyph("pencil", size: 13).foregroundStyle(Theme.text2)
+                    .accessibilityHidden(true)
+                Text(RewindWords.editTitle).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
+            }
+            Text(edit.scope.explanation(agent: agent)).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
+                .fixedSize(horizontal: false, vertical: true)
+            if let files = edit.scope.files {
+                VStack(alignment: .leading, spacing: 0) {
+                    scopeRow(true, files: files)
+                    if edit.scope.restore {
+                        fileList(files)
+                            .padding(.leading, Theme.size(31))
+                            .padding(.top, Theme.size(-3))
+                            .padding(.bottom, Theme.size(6))
+                    }
+                    scopeRow(false, files: files)
+                        .padding(.top, Theme.size(2))
+                }
+                .padding(.top, Theme.size(4))
+                .disabled(edit.sending || edit.rewound)
+            }
+        }
+        .padding(.horizontal, Theme.size(28))
+        .padding(.top, Theme.size(17))
+    }
+
+    private func scopeRow(_ code: Bool, files: RewindFiles) -> some View {
+        let selected = edit.scope.restore == code
+        return Button { edit.scope.restore = code } label: {
+            HStack(spacing: Theme.size(10)) {
+                Circle().strokeBorder(selected ? Theme.text : Theme.text3, lineWidth: Theme.size(1.5))
+                    .overlay { if selected { Circle().fill(Theme.text).frame(width: Theme.size(6), height: Theme.size(6)) } }
+                    .frame(width: Theme.size(13), height: Theme.size(13))
+                Text(code ? RewindWords.codeScope : RewindWords.chatScope).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
+                Text(code ? files.scopeLabel : RewindWords.filesStay).font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                if code { LineDelta(added: files.insertions, removed: files.deletions) }
+            }
+            .frame(maxWidth: .infinity, minHeight: Theme.size(27), alignment: .leading)
+            .padding(.horizontal, Theme.size(8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.hover(radius: Theme.size(6), choosable: !selected, id: code ? "session.edit.code" : "session.edit.conversation"))
+        .accessibilityIdentifier(code ? "session.edit.code" : "session.edit.conversation")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    private func fileList(_ files: RewindFiles) -> some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(edit.scope.expanded ? files.paths[...] : files.paths.prefix(4), id: \.self) { path in
+                let display = files.displayPath(path, in: model.shownSummary(for: key)?.cwd ?? "")
+                ChangedPath(path: display).frame(height: Theme.size(24))
+            }
+            if files.paths.count > 4 {
+                Button(edit.scope.expanded ? "Show fewer files" : files.showMore) { edit.scope.expanded.toggle() }
+                    .font(Theme.ui(12)).foregroundStyle(Theme.text2)
+                    .buttonStyle(.hover(bare: true, id: "session.edit.moreFiles"))
+                    .accessibilityIdentifier("session.edit.moreFiles")
+                    .padding(.leading, Theme.size(19)).frame(height: Theme.size(24))
+            }
+        }
+    }
+}
+
+/// The expanded preview keeps its scroll thumb visible while the person reads the files.
+private struct RewindFilesScroll<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var position = ScrollPosition(edge: .top)
+    @State private var geometry: ScrollGeometry?
+    @State private var grab: CGFloat?
+
+    var body: some View {
+        ScrollView { content }
+            .scrollIndicators(.never)
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, current in
+                geometry = current
+            }
+            .overlay(alignment: .topTrailing) {
+                if let geometry, geometry.contentSize.height > geometry.containerSize.height {
+                    indicator(geometry)
+                        .padding(.trailing, Theme.size(4))
+                }
+            }
+    }
+
+    private func indicator(_ geometry: ScrollGeometry) -> some View {
+        let height = geometry.containerSize.height
+        let extent = geometry.contentSize.height - height
+        let thumb = min(height, max(Theme.size(16), (height * height / geometry.contentSize.height).rounded(.down)))
+        let travel = height - thumb
+        let y = min(extent, max(0, geometry.visibleRect.minY))
+        let top = travel * y / extent
+        return Capsule()
+            .fill(Color(white: Theme.palette.isDark ? 1 : 0).opacity(0.28))
+            .frame(width: Theme.size(5), height: thumb)
+            .offset(y: top)
+            .frame(width: Theme.size(17), height: height, alignment: .top)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                if grab == nil {
+                    let start = value.startLocation.y - top
+                    grab = (0...thumb).contains(start) ? start : thumb / 2
+                }
+                if let grab, travel > 0 {
+                    let fraction = min(1, max(0, (value.location.y - grab) / travel))
+                    position.scrollTo(y: fraction * extent)
+                }
+            }.onEnded { _ in grab = nil })
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("File list position")
+            .accessibilityValue(Double(y / extent).formatted(.percent.precision(.fractionLength(0))))
+            .accessibilityAdjustableAction { direction in
+                position.scrollTo(y: min(extent, max(0, y + (direction == .increment ? height : -height))))
+            }
+            .accessibilityIdentifier("session.edit.fileScroll")
     }
 }

@@ -73,7 +73,10 @@
     },
     "project_label": "repo",
     "rewind": {
-      "available": true
+      "available": true,
+      "prompts": [
+        8
+      ]
     },
     "session_id": "01K1B3XQ8ZC0DE5FGH7C1EAR00",
     "session_uid": "01K1B3XQ8ZC0DE5FGH7C1EAR00",

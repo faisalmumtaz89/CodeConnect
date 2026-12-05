@@ -61,7 +61,7 @@ enum PreInitItem {
 }
 
 enum ControlReply {
-    Success,
+    Success(Value),
     Error(String),
 }
 
@@ -752,6 +752,9 @@ pub fn spawn_claude(state_rc: Rc<RefCell<HostState>>) {
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
         configure_claude_env(&mut cmd);
+        if options.enable_file_checkpointing {
+            cmd.env("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true");
+        }
 
         let mut child = match cmd.spawn() {
             Ok(child) => child,
@@ -1135,6 +1138,13 @@ async fn send_and_await_control(
     state_rc: &Rc<RefCell<HostState>>,
     request: Value,
 ) -> Result<(), String> {
+    control_response(state_rc, request).await.map(|_| ())
+}
+
+async fn control_response(
+    state_rc: &Rc<RefCell<HostState>>,
+    request: Value,
+) -> Result<Value, String> {
     let rx = {
         let mut st = state_rc.borrow_mut();
         let crate::Driver::Claude(drv) = &mut st.driver else {
@@ -1146,10 +1156,24 @@ async fn send_and_await_control(
         drv.enqueue_control_request(request)
     };
     match rx.await {
-        Ok(ControlReply::Success) => Ok(()),
+        Ok(ControlReply::Success(value)) => Ok(value),
         Ok(ControlReply::Error(msg)) => Err(msg),
         Err(_) => Err("the session ended".into()),
     }
+}
+
+pub async fn rewind_files(
+    state: Rc<RefCell<HostState>>,
+    uuid: String,
+    user_message_id: String,
+    dry_run: bool,
+) {
+    let result = control_response(&state, json!({ "subtype": "rewind_files", "user_message_id": user_message_id, "dry_run": dry_run }))
+        .await.and_then(|body| serde_json::from_value(body).map_err(|_| "Claude returned an unreadable checkpoint.".to_string()));
+    state
+        .borrow_mut()
+        .link
+        .send(Outgoing::FileCheckpoint { uuid, result });
 }
 
 async fn read_claude_stdout(state_rc: &Rc<RefCell<HostState>>, mut stdout: ChildStdout) {
@@ -1289,7 +1313,9 @@ fn handle_claude_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
                             }
                         } else if let Some(waiter) = drv.control_waiters.remove(req_id) {
                             let reply = if is_success {
-                                ControlReply::Success
+                                ControlReply::Success(
+                                    resp.get("response").cloned().unwrap_or(Value::Null),
+                                )
                             } else {
                                 let err = resp
                                     .get("error")
@@ -1512,6 +1538,7 @@ mod tests {
             resume: None,
             resume_session_at: None,
             fork_session: false,
+            enable_file_checkpointing: false,
             model: Some("claude-sonnet-4-6".into()),
             effort: Some("high".into()),
             worktree: None,

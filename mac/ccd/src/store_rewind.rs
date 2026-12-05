@@ -240,6 +240,7 @@ impl Store {
     }
 
     /// List every visible (non-cut) prompt checkpoint for `session_uid`, oldest first.
+    #[cfg(test)]
     pub fn list_visible_checkpoints(&self, session_uid: &str) -> Result<Vec<PromptCheckpointRow>> {
         let conn = self.read();
         let mut stmt = conn.prepare_cached(
@@ -476,7 +477,8 @@ impl Store {
             format!("invalid stored state {current_raw:?} on rewind op {op_id}")
         })?;
         ensure!(
-            current.can_transition_via_update(state),
+            current.can_transition_via_update(state)
+                || (current == RewindOpState::Prepared && state == current && error.is_some()),
             "illegal rewind_op transition for {op_id}: {} -> {}",
             current.as_str(),
             state.as_str()
@@ -742,26 +744,34 @@ impl Store {
         Ok(target)
     }
 
-    /// Batch-load visible (non-cut) prompt checkpoint counts for every session (zero N+1 in
-    /// `Daemon::list_sessions`).
-    pub fn all_visible_checkpoint_counts(&self) -> Result<HashMap<String, u32>> {
+    /// Eligible prompt sequences, in timeline order, for one session or the whole fleet.
+    pub fn editable_prompts(&self, uid: Option<&str>) -> Result<HashMap<String, Vec<u64>>> {
         let conn = self.read();
         let mut stmt = conn.prepare_cached(
-            "SELECT p.session_uid, COUNT(*)
-               FROM prompt_checkpoints p
-              WHERE NOT EXISTS (
-                    SELECT 1 FROM session_rewind_cuts c
-                     WHERE c.session_uid = p.session_uid
-                       AND p.prompt_seq BETWEEN c.from_seq AND c.through_seq
-                )
-              GROUP BY p.session_uid",
-        )?;
-        let mut out = HashMap::new();
-        let mut rows = stmt.query([])?;
+            "SELECT p.session_uid, p.prompt_seq FROM prompt_checkpoints p
+             JOIN all_sessions s ON s.session_uid = p.session_uid
+             WHERE (?1 IS NULL OR p.session_uid = ?1)
+               AND NOT EXISTS (SELECT 1 FROM session_rewind_cuts c WHERE c.session_uid = p.session_uid
+                   AND p.prompt_seq BETWEEN c.from_seq AND c.through_seq)
+               AND p.prompt_seq > COALESCE((SELECT MAX(seq) FROM events e WHERE e.session_uid = p.session_uid
+                   AND kind = 'notification' AND json_extract(payload,'$.notification_type') = 'conversation_cleared'), 0)
+               AND ((p.codex_turn_id IS NOT NULL AND NOT EXISTS (
+                   SELECT 1 FROM prompt_checkpoints earlier WHERE earlier.session_uid = p.session_uid
+                    AND earlier.codex_turn_id = p.codex_turn_id AND earlier.prompt_seq < p.prompt_seq))
+                   OR (s.agent = 'claude' AND NOT EXISTS (
+                   SELECT 1 FROM prompt_checkpoints earlier WHERE earlier.session_uid = p.session_uid
+                    AND earlier.prompt_seq < p.prompt_seq
+                    AND earlier.prompt_seq > COALESCE((SELECT MAX(seq) FROM events e WHERE e.session_uid = p.session_uid
+                        AND e.seq < p.prompt_seq AND (kind IN ('turn_complete','session_end') OR
+                            (kind = 'notification' AND json_extract(payload,'$.notification_type') IN ('conversation_cleared','rewound')))), 0)
+                    AND NOT EXISTS (SELECT 1 FROM session_rewind_cuts c WHERE c.session_uid = p.session_uid
+                        AND earlier.prompt_seq BETWEEN c.from_seq AND c.through_seq)
+               )))
+             ORDER BY p.session_uid, p.prompt_seq")?;
+        let mut out = HashMap::<_, Vec<_>>::new();
+        let mut rows = stmt.query([uid])?;
         while let Some(row) = rows.next()? {
-            let uid: String = row.get(0)?;
-            let count: i64 = row.get(1)?;
-            out.insert(uid, u32::try_from(count.max(0)).unwrap_or(u32::MAX));
+            out.entry(row.get(0)?).or_default().push(row.get(1)?);
         }
         Ok(out)
     }
@@ -896,6 +906,8 @@ impl Store {
                       WHERE e.session_uid = ?1
                         AND e.seq < ?2
                         AND e.kind = 'user_message'
+                        AND e.seq > COALESCE((SELECT MAX(seq) FROM events WHERE session_uid = ?1 AND seq < ?2
+                            AND kind = 'notification' AND json_extract(payload,'$.notification_type') = 'conversation_cleared'), 0)
                         AND NOT EXISTS (
                             SELECT 1 FROM session_rewind_cuts c
                              WHERE c.session_uid = e.session_uid

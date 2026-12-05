@@ -16,6 +16,8 @@
 //! Lock-order invariant: `session_control_gate(uid).write_owned()` -> `move_gate` ->
 //! `publish_gate` -> `inner`. The control gate is released before the edited prompt is sent.
 
+mod files;
+
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Read};
@@ -27,7 +29,7 @@ use std::time::{Duration, SystemTime};
 use protocol::agent::AgentKind;
 use protocol::event::{notice, EventKind, Lifecycle, PendingEvent, SessionKey, Source};
 use protocol::proc_identity::{boot_identity, liveness, Liveness};
-use protocol::rewind::{is_seq_cut, RewindCut, RewindResult};
+use protocol::rewind::{is_seq_cut, RewindCut, RewindFiles, RewindResult};
 use protocol::ws::{ComposeResult, SendTextResult, StopRunResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -47,7 +49,7 @@ const MAX_JSONL_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum bytes read for a single JSONL line before skipping safely (8 MiB).
 const MAX_JSONL_LINE_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum `<local-command-caveat>` rows tracked per transcript file to bound memory.
-const MAX_CAVEAT_PARENTS: usize = 1024;
+const MAX_SKIPPED_PARENTS: usize = 1024;
 /// Maximum directory entries inspected inside a single Claude project directory.
 const MAX_SIBLING_DIR_ENTRIES: usize = 1024;
 /// Maximum sibling `.jsonl` files scanned in a Claude project directory during cross-fork lookup.
@@ -84,6 +86,8 @@ enum PersistedProviderState {
         launched_start_uuid: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prior_start_json: Option<String>,
+        #[serde(default)]
+        restored_files: u64,
     },
 }
 
@@ -239,20 +243,17 @@ pub(crate) fn read_claude_prompt_parent_in_file(
     }
     let mut reader = BufReader::with_capacity(64 * 1024, file.take(MAX_JSONL_FILE_BYTES));
     let mut raw_buf = Vec::with_capacity(4096);
-    let mut caveat_parents: HashMap<String, Option<String>> = HashMap::new();
+    let mut skipped_parents: HashMap<String, Option<String>> = HashMap::new();
 
     while let Ok(Some(maybe_line)) = read_bounded_line(&mut reader, &mut raw_buf) {
         let Some(line) = maybe_line else {
             continue;
         };
-        let may_be_caveat = line.contains(LOCAL_COMMAND_CAVEAT_OPEN);
-        if !may_be_caveat && !line.contains(prompt_uuid) {
-            continue;
-        }
         let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        if obj.get("type").and_then(Value::as_str) != Some("user") {
+        let kind = obj.get("type").and_then(Value::as_str);
+        if kind == Some("assistant") {
             continue;
         }
         let Some(uuid) = obj
@@ -267,30 +268,22 @@ pub(crate) fn read_claude_prompt_parent_in_file(
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        if uuid == prompt_uuid {
-            let mut resolved = parent;
-            for _ in 0..8 {
-                let Some(ref cur) = resolved else {
-                    break;
-                };
-                if let Some(skipped) = caveat_parents.get(cur) {
-                    resolved = skipped.clone();
-                } else {
-                    break;
-                }
+        let parent = match parent {
+            Some(id) => skipped_parents.get(&id).cloned().unwrap_or(Some(id)),
+            None => None,
+        };
+        if kind == Some("user") && !is_local_command_caveat_row(&obj) {
+            if uuid == prompt_uuid {
+                return parent
+                    .as_deref()
+                    .is_none_or(is_safe_claude_id)
+                    .then_some(parent);
             }
-            if let Some(ref p) = resolved {
-                if !is_safe_claude_id(p) {
-                    return None;
-                }
+        } else {
+            if skipped_parents.len() >= MAX_SKIPPED_PARENTS {
+                return None;
             }
-            return Some(resolved);
-        }
-        if may_be_caveat
-            && caveat_parents.len() < MAX_CAVEAT_PARENTS
-            && is_local_command_caveat_row(&obj)
-        {
-            caveat_parents.insert(uuid.to_string(), parent);
+            skipped_parents.insert(uuid.to_string(), parent);
         }
     }
     None
@@ -626,9 +619,183 @@ impl Daemon {
         }
     }
 
+    pub async fn preview_rewind(
+        &self,
+        session_ref: &str,
+        prompt_seq: u64,
+        epoch: u64,
+    ) -> RewindResult {
+        match self.preview_prompt(session_ref, prompt_seq, epoch).await {
+            Ok(files) => RewindResult::Preview { files },
+            Err(reason) => RewindResult::Refused { reason },
+        }
+    }
+
+    async fn preview_prompt(
+        &self,
+        session_ref: &str,
+        seq: u64,
+        epoch: u64,
+    ) -> Result<RewindFiles, String> {
+        let row = self.resolve(session_ref).await.map_err(|e| e.to_string())?;
+        let uid = row.session_uid;
+        let _guard = self.session_control_gate(&uid).await.read_owned().await;
+        let row = self.resolve(&uid).await.map_err(|e| e.to_string())?;
+        if !self
+            .rewind_available(
+                &row,
+                self.db
+                    .archived_runs()
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .contains(&uid),
+                self.db
+                    .hosted_rewind_info(uid.clone())
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .is_some(),
+            )
+            .await
+        {
+            return Err("This session cannot be rewound now.".into());
+        }
+        if self
+            .db
+            .rewind_epoch(uid.clone())
+            .await
+            .map_err(|e| e.to_string())?
+            != epoch
+        {
+            return Err("The session was rewound on another device.".into());
+        }
+        if !self
+            .db
+            .editable_prompts(Some(uid.clone()))
+            .await
+            .map_err(|e| e.to_string())?
+            .get(&uid)
+            .is_some_and(|seqs| seqs.contains(&seq))
+        {
+            return Err("This message cannot be edited.".into());
+        }
+        if row.agent == AgentKind::Codex {
+            return Ok(RewindFiles::default());
+        }
+        let cp = self
+            .db
+            .get_prompt_checkpoint(uid.clone(), seq)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("This message cannot be edited.")?;
+        let info = self
+            .db
+            .hosted_rewind_info(uid.clone())
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("Claude is disconnected.")?;
+        if !matches!(serde_json::from_str::<protocol::host::ToHost>(&info.start), Ok(protocol::host::ToHost::Start { options, .. }) if options.enable_file_checkpointing)
+        {
+            return Ok(RewindFiles::default());
+        }
+        let Some(anchor) = cp.claude_user_uuid.or(cp.request_uuid) else {
+            return Ok(RewindFiles::default());
+        };
+        let mut files = self.checkpoint_preview(&uid, &anchor).await?;
+        if !files.paths.is_empty() {
+            files = tokio::task::spawn_blocking(move || {
+                files.fingerprints = files::snapshot(Path::new(&row.cwd), &files.paths, None)?;
+                Ok::<_, std::io::Error>(files)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(files)
+    }
+
+    async fn checkpoint_preview(&self, uid: &str, prompt: &str) -> Result<RewindFiles, String> {
+        let preview = self.claude_checkpoint(uid, prompt, true).await??;
+        if !preview.can_rewind {
+            return Ok(RewindFiles::default());
+        }
+        Ok(RewindFiles {
+            paths: preview.files_changed.unwrap_or_default(),
+            fingerprints: Vec::new(),
+            insertions: preview.insertions.unwrap_or(0),
+            deletions: preview.deletions.unwrap_or(0),
+        })
+    }
+
+    fn rewind_backup(&self, uid: &str, op_id: &str) -> Option<PathBuf> {
+        let (root, _) = self.relaunch_from.get()?;
+        Some(claude_host::run_dir(root, uid).join(format!("rewind-{op_id}")))
+    }
+
+    async fn restore_checkpoint(
+        &self,
+        op: &RewindOpRow,
+        prompt: &str,
+        expected: &RewindFiles,
+        cwd: &str,
+    ) -> Result<u64, String> {
+        let uid = &op.session_uid;
+        let preview = self.checkpoint_preview(uid, prompt).await?;
+        if preview.paths != expected.paths || preview.paths.is_empty() {
+            let old: HashSet<_> = expected.paths.iter().collect();
+            let new: HashSet<_> = preview.paths.iter().collect();
+            if let Some(path) = old.symmetric_difference(&new).next() {
+                return Err(format!("{path}: file list changed. Reopen the edit."));
+            }
+            return Err("The file list changed. Reopen the edit.".into());
+        }
+        let backup = self
+            .rewind_backup(uid, &op.op_id)
+            .ok_or("Could not locate this session’s folder.")?;
+        let count = preview.paths.len() as u64;
+        let answered = backup.join("answered");
+        let root = PathBuf::from(cwd);
+        let delta_changed =
+            (preview.insertions, preview.deletions) != (expected.insertions, expected.deletions);
+        let fingerprints = expected.fingerprints.clone();
+        tokio::task::spawn_blocking(move || {
+            if delta_changed {
+                let current = files::snapshot(&root, &preview.paths, None)?;
+                if let Some((i, _)) = current
+                    .iter()
+                    .enumerate()
+                    .find(|(i, hash)| fingerprints.get(*i) != Some(hash))
+                {
+                    return Err(std::io::Error::other(format!(
+                        "{}: file changed since preview. Reopen the edit.",
+                        preview.paths[i]
+                    )));
+                }
+                return Err(std::io::Error::other(
+                    "Claude’s file checkpoint changed. Reopen the edit.",
+                ));
+            }
+            files::snapshot(&root, &preview.paths, Some((&backup, &fingerprints)))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Could not keep the current files: {e}"))?;
+        let restored = self.claude_checkpoint(uid, prompt, false).await?;
+        // Only a reply from the host proves Claude has finished touching the files.
+        std::fs::File::create(answered)
+            .and_then(|file| file.sync_all())
+            .map_err(|e| e.to_string())?;
+        let restored = restored?;
+        if !restored.can_rewind {
+            return Err(restored
+                .error
+                .unwrap_or_else(|| "Claude could not restore these files.".into()));
+        }
+        self.refresh_tree(uid);
+        Ok(count.saturating_sub(restored.skipped_links.unwrap_or(0)))
+    }
+
     /// Rewind a session's conversation to `prompt_seq` under the exclusive per-session control
-    /// lock, with durable WAL state transitions, then send `edited_prompt` as the next turn. Only
-    /// the conversation moves; no file on disk changes.
+    /// lock, with durable WAL state transitions, then send `edited_prompt` as the next turn. An optional confirmed preview also restores the listed Claude files.
     pub async fn execute_rewind(
         self: &Arc<Self>,
         session_ref: &str,
@@ -636,6 +803,7 @@ impl Daemon {
         prompt_seq: u64,
         expected_epoch: u64,
         edited_prompt: String,
+        restore_files: Option<RewindFiles>,
     ) -> RewindResult {
         let refuse = |reason: String| RewindResult::Refused { reason };
         let fail = |reason: String| RewindResult::Failed { reason };
@@ -698,6 +866,9 @@ impl Daemon {
         if !matches!(row.agent, AgentKind::Claude | AgentKind::Codex) {
             return refuse("Only Claude and Codex sessions can be rewound.".into());
         }
+        if restore_files.is_some() && !row.agent.is_claude() {
+            return refuse("Only Claude Code can restore files.".into());
+        }
         match self.db.archived_runs().await {
             Ok(archived) if archived.contains(&uid) => {
                 return refuse("Archived sessions cannot be rewound.".into());
@@ -718,6 +889,14 @@ impl Daemon {
                 return fail("Could not read prompt checkpoint.".into());
             }
         };
+        let eligible = self.db.editable_prompts(Some(uid.clone())).await;
+        if !eligible.is_ok_and(|prompts| {
+            prompts
+                .get(&uid)
+                .is_some_and(|seqs| seqs.contains(&prompt_seq))
+        }) {
+            return refuse("This message cannot be edited.".into());
+        }
         let cuts = match self.db.active_cuts(uid.clone()).await {
             Ok(cuts) => cuts,
             Err(err) => {
@@ -750,7 +929,6 @@ impl Daemon {
         enum PreparedProvider {
             Claude {
                 plan: ClaudeRewindPlan,
-                was_live: bool,
                 prior_start: String,
             },
             Codex {
@@ -771,7 +949,7 @@ impl Daemon {
                     return fail("Could not read Claude session metadata.".into());
                 }
             };
-            if !matches!(info.lifecycle, Lifecycle::Live | Lifecycle::Exited) {
+            if info.lifecycle != Lifecycle::Live || !self.host_attached(&uid).await {
                 return refuse(
                     "Wait for this Claude session to finish starting or stopping before rewinding."
                         .into(),
@@ -782,24 +960,12 @@ impl Daemon {
                     "This daemon is not configured to relaunch hosted Claude sessions.".into(),
                 );
             }
-            let is_first_visible_checkpoint =
-                match self.db.list_visible_checkpoints(uid.clone()).await {
-                    Ok(list) => list.first().is_some_and(|c| c.prompt_seq == prompt_seq),
-                    Err(err) => {
-                        crate::log_error!("{uid}: visible checkpoints lookup failed: {err:#}");
-                        return fail("Could not read visible checkpoints.".into());
-                    }
-                };
-            let plan = match self
-                .resolve_claude_rewind_plan(&row, &checkpoint, is_first_visible_checkpoint)
-                .await
-            {
+            let plan = match self.resolve_claude_rewind_plan(&row, &checkpoint).await {
                 Ok(plan) => plan,
                 Err(reason) => return refuse(reason),
             };
             PreparedProvider::Claude {
                 plan,
-                was_live: info.lifecycle == Lifecycle::Live,
                 prior_start: info.start,
             }
         } else {
@@ -890,6 +1056,7 @@ impl Daemon {
             PreparedProvider::Claude { prior_start, .. } => PersistedProviderState::Claude {
                 launched_start_uuid: None,
                 prior_start_json: Some(prior_start.clone()),
+                restored_files: 0,
             },
         };
         if let Ok(state_json) = serde_json::to_string(&initial_provider_state) {
@@ -915,15 +1082,36 @@ impl Daemon {
             return fail("Could not persist rewind state.".into());
         }
 
+        let restored_files = if let Some(expected) = restore_files {
+            let anchor = checkpoint
+                .claude_user_uuid
+                .as_deref()
+                .or(checkpoint.request_uuid.as_deref());
+            let result = match anchor {
+                Some(prompt) => {
+                    self.restore_checkpoint(&op, prompt, &expected, &row.cwd)
+                        .await
+                }
+                None => Err("Claude has no file checkpoint for this message.".into()),
+            };
+            match result {
+                Ok(count) => count,
+                Err(why) => {
+                    return fail(self.mark_rewind_failed(&op.op_id, &why).await);
+                }
+            }
+        } else {
+            0
+        };
+
         // 7. An idle live Claude host is stopped first so its `SessionEnd` lands inside the cut
         //    before the forked/fresh host starts.
-        if let PreparedProvider::Claude { was_live: true, .. } = &prepared_provider {
+        if let PreparedProvider::Claude { .. } = &prepared_provider {
             if let Err(why) = self
                 .stop_hosted_for_rewind(&uid, Instant::now() + REWIND_STOP_WAIT, false)
                 .await
             {
-                self.mark_rewind_failed(&op.op_id, &why).await;
-                return fail(why);
+                return fail(self.mark_rewind_failed(&op.op_id, &why).await);
             }
             self.extend_cut_to_tail(&op).await;
         }
@@ -937,21 +1125,26 @@ impl Daemon {
                 let mark = PersistedProviderState::Claude {
                     launched_start_uuid: Some(start_uuid.clone()),
                     prior_start_json: Some(prior_start),
+                    restored_files,
                 };
-                if let Ok(json_str) = serde_json::to_string(&mark) {
-                    let _ = self
+                {
+                    let json_str = serde_json::json!(mark).to_string();
+                    if let Err(err) = self
                         .db
                         .set_rewind_op_provider_state(
                             op.op_id.clone(),
                             json_str,
                             protocol::time::now_rfc3339(),
                         )
-                        .await;
+                        .await
+                    {
+                        let reason = format!("Could not record the rewind launch: {err}");
+                        return fail(self.mark_rewind_failed(&op.op_id, &reason).await);
+                    }
                 }
                 let spec = match plan {
                     ClaudeRewindPlan::Fresh => RewindLaunchSpec {
                         start_uuid,
-                        target_prompt_seq: prompt_seq,
                         resume: None,
                         resume_session_at: None,
                         fork_session: false,
@@ -961,7 +1154,6 @@ impl Daemon {
                         parent_uuid,
                     } => RewindLaunchSpec {
                         start_uuid,
-                        target_prompt_seq: prompt_seq,
                         resume: Some(source_session_id),
                         resume_session_at: Some(parent_uuid),
                         fork_session: true,
@@ -1031,8 +1223,7 @@ impl Daemon {
         };
 
         if let Err(why) = provider_outcome {
-            self.mark_rewind_failed(&op.op_id, &why).await;
-            return fail(why);
+            return fail(self.mark_rewind_failed(&op.op_id, &why).await);
         }
 
         // 9. Advance WAL to `ProviderRewound`, retire stale approval cards, atomically commit
@@ -1080,6 +1271,7 @@ impl Daemon {
                 through_seq: committed.cut_through_seq,
             },
             edited_prompt_sent,
+            restored_files,
         }
     }
 
@@ -1124,6 +1316,15 @@ impl Daemon {
                     }
                 }
                 RewindOpState::Prepared => {
+                    if let Some(reason) = &op.error {
+                        // Rollback already started; never commit this operation on restart.
+                        let cause = reason
+                            .split("\nCould not put back all files:")
+                            .next()
+                            .unwrap_or(reason);
+                        self.mark_rewind_failed(&op.op_id, cause).await;
+                        continue;
+                    }
                     if pstate.as_ref().is_some_and(|s| s.is_codex_dispatched()) {
                         // Deferred to Stage 2 once live Codex links reconnect.
                         continue;
@@ -1183,6 +1384,9 @@ impl Daemon {
             }
         };
         for op in inflight {
+            if op.error.is_some() {
+                continue;
+            }
             match PersistedProviderState::parse(op.provider_state_json.as_deref()) {
                 Some(PersistedProviderState::Codex {
                     thread_id,
@@ -1242,6 +1446,7 @@ impl Daemon {
                 Some(PersistedProviderState::Claude {
                     launched_start_uuid: Some(start_uuid),
                     prior_start_json,
+                    ..
                 }) => {
                     self.recover_deferred_hosted_rewind(
                         &op,
@@ -1429,12 +1634,11 @@ impl Daemon {
         &self,
         row: &SessionRow,
         checkpoint: &PromptCheckpointRow,
-        is_first_visible_checkpoint: bool,
     ) -> Result<ClaudeRewindPlan, String> {
         // Check Turn #1 FIRST: even when Claude wrote a preceding `SessionStart` hook or
         // informational system entry (making Turn #1's JSONL `parentUuid` non-null), rewinding to
         // the very first visible user prompt with no prior user messages must always launch fresh.
-        if is_first_visible_checkpoint {
+        {
             let has_prior_user = self
                 .db
                 .has_visible_user_message_before(row.session_uid.clone(), checkpoint.prompt_seq)
@@ -1734,8 +1938,24 @@ impl Daemon {
     /// unknown). A rewind is refused while it is, and the fleet listing offers none
     /// ([`protocol::event::SessionSummary::rewind`]).
     pub(crate) async fn is_busy_for_rewind(&self, row: &SessionRow) -> bool {
-        if self.has_pending_cards(&row.session_uid).await {
+        if self.has_pending_cards(&row.session_uid).await
+            || self.replaying(&row.session_uid).await
+            || !self
+                .db
+                .certainly_quiet(row.session_uid.clone(), String::new())
+                .await
+                .unwrap_or(false)
+        {
             return true;
+        }
+        let Ok(children) = self.db.started_from(row.session_uid.clone()).await else {
+            return true;
+        };
+        for uid in children {
+            if !matches!(self.db.get_session(uid).await, Ok(Some(child)) if matches!(child.lifecycle, Lifecycle::Exited | Lifecycle::Failed))
+            {
+                return true;
+            }
         }
         match row.lifecycle {
             Lifecycle::Starting | Lifecycle::Stopping | Lifecycle::Unknown => true,
@@ -1763,17 +1983,18 @@ impl Daemon {
         &self,
         row: &SessionRow,
         archived: bool,
-        visible_checkpoints: u32,
         hosted: bool,
     ) -> bool {
         let offered = !archived
-            && visible_checkpoints > 0
             && match row.agent {
                 AgentKind::Claude => {
-                    hosted && matches!(row.lifecycle, Lifecycle::Live | Lifecycle::Exited)
+                    hosted
+                        && row.lifecycle == Lifecycle::Live
+                        && self.host_attached(&row.session_uid).await
                 }
                 AgentKind::Codex => {
                     row.lifecycle == Lifecycle::Live
+                        && self.codex_has_paginated_history(&row.session_uid).await
                         && self.codex_link_commands(&row.session_uid).await.is_some()
                 }
                 AgentKind::Acp(_) | AgentKind::Unsupported(_) => false,
@@ -1799,6 +2020,14 @@ impl Daemon {
 
         self.rebuild_session_facts(&uid).await;
 
+        let restored_files =
+            match PersistedProviderState::parse(committed.provider_state_json.as_deref()) {
+                Some(PersistedProviderState::Claude { restored_files, .. }) => restored_files,
+                _ => 0,
+            };
+        if let Some(backup) = self.rewind_backup(&uid, op_id) {
+            let _ = std::fs::remove_dir_all(backup);
+        }
         let session_name = self
             .db
             .get_session(uid.clone())
@@ -1812,6 +2041,7 @@ impl Daemon {
             EventKind::Notification,
             json!({
                 "notification_type": notice::REWOUND,
+                "restored_files": restored_files,
                 "op_id": committed.op_id,
                 "target_prompt_seq": committed.target_prompt_seq,
                 "rewind_epoch": committed.rewind_epoch,
@@ -1829,19 +2059,64 @@ impl Daemon {
         Ok(committed)
     }
 
-    async fn mark_rewind_failed(&self, op_id: &str, reason: &str) {
+    async fn mark_rewind_failed(self: &Arc<Self>, op_id: &str, reason: &str) -> String {
+        let mut state = RewindOpState::Failed;
+        let mut detail = reason.to_owned();
+        if let Err(why) = self.undo_checkpoint(op_id).await {
+            state = RewindOpState::Prepared;
+            detail = format!("{reason}\nCould not put back all files:\n{why}");
+            crate::log_error!("{op_id}: {detail}");
+        }
         if let Err(err) = self
             .db
             .update_rewind_op_state(
                 op_id.to_string(),
-                RewindOpState::Failed,
-                Some(reason.to_string()),
+                state,
+                Some(detail.clone()),
                 protocol::time::now_rfc3339(),
             )
             .await
         {
-            crate::log_error!("rewind op {op_id}: could not mark failed: {err:#}");
+            crate::log_error!("rewind op {op_id}: could not record failure: {err:#}");
         }
+        detail
+    }
+
+    async fn undo_checkpoint(self: &Arc<Self>, op_id: &str) -> Result<(), String> {
+        let op = self
+            .db
+            .get_rewind_op(op_id.to_owned())
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("Missing rewind operation")?;
+        let Some(dir) = self.rewind_backup(&op.session_uid, op_id) else {
+            return Ok(());
+        };
+        let exists = |p: &Path| {
+            p.try_exists()
+                .map_err(|err| format!("{}: {err}", p.display()))
+        };
+        if !exists(&dir)? {
+            return Ok(());
+        }
+        if exists(&dir.join("files"))? && !exists(&dir.join("answered"))? {
+            // A lost reply can leave the host writing. Keep the backup until it has stopped.
+            self.stop_hosted_for_rewind(&op.session_uid, Instant::now() + REWIND_STOP_WAIT, true)
+                .await?;
+        }
+        let row = self
+            .resolve(&op.session_uid)
+            .await
+            .map_err(|e| e.to_string())?;
+        tokio::task::spawn_blocking(move || {
+            files::undo(Path::new(&row.cwd), &dir)?;
+            std::fs::remove_dir_all(dir)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        self.refresh_tree(&op.session_uid);
+        Ok(())
     }
 }
 
@@ -1865,6 +2140,9 @@ fn replay_existing_rewind_op(existing: &RewindOpRow, prompt_seq: u64) -> RewindR
                 .error
                 .clone()
                 .unwrap_or_else(|| "earlier rewind attempt failed".into()),
+        },
+        RewindOpState::Prepared if existing.error.is_some() => RewindResult::Failed {
+            reason: existing.error.clone().unwrap_or_default(),
         },
         RewindOpState::Prepared | RewindOpState::ProviderRewound => RewindResult::Refused {
             reason: "A rewind operation is already in progress for this session.".into(),
@@ -1903,6 +2181,74 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn rewind_previews_accept_only_paths_beneath_the_session_folder() {
+        let tmp = TestDir::new("scope");
+        let root = tmp.path().join("project");
+        let other = tmp.path().join("another-project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let sentinel = other.join("unchanged");
+        std::fs::write(&sentinel, b"untouched").unwrap();
+        for path in [sentinel.clone(), root.join("../another-project/unchanged")] {
+            let message = files::snapshot(&root, &[path.display().to_string()], None)
+                .unwrap_err()
+                .to_string();
+            assert!(message.contains("outside the session folder"), "{message}");
+        }
+        assert_eq!(std::fs::read(sentinel).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn rewind_confirmation_and_recovery_require_the_original_parent_directory() {
+        let tmp = TestDir::new("parent");
+        let root = tmp.path().join("project");
+        let parent = root.join("sources");
+        std::fs::create_dir_all(&parent).unwrap();
+        let path = parent.join("notes");
+        let paths = vec![path.display().to_string()];
+        std::fs::write(&path, b"original").unwrap();
+        let expected = files::snapshot(&root, &paths, None).unwrap();
+        let backup = tmp.path().join("backup");
+        files::snapshot(&root, &paths, Some((&backup, &expected))).unwrap();
+
+        let other = tmp.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join("notes"), b"untouched").unwrap();
+        std::fs::rename(&parent, root.join("original")).unwrap();
+        std::os::unix::fs::symlink(&other, &parent).unwrap();
+        assert!(
+            files::snapshot(&root, &paths, Some((&tmp.path().join("next"), &expected))).is_err()
+        );
+        let err = files::undo(&root, &backup).unwrap_err();
+        assert!(err.to_string().contains(path.to_str().unwrap()));
+        assert_eq!(std::fs::read(other.join("notes")).unwrap(), b"untouched");
+        assert!(backup.join("files").is_file());
+        std::fs::rename(&root, tmp.path().join("moved-project")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("moved-project"), &root).unwrap();
+        assert!(files::undo(&root, &backup).is_err());
+        assert_eq!(std::fs::read(other.join("notes")).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn rewind_recovery_keeps_a_file_whose_older_backup_lacks_its_attributes() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = TestDir::new("older-backup");
+        let path = tmp.path().join("draft");
+        std::fs::write(&path, b"current data").unwrap();
+        let backup = tmp.path().join("rollback");
+        std::fs::create_dir(&backup).unwrap();
+        std::fs::write(backup.join("0"), b"before send").unwrap();
+        let parent = tmp.path().metadata().unwrap();
+        let saved =
+            json!([{"path":path,"parent_dev":parent.dev(),"parent_ino":parent.ino(),"mode":0o600}]);
+        std::fs::write(backup.join("files"), serde_json::to_vec(&saved).unwrap()).unwrap();
+        let err = files::undo(tmp.path(), &backup).unwrap_err().to_string();
+        assert!(err.contains("draft") && err.contains("attributes"), "{err}");
+        assert_eq!(std::fs::read(path).unwrap(), b"current data");
+        assert_eq!(std::fs::read(backup.join("0")).unwrap(), b"before send");
     }
 
     fn test_daemon(label: &str) -> Arc<Daemon> {
@@ -1967,6 +2313,7 @@ mod tests {
                 resume: None,
                 resume_session_at: None,
                 fork_session: false,
+                enable_file_checkpointing: false,
                 model: None,
                 effort: None,
                 worktree: None,
@@ -2133,8 +2480,10 @@ mod tests {
             json!({"type":"user","uuid":"u3","parentUuid":"cav1","message":{"role":"user","content":"third"}}).to_string(),
             json!({"type":"user","uuid":"cav2","parentUuid":"u3","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>c1"}}).to_string(),
             json!({"type":"user","uuid":"cav3","parentUuid":"cav2","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>c2"}}).to_string(),
+            json!({"type":"system","uuid":"sys","parentUuid":"cav3"}).to_string(),
+            json!({"type":"result","uuid":"res","parentUuid":"sys"}).to_string(),
             huge_junk,
-            json!({"type":"user","uuid":"u4","parentUuid":"cav3","message":{"role":"user","content":"fourth"}}).to_string(),
+            json!({"type":"user","uuid":"u4","parentUuid":"res","message":{"role":"user","content":"fourth"}}).to_string(),
         ];
         std::fs::write(&older_path, format!("{}\n", lines.join("\n"))).unwrap();
 
@@ -2248,6 +2597,9 @@ mod tests {
             &sock,
         )
         .await;
+        daemon
+            .codex_history_mode(uid, &json!({"historyMode":"paginated"}))
+            .await;
         (daemon, uid, prompts[0], prompts[1])
     }
 
@@ -2279,21 +2631,21 @@ mod tests {
         // An empty edited prompt and a stale epoch are refused before anything changes.
         assert_eq!(
             daemon
-                .execute_rewind(uid, "req-empty", p2, 0, "  \n".into())
+                .execute_rewind(uid, "req-empty", p2, 0, "  \n".into(), None)
                 .await,
             RewindResult::Refused {
                 reason: "Type the message to send after the rewind.".into()
             }
         );
         assert!(matches!(
-            daemon.execute_rewind(uid, "req-stale", p2, 7, "x".into()).await,
+            daemon.execute_rewind(uid, "req-stale", p2, 7, "x".into(), None).await,
             RewindResult::Refused { ref reason } if reason.contains("another device")
         ));
         assert!(mock.lock().unwrap().reverted_before.is_empty());
         assert_eq!(daemon.store.rewind_epoch(uid).unwrap(), 0);
 
         let applied = daemon
-            .execute_rewind(uid, "req-rewind-1", p2, 0, "better turn 2".into())
+            .execute_rewind(uid, "req-rewind-1", p2, 0, "better turn 2".into(), None)
             .await;
         match applied {
             RewindResult::Applied {
@@ -2322,7 +2674,7 @@ mod tests {
         // Idempotent replay returns Duplicate; the same request_id for another prompt is refused.
         assert!(matches!(
             daemon
-                .execute_rewind(uid, "req-rewind-1", p2, 0, "again".into())
+                .execute_rewind(uid, "req-rewind-1", p2, 0, "again".into(), None)
                 .await,
             RewindResult::Duplicate {
                 rewind_epoch: 1,
@@ -2331,7 +2683,7 @@ mod tests {
         ));
         assert!(matches!(
             daemon
-                .execute_rewind(uid, "req-rewind-1", p1, 1, "other".into())
+                .execute_rewind(uid, "req-rewind-1", p1, 1, "other".into(), None)
                 .await,
             RewindResult::Refused { .. }
         ));
@@ -2434,7 +2786,7 @@ mod tests {
         assert!(!rewind_offered(&daemon, uid).await);
         assert_eq!(
             daemon
-                .execute_rewind(uid, "req-busy", p2, 0, "x".into())
+                .execute_rewind(uid, "req-busy", p2, 0, "x".into(), None)
                 .await,
             RewindResult::Refused {
                 reason: BUSY.into()
@@ -2498,7 +2850,7 @@ mod tests {
         .await;
 
         let res = daemon
-            .execute_rewind(uid, "req-rb-1", p1, 0, "x".into())
+            .execute_rewind(uid, "req-rb-1", p1, 0, "x".into(), None)
             .await;
         assert!(matches!(res, RewindResult::Failed { .. }), "{res:?}");
         assert_eq!(daemon.store.rewind_epoch(uid).unwrap(), 0);
@@ -2520,7 +2872,7 @@ mod tests {
             st.turns_desc = vec!["turn-other-1".into(), "turn-other-2".into()];
         }
         let bad_cursor = daemon
-            .execute_rewind(uid, "req-cursor", p1, 0, "x".into())
+            .execute_rewind(uid, "req-cursor", p1, 0, "x".into(), None)
             .await;
         assert!(
             matches!(
@@ -2568,7 +2920,7 @@ mod tests {
         assert!(!rewind_offered(&daemon, uid).await);
         assert_eq!(
             daemon
-                .execute_rewind(uid, "req-acp", p1.seq, 0, "x".into())
+                .execute_rewind(uid, "req-acp", p1.seq, 0, "x".into(), None)
                 .await,
             RewindResult::Refused {
                 reason: "Only Claude and Codex sessions can be rewound.".into()
@@ -3037,7 +3389,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             daemon
-                .resolve_claude_rewind_plan(&row_h, &cp_h, true)
+                .resolve_claude_rewind_plan(&row_h, &cp_h)
                 .await
                 .unwrap(),
             ClaudeRewindPlan::Fresh,
@@ -3213,6 +3565,7 @@ mod tests {
                 resume: Some("orig-sid".into()),
                 resume_session_at: Some("u-prev".into()),
                 fork_session: true,
+                enable_file_checkpointing: false,
                 model: None,
                 effort: None,
                 worktree: None,
@@ -3276,6 +3629,7 @@ mod tests {
             )
             .unwrap();
         let pstate = serde_json::to_string(&PersistedProviderState::Claude {
+            restored_files: 0,
             launched_start_uuid: Some(rewind_start_uuid.into()),
             prior_start_json: Some(prior_start.clone()),
         })
@@ -3388,6 +3742,7 @@ mod tests {
                 resume: Some("orig-sid".into()),
                 resume_session_at: Some("u1-parent".into()),
                 fork_session: true,
+                enable_file_checkpointing: false,
                 model: None,
                 effort: None,
                 worktree: None,
@@ -3460,6 +3815,7 @@ mod tests {
                 resume: Some("orig-sid".into()),
                 resume_session_at: Some("u1-parent".into()),
                 fork_session: true,
+                enable_file_checkpointing: false,
                 model: None,
                 effort: None,
                 worktree: None,
@@ -3500,6 +3856,7 @@ mod tests {
                 resume: None,
                 resume_session_at: None,
                 fork_session: false,
+                enable_file_checkpointing: false,
                 model: None,
                 effort: None,
                 worktree: None,

@@ -246,11 +246,20 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         end = TimelineEnd(items, drawnThrough: drawnThrough)
         let places = TimelineItem.places(drawn)
         seqs = Dictionary(zip(places, drawn.map(\.seq)), uniquingKeysWith: { first, _ in first })
+        var breaks = Set<Int>()
+        if let seq = edit?.item?.seq {
+            for (index, item) in drawn.enumerated() where item.seq >= seq {
+                if case .tool(let tool) = item.content, tool.category == .edit {
+                    breaks.insert(index - 1)
+                    breaks.insert(index)
+                }
+            }
+        }
         let folded = folding.fold(
             drawn, places: places, gapAfter: gap.flatMap { drawn.isEmpty ? nil : $0.index(in: drawn) },
             hidden: Set(drawn.map(\.id)).subtracting(items.map(\.id)),
             // The turn runs while its Working line shows, as the iPhone reads it: the run that ends it is live.
-            turnRunning: working != nil, callOpen: { [openings] in openings[$0]?.tool == true })
+            turnRunning: working != nil, breaksAfter: breaks, callOpen: { [openings] in openings[$0]?.tool == true })
         var timeline: [Entry] = folded.rows.map {
             switch $0 {
             case .run(let run): return Entry(place: run.place, item: nil, run: run)

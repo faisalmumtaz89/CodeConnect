@@ -708,6 +708,14 @@ pub enum ClientMessage {
         prompt_seq: u64,
         expected_epoch: u64,
         edited_prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restore_files: Option<crate::rewind::RewindFiles>,
+    },
+    PreviewRewind {
+        session_id: String,
+        request_id: String,
+        prompt_seq: u64,
+        expected_epoch: u64,
     },
 
     Ping,
@@ -2130,6 +2138,8 @@ pub struct Capabilities {
     /// paired device. Absent decodes `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rewind: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rewind_files: bool,
 }
 
 /// What became of a message a Stop cancelled ([`ClientMessage::SettleNotSent`]).
@@ -3363,10 +3373,14 @@ mod tests {
             crate::PROTOCOL_MINOR >= 79,
             "Claude file checkpoints are minor 79"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 80,
+            "merged PR details and conflict context are minor 80"
+        );
         assert_eq!(
             crate::PROTOCOL_MINOR,
-            80,
-            "merged PR details and conflict context are minor 80"
+            81,
+            "file content confirmation is minor 81"
         );
     }
 
@@ -4091,6 +4105,7 @@ mod tests {
             settle_not_sent: true,
             agents: Vec::new(),
             rewind: false,
+            rewind_files: false,
         }
     }
 
@@ -5780,6 +5795,7 @@ mod tests {
             prompt_seq: 4,
             expected_epoch: 0,
             edited_prompt: "new prompt".into(),
+            restore_files: None,
         };
         let s = serde_json::to_string(&rewind_req).unwrap();
         assert_eq!(
@@ -5805,6 +5821,7 @@ mod tests {
                 rewind_epoch: 1,
                 cut: RewindCut::new(4, 9).unwrap(),
                 edited_prompt_sent: true,
+                restored_files: 2,
             },
         };
         let s = serde_json::to_string(&r_res).unwrap();
@@ -5821,6 +5838,7 @@ mod tests {
             resume: None,
             resume_session_at: None,
             fork_session: false,
+            enable_file_checkpointing: false,
             model: None,
             effort: None,
             worktree: None,

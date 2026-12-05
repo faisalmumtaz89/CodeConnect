@@ -49,7 +49,7 @@ struct TimelineRow: View {
                 BriefBox(text: text, mainUID: main, date: item.date, id: "session.brief.\(item.id)")
             } else {
                 let rewindAction: (() -> Void)? =
-                    (!isCommand && !item.notSent) ? onRewind.map { callback in { callback(item.seq) } } : nil
+                    (!isCommand && !item.notSent && (summary?.rewind?.prompts?.contains(item.seq) ?? true)) ? onRewind.map { callback in { callback(item.seq) } } : nil
                 UserMessageRow(
                     text: text, date: item.date, isCommand: isCommand, notSent: item.notSent,
                     onRewind: rewindAction)

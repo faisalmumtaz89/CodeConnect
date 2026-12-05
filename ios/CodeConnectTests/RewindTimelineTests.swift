@@ -24,6 +24,33 @@ final class RewindTimelineTests: XCTestCase {
                 + #""cut":{"from_seq":\#(from),"through_seq":\#(through)}}"#)
     }
 
+    func testFileConfirmationSurvivesTheRoundTripToTheDaemon() throws {
+        let preview = Data(#"{"paths":["notes.txt"],"insertions":1,"deletions":1,"fingerprints":["confirmed-content"]}"#.utf8)
+        let files = try JSONDecoder().decode(RewindFiles.self, from: preview)
+        let send = ClientMessage.rewind(session: "run", requestID: "edit", promptSeq: 1, editedPrompt: "go", expectedEpoch: 0, restoreFiles: files)
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(send)) as? [String: Any])
+        let confirmation = try XCTUnwrap(frame["restore_files"] as? [String: Any])
+        XCTAssertEqual(confirmation["fingerprints"] as? [String], ["confirmed-content"])
+    }
+
+    func testLargeFilePreviewAndCountedNotice() throws {
+        let paths = (0..<135).map { "/project/File-\($0).swift" }
+        let data = try JSONSerialization.data(withJSONObject: [
+            "status": "preview", "files": ["paths": paths, "insertions": 1506, "deletions": 1506]
+        ])
+        guard case .preview(let files) = try JSONDecoder().decode(RewindResult.self, from: data) else {
+            return XCTFail("missing file preview")
+        }
+        XCTAssertEqual(files.paths, paths)
+        XCTAssertEqual(files.scopeLabel, "135 files go back")
+        XCTAssertEqual(files.showMore, "Show 131 more files")
+        XCTAssertEqual(files.displayPath(paths[134], in: "/project"), "File-134.swift")
+        XCTAssertEqual(files.insertions, 1506)
+        XCTAssertEqual(files.deletions, 1506)
+        XCTAssertEqual(RewindWords.notice(restored: 2), "Conversation rewound · 2 files restored")
+        XCTAssertEqual(RewindWords.notice(restored: 0), "Conversation rewound")
+    }
+
     /// A card settled after a later message stays settled when a rewind cuts from that message: the cut never hides a
     /// `send_not_sent_settled`, so the card can't come back and send its words twice.
     func testACutNeverBringsBackACardItsSettleTookAway() throws {
@@ -63,7 +90,7 @@ final class RewindTimelineTests: XCTestCase {
                     #"{"type":"user","request_id":"rewind-prompt:op-1","message":{"role":"user","content":"turn 2 again"}}"#)))
             }
             model.connection.sendStub = { [weak connection = model.connection] message in
-                guard case .rewind(let session, let requestID, _, _, _) = message else { return }
+                guard case .rewind(let session, let requestID, _, _, _, _) = message else { return }
                 connection?.injectForTesting(
                     .rewindResult(
                         sessionID: session, requestID: requestID,
@@ -89,7 +116,7 @@ final class RewindTimelineTests: XCTestCase {
         var sends = 0
         model.connection.sendStub = { [weak connection = model.connection] message in
             switch message {
-            case .rewind(let session, let requestID, _, _, _):
+            case .rewind(let session, let requestID, _, _, _, _):
                 connection?.injectForTesting(
                     .rewindResult(
                         sessionID: session, requestID: requestID,
@@ -136,7 +163,7 @@ final class RewindTimelineTests: XCTestCase {
             var texts: [String] = []
             model.connection.sendStub = { [weak connection = model.connection] message in
                 switch message {
-                case .rewind(let session, let requestID, _, let prompt, _):
+                case .rewind(let session, let requestID, _, let prompt, _, _):
                     prompts.append(prompt)
                     connection?.injectForTesting(
                         .rewindResult(

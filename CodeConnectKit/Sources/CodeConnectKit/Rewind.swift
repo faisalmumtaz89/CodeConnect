@@ -147,21 +147,41 @@ public struct RewindCut: Codable, Sendable, Hashable {
 /// than Claude or Codex, a Codex run no longer live, and while a turn runs or a card is open.
 public struct SessionRewindState: Codable, Sendable, Hashable {
     public let available: Bool
+    public let prompts: [UInt64]?
 
     public init(available: Bool) {
         self.available = available
+        self.prompts = nil
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        prompts = try c.decodeIfPresent([UInt64].self, forKey: .prompts)
         available = try c.decodeIfPresent(Bool.self, forKey: .available) ?? false
     }
+}
+
+public struct RewindFiles: Codable, Hashable, Sendable {
+    /// Echoed to the daemon when confirming this preview. Older daemons omit it.
+    private let fingerprints: [String]?
+    public let paths: [String]
+    public let insertions: UInt64
+    public let deletions: UInt64
+
+    public func displayPath(_ path: String, in cwd: String) -> String {
+        let folder = cwd.hasSuffix("/") ? cwd : cwd + "/"
+        return !cwd.isEmpty && path.hasPrefix(folder) ? String(path.dropFirst(folder.count)) : path
+    }
+
+    public var scopeLabel: String { paths.count == 1 ? "1 file goes back" : "\(paths.count) files go back" }
+    public var showMore: String { "Show \(paths.count - 4) more " + (paths.count == 5 ? "file" : "files") }
 }
 
 /// The answer to a rewind (minor 77). `applied` carries whether the edited words went as the next turn; `duplicate`
 /// answers a retried request whose first answer was lost, and does not say (the timeline does: `AppModel.rewind`).
 public enum RewindResult: Decodable, Sendable, Hashable {
-    case applied(opID: String, sessionUID: String, rewindEpoch: UInt64, cut: RewindCut, editedPromptSent: Bool)
+    case preview(RewindFiles)
+    case applied(opID: String, sessionUID: String, rewindEpoch: UInt64, cut: RewindCut, editedPromptSent: Bool, restoredFiles: Int = 0)
     case duplicate(opID: String, rewindEpoch: UInt64, cut: RewindCut)
     case refused(reason: String)
     case failed(reason: String)
@@ -173,6 +193,8 @@ public enum RewindResult: Decodable, Sendable, Hashable {
         case sessionUID = "session_uid"
         case rewindEpoch = "rewind_epoch"
         case cut
+        case files
+        case restoredFiles = "restored_files"
         case editedPromptSent = "edited_prompt_sent"
         case reason
     }
@@ -181,13 +203,15 @@ public enum RewindResult: Decodable, Sendable, Hashable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let status = try c.decode(String.self, forKey: .status)
         switch status {
+        case "preview": self = .preview(try c.decode(RewindFiles.self, forKey: .files))
         case "applied":
             self = .applied(
                 opID: try c.decode(String.self, forKey: .opID),
                 sessionUID: try c.decode(String.self, forKey: .sessionUID),
                 rewindEpoch: try c.decode(UInt64.self, forKey: .rewindEpoch),
                 cut: try c.decode(RewindCut.self, forKey: .cut),
-                editedPromptSent: try c.decode(Bool.self, forKey: .editedPromptSent))
+                editedPromptSent: try c.decode(Bool.self, forKey: .editedPromptSent),
+                restoredFiles: try c.decodeIfPresent(Int.self, forKey: .restoredFiles) ?? 0)
         case "duplicate":
             self = .duplicate(
                 opID: try c.decode(String.self, forKey: .opID),
@@ -222,6 +246,13 @@ public enum RewindWords {
     public static let cancel = "Cancel"
     /// The line a rewind leaves where the conversation was cut, on every device.
     public static let notice = "Conversation rewound"
+    public static let codeScope = "Code and conversation"
+    public static let chatScope = "Conversation only"
+    public static let filesStay = "Files stay as they are"
+    public static func notice(restored: Int) -> String {
+        restored > 0 ? "\(notice) · \(restored) \(restored == 1 ? "file" : "files") restored" : notice
+    }
+    public static func failed(_ reason: String) -> String { "Couldn’t edit the message: " + reason }
     /// The conversation was cut but the edited words did not go: the panel keeps them, and Send sends them as a message.
     public static let notSent = "The conversation was rewound, but this message wasn't sent. Send tries again."
     /// No answer came back, so nobody knows whether it went back: Send asks again under the same request.
@@ -231,5 +262,35 @@ public enum RewindWords {
     /// the message before it.
     public static func goesBack(agent: AgentKind) -> String {
         "\(agent.productName) goes back to before this message. The conversation after it is removed."
+    }
+}
+
+/// The scope shown by an open editor, fenced at the epoch of the preview.
+@Observable @MainActor public final class RewindSelection {
+    public private(set) var files: RewindFiles?
+    public private(set) var epoch: UInt64?
+    public private(set) var ready = false
+    public private(set) var error: String?
+    public var restore = true
+    public var expanded = false
+
+    public init() {}
+
+    public var selectedFiles: RewindFiles? { restore ? files : nil }
+
+    public func load(model: AppModel, key: String, seq: UInt64) async {
+        let epoch = model.currentRewindEpoch(for: key)
+        self.epoch = epoch
+        do {
+            files = try await model.rewindPreview(sessionKey: key, promptSeq: seq, epoch: epoch)
+            ready = true
+        } catch {
+            self.error = RewindWords.failed(error.localizedDescription)
+        }
+    }
+
+    public func explanation(agent: AgentKind) -> String {
+        let line = RewindWords.goesBack(agent: agent)
+        return ready && files == nil ? line + " " + RewindWords.filesStay + "." : line
     }
 }

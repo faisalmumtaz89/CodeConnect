@@ -39,6 +39,10 @@ pub enum Outgoing {
     Withdrawn {
         tool_use_id: String,
     },
+    FileCheckpoint {
+        uuid: String,
+        result: Result<protocol::host::FileCheckpoint, String>,
+    },
     Outcome {
         uuid: String,
         status: OutcomeStatus,
@@ -177,6 +181,7 @@ impl Link {
             | FromHost::Acp { seq, .. }
             | FromHost::Permission { seq, .. }
             | FromHost::Withdrawn { seq, .. }
+            | FromHost::FileCheckpoint { seq, .. }
             | FromHost::Outcome { seq, .. }
             | FromHost::State { seq, .. }
             | FromHost::Exited { seq, .. } => *seq,
@@ -193,6 +198,9 @@ impl Link {
             Outgoing::Acp { turn, message } => FromHost::Acp { seq, turn, message },
             Outgoing::Permission { request } => FromHost::Permission { seq, request },
             Outgoing::Withdrawn { tool_use_id } => FromHost::Withdrawn { seq, tool_use_id },
+            Outgoing::FileCheckpoint { uuid, result } => {
+                FromHost::FileCheckpoint { seq, uuid, result }
+            }
             Outgoing::Outcome {
                 uuid,
                 status,

@@ -371,6 +371,11 @@ struct Inner {
     /// Settings sent to a run's agent host and waiting for its outcome, by the line's uuid
     /// ([`crate::claude_host::set_setting`]). Kept past the app's wait, so an outcome that
     /// comes late still files the effort it set; dropped when the run's link ends.
+    paginated_threads: HashSet<String>,
+    checkpoints: HashMap<
+        (String, String),
+        tokio::sync::oneshot::Sender<Result<protocol::host::FileCheckpoint, String>>,
+    >,
     host_settings: HashMap<String, PendingSetting>,
     pending: HashMap<ApprovalId, PendingApproval>,
     /// The last [`PendingApproval::raise`] handed out.
@@ -3951,12 +3956,22 @@ impl Daemon {
         seq: Option<u64>,
         from: Lifecycle,
         to: Lifecycle,
-        payload: serde_json::Value,
+        mut payload: serde_json::Value,
     ) -> Result<bool> {
         // A hosted run is named by its uid.
         let session = SessionKey::new(session_uid, session_uid);
         let gate = self.registration_gate(session_uid).await;
         let commit = gate.lock_owned().await;
+        let for_rewind = from == Lifecycle::Stopping
+            && self
+                .db
+                .list_inflight_rewind_ops()
+                .await?
+                .iter()
+                .any(|op| op.session_uid == session_uid);
+        if for_rewind {
+            payload["rewinding"] = true.into();
+        }
         let end = PendingEvent::new(&session, EventKind::SessionEnd, payload, Source::Daemon)
             .with_source_event_id(format!("exit:{session_uid}:{}", host.pid));
         let publish = self.publish_gate(session_uid).await;
@@ -3979,6 +3994,9 @@ impl Daemon {
             return Ok(true);
         }
         self.published(session_uid, &events).await;
+        if for_rewind {
+            return Ok(true);
+        }
         self.end_mail(session_uid).await;
         // The run's shell ends with it, unless this end is an account switch's: the run is moved, not ended, and
         // keeps its shell (`switch::ended` ends it when that run is ended in its turn).
@@ -4084,6 +4102,13 @@ impl Daemon {
         // A run moving to another account reads live throughout (306 Slice E, S1). Its mark is read before its row:
         // the mark goes only once the run is live again, so a row read after it is never an earlier one unmarked.
         let switching = self.switch_marks().await?;
+        let rewinding: HashSet<_> = self
+            .db
+            .list_inflight_rewind_ops()
+            .await?
+            .into_iter()
+            .map(|op| op.session_uid)
+            .collect();
         let accounts: HashMap<String, crate::store::RecordedAccount> =
             self.db.run_accounts().await?.into_iter().collect();
         let mut limits: HashMap<String, protocol::event::RunLimit> =
@@ -4103,24 +4128,19 @@ impl Daemon {
         let repos = self.db.run_repos().await?;
         let started = self.db.started_sessions().await?;
         let active_cuts = self.db.all_active_cuts().await?;
-        let visible_checkpoint_counts = self.db.all_visible_checkpoint_counts().await?;
+        let mut prompts = self.db.editable_prompts(None).await?;
         let hosted_rewind_uids = self.db.all_hosted_rewindable_uids().await?;
-        let mut rewindable: HashSet<String> = HashSet::new();
         for row in &rows {
-            let visible = visible_checkpoint_counts
-                .get(&row.session_uid)
-                .copied()
-                .unwrap_or(0);
-            if self
-                .rewind_available(
-                    row,
-                    archived.contains(&row.session_uid),
-                    visible,
-                    hosted_rewind_uids.contains(&row.session_uid),
-                )
-                .await
+            if prompts.contains_key(&row.session_uid)
+                && !self
+                    .rewind_available(
+                        row,
+                        archived.contains(&row.session_uid),
+                        hosted_rewind_uids.contains(&row.session_uid),
+                    )
+                    .await
             {
-                rewindable.insert(row.session_uid.clone());
+                prompts.remove(&row.session_uid);
             }
         }
         let mut pending_reports: HashSet<String> = HashSet::new();
@@ -4282,7 +4302,7 @@ impl Daemon {
             &started,
             &pending_reports,
             &active_cuts,
-            &rewindable,
+            &prompts,
         );
         for session in &mut sessions {
             if let (Some(fact), Some(id)) =
@@ -4303,6 +4323,11 @@ impl Daemon {
                 }),
                 _ => None,
             };
+            if rewinding.contains(&session.session_uid) {
+                session.lifecycle = Lifecycle::Live;
+                session.relaunchable = false;
+                session.link = protocol::event::Link::Attached;
+            }
             session.limit = limits.remove(&session.session_uid);
             match switching.get(&session.session_uid).copied() {
                 Some(crate::store::Store::SWITCH_FAILED) => {
@@ -4798,6 +4823,7 @@ impl Daemon {
         {
             let mut inner = self.inner.lock().await;
             inner.host_links.remove(session_uid);
+            inner.checkpoints.retain(|(uid, _), _| uid != session_uid);
             inner.replaying.remove(session_uid);
             inner.host_sends.retain(|_, (uid, _)| uid != session_uid);
             inner.host_stops.retain(|_, (uid, _)| uid != session_uid);
@@ -4816,6 +4842,74 @@ impl Daemon {
         if live {
             self.file_host_link_state(session_uid, "detached", "agent host disconnected")
                 .await;
+        }
+    }
+
+    pub(crate) async fn codex_history_mode(&self, uid: &str, thread: &serde_json::Value) {
+        let mut inner = self.inner.lock().await;
+        if thread["historyMode"] == "paginated" {
+            inner.paginated_threads.insert(uid.into());
+        } else {
+            inner.paginated_threads.remove(uid);
+        }
+    }
+
+    pub(crate) async fn codex_has_paginated_history(&self, uid: &str) -> bool {
+        self.inner.lock().await.paginated_threads.contains(uid)
+    }
+
+    pub(crate) async fn claude_checkpoint(
+        &self,
+        uid: &str,
+        prompt: &str,
+        dry_run: bool,
+    ) -> Result<Result<protocol::host::FileCheckpoint, String>, String> {
+        let uuid = protocol::uid::new().map_err(|err| err.to_string())?;
+        let key = (uid.to_string(), uuid.clone());
+        let (tell, told) = tokio::sync::oneshot::channel();
+        self.inner
+            .lock()
+            .await
+            .checkpoints
+            .insert(key.clone(), tell);
+        let line = protocol::host::ToHost::RewindFiles {
+            uuid,
+            user_message_id: prompt.to_string(),
+            dry_run,
+        };
+        if !self.send_to_host(uid, line).await {
+            self.inner.lock().await.checkpoints.remove(&key);
+            return Err("This session lost its connection to Claude.".into());
+        }
+        // A restore may still be writing. Only abandon read-only preview requests on timeout.
+        let response = if dry_run {
+            match tokio::time::timeout(std::time::Duration::from_secs(20), told).await {
+                Ok(response) => response,
+                Err(_) => {
+                    self.inner.lock().await.checkpoints.remove(&key);
+                    return Err("Claude did not answer the checkpoint preview.".into());
+                }
+            }
+        } else {
+            told.await
+        };
+        response.map_err(|_| "This session lost its connection to Claude.".to_string())
+    }
+
+    pub(crate) async fn checkpoint_answer(
+        &self,
+        uid: &str,
+        uuid: String,
+        result: Result<protocol::host::FileCheckpoint, String>,
+    ) {
+        if let Some(tell) = self
+            .inner
+            .lock()
+            .await
+            .checkpoints
+            .remove(&(uid.to_string(), uuid))
+        {
+            let _ = tell.send(result);
         }
     }
 
@@ -5713,7 +5807,7 @@ impl Daemon {
         started: &HashMap<String, (String, String)>,
         pending_reports: &HashSet<String>,
         active_cuts: &HashMap<String, (u64, Vec<protocol::rewind::RewindCut>)>,
-        rewindable: &HashSet<String>,
+        prompts: &HashMap<String, Vec<u64>>,
     ) -> Vec<SessionSummary> {
         // A started run names the session that started it while that session is listed and not archived.
         let listed: HashSet<String> = rows.iter().map(|row| row.session_uid.clone()).collect();
@@ -5858,7 +5952,8 @@ impl Daemon {
                 active_cuts: session_cuts,
                 rewind_epoch,
                 rewind: protocol::rewind::SessionRewindState {
-                    available: rewindable.contains(&row.session_uid),
+                    available: prompts.contains_key(&row.session_uid),
+                    prompts: prompts.get(&row.session_uid).cloned().unwrap_or_default(),
                 },
             });
         }

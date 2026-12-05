@@ -1272,13 +1272,7 @@ private struct FileRow: View {
 
     private var row: some View {
         HStack(spacing: Theme.size(8)) {
-            Image(.changedFile).resizable().foregroundStyle(Theme.text3)
-                .frame(width: Theme.size(11), height: Theme.size(11)).accessibilityHidden(true)
-            Text(
-                "\(Text(verbatim: file.folder.displaySafe).foregroundStyle(Theme.text3))\(Text(verbatim: file.name.displaySafe).foregroundStyle(Theme.text))"
-            )
-            .font(Theme.ui(12))
-            .fadingLine(start: true)
+            ChangedPath(path: file.path)
             Spacer(minLength: Theme.size(8))
             if let added = file.added, let removed = file.removed { LineDelta(added: added, removed: removed) }
         }
@@ -1286,6 +1280,24 @@ private struct FileRow: View {
         .frame(height: Theme.size(28))
         .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(5)))
         .contentShape(Rectangle())
+    }
+}
+
+struct ChangedPath: View {
+    let path: String
+
+    var body: some View {
+        let name = (path as NSString).lastPathComponent
+        let folder = String(path.dropLast(name.count))
+        HStack(spacing: Theme.size(8)) {
+            Image(.changedFile).resizable().foregroundStyle(Theme.text3)
+                .frame(width: Theme.size(11), height: Theme.size(11)).accessibilityHidden(true)
+            Text(
+                "\(Text(verbatim: folder.displaySafe).foregroundStyle(Theme.text3))\(Text(verbatim: name.displaySafe).foregroundStyle(Theme.text))"
+            )
+            .font(Theme.ui(12))
+            .fadingLine(start: true)
+        }
     }
 }
 

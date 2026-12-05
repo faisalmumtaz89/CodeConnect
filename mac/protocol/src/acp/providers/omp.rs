@@ -329,6 +329,7 @@ mod tests {
             resume: resume.map(str::to_string),
             resume_session_at: None,
             fork_session: false,
+            enable_file_checkpointing: false,
             model: model.map(str::to_string),
             effort: None,
             worktree: None,
