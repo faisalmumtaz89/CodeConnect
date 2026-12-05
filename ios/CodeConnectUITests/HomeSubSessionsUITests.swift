@@ -17,8 +17,8 @@ final class HomeSubSessionsUITests: XCTestCase {
 
     /// The parent's "↳ N" control, on its second line just before its state mark: the row is one element for
     /// VoiceOver (which opens it with the row's own action), so the control is pressed where it is drawn.
-    private func tapSubSessions(_ app: XCUIApplication) {
-        let frame = row(app, parent).frame
+    private func tapSubSessions(_ main: XCUIElement, in app: XCUIApplication) {
+        let frame = main.frame
         app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: frame.maxX - 58, dy: frame.minY + frame.height * 0.68)).tap()
     }
@@ -33,13 +33,29 @@ final class HomeSubSessionsUITests: XCTestCase {
         XCTAssertTrue(main.label.contains("1 sub-session"), "the parent counts its sub-session: \(main.label)")
         XCTAssertFalse(row(app, child).exists, "folded by default")
 
-        tapSubSessions(app)
+        tapSubSessions(main, in: app)
         let devices = row(app, child)
         XCTAssertTrue(devices.waitForExistence(timeout: 5), "the sub-session opens under its parent")
         XCTAssertGreaterThan(devices.frame.minY, main.frame.minY, "under its parent")
         XCTAssertFalse(devices.label.contains(", on "), "it drops the computer its parent shows: \(devices.label)")
 
-        tapSubSessions(app)
+        tapSubSessions(main, in: app)
         XCTAssertTrue(devices.waitForNonExistence(timeout: 5), "a second tap folds it again")
+    }
+
+    func testAFinishedWorktreeShowsItsRepositoryUnderItsParent() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-CC_FIXTURE", "started", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let main = row(app, "session-01M8MJ3MDP3NKB2YANVZCE93SF")
+        XCTAssertTrue(main.waitForExistence(timeout: 25))
+        XCTAssertTrue(main.label.contains("2 sub-sessions"), main.label)
+        let alpha = row(app, "session-01M8MJ3QEGG47JQZSJ6ESY8RA4")
+        XCTAssertFalse(alpha.exists)
+        tapSubSessions(main, in: app)
+        XCTAssertTrue(alpha.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(alpha.frame.minY, main.frame.minY)
+        XCTAssertTrue(alpha.label.contains("p-claude-3-keep"), alpha.label)
+        XCTAssertFalse(alpha.label.contains(", on "), alpha.label)
     }
 }
