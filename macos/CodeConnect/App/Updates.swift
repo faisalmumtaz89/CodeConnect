@@ -393,12 +393,14 @@ struct UpdateCard: View {
             if let line {
                 Text(line).font(Theme.ui(12)).foregroundStyle(Theme.text3).lineSpacing(Theme.size(2.5))
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, Theme.size(1))
                     .padding(.top, Theme.size(4)).padding(.leading, Theme.size(21))
                     .accessibilityIdentifier("update.line")
             }
             actions
         }
         .padding(.vertical, Theme.size(11)).padding(.horizontal, Theme.size(12))
+        .padding(1)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.size(10)))
         .overlay(RoundedRectangle(cornerRadius: Theme.size(10)).strokeBorder(Theme.hairline))
