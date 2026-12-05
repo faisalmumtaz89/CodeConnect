@@ -239,10 +239,12 @@ fn capture(
         Some(st) if st.st_mode & libc::S_IFMT == libc::S_IFREG && st.st_nlink == 1 => {
             let mut file = open_at(&dir, &name, libc::O_RDONLY)?;
             let meta = file.metadata()?;
-            if !meta.is_file()
-                || meta.nlink() != 1
-                || meta.ino() != st.st_ino
-                || meta.dev() != st.st_dev as u64
+            #[allow(
+                clippy::unnecessary_cast,
+                reason = "dev_t is i32 on macOS and u64 on Linux"
+            )]
+            let dev = st.st_dev as u64;
+            if !meta.is_file() || meta.nlink() != 1 || meta.ino() != st.st_ino || meta.dev() != dev
             {
                 return Err(io::Error::other("file changed while opening it"));
             }
