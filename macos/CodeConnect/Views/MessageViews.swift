@@ -45,6 +45,7 @@ struct MessageBox: View {
                     .lineHeight(.exact(points: Theme.size(13 * 1.45)))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
+                    .offset(y: Theme.size(1))
                     .padding(.leading, Theme.size(22))
                     .padding(.top, Theme.size(6))
                     .accessibilityIdentifier("\(id).text")
@@ -152,7 +153,7 @@ struct SentRow: View {
                 }
                 Spacer(minLength: 0)
             }
-            .frame(minHeight: Theme.size(17))
+            .frame(height: Theme.size(17))
             if !mail.text.isEmpty {
                 Text(verbatim: mail.text.displaySafe).font(Theme.ui(13)).foregroundStyle(Theme.text2)
                     .lineHeight(.exact(points: Theme.size(13 * 1.45)))

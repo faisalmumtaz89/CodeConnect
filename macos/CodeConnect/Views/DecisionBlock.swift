@@ -376,6 +376,7 @@ struct DecisionBlock: View {
                 Image(systemName: showInput ? "chevron.down" : "chevron.right").font(.system(size: Theme.size(9), weight: .semibold))
                     .accessibilityHidden(true)
                 Text("Full tool input").font(Theme.ui(12))
+                    .lineHeight(.exact(points: Theme.size(14.5)))
             }
             .foregroundStyle(Theme.text2)
         }
