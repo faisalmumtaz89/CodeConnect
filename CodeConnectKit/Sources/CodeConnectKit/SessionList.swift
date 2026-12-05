@@ -105,7 +105,7 @@ public struct SessionList: Sendable, Equatable {
     public init(
         _ rows: [FleetRow], grouping: Grouping = .project, sort: Sort = .latestActivity, computer: String? = nil,
         pinned: [String] = [], hidden: Set<String> = [], revealed: [String: Int] = [:], opened: Set<String> = [],
-        held: Held? = nil, search: String = ""
+        held: Held? = nil, search: String = "", homeStatus: Bool = false
     ) {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let searching = !query.isEmpty
@@ -153,6 +153,15 @@ public struct SessionList: Sendable, Equatable {
             guard visible || !kids.isEmpty else { continue }
             // Search's results are what matched: a parent shows the sub-sessions it is there for.
             let unfolded = searching || opened.contains(root.id)
+            if homeStatus {
+                entries[root.id] = (Entry(row: root, children: kids, open: unfolded, markOf: root,
+                    greyed: false, needsYou: Self.needsYou(root)), date(root))
+                for child in kids where Self.bucket(child) != Self.bucket(root) {
+                    entries[child.id] = (Entry(row: child, children: [], open: false, markOf: child,
+                        greyed: false, needsYou: Self.needsYou(child)), date(child))
+                }
+                continue
+            }
             let waiting = ((visible ? [root] : []) + kids).filter(Self.needsYou)
             let urgent = waiting.min { a, b in
                 if Self.rank(a) != Self.rank(b) { return Self.rank(a) < Self.rank(b) }
@@ -173,6 +182,7 @@ public struct SessionList: Sendable, Equatable {
         }
 
         let holds = { (entry: Entry) in entry.id == open || entry.children.contains { $0.id == open } }
+        func section(of entry: Entry) -> Bucket { homeStatus ? Self.bucket(entry.row) : Self.bucket(entry) }
         var keyed: [String: [(entry: Entry, latest: Date)]] = [:]
         for item in entries.values {
             let key: String
@@ -182,7 +192,7 @@ public struct SessionList: Sendable, Equatable {
                 switch grouping {
                 case .project: key = project[item.entry.id]!
                 case .computer: key = item.entry.row.machineID ?? ""
-                case .status: key = Self.bucket(item.entry).rawValue
+                case .status: key = section(of: item.entry).rawValue
                 case .none: key = "all"
                 }
             }
@@ -197,8 +207,8 @@ public struct SessionList: Sendable, Equatable {
         var built: [(group: Group, latest: Date)] = []
         for (key, items) in sorted {
             let ordered = items.map(\.entry)
-            let live = ordered.filter { Self.bucket($0) != .done }
-            let finished = ordered.filter { Self.bucket($0) == .done }
+            let live = ordered.filter { section(of: $0) != .done }
+            let finished = ordered.filter { section(of: $0) == .done }
             let reveals = revealed[key] ?? 0
             let base = searching ? finished.count : grouping == .none ? Self.page : max(0, Self.rows - live.count)
             let cut = min(finished.count, base + reveals * Self.page)
@@ -223,7 +233,7 @@ public struct SessionList: Sendable, Equatable {
             built.append((
                 Group(
                     id: key, name: name, bucket: bucket,
-                    count: ordered.reduce(0) { $0 + ($1.greyed ? 0 : 1) + $1.children.count },
+                    count: homeStatus ? ordered.count : ordered.reduce(0) { $0 + ($1.greyed ? 0 : 1) + $1.children.count },
                     entries: drawn, more: more, showsFewer: !searching && reveals > 0),
                 items.map(\.latest).max()!))
         }

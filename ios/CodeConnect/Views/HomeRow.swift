@@ -47,6 +47,7 @@ extension HomeRow {
         var subSessions: SubSessions? = nil
         /// A sub-session open under its parent: whether it is the last, where the guide line ends.
         var lastChild: Bool? = nil
+        var placementID: String { lastChild == nil ? row.id : "child-\(row.id)" }
         /// Search's words, set bright where the title first has them.
         var highlight: String? = nil
     }
@@ -120,7 +121,7 @@ private struct HomeRowFace: View, Equatable {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
         .accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier("session-\(row.id)")
+        .accessibilityIdentifier("session-\(content.placementID)")
         .task(id: clock) { if let clock { await AgeTick.follow(clock) { lastTick = $0 } } }
         #if DEBUG
             .onAppear { FleetRowRenders.mounted(row.id) }

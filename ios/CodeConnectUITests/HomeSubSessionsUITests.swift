@@ -5,7 +5,7 @@ import XCTest
 /// main (`Rebuild Settings to the new design`) with one sub-session (`Devices pane`).
 final class HomeSubSessionsUITests: XCTestCase {
     private let parent = "session-01K1B3XQ8ZC0DE5FGH7JKMR3B0"
-    private let child = "session-01K1B3XQ8ZC0DE5FGH7JKMR3B1"
+    private let child = "session-child-01K1B3XQ8ZC0DE5FGH7JKMR3B1"
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -50,7 +50,7 @@ final class HomeSubSessionsUITests: XCTestCase {
         let main = row(app, "session-01M8MJ3MDP3NKB2YANVZCE93SF")
         XCTAssertTrue(main.waitForExistence(timeout: 25))
         XCTAssertTrue(main.label.contains("2 sub-sessions"), main.label)
-        let alpha = row(app, "session-01M8MJ3QEGG47JQZSJ6ESY8RA4")
+        let alpha = row(app, "session-child-01M8MJ3QEGG47JQZSJ6ESY8RA4")
         XCTAssertFalse(alpha.exists)
         tapSubSessions(main, in: app)
         XCTAssertTrue(alpha.waitForExistence(timeout: 5))

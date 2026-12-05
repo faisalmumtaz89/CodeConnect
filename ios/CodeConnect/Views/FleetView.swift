@@ -435,6 +435,7 @@ struct FleetView: View {
         let results: [String]?
         /// What each row the list holds draws, by session.
         let cells: [String: HomeRow.Content]
+        let childCells: [String: HomeRow.Content]
         /// The rows Remove is offered on, by session: finished, and removable by their computer.
         let removable: Set<String>
         let hasLiveFleet: Bool
@@ -471,7 +472,7 @@ struct FleetView: View {
         // Narrowed, the list holds that computer's sessions alone; what needs the person elsewhere is one count.
         let list = SessionList(
             computer.map { id in every.filter { $0.machineID == id } } ?? every, grouping: .status, revealed: revealed,
-            opened: opened)
+            opened: opened, homeStatus: true)
         let entries = list.groups.flatMap(\.entries)
         let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let found =
@@ -491,10 +492,11 @@ struct FleetView: View {
             elsewhere: computer.map { id in every.count { $0.machineID != id && SessionList.needsYou($0) } } ?? 0,
             results: found.map { $0.map(\.id) },
             cells: Dictionary(
-                entries.map { ($0.id, cell($0, narrowed: computer != nil)) } + children
+                entries.map { ($0.id, cell($0, narrowed: computer != nil)) }
                     + (found ?? []).map { ($0.id, resultCell($0, narrowed: computer != nil, words: words)) },
                 // A result's own cell, lit, over the list's.
                 uniquingKeysWith: { _, last in last }),
+            childCells: Dictionary(uniqueKeysWithValues: children),
             removable: Set(
                 (entries.map(\.row) + entries.filter(\.open).flatMap(\.children) + (found ?? []))
                     .filter { $0.status == .ended && canRemove($0) }.map(\.id)),
@@ -628,7 +630,7 @@ struct FleetView: View {
             if let cell = screen.cells[entry.id] { rowView(cell, removable: screen.removable.contains(entry.id)) }
             if entry.open {
                 ForEach(entry.children) { child in
-                    if let cell = screen.cells[child.id] {
+                    if let cell = screen.childCells[child.id] {
                         rowView(cell, removable: screen.removable.contains(child.id))
                     }
                 }
@@ -707,7 +709,7 @@ struct FleetView: View {
             }
         }
         return HomeSwipeRow(
-            rowID: cell.row.id, coordinator: swipeCloses,
+            rowID: cell.placementID, coordinator: swipeCloses,
             actions: { swipeActions(cell, removable: removable, lineCut: $0) }
         ) { swipe in
             let offline = HomeOfflineCard.shows(owner)
