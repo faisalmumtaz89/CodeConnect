@@ -7,8 +7,14 @@ import SwiftUI
 struct Prose: View {
     let text: String
     let isInterrupted: Bool
+    var lineHeight: LineHeight = .reply
     /// The session's folder when it runs on this Mac (`replyFolder`): file links open from there.
     @Environment(\.replyFolder) private var folder
+
+    enum LineHeight: CGFloat {
+        case reply = 1.55
+        case message = 1.45
+    }
 
     /// The longest a line of prose runs (about 85 characters), so a wide pane still reads as a column. Tables and code
     /// take the pane.
@@ -49,7 +55,8 @@ struct Prose: View {
             ForEach(Array(Flow.of(AgentProse.segments(text)).enumerated()), id: \.offset) { _, flow in
                 switch flow {
                 case .words(let segments):
-                    ReplyText(string: Self.flow(segments, fileLinks: folder != nil), folder: folder)
+                    let words = Self.flow(segments, fileLinks: folder != nil, lineHeight: lineHeight)
+                    ReplyText(string: words, folder: folder)
                         .frame(maxWidth: Self.measure, alignment: .leading)
                 case .code(let code):
                     CodeBlock(text: code)
@@ -66,7 +73,9 @@ struct Prose: View {
 
     /// Each paragraph has a full line box, including its last line. Adjacent blocks share the larger margin.
     @MainActor
-    static func flow(_ segments: [AgentProse.Segment], fileLinks: Bool) -> NSAttributedString {
+    static func flow(
+        _ segments: [AgentProse.Segment], fileLinks: Bool, lineHeight: LineHeight = .reply
+    ) -> NSAttributedString {
         let out = NSMutableAttributedString()
         var previousBottom: CGFloat = 0
         let layout = NSLayoutManager()
@@ -78,7 +87,7 @@ struct Prose: View {
             }
             let line = NSMutableAttributedString(attributedString: words)
             let range = NSRange(location: 0, length: line.length)
-            style.minimumLineHeight = face.pointSize * 1.55
+            style.minimumLineHeight = face.pointSize * lineHeight.rawValue
             line.addAttribute(.paragraphStyle, value: style.copy(), range: range)
             // TextKit adds leading above the baseline. Share it between the two sides of the glyphs.
             let lift = max(0, style.minimumLineHeight - layout.defaultLineHeight(for: face)) / 2

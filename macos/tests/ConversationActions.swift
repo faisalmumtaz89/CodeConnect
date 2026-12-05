@@ -1,5 +1,6 @@
 import AppKit
 import CoreText
+import SwiftUI
 @testable import CodeConnect
 @testable import CodeConnectKit
 
@@ -45,6 +46,7 @@ struct ConversationActions {
         try checkOpeningNotices()
         checkReplyWrapping()
         checkReplySpacing()
+        checkMessageSpacing(model: model)
         column.scroll.frame = CGRect(x: 0, y: 0, width: 804, height: 600)
         column.scroll.layoutSubtreeIfNeeded()
         let messages = [
@@ -99,6 +101,27 @@ struct ConversationActions {
         print("Reply wraps into \(lines.count) lines in the 640 pt column")
         guard lines.count == 3, lines.last == "import.", lines.joined() == text.replacingOccurrences(of: "`", with: "")
         else { exit(EXIT_FAILURE) }
+    }
+
+    @MainActor private static func checkMessageSpacing(model: AppModel) {
+        let machines = Machines(holding: model)
+        func growth<V: View>(_ content: (String) -> V) -> CGFloat {
+            func height(words: Int) -> CGFloat {
+                let text = Array(repeating: "**documentation.md**", count: words).joined(separator: " ")
+                let view = content(text).environment(machines).frame(width: 200)
+                return NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: 200, height: 1000)).height
+            }
+            return height(words: 9) - height(words: 1)
+        }
+        let report = growth { text in
+            ReportBox(report: .init(fromUID: "child", outcome: "finished", at: .now, text: text))
+        }
+        let receipt = growth { text in
+            SentRow(mail: .init(messageID: "message", toUID: "child", toComputer: "test", toProject: nil,
+                                text: text, state: .delivered, at: .now), here: nil, id: "sent")
+        }
+        print("Eight extra wrapped lines add \(report) pt to a report and \(receipt) pt to a sent message")
+        guard [report, receipt].allSatisfy({ abs($0 - 8 * 18.85) < 0.5 }) else { exit(EXIT_FAILURE) }
     }
 
     @MainActor private static func checkReplySpacing() {

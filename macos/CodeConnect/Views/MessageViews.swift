@@ -38,7 +38,7 @@ struct MessageBox: View {
                 let visible = folded ? lines.prefix(FoldWords.lineLimit).joined(separator: "\n") : text.displaySafe
                 Group {
                     if rendersProse {
-                        Prose(text: visible, isInterrupted: false)
+                        Prose(text: visible, isInterrupted: false, lineHeight: .message)
                             .environment(\.replyFolder, nil)
                     } else {
                         Text(verbatim: visible)
@@ -159,7 +159,7 @@ struct SentRow: View {
                 label.accessibilityElement(children: .combine).accessibilityIdentifier(id)
             }
             if !mail.text.isEmpty {
-                Prose(text: mail.text.displaySafe, isInterrupted: false)
+                Prose(text: mail.text.displaySafe, isInterrupted: false, lineHeight: .message)
                     .padding(.leading, Theme.size(21))
             }
         }
