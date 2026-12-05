@@ -164,7 +164,7 @@ struct Prose: View {
             previousWasCode = isCode
             if isCode {
                 attributes[.font] = Theme.monoFont(max(9, size - 1.5 + Theme.typography.codeDelta))
-                attributes[.backgroundColor] = NSColor(Theme.codeGround)
+                attributes[ReplyLayout.codeGround] = NSColor(Theme.codeGround)
             }
             if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             if let link = run.link { attributes[.link] = link }
