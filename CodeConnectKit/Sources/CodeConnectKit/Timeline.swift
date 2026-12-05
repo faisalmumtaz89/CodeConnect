@@ -463,17 +463,7 @@ public enum TimelineBuilder {
         /// is the ending itself, which the end's own row already says; until a
         /// new start, the link says nothing about anything still running.
         var runEnded = false
-        /// Events that observe the session and say nothing about its turns.
-        let observations: [EventKind] = [.linkState, .error, .notification]
-        /// The session's own start is the top of the timeline and draws no
-        /// row: the first start in a history that begins at seq 1, with only
-        /// observations before it. The daemon numbers a run's events from 1
-        /// with no gaps, so such a history is the whole run and everything
-        /// before the start is in hand. A cold open loads only the newest
-        /// events, so a start first in view can be a restart under history not
-        /// yet loaded, and one after any of the conversation is a restart under
-        /// it; either says something.
-        var atSessionTop = events.first?.seq == 1
+        let opening = openingEvent(in: events)?.seq
         /// The run was moved to another account and has not started again yet: the start that follows is that
         /// restart, which says nothing to the reader.
         var switched = false
@@ -773,19 +763,7 @@ public enum TimelineBuilder {
                     switched = false
                     break
                 }
-                if atSessionTop { break }
-                guard let title = startTitle(source: event.payload["source"]?.stringValue, origin: event.source)
-                else { break }
-                items.append(
-                    event.item(
-                        .notice(
-                            NoticeItem(
-                                kind: .sessionStart,
-                                symbol: "play-circle",
-                                title: title,
-                                // The model as the agent reported it.
-                                detail: event.modelName,
-                                severity: .info))))
+                if event.seq != opening, let start = startItem(event) { items.append(start) }
 
             case .linkState:
                 guard !runEnded, let fact = event.linkStateFact else { break }
@@ -820,7 +798,6 @@ public enum TimelineBuilder {
                 break
             }
 
-            if !observations.contains(event.kind) { atSessionTop = false }
         }
 
         // A started session opens with who started it, then its brief, marked as theirs (52), however ccd filed the two;
@@ -861,6 +838,26 @@ public enum TimelineBuilder {
     /// on and draws none. A Codex start never says what started it (ccd's Codex
     /// adapter files the thread's folder, rollout and CLI version only), so it
     /// keeps its row.
+    /// Only a complete beginning identifies the session's own start. A start after a message or on a later page is
+    /// a restart in the timeline. Link and engine notices can precede either.
+    private static func openingEvent(in events: [Event]) -> Event? {
+        guard events.first?.seq == 1,
+            let first = events.first(where: { $0.kind != .linkState && $0.kind != .error && $0.kind != .notification }),
+            first.kind == .sessionStart
+        else { return nil }
+        return first
+    }
+
+    static func opening(in events: [Event]) -> TimelineItem? {
+        openingEvent(in: events).flatMap(startItem)
+    }
+
+    private static func startItem(_ event: Event) -> TimelineItem? {
+        guard let title = startTitle(source: event.payload["source"]?.stringValue, origin: event.source) else { return nil }
+        return event.item(.notice(NoticeItem(
+            kind: .sessionStart, symbol: "play-circle", title: title, detail: event.modelName, severity: .info)))
+    }
+
     private static func startTitle(source: String?, origin: EventSource) -> String? {
         switch source {
         case "resume": return "Session resumed"

@@ -464,6 +464,8 @@ public final class SessionState {
         public var reviewedSeq: UInt64 = 0
         public var pendingApprovals: [ApprovalItem] = []
         var pinnedItems: [TimelineItem] = []
+        /// The session's own start, when the beginning of its history is loaded.
+        public var opening: TimelineItem?
         public var timeline: [TimelineItem] = []
         /// The messages a Stop kept from the agent, as their cards (`StoppedCards`), published with the timeline, so a
         /// catch-up never shows one its own events have not yet settled.
@@ -523,7 +525,7 @@ public final class SessionState {
                 in: events, observed: turns.observed, retired: turns.retired,
                 knownEnded: endedTurns),
             reviewedSeq: ReviewMarks.reviewedSeq(for: sessionKey),
-            pendingApprovals: pendingApprovals, pinnedItems: pinnedItems, timeline: timeline,
+            pendingApprovals: pendingApprovals, pinnedItems: pinnedItems, opening: TimelineBuilder.opening(in: events), timeline: timeline,
             stoppedCards: StoppedCards.of(earlierStoppedRows + events))
     }
 
