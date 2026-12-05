@@ -247,7 +247,11 @@ struct ChangesPanel: View {
                 id: "changes.empty", title: ChangesWords.noDiff,
                 sentence: ChangesWords.computersReason, quote: (raw.note ?? "", "changes.note"))
         } else {
-            let files = ChangedFile.rows(raw, parsed)
+            // The panel leads with the most added lines. The Kit’s folder and name order breaks ties.
+            let files = ChangedFile.rows(raw, parsed).sorted { first, second in
+                guard let added = first.added else { return false }
+                return second.added.map { added > $0 } ?? true
+            }
             if counted {
                 StateLine(
                     text: "\(ChangesWords.files(files.count)) changed",
@@ -1125,6 +1129,9 @@ private struct Document: View {
 
     var body: some View {
         let listed = Dictionary(files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        let captures = files.compactMap(\.diff)
+        let named = Set(captures.map(\.id))
+        let blocks = captures + diff.files.filter { !named.contains($0.id) }
         let chosen = selected.flatMap { listed[$0]?.diff == nil ? nil : $0 } ?? files.first(where: { $0.diff != nil })?.id
         ScrollViewReader { reader in
             ScrollView {
@@ -1152,7 +1159,7 @@ private struct Document: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .accessibilityIdentifier("changes.note")
                         }
-                        ForEach(ChangedFile.blocks(diff).compactMap(\.diff)) { fileDiff in
+                        ForEach(blocks) { fileDiff in
                             FileBlock(
                                 file: fileDiff, listed: listed[fileDiff.newPath ?? fileDiff.oldPath ?? fileDiff.id],
                                 expanded: Binding(
