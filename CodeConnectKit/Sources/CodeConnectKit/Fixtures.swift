@@ -340,6 +340,12 @@ enum Fixtures {
     }
 
     static func frames(now: Date = Fixtures.now, variant: Variant = .deck) -> [ServerMessage] {
+        #if DEBUG
+            if variant == .antigravity, UserDefaults.standard.string(forKey: "CC_FIXTURE_HOLD") == "at_mac" {
+                return recordedFrames(antigravityRunJSON.replacingOccurrences(of: #""question_hold":"held""#,
+                    with: #""question_hold":"at_mac""#), now: now)
+            }
+        #endif
         if variant == .antigravity { return recordedFrames(antigravityRunJSON, now: now) }
         if variant == .started { return recordedFrames(startedRunsJSON, now: now) }
         if variant == .startAsk { return recordedFrames(startedRunsJSON, now: now, askOpen: true) }

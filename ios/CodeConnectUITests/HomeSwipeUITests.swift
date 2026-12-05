@@ -77,6 +77,15 @@ final class HomeSwipeUITests: SwipeToRemoveUITestsBase {
         XCTAssertTrue(app.buttons["Archive"].waitForExistence(timeout: 5))
     }
 
+    func testACommandHeldAtTheComputerOpensItsCard() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-CC_FIXTURE", "antigravity", "-CC_FIXTURE_HOLD", "at_mac"]
+        app.launch()
+        let shown = open("session-01M89BDTQGTG8HPJQ7KRK60QVR", in: app, width: 80)
+        tap(40, past: shown, in: app)
+        XCTAssertTrue(app.staticTexts["Decision"].waitForExistence(timeout: 6))
+    }
+
     func testArchiveAsksFirstAndCancelKeepsTheSameWorktreeSession() {
         let app = launchFleet(["-CC_FIXTURE_ARCHIVE", "YES"])
         revealEndedRows(app)

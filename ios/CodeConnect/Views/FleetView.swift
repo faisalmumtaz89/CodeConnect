@@ -826,7 +826,8 @@ struct FleetView: View {
         if row.status == .blocked {
             guard !cell.asksQuestion, let item = frontCard(row), StartAsk.verified(item.card) == nil else { return [] }
             guard !lineCut, cell.mark.id == row.id, HomeLine.showsWholeAsk(item.card, line: cell.line),
-                item.card.verification.renderMatchesDisplayText else {
+                item.card.verification.renderMatchesDisplayText, case .allowDeny = owner.answerSurface(for: item),
+                owner.answerBlockedReason(for: item, inFlight: false) == nil else {
                 return [
                     CCSwipeAction(
                         title: "Open", working: "Open", spoken: "Open", fill: CC.color.borderStrong,
