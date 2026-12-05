@@ -20,6 +20,12 @@ public struct FleetGroup: Sendable, Hashable, Identifiable {
     /// The computer a project is on: with its folder, what tells two projects named alike apart.
     public var computer: String { rows[0].machineName ?? "Unknown computer" }
 
+    /// A worktree as `worktrees/<name>` when the folder is under a worktrees directory.
+    public static func worktreePath(_ path: String) -> String? {
+        guard let range = path.range(of: "/worktrees/", options: .backwards) else { return nil }
+        return "worktrees/" + path[range.upperBound...]
+    }
+
     /// The home folder as `~`, the way a shell prints it: `/Users/<name>/…` on a
     /// Mac and `/home/<name>/…` on Linux. A Mac's `/Users/Shared` is every user's
     /// folder and no one's home, so it stays whole.

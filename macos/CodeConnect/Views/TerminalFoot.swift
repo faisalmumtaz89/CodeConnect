@@ -114,10 +114,7 @@ private struct Bar: View {
         if case .open(let shellFolder) = model.terminal.phase, model.terminal.session == row.summary.sessionUID {
             path = shellFolder
         }
-        if let range = path.range(of: "/worktrees/", options: .backwards) {
-            return "worktrees/" + path[range.upperBound...]
-        }
-        return FleetGroup.shellPath(row.summary.shownCwd)
+        return FleetGroup.worktreePath(path) ?? FleetGroup.shellPath(row.summary.shownCwd)
     }
 }
 

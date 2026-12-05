@@ -214,9 +214,9 @@ struct DecisionBlock: View {
                         .foregroundStyle(actionable ? Theme.text : Theme.text2)
                         .fadingLine()
                     Spacer(minLength: Theme.size(8))
-                    if let cwd = CodexCard.cwd(in: approval.card.toolInput) {
-                        Text(FleetGroup.shellPath(cwd)).font(Theme.mono(11)).foregroundStyle(Theme.text3)
-                            .fadingLine(start: true)
+                    if let cwd = CodexCard.cwd(in: approval.card.toolInput) ?? (slot == nil ? nil : summary?.shownCwd) {
+                        Text(FleetGroup.worktreePath(cwd) ?? FleetGroup.shellPath(cwd)).font(Theme.mono(11)).foregroundStyle(Theme.text3)
+                            .fadingLine(start: true).help(cwd)
                     }
                     MoreWaiting(count: slot?.more ?? 0)
                 }
