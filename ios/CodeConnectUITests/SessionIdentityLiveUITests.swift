@@ -23,7 +23,7 @@ final class SessionIdentityLiveUITests: XCTestCase {
         // previous run of the suite left on disk.
         app.launchArguments = ["-CC_HOST", host, "-CC_TOKEN", token, "-CC_RESET_CACHE", "YES"]
         app.launch()
-        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 25))
+        XCTAssertTrue(app.buttons["fleet-filter-menu"].waitForExistence(timeout: 25))
         return app
     }
 
@@ -91,7 +91,7 @@ final class SessionIdentityLiveUITests: XCTestCase {
         let first = shared.element(boundBy: 0)
         let identifier = first.identifier
         first.tap()
-        XCTAssertFalse(app.navigationBars["Projects"].exists, "tapping a row pushes the detail stack")
+        XCTAssertFalse(app.buttons["fleet-filter-menu"].exists, "tapping a row pushes the detail stack")
 
         // The diff is a round trip that names the session on the wire; a request
         // scoped to a uid the daemon does not know would come back as an error

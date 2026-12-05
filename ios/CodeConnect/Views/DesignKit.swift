@@ -332,8 +332,6 @@ extension View {
 enum CCHaptic {
     /// Row press-in and release. Deliberately silent — visual only.
     case rowPress
-    /// The Deck accessory bar, and a long-press on a diff hunk.
-    case openHeavy
     /// The MEDIUM gate arming as the command scrolls into view; a Deck card
     /// landing; pull-to-refresh crossing the threshold; copy to clipboard.
     case light
@@ -351,7 +349,7 @@ enum CCHaptic {
         switch self {
         case .rowPress:
             break
-        case .openHeavy, .decision:
+        case .decision:
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         case .light:
             UIImpactFeedbackGenerator(style: .light).impactOccurred()

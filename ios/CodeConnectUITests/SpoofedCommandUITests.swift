@@ -22,11 +22,11 @@ final class SpoofedCommandUITests: XCTestCase {
         continueAfterFailure = true
     }
 
-    private func launch(deeplink: String? = nil) -> XCUIApplication {
+    private func launch(deeplink: String? = nil, size: String = "UICTContentSizeCategoryM") -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
             "-CC_FIXTURE", "spoofedCommand",
-            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryM",
+            "-UIPreferredContentSizeCategoryName", size,
         ]
         if let deeplink { app.launchArguments += ["-CC_DEEPLINK", deeplink] }
         app.launch()
@@ -60,7 +60,8 @@ final class SpoofedCommandUITests: XCTestCase {
     }
 
     func testTheFleetRowShowsTheCommandThatRuns() {
-        let app = launch()
+        // The home wraps its second line at accessibility sizes, so the screenshot contains the full command.
+        let app = launch(size: "UICTContentSizeCategoryAccessibilityM")
         let row = app.buttons["session-fx-1"]
         XCTAssertTrue(row.waitForExistence(timeout: 25), "the blocked run's row")
         assertShowsTheBytesThatRun(row, spoken: row.label, "the fleet row")

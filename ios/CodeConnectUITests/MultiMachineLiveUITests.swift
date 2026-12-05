@@ -47,14 +47,12 @@ final class MultiMachineLiveUITests: XCTestCase {
         attachScreenshot(app, name: "one-fleet")
     }
 
-    /// One approval held on each machine: the bar and the Deck count both, and
+    /// One approval held on each machine: the Deck counts both, and
     /// the Deck shows each machine's card.
     func testBothMachinesApprovalsAreInOneDeck() throws {
         let app = try launchApp()
-        let review = app.buttons["deck-bar"].firstMatch
-        XCTAssertTrue(review.waitForExistence(timeout: 45), "the bar counts the held approvals")
-        attachScreenshot(app, name: "two-waiting")
-        review.tap()
+        XCTAssertTrue(app.buttons["fleet-filter-menu"].waitForExistence(timeout: 45))
+        XCUIDevice.shared.system.open(URL(string: "codeconnect://deck")!)
         XCTAssertTrue(app.navigationBars["Waiting for you"].waitForExistence(timeout: 15))
         let counter = app.descendants(matching: .any)["deck-count"].firstMatch
         XCTAssertTrue(counter.waitForExistence(timeout: 5))
@@ -66,27 +64,6 @@ final class MultiMachineLiveUITests: XCTestCase {
             card("approve-on-A").waitForExistence(timeout: 10)
                 || card("deny-on-B").waitForExistence(timeout: 5), "a held card is on top")
         attachScreenshot(app, name: "deck")
-    }
-
-    /// Every ended run, removed together: each from its own machine.
-    func testEndedRunsAreRemovedEachFromItsOwnMachine() throws {
-        let app = try launchApp()
-        let show = app.buttons["Show"]
-        XCTAssertTrue(show.waitForExistence(timeout: 45), "both machines have ended runs")
-        show.tap()
-        let select = app.buttons["Select"]
-        XCTAssertTrue(select.waitForExistence(timeout: 10))
-        select.tap()
-        app.buttons["Select all"].tap()
-        let remove = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove ('"))
-            .firstMatch
-        XCTAssertTrue(remove.waitForExistence(timeout: 5))
-        attachScreenshot(app, name: "selected")
-        remove.tap()
-        app.buttons["remove.confirm"].tap()
-        XCTAssertTrue(
-            app.buttons["Show"].waitForNonExistence(timeout: 30), "no ended run is left on either")
-        attachScreenshot(app, name: "removed")
     }
 
     private func attachScreenshot(_ app: XCUIApplication, name: String) {

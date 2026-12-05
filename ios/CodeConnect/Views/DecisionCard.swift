@@ -128,18 +128,8 @@ struct DecisionCardView: View {
     private var isClaudeCard: Bool { sessionAgent == .claude }
 
     private var answerSurface: DecisionCard.AnswerSurface {
-        DecisionCard.answerSurface(
-            card: approval.card,
-            agent: sessionAgent,
-            hold: hold,
-            hookOnlyApprovals: model.daemonProfile.answersApprovalsByHook,
-            resolvesCodexCards: model.daemonProfile.resolvesCodexCards,
-            showsReadMail: approval.card.mail != nil)
+        model.answerSurface(for: live ?? approval)
     }
-
-    /// Whether the phone can answer this card now, from the live lookup when
-    /// there is one: the hold moves while the card is open.
-    private var hold: QuestionHold? { (live ?? approval).questionHold }
 
     /// What Allow and Deny act on, as VoiceOver says it: a message card's step, or the tool's call.
     private var spokenCall: String {

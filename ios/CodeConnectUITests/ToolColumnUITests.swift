@@ -1,15 +1,6 @@
 import XCTest
 
-/// Where a command sits beside its tool's name.
-///
-/// On the fleet, the commands beside tool names share one left edge. Measured
-/// before that was enforced, with `Edit`/`Bash`/`Read`, they began at
-/// 83.67/90.00/90.67. In the conversation a tool call reads as one line of words
-/// instead: the command follows its own name, on its line, at every size.
-///
-/// Asserted rather than left to a render, because both are invisible in review:
-/// the code reads perfectly well either way, and the difference only shows once
-/// rows with different-width tool names sit above one another.
+/// The conversation's tool layout and the minimum touch target on each screen.
 final class ToolColumnUITests: XCTestCase {
 
     private func launch(_ size: String) -> XCUIApplication {
@@ -22,12 +13,7 @@ final class ToolColumnUITests: XCTestCase {
         return app
     }
 
-    /// Every command **inside the scrolling list**, by its left edge.
-    ///
-    /// Scoped to the list on purpose. The Deck's pinned accessory bar also
-    /// renders a command, but on its own line at the content column rather than
-    /// beside a tool name — a different construction with a different correct
-    /// answer, and including it made this test fail on layout that is right.
+    /// The left edges of commands inside the visible timeline.
     private func commandOrigins(_ app: XCUIApplication, containing needles: [String]) -> [CGFloat] {
         let list = app.collectionViews["session-timeline"]
         guard list.waitForExistence(timeout: 10) else { return [] }
@@ -68,7 +54,7 @@ final class ToolColumnUITests: XCTestCase {
     func testTimelineToolCallsReadAsOneLine() {
         for size in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryAccessibilityXXXL"] {
             let app = launch(size)
-            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'app-5'")).firstMatch
+            let row = app.buttons["session-fx-5"]
             XCTAssertTrue(row.waitForExistence(timeout: 25), "the running session row, \(size)")
             row.tap()
             XCTAssertTrue(app.buttons["session-more"].waitForExistence(timeout: 20), "session detail, \(size)")
@@ -103,36 +89,6 @@ final class ToolColumnUITests: XCTestCase {
 
     /// `CCToolColumn.argumentGap` (8): the UI test target does not link the app.
     private let argumentGap: CGFloat = 8
-
-    func testFleetCommandsShareOneLeftEdge() {
-        let app = launch("UICTContentSizeCategoryL")
-        XCTAssertTrue(app.staticTexts.firstMatch.waitForExistence(timeout: 25))
-
-        // Scoped to the session rows. The pinned accessory bar overlays the
-        // scroll view and also renders a command — on its own line at the
-        // content column, which is a different construction and correctly a
-        // different edge — so a screen-wide query fails on layout that is right.
-        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-'"))
-        var origins: [CGFloat] = []
-        for index in 0..<rows.count {
-            let row = rows.element(boundBy: index)
-            guard row.exists else { continue }
-            for textIndex in 0..<row.staticTexts.count {
-                let text = row.staticTexts.element(boundBy: textIndex)
-                guard text.exists, text.frame.width > 0 else { continue }
-                if ["git push --force", "README.md", "Router.swift", "echo soak"]
-                    .contains(where: { text.label.contains($0) })
-                {
-                    origins.append(text.frame.minX)
-                }
-            }
-        }
-        XCTAssertGreaterThanOrEqual(origins.count, 3, "the fleet must show three tool rows")
-        let spread = (origins.max() ?? 0) - (origins.min() ?? 0)
-        XCTAssertEqual(
-            spread, 0, accuracy: 0.5,
-            "commands must start on one edge; measured origins \(origins)")
-    }
 
     /// **Nothing enforced the 44pt floor anywhere**, which is how a row shipped
     /// at 36 against a spec that named both numbers ("36pt tall, 44pt hit
@@ -195,29 +151,5 @@ final class ToolColumnUITests: XCTestCase {
                 "\(screen): tappable controls under the 44pt floor — \(undersized)")
             app.terminate()
         }
-    }
-
-    /// At accessibility sizes these rows stack, so the tool is on its own line
-    /// and a fixed width would be dead space. The column has to switch itself
-    /// off, and nothing else about the row may move.
-    func testTheColumnIsOffWhenTheRowsStack() {
-        let app = launch("UICTContentSizeCategoryAccessibilityXXXL")
-        XCTAssertTrue(app.staticTexts.firstMatch.waitForExistence(timeout: 25))
-        var toolEdge: CGFloat?
-        var commandEdge: CGFloat?
-        for index in 0..<app.staticTexts.count {
-            let element = app.staticTexts.element(boundBy: index)
-            guard element.exists, element.frame.width > 0 else { continue }
-            if element.label == "Bash", toolEdge == nil { toolEdge = element.frame.minX }
-            if element.label.contains("git push"), commandEdge == nil {
-                commandEdge = element.frame.minX
-            }
-        }
-        guard let toolEdge, let commandEdge else {
-            return XCTFail("expected a Bash row and its command at AX5")
-        }
-        XCTAssertEqual(
-            toolEdge, commandEdge, accuracy: 0.5,
-            "stacked, the tool and its command share the content column")
     }
 }

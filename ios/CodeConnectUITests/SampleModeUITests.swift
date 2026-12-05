@@ -23,6 +23,7 @@ final class SampleModeUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
+        app.buttons["tab-settings"].tap()
         return app
     }
 
@@ -58,8 +59,8 @@ final class SampleModeUITests: XCTestCase {
         leave.tap()
 
         XCTAssertTrue(
-            enter.waitForExistence(timeout: 15),
-            "leaving must return to pairing, not to a blank screen")
+            app.buttons["Enter Code"].waitForExistence(timeout: 15),
+            "leaving returns to the first home")
     }
 
     /// The claim on the way in is that nothing is connected. This checks the app
@@ -96,9 +97,8 @@ final class SampleModeUITests: XCTestCase {
         let enter = app.buttons["pairing-sample-mode"]
         XCTAssertTrue(enter.waitForExistence(timeout: 15))
         enter.tap()
-        let bar = app.buttons["deck-bar"]
-        XCTAssertTrue(bar.waitForExistence(timeout: 20))
-        bar.tap()
+        XCTAssertTrue(sampleBanner(app).waitForExistence(timeout: 15))
+        XCUIDevice.shared.system.open(URL(string: "codeconnect://deck")!)
 
         let allow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Allow this '")).firstMatch
         XCTAssertTrue(allow.waitForExistence(timeout: 20), "the top card's Allow")

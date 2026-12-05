@@ -17,7 +17,10 @@ import UIKit
 struct PairingView: View {
     var isOnboarding = false
 
-    private static let manualEntryAnchor = "manual-entry"
+    private enum Entry: String, Identifiable {
+        case scan, manual
+        var id: Self { self }
+    }
 
     /// The machine paired most recently (`Machines.current`), or the one model
     /// with nothing paired. A pairing goes through `Machines`, which adds a
@@ -30,240 +33,77 @@ struct PairingView: View {
     @State private var address = ""
     @State private var token = ""
     @State private var validationError: String?
-    @State private var showScanner = false
+    @State private var entry: Entry?
     @State private var scanError: String?
-    @State private var showManualEntry = false
+    @State private var showSettings = false
     @State private var openMachineID: String?
     @State private var pairingStartedAt: Date?
     @State private var showFolders = false
 
     var body: some View {
         Group {
-            if isOnboarding {
-                ScrollViewReader { reader in
-                    onboarding
-                        .onChange(of: showManualEntry) { _, shown in
-                            if shown { reader.scrollTo(Self.manualEntryAnchor, anchor: .top) }
-                        }
-                }
-            } else {
-                settings
-            }
+            if isOnboarding { onboarding } else { settings }
         }
-        .sheet(isPresented: $showScanner) {
-            PairingScanSheet(
-                onScan: { payload in
-                    showScanner = false
-                    handle(scanned: payload)
-                },
-                onManualEntry: {
-                    showScanner = false
-                    showManualEntry = true
-                })
+        .sheet(item: $entry) { method in
+            switch method {
+            case .scan:
+                PairingScanSheet(
+                    onScan: { payload in
+                        entry = nil
+                        handle(scanned: payload)
+                    },
+                    onManualEntry: { entry = .manual })
+            case .manual:
+                manualSheet
+            }
         }
     }
 
-    // MARK: - Onboarding
-
-    /// No navigation bar, no `Form`, no sections: one screen, one job, and
-    /// the command you have to run at the Mac rendered as something you can
-    /// actually copy — it used to be inline backticks inside a footnote, on the
-    /// one screen where the user is sitting at a keyboard.
     private var onboarding: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                if machines.isPairing {
-                    pairingProgress
-                        .transition(.opacity)
-                } else {
-                    pairingInvitation
-                        .transition(.opacity)
+        GeometryReader { viewport in
+            ScrollView {
+                VStack(spacing: CC.space.sm) {
+                    Spacer(minLength: CC.space.md)
+                    if machines.isPairing {
+                        pairingProgress
+                        Spacer(minLength: CC.space.md)
+                    } else {
+                        CCEmptyState(
+                            glyph: "desktop", title: "Connect your computer",
+                            message: "On your Mac, open CodeConnect, then Settings › Computers › Add, and choose iPhone.")
+                        Spacer(minLength: CC.space.md)
+                        scanFailure
+                        if let error = machines.pairingError {
+                            CCBanner("Pairing failed", message: error, tone: .danger)
+                        }
+                        CCButton("Scan Code", icon: "qr-code", variant: .primary, size: .lg, fullWidth: true) {
+                            scanError = nil
+                            entry = .scan
+                        }
+                        CCButton("Enter Code", icon: "keyboard", variant: .ghost, size: .md, fullWidth: true) {
+                            entry = .manual
+                        }
+                    }
                 }
+                .padding(.horizontal, CC.space.lg)
+                .padding(.bottom, CC.space.md)
+                .frame(minHeight: viewport.size.height)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, CC.space.md)
-            .padding(.vertical, CC.space.xxl)
-            .ccAnimation(CC.motion.medium, value: machines.isPairing)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HomeTabBar(current: .sessions, dimmed: [.search, .newSession]) { tab in
+                if tab == .settings { showSettings = true }
+            }
         }
         .background(CC.color.bg)
-        // No navigation bar draws behind the status bar here, so scrolled text
-        // would run under the clock: the status bar keeps the screen's own
-        // background instead.
-        .overlay(alignment: .top) {
-            GeometryReader { proxy in
-                CC.color.bg
-                    .frame(height: proxy.safeAreaInsets.top)
-                    .ignoresSafeArea(edges: .top)
-            }
-            .allowsHitTesting(false)
-        }
-        .scrollDismissesKeyboard(.interactively)
-    }
-
-    /// The app introducing itself, because this is the first thing a stranger sees.
-    ///
-    /// It used to open with "Pair with your Mac" and the line "Run this on the Mac
-    /// running `ccd`". Neither the product's name nor its purpose appeared
-    /// anywhere, and `ccd` is a word the reader has never met: the screen assumed a
-    /// Mac already set up, without ever saying so or how.
-    @ViewBuilder
-    private var identity: some View {
-        CCMark(size: 52)
-            .padding(.bottom, CC.rhythm.textSurface)
-
-        Text("CodeConnect")
-            .ccType(CC.type.display)
-            .foregroundStyle(CC.text.primary)
-            .fixedSize(horizontal: false, vertical: true)
-
-        Text("See what your coding agents are doing, and answer them.")
-            .ccType(CC.type.body)
-            .foregroundStyle(CC.text.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            // 50-75 characters is the readable measure.
-            .frame(maxWidth: 320, alignment: .leading)
-            .padding(.top, CC.rhythm.text)
-            // Text spacing, not a section break: what follows the tagline is
-            // the sample-fleet line, and it belongs to the sentence above it.
-            .padding(.bottom, CC.rhythm.text)
-    }
-
-    /// The way in for somebody who has no Mac yet.
-    ///
-    /// **Above the fold, under the tagline, and before the steps**, because it
-    /// is the answer to the question the four steps raise — *do I have to do all
-    /// that before I can see anything?* — and an answer placed after them has
-    /// already been read past. It was last on the screen once, below a footnote
-    /// about pairing codes, where it read as a third way to pair rather than as
-    /// what you do when you cannot.
-    ///
-    /// `ghost`, so it never competes with the primary action of anybody who does
-    /// have a Mac, and it says "sample data" rather than "demo" or "try it": the
-    /// one conclusion a reader must not draw — that these are their agents — is
-    /// the one the label never invites. It enters on the tap and never on its
-    /// own.
-    @ViewBuilder
-    private var sampleFleetEntry: some View {
-        CCButton("New here? Look around with sample data", variant: .ghost, size: .md) {
-            model.startSampleFleet()
-        }
-        .accessibilityIdentifier("pairing-sample-mode")
-        .padding(.bottom, CC.rhythm.sections)
+        .sheet(isPresented: $showSettings) { PairingView() }
     }
 
     @ViewBuilder
-    private var pairingInvitation: some View {
-        identity
-
-        sampleFleetEntry
-
-        CCSectionHeader("To get started")
-
-        // **Four steps, in the order they can work**, and the screen once named
-        // only two of them. Each step left out was a reader told to run a
-        // command that could not work yet: the installer's pairing code with no
-        // network between the two devices, or a pairing that showed nothing
-        // because no session had been started through CodeConnect. The
-        // installer asks to start the daemon and shows the code itself, so the
-        // network comes first.
-        //
-        // They are *instructions*, not verified state: no tick marks, and nothing
-        // here claims to know anything about the reader's Mac. The app cannot see
-        // it, and a checkmark it could not earn is the thing this product refuses
-        // to draw.
-        CCCard(padding: 0) {
-            VStack(spacing: 0) {
-                // Tailscale is the default, never a requirement: another
-                // private network works with `ws_bind` on the Mac, and an app
-                // may not demand another app (App Review 4.2.3).
-                CCStepRow(
-                    index: 1,
-                    title: "Make sure your iPhone can reach your computer",
-                    message:
-                        "Tailscale is one way: sign in to the same account on both. Other private networks work too ([codeconnect.sh/support](https://codeconnect.sh/support)). The connection never goes through a server of ours.")
-                CCHairline()
-                // A link, never a command: the page shows the install for the
-                // reader's computer, so this screen names no command at all.
-                CCStepRow(
-                    index: 2,
-                    title: "Install CodeConnect on your computer",
-                    message:
-                        "Get CodeConnect for your computer at [codeconnect.sh](https://codeconnect.sh). It installs, starts, and shows a code to scan here. Your computer also needs Claude Code, Codex or Antigravity.")
-                CCHairline()
-                CCStepRow(
-                    index: 3,
-                    title: "Pair this iPhone",
-                    message: "Scan the code your computer shows.")
-                CCHairline()
-                CCStepRow(
-                    index: 4,
-                    title: FleetWords.startAnAgent,
-                    message: FleetWords.agentsAppearHere)
-            }
-        }
-        .padding(.top, CC.rhythm.textSurface)
-        .padding(.bottom, CC.rhythm.sections)
-
-        // A scan error is not a dead end and the primary stays enabled —
-        // retrying is the expected action.
+    private var scanFailure: some View {
         if let scanError {
             CCBanner("Could not read that code", message: scanError, tone: .warning)
-                .padding(.bottom, CC.space.md)
         }
-        if let error = machines.pairingError {
-            CCBanner("Pairing failed", message: error, tone: .danger)
-                .padding(.bottom, CC.space.md)
-        }
-
-        if QRScannerView.isSupported {
-            CCButton(
-                "Scan pairing code", icon: "qr-code", variant: .primary, size: .lg,
-                fullWidth: true
-            ) {
-                scanError = nil
-                showScanner = true
-            }
-
-            if !showManualEntry {
-                CCButton(
-                    "Enter the address and code instead", variant: .ghost, size: .md,
-                    fullWidth: true
-                ) {
-                    showManualEntry = true
-                }
-                .padding(.top, CC.space.md)
-            }
-        } else {
-            // Above the button, not below it: this sentence is the *reason* the
-            // primary action changed, and a reason that arrives after the
-            // control it explains has already been read is not an explanation.
-            // Found by rendering — the Simulator has no scanner, which is
-            // exactly the case this copy exists for.
-            Text("No scanner on this device. Pair by hand below.")
-                .ccType(CC.type.footnote)
-                .foregroundStyle(CC.text.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.bottom, CC.space.sm)
-
-            CCButton("Pair by hand", variant: .primary, size: .lg, fullWidth: true) {
-                showManualEntry = true
-            }
-        }
-
-        if showManualEntry {
-            manualEntry
-                .id(Self.manualEntryAnchor)
-                .padding(.top, CC.space.xl)
-        }
-
-        CCProse(
-            PairingWords.codeWorksOnce,
-            style: CC.type.footnote, color: CC.text.tertiary
-        )
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: 320, alignment: .leading)
-            .padding(.top, CC.space.xl)
-
     }
 
     /// The card is replaced in place rather than growing a spinner underneath
@@ -320,29 +160,7 @@ struct PairingView: View {
     /// The keyboard path. It never goes away, on any screen, for any reason.
     @ViewBuilder
     private var manualEntry: some View {
-        // 12, matching `machinesSection`. These are the same relationship — a header
-        // meeting the card it introduces — written 16 here and 12 there, on one screen.
         VStack(alignment: .leading, spacing: CC.rhythm.textSurface) {
-            // **Flush, and in a card, and the two go together.**
-            //
-            // The header owns the content column, so it lands on 52 from either
-            // of this block's two homes — inline under the onboarding screen's
-            // 16pt page inset, and inside the repair sheet's. A call site
-            // cannot be told what column it is on, so it cannot be asked to
-            // inset this itself.
-            //
-            // The card is the other half of that. The rule is *a header agrees
-            // with the rows it names*, and fields sitting on the page column at
-            // 16 under a header on 52 are adrift by 36pt just as surely as the
-            // reverse. Putting the fields in a card is what puts them on the
-            // content column: a section header over a card of `CCField`s, 52pt
-            // tall with `micro` labels, expanding in place.
-            //
-            // `Save and connect` stays outside it: the card holds what you type,
-            // and the button that spends it belongs to the page, at page width,
-            // like every other primary in the app.
-            CCSectionHeader("Or pair by hand")
-
             CCCard {
                 VStack(alignment: .leading, spacing: CC.space.md) {
                     CCField(
@@ -411,7 +229,14 @@ struct PairingView: View {
                 VStack(alignment: .leading, spacing: CC.rhythm.sections) {
                     machinesSection
                     onYourTailscaleSection
-                    foldersSection
+                    if !machines.showsFleet {
+                        CCButton("New here? Look around with sample data", variant: .ghost, size: .md) {
+                            model.startSampleFleet()
+                        }
+                        .accessibilityIdentifier("pairing-sample-mode")
+                    } else {
+                        foldersSection
+                    }
                     aboutSection
                 }
                 .padding(.horizontal, CC.space.md)
@@ -432,9 +257,6 @@ struct PairingView: View {
                 }
             }
             .navigationDestination(isPresented: $showFolders) { FoldersView().ccBackButton(to: "Settings") }
-            .sheet(isPresented: $showManualEntry) {
-                repairSheet
-            }
         }
     }
 
@@ -495,7 +317,7 @@ struct PairingView: View {
                         separator: false,
                         action: {
                             scanError = nil
-                            showScanner = true
+                            entry = .scan
                         }
                     ) {
                         CCIcon("qr-code", size: CC.size.icon, weight: .medium)
@@ -503,6 +325,7 @@ struct PairingView: View {
                     }
                 }
             }
+            scanFailure
         }
     }
 
@@ -651,10 +474,8 @@ struct PairingView: View {
         }
     }
 
-    /// Manual entry, presented as a sheet from Settings rather than inline —
-    /// on this screen it is a repair job, not the main event.
-    private var repairSheet: some View {
-        CCSheetChrome("Pair by hand", onClose: { showManualEntry = false }) {
+    private var manualSheet: some View {
+        CCSheetChrome("Enter Code", onClose: { entry = nil }) {
             ScrollView {
                 manualEntry
                     .padding(CC.space.md)
@@ -683,12 +504,12 @@ struct PairingView: View {
         case .token(let endpoint):
             validationError = nil
             machines.pair(with: endpoint)
-            if !isOnboarding { showManualEntry = false }
+            entry = nil
         case .pairingCode(let payload):
             validationError = nil
             pairingStartedAt = Date()
             machines.pair(withQR: payload)
-            if !isOnboarding { showManualEntry = false }
+            entry = nil
         }
     }
 }
@@ -748,6 +569,11 @@ struct PairingScanSheet: View {
         .overlay(alignment: .topLeading) { cancelButton }
         .background(CC.color.bg)
         .presentationBackground(CC.color.bg)
+        #if DEBUG
+            .onAppear {
+                if let payload = UserDefaults.standard.string(forKey: "CC_SCANNED_CODE") { onScan(payload) }
+            }
+        #endif
     }
 
     private var camera: some View {

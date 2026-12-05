@@ -5,14 +5,14 @@ import XCTest
 @testable import CodeConnect
 @testable import CodeConnectKit
 
-/// The fleet's line for a run held on an approval draws its whole command on
-/// one line and speaks the command's first line, as the chat's approval row
-/// does.
+/// The home's row for a session held on an approval says what it asks to run,
+/// to the command's first line, as the chat's approval row does.
 ///
-/// It spoke the whole command: a blocked row spoke every line of a
+/// It once spoke the whole command: a blocked row spoke every line of a
 /// multi-line one — 43% of the owner's Bash commands have more than one. The
-/// row also says how long the run has waited, as a duration, where a run not
-/// waiting says when it last acted, as an age.
+/// row also says how long the session has waited, as a duration, where one not
+/// waiting says when it last acted, as an age; and it stays one element, inside
+/// the row's own frame, however long its words.
 @MainActor
 final class FleetApprovalLineTests: XCTestCase {
 
@@ -171,9 +171,9 @@ final class FleetApprovalLineTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(2))
         let found = elements(in: window)
         window.isHidden = true
-        // The row, not its card's header, which also starts with the project.
+        let title = try XCTUnwrap(model.fleet.first).title
         let row = try XCTUnwrap(
-            found.first { ($0.accessibilityLabel ?? "").hasPrefix("work, Claude Code session, ") },
+            found.first { ($0.accessibilityLabel ?? "").hasPrefix("\(title), ") },
             "no row: \(found.map { $0.accessibilityLabel ?? "" })")
         return (row.accessibilityLabel ?? "", row.accessibilityFrame)
     }
@@ -181,25 +181,33 @@ final class FleetApprovalLineTests: XCTestCase {
     /// The blocked row speaks the command's first line and nothing after it.
     func testTheDrawnBlockedRowSpeaksTheFirstLineOfItsCommand() async throws {
         let row = try await spokenRow(command: "git status\r\ngit push --force origin main")
-        XCTAssertTrue(row.contains(", Bash, git status, waiting "), row.debugDescription)
+        XCTAssertTrue(row.contains(", Waiting for you, Asks to run git status, "), row.debugDescription)
         XCTAssertFalse(row.contains("git push"), row.debugDescription)
     }
 
-    /// A first line with nothing on it is spoken as no argument, as the chat's
-    /// approval row speaks it, rather than as an empty clause (`Bash, ,`).
+    /// A first line with nothing on it is no argument, as the chat's approval
+    /// row speaks it, rather than an ask to run nothing (`Asks to run ,`).
     func testABlockedCommandWithABlankFirstLineIsSpokenAsTheToolAlone() async throws {
         let row = try await spokenRow(command: "\ngit push --force origin main")
-        XCTAssertTrue(row.contains(", Bash, waiting "), row.debugDescription)
+        XCTAssertTrue(row.contains(", Asks to use Bash, "), row.debugDescription)
     }
 
-    /// The count under the title and the Deck bar say how many wait for you in
-    /// one sentence, and the bar says at which risk, as the card itself rates it.
-    func testTheDeckBarSaysHowManyWaitAndAtWhichRisk() async throws {
+    /// The row is one element framed by the row itself: a command far longer than
+    /// the screen fades inside it rather than widening it.
+    func testALongAskStaysInsideItsRowsFrame() async throws {
+        let long = String(repeating: "make clean && make all -j8 ", count: 12)
+        let row = try await drawnRow(command: long).frame
+        let short = try await drawnRow(command: "ls").frame
+        XCTAssertGreaterThanOrEqual(row.minX, 0, "\(row)")
+        XCTAssertLessThanOrEqual(row.maxX, 402, "\(row)")
+        XCTAssertEqual(row.height, short.height, accuracy: 0.5, "long \(row), short \(short)")
+    }
+
+    func testTheHomeShowsTheWaitingSessionOnceAboveTheTabs() async throws {
         try setAccessibility(true)
         defer { try? setAccessibility(false) }
         let model = try model()
         _ = try await blockedRow(model)
-        let risk = try XCTUnwrap(model.deck.first).assessment(profile: model.daemonProfile).effective
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
         window.rootViewController = UIHostingController(
             rootView: FleetView().environment(model).environment(Machines(holding: model)))
@@ -208,25 +216,15 @@ final class FleetApprovalLineTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(2))
         let found = elements(in: window)
         let names = found.map { $0.accessibilityLabel ?? "" }
-        let bar = found.first {
-            $0.accessibilityLabel == "1 waiting for you" && !($0.accessibilityValue ?? "").isEmpty
-        }
         window.isHidden = true
-        XCTAssertEqual(
-            names.filter { $0 == "1 waiting for you" }.count, 2, names.joined(separator: " | "))
-        // No section above the cards says it again: a waiting card turns amber
-        // where it is.
-        XCTAssertFalse(
-            names.contains { $0.caseInsensitiveCompare("Waiting for you") == .orderedSame },
-            names.joined(separator: " | "))
-        XCTAssertEqual(
-            bar?.accessibilityValue, "1 \(risk.label.lowercased()) risk",
-            names.joined(separator: " | "))
+        XCTAssertTrue(names.contains("Needs you, 1 session"), names.joined(separator: " | "))
+        XCTAssertFalse(names.contains("1 waiting for you"), names.joined(separator: " | "))
+        XCTAssertTrue(names.contains("Settings"))
     }
 
-    /// The screen is titled Projects, and a project's card is headed by its
-    /// folder, as a shell prints it, and the computer the daemon says it is.
-    func testAProjectCardIsHeadedByItsFolderAndItsComputer() async throws {
+    /// The home's heading is its computer menu, then its status groups; a row
+    /// names its computer by its everyday name, as the daemon says it.
+    func testTheHomeIsHeadedByItsMenuAndARowNamesItsComputer() async throws {
         try setAccessibility(true)
         defer { try? setAccessibility(false) }
         let model = try model(cwd: "/Users/jordan/work")
@@ -250,9 +248,8 @@ final class FleetApprovalLineTests: XCTestCase {
         let headings = found.filter { $0.accessibilityTraits.contains(.header) }
             .map { $0.accessibilityLabel ?? "" }
         window.isHidden = true
-        XCTAssertTrue(headings.contains("Projects"), spoken)
-        XCTAssertTrue(
-            headings.contains { $0.contains("~/work") && $0.contains("Jordan’s Mac Studio") }, spoken)
+        XCTAssertEqual(headings, ["All computers", "Needs you, 1 session"], spoken)
+        XCTAssertTrue(spoken.contains(", on Mac Studio, "), spoken)
     }
 
     /// A live run in `/tmp/x`.
@@ -263,14 +260,13 @@ final class FleetApprovalLineTests: XCTestCase {
                 """
                 {"session_uid":"\(uid)","session_id":"cc-1",
                  "cwd":"/tmp/x","lifecycle":"live","link":"attached","last_seq":0,
-                 "created_at":"2026-10-28T10:00:00Z","updated_at":"2026-10-28T10:00:00Z",
+                 "created_at":"2026-10-28T10:00:00Z","updated_at":"\(Date().ISO8601Format())",
                  "blocked_on":[]}
                 """.utf8))
     }
 
-    /// The same folder on two computers is two projects, each card naming its
-    /// own computer and that computer's link — and a link that drops while the
-    /// screen is up changes that card alone.
+    /// Each row names its own computer, and a computer whose link drops while
+    /// the screen is up says Offline on its own rows alone.
     func testEachCardNamesItsOwnComputerAndItsLink() async throws {
         try setAccessibility(true)
         defer { try? setAccessibility(false) }
@@ -307,28 +303,30 @@ final class FleetApprovalLineTests: XCTestCase {
             window.rootViewController?.view.layoutIfNeeded()
             try await Task.sleep(for: .seconds(2))
             let found = elements(in: window)
-            let cards = found.filter {
-                $0.accessibilityTraits.contains(.header) && ($0.accessibilityLabel ?? "").contains("/tmp/x")
-            }.map { $0.accessibilityLabel ?? "" }
-            return (cards, found.map { $0.accessibilityLabel ?? "" }.joined(separator: " | "))
+            let rows = found.map { $0.accessibilityLabel ?? "" }.filter { $0.contains(", on ") }
+            return (rows, found.map { $0.accessibilityLabel ?? "" }.joined(separator: " | "))
         }
 
         let before = try await screen()
-        XCTAssertEqual(before.cards.count, 2, before.spoken)
-        XCTAssertTrue(before.cards.contains { $0.contains("On studio.example.net, connected") }, before.spoken)
-        XCTAssertTrue(before.cards.contains { $0.contains("On laptop.example.net, connected") }, before.spoken)
-        XCTAssertTrue(before.spoken.contains("3 sessions on 2 computers"), before.spoken)
+        XCTAssertEqual(before.cards.count, 3, before.spoken)
+        XCTAssertEqual(before.cards.filter { $0.contains(", on studio.example.net") }.count, 2, before.spoken)
+        XCTAssertEqual(before.cards.filter { $0.contains(", on laptop.example.net") }.count, 1, before.spoken)
+        XCTAssertFalse(before.spoken.contains("Offline"), before.spoken)
 
         laptop.connection.setPhaseForTesting(.waiting(until: Date(), reason: "down"))
         let after = try await screen()
-        XCTAssertTrue(after.cards.contains { $0.contains("On laptop.example.net, Offline") }, after.spoken)
-        XCTAssertTrue(after.cards.contains { $0.contains("On studio.example.net, connected") }, after.spoken)
+        XCTAssertTrue(after.cards.contains { $0.contains(", on laptop.example.net, Offline") }, after.spoken)
+        let contact = try XCTUnwrap(laptop.connection.lastContactAt)
+        let activity = try XCTUnwrap(laptop.fleet.first).lastActive
+        let wait = Format.spokenDuration(contact.timeIntervalSince(activity))
+        XCTAssertTrue(after.cards.contains { $0.hasSuffix("on laptop.example.net, Offline, waiting " + wait) }, after.spoken)
+        XCTAssertFalse(
+            after.cards.contains { $0.contains(", on studio.example.net, Offline") }, after.spoken)
     }
 
-    /// A live fleet with no runs is one instruction: how to start an agent,
-    /// with no header naming the same empty state in other words above it, and
-    /// the instruction's title is the screen's heading. Settings, top right, is
-    /// the word it shows.
+    /// A live home with no sessions is one instruction, with no second New
+    /// Session button: the tab bar has it. The computer menu heads the screen,
+    /// then the instruction's title.
     func testAnEmptyLiveFleetSaysItOnce() async throws {
         try setAccessibility(true)
         defer { try? setAccessibility(false) }
@@ -353,8 +351,9 @@ final class FleetApprovalLineTests: XCTestCase {
         let headings = found.filter { $0.accessibilityTraits.contains(.header) }
             .map { $0.accessibilityLabel ?? "" }
         window.isHidden = true
-        XCTAssertEqual(headings, ["Start an agent"], spoken)
-        XCTAssertTrue(spoken.contains("Agents you start with CodeConnect appear here."), spoken)
+        XCTAssertEqual(headings, ["All computers", "No sessions yet"], spoken)
+        XCTAssertTrue(spoken.contains("It shows up here either way."), spoken)
+        XCTAssertFalse(names.contains("Start an agent"), "no second New Session button: \(spoken)")
         XCTAssertFalse(spoken.contains("codeconnect "), spoken)
         XCTAssertFalse(spoken.contains("Nothing is waiting for you"), spoken)
         XCTAssertFalse(spoken.contains("Nothing running"), spoken)

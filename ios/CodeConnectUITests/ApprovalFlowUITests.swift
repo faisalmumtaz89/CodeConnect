@@ -44,7 +44,7 @@ final class ApprovalFlowUITests: XCTestCase {
         let app = try launchApp(resetCache: true)
 
         XCTAssertTrue(
-            app.navigationBars["Projects"].waitForExistence(timeout: 20),
+            app.buttons["fleet-filter-menu"].waitForExistence(timeout: 20),
             "Fleet should be the root screen once a token is present")
 
         // A live link is the only state that produces session rows.
@@ -65,20 +65,16 @@ final class ApprovalFlowUITests: XCTestCase {
     /// The money path: a real pending approval, answered by a real tap.
     func testAnswerBlockedApproval() throws {
         let app = try launchApp()
-        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["fleet-filter-menu"].waitForExistence(timeout: 20))
 
-        let review = deckBar(app)
+        let waiting = needsYou(app)
         try XCTSkipUnless(
-            review.waitForExistence(timeout: 45),
+            waiting.waitForExistence(timeout: 45),
             "no approval is pending on the daemon; nothing to answer")
         attachScreenshot(app, name: "blocked-fleet")
 
-        review.tap()
+        XCUIDevice.shared.system.open(URL(string: "codeconnect://deck")!)
 
-        // The bar opens the Deck, which lands on the riskiest card. The title is
-        // the Deck's own — the per-session sheet is the other home of the same
-        // card view, and asserting on *its* title made this test fail after the
-        // Deck became the way in.
         XCTAssertTrue(
             app.navigationBars["Waiting for you"].waitForExistence(timeout: 15),
             "the Deck should land on the decision card")
@@ -142,12 +138,12 @@ final class ApprovalFlowUITests: XCTestCase {
     /// Mac, since a keyboard answer settles the card too; no pending decision skips.
     func testAnswerCodexApproval() throws {
         let app = try launchApp()
-        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["fleet-filter-menu"].waitForExistence(timeout: 20))
 
-        let review = deckBar(app)
+        let waiting = needsYou(app)
         try XCTSkipUnless(
-            review.waitForExistence(timeout: 45), "no decision is pending on the daemon")
-        review.tap()
+            waiting.waitForExistence(timeout: 45), "no decision is pending on the daemon")
+        XCUIDevice.shared.system.open(URL(string: "codeconnect://deck")!)
         XCTAssertTrue(app.navigationBars["Waiting for you"].waitForExistence(timeout: 15))
 
         let proceed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Allow this'")).firstMatch
@@ -214,11 +210,11 @@ final class ApprovalFlowUITests: XCTestCase {
     /// phone" case this has to survive.
     func testDuplicateAnswerShowsOriginalOutcome() throws {
         let app = try launchApp()
-        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["fleet-filter-menu"].waitForExistence(timeout: 20))
 
-        let review = deckBar(app)
-        try XCTSkipUnless(review.waitForExistence(timeout: 45), "no approval is pending")
-        review.tap()
+        let waiting = needsYou(app)
+        try XCTSkipUnless(waiting.waitForExistence(timeout: 45), "no approval is pending")
+        XCUIDevice.shared.system.open(URL(string: "codeconnect://deck")!)
         XCTAssertTrue(app.navigationBars["Waiting for you"].waitForExistence(timeout: 15))
 
         // The sheet holds the card it was opened with, so it stays answerable
@@ -247,11 +243,11 @@ final class ApprovalFlowUITests: XCTestCase {
     /// trips that both have to be confirmed before the card claims success.
     func testDenyWithReason() throws {
         let app = try launchApp()
-        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["fleet-filter-menu"].waitForExistence(timeout: 20))
 
-        let review = deckBar(app)
-        try XCTSkipUnless(review.waitForExistence(timeout: 45), "no approval is pending")
-        review.tap()
+        let waiting = needsYou(app)
+        try XCTSkipUnless(waiting.waitForExistence(timeout: 45), "no approval is pending")
+        XCUIDevice.shared.system.open(URL(string: "codeconnect://deck")!)
         XCTAssertTrue(app.navigationBars["Waiting for you"].waitForExistence(timeout: 15))
 
         let openReasonField = app.buttons["Deny with a reason"]
@@ -290,7 +286,7 @@ final class ApprovalFlowUITests: XCTestCase {
     /// Typing into the agent's composer from the phone.
     func testComposeSendsText() throws {
         let app = try launchApp()
-        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["fleet-filter-menu"].waitForExistence(timeout: 20))
 
         // `cells.firstMatch` is the section header, not a session — rows carry
         // an explicit identifier so the query cannot drift.
@@ -300,7 +296,7 @@ final class ApprovalFlowUITests: XCTestCase {
         try XCTSkipUnless(firstSession.waitForExistence(timeout: 30), "no sessions")
         firstSession.tap()
         XCTAssertFalse(
-            app.navigationBars["Projects"].exists, "tapping a session must push the detail stack")
+            app.buttons["fleet-filter-menu"].exists, "tapping a session must push the detail stack")
 
         // A vertical-axis TextField is backed by a text view, not a text field.
         let field = app.textViews.firstMatch.exists
@@ -342,13 +338,8 @@ final class ApprovalFlowUITests: XCTestCase {
             "a landed send shows no note")
     }
 
-    /// The bar that rises when something is pending — found by the identifier
-    /// the view deliberately exposes, not by the word on the pill. Querying for
-    /// "Review" matched nothing once the bar took an explicit accessibility
-    /// label, and these three tests skipped instead of failing: a live suite
-    /// that quietly stops exercising the money path is worse than no suite.
-    private func deckBar(_ app: XCUIApplication) -> XCUIElement {
-        app.buttons["deck-bar"].firstMatch
+    private func needsYou(_ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Needs you, ")).firstMatch
     }
 
     private func attachScreenshot(_ app: XCUIApplication, name: String) {

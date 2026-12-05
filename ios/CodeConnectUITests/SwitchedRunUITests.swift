@@ -92,8 +92,9 @@ final class SwitchedRunUITests: XCTestCase {
         XCTAssertEqual(rows(app, beginningWith: "Couldn’t move to"), 1, "one warning row")
         XCTAssertTrue(replyBox(app), "its reply box: the next message starts it")
         app.navigationBars.buttons.firstMatch.tap()
-        let ended = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'ended'")).firstMatch
-        XCTAssertTrue(ended.waitForExistence(timeout: 10), "on the fleet, it reads Ended")
+        let ended = app.buttons["session-\(Self.failed)"]
+        XCTAssertTrue(ended.waitForExistence(timeout: 10), "the session is back on the home")
+        XCTAssertTrue(ended.label.contains(", Ended,"), ended.label)
     }
 
     func testAMoveOntoAPlanWithoutTheModelNamesTheModelItIsNowOn() {

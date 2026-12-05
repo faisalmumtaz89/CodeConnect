@@ -363,8 +363,11 @@ extension View {
     /// One line that, when its room is too short for it, fades out over 24pt
     /// that end 4pt before the edge, in place of an ellipsis. It takes no more
     /// room than it needs.
-    func ccFade(_ edge: CCFadeEdge = .end) -> some View {
-        modifier(CCFade(edge: edge))
+    ///
+    /// `reportsCut` publishes whether it was cut as `CCLineCut`, for a screen that
+    /// acts on a line only while the whole of it is shown.
+    func ccFade(_ edge: CCFadeEdge = .end, reportsCut: Bool = false) -> some View {
+        modifier(CCFade(edge: edge, reportsCut: reportsCut))
     }
 
     /// The same fade at the end of a line that fits its room, where the text
@@ -386,8 +389,17 @@ extension View {
 /// drawn whole from the end that stays, so a row is its final size on its first
 /// pass. VoiceOver reads the line once, framed to the room it has. What is
 /// measured only decides whether it fades and how VoiceOver frames it.
+/// Whether a line that reports it (`ccFade(reportsCut:)`) was cut: true when any was.
+struct CCLineCut: PreferenceKey {
+    static let defaultValue: Bool? = nil
+    static func reduce(value: inout Bool?, nextValue: () -> Bool?) {
+        if let next = nextValue() { value = next || value == true }
+    }
+}
+
 private struct CCFade: ViewModifier {
     let edge: CCFadeEdge
+    var reportsCut = false
     @State private var whole: CGFloat = 0
     @State private var room: CGFloat = 0
 
@@ -402,14 +414,17 @@ private struct CCFade: ViewModifier {
         // Only a cut line runs on past its room: only it is clipped, faded, and
         // framed for VoiceOver to the room rather than to the whole text. A
         // line that fits is drawn as it is.
-        if cut {
-            line
-                .clipped()
-                .mask { CCFadeMask(edge: edge, room: room, cut: true) }
-                .accessibilityRepresentation { content.lineLimit(1) }
-        } else {
-            line
+        Group {
+            if cut {
+                line
+                    .clipped()
+                    .mask { CCFadeMask(edge: edge, room: room, cut: true) }
+                    .accessibilityRepresentation { content.lineLimit(1) }
+            } else {
+                line
+            }
         }
+        .preference(key: CCLineCut.self, value: reportsCut && whole > 0 && room > 0 ? cut : nil)
     }
 }
 

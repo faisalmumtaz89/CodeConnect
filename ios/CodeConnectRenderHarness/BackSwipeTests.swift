@@ -32,11 +32,11 @@ final class BackSwipeTests: XCTestCase {
             withVelocity: .slow, thenHoldForDuration: 0.1)
     }
 
-    func testASessionGoesBackToProjectsByAnEdgeSwipe() throws {
+    func testASessionGoesBackToSessionsByAnEdgeSwipe() throws {
         let (app, driver) = launch(["-CC_FIXTURE", "stacked"])
         try driver.openFirstSession(app)
         try driver.require(app.buttons["session-more"], "the session screen")
-        assertBackButton(app, returnsTo: "Projects")
+        assertBackButton(app, returnsTo: "Sessions")
         swipeFromLeftEdge(app)
         XCTAssertTrue(app.buttons["session-more"].waitForNonExistence(timeout: 5), "the session screen left")
         try driver.fleet(app)

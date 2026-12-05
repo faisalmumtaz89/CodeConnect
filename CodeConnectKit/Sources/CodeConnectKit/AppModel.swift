@@ -1157,6 +1157,14 @@ public final class AppModel {
                     throw ConnectionError.sentButUnanswered
                 }
             }
+            // **`-CC_FIXTURE_ARCHIVE YES|stays`** answers the archived run's repository read, clean and on its base
+            // (`stays`: with commits not on it), and archives it, so a swipe's Archive can be driven to both answers.
+            if let archive = UserDefaults.standard.string(forKey: "CC_FIXTURE_ARCHIVE") {
+                connection.runGitStub = { session in
+                    RunGitReply(sessionID: session, git: Fixtures.archiveGit(stays: archive == "stays"), note: nil)
+                }
+                connection.archiveStub = { _ in .done(sha: nil) }
+            }
             if UserDefaults.standard.bool(forKey: "CC_FIXTURE_LINK_DROP"), let ack = connection.helloAck {
                 Task { @MainActor [weak connection] in
                     await FixtureSignal.wait("link-drop")
@@ -2290,6 +2298,29 @@ public final class AppModel {
                     cachedAt: (shown?.hasLiveData ?? false) ? nil : shown?.loadedFromCacheAt,
                     machineID: machineID, machineName: name, wasStopped: FleetStatusRule.wasStopped(shown))
             })
+    }
+
+    public func endAsk(key: String, title: String) -> AskWords {
+        let rows = fleet
+        guard let row = rows.first(where: { $0.id == key }) else { return FleetWords.endAsk(title, agent: "The agent") }
+        let agent = row.summary.agent.displayName
+        if let by = row.summary.startedBy, let main = rows.first(where: { $0.summary.sessionUID == by.sessionUID }) {
+            return StartedSessionWords.endAsk(
+                title, agent: agent, main: StartAskWords.shortTitle(main.title), reports: by.reportPending)
+        }
+        let open = rows.filter {
+            $0.summary.startedBy?.sessionUID == key && $0.summary.lifecycle != .exited && !$0.summary.archived
+        }
+        return StartedSessionWords.endMainAsk(
+            title, agent: agent, open: open.map(\.title), then: "The session moves to \(FleetStatus.ended.label)")
+    }
+
+    public func archiveAsk(for row: FleetRow, branch: String) async -> AskWords {
+        let children = fleet.filter { $0.summary.startedBy?.sessionUID == row.id && !$0.summary.archived }
+        var gits: [String: RunGit] = [:]
+        for child in children { gits[child.id] = await readRunGit(key: child.id) }
+        return StartedSessionWords.archiveMainAsk(
+            row.title, agent: row.summary.agent.displayName, plan: StartedArchive(children, gits: gits), branch: branch)
     }
 
     public var blockedCount: Int { fleet.filter { $0.status == .blocked }.count }
@@ -4780,6 +4811,15 @@ public final class AppModel {
 
     /// The computer opens a pull request from a run's branch (minor 61).
     public var opensPullRequests: Bool { connection.capabilities?.opensPullRequests == true }
+
+    public func canReadArchive(for row: FleetRow) -> Bool {
+        archivesRuns && linkHealth.level != .offline && !row.summary.archived && row.summary.inWorktree
+    }
+
+    public func archiveTarget(for row: FleetRow, git: RunGit) -> ArchiveEnded.Going? {
+        guard canReadArchive(for: row), !(mergesPullRequests && git.pullRequest?.state == .open) else { return nil }
+        return ArchiveEnded([row], gits: [row.id: git]).going.first
+    }
 
     /// Where the run's action from its Changes panel stands.
     public func gitActionState(for key: String) -> GitActionState { gitActions[key] ?? .idle }

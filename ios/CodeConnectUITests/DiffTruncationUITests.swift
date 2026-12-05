@@ -42,7 +42,7 @@ final class DiffTruncationUITests: XCTestCase {
 
     /// Fixture fleet → the first session → its diff.
     private func openDiff(_ app: XCUIApplication) throws {
-        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["fleet-filter-menu"].waitForExistence(timeout: 30))
         let session = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'session-'")
         ).firstMatch

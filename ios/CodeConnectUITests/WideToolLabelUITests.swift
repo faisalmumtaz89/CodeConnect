@@ -132,102 +132,32 @@ final class WideToolLabelUITests: XCTestCase {
             "\(what) runs off the screen: \(frame) in \(screen)", file: file, line: line)
     }
 
-    /// **A tool label is one element, not two.** The column measures each label
-    /// from a copy drawn behind it; hidden, the copy is no element of its own,
-    /// so VoiceOver reads each tool name once. On the `wideTool` fleet each
-    /// short tool's label is found exactly once in its row's tree.
-    func testAToolLabelsMeasuringCopyIsNoElement() {
-        let app = launch("wideTool")
-        XCTAssertTrue(app.descendants(matching: .any)["session-fx-5"].waitForExistence(timeout: 25))
-        sleep(2)
-        for (key, tool) in [("fx-1", "Bash"), ("fx-2", "Edit"), ("fx-3", "Read")] {
-            let row = app.descendants(matching: .any)["session-\(key)"]
-            XCTAssertTrue(row.waitForExistence(timeout: 10), key)
-            let named = row.descendants(matching: .any)
-                .matching(NSPredicate(format: "label == %@", tool)).count
-            XCTAssertEqual(named, 1, "\(key): \(tool) is \(named) elements")
-        }
-    }
-
-    func testFleetRowsKeepTheirCommandsBesideAWideTool() {
+    /// On the home every row says what its session asks in one line that fades at its end: beside an MCP tool's
+    /// name wider than a phone row, every row stays on the screen and draws the start of its ask.
+    func testHomeRowsKeepTheirAsksBesideAWideTool() {
         let app = launch("wideTool")
         let mcp = app.descendants(matching: .any)["session-fx-5"]
         XCTAssertTrue(mcp.waitForExistence(timeout: 25), "the MCP tool's row")
         sleep(2)
         let screen = app.windows.firstMatch.frame
 
-        // Each blocked row's front card, a `.head` preview.
-        for (key, command) in [
-            ("fx-1", "git push --force origin main"),
-            ("fx-2", "/Users/dev/app/Sources/Router.swift"),
-            ("fx-3", "/Users/dev/app/README.md"),
+        for (key, ask) in [
+            ("fx-1", "Asks to run git push --force origin main"),
+            ("fx-2", "Asks to use Edit · /Users/dev/app/Sources/Router.swift"),
+            ("fx-3", "Asks to use Read · /Users/dev/app/README.md"),
         ] {
             let row = app.descendants(matching: .any)["session-\(key)"]
             XCTAssertTrue(row.exists, "the \(key) row")
             assertInside(row, screen, "the \(key) row")
-            assertDraws(row, command, .head, "the \(key) row")
+            assertDraws(row, ask, .fadedEnd, "the \(key) row")
         }
 
-        // The MCP name is the outlier and widens nobody else's column: the
-        // `Bash` row has the room to draw its whole command, as the Deck's
-        // accessory bar does.
-        let bash = app.descendants(matching: .any)["session-fx-1"]
-        let whole = drawnLines(bash)
-        XCTAssertTrue(
-            whole.contains { comparable($0[...]).hasSuffix(comparable("git push --force origin main")) },
-            "the fx-1 row cuts its command; recognised \(whole)")
-
-        // The short rows' commands share one edge, just past the widest short
-        // label and the 8pt `CCToolColumn.argumentGap` — not half a row along.
-        var labels: [CGRect] = []
-        var commands: [CGRect] = []
-        for (key, tool, command) in [
-            ("fx-1", "Bash", "git push --force origin main"),
-            ("fx-2", "Edit", "/Users/dev/app/Sources/Router.swift"),
-            ("fx-3", "Read", "/Users/dev/app/README.md"),
-        ] {
-            let row = app.descendants(matching: .any)["session-\(key)"]
-            let label = row.staticTexts[tool]
-            let argument = row.staticTexts[command]
-            XCTAssertTrue(label.exists && argument.exists, "the \(key) row's label and command")
-            labels.append(label.frame)
-            commands.append(argument.frame)
-        }
-        let edges = commands.map(\.minX)
-        XCTAssertEqual(
-            (edges.max() ?? 0) - (edges.min() ?? 0), 0, accuracy: 0.5,
-            "the short rows' commands start on one edge; measured \(edges)")
-        if let edge = edges.min(), let start = labels.map(\.minX).min(),
-            let widest = labels.map(\.width).max()
-        {
-            XCTAssertLessThanOrEqual(
-                edge - start, widest + 8 + 0.5,
-                "commands start \(edge - start)pt after their labels; the widest short label is \(widest)")
-        }
-
-        // Below the waiting projects' cards, under the Deck bar: scrolled clear
-        // of it, so its pixels are the row's.
-        let bar = app.buttons["deck-bar"]
-        var swipes = 0
-        while bar.exists, mcp.frame.maxY > bar.frame.minY, swipes < 6 {
-            app.swipeUp(velocity: .slow)
-            swipes += 1
-        }
-        assertInside(mcp, screen, "the MCP row's card")
-        XCTAssertTrue(
-            app.staticTexts["mcp__filesystem__list_directory_with_sizes"].exists,
-            "the MCP tool's name is still spoken in full")
-        // Drawn, it fades at its start: its end names the tool, which is what
-        // the row is doing; the server is in the name spoken above.
+        mcp.scrollClearOfTheBar(in: app)
         let name = "mcp__filesystem__list_directory_with_sizes"
-        let lines = drawnLines(mcp)
-        // The argument follows the name on its line, so the name's end is
-        // looked for anywhere on it.
-        let end = comparable(name.suffix(recognisable))
-        XCTAssertTrue(
-            lines.contains { comparable($0[...]).contains(end) },
-            "the MCP row's name does not show its end; recognised \(lines)")
-        assertDraws(mcp, "/Users/dev/app", .head, "the MCP row")
+        assertInside(mcp, screen, "the MCP row")
+        XCTAssertTrue(mcp.label.contains(name), "the MCP tool's name is spoken in full: \(mcp.label)")
+        // Waiting or running, its line starts with the tool, whose start shows.
+        assertDraws(mcp, name, .fadedEnd, "the MCP row")
     }
 
     func testAChatKeepsItsCommandsBesideAWideApproval() {

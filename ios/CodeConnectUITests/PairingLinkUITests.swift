@@ -20,8 +20,6 @@ final class PairingLinkUITests: XCTestCase {
         ]
         app.launch()
 
-        // The computer's name, not the sheet's title: the first screen has a
-        // step called "Pair this iPhone" too.
         XCTAssertTrue(
             app.staticTexts["studio.tail0000.ts.net"].waitForExistence(timeout: 20),
             "the link has to open the pairing sheet, naming the computer")
@@ -31,7 +29,7 @@ final class PairingLinkUITests: XCTestCase {
         // rather than showing one under way.
         app.buttons["Close"].tap()
         XCTAssertTrue(
-            app.buttons["pairing-sample-mode"].waitForExistence(timeout: 10),
+            app.buttons["Enter Code"].waitForExistence(timeout: 10),
             "opening a link must not start pairing by itself")
     }
 }

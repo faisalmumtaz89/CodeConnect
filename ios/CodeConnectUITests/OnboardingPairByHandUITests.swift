@@ -20,7 +20,7 @@ final class OnboardingPairByHandUITests: XCTestCase {
         XCTAssertTrue(probe.waitForExistence(timeout: 10))
         XCTAssertEqual(probe.label, size)
 
-        let button = app.buttons["Pair by hand"]
+        let button = app.buttons["Enter Code"]
         XCTAssertTrue(button.waitForExistence(timeout: 10))
         let address = app.textFields["Address"]
         XCTAssertFalse(address.exists)

@@ -19,12 +19,15 @@ final class StartedEndArchiveTests: XCTestCase {
             capability: .control, blockedCount: 0, lastActivityAt: nil, cachedAt: nil, machineID: "m1", machineName: "Studio")
     }
 
-    private func git(files: Int = 0, ahead: Int? = 0) throws -> RunGit {
+    private func git(files: Int = 0, ahead: Int? = 0, mergedHead: String? = nil) throws -> RunGit {
         let aheadJSON = ahead.map { #","ahead":\#($0)"# } ?? ""
+        let pr = mergedHead.map {
+            #","pr":{"number":412,"url":"https://example.com/pull/412","state":"merged","base":"cc/settings","head_oid":"\#($0)"}"#
+        } ?? ""
         let json = #"""
             {"branch":"cc/settings-devices","head_oid":"1234567",
              "base":{"name":"cc/settings","remote":"","ref":"refs/heads/cc/settings"},
-             "changed":{"files":\#(files),"added":0,"removed":0,"complete":true}\#(aheadJSON),
+             "changed":{"files":\#(files),"added":0,"removed":0,"complete":true}\#(aheadJSON)\#(pr),
              "pushed":false,"unmerged":false,"read_at":"2026-11-28T12:00:00Z"}
             """#
         return try JSONDecoder().decode(RunGit.self, from: Data(json.utf8))
@@ -65,6 +68,18 @@ final class StartedEndArchiveTests: XCTestCase {
         XCTAssertEqual(StartedSessionWords.endMainAsk("Rebuild Settings", agent: "Claude", open: []), shipped)
     }
 
+    func testParentArchiveNamesTheChildWhosePullRequestMergedAtItsCurrentHead() throws {
+        let merged = try row("merged", title: "Devices pane", startedBy: "main")
+        let advanced = try row("advanced", title: "Folders pane", startedBy: "main")
+        let plan = StartedArchive([merged, advanced], gits: [
+            merged.id: try git(ahead: 2, mergedHead: "1234567"),
+            advanced.id: try git(ahead: 2, mergedHead: "7654321"),
+        ])
+        let ask = StartedSessionWords.archiveMainAsk("Settings", agent: "Claude", plan: plan, branch: "cc/settings")
+        XCTAssertEqual(ask.items.last?.words, "Archives its started sessions already merged into cc/settings: “Devices pane”")
+        XCTAssertEqual(plan.staying, ["Folders pane · 2 commits not merged"])
+    }
+
     /// A main's Archive takes its started sessions already merged into its branch; one working (a turn running or a
     /// card open, V3b), with changes, with commits the branch lacks, or not read, stays, named on the card with why.
     func testArchivingAMainNamesTheStartedSessionsThatStay() throws {
@@ -87,7 +102,7 @@ final class StartedEndArchiveTests: XCTestCase {
         let ask = StartedSessionWords.archiveMainAsk("Rebuild Settings", agent: "Claude", plan: plan, branch: "cc/settings")
         let shipped = FleetWords.archiveAsk("Rebuild Settings", agent: "Claude")
         XCTAssertEqual(ask.items.map(\.words), shipped.items.map(\.words) + [
-            "Archives its started sessions already merged into cc/settings",
+            "Archives its started sessions already merged into cc/settings: “Merged pane”",
         ])
         XCTAssertEqual(ask.note, ([shipped.note] + plan.staying).joined(separator: "\n"))
         XCTAssertEqual(StartedArchive([try row("b", title: "One", startedBy: "m")], gits: ["b": try git(ahead: 1)]).staying,
