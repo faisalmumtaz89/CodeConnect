@@ -548,24 +548,21 @@ private struct ComputerSettings: View {
                     let id = computer.machineID ?? ""
                     let connected = computer.linkHealth.actionsEnabled
                     let state = connected ? "Connected" : "Offline"
-                    let seen = connected ? nil : computer.connection.lastContactAt.map { "last seen \(Format.clock($0, now: Date()))" }
-                    let line = [id == thisMac ? "This Mac" : nil, computer.machineSystem, seen].compactMap { $0 }
-                    // A plain Offline notice says what the state already says: its action alone.
+                    let line = [id == thisMac ? "This Mac" : nil, computer.machineSystem].compactMap { $0 }
                     let why = computer.linkHealth.notice?.title
+                    let action = connected ? nil : computer.linkAction(pairAgain: pairAgain)
+                    let retryInMenu = id != thisMac && why == state && action?.name == "tryAgain"
                     SettingsComputerRow(
                         os: computer.machineSystem?.lowercased(), name: computer.machineName ?? id,
-                        line: line.isEmpty ? nil : line.joined(separator: " · "), connected: connected,
+                        line: line.isEmpty ? nil : line.joined(separator: " · "),
+                        lastSeen: connected ? nil : computer.connection.lastContactAt, connected: connected,
                         why: connected || why == state ? nil : why,
-                        action: connected
-                            ? nil
-                            : computer.linkAction(pairAgain: pairAgain).map {
-                                ($0.title, "settings.computer.\(id).\($0.name)", $0.run)
-                            }
+                        action: retryInMenu ? nil : action.map { ($0.title, "settings.computer.\(id).\($0.name)", $0.run) }
                     ) {
                         HStack(spacing: Theme.size(14)) {
                             SettingsState(words: state, dim: !connected)
                             if id != thisMac {
-                                ComputerMore(computer: computer, id: id, removing: $removing)
+                                ComputerMore(computer: computer, id: id, retry: retryInMenu ? action?.run : nil, removing: $removing)
                             } else {
                                 Color.clear.frame(width: ComputerMore.side, height: ComputerMore.side)
                             }
@@ -631,6 +628,7 @@ private struct ComputerMore: View {
     @Environment(RowMenu.self) private var menu
     let computer: AppModel
     let id: String
+    let retry: (() -> Void)?
     @Binding var removing: AppModel?
     @State private var frame: CGRect = .zero
 
@@ -665,12 +663,18 @@ private struct ComputerMore: View {
 
     private func show() {
         let name = computer.machineName ?? id
-        menu.toggle(frame, owner: owner, items: [
+        var items: [RowMenu.Item] = []
+        if let retry {
+            items.append(.init(id: "settings.computer.\(id).tryAgain", title: PeerWords.tryAgain,
+                               symbol: "arrow.clockwise", destructive: false, perform: retry))
+        }
+        items.append(
             RowMenu.Item(
                 id: "settings.computer.\(id).remove", title: "Remove \(name)", symbol: PanelSymbol.remove,
                 destructive: true
             ) { removing = computer }
-        ], trailing: true)
+        )
+        menu.toggle(frame, owner: owner, items: items, trailing: true)
     }
 }
 
@@ -680,6 +684,7 @@ private struct SettingsComputerRow<Control: View>: View {
     let os: String?
     let name: String
     let line: String?
+    var lastSeen: Date? = nil
     let connected: Bool
     let why: String?
     let action: (title: String, id: String, run: () -> Void)?
@@ -687,12 +692,19 @@ private struct SettingsComputerRow<Control: View>: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: Theme.size(14)) {
-            ComputerMark(os: os, size: 12.5).foregroundStyle(connected ? Theme.text2 : Theme.text3)
+            Image(os == "linux" ? "settings-server" : "settings-computers").resizable().scaledToFit()
+                .frame(width: Theme.size(14)).foregroundStyle(connected ? Theme.text2 : Theme.text3)
+                .accessibilityHidden(true)
                 .frame(width: Theme.size(16))
             VStack(alignment: .leading, spacing: Theme.size(3)) {
                 Text(name).font(Theme.ui(13)).foregroundStyle(connected ? Theme.text : Theme.text3)
                     .fadingLine(start: true)
-                if let line { Text(line).font(Theme.ui(13)).foregroundStyle(Theme.text3) }
+                if line != nil || lastSeen != nil {
+                    AgeText(since: lastSeen) { now in
+                        [line, lastSeen.map { "last seen \(Format.ago(since: $0, now: now))" }]
+                            .compactMap { $0 }.joined(separator: " · ")
+                    }.font(Theme.ui(13)).foregroundStyle(Theme.text3)
+                }
                 if why != nil || action != nil { notice }
             }
             Spacer(minLength: Theme.size(12))
