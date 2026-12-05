@@ -204,7 +204,7 @@ struct SegmentedTrack<Option: Equatable, Segment: View>: View {
     /// The track's corners; a segment's are this less the track's inset.
     var radius: CGFloat = trackRadius
     var spacing: CGFloat = trackInset
-    var border: Color = Theme.hairline
+    var border: Color? = Theme.hairline
     @ViewBuilder let segment: (Option, Bool) -> Segment
 
     var body: some View {
@@ -223,7 +223,7 @@ struct SegmentedTrack<Option: Equatable, Segment: View>: View {
                         .background(isChosen ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: radius - trackInset))
                         .overlay(
                             RoundedRectangle(cornerRadius: radius - trackInset)
-                                .strokeBorder(isChosen ? Theme.selectedBorder : .clear, lineWidth: bordered ? 1 : 0.5)
+                                .strokeBorder(isChosen ? Theme.selectedBorder : .clear, lineWidth: border == nil ? 0.5 : 1)
                         )
                         .contentShape(Rectangle())
                 }
@@ -237,7 +237,9 @@ struct SegmentedTrack<Option: Equatable, Segment: View>: View {
         }
         .padding(trackInset)
         .background(fill, in: RoundedRectangle(cornerRadius: radius))
-        .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(border))
+        .overlay {
+            if let border { RoundedRectangle(cornerRadius: radius).strokeBorder(border) }
+        }
     }
 }
 

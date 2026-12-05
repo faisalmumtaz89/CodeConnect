@@ -192,7 +192,7 @@ struct HostedSettingsButton: View {
             id: { "session.composer.effort.\($0.value)" },
             offers: settings.offers,
             choose: { effort in choose { _ = await model.setEffort(for: key, effortValue: effort.value) } },
-            radius: Theme.size(6), spacing: 0, border: .clear
+            radius: Theme.size(6), spacing: 0, border: nil
         ) { effort, chosen in
             Text(effort.label).font(Theme.ui(11.5, chosen ? .medium : .regular)).fadingLine()
                 .foregroundStyle(chosen ? Theme.text : Theme.text3)
