@@ -2430,13 +2430,25 @@ async fn resumed(
     let (running, settings) = match adapter.plan_resume_seed(answer, thread) {
         Some(mut seed) => {
             let events = seed.take_events();
+            let items: Vec<&Value> = answer["thread"]["turns"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|turn| turn["items"].as_array())
+                .flatten()
+                .collect();
             if spreading {
                 if !seed.running_turn_ids().is_empty() {
                     return Err("The session is still working.".into());
                 }
+                let client_items = items
+                    .iter()
+                    .filter(|item| item["type"] == "userMessage")
+                    .filter_map(|item| Some((item["clientId"].as_str()?, item["id"].as_str()?)))
+                    .collect();
                 if !daemon
                     .store
-                    .codex_history_intact(uid, &events)
+                    .codex_history_intact(uid, &events, &client_items)
                     .map_err(|e| e.to_string())?
                 {
                     return Err(
@@ -2445,13 +2457,6 @@ async fn resumed(
                     );
                 }
             }
-            let items: Vec<&Value> = answer["thread"]["turns"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|turn| turn["items"].as_array())
-                .flatten()
-                .collect();
             file(daemon, uid, unfiled(daemon, uid, &items, events).await).await;
             adapter.apply_resume_seed(&seed);
             let settings = adapter.settings_answered(thread, answer);
@@ -10216,7 +10221,13 @@ mod tests {
         spread_resume(SpreadReply::Plan).await;
     }
 
+    #[tokio::test]
+    async fn spread_refuses_a_history_missing_a_delivered_phone_message() {
+        spread_resume(SpreadReply::MissingPrompt).await;
+    }
+
     enum SpreadReply {
+        MissingPrompt,
         Same,
         Partial,
         Plan,
@@ -10264,6 +10275,25 @@ mod tests {
             .unwrap()
             .iter()
             .any(|e| e.item_id.as_deref() == Some("msg-final")));
+
+        let text = "Use the approved value";
+        let said = saying(&rig.daemon, &uid, "source-instruction", text);
+        let turn = asked(&mut ws, "turn/start").await;
+        answer(&mut ws, &turn, json!({"turn":{"id":"turn-2"}})).await;
+        assert!(matches!(
+            said.await.unwrap(),
+            protocol::ws::ComposeResult::Started { .. }
+                | protocol::ws::ComposeResult::Steered { .. }
+        ));
+        let uuid = crate::claude_host::send_uuid(&uid, "source-instruction");
+        let instruction = message_item("instruction", &uuid, text);
+        for frame in recorded("thr-keep", "turn-2", &instruction) {
+            tell(&mut ws, &frame).await;
+        }
+        let acknowledgment = json!({"type":"agentMessage","id":"ack-instruction","text":"Understood.","phase":"final_answer"});
+        tell(&mut ws, &json!({"method":"item/completed","params":{"threadId":"thr-keep","turnId":"turn-2","item":acknowledgment}})).await;
+        tell(&mut ws, &json!({"method":"turn/completed","params":{"threadId":"thr-keep","turn":{"id":"turn-2","status":"completed","items":[]}}})).await;
+        filed_until(&rig.daemon, &uid, ":turn:turn-2").await;
 
         let leader = leader_of(&rig.daemon, &uid).await;
         let store = &rig.daemon.store;
@@ -10350,7 +10380,15 @@ mod tests {
             if !matches!(reply, SpreadReply::Partial) {
                 finished["items"].as_array_mut().unwrap().push(answer_item);
             }
-            resumed["thread"]["turns"] = json!([finished]);
+            let mut second = finished.clone();
+            second["id"] = "turn-2".into();
+            second["rootTurnId"] = "turn-2".into();
+            second["items"] = if matches!(reply, SpreadReply::MissingPrompt) {
+                json!([acknowledgment])
+            } else {
+                json!([instruction, acknowledgment])
+            };
+            resumed["thread"]["turns"] = json!([finished, second]);
             if matches!(reply, SpreadReply::Plan) {
                 resumed["collaborationMode"]["mode"] = "plan".into();
             }

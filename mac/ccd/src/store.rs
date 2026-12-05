@@ -2173,6 +2173,7 @@ impl Store {
         &self,
         uid: &str,
         destination: &[PendingEvent],
+        client_items: &std::collections::HashMap<&str, &str>,
     ) -> Result<bool> {
         let returned: std::collections::HashMap<_, _> = destination
             .iter()
@@ -2185,9 +2186,14 @@ impl Store {
             .collect();
         let conn = self.read();
         let mut query = conn.prepare_cached(
-            "SELECT turn_id,item_id,kind,json_extract(payload,'$.text'),json_extract(payload,'$.status')
-             FROM events e WHERE session_uid=?1 AND source='codex' AND turn_id IS NOT NULL
-             AND (item_id IS NOT NULL OR kind='turn_complete')
+            "SELECT turn_id,item_id,kind,json_extract(payload,'$.text'),json_extract(payload,'$.status'),
+                    CASE WHEN source='daemon' THEN substr(source_event_id,5) END
+             FROM events e WHERE session_uid=?1 AND turn_id IS NOT NULL
+             AND ((source='codex' AND (item_id IS NOT NULL OR kind='turn_complete'))
+                  OR (source='daemon' AND kind='user_message' AND source_event_id LIKE 'say:%'
+                      AND EXISTS (SELECT 1 FROM mutation_ledger m WHERE m.operation_kind='compose'
+                          AND m.session_uid=e.session_uid AND m.client_request_id=json_extract(e.payload,'$.request_id')
+                          AND m.status='done' AND m.outcome IN ('turn_start '||e.turn_id,'turn_steer '||e.turn_id))))
              AND NOT EXISTS (SELECT 1 FROM session_rewind_cuts c WHERE c.session_uid=e.session_uid
                              AND e.seq BETWEEN c.from_seq AND c.through_seq)")?;
         let mut rows = query.query([uid])?;
@@ -2201,8 +2207,13 @@ impl Store {
             } else {
                 &kind
             };
-            let Some(payload) = returned.get(&(Some(turn.as_str()), item.as_deref(), expected))
-            else {
+            // An acknowledged phone message is filed once, under the client ID that Codex echoed.
+            let client_id: Option<String> = row.get(5)?;
+            let item = match client_id {
+                Some(ref id) => client_items.get(id.as_str()).copied(),
+                None => item.as_deref(),
+            };
+            let Some(payload) = returned.get(&(Some(turn.as_str()), item, expected)) else {
                 return Ok(false);
             };
             if matches!(kind.as_str(), "user_message" | "agent_message")
