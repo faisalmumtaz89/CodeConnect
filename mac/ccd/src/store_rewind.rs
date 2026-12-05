@@ -477,7 +477,8 @@ impl Store {
             format!("invalid stored state {current_raw:?} on rewind op {op_id}")
         })?;
         ensure!(
-            current.can_transition_via_update(state),
+            current.can_transition_via_update(state)
+                || (current == RewindOpState::Prepared && state == current && error.is_some()),
             "illegal rewind_op transition for {op_id}: {} -> {}",
             current.as_str(),
             state.as_str()

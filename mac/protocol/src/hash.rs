@@ -20,8 +20,13 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// executable is megabytes, and reading it whole only to hash it raised a process's peak memory
 /// by its size.
 pub fn sha256_file_hex(path: &std::path::Path) -> std::io::Result<String> {
+    sha256_reader_hex(std::fs::File::open(path)?)
+}
+
+/// Hash the already-open file so a second path lookup cannot select a different file.
+pub fn sha256_reader_hex(mut file: impl std::io::Read) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
-    std::io::copy(&mut std::fs::File::open(path)?, &mut hasher)?;
+    std::io::copy(&mut file, &mut hasher)?;
     Ok(hex_of(hasher.finalize().into()))
 }
 

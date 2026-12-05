@@ -15309,189 +15309,348 @@ mod tests {
     /// are real files in the rig's private directory.
     #[tokio::test]
     async fn a_checkpoint_rewind_changes_only_the_chosen_files_and_undoes_a_failed_relaunch() {
+        for case in [
+            CheckpointCase::Restore,
+            CheckpointCase::Conversation,
+            CheckpointCase::Refused,
+            CheckpointCase::Partial,
+        ] {
+            checkpoint_case(case).await;
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum CheckpointCase {
+        Restore,
+        Conversation,
+        Refused,
+        Partial,
+        WriteOnly,
+        Stale,
+        CannotReplace,
+    }
+
+    #[tokio::test]
+    async fn a_refused_rewind_removes_a_write_only_binary() {
+        checkpoint_case(CheckpointCase::WriteOnly).await;
+    }
+
+    #[tokio::test]
+    async fn a_rewind_reports_each_file_it_could_not_put_back() {
+        checkpoint_case(CheckpointCase::CannotReplace).await;
+    }
+
+    #[tokio::test]
+    async fn a_rewind_names_a_file_edited_after_preview_with_the_same_line_totals() {
+        checkpoint_case(CheckpointCase::Stale).await;
+    }
+
+    async fn checkpoint_case(case: CheckpointCase) {
         use protocol::rewind::{RewindFiles, RewindResult};
         use serde_json::json;
         let _env = crate::ProcessEnvRead::take();
-        for (restore, refuse, partial) in [
-            (true, false, false),
-            (false, false, false),
-            (true, true, false),
-            (true, false, true),
-        ] {
-            let rig = relaunch_rig();
-            let mut host = live_run_on(&rig, &rig.root.join("stub-host")).await;
-            let uid = host.uid.clone();
-            let prompt = host.start_uuid();
-            sdk(&mut host.write, 3, init_in(&rig.root)).await;
-            assert_eq!(next(&mut host.lines).await, Some(ToHost::Ack { seq: 3 }));
-            sdk(
-                &mut host.write,
-                4,
-                json!({"type":"result","subtype":"success","uuid":"turn-end",
+        let restore = case != CheckpointCase::Conversation;
+        let refuse = matches!(
+            case,
+            CheckpointCase::Refused | CheckpointCase::WriteOnly | CheckpointCase::CannotReplace
+        );
+        let partial = case == CheckpointCase::Partial;
+        let rig = relaunch_rig();
+        let mut host = live_run_on(&rig, &rig.root.join("stub-host")).await;
+        let uid = host.uid.clone();
+        let prompt = host.start_uuid();
+        sdk(&mut host.write, 3, init_in(&rig.root)).await;
+        assert_eq!(next(&mut host.lines).await, Some(ToHost::Ack { seq: 3 }));
+        sdk(
+            &mut host.write,
+            4,
+            json!({"type":"result","subtype":"success","uuid":"turn-end",
                 "session_id":"fixture","user_message_uuids":[prompt]}),
-            )
-            .await;
-            assert_eq!(next(&mut host.lines).await, Some(ToHost::Ack { seq: 4 }));
-            let seq = rig.daemon.store.list_visible_checkpoints(&uid).unwrap()[0].prompt_seq;
-            let edited = rig.root.join("edited");
-            let created = rig.root.join("created");
-            let unrelated = rig.root.join("command-output");
-            std::fs::write(&edited, "person's later edit\n").unwrap();
-            std::fs::write(&created, "new\n").unwrap();
-            std::fs::write(&unrelated, "keep\n").unwrap();
-            let linked = rig.root.join("linked");
-            std::os::unix::fs::symlink(&unrelated, &linked).unwrap();
-            let files = RewindFiles {
-                paths: [&edited, &created, &linked]
-                    .map(|p| p.display().to_string())
-                    .to_vec(),
-                insertions: 1,
-                deletions: 2,
+        )
+        .await;
+        assert_eq!(next(&mut host.lines).await, Some(ToHost::Ack { seq: 4 }));
+        let seq = rig.daemon.store.list_visible_checkpoints(&uid).unwrap()[0].prompt_seq;
+        let edited = rig.root.join("edited");
+        let created = rig.root.join("created");
+        let unrelated = rig.root.join("command-output");
+        std::fs::write(&edited, "person's later edit\n").unwrap();
+        std::fs::write(&created, "new\n").unwrap();
+        std::fs::write(&unrelated, "keep\n").unwrap();
+        let binary = rig.root.join("drawing.bin");
+        std::fs::set_permissions(&edited, std::fs::Permissions::from_mode(0o751)).unwrap();
+        #[cfg(target_os = "macos")]
+        let fork = edited.join("..namedfork/rsrc");
+        #[cfg(target_os = "macos")]
+        std::fs::write(&fork, b"review fork\0\xff").unwrap();
+        #[cfg(target_os = "macos")]
+        assert!(std::process::Command::new("/usr/bin/xattr")
+            .args(["-w", "org.codeconnect.test", "kept"])
+            .arg(&edited)
+            .status()
+            .unwrap()
+            .success());
+        let linked = rig.root.join("linked");
+        std::os::unix::fs::symlink(&unrelated, &linked).unwrap();
+        let files = RewindFiles {
+            fingerprints: Vec::new(),
+            paths: [&edited, &created, &linked, &binary]
+                .map(|p| p.display().to_string())
+                .to_vec(),
+            insertions: 1,
+            deletions: 2,
+        };
+        let preview =
+            json!({"canRewind":true,"filesChanged":files.paths,"insertions":1,"deletions":2});
+        async fn answer(
+            host: &mut Played,
+            seq: u64,
+            prompt: &str,
+            dry: bool,
+            result: serde_json::Value,
+        ) {
+            let Some(ToHost::RewindFiles {
+                uuid,
+                user_message_id,
+                dry_run,
+            }) = next(&mut host.lines).await
+            else {
+                panic!("expected checkpoint request");
             };
-            let preview =
-                json!({"canRewind":true,"filesChanged":files.paths,"insertions":1,"deletions":2});
-            async fn answer(
-                host: &mut Played,
-                seq: u64,
-                prompt: &str,
-                dry: bool,
-                result: serde_json::Value,
-            ) {
-                let Some(ToHost::RewindFiles {
-                    uuid,
-                    user_message_id,
-                    dry_run,
-                }) = next(&mut host.lines).await
-                else {
-                    panic!("expected checkpoint request");
-                };
-                assert_eq!((user_message_id.as_str(), dry_run), (prompt, dry));
-                say(&mut host.write, serde_json::json!({"type":"file_checkpoint","uuid":uuid,"seq":seq,"result":{"Ok":result}})).await;
-                assert_eq!(next(&mut host.lines).await, Some(ToHost::Ack { seq }));
-            }
-            let (shown, ()) = tokio::join!(
-                rig.daemon.preview_rewind(&uid, seq, 0),
-                answer(&mut host, 5, &prompt, true, preview.clone())
-            );
-            assert_eq!(
-                shown,
-                RewindResult::Preview {
-                    files: files.clone()
-                }
-            );
-            assert_eq!(
-                std::fs::read_to_string(&edited).unwrap(),
-                "person's later edit\n"
-            );
-            let (result, ()) = tokio::join!(
-                rig.daemon.execute_rewind(
-                    &uid,
-                    "edit",
-                    seq,
-                    0,
-                    "edited prompt".into(),
-                    restore.then_some(files)
-                ),
-                async {
-                    let mut cursor = 6;
-                    if restore {
-                        answer(&mut host, cursor, &prompt, true, preview).await;
-                        cursor += 1;
-                        let Some(ToHost::RewindFiles {
+            assert_eq!((user_message_id.as_str(), dry_run), (prompt, dry));
+            say(&mut host.write, serde_json::json!({"type":"file_checkpoint","uuid":uuid,"seq":seq,"result":{"Ok":result}})).await;
+            assert_eq!(next(&mut host.lines).await, Some(ToHost::Ack { seq }));
+        }
+        let (shown, ()) = tokio::join!(
+            rig.daemon.preview_rewind(&uid, seq, 0),
+            answer(&mut host, 5, &prompt, true, preview.clone())
+        );
+        let RewindResult::Preview { files: confirmed } = shown else {
+            panic!("{shown:?}")
+        };
+        assert_eq!(confirmed.paths, files.paths);
+        assert_eq!(
+            (confirmed.insertions, confirmed.deletions),
+            (files.insertions, files.deletions)
+        );
+        assert_eq!(confirmed.fingerprints.len(), files.paths.len());
+        assert_eq!(
+            std::fs::read_to_string(&edited).unwrap(),
+            "person's later edit\n"
+        );
+        if case == CheckpointCase::Stale {
+            std::fs::write(&edited, "manual replacement\n").unwrap();
+        }
+        let (result, ()) = tokio::join!(
+            rig.daemon.execute_rewind(
+                &uid,
+                "edit",
+                seq,
+                0,
+                "edited prompt".into(),
+                restore.then_some(confirmed)
+            ),
+            async {
+                let mut cursor = 6;
+                if restore {
+                    answer(&mut host, cursor, &prompt, true, preview).await;
+                    cursor += 1;
+                    if case == CheckpointCase::Stale {
+                        if let Ok(Some(ToHost::RewindFiles {
                             uuid,
                             dry_run: false,
-                            user_message_id,
-                        }) = next(&mut host.lines).await
-                        else {
-                            panic!("expected a restore");
-                        };
-                        assert_eq!(user_message_id, prompt);
-                        std::fs::write(&edited, "original\n").unwrap();
-                        if partial {
-                            say(&mut host.write, json!({"type":"file_checkpoint","uuid":uuid,"seq":cursor,"result":{"Err":"fixture write failed"}})).await;
+                            ..
+                        })) = tokio::time::timeout(
+                            std::time::Duration::from_millis(500),
+                            next(&mut host.lines),
+                        )
+                        .await
+                        {
+                            say(&mut host.write,json!({"type":"file_checkpoint","uuid":uuid,"seq":cursor,"result":{"Err":"unexpected restore"}})).await;
                             assert_eq!(
                                 next(&mut host.lines).await,
                                 Some(ToHost::Ack { seq: cursor })
                             );
-                            stop(&host.dir);
-                            return;
                         }
-                        std::fs::remove_file(&created).unwrap();
-                        say(&mut host.write, json!({"type":"file_checkpoint","uuid":uuid,"seq":cursor,"result":{"Ok":{"canRewind":true,"skippedLinks":1}}})).await;
+                        stop(&host.dir);
+                        return;
+                    }
+                    let Some(ToHost::RewindFiles {
+                        uuid,
+                        dry_run: false,
+                        user_message_id,
+                    }) = next(&mut host.lines).await
+                    else {
+                        panic!("expected a restore");
+                    };
+                    assert_eq!(user_message_id, prompt);
+                    std::fs::write(&edited, "original\n").unwrap();
+                    #[cfg(target_os = "macos")]
+                    assert_eq!(std::fs::read(&fork).unwrap(), b"review fork\0\xff");
+                    if partial {
+                        say(&mut host.write, json!({"type":"file_checkpoint","uuid":uuid,"seq":cursor,"result":{"Err":"fixture write failed"}})).await;
                         assert_eq!(
                             next(&mut host.lines).await,
                             Some(ToHost::Ack { seq: cursor })
                         );
-                        cursor += 1;
+                        stop(&host.dir);
+                        return;
                     }
-                    assert!(matches!(
-                        next(&mut host.lines).await,
-                        Some(ToHost::Stop { .. })
-                    ));
-                    say(
-                        &mut host.write,
-                        json!({"type":"exited","seq":cursor,"code":0}),
-                    )
-                    .await;
+                    std::fs::remove_file(&created).unwrap();
+                    std::fs::write(&binary, [255, 0, 128, 250]).unwrap();
+                    if case == CheckpointCase::WriteOnly {
+                        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o200))
+                            .unwrap();
+                    }
+                    if case == CheckpointCase::CannotReplace {
+                        for path in [&edited, &binary] {
+                            std::fs::remove_file(path).unwrap();
+                            std::fs::create_dir(path).unwrap();
+                        }
+                    }
+                    say(&mut host.write, json!({"type":"file_checkpoint","uuid":uuid,"seq":cursor,"result":{"Ok":{"canRewind":true,"skippedLinks":1}}})).await;
                     assert_eq!(
                         next(&mut host.lines).await,
                         Some(ToHost::Ack { seq: cursor })
                     );
-                    let old = host.record.host_pid;
-                    let dir = host.dir.clone();
-                    drop(host);
-                    stop(&dir);
-                    gone(old).await;
-                    let mut new = play_relaunched(&dir, old).await;
-                    let ToHost::Start { uuid, options, .. } = new.start.clone() else {
-                        panic!("expected a start");
-                    };
-                    assert!(options.enable_file_checkpointing);
-                    assert!(options.resume.is_none());
-                    say(&mut new.write, json!({"type":"outcome","seq":2,"uuid":uuid,
-                        "status":if refuse {"refused"} else {"done"}, "initialize": initialize_answer()})).await;
-                    assert_eq!(next(&mut new.lines).await, Some(ToHost::Ack { seq: 2 }));
-                    if !refuse {
-                        let Some(ToHost::Say { uuid, text }) = next(&mut new.lines).await else {
-                            panic!("missing edited message");
-                        };
-                        assert_eq!(text, "edited prompt");
-                        say(
-                            &mut new.write,
-                            json!({"type":"outcome","seq":3,"uuid":uuid,"status":"done"}),
-                        )
-                        .await;
-                        assert_eq!(next(&mut new.lines).await, Some(ToHost::Ack { seq: 3 }));
-                    }
-                    stop(&new.dir);
+                    cursor += 1;
                 }
+                assert!(matches!(
+                    next(&mut host.lines).await,
+                    Some(ToHost::Stop { .. })
+                ));
+                say(
+                    &mut host.write,
+                    json!({"type":"exited","seq":cursor,"code":0}),
+                )
+                .await;
+                assert_eq!(
+                    next(&mut host.lines).await,
+                    Some(ToHost::Ack { seq: cursor })
+                );
+                let old = host.record.host_pid;
+                let dir = host.dir.clone();
+                drop(host);
+                stop(&dir);
+                gone(old).await;
+                let mut new = play_relaunched(&dir, old).await;
+                let ToHost::Start { uuid, options, .. } = new.start.clone() else {
+                    panic!("expected a start");
+                };
+                assert!(options.enable_file_checkpointing);
+                assert!(options.resume.is_none());
+                say(&mut new.write, json!({"type":"outcome","seq":2,"uuid":uuid,
+                        "status":if refuse {"refused"} else {"done"}, "initialize": initialize_answer()})).await;
+                assert_eq!(next(&mut new.lines).await, Some(ToHost::Ack { seq: 2 }));
+                if !refuse {
+                    let Some(ToHost::Say { uuid, text }) = next(&mut new.lines).await else {
+                        panic!("missing edited message");
+                    };
+                    assert_eq!(text, "edited prompt");
+                    say(
+                        &mut new.write,
+                        json!({"type":"outcome","seq":3,"uuid":uuid,"status":"done"}),
+                    )
+                    .await;
+                    assert_eq!(next(&mut new.lines).await, Some(ToHost::Ack { seq: 3 }));
+                }
+                stop(&new.dir);
+            }
+        );
+        if case == CheckpointCase::Stale {
+            assert!(
+                matches!(result, RewindResult::Failed { ref reason } | RewindResult::Refused { ref reason } if reason.contains("edited") && reason.contains("changed")),
+                "{result:?}"
             );
-            let restored = restore && !refuse && !partial;
-            assert_eq!(std::fs::read_link(linked).unwrap(), unrelated);
-            assert_eq!(std::fs::read_to_string(&unrelated).unwrap(), "keep\n");
             assert_eq!(
                 std::fs::read_to_string(&edited).unwrap(),
-                if restored {
-                    "original\n"
-                } else {
-                    "person's later edit\n"
-                }
+                "manual replacement\n"
             );
-            assert_eq!(created.exists(), !restored);
-            if refuse || partial {
-                assert!(matches!(result, RewindResult::Failed { .. }), "{result:?}");
-                assert_eq!(rig.daemon.store.rewind_epoch(&uid).unwrap(), 0);
-            } else {
-                let count = if restore { 2 } else { 0 };
-                assert!(
-                    matches!(result, RewindResult::Applied { edited_prompt_sent: true, restored_files, .. } if restored_files == count),
-                    "{result:?}"
-                );
-                assert!(stored(&rig, &uid)
-                    .iter()
-                    .any(|e| e["payload"]["notification_type"] == "rewound"
-                        && e["payload"]["restored_files"] == count));
+            return;
+        }
+        if case == CheckpointCase::CannotReplace {
+            assert!(
+                matches!(result, RewindResult::Failed { ref reason } if reason.contains("edited") && reason.contains("drawing.bin") && reason.contains("directory")),
+                "{result:?}"
+            );
+            let op = rig
+                .daemon
+                .store
+                .get_rewind_op_by_request(&uid, "edit")
+                .unwrap()
+                .unwrap();
+            assert_eq!(op.state, crate::store_rewind::RewindOpState::Prepared);
+            assert!(
+                matches!(&result, RewindResult::Failed { reason } if Some(reason)==op.error.as_ref())
+            );
+            let retry = rig
+                .daemon
+                .execute_rewind(&uid, "edit", seq, 0, "edited prompt".into(), None)
+                .await;
+            assert_eq!(retry, result);
+            for path in [&edited, &binary] {
+                std::fs::remove_dir(path).unwrap();
             }
+            rig.daemon.recover_rewinds_pre_attach().await;
+            let recovered = rig.daemon.store.get_rewind_op(&op.op_id).unwrap().unwrap();
+            assert_eq!(recovered.state, crate::store_rewind::RewindOpState::Failed);
+            assert_eq!(
+                std::fs::read_to_string(&edited).unwrap(),
+                "person's later edit\n"
+            );
+            assert!(!binary.exists());
+
+            assert_eq!(std::fs::read_to_string(&created).unwrap(), "new\n");
+            return;
+        }
+        let restored = restore && !refuse && !partial;
+        assert_eq!(std::fs::read_link(linked).unwrap(), unrelated);
+        assert_eq!(std::fs::read_to_string(&unrelated).unwrap(), "keep\n");
+        assert_eq!(
+            std::fs::read_to_string(&edited).unwrap(),
+            if restored {
+                "original\n"
+            } else {
+                "person's later edit\n"
+            }
+        );
+        assert_eq!(created.exists(), !restored);
+        assert_eq!(
+            binary.exists(),
+            restored,
+            "presence of drawing.bin after rewind: {result:?}"
+        );
+        assert_eq!(
+            std::fs::metadata(&edited).unwrap().permissions().mode() & 0o7777,
+            0o751
+        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            std::fs::read(&fork).unwrap_or_default(),
+            b"review fork\0\xff"
+        );
+        #[cfg(target_os = "macos")]
+        {
+            let attr = std::process::Command::new("/usr/bin/xattr")
+                .args(["-p", "org.codeconnect.test"])
+                .arg(&edited)
+                .output()
+                .unwrap();
+            assert!(attr.status.success());
+            assert_eq!(attr.stdout, b"kept\n");
+        }
+        if refuse || partial {
+            assert!(matches!(result, RewindResult::Failed { .. }), "{result:?}");
+            assert_eq!(rig.daemon.store.rewind_epoch(&uid).unwrap(), 0);
+        } else {
+            let count = if restore { 3 } else { 0 };
+            assert!(
+                matches!(result, RewindResult::Applied { edited_prompt_sent: true, restored_files, .. } if restored_files == count),
+                "{result:?}"
+            );
+            assert!(stored(&rig, &uid)
+                .iter()
+                .any(|e| e["payload"]["notification_type"] == "rewound"
+                    && e["payload"]["restored_files"] == count));
         }
     }
 

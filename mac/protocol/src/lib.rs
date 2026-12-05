@@ -1097,7 +1097,9 @@ pub const PROTOCOL_MISMATCH: &str =
 ///
 ///   * `80` — A merged [`ws::PullRequest`] carries its result commit, the confirmed method when known,
 ///     and its head's checks. A [`ws::ConflictHunk`] can include the line before and after its markers.
-pub const PROTOCOL_MINOR: u32 = 80;
+///
+///   * `81` — A file rewind confirms the current contents of each previewed path.
+pub const PROTOCOL_MINOR: u32 = 81;
 
 #[cfg(test)]
 mod ledger_tests {

@@ -36,6 +36,9 @@ libc = { workspace = true }
 # An upload's chunks arrive base64 (`put_file`); the tests also write PEM certificates.
 base64 = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+xattr = "1"
+
 [dev-dependencies]
 # `test-util` for the paused clock a test runs on when its timing must not depend on how
 # busy the machine is.

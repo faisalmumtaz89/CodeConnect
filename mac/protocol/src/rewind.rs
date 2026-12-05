@@ -105,6 +105,9 @@ pub struct SessionRewindState {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RewindFiles {
     pub paths: Vec<String>,
+    /// Opaque per-path confirmations, echoed by the device on Send.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fingerprints: Vec<String>,
     pub insertions: u64,
     pub deletions: u64,
 }

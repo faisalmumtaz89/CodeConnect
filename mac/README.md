@@ -1886,11 +1886,16 @@ shared `/tmp` is not yours to change.
 * **Hosted Claude sessions can also restore their file checkpoint** (minor 79, `rewind_files`).
   Opening Edit sends `preview_rewind {session_id, request_id, prompt_seq, expected_epoch}`.
   The result has status `preview` and `files {paths, insertions, deletions}` from Claude's
-  dry run. Paths are absolute and counts cover the whole restore. Sending that exact object
+  dry run. From minor 81 it also carries `fingerprints`, an opaque confirmation for each path. Paths are absolute and counts cover the whole restore. Sending that exact object
   as `rewind.restore_files` confirms the code-and-conversation choice. Omitting it requests
   conversation only, including for older clients and sessions without a file checkpoint.
-  The daemon verifies the preview again, saves the current files, asks Claude to restore them,
-  then refreshes Changes. If the conversation relaunch fails, it puts the saved files back.
+  The daemon checks each path beneath the session folder and matches its current content hash
+  and identity at Send. An older app that omits the confirmations must update to restore files.
+  An updated device offers conversation-only rewind on an older daemon.
+  The daemon saves regular files with their permissions and attributes before the live SDK
+  performs the restore. If that request or the conversation relaunch fails, it puts them back.
+  An incomplete rollback retains the backup for recovery and returns the affected paths and
+  filesystem errors to the app.
   The committed notice carries the number of preview paths less the links Claude skipped.
 * **On a Codex run started from an app, Codex asks before each `msg_send` and each
   `msg_read`** until its card is answered "Allow for this session"; `msg_sessions`, marked

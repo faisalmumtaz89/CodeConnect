@@ -3373,10 +3373,14 @@ mod tests {
             crate::PROTOCOL_MINOR >= 79,
             "Claude file checkpoints are minor 79"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 80,
+            "merged PR details and conflict context are minor 80"
+        );
         assert_eq!(
             crate::PROTOCOL_MINOR,
-            80,
-            "merged PR details and conflict context are minor 80"
+            81,
+            "file content confirmation is minor 81"
         );
     }
 

@@ -700,7 +700,17 @@ impl Daemon {
         let Some(anchor) = cp.claude_user_uuid.or(cp.request_uuid) else {
             return Ok(RewindFiles::default());
         };
-        self.checkpoint_preview(&uid, &anchor).await
+        let mut files = self.checkpoint_preview(&uid, &anchor).await?;
+        if !files.paths.is_empty() {
+            files = tokio::task::spawn_blocking(move || {
+                files.fingerprints = files::snapshot(Path::new(&row.cwd), &files.paths, None)?;
+                Ok::<_, std::io::Error>(files)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(files)
     }
 
     async fn checkpoint_preview(&self, uid: &str, prompt: &str) -> Result<RewindFiles, String> {
@@ -710,6 +720,7 @@ impl Daemon {
         }
         Ok(RewindFiles {
             paths: preview.files_changed.unwrap_or_default(),
+            fingerprints: Vec::new(),
             insertions: preview.insertions.unwrap_or(0),
             deletions: preview.deletions.unwrap_or(0),
         })
@@ -725,23 +736,49 @@ impl Daemon {
         op: &RewindOpRow,
         prompt: &str,
         expected: &RewindFiles,
+        cwd: &str,
     ) -> Result<u64, String> {
         let uid = &op.session_uid;
         let preview = self.checkpoint_preview(uid, prompt).await?;
-        if &preview != expected || preview.paths.is_empty() {
-            return Err(
-                "The files have changed. Reopen the edit to see which files go back.".into(),
-            );
+        if preview.paths != expected.paths || preview.paths.is_empty() {
+            let old: HashSet<_> = expected.paths.iter().collect();
+            let new: HashSet<_> = preview.paths.iter().collect();
+            if let Some(path) = old.symmetric_difference(&new).next() {
+                return Err(format!("{path}: file list changed. Reopen the edit."));
+            }
+            return Err("The file list changed. Reopen the edit.".into());
         }
         let backup = self
             .rewind_backup(uid, &op.op_id)
             .ok_or("Could not locate this session’s folder.")?;
         let count = preview.paths.len() as u64;
         let answered = backup.join("answered");
-        tokio::task::spawn_blocking(move || files::save(&backup, &preview.paths))
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| format!("Could not keep the current files: {e}"))?;
+        let root = PathBuf::from(cwd);
+        let delta_changed =
+            (preview.insertions, preview.deletions) != (expected.insertions, expected.deletions);
+        let fingerprints = expected.fingerprints.clone();
+        tokio::task::spawn_blocking(move || {
+            if delta_changed {
+                let current = files::snapshot(&root, &preview.paths, None)?;
+                if let Some((i, _)) = current
+                    .iter()
+                    .enumerate()
+                    .find(|(i, hash)| fingerprints.get(*i) != Some(hash))
+                {
+                    return Err(std::io::Error::other(format!(
+                        "{}: file changed since preview. Reopen the edit.",
+                        preview.paths[i]
+                    )));
+                }
+                return Err(std::io::Error::other(
+                    "Claude’s file checkpoint changed. Reopen the edit.",
+                ));
+            }
+            files::snapshot(&root, &preview.paths, Some((&backup, &fingerprints)))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Could not keep the current files: {e}"))?;
         let restored = self.claude_checkpoint(uid, prompt, false).await?;
         // Only a reply from the host proves Claude has finished touching the files.
         std::fs::File::create(answered)
@@ -1051,14 +1088,16 @@ impl Daemon {
                 .as_deref()
                 .or(checkpoint.request_uuid.as_deref());
             let result = match anchor {
-                Some(prompt) => self.restore_checkpoint(&op, prompt, &expected).await,
+                Some(prompt) => {
+                    self.restore_checkpoint(&op, prompt, &expected, &row.cwd)
+                        .await
+                }
                 None => Err("Claude has no file checkpoint for this message.".into()),
             };
             match result {
                 Ok(count) => count,
                 Err(why) => {
-                    self.mark_rewind_failed(&op.op_id, &why).await;
-                    return fail(why);
+                    return fail(self.mark_rewind_failed(&op.op_id, &why).await);
                 }
             }
         } else {
@@ -1072,8 +1111,7 @@ impl Daemon {
                 .stop_hosted_for_rewind(&uid, Instant::now() + REWIND_STOP_WAIT, false)
                 .await
             {
-                self.mark_rewind_failed(&op.op_id, &why).await;
-                return fail(why);
+                return fail(self.mark_rewind_failed(&op.op_id, &why).await);
             }
             self.extend_cut_to_tail(&op).await;
         }
@@ -1101,8 +1139,7 @@ impl Daemon {
                         .await
                     {
                         let reason = format!("Could not record the rewind launch: {err}");
-                        self.mark_rewind_failed(&op.op_id, &reason).await;
-                        return fail(reason);
+                        return fail(self.mark_rewind_failed(&op.op_id, &reason).await);
                     }
                 }
                 let spec = match plan {
@@ -1186,8 +1223,7 @@ impl Daemon {
         };
 
         if let Err(why) = provider_outcome {
-            self.mark_rewind_failed(&op.op_id, &why).await;
-            return fail(why);
+            return fail(self.mark_rewind_failed(&op.op_id, &why).await);
         }
 
         // 9. Advance WAL to `ProviderRewound`, retire stale approval cards, atomically commit
@@ -1280,6 +1316,15 @@ impl Daemon {
                     }
                 }
                 RewindOpState::Prepared => {
+                    if let Some(reason) = &op.error {
+                        // Rollback already started; never commit this operation on restart.
+                        let cause = reason
+                            .split("\nCould not put back all files:")
+                            .next()
+                            .unwrap_or(reason);
+                        self.mark_rewind_failed(&op.op_id, cause).await;
+                        continue;
+                    }
                     if pstate.as_ref().is_some_and(|s| s.is_codex_dispatched()) {
                         // Deferred to Stage 2 once live Codex links reconnect.
                         continue;
@@ -1339,6 +1384,9 @@ impl Daemon {
             }
         };
         for op in inflight {
+            if op.error.is_some() {
+                continue;
+            }
             match PersistedProviderState::parse(op.provider_state_json.as_deref()) {
                 Some(PersistedProviderState::Codex {
                     thread_id,
@@ -2011,57 +2059,64 @@ impl Daemon {
         Ok(committed)
     }
 
-    async fn mark_rewind_failed(self: &Arc<Self>, op_id: &str, reason: &str) {
-        if let Ok(Some(op)) = self.db.get_rewind_op(op_id.to_string()).await {
-            if let Some(dir) = self
-                .rewind_backup(&op.session_uid, op_id)
-                .filter(|dir| dir.exists())
-            {
-                if dir.join("files").exists() && !dir.join("answered").exists() {
-                    // A lost reply or daemon restart can leave the old host writing. Quiesce it
-                    // before putting anything back, even if the socket has already disappeared.
-                    if let Err(why) = self
-                        .stop_hosted_for_rewind(
-                            &op.session_uid,
-                            Instant::now() + REWIND_STOP_WAIT,
-                            true,
-                        )
-                        .await
-                    {
-                        crate::log_error!(
-                            "{op_id}: could not stop the file restore before recovery: {why}"
-                        );
-                        return;
-                    }
-                }
-                match tokio::task::spawn_blocking(move || {
-                    files::undo(&dir)?;
-                    std::fs::remove_dir_all(dir)
-                })
-                .await
-                {
-                    Ok(Ok(())) => self.refresh_tree(&op.session_uid),
-                    other => {
-                        crate::log_error!(
-                            "{op_id}: could not put back checkpoint files: {other:?}"
-                        );
-                        return;
-                    }
-                }
-            }
+    async fn mark_rewind_failed(self: &Arc<Self>, op_id: &str, reason: &str) -> String {
+        let mut state = RewindOpState::Failed;
+        let mut detail = reason.to_owned();
+        if let Err(why) = self.undo_checkpoint(op_id).await {
+            state = RewindOpState::Prepared;
+            detail = format!("{reason}\nCould not put back all files:\n{why}");
+            crate::log_error!("{op_id}: {detail}");
         }
         if let Err(err) = self
             .db
             .update_rewind_op_state(
                 op_id.to_string(),
-                RewindOpState::Failed,
-                Some(reason.to_string()),
+                state,
+                Some(detail.clone()),
                 protocol::time::now_rfc3339(),
             )
             .await
         {
-            crate::log_error!("rewind op {op_id}: could not mark failed: {err:#}");
+            crate::log_error!("rewind op {op_id}: could not record failure: {err:#}");
         }
+        detail
+    }
+
+    async fn undo_checkpoint(self: &Arc<Self>, op_id: &str) -> Result<(), String> {
+        let op = self
+            .db
+            .get_rewind_op(op_id.to_owned())
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("Missing rewind operation")?;
+        let Some(dir) = self.rewind_backup(&op.session_uid, op_id) else {
+            return Ok(());
+        };
+        let exists = |p: &Path| {
+            p.try_exists()
+                .map_err(|err| format!("{}: {err}", p.display()))
+        };
+        if !exists(&dir)? {
+            return Ok(());
+        }
+        if exists(&dir.join("files"))? && !exists(&dir.join("answered"))? {
+            // A lost reply can leave the host writing. Keep the backup until it has stopped.
+            self.stop_hosted_for_rewind(&op.session_uid, Instant::now() + REWIND_STOP_WAIT, true)
+                .await?;
+        }
+        let row = self
+            .resolve(&op.session_uid)
+            .await
+            .map_err(|e| e.to_string())?;
+        tokio::task::spawn_blocking(move || {
+            files::undo(Path::new(&row.cwd), &dir)?;
+            std::fs::remove_dir_all(dir)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        self.refresh_tree(&op.session_uid);
+        Ok(())
     }
 }
 
@@ -2085,6 +2140,9 @@ fn replay_existing_rewind_op(existing: &RewindOpRow, prompt_seq: u64) -> RewindR
                 .error
                 .clone()
                 .unwrap_or_else(|| "earlier rewind attempt failed".into()),
+        },
+        RewindOpState::Prepared if existing.error.is_some() => RewindResult::Failed {
+            reason: existing.error.clone().unwrap_or_default(),
         },
         RewindOpState::Prepared | RewindOpState::ProviderRewound => RewindResult::Refused {
             reason: "A rewind operation is already in progress for this session.".into(),
@@ -2123,6 +2181,55 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn rewind_previews_accept_only_paths_beneath_the_session_folder() {
+        let tmp = TestDir::new("scope");
+        let root = tmp.path().join("project");
+        let other = tmp.path().join("another-project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let sentinel = other.join("unchanged");
+        std::fs::write(&sentinel, b"untouched").unwrap();
+        for path in [sentinel.clone(), root.join("../another-project/unchanged")] {
+            let message = files::snapshot(&root, &[path.display().to_string()], None)
+                .unwrap_err()
+                .to_string();
+            assert!(message.contains("outside the session folder"), "{message}");
+        }
+        assert_eq!(std::fs::read(sentinel).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn rewind_confirmation_and_recovery_require_the_original_parent_directory() {
+        let tmp = TestDir::new("parent");
+        let root = tmp.path().join("project");
+        let parent = root.join("sources");
+        std::fs::create_dir_all(&parent).unwrap();
+        let path = parent.join("notes");
+        let paths = vec![path.display().to_string()];
+        std::fs::write(&path, b"original").unwrap();
+        let expected = files::snapshot(&root, &paths, None).unwrap();
+        let backup = tmp.path().join("backup");
+        files::snapshot(&root, &paths, Some((&backup, &expected))).unwrap();
+
+        let other = tmp.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join("notes"), b"untouched").unwrap();
+        std::fs::rename(&parent, root.join("original")).unwrap();
+        std::os::unix::fs::symlink(&other, &parent).unwrap();
+        assert!(
+            files::snapshot(&root, &paths, Some((&tmp.path().join("next"), &expected))).is_err()
+        );
+        let err = files::undo(&root, &backup).unwrap_err();
+        assert!(err.to_string().contains(path.to_str().unwrap()));
+        assert_eq!(std::fs::read(other.join("notes")).unwrap(), b"untouched");
+        assert!(backup.join("files").is_file());
+        std::fs::rename(&root, tmp.path().join("moved-project")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("moved-project"), &root).unwrap();
+        assert!(files::undo(&root, &backup).is_err());
+        assert_eq!(std::fs::read(other.join("notes")).unwrap(), b"untouched");
     }
 
     fn test_daemon(label: &str) -> Arc<Daemon> {
