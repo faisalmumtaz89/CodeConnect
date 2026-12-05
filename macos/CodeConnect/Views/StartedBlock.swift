@@ -15,7 +15,11 @@ struct StartedBlock: View {
         let rows = sessions.compactMap { uid in machines.fleet.first { $0.summary.sessionUID == uid } }
         if !rows.isEmpty {
             VStack(alignment: .leading, spacing: Theme.size(6)) {
-                Text(StartAskWords.startedFrom).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
+                HStack(spacing: Theme.size(6)) {
+                    StartedSessionMark()
+                    Text(StartAskWords.startedFrom).font(Theme.ui(11.5))
+                }
+                .foregroundStyle(Theme.text3)
                 ForEach(rows) { row in
                     Button { openSession(row.id) } label: { line(row) }
                         .buttonStyle(.hover(radius: Theme.size(8), id: "session.started.\(row.id)"))
@@ -25,19 +29,21 @@ struct StartedBlock: View {
             }
             // Under the notice's words, past its mark.
             .padding(.leading, Theme.size(21))
-            .padding(.top, Theme.size(4))
+            .padding(.top, Theme.size(14))
         }
     }
 
     private func line(_ row: FleetRow) -> some View {
-        HStack(spacing: Theme.size(10)) {
+        let model = machines.model(forSession: row.id)
+        let stat = row.status == .running ? row.summary.diffStat : nil
+        return HStack(spacing: Theme.size(10)) {
             StateIcon(
                 status: row.status, offline: machines.model(for: row.machineID)?.linkHealth.level == .offline,
                 limited: row.summary.atLimit)
             VStack(alignment: .leading, spacing: Theme.size(1)) {
                 Text(row.title).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text).fadingLine()
                 // Two lines at most: what a session left can name a limit's reset and its uncommitted work.
-                Text(StartAskWords.blockLine(row, report: reports[row.summary.sessionUID]))
+                Text(detail(row, model: model, stat: stat))
                     .font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fadingLines(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -54,11 +60,39 @@ struct StartedBlock: View {
                 .accessibilityHidden(true)
         }
         .padding(.horizontal, Theme.size(12))
-        .padding(.vertical, Theme.size(6))
+        .padding(.vertical, Theme.size(4))
         .frame(minHeight: Theme.size(40))
         .background(Theme.palette.startedFill, in: RoundedRectangle(cornerRadius: Theme.size(8)))
         .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.buttonBorder))
         .contentShape(RoundedRectangle(cornerRadius: Theme.size(8)))
+        .task(id: stat) {
+            if stat != nil { _ = await model?.readRunGit(key: row.id) }
+        }
+    }
+
+    private func detail(_ row: FleetRow, model: AppModel?, stat: DiffStat?) -> String {
+        let line = StartAskWords.blockLine(row, report: reports[row.summary.sessionUID])
+        guard let stat, let changed = model?.runGit(for: row.id)?.git?.changed,
+            changed.complete, let files = Int(exactly: changed.files), files > 0,
+            changed.added == stat.added, changed.removed == stat.removed
+        else { return line }
+        return "\(line) · \(ChangesWords.files(files)) changed"
+    }
+}
+
+private struct StartedSessionMark: View {
+    var body: some View {
+        Canvas { context, size in
+            context.scaleBy(x: size.width / 14, y: size.height / 14)
+            var mark = Path(roundedRect: CGRect(x: 1.8, y: 2.2, width: 10.4, height: 4), cornerRadius: 1.2)
+            mark.move(to: CGPoint(x: 4.2, y: 6.2))
+            mark.addLine(to: CGPoint(x: 4.2, y: 9.8))
+            mark.addLine(to: CGPoint(x: 7.4, y: 9.8))
+            mark.addRoundedRect(in: CGRect(x: 7.4, y: 8.2, width: 4.8, height: 3.4), cornerSize: CGSize(width: 1, height: 1))
+            context.stroke(mark, with: .foreground, style: StrokeStyle(lineWidth: 1.15, lineCap: .round, lineJoin: .round))
+        }
+        .frame(width: Theme.size(14), height: Theme.size(14))
+        .accessibilityHidden(true)
     }
 }
 
@@ -70,7 +104,7 @@ struct StartedByLine: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
-            Image(systemName: "arrow.triangle.branch").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
+            Image(systemName: "info.circle").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
                 .frame(width: Theme.size(14)).accessibilityHidden(true)
             Text(StartAskWords.startedBy(machines.title(ofSession: startedBy.mainUID), at: startedBy.at))
                 .font(Theme.ui(12.5)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
