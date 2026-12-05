@@ -16,6 +16,7 @@ struct ReplyText: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSTextView {
         let view = NSTextView(usingTextLayoutManager: false)
+        view.textContainer?.replaceLayoutManager(ReplyLayout())
         view.isEditable = false
         view.isSelectable = true
         view.drawsBackground = false
@@ -49,6 +50,29 @@ struct ReplyText: NSViewRepresentable {
         storage.addLayoutManager(layout)
         layout.ensureLayout(for: container)
         return CGSize(width: width, height: layout.usedRect(for: container).height)
+    }
+}
+
+/// TextKit extends a multiline background through the margins at a wrap. Each code fragment has its own bounds.
+final class ReplyLayout: NSLayoutManager {
+    static let codeGround = NSAttributedString.Key("CodeConnect.inlineCodeGround")
+
+    override func drawBackground(forGlyphRange glyphs: NSRange, at origin: NSPoint) {
+        let characters = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        textStorage?.enumerateAttribute(Self.codeGround, in: characters) { value, range, _ in
+            guard let color = value as? NSColor else { return }
+            let code = NSIntersectionRange(glyphs, glyphRange(forCharacterRange: range, actualCharacterRange: nil))
+            enumerateLineFragments(forGlyphRange: code) { _, _, container, line, _ in
+                self.enumerateEnclosingRects(
+                    forGlyphRange: NSIntersectionRange(line, code),
+                    withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container
+                ) { rect, _ in
+                    color.setFill()
+                    rect.offsetBy(dx: origin.x, dy: origin.y).fill()
+                }
+            }
+        }
+        super.drawBackground(forGlyphRange: glyphs, at: origin)
     }
 }
 
