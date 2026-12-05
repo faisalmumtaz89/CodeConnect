@@ -587,6 +587,7 @@ struct DecisionBlock: View {
             .textFieldStyle(.plain)
             .font(Theme.ui(15))
             .lineSpacing(InputBoxLayout.lineSpacing)
+            .frame(minHeight: Theme.size(22), alignment: .leading)
             .foregroundStyle(Theme.text)
             .lineLimit(1...4)
             .focused($reasonFocused)
