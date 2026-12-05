@@ -7,36 +7,55 @@ import Foundation
 /// to, is read as a message card: the heading, and the grant caption it drops, are never decided by fields the hash
 /// doesn't cover.
 public enum MessageCard {
-    public enum Step: Sendable, Hashable {
-        case send
-        case read
+    public enum Step: String, Sendable, Hashable {
+        case send = "msg_send"
+        case read = "msg_read"
+
+        var purpose: String {
+            switch self {
+            case .send: "send a message"
+            case .read: "read a message"
+            }
+        }
     }
 
     /// The MCP server every agent is given for the message tools.
     static let server = "codeconnect"
 
-    public static func step(card: ApprovalCard, agent: AgentKind?) -> Step? {
-        let tool: String?
+    private static func toolName(card: ApprovalCard, agent: AgentKind?) -> String? {
         switch agent {
         case .codex:
             // Codex names the server and the tool apart, in the card's input.
-            tool = card.toolName == CodexCard.mcpToolName && card.toolInput["server"]?.stringValue == server
+            return card.toolName == CodexCard.mcpToolName && card.toolInput["server"]?.stringValue == server
                 ? card.toolInput["tool"]?.stringValue : nil
         case .claude:
-            tool = named(card.toolName, prefix: "mcp__\(server)__")
+            return named(card.toolName, prefix: "mcp__\(server)__")
         case .acp:
-            tool = named(card.toolName, prefix: "mcp_\(server)_")
+            return named(card.toolName, prefix: "mcp_\(server)_")
         case .unsupported, nil:
-            tool = nil
+            return nil
         }
-        let step: Step
-        switch tool {
-        case "msg_send": step = .send
-        case "msg_read": step = .read
-        default: return nil
+    }
+
+    public static func step(card: ApprovalCard, agent: AgentKind?) -> Step? {
+        guard let name = toolName(card: card, agent: agent), let step = Step(rawValue: name), verified(card) else { return nil }
+        return step
+    }
+
+    static func waitingPurpose(card: ApprovalCard, agent: AgentKind?) -> String? {
+        guard let name = toolName(card: card, agent: agent) else { return nil }
+        guard verified(card) else { return "use a tool" }
+        if let step = Step(rawValue: name) { return step.purpose }
+        switch name {
+        case "msg_sessions": return "list sessions"
+        case StartAsk.toolName: return "start sessions"
+        default: return "use a CodeConnect tool"
         }
+    }
+
+    private static func verified(_ card: ApprovalCard) -> Bool {
         let verification = card.verification
-        return verification.hashMatchesDisplayText && verification.renderMatchesDisplayText ? step : nil
+        return verification.hashMatchesDisplayText && verification.renderMatchesDisplayText
     }
 
     private static func named(_ toolName: String, prefix: String) -> String? {

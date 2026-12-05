@@ -33,8 +33,10 @@ private struct EndedLine: View {
     var body: some View {
         VStack(spacing: 0) {
             Rectangle().fill(Theme.hairline).frame(height: 1)
-            HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
-                Image(systemName: "checkmark.circle").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
+            HStack(spacing: Theme.size(7)) {
+                Image(systemName: "checkmark.circle.fill").resizable().scaledToFit()
+                    .foregroundStyle(Theme.text3)
+                    .frame(width: Theme.size(13), height: Theme.size(13))
                     .frame(width: Theme.size(14))
                     .accessibilityHidden(true)
                 Text(SessionWords.runEnded).font(Theme.ui(12)).foregroundStyle(Theme.text3)
@@ -63,11 +65,11 @@ private struct ResumeCommand: View {
                 .textSelection(.enabled)
                 .padding(.leading, Theme.size(10))
                 .padding(.trailing, CopyButton.slot)
-                .padding(.vertical, Theme.size(6))
+                .padding(.vertical, Theme.size(8))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
                 .accessibilityIdentifier("session.resume.command")
-                .overlay(alignment: .trailing) { CopyButton(text: command, id: "session.resume.copy") }
+                .overlay(alignment: .topTrailing) { CopyButton(text: command, id: "session.resume.copy") }
         }
         .padding(.horizontal, Theme.size(28))
         .padding(.bottom, Theme.size(12))
@@ -168,7 +170,7 @@ private struct Composer: View {
             if compacting {
                 // A card in the reply box's place, as a request is: the conversation column's hairline over it, its
                 // words 16 pt under that.
-                Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, Theme.size(-28))
+                Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, Theme.size(-24))
                 CompactCard(instructions: $instructions, agent: summary?.agent ?? .claude) {
                     compacting = false
                     run(.compact(instructions: instructions))
@@ -693,7 +695,6 @@ private struct CompactCard: View {
                     .foregroundStyle(Theme.text2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, Theme.size(4))
             InputBox(barHeight: 46) {
                 TextField(
                     "", text: $instructions,
@@ -702,6 +703,7 @@ private struct CompactCard: View {
                 .textFieldStyle(.plain)
                 .font(Theme.ui(15))
                 .lineSpacing(InputBoxLayout.lineSpacing)
+                .frame(minHeight: Theme.size(22), alignment: .leading)
                 .foregroundStyle(Theme.text)
                 .lineLimit(1...5)
                 .takesKeyboardWhenShown($focused)

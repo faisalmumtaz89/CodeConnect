@@ -2,7 +2,7 @@ import XCTest
 
 @testable import CodeConnectKit
 
-/// **A stopped turn ends in one "Interrupted" row, for every agent, and never "Turn complete"**: from each agent's own
+/// **A stopped turn ends in one "Stopped" row, for every agent, and never "Turn complete"**: from each agent's own
 /// end of the turn (Codex `status: "interrupted"`, an ACP agent's `stop_reason: "cancelled"`, Claude's
 /// `terminal_reason` `aborted_*`), not doubled by the row Claude's own interrupt marker draws.
 @MainActor
@@ -17,7 +17,7 @@ final class TurnInterruptedTests: XCTestCase {
     }
 
     /// The turn-end rows both apps draw (`TimelineBuilder.drawn`, which hides "Turn complete" after an agent message
-    /// or an "Interrupted" row).
+    /// or a "Stopped" row).
     private func turnEnds(_ events: [Event]) -> [NoticeKind] {
         TimelineBuilder.drawn(TimelineBuilder.build(events)).compactMap { item in
             guard case .notice(let notice) = item.content,

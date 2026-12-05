@@ -22,17 +22,18 @@ struct Conversation: View {
     @Environment(\.openSession) private var openSession
     @Environment(RowMenu.self) private var rowMenu
     @State private var tail = Tail()
-    @State private var latest = Latest()
+    let latest: Latest
     @Environment(\.agentsShown) private var agentsShown
 
     var body: some View {
         let shown = model.shown(for: key)
         let store = AppearanceStore.shared
+        let rows = conversationItems(shown)
         ConversationTable(
             model: model, key: key,
             items: TimelineBuilder.withoutAnsweredMessageCards(
                 TimelineBuilder.withoutStartCalls(
-                    TimelineBuilder.withoutMailRows(TimelineBuilder.drawn(shown?.timeline ?? [], keepingMail: true))),
+                    TimelineBuilder.withoutMailRows(TimelineBuilder.drawn(rows, keepingMail: true))),
                 agent: model.shownSummary(for: key)?.agent),
             drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap,
             working: model.shownSummary(for: key).flatMap {
@@ -45,9 +46,8 @@ struct Conversation: View {
             metricsVersion: store.metricsVersion, agentsShown: agentsShown,
             isDark: store.activeIsDark, increasedContrast: store.effectiveIncreasedContrast)
             .overlay {
-                if shown?.timeline.isEmpty ?? true { NothingRecorded(model: model, key: key) }
+                if rows.isEmpty { NothingRecorded(model: model, key: key) }
             }
-            .overlay(alignment: .bottom) { LatestPill(latest: latest) }
             .onChange(of: model.isReadyToPage(key)) { _, ready in
                 if ready { tail.wake() }
             }
@@ -58,6 +58,25 @@ struct Conversation: View {
         #if DEBUG
             .modifier(ShownOut(model: model, key: key))
         #endif
+    }
+
+    private func conversationItems(_ shown: SessionState.Shown?) -> [TimelineItem] {
+        guard let shown else { return [] }
+        var items = shown.timeline
+        if let opening = shown.opening, opening.seq <= shown.drawnThrough, model.shownSummary(for: key)?.startedBy == nil,
+            !items.contains(where: { $0.id == opening.id })
+        {
+            items.insert(opening, at: items.firstIndex { $0.seq > opening.seq } ?? items.endIndex)
+        }
+        if let summary = model.shownSummary(for: key), summary.atLimit,
+            let last = items.last, case .notice(var notice) = last.content,
+            let message = notice.failureMessage, !message.isEmpty
+        {
+            notice.title = message
+            notice.detail = "\(summary.agent.productName) · \(Format.clock(last.date, now: last.date))"
+            items[items.count - 1] = TimelineItem(id: last.id, seq: last.seq, date: last.date, content: .notice(notice))
+        }
+        return items
     }
 
     /// The session's folder when it runs on this Mac, its computer's daemon being this Mac's (`Setup.localMachineID`):
@@ -84,18 +103,18 @@ struct Conversation: View {
 /// The way back to the conversation's end, as the iPhone's: at the column's foot while the reader is away from the
 /// end, "3 new ↓" or "Latest ↓" (Kit's words), raised off the rows by its shadow. Never drawn at the end, so it covers no
 /// last line; only its capsule takes a click. Shown and gone by a cut.
-private struct LatestPill: View {
+struct LatestPill: View {
     let latest: Latest
 
     var body: some View {
         if latest.away {
             Button { latest.jump() } label: {
-                HStack(spacing: Theme.size(6)) {
-                    Text(SessionWords.latest(new: latest.count)).font(Theme.ui(12.5, .medium))
-                    Image(systemName: "arrow.down").font(.system(size: Theme.size(10), weight: .semibold)).accessibilityHidden(true)
+                HStack(spacing: Theme.size(5)) {
+                    Text(SessionWords.latest(new: latest.count)).font(Theme.ui(12))
+                    Image(systemName: "arrow.down.circle").font(.system(size: Theme.size(10))).accessibilityHidden(true)
                 }
                 .foregroundStyle(Theme.text)
-                .padding(.horizontal, Theme.size(12))
+                .padding(.horizontal, Theme.size(10))
                 .frame(height: Theme.size(24))
                 .background(Theme.palette.latestPillFill, in: Capsule())
                 .overlay(Capsule().strokeBorder(Theme.cardBorder))
@@ -103,7 +122,6 @@ private struct LatestPill: View {
                 .contentShape(Capsule())
             }
             .buttonStyle(.hover(radius: Theme.size(12), over: true, id: "session.latest"))
-            .padding(.bottom, Theme.size(12))
             .accessibilityLabel(SessionWords.jumpToLatest)
             .accessibilityValue(SessionWords.latest(new: latest.count))
             .accessibilityIdentifier("session.latest")
@@ -214,7 +232,10 @@ struct ConversationRow: View {
                 } else if let startedBy = notice.startedBy {
                     StartedByLine(startedBy: startedBy)
                 } else if notice.kind == .sessionStart, let summary = model.shownSummary(for: key) {
-                    NoticeLine(start: notice, summary: summary)
+                    let shown = model.shown(for: key)
+                    let firstMessage = shown?.opening?.id == item.id
+                        && FleetStatusRule.status(summary: summary, shown: shown, reviewedSeq: 0) == .idle
+                    NoticeLine(start: notice, summary: summary, firstMessage: firstMessage)
                 } else {
                     NoticeLine(notice: notice)
                 }
@@ -228,8 +249,9 @@ struct ConversationRow: View {
 /// request itself is read and answered.
 private struct WaitingLine: View {
     var body: some View {
-        HStack(spacing: Theme.size(8)) {
+        HStack(spacing: Theme.size(7)) {
             Image(systemName: "arrow.down.circle").font(.system(size: Theme.size(11))).foregroundStyle(Theme.amber)
+                .frame(width: Theme.size(14))
                 .accessibilityHidden(true)
             Text("Waiting for you below").font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
         }
@@ -327,10 +349,29 @@ private struct ToolLine: View {
         if let openings { openings.tool.toggle() } else { ownOpen.toggle() }
     }
 
+    /// Codex supplies the parsed action beside the shell command. Keep a compound command whole.
+    private var action: (name: String, argument: String?) {
+        if tool.name == "command", tool.category == .read,
+            let actions = tool.input?["command_actions"]?.arrayValue, actions.count == 1,
+            let path = actions[0]["path"]?.stringValue, !path.isEmpty
+        {
+            return ("Read", path.displaySafe)
+        }
+        return (tool.name, tool.argument)
+    }
+
     /// How the call reads aloud: how it stands, the tool, what it was given and how long it took.
     private var spoken: String {
-        [tool.status.label, tool.name, tool.argument ?? "", tool.durationMS.map { Format.duration(ms: $0) } ?? ""]
+        [tool.status.label, action.name, action.argument ?? "", duration ?? ""]
             .filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    private var duration: String? {
+        guard let ms = tool.durationMS else { return nil }
+        if ms > 0 && ms < 100 { return "\(ms)ms" }
+        if ms >= 60_000 { return Format.duration(ms: ms) }
+        let seconds = Double(ms) / 1000
+        return seconds.formatted(.number.precision(.fractionLength(0...1))) + "s"
     }
 
     private func line(opens: Bool) -> some View {
@@ -342,15 +383,15 @@ private struct ToolLine: View {
                 // Hidden: a checkmark symbol in a button's label marks the button selected; the name carries the word.
                 .accessibilityHidden(true)
             // A long name keeps its end, the tool, in view.
-            Text(tool.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text2).fadingLine(start: true)
-            if let argument = tool.argument, !argument.isEmpty {
+            Text(action.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text2).fadingLine(start: true)
+            if let argument = action.argument, !argument.isEmpty {
                 // A command reads from its start; any other argument, a path most often, keeps its end in view.
-                Fading(start: !isCommandTool(tool.name)) {
+                Fading(start: !isCommandTool(action.name)) {
                     Text(argument.oneLine).font(Theme.mono(11.5)).foregroundStyle(Theme.text3)
                 }
             }
-            if let ms = tool.durationMS {
-                Text(Format.duration(ms: ms)).font(Theme.mono(11)).foregroundStyle(Theme.text3)
+            if let duration {
+                Text(duration).font(Theme.mono(11)).foregroundStyle(Theme.text3)
             }
             if opens {
                 Image(systemName: open ? "chevron.down" : "chevron.right")
@@ -370,95 +411,6 @@ private struct ToolLine: View {
         case .interrupted: "stop.circle"
         case .denied: "hand.raised"
         case .unresolved: "questionmark.circle"
-        }
-    }
-}
-
-/// Something the run reported about itself, quiet unless it went wrong; and the run's missed-events notice, where the
-/// Kit places it (`GapNotice.index(in:)`), as a warning whose Dismiss at the trailing edge lets it go
-/// (`AppModel.dismissGap`), as the iPhone's marker does.
-/// A folded run of calls (`ConversationRows`), as Orca draws one: its category's mark (a wrench for a mixed run), one
-/// sentence in the tool's quiet words ("Read 3 files, ran 2 commands, and edited 1 file"), what failed or was cut short
-/// after it, a check once every call finished well, and the chevron that turns down when it is open. While it ends a
-/// running turn its words are in the present tense, at the text's full colour and pulsing (not under Reduce Motion),
-/// with the latest call named after them. No duration: each call keeps its own, under it.
-struct ToolRunLine: View {
-    let toolRun: ConversationRows.ToolRun
-    let toggle: () -> Void
-    /// How far a run's calls are set in under it: their marks stand under its words.
-    static var inset: CGFloat { Theme.size(21) }
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dim = false
-
-    var body: some View {
-        let words = toolRun.words
-        Button(action: toggle) {
-            HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
-                Image(systemName: Self.mark(toolRun.tools)).font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
-                    .frame(width: Theme.size(14)).accessibilityHidden(true)
-                Text(words).font(Theme.ui(12.5)).foregroundStyle(toolRun.isLive ? Theme.text : Theme.text3)
-                    .fadingLines(2)
-                    .opacity(toolRun.isLive && dim ? 0.5 : 1)
-                    .layoutPriority(1)
-                if let marks {
-                    Text("· " + marks).font(Theme.ui(11)).monospacedDigit().foregroundStyle(Theme.text3).fixedSize()
-                }
-                if !toolRun.isLive, toolRun.succeeded {
-                    Image(systemName: "checkmark").font(.system(size: Theme.size(9), weight: .semibold)).foregroundStyle(Theme.text3)
-                        .accessibilityHidden(true)
-                }
-                if toolRun.isLive, let latest {
-                    Fading { Text(latest.oneLine).font(Theme.ui(11)).foregroundStyle(Theme.text3) }
-                }
-                Image(systemName: toolRun.isOpen ? "chevron.down" : "chevron.right")
-                    .font(.system(size: Theme.size(8.5), weight: .semibold)).foregroundStyle(Theme.text3).accessibilityHidden(true)
-                Spacer(minLength: 0)
-            }
-        }
-        .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: "session.run.\(toolRun.place)"))
-        .accessibilityLabel([words, marks].compactMap { $0 }.joined(separator: ", "))
-        .accessibilityIdentifier("session.run.\(toolRun.place)")
-        .accessibilityValue(toolRun.isOpen ? "open" : "closed")
-        .onAppear { pulse(toolRun.isLive) }
-        .onChange(of: toolRun.isLive) { _, live in pulse(live) }
-    }
-
-    /// "1 failed, 1 interrupted", or nil when nothing did.
-    private var marks: String? {
-        let parts = [toolRun.failed > 0 ? "\(toolRun.failed) failed" : nil, toolRun.interrupted > 0 ? "\(toolRun.interrupted) interrupted" : nil]
-            .compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: ", ")
-    }
-
-    /// The call the run is on, as its own row names it.
-    private var latest: String? {
-        guard let last = toolRun.tools.last else { return nil }
-        return [last.name, last.argument].compactMap { $0 }.joined(separator: " ")
-    }
-
-    private func pulse(_ live: Bool) {
-        guard live, !reduceMotion else {
-            dim = false
-            return
-        }
-        withAnimation(.easeInOut(duration: 1).repeatForever(autoreverses: true)) { dim = true }
-    }
-
-    /// The run's mark: its calls' one category's, or a wrench for a run of more than one.
-    static func mark(_ tools: [ToolItem]) -> String {
-        let categories = Set(tools.map(\.category))
-        guard categories.count == 1, let category = categories.first else { return "wrench.adjustable" }
-        switch category {
-        case .read: return "eye"
-        case .search: return "magnifyingglass"
-        case .list: return "folder"
-        case .command: return "terminal"
-        case .edit: return "pencil"
-        case .web: return "globe"
-        case .mcp: return "powerplug"
-        case .agent: return "person.crop.circle"
-        case .plan: return "checklist"
-        case .other: return "wrench.adjustable"
         }
     }
 }
@@ -497,8 +449,7 @@ struct NoticeLine: View {
     var dismiss: (() -> Void)? = nil
     /// A turn the person stopped: its row takes the stopped call's own mark, as the iPhone's does.
     var stopped = false
-    /// A session's start: its row takes the agent's mark.
-    var agent: AgentKind? = nil
+    var firstMessage = false
 
     init(notice: NoticeItem) {
         severity = notice.severity
@@ -508,11 +459,16 @@ struct NoticeLine: View {
     }
 
     /// A session's start on one line, as the composer names its agent and model (`SessionWords.started`).
-    init(start notice: NoticeItem, summary: SessionSummary) {
+    init(start notice: NoticeItem, summary: SessionSummary, firstMessage: Bool) {
         severity = notice.severity
-        title = SessionWords.started(notice, summary: summary)
+        self.firstMessage = firstMessage && notice.title == SessionWords.sessionStarted
+        var start = notice
+        if self.firstMessage, !summary.sessionUID.isEmpty, summary.sessionID != summary.sessionUID {
+            start.title = "Session started at the computer"
+        }
+        let mainFolder = self.firstMessage && summary.repo?.mainPath == summary.cwd
+        title = SessionWords.started(start, summary: summary) + (mainFolder ? " · in the main folder" : "")
         detail = nil
-        agent = summary.agent
     }
 
     init(gap: GapNotice, dismiss: @escaping () -> Void) {
@@ -524,18 +480,12 @@ struct NoticeLine: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
-            Group {
-                if let agent {
-                    AgentIcon(agent, size: Theme.size(11))
-                } else {
-                    Image(
-                        systemName: stopped
-                            ? "stop.circle"
-                            : severity == .failure || severity == .warning ? "exclamationmark.circle" : "info.circle"
-                    )
-                    .font(.system(size: Theme.size(11)))
-                }
-            }
+            Image(
+                systemName: stopped
+                    ? "stop.circle"
+                    : severity == .failure || severity == .warning ? "exclamationmark.circle" : "info.circle"
+            )
+            .font(.system(size: Theme.size(11)))
             .foregroundStyle(severity == .failure ? Theme.red : severity == .warning ? Theme.amber : Theme.text3)
             // The tool line's mark width: a notice's words and a tool's name start on one edge.
             .frame(width: Theme.size(14))
@@ -543,6 +493,11 @@ struct NoticeLine: View {
             VStack(alignment: .leading, spacing: Theme.size(3)) {
                 Text(title).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
                     .fixedSize(horizontal: false, vertical: true)
+                if firstMessage {
+                    Text("Waiting for your first message. Its title names the session.")
+                        .font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                        .padding(.top, Theme.size(11))
+                }
                 if let detail, !detail.isEmpty {
                     Text(detail).font(Theme.ui(12)).foregroundStyle(Theme.text3).textSelection(.enabled)
                 }

@@ -51,6 +51,14 @@ final class MessageCardTests: XCTestCase {
             ])
     }
 
+    func testTheWaitingLineUsesOnlyVerifiedCodeConnectToolPurposes() throws {
+        XCTAssertEqual(HomeLine.asks(try card("mcp_codeconnect_msg_read", .object([:])), agent: .antigravity), "Asks to read a message")
+        XCTAssertEqual(HomeLine.asks(try codex("msg_sessions"), agent: .codex), "Asks to list sessions")
+        XCTAssertEqual(HomeLine.asks(try codex("msg_unknown"), agent: .codex), "Asks to use a CodeConnect tool")
+        let unverified = try card("mcp__codeconnect__msg_read", .object([:]), hash: "")
+        XCTAssertEqual(HomeLine.asks(unverified, agent: .claude), "Asks to use a tool")
+    }
+
     func testOtherCardsKeepTheirHeading() throws {
         let read = try card("mcp__codeconnect__msg_read", .object([:]))
         let cases: [(String, ApprovalCard, AgentKind?, String)] = try [

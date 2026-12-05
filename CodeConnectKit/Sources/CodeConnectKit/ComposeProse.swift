@@ -156,13 +156,9 @@ extension AppModel {
     /// this one slot, where the reader is looking after they act.
     public func outcomeNote(for key: String, lastSend: ComposeAttempt?) -> ComposeProse.Note? {
         let summary = shownSummary(for: key)
-        // **A Stop's outcome shows for any agent that can be stopped** — a Codex
-        // run or a hosted Claude run — because the reader is looking at this slot
-        // right after they tapped Stop. It used to sit behind `isCodex`, so a
-        // Claude Stop executed but its answer never appeared here.
         let stop = codexStop(for: key)
         if case .settled(let result) = stop {
-            return ComposeProse.note(CodexProse.interrupt(result, agent: summary?.agent ?? .codex))
+            return CodexProse.interrupt(result).map(ComposeProse.note)
         }
         if case .notSent(let reason) = stop {
             return ComposeProse.Note(text: reason, tone: .warning, icon: "warning-circle-fill")

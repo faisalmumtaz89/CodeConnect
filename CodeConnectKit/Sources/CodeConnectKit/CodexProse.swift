@@ -208,21 +208,11 @@ public enum CodexProse {
 
     // MARK: What became of a stop
 
-    /// The four `InterruptResult` arms. **Refusals verbatim** — a daemon
-    /// sentence is the only thing on this screen that knows which of eleven
-    /// conditions failed, and paraphrasing it would throw that away.
-    public static func interrupt(_ result: InterruptResult, agent: AgentKind) -> Banner {
+    /// A confirmed stop is recorded in the timeline. Only a refusal or an uncertain result needs a composer note.
+    public static func interrupt(_ result: InterruptResult) -> Banner? {
         switch result {
-        case .aborted:
-            return Banner(
-                title: "Stopped",
-                message: "\(agent.displayName) stopped the turn.",
-                icon: "stop-circle-fill", tone: .success)
-        case .duplicate:
-            return Banner(
-                title: "Already stopped",
-                message: "This exact request already did that. The turn was not stopped twice.",
-                icon: "copy", tone: .info)
+        case .aborted, .duplicate:
+            return nil
         // **The title must not restate the sentence.** It read "Nothing was
         // sent" over a daemon sentence that itself ends `…; nothing was sent` —
         // the clause twice, with a full stop running into a lowercase seam.

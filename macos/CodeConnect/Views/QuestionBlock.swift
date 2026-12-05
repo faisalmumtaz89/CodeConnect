@@ -52,7 +52,8 @@ struct QuestionBlock: View {
                     ScrollView {
                         asked
                             .padding(.horizontal, Theme.size(28))
-                            .padding(.vertical, Theme.size(14))
+                            .padding(.top, Theme.size(14))
+                            .padding(.bottom, Theme.size(7))
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { askedHeight = $0 }
                     }
                     .scrollBounceBehavior(.basedOnSize)
@@ -89,7 +90,7 @@ struct QuestionBlock: View {
     /// What the agent asks: each question with its choices while it can be answered here; once it can't, what was
     /// asked and, when known, what was answered. Then what became of it.
     private var asked: some View {
-        VStack(alignment: .leading, spacing: Theme.size(14)) {
+        VStack(alignment: .leading, spacing: Theme.size(10)) {
             HStack(spacing: Theme.size(8)) {
                 if status.isAnswerable { StateIcon(status: .blocked) }
                 Text(QuestionCard.heading(agent: agent, count: questions.questions.count))
@@ -130,37 +131,39 @@ struct QuestionBlock: View {
                 Text(header.uppercased()).font(Theme.ui(10.5, .semibold)).foregroundStyle(Theme.text3)
             }
             Text(question.text).font(Theme.ui(13)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
-            ForEach(Array(question.options.enumerated()), id: \.offset) { option, choice in
-                let order = entry.selected.firstIndex(of: option)
-                Button { draft.tap(option: option, of: index, in: questions) } label: {
-                    ChoiceLabel(
-                        chosen: order != nil, multi: question.multiSelect, label: choice.label,
-                        detail: choice.description, order: question.multiSelect ? order.map { $0 + 1 } : nil)
+            VStack(alignment: .leading, spacing: Theme.size(2)) {
+                ForEach(Array(question.options.enumerated()), id: \.offset) { option, choice in
+                    let order = entry.selected.firstIndex(of: option)
+                    Button { draft.tap(option: option, of: index, in: questions) } label: {
+                        ChoiceLabel(
+                            chosen: order != nil, multi: question.multiSelect, label: choice.label,
+                            detail: choice.description, order: question.multiSelect ? order.map { $0 + 1 } : nil)
+                    }
+                    .buttonStyle(.hover(choosable: question.multiSelect || order == nil, id: "\(id).q\(index).option.\(option)"))
+                    .disabled(!editable)
+                    .accessibilityIdentifier("\(id).q\(index).option.\(option)")
+                    .accessibilityAddTraits(order != nil ? .isSelected : [])
+                    if order != nil, let preview = choice.preview {
+                        Text(preview).font(Theme.mono(11.5)).foregroundStyle(Theme.text2).textSelection(.enabled)
+                            .padding(Theme.size(10))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
+                    }
                 }
-                .buttonStyle(.hover(choosable: question.multiSelect || order == nil, id: "\(id).q\(index).option.\(option)"))
-                .disabled(!editable)
-                .accessibilityIdentifier("\(id).q\(index).option.\(option)")
-                .accessibilityAddTraits(order != nil ? .isSelected : [])
-                if order != nil, let preview = choice.preview {
-                    Text(preview).font(Theme.mono(11.5)).foregroundStyle(Theme.text2).textSelection(.enabled)
-                        .padding(Theme.size(10))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
-                }
-            }
-            if question.takesOther {
-                Button { draft.tapOther(of: index, in: questions) } label: {
-                    ChoiceLabel(chosen: entry.otherChosen, multi: question.multiSelect, label: QuestionWords.other, detail: nil, order: nil)
-                }
-                .buttonStyle(.hover(choosable: question.multiSelect || !entry.otherChosen, id: "\(id).q\(index).other"))
-                .disabled(!editable)
-                .accessibilityIdentifier("\(id).q\(index).other")
-                .accessibilityAddTraits(entry.otherChosen ? .isSelected : [])
-                if entry.otherChosen {
-                    field(
-                        QuestionWords.typeYourAnswer,
-                        text: Binding { draft.entries[index].otherText } set: { draft.entries[index].otherText = $0 },
-                        id: "\(id).q\(index).other.text")
+                if question.takesOther {
+                    Button { draft.tapOther(of: index, in: questions) } label: {
+                        ChoiceLabel(chosen: entry.otherChosen, multi: question.multiSelect, label: QuestionWords.other, detail: nil, order: nil)
+                    }
+                    .buttonStyle(.hover(choosable: question.multiSelect || !entry.otherChosen, id: "\(id).q\(index).other"))
+                    .disabled(!editable)
+                    .accessibilityIdentifier("\(id).q\(index).other")
+                    .accessibilityAddTraits(entry.otherChosen ? .isSelected : [])
+                    if entry.otherChosen {
+                        field(
+                            QuestionWords.typeYourAnswer,
+                            text: Binding { draft.entries[index].otherText } set: { draft.entries[index].otherText = $0 },
+                            id: "\(id).q\(index).other.text")
+                    }
                 }
             }
             if question.takesNotes, !notesInBox {
@@ -226,7 +229,7 @@ struct QuestionBlock: View {
 
     /// The box's field, for a one-question card's note, in the reply field's type.
     private var notesField: some View {
-        let prompt = QuestionWords.notesPrompt(agent?.displayName ?? "the agent")
+        let prompt = "Add a note for \(agent?.displayName ?? "the agent") (optional)"
         return TextField(
             "", text: Binding { draft.entries[0].notes } set: { draft.entries[0].notes = $0 },
             prompt: Text(prompt).foregroundStyle(Theme.text3), axis: .vertical
@@ -234,6 +237,7 @@ struct QuestionBlock: View {
             .textFieldStyle(.plain)
             .font(Theme.ui(15))
             .lineSpacing(InputBoxLayout.lineSpacing)
+            .frame(minHeight: Theme.size(22), alignment: .leading)
             .foregroundStyle(Theme.text)
             .lineLimit(1...5)
             .disabled(!editable)
@@ -262,19 +266,34 @@ private struct ChoiceLabel: View {
     let order: Int?
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.size(8)) {
-            Image(systemName: multi ? (chosen ? "checkmark.square.fill" : "square") : (chosen ? "largecircle.fill.circle" : "circle"))
-                .font(.system(size: Theme.size(12)))
-                .foregroundStyle(chosen ? Theme.text : Theme.text3)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: Theme.size(2)) {
-                Text(label).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
-                if let detail { Text(detail).font(Theme.ui(11.5)).foregroundStyle(Theme.text3) }
+        HStack(spacing: Theme.size(10)) {
+            Group {
+                if multi {
+                    Image(systemName: chosen ? "checkmark.square.fill" : "square")
+                        .font(.system(size: Theme.size(13)))
+                } else {
+                    Circle().strokeBorder(lineWidth: Theme.size(1.5))
+                        .overlay { if chosen { Circle().frame(width: Theme.size(6), height: Theme.size(6)) } }
+                }
+            }
+            .frame(width: Theme.size(13), height: Theme.size(13))
+            .foregroundStyle(chosen ? Theme.text : Theme.text3)
+            .accessibilityHidden(true)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.size(10)) { words }
+                    .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: Theme.size(2)) { words }
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
             if let order { Text(verbatim: "\(order)").font(Theme.mono(11)).foregroundStyle(Theme.text3) }
         }
         .padding(.horizontal, Theme.size(8))
-        .padding(.vertical, Theme.size(5))
+        .padding(.vertical, Theme.size(7))
+    }
+
+    @ViewBuilder private var words: some View {
+        Text(label).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
+        if let detail { Text(detail).font(Theme.ui(12)).foregroundStyle(Theme.text3) }
     }
 }

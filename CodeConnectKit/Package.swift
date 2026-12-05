@@ -12,7 +12,8 @@ let package = Package(
             name: "CodeConnectKit",
             resources: [.process("Resources")],
             swiftSettings: [.enableUpcomingFeature("StrictConcurrency")]
-        )
+        ),
+        .testTarget(name: "CodeConnectKitTests", dependencies: ["CodeConnectKit"])
     ],
     swiftLanguageModes: [.v5]
 )

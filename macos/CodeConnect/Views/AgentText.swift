@@ -7,14 +7,19 @@ import SwiftUI
 struct Prose: View {
     let text: String
     let isInterrupted: Bool
+    var lineHeight: LineHeight = .reply
     /// The session's folder when it runs on this Mac (`replyFolder`): file links open from there.
     @Environment(\.replyFolder) private var folder
 
+    enum LineHeight: CGFloat {
+        case reply = 1.55
+        case message = 1.45
+    }
+
     /// The longest a line of prose runs (about 85 characters), so a wide pane still reads as a column. Tables and code
     /// take the pane.
-    static var measure: CGFloat { Theme.size(680) }
+    static var measure: CGFloat { Theme.size(640) }
     static let size = CGFloat(TypographyPreferences.defaultReadingSize)
-    static var leading: CGFloat { Theme.size(5) }
     /// Between blocks: paragraphs, a heading and what follows it, a list, a table, a code block.
     static var gap: CGFloat { Theme.size(14) }
 
@@ -50,7 +55,8 @@ struct Prose: View {
             ForEach(Array(Flow.of(AgentProse.segments(text)).enumerated()), id: \.offset) { _, flow in
                 switch flow {
                 case .words(let segments):
-                    ReplyText(string: Self.flow(segments, fileLinks: folder != nil), folder: folder)
+                    let words = Self.flow(segments, fileLinks: folder != nil, lineHeight: lineHeight)
+                    ReplyText(string: words, folder: folder)
                         .frame(maxWidth: Self.measure, alignment: .leading)
                 case .code(let code):
                     CodeBlock(text: code)
@@ -65,54 +71,59 @@ struct Prose: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// One flow's words as AppKit sets them: prose at the reading size and leading; a heading semibold, a step larger,
-    /// with a little room above; a list item as its marker, a tab and its words, hanging clear of the marker and one
-    /// step in per level; `gap` after each block and 5 between list items.
+    /// Each paragraph has a full line box, including its last line. Adjacent blocks share the larger margin.
     @MainActor
-    static func flow(_ segments: [AgentProse.Segment], fileLinks: Bool) -> NSAttributedString {
+    static func flow(
+        _ segments: [AgentProse.Segment], fileLinks: Bool, lineHeight: LineHeight = .reply
+    ) -> NSAttributedString {
         let out = NSMutableAttributedString()
-        func paragraph(_ build: (NSMutableParagraphStyle) -> Void) -> NSParagraphStyle {
-            let style = NSMutableParagraphStyle()
-            style.lineSpacing = leading
-            build(style)
-            return style
+        var previousBottom: CGFloat = 0
+        let layout = NSLayoutManager()
+        func add(_ words: NSAttributedString, face: NSFont, style: NSMutableParagraphStyle,
+                 top: CGFloat = 0, bottom: CGFloat = 0) {
+            guard words.length > 0 else { return }
+            if out.length > 0 {
+                out.append(NSAttributedString(string: "\n", attributes: [.font: face]))
+            }
+            let line = NSMutableAttributedString(attributedString: words)
+            let range = NSRange(location: 0, length: line.length)
+            style.minimumLineHeight = face.pointSize * lineHeight.rawValue
+            line.addAttribute(.paragraphStyle, value: style.copy(), range: range)
+            // TextKit adds leading above the baseline. Share it between the two sides of the glyphs.
+            let lift = max(0, style.minimumLineHeight - layout.defaultLineHeight(for: face)) / 2
+            line.addAttribute(.baselineOffset, value: lift, range: range)
+            let before = max(previousBottom, top)
+            if before > 0 {
+                style.paragraphSpacingBefore = Theme.size(before)
+                let first = (line.string as NSString).paragraphRange(for: NSRange(location: 0, length: 0))
+                line.addAttribute(.paragraphStyle, value: style.copy(), range: first)
+            }
+            out.append(line)
+            previousBottom = bottom
         }
-        func add(_ words: NSAttributedString, _ style: NSParagraphStyle) {
-            // The break carries a face too, or the text view gives it one and no longer equals what it was given.
-            if out.length > 0 { out.append(NSAttributedString(string: "\n", attributes: [.font: font(size)])) }
-            let range = NSRange(location: out.length, length: words.length)
-            out.append(words)
-            out.addAttribute(.paragraphStyle, value: style, range: range)
-        }
-        for (index, segment) in segments.enumerated() {
-            let after: CGFloat = index == segments.count - 1 ? 0 : Theme.size(8)
+        for segment in segments {
             switch segment {
             case .prose(let words):
-                add(inline(trimmingBlankEdges(words), size: size, fileLinks: fileLinks), paragraph { _ in })
-                out.addAttribute(
-                    .paragraphStyle, value: paragraph { $0.paragraphSpacing = after },
-                    range: (out.string as NSString).paragraphRange(for: NSRange(location: out.length - 1, length: 0)))
+                let paragraphs = trimmingBlankEdges(words).split(separator: /\n(?:[ \t]*\n)+/)
+                for (index, words) in paragraphs.enumerated() {
+                    add(inline(String(words), size: size, fileLinks: fileLinks), face: font(size),
+                        style: NSMutableParagraphStyle(), top: index == 0 ? 0 : 8)
+                }
             case .heading(let words):
-                add(
-                    inline(words, size: 14, weight: .semibold, fileLinks: fileLinks),
-                    paragraph {
-                        $0.paragraphSpacingBefore = 4
-                        $0.paragraphSpacing = after
-                    })
+                add(inline(words, size: 14, weight: .semibold, fileLinks: fileLinks), face: font(14, .semibold),
+                    style: NSMutableParagraphStyle(), top: 4, bottom: 2)
             case .list(let list):
-                for (number, item) in list.items.enumerated() {
-                    let indent = CGFloat(item.depth) * Theme.size(20), words = indent + Theme.size(22)
+                for item in list.items {
+                    let indent = CGFloat(item.depth) * Theme.size(18)
                     let marker = item.glyph ?? (item.marker == .task(done: true) ? "☑" : "☐")
                     let line = NSMutableAttributedString(
-                        string: marker + "\t",
-                        attributes: [.font: font(size), .foregroundColor: NSColor(Theme.text3)])
+                        string: marker + "\t", attributes: [.font: font(size), .foregroundColor: NSColor(Theme.text3)])
                     line.append(inline(item.text, size: size, fileLinks: fileLinks))
-                    add(line, paragraph {
-                        $0.firstLineHeadIndent = indent
-                        $0.headIndent = words
-                        $0.tabStops = [NSTextTab(textAlignment: .left, location: words)]
-                        $0.paragraphSpacing = number == list.items.count - 1 ? after : 5
-                    })
+                    let style = NSMutableParagraphStyle()
+                    style.firstLineHeadIndent = indent
+                    style.headIndent = indent + Theme.size(18)
+                    style.tabStops = [NSTextTab(textAlignment: .left, location: style.headIndent)]
+                    add(line, face: font(size), style: style, top: 3, bottom: 3)
                 }
             case .code, .table:
                 break
@@ -135,12 +146,21 @@ struct Prose: View {
     ) -> NSAttributedString {
         let string = AgentProse.inline(words, fileLinks: fileLinks)
         let out = NSMutableAttributedString()
+        var previousWasCode = false
+        func padEnd() {
+            guard out.length > 0 else { return }
+            let last = (out.string as NSString).rangeOfComposedCharacterSequence(at: out.length - 1)
+            out.addAttribute(.kern, value: Theme.size(3), range: last)
+        }
         for run in string.runs {
             let intent = run.inlinePresentationIntent ?? []
             var face = font(size, intent.contains(.stronglyEmphasized) ? .semibold : weight)
             if intent.contains(.emphasized) { face = NSFontManager.shared.convert(face, toHaveTrait: .italicFontMask) }
             var attributes: [NSAttributedString.Key: Any] = [.font: face, .foregroundColor: NSColor(Theme.text)]
-            if intent.contains(.code) {
+            let isCode = intent.contains(.code)
+            if isCode != previousWasCode { padEnd() }
+            previousWasCode = isCode
+            if isCode {
                 attributes[.font] = Theme.monoFont(max(9, size - 1.5 + Theme.typography.codeDelta))
                 attributes[.backgroundColor] = NSColor(Theme.codeGround)
             }
@@ -148,6 +168,7 @@ struct Prose: View {
             if let link = run.link { attributes[.link] = link }
             out.append(NSAttributedString(string: String(string[run.range].characters), attributes: attributes))
         }
+        if previousWasCode { padEnd() }
         return out
     }
 

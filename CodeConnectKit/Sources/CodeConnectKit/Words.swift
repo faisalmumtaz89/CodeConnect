@@ -253,6 +253,7 @@ public enum SessionWords {
     }
 
     public static func replyPrompt(_ agent: String) -> String { "Reply to \(agent)" }
+    public static let sessionStarted = "Session started"
     /// A session's start (`NoticeItem` of kind `.sessionStart`) on one line, as the composer names its agent and model
     /// (51): "Session started · Claude Code · Opus 5.5". The model is the one the agent started on, named by the entry
     /// that runs it (`RunSettings.modelName`), else by the label ccd names it by while it is still the session's, else as
@@ -334,12 +335,9 @@ public enum CardWords {
     }
     /// The card's heading, naming a message card's step rather than its tool.
     public static func asks(_ agent: String, card: ApprovalCard, kind: AgentKind?) -> String {
-        switch MessageCard.step(card: card, agent: kind) {
-        case .send: "\(agent) asks to send a message"
-        case .read: "\(agent) asks to read a message"
+        if let step = MessageCard.step(card: card, agent: kind) { return "\(agent) asks to \(step.purpose)" }
         // A card named by its own command (agy titles a command card so) says the act, as a Codex command card does.
-        case nil: asks(agent, card.isNamedByItsCommand ? "command" : card.toolName)
-        }
+        return asks(agent, card.isNamedByItsCommand ? "command" : card.toolName)
     }
     public static let cantBeVerified = "Can’t be verified"
     public static let allow = "Allow"
@@ -442,6 +440,7 @@ public enum StartAskWords {
     }
     /// A tool call as an act, or as the ask to act.
     static func act(_ activity: FleetActivity, asking: Bool) -> String {
+        if asking, let purpose = activity.waitingPurpose { return "asks to \(purpose)" }
         guard let argument = activity.argument?.oneLine, !argument.isEmpty else { return activity.tool }
         switch activity.tool {
         case "Bash", "command":

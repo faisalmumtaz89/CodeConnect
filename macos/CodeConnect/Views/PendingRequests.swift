@@ -25,7 +25,8 @@ struct PendingRequests: View {
             // On the conversation's column, as the card under it. An ask to start sessions is read in the conversation,
             // and its box stands where the reply box does, with no rule over it.
             if !RequestBlock.asksToStart(first) {
-                Rectangle().fill(Theme.hairline).frame(height: 1).onConversationColumn()
+                Rectangle().fill(Theme.hairline).frame(height: 1)
+                    .padding(.horizontal, Theme.size(4)).onConversationColumn()
             }
             RequestBlock(approval: first, model: model)
                 // A request of its own: the next one starts with its own read gate and an empty reason.

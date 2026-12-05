@@ -61,6 +61,8 @@ public struct MacColumnLayout: Sendable, Equatable {
     public private(set) var pane: CGFloat
     /// The reader follows the newest rows: `apply` keeps the column at its end.
     public private(set) var following = false
+    /// Blank space above a short conversation when the reader chose a row. Keep it while new rows land below.
+    public private(set) var heldSpace: CGFloat = 0
 
     public init(rows: [Row], origin: CGFloat, pane: CGFloat) {
         self.rows = rows
@@ -71,12 +73,12 @@ public struct MacColumnLayout: Sendable, Equatable {
     }
 
     /// The column's height: its rows' heights summed.
-    public var height: CGFloat { rows.reduce(0) { $0 + $1.height } }
+    public var height: CGFloat { rows.reduce(heldSpace) { $0 + $1.height } }
 
     public var isAtEnd: Bool { height - (origin + pane) <= Self.endSlack }
 
     public func minY(of place: String) -> CGFloat? {
-        var y: CGFloat = 0
+        var y = heldSpace
         for row in rows {
             if row.place == place { return y }
             y += row.height
@@ -99,6 +101,7 @@ public struct MacColumnLayout: Sendable, Equatable {
     /// The reader opened a row to read it (a tool's output, a card's full input or all its files): their row is kept
     /// as it grows, and rows landing below do not pull them down.
     public mutating func left() {
+        heldSpace += max(0, pane - height)
         following = false
     }
 
@@ -115,6 +118,7 @@ public struct MacColumnLayout: Sendable, Equatable {
                 change.heights[row.place].map { Row(place: row.place, height: $0, isTimeline: row.isTimeline) } ?? row
             }
         }
+        if following || anchor == nil { heldSpace = 0 }
         rows = next
         if let newPane = change.pane { pane = newPane }
         if let anchor, let newMinY = minY(of: anchor.place) {
@@ -129,7 +133,7 @@ public struct MacColumnLayout: Sendable, Equatable {
     /// The first timeline row on screen (its foot below the pane's top, its top above the pane's foot) whose place
     /// `kept` keeps; any, when the change keeps every row. With none kept, the first renamed one, by its new place.
     private func firstOnScreen(keptBy kept: Set<String>?, renamed: [String: String] = [:]) -> (place: String, minY: CGFloat)? {
-        var y: CGFloat = 0
+        var y = heldSpace
         var moved: (place: String, minY: CGFloat)?
         for row in rows {
             defer { y += row.height }
