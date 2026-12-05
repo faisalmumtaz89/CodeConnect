@@ -135,7 +135,7 @@ struct SessionPane: View {
     }
 
     /// The changes panel's width, beside the conversation.
-    static var panelWidth: CGFloat { Theme.size(480) }
+    static var panelWidth: CGFloat { Theme.size(480) - 1 }
 
     /// The changes stand in the conversation's place: the pane can't hold the conversation's column and the panel side
     /// by side. Before the pane has a width, they stand beside it: its first frame on a wide window draws both.

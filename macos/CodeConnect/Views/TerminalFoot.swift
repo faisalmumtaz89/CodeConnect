@@ -16,7 +16,7 @@ struct TerminalFoot: View {
     static var openHeight: CGFloat { Theme.size(300) }
 
     var body: some View {
-        if shown {
+        if Self.shown(row: row, model: model) {
             let open = shells.open.contains(row.summary.sessionUID)
             VStack(spacing: 0) {
                 Bar(row: row, model: model, open: open, offline: offline) { shells.toggle(row.summary.sessionUID) }
@@ -54,7 +54,7 @@ struct TerminalFoot: View {
 
     /// A run that has ended has no shell; a run an account switch moved has not ended. A computer known not to serve
     /// shells shows none; one not heard from yet still shows the bar, so being offline is said.
-    private var shown: Bool {
+    static func shown(row: FleetRow, model: AppModel) -> Bool {
         let ended =
             (row.summary.lifecycle == .exited || row.summary.lifecycle == .failed)
             && row.summary.switching != .moved

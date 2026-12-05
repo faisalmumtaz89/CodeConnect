@@ -2,7 +2,7 @@ import CodeConnectKit
 import SwiftUI
 
 /// One file's diff as Kit parses it (`UnifiedDiff.FileDiff`): its path and what happened to it, its lines added and
-/// removed, then each hunk with added lines on green and removed ones on red, every line numbered old and new. Unchanged stretches Kit folds are one
+/// removed, then each hunk with added lines on green and removed ones on red, with old and new line numbers in approval cards. Unchanged stretches Kit folds are one
 /// line saying how many, which a click opens; this file's opened stretches stay open while it is shown, as the iPhone's
 /// do. In a run's Changes tab each hunk's header carries the hunk's acts (`HunkActions`), as the iPhone's does. What it draws and speaks from the diff is `displaySafe`: a file's name, lines and hunk headers
 /// come from the repository, and the characters that reorder a line would draw different code from what the bytes say.
@@ -18,6 +18,8 @@ struct FileDiffView: View {
     /// Whether its lines show, where the list it stands in can fold it to its header (a run's Changes panel); with
     /// none, they always show (an approval card's diff).
     var expanded: Binding<Bool>?
+    /// The daemon’s full file counts, including changes outside the captured patch.
+    var listed: ChangedFile?
     /// The folded stretches opened here, by hunk and segment.
     @State private var opened: Set<String> = []
     /// What the hunks can do here: a run's Changes tab gives them; an approval card's diff has none.
@@ -93,13 +95,15 @@ struct FileDiffView: View {
         HStack(spacing: Theme.size(6)) {
             PanelGlyph(mark, size: mark == "doc" ? 11 : 8).foregroundStyle(Theme.text3).accessibilityHidden(true)
             Text((path ?? file.displayPath).displaySafe).font(Theme.mono(11.5)).fadingLine(start: true)
-            Text((status ?? file.status).label).font(Theme.ui(11)).foregroundStyle(Theme.text3)
+            if expanded == nil || (status ?? file.status) != .modified {
+                Text((status ?? file.status).label).font(Theme.ui(11)).foregroundStyle(Theme.text3)
+            }
             Spacer(minLength: Theme.size(8))
-            LineDelta(added: UInt64(file.additions), removed: UInt64(file.deletions))
+            LineDelta(added: listed?.added ?? UInt64(file.additions), removed: listed?.removed ?? UInt64(file.deletions))
         }
         .foregroundStyle(Theme.text2)
         .padding(.horizontal, Theme.size(12))
-        .frame(height: Theme.size(30))
+        .frame(height: Theme.size(expanded == nil ? 30 : 33))
     }
 
     private var lines: some View {
@@ -107,13 +111,13 @@ struct FileDiffView: View {
             ForEach(rows) { row in
                 switch row {
                 case .header(let hunk, _): header(hunk)
-                case .line(let line, _): DiffLine(line: line)
+                case .line(let line, _): DiffLine(line: line, numbered: expanded == nil)
                 case .folded(let count, let fold, _): foldedRow(count: count, fold: fold)
                 case .note(let text, _): quiet(text, mono: false)
                 }
             }
         }
-        .padding(.vertical, Theme.size(6))
+        .padding(.vertical, expanded == nil ? Theme.size(6) : 0)
         .textSelection(.enabled)
     }
 
@@ -157,18 +161,23 @@ struct FileDiffView: View {
 
 private struct DiffLine: View {
     let line: UnifiedDiff.Line
+    let numbered: Bool
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.size(8)) {
+        HStack(alignment: .firstTextBaseline, spacing: numbered ? Theme.size(8) : 0) {
             // A line number is a coordinate to look up, not a fact to read: the dimmest text, a point under the code.
-            Text(numbers).font(Theme.code(11).monospacedDigit()).foregroundStyle(Theme.text3).accessibilityHidden(true)
-            Text(mark).foregroundStyle(color).frame(width: Theme.size(8), alignment: .leading).accessibilityHidden(true)
-            Text(shown.isEmpty ? " " : shown).foregroundStyle(color)
+            if numbered {
+                Text(numbers).font(Theme.code(11).monospacedDigit()).foregroundStyle(Theme.text3).accessibilityHidden(true)
+            }
+            Text(mark).foregroundStyle(color).frame(width: Theme.size(numbered ? 8 : 26), alignment: numbered ? .leading : .center).accessibilityHidden(true)
+            Text(verbatim: shown.isEmpty ? " " : shown).foregroundStyle(color)
+                .lineSpacing(numbered ? 0 : Theme.size(5))
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .font(Theme.code(12))
-        .padding(.horizontal, Theme.size(12))
-        .padding(.vertical, Theme.size(1.5))
+        .font(Theme.code(numbered ? 12 : 11.5))
+        .padding(.leading, numbered ? Theme.size(12) : 0)
+        .padding(.trailing, Theme.size(numbered ? 12 : 10))
+        .padding(.vertical, Theme.size(numbered ? 1.5 : 2.5))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(background, in: Rectangle())
         .accessibilityElement(children: .ignore)
