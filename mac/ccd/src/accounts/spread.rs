@@ -11,6 +11,10 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
 
+const RECORD_LIMIT: &str = "INSERT INTO exhausted_accounts(agent,account_id,minutes,model_group,expires,hit_at)
+        VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(agent,account_id,minutes,model_group) DO UPDATE SET
+        expires=coalesce(max(expires,excluded.expires),excluded.expires,expires), hit_at=excluded.hit_at";
+
 fn rows(conn: &Connection, prefs: &mut AccountSettings) -> Result<()> {
     let mut query =
         conn.prepare("SELECT id FROM accounts WHERE agent=?1 ORDER BY created_at,id")?;
@@ -39,6 +43,40 @@ fn saved(conn: &Connection, agent: &AgentKind) -> Result<Option<AccountSettings>
         )
         .optional()?;
     Ok(json.map(|s| serde_json::from_str(&s)).transpose()?)
+}
+
+pub(crate) enum ResumeHome {
+    Use(Option<AccountEnv>),
+    Choose,
+}
+
+/// Keep the assigned home when it still exists. Only a removed row needs a model lookup and placement.
+pub(crate) async fn spread_home(
+    daemon: &Arc<Daemon>,
+    root: &Path,
+    agent: &AgentKind,
+    uid: &str,
+    model: impl std::future::Future<Output = Result<Option<String>>>,
+) -> Result<Option<AccountEnv>> {
+    match daemon
+        .db
+        .resume_home(root.to_owned(), agent.clone(), uid.to_owned())
+        .await?
+    {
+        ResumeHome::Use(home) => Ok(home),
+        ResumeHome::Choose => {
+            let environment = crate::start_session::phone_environment();
+            choose(
+                daemon,
+                root,
+                agent,
+                model.await?.as_deref(),
+                &environment,
+                None,
+            )
+            .await
+        }
+    }
 }
 
 impl Store {
@@ -94,12 +132,12 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn spread_home(
+    pub(crate) fn resume_home(
         &self,
         root: &Path,
         agent: &AgentKind,
         uid: &str,
-    ) -> Result<Option<AccountEnv>> {
+    ) -> Result<ResumeHome> {
         let dest: Option<(Option<String>, Option<String>)> = self
             .read()
             .query_row(
@@ -112,18 +150,23 @@ impl Store {
             Some((Some(id), Some(slot))) => {
                 ensure!(self.read().query_row("SELECT EXISTS(SELECT 1 FROM accounts WHERE agent=?1 AND id=?2 AND slot_id=?3)",
                     (agent.as_str(), &id, &slot), |r| r.get::<_,bool>(0))?, "The destination account has changed.");
-                Ok(AccountEnv::for_slot(root, agent.as_str(), &id, &slot)?)
+                Ok(ResumeHome::Use(AccountEnv::for_slot(
+                    root,
+                    agent.as_str(),
+                    &id,
+                    &slot,
+                )?))
             }
-            Some(_) => Ok(None),
-            None if !self.spread_enabled(uid) => AccountEnv::active(self, root, agent),
+            Some(_) => Ok(ResumeHome::Use(None)),
+            None if !self.spread_enabled(uid) => {
+                Ok(ResumeHome::Use(AccountEnv::active(self, root, agent)?))
+            }
             None => match self.run_account_id(uid)? {
-                None => Ok(None),
-                Some(_) => {
-                    let account = self
-                        .run_account(uid)?
-                        .context("The account this session used was removed.")?;
-                    Ok(AccountEnv::for_account(root, &account)?)
-                }
+                None => Ok(ResumeHome::Use(None)),
+                Some(_) => match self.run_account(uid)? {
+                    Some(account) => Ok(ResumeHome::Use(AccountEnv::for_account(root, &account)?)),
+                    None => Ok(ResumeHome::Choose),
+                },
             },
         }
     }
@@ -164,6 +207,73 @@ impl Store {
                 })
             })
             .collect())
+    }
+
+    /// Keep the reset of the limiting window even if the next usage probe cannot answer.
+    pub(crate) fn record_full_window(
+        &self,
+        agent: &AgentKind,
+        id: Option<&str>,
+        windows: &[protocol::ws::UsageWindow],
+        now: i64,
+    ) -> Result<()> {
+        if let Some(full) = windows
+            .iter()
+            .filter(|w| w.used_percent >= 100 && w.resets_at > now)
+            .max_by_key(|w| w.resets_at)
+        {
+            let group = if *agent == AgentKind::ANTIGRAVITY {
+                "gemini"
+            } else {
+                ""
+            };
+            self.write().execute(
+                RECORD_LIMIT,
+                (
+                    agent.as_str(),
+                    id.unwrap_or(""),
+                    full.window_minutes,
+                    group,
+                    full.resets_at,
+                    protocol::time::now_rfc3339(),
+                ),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Codex can report account exhaustion before any turn fails. Its flag has no window ID,
+    /// so check again at the next reported reset, or when Codex explicitly clears an undated limit.
+    pub(crate) fn codex_limit_read(
+        &self,
+        id: Option<&str>,
+        limits: &serde_json::Value,
+        windows: &[protocol::ws::UsageWindow],
+    ) -> Result<()> {
+        let now = protocol::time::now_unix_ms() / 1000;
+        self.record_full_window(&AgentKind::Codex, id, windows, now)?;
+        let id = id.unwrap_or("");
+        match limits.get("rateLimitReachedType") {
+            Some(flag) if flag == "rate_limit_reached" => {
+                let reset = ["primary", "secondary"]
+                    .iter()
+                    .filter_map(|key| limits[*key]["resetsAt"].as_i64())
+                    .filter(|end| *end > 0)
+                    .min_by_key(|end| (*end <= now, *end));
+                if reset.is_none_or(|end| end > now) {
+                    self.write().execute(
+                        "INSERT OR REPLACE INTO exhausted_accounts(agent,account_id,minutes,model_group,expires,hit_at)
+                         VALUES ('codex',?1,0,'',?2,?3)",
+                        (id, reset, protocol::time::now_rfc3339()),
+                    )?;
+                }
+            }
+            Some(flag) if flag.is_null() => {
+                self.write().execute("DELETE FROM exhausted_accounts WHERE agent='codex' AND account_id=?1 AND minutes=0 AND expires IS NULL", [id])?;
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     pub(crate) fn exhausted(
@@ -240,7 +350,8 @@ struct Candidate {
     room: Option<u32>,
 }
 
-fn pick(candidates: Vec<Candidate>, current: Option<Option<&str>>) -> Option<Candidate> {
+fn pick(mut candidates: Vec<Candidate>, current: Option<Option<&str>>) -> Option<Candidate> {
+    candidates.retain(|candidate| candidate.room != Some(0));
     let best = candidates.iter().filter_map(|c| c.room).max();
     let first = candidates.iter().position(|c| c.room == best)?;
     // A one-point change is within the precision of the provider's rounded percentages.
@@ -689,10 +800,17 @@ pub(crate) async fn limit(
     } else {
         group
     };
-    daemon.store.write().execute("INSERT INTO exhausted_accounts(agent,account_id,minutes,model_group,expires,hit_at)
-        VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(agent,account_id,minutes,model_group) DO UPDATE SET
-        expires=coalesce(max(expires,excluded.expires),excluded.expires,expires), hit_at=excluded.hit_at",
-        (row.agent.as_str(),current.as_deref().unwrap_or(""),minutes,group,end,&limit.at))?;
+    daemon.store.write().execute(
+        RECORD_LIMIT,
+        (
+            row.agent.as_str(),
+            current.as_deref().unwrap_or(""),
+            minutes,
+            group,
+            end,
+            &limit.at,
+        ),
+    )?;
     if !matches!(
         row.agent,
         AgentKind::Claude | AgentKind::Codex | AgentKind::ANTIGRAVITY
@@ -890,7 +1008,10 @@ mod tests {
         store
             .update_placement(&agent, None, None, None, Some(true))
             .unwrap();
-        assert!(store.spread_home(root, &agent, &uid).unwrap().is_none());
+        assert!(matches!(
+            store.resume_home(root, &agent, &uid).unwrap(),
+            ResumeHome::Use(None)
+        ));
         assert!(!store.cold(&uid, now).unwrap());
         let mut event = PendingEvent::new(
             &SessionKey::new(&uid, &uid),
@@ -934,13 +1055,8 @@ mod tests {
             .approve_spread(&uid, Some(&other.id), "again")
             .is_err());
         let reopened = Store::open(db.path()).unwrap();
-        assert_eq!(
-            reopened
-                .spread_home(root, &agent, &uid)
-                .unwrap()
-                .unwrap()
-                .folder(),
-            home.folder()
+        assert!(
+            matches!(reopened.resume_home(root, &agent, &uid).unwrap(), ResumeHome::Use(Some(approved)) if approved.folder() == home.folder())
         );
         assert_eq!(reopened.run_account_id(&uid).unwrap(), None);
         assert_eq!(

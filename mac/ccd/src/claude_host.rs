@@ -2842,13 +2842,22 @@ async fn relaunch(
     let environment = crate::start_session::phone_environment();
     // The account its agent's starts use now (306 Slice E): a run relaunched, by a message or by a switch, goes on the
     // active one, and records it.
-    let account = match daemon.store.spread_home(root, &kept.agent, uid) {
-        Ok(account) => account,
-        Err(err) => {
-            crate::log_error!("{uid}: could not read its account to relaunch it: {err:#}");
-            return refuse_relaunch(daemon, uid, request_id, not_running).await;
-        }
-    };
+    let account =
+        match crate::accounts::spread::spread_home(daemon, root, &kept.agent, uid, async {
+            Ok(
+                crate::accounts::spread::session_model(daemon, uid, &kept.agent)
+                    .await
+                    .or_else(|| kept.model.clone()),
+            )
+        })
+        .await
+        {
+            Ok(account) => account,
+            Err(err) => {
+                crate::log_error!("{uid}: could not read its account to relaunch it: {err:#}");
+                return refuse_relaunch(daemon, uid, request_id, not_running).await;
+            }
+        };
     // An Antigravity run going on in another home of agy's than its last: its session's files are copied there below.
     let moving = if antigravity {
         match agy_homes(daemon, uid, root, &environment, account.as_ref()) {
@@ -3172,7 +3181,7 @@ pub(crate) enum RelaunchRewindError {
 /// [`crate::store::Store::begin_rewind_relaunch`] so sessions stopped explicitly by rewind
 /// (`SessionEnd` reason `"Stopped"`) or freshly rewound without a prior `claude_session_id` are
 /// admitted cleanly. Preserves the run's existing `claude_session_id` until the new host emits its
-/// own init (or the cut commits), inherits pre-cut model/mode/effort via `session_facts_before`,
+/// own init (or the cut commits), inherits the latest model/mode/effort via `session_facts_before`,
 /// restores `run_hosts.start` on definitive post-swap failures, and calls `undo_relaunch` only if
 /// `bring_up` fails with no live spawned host process.
 pub(crate) async fn relaunch_for_rewind(
@@ -3223,25 +3232,6 @@ pub(crate) async fn relaunch_for_rewind(
         ));
     };
     let environment = crate::start_session::phone_environment();
-    let account = {
-        let store = Arc::clone(&daemon.store);
-        let root_buf = root.to_path_buf();
-        let agent = kept.agent.clone();
-        let session_uid = uid.to_owned();
-        tokio::task::spawn_blocking(move || store.spread_home(&root_buf, &agent, &session_uid))
-            .await
-            .map_err(|err| {
-                RelaunchRewindError::Definitive(format!(
-                    "could not join active account lookup for rewind launch: {err}"
-                ))
-            })?
-            .map_err(|err| {
-                RelaunchRewindError::Definitive(format!(
-                    "could not read active account for rewind launch: {err:#}"
-                ))
-            })?
-    };
-
     // Wait briefly up to `deadline` for the old host process to finish exiting after stop.
     if let Some(old_watch) = &old {
         let earlier_boot = matches!(
@@ -3261,38 +3251,6 @@ pub(crate) async fn relaunch_for_rewind(
         }
     }
 
-    let checked = async {
-        let binary = crate::start_session::claude_preflight(
-            &environment,
-            account.as_ref(),
-            daemon.config.claude_bin.as_deref(),
-        )
-        .await
-        .map_err(|refusal| match refusal {
-            StartSessionResult::Failed { detail, .. } => detail,
-            _ => "Claude Code cannot start here".to_string(),
-        })?
-        .path;
-        let host_bin = host_binary(&daemon.config)?;
-        let codeconnect = launcher.clone()?;
-        Ok::<_, String>((binary, host_bin, codeconnect))
-    };
-    let (agent_bin, host_bin, codeconnect) = tokio::time::timeout_at(deadline, checked)
-        .await
-        .unwrap_or_else(|_| Err("agent preflight timed out during rewind".into()))
-        .map_err(RelaunchRewindError::Definitive)?;
-    let Some(claude_path) = agent_bin.to_str() else {
-        return Err(RelaunchRewindError::Definitive(
-            "the agent binary path is not valid UTF-8".into(),
-        ));
-    };
-    let trust = if kept.trust == Trust::Trusted
-        && crate::start_session::declined(&daemon.db, Path::new(&info.cwd)).await
-    {
-        Trust::NotTrusted
-    } else {
-        kept.trust
-    };
     let facts = daemon
         .db
         .session_facts_before(uid.to_string(), u64::MAX)
@@ -3316,6 +3274,43 @@ pub(crate) async fn relaunch_for_rewind(
             crate::log_error!("{uid}: could not read hosted models for rewind launch: {err:#}");
             kept.model.clone()
         }
+    };
+    let checked = async {
+        let account = crate::accounts::spread::spread_home(daemon, root, &kept.agent, uid, async {
+            Ok(model.clone())
+        })
+        .await
+        .map_err(|err| format!("could not select an account for rewind launch: {err:#}"))?;
+        let binary = crate::start_session::claude_preflight(
+            &environment,
+            account.as_ref(),
+            daemon.config.claude_bin.as_deref(),
+        )
+        .await
+        .map_err(|refusal| match refusal {
+            StartSessionResult::Failed { detail, .. } => detail,
+            _ => "Claude Code cannot start here".to_string(),
+        })?
+        .path;
+        let host_bin = host_binary(&daemon.config)?;
+        let codeconnect = launcher.clone()?;
+        Ok::<_, String>((binary, host_bin, codeconnect, account))
+    };
+    let (agent_bin, host_bin, codeconnect, account) = tokio::time::timeout_at(deadline, checked)
+        .await
+        .unwrap_or_else(|_| Err("agent preflight timed out during rewind".into()))
+        .map_err(RelaunchRewindError::Definitive)?;
+    let Some(claude_path) = agent_bin.to_str() else {
+        return Err(RelaunchRewindError::Definitive(
+            "the agent binary path is not valid UTF-8".into(),
+        ));
+    };
+    let trust = if kept.trust == Trust::Trusted
+        && crate::start_session::declined(&daemon.db, Path::new(&info.cwd)).await
+    {
+        Trust::NotTrusted
+    } else {
+        kept.trust
     };
     let mode = rewind_mode(
         facts.permission_mode.map(|fact| fact.value),
@@ -16419,6 +16414,15 @@ mod tests {
     /// keeping its copy; the host is launched with B's folder, resumes the session, and the run records B.
     #[tokio::test]
     async fn a_message_moves_an_antigravity_run_with_its_sessions_files() {
+        antigravity_after_removal(false).await;
+    }
+
+    #[tokio::test]
+    async fn spread_removed_account_antigravity() {
+        antigravity_after_removal(true).await;
+    }
+
+    async fn antigravity_after_removal(spread: bool) {
         let _env = crate::ProcessEnvRead::take();
         let mut rig = rig();
         let (claude, _) = crate::start_session::test_claude(&rig.root);
@@ -16456,6 +16460,26 @@ mod tests {
             .store
             .activate_account("antigravity", Some(&a.id))
             .unwrap());
+        let meta = std::fs::metadata(&agy).unwrap();
+        let version = format!("{} {:?}", meta.len(), meta.modified().ok());
+        crate::start_session::test_account_offer(
+            &rig.daemon,
+            &rig.root,
+            &AgentKind::ANTIGRAVITY,
+            &b,
+            &version,
+            "gemini-4-neon",
+        );
+        rig.daemon.agents.keep(
+            &AgentKind::ANTIGRAVITY,
+            None,
+            &version,
+            crate::start_session::Offer {
+                signed_in: Some(false),
+                ..Default::default()
+            },
+        );
+        rig.daemon.account_facts.read(&a.id, None);
         rig.account = crate::accounts::AccountEnv::for_account(&rig.root, &a).unwrap();
         let cwd = rig.root.to_str().unwrap().to_string();
         let daemon = Arc::clone(&rig.daemon);
@@ -16539,9 +16563,18 @@ mod tests {
             .unwrap());
         // A removed as Remove… removes it: its row gone, its folder kept for the run that records it.
         rig.daemon.store.remove_account(&a.id).unwrap();
+        if spread {
+            rig.daemon
+                .store
+                .update_placement(&AgentKind::ANTIGRAVITY, None, None, None, Some(true))
+                .unwrap();
+        }
 
-        let (sent, relaunched) = tokio::join!(
-            send_as_app(&rig.daemon, &uid, "r-on-b", "carry on"),
+        let ((), relaunched) = tokio::join!(
+            async {
+                let sent = send_as_app(&rig.daemon, &uid, "r-on-b", "carry on").await;
+                assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+            },
             async {
                 let mut relaunched = play_relaunched(&dir, old).await;
                 let ToHost::Start { uuid, options, .. } = relaunched.start.clone() else {
@@ -16560,7 +16593,6 @@ mod tests {
                 relaunched
             }
         );
-        assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
         let read = |path: PathBuf| std::fs::read_to_string(path).ok();
         assert_eq!(
             [
@@ -17042,6 +17074,27 @@ mod tests {
     /// claude's same session, and the run records B.
     #[tokio::test]
     async fn a_relaunched_run_goes_on_the_active_account() {
+        claude_account_relaunch(AccountRelaunch::Active).await;
+    }
+
+    #[tokio::test]
+    async fn spread_removed_account_claude_resume() {
+        claude_account_relaunch(AccountRelaunch::Resume).await;
+    }
+
+    #[tokio::test]
+    async fn spread_removed_account_rewind() {
+        claude_account_relaunch(AccountRelaunch::Rewind).await;
+    }
+
+    #[derive(PartialEq)]
+    enum AccountRelaunch {
+        Active,
+        Resume,
+        Rewind,
+    }
+
+    async fn claude_account_relaunch(path: AccountRelaunch) {
         let _env = crate::ProcessEnvRead::take();
         let mut rig = relaunch_rig();
         let host = rig.root.join("stub-host");
@@ -17092,7 +17145,7 @@ mod tests {
         let uid = ended.uid.clone();
         assert_eq!(
             rig.daemon.store.run_account(&uid).unwrap(),
-            Some(a),
+            Some(a.clone()),
             "the run records A"
         );
         let session_id = capture()[2]["session_id"].as_str().unwrap().to_string();
@@ -17104,9 +17157,45 @@ mod tests {
             .unwrap());
         let claude = rig.root.join("bin").join("claude");
         rig.daemon = relauncher(&rig.root, &claude, &host);
+        if path != AccountRelaunch::Active {
+            rig.daemon.store.remove_account(&a.id).unwrap();
+            rig.daemon.store.activate_account("claude", None).unwrap();
+            crate::start_session::test_account_offer(
+                &rig.daemon,
+                &rig.root,
+                &AgentKind::Claude,
+                &b,
+                "2.1.268",
+                "claude-opus-5-5",
+            );
+
+            rig.daemon
+                .store
+                .update_placement(&AgentKind::Claude, None, Some(false), None, Some(true))
+                .unwrap();
+        }
         let old = pid_in(&ended.dir, "stub.pid");
-        let (sent, played) = tokio::join!(
-            send_as_app(&rig.daemon, &uid, "r-on-b", "on B now?"),
+        let ((), played) = tokio::join!(
+            async {
+                if path == AccountRelaunch::Rewind {
+                    relaunch_for_rewind(
+                        &rig.daemon,
+                        &uid,
+                        RewindLaunchSpec {
+                            start_uuid: "rewind:removed".into(),
+                            resume: Some(session_id.clone()),
+                            resume_session_at: Some("before-cut".into()),
+                            fork_session: true,
+                        },
+                        Instant::now() + Duration::from_secs(10),
+                    )
+                    .await
+                    .unwrap();
+                } else {
+                    let sent = send_as_app(&rig.daemon, &uid, "r-on-b", "on B now?").await;
+                    assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+                }
+            },
             async {
                 let mut played = play_relaunched(&ended.dir, old).await;
                 let ToHost::Start { uuid, options, .. } = played.start.clone() else {
@@ -17117,6 +17206,10 @@ mod tests {
                     Some(session_id.as_str()),
                     "the same session, resumed"
                 );
+                if path == AccountRelaunch::Rewind {
+                    assert_eq!(options.resume_session_at.as_deref(), Some("before-cut"));
+                    assert!(options.fork_session);
+                }
                 say(
                     &mut played.write,
                     serde_json::json!({"type": "outcome", "seq": 2, "uuid": uuid,
@@ -17127,7 +17220,6 @@ mod tests {
                 played
             }
         );
-        assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
         let folders = std::fs::read_to_string(ended.dir.join("account")).unwrap();
         assert_eq!(
             folders.lines().collect::<Vec<_>>(),

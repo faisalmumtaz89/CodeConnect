@@ -453,6 +453,16 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
             let (environment, root, codex, claude, agy) =
                 (&environment, &root, &codex, &claude, &agy);
             async move {
+                let record_usage = |windows: &[protocol::ws::UsageWindow]| {
+                    if let Err(err) = daemon.store.record_full_window(
+                        agent,
+                        account.as_ref().map(|row| row.id.as_str()),
+                        windows,
+                        protocol::time::now_unix_ms() / 1000,
+                    ) {
+                        crate::log_error!("could not record account exhaustion: {err:#}");
+                    }
+                };
                 // Antigravity, its Default (agy's own sign-in) or an account's folder: what agy offers a start there
                 // (kept while it is signed in, so no new run of agy), its plan its tier's name as agy gives it.
                 if *agent == AgentKind::ANTIGRAVITY {
@@ -500,6 +510,7 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                             _ => None,
                         };
                         facts.windows = agy_usage(environment, agy, print_home.as_deref()).await;
+                        record_usage(&facts.windows);
                     }
                     daemon.account_facts.read(key, facts);
                     return;
@@ -518,7 +529,13 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                 };
                 let facts = match (agent, codex, claude) {
                     (AgentKind::Codex, Some(codex), _) => {
-                        crate::accounts::read_facts(environment, home.as_ref(), codex).await
+                        crate::accounts::read_facts(
+                            environment,
+                            home.as_ref(),
+                            codex,
+                            Some(&daemon.store),
+                        )
+                        .await
                     }
                     (AgentKind::Claude, _, Some(claude)) => {
                         let facts =
@@ -538,6 +555,7 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                                 {
                                     facts.limits_available = Some(available);
                                     facts.plan = facts.plan.or(plan);
+                                    record_usage(&windows);
                                     facts.windows = windows;
                                 }
                                 Some(facts)
@@ -3720,6 +3738,43 @@ pub(crate) fn claude_env_log() -> PathBuf {
     std::env::temp_dir().join("claude-env.log")
 }
 
+/// Cached reads for a host test whose stand-in handles the session protocol only.
+#[cfg(test)]
+pub(crate) fn test_account_offer(
+    daemon: &Daemon,
+    root: &Path,
+    agent: &AgentKind,
+    account: &crate::store::Account,
+    version: &str,
+    model: &str,
+) {
+    let facts = &daemon.account_facts;
+    for kind in [AgentKind::Claude, AgentKind::Codex, AgentKind::ANTIGRAVITY] {
+        facts.read(&crate::accounts::default_key(&kind), None);
+    }
+    facts.read(&account.id, None);
+    facts.keep_signed(
+        &crate::accounts::listing(&daemon.store, None),
+        facts.signed_stale().unwrap(),
+    );
+    let home = crate::accounts::AccountEnv::for_account(root, account).unwrap();
+    daemon.agents.keep(
+        agent,
+        home.as_ref(),
+        version,
+        Offer {
+            default_model: Some(model.into()),
+            models: vec![AgentModel {
+                value: model.into(),
+                label: model.into(),
+                detail: None,
+            }],
+            signed_in: Some(true),
+            ..Default::default()
+        },
+    );
+}
+
 /// A Claude Code for tests, `<dir>/bin/claude`, and the environment a start finds it
 /// in. It says it is 2.1.268 and signed in unless `<claude>.version`,
 /// `<claude>.version_exit`, `<claude>.auth` or `<claude>.auth_exit` say otherwise,
@@ -3816,7 +3871,7 @@ mod tests {
         requests: std::sync::atomic::AtomicUsize,
     }
 
-    async fn spread_accounts(rig: &Rig) -> crate::store::Account {
+    async fn spread_accounts(rig: &Rig, work_model: &str) -> crate::store::Account {
         use crate::accounts::AccountEnv;
         let agent = AgentKind::Claude;
         let store = &rig.daemon.store;
@@ -3841,7 +3896,7 @@ mod tests {
             .keep(&agent, None, &version, offer("sonnet"));
         rig.daemon
             .agents
-            .keep(&agent, Some(&home), &version, offer("opus"));
+            .keep(&agent, Some(&home), &version, offer(work_model));
         work
     }
 
@@ -3849,7 +3904,7 @@ mod tests {
     async fn spread_lists_the_models_of_enabled_accounts_in_start() {
         let _env = crate::ProcessEnvRead::take();
         let rig = Rig::new("models", "exit 1");
-        let work = spread_accounts(&rig).await;
+        let work = spread_accounts(&rig, "opus").await;
         let store = &rig.daemon.store;
         let agent = AgentKind::Claude;
         for (default, work_enabled, expected) in [
@@ -3885,7 +3940,7 @@ mod tests {
         use protocol::event::{EventKind, Lifecycle, PendingEvent, SessionKey, Source};
         let _env = crate::ProcessEnvRead::take();
         let rig = Rig::new("warm", "exit 1");
-        let _accounts = spread_accounts(&rig).await;
+        let _accounts = spread_accounts(&rig, "opus").await;
         let store = &rig.daemon.store;
         let agent = AgentKind::Claude;
         let old = protocol::time::rfc3339_from_unix_ms(protocol::time::now_unix_ms() - 3_700_000);
@@ -3939,6 +3994,63 @@ mod tests {
                 .unwrap()
         );
     }
+    #[tokio::test]
+    async fn spread_skips_a_full_window_until_reset_even_when_other_usage_is_unknown() {
+        use protocol::ws::{AccountFacts, UsageWindow};
+        let _env = crate::ProcessEnvRead::take();
+        let rig = Rig::new("full", "exit 1");
+        let work = spread_accounts(&rig, "sonnet").await;
+        let agent = AgentKind::Claude;
+        let store = &rig.daemon.store;
+        store
+            .update_placement(&agent, None, None, None, Some(true))
+            .unwrap();
+        let now = protocol::time::now_unix_ms() / 1000;
+        let facts = &rig.daemon.account_facts;
+        facts.read(&crate::accounts::default_key(&agent), None);
+        let report = |resets_at| {
+            facts.read(
+                &work.id,
+                Some(AccountFacts {
+                    windows: vec![UsageWindow {
+                        used_percent: 100,
+                        window_minutes: 300,
+                        resets_at,
+                    }],
+                    read_at: protocol::time::now_rfc3339(),
+                    email: None,
+                    plan: None,
+                    limits_available: None,
+                }),
+            )
+        };
+        report(now + 3600);
+        let choose = || {
+            crate::accounts::spread::choose(
+                &rig.daemon,
+                &rig.root,
+                &agent,
+                Some("sonnet"),
+                &rig.env,
+                None,
+            )
+        };
+        assert_eq!(
+            choose().await.unwrap().as_ref().map(|home| home.id()),
+            None,
+            "Unknown precedes Full"
+        );
+        store
+            .update_placement(&agent, None, Some(false), None, None)
+            .unwrap();
+        assert!(choose().await.is_err(), "the only enabled row is full");
+        report(now);
+        assert_eq!(
+            choose().await.unwrap().as_ref().map(|home| home.id()),
+            Some(work.id.as_str())
+        );
+    }
+
     #[tokio::test]
     async fn spread_chooses_by_the_limiting_window_with_the_exact_model_and_enabled_order() {
         use crate::accounts::{spread::choose, AccountEnv};
