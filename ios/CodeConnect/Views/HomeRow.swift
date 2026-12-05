@@ -10,6 +10,7 @@ import SwiftUI
 /// thin view alone, and the row under it is redrawn only when the computer goes offline or comes back.
 struct HomeRow: View {
     @Environment(Machines.self) private var machines
+    @Environment(AppModel.self) private var fleetModel
     let content: Content
     /// A parent's "↳ N" control: opens or folds its sub-sessions.
     var fold: (() -> Void)?
@@ -19,7 +20,8 @@ struct HomeRow: View {
         let owner = machines.model(for: content.row.machineID)
         let offline = owner.map { HomeOfflineCard.shows($0) } ?? false
         HomeRowFace(
-            content: content, offline: offline, observedAt: offline ? owner?.fleetCachedAt ?? owner?.connection.lastContactAt : nil,
+            content: content, offline: offline, labelsOffline: offline && !HomeOfflineCard.shows(fleetModel),
+            observedAt: offline ? owner?.fleetCachedAt ?? owner?.connection.lastContactAt : nil,
             fold: fold, action: action
         )
         .equatable()
@@ -33,16 +35,22 @@ extension HomeRow {
         let mark: FleetRow
         /// Its second line after the computer (`HomeLine`), or nil for a finished session: project · computer.
         let line: String?
+        var displayedLine: String? {
+            guard let line, mark.id != row.id else { return line }
+            let ask = line.hasPrefix("Asks ") ? "asks " + line.dropFirst(5) : line
+            return "↳ \(mark.title): \(ask)"
+        }
         let tone: HomeLine.Tone
         /// What its project is called, on a finished session's line.
         let project: String
         /// Its computer's everyday name, or nil where the line drops it (the list narrowed to it).
         let computer: String?
         let os: String?
-        /// The waiting session the mark shows asks a question rather than for an approval: a ring, not a dot.
-        let asksQuestion: Bool
-        /// When it last did anything, or for a waiting one when it began to wait.
-        let since: Date
+        let approval: ApprovalItem?
+        var asksQuestion: Bool {
+            approval.map { DecisionCard.questionCard(card: $0.card, agent: mark.summary.agent) != nil } ?? false
+        }
+        var since: Date { approval?.requestedAt ?? mark.lastActive }
         /// A parent's sub-sessions: how many, and whether they are open under it.
         var subSessions: SubSessions? = nil
         /// A sub-session open under its parent: whether it is the last, where the guide line ends.
@@ -63,26 +71,28 @@ private struct HomeRowFace: View, Equatable {
     let content: HomeRow.Content
     /// Its computer is not reached: nothing of it moves, and its times are the last known.
     let offline: Bool
+    let labelsOffline: Bool
     let observedAt: Date?
     let fold: (() -> Void)?
     let action: () -> Void
 
     nonisolated static func == (lhs: HomeRowFace, rhs: HomeRowFace) -> Bool {
-        lhs.content == rhs.content && lhs.offline == rhs.offline && lhs.observedAt == rhs.observedAt
+        lhs.content == rhs.content && lhs.offline == rhs.offline && lhs.labelsOffline == rhs.labelsOffline && lhs.observedAt == rhs.observedAt
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var lastTick = Date()
     @ScaledMetric(relativeTo: .body) private var height: CGFloat = 62
-    @ScaledMetric(relativeTo: .footnote) private var markSize: CGFloat = 13
+    @ScaledMetric(relativeTo: .footnote) private var markSize: CGFloat = 9
     /// A sub-session's guide: its line 20pt in, its tick into the title's middle, its text 40pt in.
     @ScaledMetric(relativeTo: .body) private var tickY: CGFloat = 22
 
     private var row: FleetRow { content.row }
     private var needsYou: Bool { SessionList.needsYou(content.mark) }
     private var running: Bool { row.status == .running && !offline }
-    private var clock: AgeClock? { offline ? nil : AgeClock(since: content.since, scale: .age) }
+    private var stamp: Date { row.id == content.mark.id ? content.since : row.lastActive }
+    private var clock: AgeClock? { offline ? nil : AgeClock(since: stamp, scale: .age) }
     private var ageAt: Date { offline ? observedAt ?? lastTick : AgeTick.renderTime(lastTick: lastTick) }
 
     var body: some View {
@@ -93,25 +103,27 @@ private struct HomeRowFace: View, Equatable {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 10) {
                     title.ccFade().frame(maxWidth: .infinity, alignment: .leading)
-                    Text(Format.age(since: content.since, now: ageAt))
+                    Text(ageAt.timeIntervalSince(stamp) < 60 ? "now" : Format.age(since: stamp, now: ageAt))
                         .ccType(CC.type.reading)
                         .monospacedDigit()
                         .foregroundStyle(CC.text.tertiary)
                         .fixedSize()
                 }
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     second
                     Spacer(minLength: CC.space.xs)
                     AgentIcon(row.summary.agent, size: 14).foregroundStyle(CC.text.tertiary)
                     if let subSessions = content.subSessions { subSessionsControl(subSessions) }
-                    HomeStateMark(status: content.mark.status, limited: content.mark.summary.atLimit, question: content.asksQuestion)
-                        .frame(width: markSize, height: markSize)
+                    if needsYou {
+                        HomeStateMark(status: content.mark.status, limited: content.mark.summary.atLimit, question: content.asksQuestion)
+                            .frame(width: markSize, height: markSize)
+                    }
                 }
             }
             .padding(.leading, content.lastChild == nil ? CC.space.md : 40)
             .padding(.trailing, CC.space.md)
             // Inside the 62pt the board draws at reading sizes; rows that grow past it keep apart.
-            .padding(.vertical, CC.space.xs)
+            .padding(.vertical, 7)
             .frame(maxWidth: .infinity, minHeight: height, alignment: .leading)
             .overlay(alignment: .topLeading) { guide }
             .contentShape(Rectangle())
@@ -185,8 +197,14 @@ private struct HomeRowFace: View, Equatable {
         let text = Text(lit).ccType(CC.type.body)
         if running && !reduceMotion {
             text.foregroundStyle(CC.text.secondary).overlay { HomeShimmer().mask { text } }
+        } else if needsYou {
+            text.foregroundStyle(CC.color.accent)
+        } else if running {
+            text.foregroundStyle(CC.text.secondary)
+        } else if row.status == .running || SessionList.bucket(row) == .done {
+            text.foregroundStyle(CC.text.quietSessionTitle)
         } else {
-            text.foregroundStyle(needsYou ? CC.color.accent : running ? CC.text.secondary : CC.text.primary)
+            text.foregroundStyle(CC.text.primary)
         }
     }
 
@@ -206,9 +224,9 @@ private struct HomeRowFace: View, Equatable {
         let dot = Text(verbatim: " · ").foregroundStyle(CC.text.disabled)
         let place = content.computer.map { name in
             (ComputerKindMark.symbol(content.os).map { Text(Image(systemName: $0)) + Text(verbatim: " ") }
-                ?? Text(verbatim: "")) + Text(name) + (offline ? Text(verbatim: " \(RunListWords.offline)") : Text(verbatim: ""))
+                ?? Text(verbatim: "")) + Text(name) + (labelsOffline ? Text(verbatim: " \(RunListWords.offline)") : Text(verbatim: ""))
         }
-        if let line = content.line {
+        if let line = content.displayedLine {
             let said = Text(line).foregroundStyle(lineColour)
             return place.map { ($0 + dot).foregroundStyle(CC.text.tertiary) + said } ?? said
         }
@@ -217,8 +235,8 @@ private struct HomeRowFace: View, Equatable {
     }
 
     private var faded: some View {
-        HStack(spacing: 4) {
-            if let line = content.line {
+        HStack(spacing: 7) {
+            if let line = content.displayedLine {
                 computer
                 if content.computer != nil { separator }
                 Text(line).ccType(CC.type.reading).foregroundStyle(lineColour).ccFade(reportsCut: true)
@@ -237,7 +255,7 @@ private struct HomeRowFace: View, Equatable {
             HStack(spacing: 5) {
                 ComputerKindMark(os: content.os, size: 12)
                 Text(name).ccType(CC.type.reading)
-                if offline { Text(RunListWords.offline).ccType(CC.type.reading) }
+                if labelsOffline { Text(RunListWords.offline).ccType(CC.type.reading) }
             }
             .foregroundStyle(CC.text.tertiary)
             .lineLimit(1)
@@ -264,7 +282,7 @@ private struct HomeRowFace: View, Equatable {
             ? HomeLine.limitReached : content.mark.status == .idle ? "Your turn" : content.mark.statusWord
         let ago = ageAt.timeIntervalSince(content.since)
         return [
-            row.title, state, content.line ?? content.project, content.computer.map { "on \($0)" },
+            row.title, state, content.displayedLine ?? content.project, content.computer.map { "on \($0)" },
             content.subSessions.map { RunListWords.subSessionCount($0.count) },
             offline ? "Offline" : nil,
             needsYou ? "waiting \(Format.spokenDuration(ago))" : "last activity \(Format.spokenAge(ago))",
@@ -282,7 +300,7 @@ struct HomeStateMark: View {
 
     var body: some View {
         GeometryReader { box in
-            let side = box.size.width * 0.7
+            let side = box.size.width
             ZStack {
                 if limited {
                     Circle().strokeBorder(CC.color.danger, lineWidth: 1.6).frame(width: side, height: side)

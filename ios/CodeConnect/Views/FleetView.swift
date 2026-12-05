@@ -87,6 +87,7 @@ struct FleetView: View {
     @FocusState private var searchFocused: Bool
     /// The parents whose sub-sessions are open under them (`SessionList`'s `opened`). Not kept across a launch.
     @State private var opened: Set<String> = []
+    @State private var listWidth: CGFloat = 0
     /// A removal waiting on its confirmation. One question for the screen,
     /// asked the same way whichever route raised it.
     @State private var pendingRemoval: PendingRemoval?
@@ -158,6 +159,7 @@ struct FleetView: View {
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .padding(.bottom, CC.space.xl)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { listWidth = $0 }
         // Scrolling stands an open swipe row down, the way a `List` would.
         // A simultaneous gesture, not a scroll-offset preference: measured on
         // this OS, such a preference delivers its value once at setup and never
@@ -239,12 +241,13 @@ struct FleetView: View {
                     choices: screen.choices, chosen: Binding(get: { filter }, set: { narrow(to: $0) }),
                     openComputers: { showSettings = true }
                 )
-                .fixedSize()
+                .layoutPriority(1)
                 Spacer(minLength: 0)
             }
         }
+        .offset(y: -CC.space.xxs)
         .padding(.horizontal, CC.space.md)
-        .frame(minHeight: 52)
+        .frame(minHeight: CC.size.hitTarget)
         .background(CC.color.bg)
     }
 
@@ -255,7 +258,7 @@ struct FleetView: View {
                 CCIcon("magnifying-glass", size: 16, weight: .regular)
                     .foregroundStyle(CC.text.tertiary)
                 TextField(RunListWords.search, text: $query)
-                    .ccType(CC.type.body)
+                    .ccType(CC.type.headline.weight(.regular))
                     .foregroundStyle(CC.text.primary)
                     .focused($searchFocused)
                     .submitLabel(.search)
@@ -270,6 +273,7 @@ struct FleetView: View {
                             .ccHitTarget(minWidth: CC.size.hitTarget)
                     }
                     .buttonStyle(.plain)
+                    .frame(height: 40)
                     .accessibilityLabel("Clear")
                 }
             }
@@ -280,7 +284,7 @@ struct FleetView: View {
                 query = ""
                 searching = false
             } label: {
-                Text("Cancel").ccType(CC.type.body).foregroundStyle(CC.text.primary).ccHitTarget(minWidth: 0)
+                Text("Cancel").ccType(CC.type.headline.weight(.regular)).foregroundStyle(CC.text.primary).ccHitTarget(minWidth: 0)
             }
             .buttonStyle(.plain)
             .fixedSize()
@@ -304,15 +308,17 @@ struct FleetView: View {
             // deliberately: it reads the link's age, and read from here
             // that read belonged to the whole home.
             if !typeSize.isAccessibilitySize { FleetBanner { showSettings = true } }
-            HomeTabs(current: searching ? .search : .sessions, nothingToSearch: screen.isEmpty) { tab in
-                switch tab {
-                case .sessions:
-                    query = ""
-                    searching = false
-                case .search:
-                    searching = true
-                case .newSession: openStart()
-                case .settings: showSettings = true
+            if !searchFocused {
+                HomeTabs(current: searching ? .search : .sessions, nothingToSearch: screen.isEmpty) { tab in
+                    switch tab {
+                    case .sessions:
+                        query = ""
+                        searching = false
+                    case .search:
+                        searching = true
+                    case .newSession: openStart()
+                    case .settings: showSettings = true
+                    }
                 }
             }
         }
@@ -471,7 +477,7 @@ struct FleetView: View {
         let computer: String? = if case .computer(let id) = filter { id } else { nil }
         // Narrowed, the list holds that computer's sessions alone; what needs the person elsewhere is one count.
         let list = SessionList(
-            computer.map { id in every.filter { $0.machineID == id } } ?? every, grouping: .status, revealed: revealed,
+            computer.map { id in every.filter { ($0.machineID ?? "") == id } } ?? every, grouping: .status, revealed: revealed,
             opened: opened, homeStatus: true)
         let entries = list.groups.flatMap(\.entries)
         let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -489,7 +495,7 @@ struct FleetView: View {
         return FleetScreen(
             rows: every,
             list: list,
-            elsewhere: computer.map { id in every.count { $0.machineID != id && SessionList.needsYou($0) } } ?? 0,
+            elsewhere: computer.map { id in every.count { ($0.machineID ?? "") != id && SessionList.needsYou($0) } } ?? 0,
             results: found.map { $0.map(\.id) },
             cells: Dictionary(
                 entries.map { ($0.id, cell($0, narrowed: computer != nil)) }
@@ -517,8 +523,7 @@ struct FleetView: View {
             project: SessionList.projectName(row),
             computer: narrowed ? nil : SessionList.everydayName(row.machineName ?? ""),
             os: owner.machineOS,
-            asksQuestion: ask.map { DecisionCard.questionCard(card: $0.card, agent: mark.summary.agent) != nil } ?? false,
-            since: mark.status == .blocked ? ask?.requestedAt ?? mark.lastActive : row.lastActive,
+            approval: ask,
             subSessions: entry.children.isEmpty ? nil : HomeRow.SubSessions(count: entry.children.count, open: entry.open))
     }
 
@@ -531,8 +536,7 @@ struct FleetView: View {
             project: SessionList.projectName(row),
             computer: narrowed ? nil : SessionList.everydayName(row.machineName ?? ""),
             os: owner(of: row).machineOS,
-            asksQuestion: ask.map { DecisionCard.questionCard(card: $0.card, agent: row.summary.agent) != nil } ?? false,
-            since: row.status == .blocked ? ask?.requestedAt ?? row.lastActive : row.lastActive,
+            approval: ask,
             highlight: words)
     }
 
@@ -543,8 +547,7 @@ struct FleetView: View {
         return HomeRow.Content(
             row: row, mark: row, line: line?.text, tone: line?.tone ?? .quiet,
             project: SessionList.projectName(row), computer: nil, os: nil,
-            asksQuestion: ask.map { DecisionCard.questionCard(card: $0.card, agent: row.summary.agent) != nil } ?? false,
-            since: row.status == .blocked ? ask?.requestedAt ?? row.lastActive : row.lastActive,
+            approval: ask,
             lastChild: last)
     }
 
@@ -574,11 +577,11 @@ struct FleetView: View {
 
         if let results = screen.results {
             Text(RunListWords.found(results.count))
-                .ccType(CC.type.callout)
+                .ccType(CC.type.reading.weight(.medium))
                 .foregroundStyle(CC.text.tertiary)
                 .padding(.horizontal, CC.space.md)
                 .frame(minHeight: 30, alignment: .leading)
-                .padding(.top, CC.space.xxs)
+                .padding(.top, 6)
                 .accessibilityIdentifier("home-search-found")
             ForEach(results, id: \.self) { id in
                 if let cell = screen.cells[id] { rowView(cell, removable: screen.removable.contains(id)) }
@@ -593,13 +596,20 @@ struct FleetView: View {
             // sessions, the line says so.
             if !groups.contains(where: { $0.bucket == .needsYou }) {
                 let none = groups.isEmpty ? filter.map { RunListWords.noneOn($0.name(in: machines)) } : nil
-                Text(none ?? RunListWords.nothingNeedsYou)
-                    .ccType(CC.type.reading)
-                    .foregroundStyle(CC.text.tertiary)
-                    .padding(.horizontal, CC.space.md)
-                    .frame(minHeight: 30, alignment: .leading)
-                    .padding(.top, CC.space.xxs)
-                    .padding(.bottom, CC.space.sm)
+                HStack(spacing: 10) {
+                    if none == nil {
+                        Image(systemName: "checkmark")
+                            .font(.footnote)
+                            .frame(width: 15)
+                            .accessibilityHidden(true)
+                    }
+                    Text(none ?? RunListWords.nothingNeedsYou).ccType(CC.type.callout)
+                }
+                .foregroundStyle(CC.text.secondary)
+                .padding(.horizontal, CC.space.md)
+                .frame(minHeight: CC.size.hitTarget)
+                .padding(.top, 2)
+                .padding(.bottom, 6)
                 elsewhere(screen)
             }
             ForEach(groups) { group in
@@ -617,13 +627,13 @@ struct FleetView: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: CC.space.xs)
             Text("\(group.count)")
-                .ccType(CC.type.reading)
+                .ccType(CC.type.callout)
                 .foregroundStyle(CC.text.tertiary)
                 .accessibilityLabel(RunListWords.runs(group.count))
         }
         .padding(.horizontal, CC.space.md)
         .frame(minHeight: 30)
-        .padding(.top, group.id == screen.list.groups.first?.id ? CC.space.xxs : 14)
+        .padding(.top, group.id == screen.list.groups.first?.id ? CC.space.xxs : group.bucket == .running ? 18 : 14)
         .accessibilityElement(children: .combine)
         ForEach(group.entries) { entry in
             if let cell = screen.cells[entry.id] { rowView(cell, removable: screen.removable.contains(entry.id)) }
@@ -672,12 +682,16 @@ struct FleetView: View {
     /// "8 more in Done", or Show fewer: a quiet line in the rows' own column.
     private func reveal(_ title: String, perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
-            Text(title)
-                .ccType(CC.type.reading)
-                .foregroundStyle(CC.text.secondary)
-                .frame(maxWidth: .infinity, minHeight: CC.size.hitTarget, alignment: .leading)
-                .padding(.horizontal, CC.space.md)
-                .contentShape(Rectangle())
+            HStack(spacing: 5) {
+                Text(title).ccType(CC.type.reading)
+                CCIcon("caret-right", size: 9, weight: .bold)
+                    .rotationEffect(.degrees(title == RunListWords.showFewer ? -90 : 0))
+            }
+            .offset(y: title == RunListWords.showFewer ? -2 : -4)
+            .foregroundStyle(CC.text.tertiary)
+            .frame(maxWidth: .infinity, minHeight: CC.size.hitTarget, alignment: .leading)
+            .padding(.horizontal, CC.space.md)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -702,11 +716,10 @@ struct FleetView: View {
                 }
             }
         }
-        let item = row.status == .blocked ? frontCard(row) : nil
-        let swipeID = item.map { "\(cell.placementID)#\($0.card.requestID)" } ?? cell.placementID
+        let swipeID = cell.approval.map { "\(cell.placementID)#\($0.id)" } ?? cell.placementID
         return HomeSwipeRow(
             rowID: swipeID, coordinator: swipeCloses,
-            actions: { swipeActions(cell, item: item, removable: removable, lineCut: $0) }
+            actions: { swipeActions(cell, removable: removable, lineCut: $0) }
         ) { swipe in
             let offline = HomeOfflineCard.shows(owner)
             HomeRow(content: cell, fold: cell.subSessions.map { _ in { fold(row.id) } }) {
@@ -714,12 +727,20 @@ struct FleetView: View {
             }
                 .contextMenu {
                     if !offline { actions(row, removable: removable, remove: removeAsking) }
+                } preview: {
+                    HomeRow(content: cell, action: {})
+                        .environment(machines)
+                        .environment(model)
+                        .frame(width: max(0, listWidth - 24))
+                        .frame(minHeight: 66)
+                        .background(CC.color.surfaceOverlay)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
                 }
                 .accessibilityActions {
                     if let subSessions = cell.subSessions {
                         Button(RunListWords.subSessions(shown: subSessions.open)) { fold(row.id) }
                     }
-                    let answers = row.status == .blocked ? swipe : []
+                    let answers = cell.mark.status == .blocked ? swipe : []
                     ForEach(answers.indices, id: \.self) { index in
                         let action = answers[index]
                         Button(action.spoken) {
@@ -752,13 +773,16 @@ struct FleetView: View {
         Button(RunListWords.copyWorkingDirectory) {
             CCPasteboard.copy(row.summary.cwd)
         }
+        Divider()
         Button(RunListWords.newSession(in: SessionList.projectName(row))) { newSession(like: row) }
-        if let target = archiveTarget(row) {
-            Button("Archive", role: .destructive) { archive(row, target: target) }
-        } else if owner(of: row).canEndRun(row.summary) {
-            Button(RunListWords.endSession, role: .destructive) { ending = row }
-        } else if removable {
-            Button("Remove from CodeConnect", role: .destructive, action: remove)
+        Section {
+            if let target = archiveTarget(row) {
+                Button("Archive", role: .destructive) { archive(row, target: target) }
+            } else if owner(of: row).canEndRun(row.summary) {
+                Button(RunListWords.endSession, role: .destructive) { ending = row }
+            } else if removable {
+                Button("Remove from CodeConnect", role: .destructive, action: remove)
+            }
         }
     }
 
@@ -815,15 +839,15 @@ struct FleetView: View {
     /// on a tap (B6); one whose line is cut opens its card instead, and a question, a failure or a start has no swipe.
     /// A finished one: Archive or Remove, as `rowView` says.
     private func swipeActions(
-        _ cell: HomeRow.Content, item: ApprovalItem?, removable: Bool, lineCut: Bool
+        _ cell: HomeRow.Content, removable: Bool, lineCut: Bool
     ) -> [CCSwipeAction] {
-        let row = cell.row
+        let row = cell.mark
         let summary = row.summary
         let owner = owner(of: row)
         guard !HomeOfflineCard.shows(owner), row.status != .failed else { return [] }
         if row.status == .blocked {
-            guard !cell.asksQuestion, let item, StartAsk.verified(item.card) == nil else { return [] }
-            guard !lineCut, cell.mark.id == row.id, HomeLine.showsWholeAsk(item.card, line: cell.line),
+            guard !cell.asksQuestion, let item = cell.approval, StartAsk.verified(item.card) == nil else { return [] }
+            guard !lineCut, HomeLine.showsWholeAsk(item.card, line: cell.line),
                 item.card.verification.renderMatchesDisplayText, case .allowDeny = owner.answerSurface(for: item),
                 owner.answerBlockedReason(for: item, inFlight: false) == nil else {
                 return [
@@ -851,6 +875,7 @@ struct FleetView: View {
                     label: CC.color.accent, width: 80, action: { await answer(.deny) }),
             ]
         }
+        guard row.id == cell.row.id else { return [] }
         if let target = archiveTarget(row) {
             return [
                 CCSwipeAction(

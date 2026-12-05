@@ -54,12 +54,21 @@ class SwipeToRemoveUITestsBase: XCTestCase {
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: dx, dy: dy)))
     }
 
-    /// Scrolls the ended rows clear of the home tabs. A drag that
-    /// starts under the bar lands on the bar — measured: the first ended row's
-    /// own lower edge starts life beneath it — and a swipe that never touched
-    /// the row proves nothing about the row.
+    /// Places the first two ended rows between the fixed header and the tabs before swiping either.
     func liftRowsClearOfTheBar(_ app: XCUIApplication) {
-        drag(app, from: liveRow, dx: 0, dy: -260)
+        let top = app.buttons["fleet-filter-menu"].frame.maxY
+        let bottom = app.buttons["tab-sessions"].frame.minY
+        let middle = (top + bottom) / 2
+        let start = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: app.frame.midX, dy: middle))
+        let firstEnded = row(app, endedRow)
+        for _ in 0..<4 {
+            let offset = middle - firstEnded.frame.midY
+            if abs(offset) < firstEnded.frame.height / 2 { break }
+            let limit = (bottom - top) / 3
+            let end = start.withOffset(CGVector(dx: 0, dy: min(limit, max(-limit, offset))))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
     }
 
     // MARK: Across a link drop

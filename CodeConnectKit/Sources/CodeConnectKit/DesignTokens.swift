@@ -38,6 +38,7 @@ enum Hex {
     static let borderFocus: UInt32 = 0xEDEDED
 
     static let text: UInt32 = 0xEDEDF0
+    static let quietSessionTitle: UInt32 = 0xC4C4C9
     static let textSecondary: UInt32 = 0xA1A1A6
     static let textTertiary: UInt32 = 0x7C7C82
     static let tabInactive: UInt32 = 0x8E8E93
@@ -162,6 +163,7 @@ extension CC {
     // swiftlint:disable:next type_name
     public enum text {
         public static let primary = Color(cc: Hex.text)
+        public static let quietSessionTitle = Color(cc: Hex.quietSessionTitle)
         public static let secondary = Color(cc: Hex.textSecondary)
         public static let tertiary = Color(cc: Hex.textTertiary)
         public static let tabInactive = Color(cc: Hex.tabInactive)

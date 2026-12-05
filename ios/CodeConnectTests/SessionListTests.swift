@@ -40,7 +40,7 @@ final class SessionListTests: XCTestCase {
     private func ids(_ group: SessionList.Group) -> [String] { group.entries.map(\.id) }
     private func ids(_ list: SessionList) -> [[String]] { list.groups.map(ids) }
 
-    func testHomeCountsTheStatusRowsAndKeepsBothChildrenUnderTheirParent() {
+    func testHomeShowsTheParentOnceWhereItsChildNeedsYou() {
         let family = [row("Settings", .running), row("Folders", .blocked, startedBy: "Settings"),
                       row("Devices", .running, startedBy: "Settings")]
         let others = (1...4).map { row("ask-\($0)", .blocked) } + (1...3).map { row("run-\($0)", .running) }
@@ -49,10 +49,10 @@ final class SessionListTests: XCTestCase {
             let needs = list.groups.first { $0.bucket == .needsYou }
             let running = list.groups.first { $0.bucket == .running }
             XCTAssertEqual(needs?.count, 5)
-            XCTAssertEqual(running?.count, 4)
-            XCTAssertTrue(needs?.entries.contains { $0.id == "Folders" } == true)
-            let parent = running?.entries.first { $0.id == "Settings" }
-            XCTAssertEqual(parent?.markOf.id, "Settings")
+            XCTAssertEqual(running?.count, 3)
+            XCTAssertFalse(needs?.entries.contains { $0.id == "Folders" } == true)
+            let parent = needs?.entries.first { $0.id == "Settings" }
+            XCTAssertEqual(parent?.markOf.id, "Folders")
             XCTAssertEqual(Set(parent?.children.map(\.id) ?? []), ["Folders", "Devices"])
             XCTAssertEqual(parent?.open, opened.contains("Settings"))
         }
