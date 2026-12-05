@@ -491,7 +491,7 @@ struct StartForm: View {
     }
 
     /// A folder on one line, as screen 32 draws it: its mark, in line with Choose Folder, its name, and its path after
-    /// it in grey, faded where it runs out of room; no check slot, the chip naming the folder chosen. Row `index` of the menu's
+    /// it in grey, faded at the start to keep the parent folder visible. Row `index` of the menu's
     /// light: ↓ ↑ move it, Return chooses.
     private func folderRow(_ project: StartProject, index: Int) -> some View {
         let choose = { self.choose(project.path) }
@@ -499,7 +499,7 @@ struct StartForm: View {
             MenuRow {
                 StartGlyph.folder.foregroundStyle(Theme.text3).frame(width: Theme.size(14))
                 Text(project.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1).fixedSize()
-                Text(project.shownPath).font(Theme.ui(12)).foregroundStyle(Theme.text3).fadingLine()
+                Text(project.shownPath).font(Theme.ui(12)).foregroundStyle(Theme.text3).fadingLine(start: true)
             }
         }
         .buttonStyle(.panelRow)
