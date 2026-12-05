@@ -288,14 +288,22 @@ struct BoxShadow: View {
         let shape = RoundedRectangle(cornerRadius: radius)
         let p = Theme.palette
         if p.isDark {
-            ZStack {
-                shape.inset(by: Theme.size(10)).fill(p.boxShadowDeepColor)
-                    .blur(radius: p.boxShadowDeepRadius / 2)
-                    .offset(y: p.boxShadowDeepY)
-                shape.fill(p.boxShadowCloseColor)
-                    .blur(radius: p.boxShadowCloseRadius / 2)
-                    .offset(y: p.boxShadowCloseY)
+            // The canvas extends beyond the box so its bounds leave room for the shadow to fade.
+            let margin = p.boxShadowDeepY + p.boxShadowDeepRadius
+            Canvas { context, size in
+                let box = CGRect(origin: .zero, size: size).insetBy(dx: margin, dy: margin)
+                context.drawLayer { layer in
+                    layer.addFilter(.blur(radius: p.boxShadowDeepRadius / 2))
+                    let deep = box.offsetBy(dx: 0, dy: p.boxShadowDeepY)
+                    layer.fill(shape.inset(by: Theme.size(10)).path(in: deep), with: .color(p.boxShadowDeepColor))
+                }
+                context.drawLayer { layer in
+                    layer.addFilter(.blur(radius: p.boxShadowCloseRadius / 2))
+                    layer.fill(shape.path(in: box.offsetBy(dx: 0, dy: p.boxShadowCloseY)), with: .color(p.boxShadowCloseColor))
+                }
             }
+            .padding(-margin)
+            .allowsHitTesting(false)
         } else {
             ZStack {
                 shape.inset(by: Theme.size(12)).fill(p.boxShadowBacking)
