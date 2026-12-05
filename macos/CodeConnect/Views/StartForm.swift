@@ -402,7 +402,7 @@ struct StartForm: View {
         // Above the chip, as every menu of the box's bar opens (screen 32).
         .overlay(alignment: .bottomLeading) {
             if folderOpen {
-                let placed = PanelPlace.place(widest: browsing ? 440 : 360, leading: folderChip.minX, box: box)
+                let placed = PanelPlace.place(widest: Theme.size(browsing ? 440 : 360), leading: folderChip.minX, box: box)
                 folderPanel(context, width: placed.width).openPanel()
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { folderPanelHeight = $0 }
                     .offset(x: placed.x - folderChip.minX, y: -(InputBoxMetrics.start.chipHeight + Theme.panelGap))
@@ -418,7 +418,7 @@ struct StartForm: View {
         guard folderPanelHeight > 0 else { return Theme.size(260) }
         let others = folderPanelHeight - listShown
         let room = folderChip.minY - Theme.panelGap - PanelPlace.margin - others
-        return min(260, max(room, 44))
+        return min(Theme.size(260), max(room, Theme.size(44)))
     }
 
     /// Up to 360 pt wide, 440 while browsing, inside the box (`PanelPlace.place`).
@@ -429,7 +429,7 @@ struct StartForm: View {
     }
 
     @ViewBuilder private func folderRows(_ context: StartContext) -> some View {
-        VStack(alignment: .leading, spacing: Theme.size(6)) {
+        VStack(alignment: .leading, spacing: 0) {
             if browsing {
                 FolderBrowser(
                     context: context,
@@ -451,12 +451,13 @@ struct StartForm: View {
                 if let picked = picked(context) { folderRow(picked, index: 0) }
             } else {
                 MenuHeader(text: "Recent on \(context.machineName)")
+                    .padding(.bottom, -MenuMetrics.rowGap)
                 let picked = picked(context)
                 ScrollViewReader { list in
                     // The row the keys light comes into sight (`PanelScroll`).
                     PanelScroll {
                         // Not lazy: every folder is in the accessibility tree, scrolled to or not.
-                        VStack(spacing: MenuMetrics.rowGap) {
+                        VStack(spacing: 0) {
                             if let picked { folderRow(picked, index: 0) }
                             ForEach(Array(context.projects.enumerated()), id: \.element.path) { offset, project in
                                 folderRow(project, index: offset + (picked == nil ? 0 : 1))
@@ -489,15 +490,15 @@ struct StartForm: View {
     }
 
     /// A folder on one line, as screen 32 draws it: its mark, in line with Choose Folder, its name, and its path after
-    /// it in grey, faded at its start; no check slot, the chip naming the folder chosen. Row `index` of the menu's
+    /// it in grey, faded where it runs out of room; no check slot, the chip naming the folder chosen. Row `index` of the menu's
     /// light: ↓ ↑ move it, Return chooses.
     private func folderRow(_ project: StartProject, index: Int) -> some View {
         let choose = { self.choose(project.path) }
         return Button(action: choose) {
             MenuRow {
-                Image(systemName: "folder").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text2).accessibilityHidden(true)
+                StartGlyph.folder.foregroundStyle(Theme.text3).frame(width: Theme.size(14))
                 Text(project.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1).fixedSize()
-                Text(project.shownPath).font(Theme.ui(12)).foregroundStyle(Theme.text3).fadingLine(start: true)
+                Text(project.shownPath).font(Theme.ui(12)).foregroundStyle(Theme.text3).fadingLine()
             }
         }
         .buttonStyle(.panelRow)
