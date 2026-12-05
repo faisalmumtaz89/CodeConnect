@@ -238,10 +238,11 @@ impl Db {
         self.run(|store| store.all_active_cuts()).await
     }
 
-    pub async fn all_visible_checkpoint_counts(
+    pub async fn editable_prompts(
         &self,
-    ) -> Result<std::collections::HashMap<String, u32>> {
-        self.run(|store| store.all_visible_checkpoint_counts())
+        uid: Option<String>,
+    ) -> Result<std::collections::HashMap<String, Vec<u64>>> {
+        self.run(move |store| store.editable_prompts(uid.as_deref()))
             .await
     }
 
@@ -255,14 +256,6 @@ impl Db {
         prompt_seq: u64,
     ) -> Result<Option<crate::store_rewind::PromptCheckpointRow>> {
         self.run(move |store| store.get_prompt_checkpoint(&session_uid, prompt_seq))
-            .await
-    }
-
-    pub async fn list_visible_checkpoints(
-        &self,
-        session_uid: String,
-    ) -> Result<Vec<crate::store_rewind::PromptCheckpointRow>> {
-        self.run(move |store| store.list_visible_checkpoints(&session_uid))
             .await
     }
 
@@ -293,11 +286,6 @@ impl Db {
         before_seq: u64,
     ) -> Result<protocol::facts::SessionFacts> {
         self.run(move |store| store.session_facts_before(&session_uid, before_seq))
-            .await
-    }
-
-    pub async fn first_launch_seq(&self, session_uid: String) -> Result<Option<u64>> {
-        self.run(move |store| store.first_launch_seq(&session_uid))
             .await
     }
 

@@ -1874,14 +1874,24 @@ shared `/tmp` is not yours to change.
   the agent's conversation and the timeline, then sends `edited_prompt` as the next turn. A
   hosted Claude run is relaunched as a fork at the prompt before it (`--resume-session-at`,
   `--fork-session`), or fresh for its first prompt; a live Codex run is reverted in place
-  (`thread/revert`). No file on disk changes. It is refused while a turn runs or a card is open,
-  for any other agent, and when `expected_epoch` is not the run's `rewind_epoch` (another device
-  rewound it first). The result is `applied {op_id, session_uid, rewind_epoch, cut,
-  edited_prompt_sent}`, `duplicate`, `refused` or `failed`; a send that fails after the cut
-  leaves the cut and says `edited_prompt_sent: false`. Nothing is deleted from the log: a
-  committed rewind adds a cut, the run's summary carries `active_cuts`, `rewind_epoch` and
-  `rewind {available}`, a `rewound` notice is filed, and `history` with `skip_cut` pages past
-  cuts. A rewind interrupted by a restart of ccd ends rewound or untouched.
+  (`thread/revert`). The ordinary rewind leaves files alone. Both providers require an online,
+  live, quiet app-hosted session with no outstanding card, wake, or live child. The prompt
+  must start a turn after the last clear. Codex also requires paginated thread history.
+  Antigravity, Copilot, Grok, Hermes, OMP, OpenCode and Qwen Code offer no Edit.
+  The session summary supplies `rewind {available, prompts}` with the eligible prompt sequences.
+  The epoch fences concurrent edits. An applied result carries `op_id`, `session_uid`,
+  `rewind_epoch`, `cut`, `edited_prompt_sent` and `restored_files`. A send failure after a
+  committed cut leaves the edit available to send again. The durable cut hides events on both
+  devices. The daemon retains the original log, and history with `skip_cut` pages past cuts.
+* **Hosted Claude sessions can also restore their file checkpoint** (minor 79, `rewind_files`).
+  Opening Edit sends `preview_rewind {session_id, request_id, prompt_seq, expected_epoch}`.
+  The result has status `preview` and `files {paths, insertions, deletions}` from Claude's
+  dry run. Paths are absolute and counts cover the whole restore. Sending that exact object
+  as `rewind.restore_files` confirms the code-and-conversation choice. Omitting it requests
+  conversation only, including for older clients and sessions without a file checkpoint.
+  The daemon verifies the preview again, saves the current files, asks Claude to restore them,
+  then refreshes Changes. If the conversation relaunch fails, it puts the saved files back.
+  The committed notice carries the number of preview paths less the links Claude skipped.
 * **On a Codex run started from an app, Codex asks before each `msg_send` and each
   `msg_read`** until its card is answered "Allow for this session"; `msg_sessions`, marked
   as only reading, runs without a card (codex 0.170.0).

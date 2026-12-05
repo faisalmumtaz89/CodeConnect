@@ -529,7 +529,7 @@ where
             )
             .await?
         }
-        ClientMessage::Rewind {
+        ClientMessage::PreviewRewind { session_id, request_id, .. } | ClientMessage::Rewind {
             session_id,
             request_id,
             ..
@@ -610,6 +610,7 @@ fn capabilities() -> Capabilities {
         settle_not_sent: false,
         agents: Vec::new(),
         rewind: false,
+        rewind_files: false,
     }
 }
 

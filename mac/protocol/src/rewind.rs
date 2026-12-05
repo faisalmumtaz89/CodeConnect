@@ -97,12 +97,25 @@ pub fn trailing_cut_through(normalized_cuts: &[RewindCut], after_seq: u64) -> u6
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRewindState {
     pub available: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompts: Vec<u64>,
+}
+
+/// The paths and aggregate line delta returned by Claude's dry run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RewindFiles {
+    pub paths: Vec<String>,
+    pub insertions: u64,
+    pub deletions: u64,
 }
 
 /// Outcome of [`crate::ws::ClientMessage::Rewind`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum RewindResult {
+    Preview {
+        files: RewindFiles,
+    },
     Applied {
         op_id: String,
         session_uid: String,
@@ -111,6 +124,8 @@ pub enum RewindResult {
         /// Whether the request's `edited_prompt` was sent as the next turn after the cut. `false`
         /// when the send failed; the cut stands either way.
         edited_prompt_sent: bool,
+        #[serde(default)]
+        restored_files: u64,
     },
     Duplicate {
         op_id: String,
@@ -215,6 +230,7 @@ mod tests {
             rewind_epoch: 2,
             cut: RewindCut::new(5, 18).unwrap(),
             edited_prompt_sent: false,
+            restored_files: 0,
         };
         let back: RewindResult =
             serde_json::from_str(&serde_json::to_string(&applied).unwrap()).unwrap();
