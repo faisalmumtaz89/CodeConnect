@@ -77,6 +77,7 @@ struct FileDiffView: View {
                 lines
             }
         }
+        .padding(expanded == nil ? 0 : 1)
         .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(8)))
         .clipShape(RoundedRectangle(cornerRadius: Theme.size(8)))
         .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.hairline))
@@ -104,6 +105,7 @@ struct FileDiffView: View {
         .foregroundStyle(Theme.text2)
         .padding(.horizontal, Theme.size(12))
         .frame(height: Theme.size(expanded == nil ? 30 : 33))
+        .background(expanded == nil ? .clear : Theme.text.opacity(0.02))
     }
 
     private var lines: some View {
@@ -111,7 +113,10 @@ struct FileDiffView: View {
             ForEach(rows) { row in
                 switch row {
                 case .header(let hunk, _): header(hunk)
-                case .line(let line, _): DiffLine(line: line, numbered: expanded == nil)
+                case .line(let line, _):
+                    if expanded == nil || line.kind != .context || !line.text.isEmpty {
+                        DiffLine(line: line, numbered: expanded == nil)
+                    }
                 case .folded(let count, let fold, _): foldedRow(count: count, fold: fold)
                 case .note(let text, _): quiet(text, mono: false)
                 }
@@ -173,6 +178,7 @@ private struct DiffLine: View {
             Text(verbatim: shown.isEmpty ? " " : shown).foregroundStyle(color)
                 .lineSpacing(numbered ? 0 : Theme.size(5))
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(Theme.code(numbered ? 12 : 11.5))
         .padding(.leading, numbered ? Theme.size(12) : 0)

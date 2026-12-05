@@ -154,9 +154,10 @@ struct HunkCommentField: View {
     private var blocked: String? { model.sendBlockedReason(for: key, draft: draft, files: false) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.size(6)) {
+        VStack(alignment: .leading, spacing: Theme.size(8)) {
             Text(ChangesWords.commentPlace(file: file, hunk: hunk).displaySafe)
                 .font(Theme.mono(11)).foregroundStyle(Theme.text3)
+                .padding(.leading, Theme.size(2))
                 .fadingLine(start: true)
             InputBox(barHeight: 40) {
                 TextField(
@@ -185,8 +186,9 @@ struct HunkCommentField: View {
             if let note { KitNote(text: note.text, tone: note.tone, id: "changes.comment.note") }
         }
         .padding(.horizontal, Theme.size(10))
-        .padding(.top, Theme.size(8))
-        .padding(.bottom, Theme.size(12))
+        .padding(.top, Theme.size(10))
+        .padding(.bottom, Theme.size(13))
+        .background(Theme.window)
         .focusedValue(\.composerHoldsEscape, focused ? true : nil)
         .focusedValue(\.changesFieldFocused, focused ? true : nil)
         #if DEBUG

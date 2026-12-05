@@ -70,7 +70,8 @@ struct ChangesPanel: View {
                         ? "PR #\(opened?.number ?? 0) · Open"
                         : ChangesWords.state(git, conflicts: compared, started: row.summary.startedBy != nil),
                     delta: nil, read: ISO8601.parse(git.readAt), merged: git.pullRequest?.mergedAt.flatMap(ISO8601.parse),
-                    besideAction: proposable, unreachable: offline ? computer : nil,
+                    besideAction: proposable, followingField: (reviewed && commitWait(git) == nil) || (proposable && git.gh == .signedOut),
+                    unreachable: offline ? computer : nil,
                     note: reviewed
                         ? commitWait(git) ?? ChangesWords.commitReady
                         : proposable
@@ -98,6 +99,7 @@ struct ChangesPanel: View {
                         line
                     }
                 }
+                .padding(.bottom, 1)
                 .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
                 // Above the tabs and the list under it, so a row's menu opens over them.
                 .zIndex(1)
@@ -316,6 +318,7 @@ private struct StateLine: View {
     let read: Date?
     var merged: Date? = nil
     var besideAction = false
+    var followingField = false
     /// The computer the panel cannot reach, while it is offline: said with how old the read is, in place of the note.
     let unreachable: String?
     /// Said in place of when it was read.
@@ -324,7 +327,7 @@ private struct StateLine: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.size(2)) {
             HStack(spacing: Theme.size(6)) {
-                Text(verbatim: text).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text)
+                Text(verbatim: text).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
                 if let delta { LineDelta(added: delta.added, removed: delta.removed) }
             }
             .accessibilityElement(children: .combine)
@@ -357,7 +360,7 @@ private struct StateLine: View {
         .padding(.leading, Theme.size(14))
         .padding(.trailing, besideAction ? 0 : Theme.size(14))
         .padding(.top, Theme.size(10))
-        .padding(.bottom, Theme.size(12))
+        .padding(.bottom, Theme.size(followingField ? 10 : 12))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -394,8 +397,8 @@ private struct CommitRow: View {
                         .foregroundStyle(Theme.text)
                         .padding(.horizontal, Theme.size(10))
                         .frame(height: Theme.size(26))
-                        .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
-                        .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(Theme.hairline))
+                        .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: Theme.size(7)))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.size(7)).strokeBorder(Theme.menuBorder))
                         .disabled(state == .working)
                         .onSubmit { if enabled { model.commit(key: row.id, message: words) } }
                         .accessibilityLabel("Commit message")
@@ -457,7 +460,6 @@ private struct PullRequestRow: View {
                         .padding(.horizontal, Theme.size(10))
                         .frame(maxWidth: .infinity, minHeight: Theme.size(30), alignment: .leading)
                         .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
-                        .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(Theme.hairline))
                         .overlay(alignment: .trailing) { CopyButton(text: "gh auth login", id: "changes.createPR.copy") }
                     HStack(spacing: Theme.size(4)) {
                         Text(TerminalFoot.shown(row: row, model: model)
@@ -1017,6 +1019,7 @@ private struct CheckRow: View {
                 }
                 .padding(.horizontal, Theme.size(10))
                 .padding(.vertical, Theme.size(9))
+                .padding(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
                     Theme.palette.isDark ? Theme.red.opacity(0.06) : Theme.diffRemoveBg,
@@ -1227,7 +1230,7 @@ private struct FileRow: View {
             Text(
                 "\(Text(verbatim: file.folder.displaySafe).foregroundStyle(Theme.text3))\(Text(verbatim: file.name.displaySafe).foregroundStyle(Theme.text))"
             )
-            .font(Theme.ui(12.5))
+            .font(Theme.ui(12))
             .fadingLine(start: true)
             Spacer(minLength: Theme.size(8))
             if let added = file.added, let removed = file.removed { LineDelta(added: added, removed: removed) }
