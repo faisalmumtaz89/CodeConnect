@@ -519,12 +519,7 @@ struct FleetView: View {
         let ask = mark.status == .blocked ? frontCard(mark) : nil
         let line = HomeLine.line(mark, ask: ask?.card)
         return HomeRow.Content(
-            row: row, mark: mark,
-            line: line.map { line in
-                guard mark.id != row.id else { return line.text }
-                let ask = line.text.hasPrefix("Asks ") ? "asks " + line.text.dropFirst(5) : line.text
-                return "↳ \(mark.title): \(ask)"
-            }, tone: line?.tone ?? .quiet,
+            row: row, mark: mark, line: line?.text, tone: line?.tone ?? .quiet,
             project: SessionList.projectName(row),
             computer: narrowed ? nil : SessionList.everydayName(row.machineName ?? ""),
             os: owner.machineOS,
@@ -724,8 +719,8 @@ struct FleetView: View {
                 }
             }
         }
-        let item = row.status == .blocked ? frontCard(row) : nil
-        let swipeID = item.map { "\(cell.placementID)#\($0.card.requestID)" } ?? cell.placementID
+        let item = cell.mark.status == .blocked ? frontCard(cell.mark) : nil
+        let swipeID = item.map { "\(cell.placementID)#\($0.sessionKey)#\($0.card.requestID)" } ?? cell.placementID
         return HomeSwipeRow(
             rowID: swipeID, coordinator: swipeCloses,
             actions: { swipeActions(cell, item: item, removable: removable, lineCut: $0) }
@@ -749,7 +744,7 @@ struct FleetView: View {
                     if let subSessions = cell.subSessions {
                         Button(RunListWords.subSessions(shown: subSessions.open)) { fold(row.id) }
                     }
-                    let answers = row.status == .blocked ? swipe : []
+                    let answers = cell.mark.status == .blocked ? swipe : []
                     ForEach(answers.indices, id: \.self) { index in
                         let action = answers[index]
                         Button(action.spoken) {
@@ -850,13 +845,13 @@ struct FleetView: View {
     private func swipeActions(
         _ cell: HomeRow.Content, item: ApprovalItem?, removable: Bool, lineCut: Bool
     ) -> [CCSwipeAction] {
-        let row = cell.row
+        let row = cell.mark
         let summary = row.summary
         let owner = owner(of: row)
         guard !HomeOfflineCard.shows(owner), row.status != .failed else { return [] }
         if row.status == .blocked {
             guard !cell.asksQuestion, let item, StartAsk.verified(item.card) == nil else { return [] }
-            guard !lineCut, cell.mark.id == row.id, HomeLine.showsWholeAsk(item.card, line: cell.line),
+            guard !lineCut, HomeLine.showsWholeAsk(item.card, line: cell.line),
                 item.card.verification.renderMatchesDisplayText, case .allowDeny = owner.answerSurface(for: item),
                 owner.answerBlockedReason(for: item, inFlight: false) == nil else {
                 return [
@@ -884,6 +879,7 @@ struct FleetView: View {
                     label: CC.color.accent, width: 80, action: { await answer(.deny) }),
             ]
         }
+        guard row.id == cell.row.id else { return [] }
         if let target = archiveTarget(row) {
             return [
                 CCSwipeAction(

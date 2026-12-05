@@ -35,6 +35,11 @@ extension HomeRow {
         let mark: FleetRow
         /// Its second line after the computer (`HomeLine`), or nil for a finished session: project · computer.
         let line: String?
+        var displayedLine: String? {
+            guard let line, mark.id != row.id else { return line }
+            let ask = line.hasPrefix("Asks ") ? "asks " + line.dropFirst(5) : line
+            return "↳ \(mark.title): \(ask)"
+        }
         let tone: HomeLine.Tone
         /// What its project is called, on a finished session's line.
         let project: String
@@ -213,7 +218,7 @@ private struct HomeRowFace: View, Equatable {
             (ComputerKindMark.symbol(content.os).map { Text(Image(systemName: $0)) + Text(verbatim: " ") }
                 ?? Text(verbatim: "")) + Text(name) + (labelsOffline ? Text(verbatim: " \(RunListWords.offline)") : Text(verbatim: ""))
         }
-        if let line = content.line {
+        if let line = content.displayedLine {
             let said = Text(line).foregroundStyle(lineColour)
             return place.map { ($0 + dot).foregroundStyle(CC.text.tertiary) + said } ?? said
         }
@@ -223,7 +228,7 @@ private struct HomeRowFace: View, Equatable {
 
     private var faded: some View {
         HStack(spacing: 7) {
-            if let line = content.line {
+            if let line = content.displayedLine {
                 computer
                 if content.computer != nil { separator }
                 Text(line).ccType(CC.type.reading).foregroundStyle(lineColour).ccFade(reportsCut: true)
@@ -269,7 +274,7 @@ private struct HomeRowFace: View, Equatable {
             ? HomeLine.limitReached : content.mark.status == .idle ? "Your turn" : content.mark.statusWord
         let ago = ageAt.timeIntervalSince(content.since)
         return [
-            row.title, state, content.line ?? content.project, content.computer.map { "on \($0)" },
+            row.title, state, content.displayedLine ?? content.project, content.computer.map { "on \($0)" },
             content.subSessions.map { RunListWords.subSessionCount($0.count) },
             offline ? "Offline" : nil,
             needsYou ? "waiting \(Format.spokenDuration(ago))" : "last activity \(Format.spokenAge(ago))",

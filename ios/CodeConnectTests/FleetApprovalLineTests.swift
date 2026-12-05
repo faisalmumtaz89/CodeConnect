@@ -26,7 +26,7 @@ final class FleetApprovalLineTests: XCTestCase {
     /// not `blocked`, a prompt typed into it at the same moment instead.
     private func model(
         command: String = "git status\r\ngit push --force origin main", blocked: Bool = true,
-        acted: Bool = true, cwd: String = "/tmp/work", cards: Int = 1
+        acted: Bool = true, cwd: String = "/tmp/work", cards: Int = 1, lifted: Bool = false
     ) throws -> AppModel {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("fleet-line-\(UUID().uuidString)")
@@ -50,23 +50,30 @@ final class FleetApprovalLineTests: XCTestCase {
         payload["card"] = .object(card)
         request["payload"] = .object(payload)
 
-        model.connection.injectForTesting(
-            try frame(
-                .object([
-                    "type": .string("sessions"),
-                    "sessions": .array([
-                        .object([
-                            "session_uid": .string(WireRecording.uid), "session_id": .string("cc-1"),
-                            "cwd": .string(cwd),
-                            "project_label": .string("work"), "lifecycle": .string("live"),
-                            "link": .string("attached"), "last_seq": .int(Int64(1 + cards)),
-                            "created_at": .string("2026-10-08T00:00:00Z"),
-                            "updated_at": .string("2026-10-08T00:00:00Z"),
-                            "blocked_on": .array(
-                                blocked ? ["toolu_allowed", "toolu_second"].prefix(cards).map { .string($0) } : []),
-                        ])
-                    ]),
-                ])))
+        var child: [String: JSONValue] = [
+            "session_uid": .string(WireRecording.uid), "session_id": .string("cc-1"),
+            "cwd": .string(cwd),
+            "project_label": .string("work"), "lifecycle": .string("live"),
+            "link": .string("attached"), "last_seq": .int(Int64(1 + cards)),
+            "created_at": .string("2026-10-08T00:00:00Z"),
+            "updated_at": .string("2026-10-08T00:00:00Z"),
+            "blocked_on": .array(
+                blocked ? ["toolu_allowed", "toolu_second"].prefix(cards).map { .string($0) } : []),
+        ]
+        var sessions: [JSONValue] = []
+        if lifted {
+            let now = Date()
+            request["ts"] = .string(now.addingTimeInterval(-300).ISO8601Format())
+            child["started_by"] = .object(["session_uid": .string("parent")])
+            sessions.append(.object([
+                "session_uid": .string("parent"), "session_id": .string("parent"), "title": .string("Parent"),
+                "cwd": .string(cwd), "lifecycle": .string("exited"), "link": .string("attached"),
+                "created_at": .string("2026-10-08T00:00:00Z"), "updated_at": .string(now.addingTimeInterval(-65).ISO8601Format()),
+                "last_seq": .int(1), "blocked_on": .array([]),
+            ]))
+        }
+        sessions.append(.object(child))
+        model.connection.injectForTesting(try frame(.object(["type": .string("sessions"), "sessions": .array(sessions)])))
         if !acted { return model }
         if !blocked {
             request["kind"] = .string("user_message")
@@ -92,7 +99,7 @@ final class FleetApprovalLineTests: XCTestCase {
         for _ in 0..<100 {
             // Blocked from the summary at once; its card reaches the row when
             // the session has rebuilt its timeline.
-            if let row = model.fleet.first, row.status == .blocked, row.activity != nil,
+            if let row = model.fleet.first(where: { $0.status == .blocked }), row.activity != nil,
                 row.blockedCount == cards
             {
                 return row
@@ -176,6 +183,27 @@ final class FleetApprovalLineTests: XCTestCase {
             found.first { ($0.accessibilityLabel ?? "").hasPrefix("\(title), ") },
             "no row: \(found.map { $0.accessibilityLabel ?? "" })")
         return (row.accessibilityLabel ?? "", row.accessibilityFrame)
+    }
+
+    private func liftedParent() async throws -> (label: String, actions: [String]) {
+        try setAccessibility(true)
+        defer { try? setAccessibility(false) }
+        let model = try model(command: "ls\npwd", lifted: true)
+        _ = try await blockedRow(model)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        window.rootViewController = UIHostingController(rootView: FleetView().environment(model).environment(Machines(holding: model)))
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.rootViewController?.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(2))
+        let parent = try XCTUnwrap(elements(in: window).first { ($0.accessibilityLabel ?? "").hasPrefix("Parent, ") })
+        return (parent.accessibilityLabel ?? "", (parent.accessibilityCustomActions ?? []).map(\.name))
+    }
+
+    func testAFinishedParentOffersToOpenItsChildsMultilineRequest() async throws {
+        let parent = try await liftedParent()
+        XCTAssertTrue(parent.label.contains("asks to run ls"), parent.label)
+        XCTAssertTrue(parent.actions.contains("Open"), parent.actions.description)
     }
 
     /// The blocked row speaks the command's first line and nothing after it.
