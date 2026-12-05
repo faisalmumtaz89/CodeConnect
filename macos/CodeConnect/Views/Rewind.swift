@@ -177,8 +177,14 @@ struct MessageEditPanel: View {
                 }
                 Text(RewindWords.goesBack(agent: agent)).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
                     .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: Theme.size(8)) {
+                    Text("Conversation only").foregroundStyle(Theme.text)
+                    Text("Files stay as they are").foregroundStyle(Theme.text3)
+                }
+                .font(Theme.ui(12.5))
+                .padding(.top, Theme.size(4))
             }
-            .padding(.horizontal, Theme.size(24))
+            .padding(.horizontal, Theme.size(28))
             .padding(.top, Theme.size(16))
             .padding(.bottom, Theme.size(14))
             InputBox(barHeight: 46) {
@@ -188,6 +194,7 @@ struct MessageEditPanel: View {
                 .textFieldStyle(.plain)
                 .font(Theme.ui(15))
                 .lineSpacing(InputBoxLayout.lineSpacing)
+                .frame(minHeight: Theme.size(22), alignment: .leading)
                 .foregroundStyle(Theme.text)
                 .lineLimit(1...5)
                 .focused($focused)
