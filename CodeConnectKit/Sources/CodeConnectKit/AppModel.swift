@@ -289,6 +289,9 @@ public final class AppModel {
         var previous: DiffState?
         var readingDiff = false
         var readingGit: Task<RunGit?, Never>?
+        var conflictGeneration = 0
+        var conflicts: RunConflicts?
+        var hunks: [String: ConflictReply] = [:]
 
         init(branch: String?) { self.branch = branch }
 
@@ -302,6 +305,12 @@ public final class AppModel {
             diff = .idle
             previous = nil
         }
+
+        func invalidateConflicts() {
+            conflictGeneration += 1
+            conflicts = nil
+            hunks.removeAll()
+        }
     }
 
     private var reviews: [String: RepositoryReview] = [:]
@@ -312,11 +321,7 @@ public final class AppModel {
         reviews[key] = review
         return review
     }
-    /// Each run's commit compared with its base (`conflicts(for:)`), the runs a comparison is on its way for, and each
-    /// compared file's hunks, by run and path.
-    private(set) var runConflicts: [String: RunConflicts] = [:]
-    private var conflictsReading: Set<String> = []
-    private(set) var conflictHunks: [String: [String: ConflictReply]] = [:]
+    private var conflictReads: [String: (review: RepositoryReview, generation: Int, task: Task<Void, Never>)] = [:]
     /// Each run's action from its Changes panel: on its way, or what the computer said when it did not do it.
     private(set) var gitActions: [String: GitActionState] = [:]
 
@@ -1960,8 +1965,6 @@ public final class AppModel {
         answerAttempts = [:]
         answersInFlight = []
         reviews = [:]
-        runConflicts = [:]
-        conflictHunks = [:]
         gitActions = [:]
         // **The mutation controllers go with the fleet.** They were left
         // behind, so a reconnect that re-created a session under the same key
@@ -2323,10 +2326,6 @@ public final class AppModel {
         if reviews.contains(where: { states[$0.key] == nil }) {
             reviews = reviews.filter { states[$0.key] != nil }
         }
-        if runConflicts.contains(where: { states[$0.key] == nil }) {
-            runConflicts = runConflicts.filter { states[$0.key] != nil }
-            conflictHunks = conflictHunks.filter { states[$0.key] != nil }
-        }
         // Each assigned only when it differs: `@Observable` fires on the
         // assignment, and an equal list redraws every row for nothing.
         if shownSummaries != summaries { shownSummaries = summaries }
@@ -2639,6 +2638,7 @@ public final class AppModel {
                     review.branchGeneration += 1
                     review.git = nil
                     review.invalidateDiff()
+                    review.invalidateConflicts()
                 }
                 let sessionState = state(for: summary.sessionKey)
                 let wasHydrated = sessionState.hasHydratedState
@@ -3225,8 +3225,6 @@ public final class AppModel {
         shownSessions[key] = nil
         if departedMarks.remove(key) != nil { ReviewMarks.forget(sessionKey: key) }
         reviews[key] = nil
-        runConflicts[key] = nil
-        conflictHunks[key] = nil
         gitActions[key] = nil
         catchUp?.list?.removeAll { $0.sessionKey == key }
         catchUp?.progressed = true
@@ -4708,47 +4706,65 @@ public final class AppModel {
 
     /// The run's commit as its computer last compared it with its base: nil before one, for a branch with nothing on
     /// its base, and from a computer that does not compare.
-    public func conflicts(for key: String) -> RunConflicts? { runConflicts[key] }
+    public func conflicts(for key: String) -> RunConflicts? { reviews[key]?.conflicts }
+
+    public func conflictGeneration(for key: String) -> Int { reviews[key]?.conflictGeneration ?? 0 }
 
     /// One conflicting file's hunks in that comparison, once read.
-    public func conflict(for key: String, path: String) -> ConflictReply? { conflictHunks[key]?[path] }
+    public func conflict(for key: String, path: String) -> ConflictReply? { reviews[key]?.hunks[path] }
 
-    /// Compares the run's commit with its base when its repository shows one not compared yet: a branch with commits
-    /// its known base lacks. Asked on a new head only, never on a timer; a branch with none forgets the last.
-    private func loadConflicts(key: String, git: RunGit) {
-        guard readsConflicts, let head = git.headOID, git.branch != nil, git.base != nil, (git.ahead ?? 0) > 0 else {
-            runConflicts[key] = nil
-            conflictHunks[key] = nil
-            return
-        }
-        guard runConflicts[key]?.headOID != head, !conflictsReading.contains(key) else { return }
-        conflictsReading.insert(key)
-        Task { [weak self] in
-            guard let self else { return }
-            defer { self.conflictsReading.remove(key) }
-            guard let reply = try? await self.connection.conflicts(session: key), let compared = reply.conflicts
+    private func readConflict<T: Sendable>(
+        key: String, path: String? = nil, review: RepositoryReview,
+        read: @escaping () async throws -> T, accept: @escaping (T) -> Void
+    ) {
+        let slot = path.map { "\(key)\u{0}\($0)" } ?? key
+        let generation = review.conflictGeneration
+        let previous = conflictReads[slot]
+        guard previous?.review !== review || previous?.generation != generation else { return }
+        let task = Task { [weak self] in
+            defer {
+                if self?.conflictReads[slot]?.review === review, self?.conflictReads[slot]?.generation == generation {
+                    self?.conflictReads[slot] = nil
+                }
+            }
+            await previous?.task.value
+            do {
+                try await self?.connection.drainConflictReply(session: key, path: path)
+            } catch {
+                return
+            }
+            guard self?.reviews[key] === review, review.conflictGeneration == generation,
+                let reply = try? await read(), self?.reviews[key] === review, review.conflictGeneration == generation
             else { return }
-            self.conflictHunks[key] = nil
-            self.runConflicts[key] = compared
+            accept(reply)
+        }
+        conflictReads[slot] = (review, generation, task)
+    }
+
+    public func loadConflicts(key: String) {
+        guard let review = reviews[key], review.conflicts == nil, readsConflicts,
+            let git = review.git?.git, git.branch != nil, (git.ahead ?? 0) > 0,
+            let head = git.headOID, let base = git.base
+        else { return }
+        readConflict(key: key, review: review) { [connection] in
+            try await connection.conflicts(session: key)
+        } accept: { reply in
+            guard let compared = reply.conflicts, compared.headOID == head,
+                RepositoryReview.sameRef(compared.base.reference, base.reference)
+            else { return }
+            review.conflicts = compared
         }
     }
 
     /// Reads a conflicting file's hunks in the run's last comparison, unless they are read or on their way.
     public func loadConflict(key: String, path: String) {
-        guard let compared = runConflicts[key], conflictHunks[key]?[path] == nil,
-            !conflictsReading.contains("\(key)\u{0}\(path)")
+        guard let review = reviews[key], let compared = review.conflicts, review.hunks[path] == nil,
+            compared.files.contains(where: { $0.utf8.elementsEqual(path.utf8) })
         else { return }
-        let reading = "\(key)\u{0}\(path)"
-        conflictsReading.insert(reading)
-        Task { [weak self] in
-            guard let self else { return }
-            defer { self.conflictsReading.remove(reading) }
-            guard
-                let reply = try? await self.connection.conflict(
-                    session: key, path: path, headOID: compared.headOID, baseOID: compared.baseOID),
-                self.runConflicts[key]?.headOID == compared.headOID
-            else { return }
-            self.conflictHunks[key, default: [:]][path] = reply
+        readConflict(key: key, path: path, review: review) { [connection] in
+            try await connection.conflict(session: key, path: path, headOID: compared.headOID, baseOID: compared.baseOID)
+        } accept: { reply in
+            review.hunks[path] = reply
         }
     }
 
@@ -4821,7 +4837,12 @@ public final class AppModel {
                 let revisionChanged = review.git != nil && (old?.headOID != git?.headOID
                     || !RepositoryReview.sameRef(old?.base?.reference, git?.base?.reference))
                 review.git = reply
-                if !RepositoryReview.sameRef(branch, git?.branch) || revisionChanged || old?.fromBase?.mergeBase != git?.fromBase?.mergeBase {
+                let contextChanged = !RepositoryReview.sameRef(branch, git?.branch) || revisionChanged
+                    || old?.fromBase?.mergeBase != git?.fromBase?.mergeBase
+                if contextChanged || ((old?.ahead ?? 0) > 0 && (git?.ahead ?? 0) == 0) || !readsConflicts {
+                    review.invalidateConflicts()
+                }
+                if contextChanged {
                     switch review.diff {
                     case .idle: break
                     default:
@@ -4890,7 +4911,7 @@ public final class AppModel {
         guard !sampleFleetActive, !fixturesActive else { return }
         Task { [weak self] in
             guard let self, let git = await self.readRunGit(key: key) else { return }
-            self.loadConflicts(key: key, git: git)
+            self.loadConflicts(key: key)
             // A clean repository ends what a refused commit said: the next changes are another commit.
             // What the panel holds has passed once the repository shows it: a whole clean repository ends a commit's
             // refusal; a pull request ends a pull request's refusal, and the one just opened.

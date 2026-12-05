@@ -133,6 +133,7 @@ struct ChangesPanel: View {
         .task(id: key) { reread() }
         .onChange(of: row.status == .running) { _, running in if !running { reread() } }
         .onChange(of: model.branchGeneration(for: key)) { _, _ in reread() }
+        .onChange(of: model.conflictGeneration(for: key)) { _, _ in model.loadConflicts(key: key) }
         .onChange(of: row.summary.diffStat) { _, _ in reread() }
         // The session that started this one merges its branch in a turn of its own, which moves this run's base.
         .onChange(of: main?.status == .running) { _, running in if !running { reread() } }
@@ -562,6 +563,7 @@ private struct ConflictBlocks: View {
         ForEach(compared.files, id: \.self) { path in
             ConflictBlock(key: key, model: model, path: path, base: compared.base.name.displaySafe)
         }
+        .id(model.conflictGeneration(for: key))
     }
 }
 
