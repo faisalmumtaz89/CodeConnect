@@ -3,10 +3,10 @@
 
 use std::ffi::{CStr, CString};
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, ErrorKind, Seek};
+use std::io::{self, ErrorKind, Seek};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -335,22 +335,6 @@ pub(super) fn snapshot(
     Ok(confirmations)
 }
 
-fn same_contents(file: File, saved: File) -> io::Result<bool> {
-    let (mut file, mut saved) = (BufReader::new(file), BufReader::new(saved));
-    loop {
-        let (a, b) = (file.fill_buf()?, saved.fill_buf()?);
-        let len = a.len().min(b.len());
-        if len == 0 {
-            return Ok(a.is_empty() && b.is_empty());
-        }
-        if a[..len] != b[..len] {
-            return Ok(false);
-        }
-        file.consume(len);
-        saved.consume(len);
-    }
-}
-
 pub(super) fn undo(root: &Path, backup: &Path) -> io::Result<()> {
     let manifest = match File::open(backup.join("files")) {
         Ok(file) => file,
@@ -370,10 +354,21 @@ pub(super) fn undo(root: &Path, backup: &Path) -> io::Result<()> {
     })?;
     let mut failures = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
-        if let Err(err) = put_back(&folder, &backup.join(index.to_string()), entry) {
+        // The app can report partial recovery and the person can edit a recovered file
+        // before the next restart. Retry only entries which still need to be put back.
+        let done = backup.join(format!("{index}.restored"));
+        let result = (|| {
+            if !done.try_exists()? {
+                put_back(&folder, &backup.join(index.to_string()), entry)?;
+                File::create(done)?.sync_all()?;
+            }
+            Ok(())
+        })();
+        if let Err(err) = result {
             failures.push(named(&entry.path, err).to_string());
         }
     }
+    File::open(backup)?.sync_all()?;
     if failures.is_empty() {
         Ok(())
     } else {
@@ -401,29 +396,19 @@ fn put_back(folder: &Folder<'_>, saved: &Path, entry: &Entry) -> io::Result<()> 
                 return Ok(());
             }
         }
-        // Older manifests contain only the data and mode. Keep an untouched original intact.
-        if entry.original.is_none()
-            && entry.mode == Some(u32::from(st.st_mode) & 0o7777)
-            && same_contents(open_at(&dir, &name, libc::O_RDONLY)?, File::open(saved)?)?
-        {
-            return Ok(());
-        }
     }
-    if let Some(mode) = entry.mode {
+    if entry.mode.is_some() {
+        if entry.original.is_none() {
+            return Err(io::Error::other("this older backup lacks the original file attributes; its saved contents were retained"));
+        }
         let tmp = CString::new(format!(
             ".cc-rewind-{}",
             protocol::uid::new().map_err(io::Error::other)?
         ))?;
-        let mut input = File::open(saved)?;
-        let mut out = open_at(&dir, &tmp, libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY)?;
+        let input = File::open(saved)?;
+        let out = open_at(&dir, &tmp, libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY)?;
         let result = (|| {
-            if entry.original.is_some() {
-                copy_full(&input, &out)?;
-            } else {
-                io::copy(&mut input, &mut out)?;
-                out.set_permissions(fs::Permissions::from_mode(mode))?;
-                out.sync_all()?;
-            }
+            copy_full(&input, &out)?;
             if unsafe {
                 libc::renameat(
                     dir.as_raw_fd(),

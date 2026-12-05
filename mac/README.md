@@ -1895,7 +1895,8 @@ shared `/tmp` is not yours to change.
   The daemon saves regular files with their permissions and attributes before the live SDK
   performs the restore. If that request or the conversation relaunch fails, it puts them back.
   An incomplete rollback retains the backup for recovery and returns the affected paths and
-  filesystem errors to the app.
+  filesystem errors to the app. Recovery retries only outstanding paths. A backup from an
+  older daemon that saved only data and mode is kept for manual recovery.
   The committed notice carries the number of preview paths less the links Claude skipped.
 * **On a Codex run started from an app, Codex asks before each `msg_send` and each
   `msg_read`** until its card is answered "Allow for this session"; `msg_sessions`, marked

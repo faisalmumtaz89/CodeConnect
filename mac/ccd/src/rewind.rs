@@ -2232,6 +2232,25 @@ mod tests {
         assert_eq!(std::fs::read(other.join("notes")).unwrap(), b"untouched");
     }
 
+    #[test]
+    fn rewind_recovery_keeps_a_file_whose_older_backup_lacks_its_attributes() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = TestDir::new("older-backup");
+        let path = tmp.path().join("draft");
+        std::fs::write(&path, b"current data").unwrap();
+        let backup = tmp.path().join("rollback");
+        std::fs::create_dir(&backup).unwrap();
+        std::fs::write(backup.join("0"), b"before send").unwrap();
+        let parent = tmp.path().metadata().unwrap();
+        let saved =
+            json!([{"path":path,"parent_dev":parent.dev(),"parent_ino":parent.ino(),"mode":0o600}]);
+        std::fs::write(backup.join("files"), serde_json::to_vec(&saved).unwrap()).unwrap();
+        let err = files::undo(tmp.path(), &backup).unwrap_err().to_string();
+        assert!(err.contains("draft") && err.contains("attributes"), "{err}");
+        assert_eq!(std::fs::read(path).unwrap(), b"current data");
+        assert_eq!(std::fs::read(backup.join("0")).unwrap(), b"before send");
+    }
+
     fn test_daemon(label: &str) -> Arc<Daemon> {
         let store = Arc::new(crate::store::Store::open_temp(label));
         Daemon::new(

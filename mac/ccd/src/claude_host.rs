@@ -15587,6 +15587,8 @@ mod tests {
                 .execute_rewind(&uid, "edit", seq, 0, "edited prompt".into(), None)
                 .await;
             assert_eq!(retry, result);
+            assert_eq!(std::fs::read_to_string(&created).unwrap(), "new\n");
+            std::fs::write(&created, "edited after recovery\n").unwrap();
             for path in [&edited, &binary] {
                 std::fs::remove_dir(path).unwrap();
             }
@@ -15598,8 +15600,10 @@ mod tests {
                 "person's later edit\n"
             );
             assert!(!binary.exists());
-
-            assert_eq!(std::fs::read_to_string(&created).unwrap(), "new\n");
+            assert_eq!(
+                std::fs::read_to_string(&created).unwrap(),
+                "edited after recovery\n"
+            );
             return;
         }
         let restored = restore && !refuse && !partial;
