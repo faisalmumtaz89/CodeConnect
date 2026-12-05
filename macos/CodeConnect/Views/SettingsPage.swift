@@ -18,15 +18,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         }
     }
 
-    var symbol: String {
-        switch self {
-        case .general: "gearshape"
-        case .appearance: "circle.lefthalf.filled"
-        case .computers: "display"
-        case .folders: "folder"
-        case .accounts: "person"
-        }
-    }
+    var icon: Image { Image(self == .general ? "nut" : "settings-\(rawValue)") }
 
     /// The heading a section starts, when it is the first under it.
     var group: String? {
@@ -52,6 +44,7 @@ struct SettingsList: View {
             Button(action: close) {
                 HStack(spacing: Theme.size(7)) {
                     Image(systemName: "chevron.left").font(.system(size: Theme.size(10.5), weight: .medium)).foregroundStyle(Theme.text2)
+                        .frame(width: Theme.size(13))
                     Text("Settings").font(Theme.ui(13, .medium)).foregroundStyle(Theme.text)
                 }
                 .padding(.horizontal, Theme.size(6))
@@ -112,9 +105,11 @@ struct SettingsList: View {
             section = each
             focused = true
         } label: {
-            HStack(spacing: Theme.size(12)) {
-                Image(systemName: each.symbol).font(.system(size: Theme.size(11))).foregroundStyle(selected ? Theme.text : Theme.text3)
-                    .frame(width: Theme.size(13), height: Theme.size(13))
+            HStack(spacing: Theme.size(10)) {
+                each.icon.resizable().scaledToFit()
+                    .frame(width: Theme.size(each == .general ? 14 : 13))
+                    .frame(width: Theme.size(15))
+                    .foregroundStyle(selected ? Theme.text : Theme.text3)
                     .accessibilityHidden(true)
                 Text(each.title).font(Theme.ui(13)).foregroundStyle(selected ? Theme.text : Theme.text2)
                 Spacer()
@@ -185,6 +180,7 @@ struct SettingsColumn<Content: View>: View {
         VStack(alignment: .leading, spacing: Theme.size(36)) {
             VStack(alignment: .leading, spacing: Theme.size(8)) {
                 Text(title).font(Theme.ui(22, .medium)).tracking(Theme.size(-0.22)).foregroundStyle(Theme.text)
+                    .frame(minHeight: Theme.size(27))
                     .accessibilityAddTraits(.isHeader)
                 if let intro {
                     Text(intro).font(Theme.ui(14)).foregroundStyle(Theme.text3).fixedSize(horizontal: false, vertical: true)

@@ -71,7 +71,8 @@ struct FoldersPane: View {
         let id = "folders.\(answer.path)"
         let name = URL(fileURLWithPath: answer.path).lastPathComponent
         return HStack(spacing: Theme.size(14)) {
-            Image(systemName: "folder").font(.system(size: Theme.size(12.5))).foregroundStyle(Theme.text2).frame(width: Theme.size(16))
+            SettingsSection.folders.icon.resizable().scaledToFit().frame(width: Theme.size(15))
+                .foregroundStyle(Theme.text2).frame(width: Theme.size(16))
                 .accessibilityHidden(true)
             Text(context.shown(answer.path)).font(Theme.mono(13)).foregroundStyle(Theme.text).fadingLine(start: true)
             Spacer(minLength: 0)
