@@ -5052,6 +5052,15 @@ public final class AppModel {
             && shownSummary(for: key)?.rewind?.available == true
     }
 
+    public func canRewind(sessionKey key: String, promptSeq: UInt64) -> Bool {
+        canRewind(sessionKey: key) && (shownSummary(for: key)?.rewind?.prompts?.contains(promptSeq) ?? true)
+    }
+
+    public func rewindPreview(sessionKey key: String, promptSeq: UInt64, epoch: UInt64) async throws -> RewindFiles? {
+        guard shownSummary(for: key)?.agent == .claude else { return nil }
+        return try await connection.previewRewind(session: key, promptSeq: promptSeq, epoch: epoch)
+    }
+
     /// What a cut makes stale beside the events: Codex turns whose end was cut, so a rewound idle session never shows a
     /// running turn, and sends held for words that left the conversation.
     private func didApplyRewindCuts(for key: String, sessionState: SessionState) {
@@ -5064,7 +5073,14 @@ public final class AppModel {
 
     /// The request id of an edit not yet answered, by session, message and words: a retry of the same edit reuses it, so
     /// the computer answers it as a duplicate instead of going back twice.
-    @ObservationIgnored private var rewindRequestIDs: [String: String] = [:]
+    private struct RewindRequest: Hashable {
+        let key: String
+        let seq: UInt64
+        let prompt: String
+        let files: RewindFiles?
+        let epoch: UInt64?
+    }
+    @ObservationIgnored private var rewindRequestIDs: [RewindRequest: String] = [:]
     /// Each session's last rewind, by its op id, for the words it did not send (`sendEdit`).
     @ObservationIgnored private var rewoundOps: [String: String] = [:]
     /// The files an edited message was sent with, by session and message: an edit changes the words and keeps the files,
@@ -5082,17 +5098,18 @@ public final class AppModel {
 
     /// Takes `key`'s conversation back to before the message at `promptSeq` and sends `editedPrompt` as the next turn,
     /// in one request fenced by the session's rewind epoch (the owner's edit-and-resend, boards 61–64).
-    public func rewind(sessionKey key: String, promptSeq: UInt64, editedPrompt: String) async -> RewindOutcome {
-        let edit = "\(key)\n\(promptSeq)\n\(editedPrompt)"
+    public func rewind(sessionKey key: String, promptSeq: UInt64, editedPrompt: String, restoreFiles: RewindFiles? = nil, epoch: UInt64? = nil, attachments: [String]? = nil) async -> RewindOutcome {
+        let prompt = attachments.map { AttachedFiles.joined(editedPrompt, $0) } ?? keepingFiles(editedPrompt, ofMessageAt: promptSeq, in: key)
+        if let attachments { editedFiles["\(key)\n\(promptSeq)"] = attachments }
+        let edit = RewindRequest(key: key, seq: promptSeq, prompt: prompt, files: restoreFiles, epoch: epoch)
         let requestID = rewindRequestIDs[edit] ?? "rw-" + UUID().uuidString
         rewindRequestIDs[edit] = requestID
-        let prompt = keepingFiles(editedPrompt, ofMessageAt: promptSeq, in: key)
         guard
             let result = try? await executeRewind(
-                sessionKey: key, promptSeq: promptSeq, editedPrompt: prompt, requestID: requestID)
+                sessionKey: key, promptSeq: promptSeq, editedPrompt: prompt, requestID: requestID, restoreFiles: restoreFiles, epoch: epoch)
         else { return .failed(RewindWords.noAnswer) }
         switch result {
-        case .applied(let opID, _, _, _, let sent):
+        case .applied(let opID, _, _, _, let sent, _):
             rewindRequestIDs[edit] = nil
             rewoundOps[key] = opID
             return .applied(sent: sent)
@@ -5107,7 +5124,7 @@ public final class AppModel {
         case .failed(let reason):
             rewindRequestIDs[edit] = nil
             return .failed(reason)
-        case .unknown:
+        case .preview, .unknown:
             return .failed(RewindWords.noAnswer)
         }
     }
@@ -5124,9 +5141,9 @@ public final class AppModel {
     /// session's agent. Words the computer sent late (its recovery after a crash, as `rewind-prompt:<op_id>`) are not
     /// sent again. A Codex compose carries an identity of its own (`rewind-retry:<op_id>`): one made from the words
     /// alone is the original message's too, which ccd answers as already sent.
-    public func sendEdit(sessionKey key: String, promptSeq: UInt64, text: String) async -> Bool {
+    public func sendEdit(sessionKey key: String, promptSeq: UInt64, text: String, attachments: [String]? = nil) async -> Bool {
         if let op = rewoundOps[key], editWent(op, in: key) { return true }
-        let text = keepingFiles(text, ofMessageAt: promptSeq, in: key)
+        let text = attachments.map { AttachedFiles.joined(text, $0) } ?? keepingFiles(text, ofMessageAt: promptSeq, in: key)
         let attempt: ComposeAttempt
         if summary(for: key)?.isCodex == true {
             attempt = await composeComment(
@@ -5143,13 +5160,13 @@ public final class AppModel {
     /// One rewind request: the cut and the edited words under the epoch `key` was last seen at. An applied or duplicate
     /// answer folds its cut into the session at once, before the next session list.
     func executeRewind(
-        sessionKey key: String, promptSeq: UInt64, editedPrompt: String, requestID: String
+        sessionKey key: String, promptSeq: UInt64, editedPrompt: String, requestID: String, restoreFiles: RewindFiles? = nil, epoch: UInt64? = nil
     ) async throws -> RewindResult {
         let result = try await connection.rewind(
             session: key, requestID: requestID, promptSeq: promptSeq, editedPrompt: editedPrompt,
-            expectedEpoch: currentRewindEpoch(for: key))
+            expectedEpoch: epoch ?? currentRewindEpoch(for: key), restoreFiles: restoreFiles)
         switch result {
-        case .applied(_, _, let epoch, let cut, _), .duplicate(_, let epoch, let cut):
+        case .applied(_, _, let epoch, let cut, _, _), .duplicate(_, let epoch, let cut):
             if let sessionState = states[key] {
                 if sessionState.applyRewindCut(cut, epoch: epoch) {
                     persistRewoundCache(for: key, state: sessionState)
@@ -5157,7 +5174,7 @@ public final class AppModel {
                 didApplyRewindCuts(for: key, sessionState: sessionState)
             }
             refreshFleet()
-        case .refused, .failed, .unknown:
+        case .preview, .refused, .failed, .unknown:
             break
         }
         return result

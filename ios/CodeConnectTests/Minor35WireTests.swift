@@ -254,7 +254,7 @@ final class RewindTests: XCTestCase {
           }
         }
         """)
-        guard case .rewindResult(_, _, .applied(let opID, _, let epoch, let cut, let sent)) = appliedFrame else {
+        guard case .rewindResult(_, _, .applied(let opID, _, let epoch, let cut, let sent, _)) = appliedFrame else {
             return XCTFail("expected rewindResult.applied")
         }
         XCTAssertEqual(opID, "op-1")
@@ -320,7 +320,7 @@ final class RewindTests: XCTestCase {
                 minor: advertised ? 77 : 76)
             var rewinds = 0
             model.connection.sendStub = { [weak connection = model.connection] message in
-                if case .rewind(let session, let requestID, let promptSeq, _, _) = message {
+                if case .rewind(let session, let requestID, let promptSeq, _, _, _) = message {
                     rewinds += 1
                     connection?.injectForTesting(
                         .rewindResult(
@@ -504,7 +504,7 @@ final class RewindTests: XCTestCase {
         model.connection.injectForTesting(.event(try event(seq: 2, kind: "user_message", payload: #"{"text":"turn 2"}"#)))
         var observedEpochs: [UInt64] = []
         model.connection.sendStub = { [weak connection = model.connection] message in
-            guard case .rewind(let session, let requestID, let promptSeq, _, let expectedEpoch) = message else { return }
+            guard case .rewind(let session, let requestID, let promptSeq, _, let expectedEpoch, _) = message else { return }
             observedEpochs.append(expectedEpoch)
             let epoch = UInt64(observedEpochs.count)
             connection?.injectForTesting(
@@ -529,7 +529,7 @@ final class RewindTests: XCTestCase {
         let model = rewindModel()
         var seenIDs: [String] = []
         model.connection.sendStub = { [weak connection = model.connection] message in
-            guard case .rewind(let session, let requestID, let promptSeq, _, _) = message else { return }
+            guard case .rewind(let session, let requestID, let promptSeq, _, _, _) = message else { return }
             seenIDs.append(requestID)
             if seenIDs.count == 1 { throw ConnectionError.transport("transient disconnect") }
             connection?.injectForTesting(

@@ -1469,6 +1469,7 @@ public struct Capabilities: Codable, Sendable, Hashable {
     /// This daemon rewinds a session's conversation to before an earlier message (`rewind` and `history.skip_cut`,
     /// minor 77, paired devices only).
     /// Absent is false: an older daemon answers rewind messages with `bad_request`.
+    public var supportsRewindFiles: Bool { advertises(["rewind_files"]) }
     public var supportsRewind: Bool { advertises(["rewind"]) }
     /// Which agents this daemon hosts. **Omitted entirely while it would only
     /// name Claude** (`ws.rs`), so empty and absent both read as `["claude"]`.
@@ -3015,7 +3016,8 @@ public enum ClientMessage: Sendable {
     case getMachineStats
     /// Rewind `session` back to before `promptSeq` and send `editedPrompt` as the next turn (minor 77, `rewind`),
     /// fenced by `expectedEpoch`. Idempotent per `(session, requestID)`.
-    case rewind(session: String, requestID: String, promptSeq: UInt64, editedPrompt: String, expectedEpoch: UInt64)
+    case rewind(session: String, requestID: String, promptSeq: UInt64, editedPrompt: String, expectedEpoch: UInt64, restoreFiles: RewindFiles? = nil)
+    case previewRewind(session: String, requestID: String, promptSeq: UInt64, expectedEpoch: UInt64)
     case ping
 }
 
@@ -3076,6 +3078,7 @@ extension ClientMessage: Encodable {
         case fromBase = "from_base"
         case baseOID = "base_oid"
         case promptSeq = "prompt_seq"
+        case restoreFiles = "restore_files"
         case editedPrompt = "edited_prompt"
         case expectedEpoch = "expected_epoch"
     }
@@ -3353,7 +3356,14 @@ extension ClientMessage: Encodable {
             try c.encode(name, forKey: .name)
         case .getMachineStats:
             try c.encode("get_machine_stats", forKey: .type)
-        case .rewind(let session, let requestID, let promptSeq, let editedPrompt, let expectedEpoch):
+        case .previewRewind(let session, let requestID, let promptSeq, let expectedEpoch):
+            try c.encode("preview_rewind", forKey: .type)
+            try c.encode(session, forKey: .sessionID)
+            try c.encode(requestID, forKey: .requestID)
+            try c.encode(promptSeq, forKey: .promptSeq)
+            try c.encode(expectedEpoch, forKey: .expectedEpoch)
+        case .rewind(let session, let requestID, let promptSeq, let editedPrompt, let expectedEpoch, let restoreFiles):
+            try c.encodeIfPresent(restoreFiles, forKey: .restoreFiles)
             try c.encode("rewind", forKey: .type)
             try c.encode(session, forKey: .sessionID)
             try c.encode(requestID, forKey: .requestID)

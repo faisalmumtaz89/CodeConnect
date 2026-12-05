@@ -1480,10 +1480,23 @@ public final class DaemonConnection {
 
     /// Rewind `session` back to before `promptSeq` and send `editedPrompt` as the next turn (minor 77), fenced by
     /// `expectedEpoch`. Idempotent per `(session, requestID)`. No frame leaves unless the daemon advertised `rewind`.
+    public func previewRewind(session: String, promptSeq: UInt64, epoch: UInt64) async throws -> RewindFiles? {
+        guard capabilities?.supportsRewindFiles == true else { return nil }
+        let id = UUID().uuidString
+        let result = try await request(key: id, store: \.rewindWaiters,
+            send: .previewRewind(session: session, requestID: id, promptSeq: promptSeq, expectedEpoch: epoch),
+            timeout: Self.rewindTimeout, expectedSession: session)
+        switch result {
+        case .preview(let files): return files.paths.isEmpty ? nil : files
+        case .failed(let reason), .refused(let reason): throw ConnectionError.transport(reason)
+        default: throw ConnectionError.transport(RewindWords.noAnswer)
+        }
+    }
+
     public func rewind(
-        session: String, requestID: String, promptSeq: UInt64, editedPrompt: String, expectedEpoch: UInt64
+        session: String, requestID: String, promptSeq: UInt64, editedPrompt: String, expectedEpoch: UInt64, restoreFiles: RewindFiles? = nil
     ) async throws -> RewindResult {
-        guard capabilities?.supportsRewind == true else {
+        guard capabilities?.supportsRewind == true, restoreFiles == nil || capabilities?.supportsRewindFiles == true else {
             throw ConnectionError.incompatible(
                 "\(HostDevice.current.computer("This computer", named: helloAck?.machineName)) has an older CodeConnect that cannot rewind sessions. Update CodeConnect on it, then try again."
             )
@@ -1498,7 +1511,7 @@ public final class DaemonConnection {
             store: \.rewindWaiters,
             send: .rewind(
                 session: session, requestID: requestID, promptSeq: promptSeq, editedPrompt: editedPrompt,
-                expectedEpoch: expectedEpoch),
+                expectedEpoch: expectedEpoch, restoreFiles: restoreFiles),
             timeout: Self.rewindTimeout,
             expectedSession: session)
     }
@@ -1840,7 +1853,7 @@ public final class DaemonConnection {
             deliver(store: \.settingWaiters, key: requestID, value: result)
         case .rewindResult(let sessionID, let requestID, let result):
             let payloadUID: String? =
-                if case .applied(_, let appliedUID, _, _, _) = result { appliedUID } else { nil }
+                if case .applied(_, let appliedUID, _, _, _, _) = result { appliedUID } else { nil }
             deliverChecked(
                 store: \.rewindWaiters, key: requestID, sessionID: sessionID,
                 payloadSessionUID: payloadUID, kind: "rewind", value: result)

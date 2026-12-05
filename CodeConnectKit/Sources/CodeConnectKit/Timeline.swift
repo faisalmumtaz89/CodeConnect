@@ -741,7 +741,7 @@ public enum TimelineBuilder {
                 // A switch of account is no end: the run reads live throughout and nothing is drawn for it; its link
                 // letting go and coming back, and its next process's start, are the switch itself. The person's message
                 // that moved it is its one row.
-                if event.switchedToLabel != nil {
+                if event.switchedToLabel != nil || event.payload["rewinding"]?.boolValue == true {
                     switched = true
                     linkWasDown = false
                     break
@@ -1251,7 +1251,7 @@ public enum TimelineBuilder {
         // The owner's one line where the conversation was cut (board 64), on every device.
         case EngineNotice.rewound:
             return NoticeItem(
-                kind: .other, symbol: "clock-counter-clockwise", title: RewindWords.notice, detail: nil, severity: .info)
+                kind: .other, symbol: "clock-counter-clockwise", title: RewindWords.notice(restored: event.payload["restored_files"]?.intValue ?? 0), detail: nil, severity: .info)
         default:
             return NoticeItem(
                 kind: .other,
