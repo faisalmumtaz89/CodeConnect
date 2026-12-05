@@ -41,11 +41,7 @@ public enum HomeLine {
             return question.text.firstLine
         }
         if let start = StartAsk.verified(card) { return StartAskWords.heading(start.rows.count) }
-        switch MessageCard.step(card: card, agent: agent) {
-        case .send: return "Asks to send a message"
-        case .read: return "Asks to read a message"
-        case nil: break
-        }
+        if let purpose = MessageCard.waitingPurpose(card: card, agent: agent) { return "Asks to \(purpose)" }
         // A first line with nothing on it is no argument: the card is named by its tool alone.
         let argument = words(card.argumentBesideName?.firstLine)
         if isCommandTool(card.toolName) || card.isNamedByItsCommand,

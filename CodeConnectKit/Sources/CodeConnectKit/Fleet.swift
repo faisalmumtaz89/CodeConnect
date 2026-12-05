@@ -135,10 +135,14 @@ public struct FleetActivity: Sendable, Hashable {
     /// Whether the call is still going: a tool call without its result, or a card still waiting for its answer.
     public let running: Bool
 
-    public init(tool: String, argument: String?, running: Bool = true) {
+    /// What a CodeConnect tool seeks approval to do, in the words used by the waiting session.
+    let waitingPurpose: String?
+
+    public init(tool: String, argument: String?, running: Bool = true, waitingPurpose: String? = nil) {
         self.tool = tool
         self.argument = argument
         self.running = running
+        self.waitingPurpose = waitingPurpose
     }
 }
 

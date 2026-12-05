@@ -34,6 +34,28 @@ final class RecordedMailTests: XCTestCase {
         XCTAssertNotNil(MessageCard.outgoing(card: try card("codex_msg_send"), agent: .codex))
     }
 
+    @MainActor
+    func testAWaitingSessionNamesTheMessageItAsksToReadOrSend() async throws {
+        let cards = try XCTUnwrap(try recording()["cards"]?.objectValue)
+        for (name, frame) in cards {
+            let event = try JSONDecoder().decode(Event.self, from: JSONEncoder().encode(frame))
+            let agent = name.hasPrefix("codex") ? "codex" : "claude"
+            let summary = try JSONDecoder().decode(SessionSummary.self, from: JSONSerialization.data(withJSONObject: [
+                "session_id": event.sessionID, "session_uid": event.sessionUID, "cwd": "/work", "agent": agent,
+                "lifecycle": "live", "link": "attached", "last_seq": event.seq, "created_at": event.ts, "updated_at": event.ts,
+                "blocked_on": [try XCTUnwrap(event.approvalCard?.requestID)],
+            ]))
+            let model = AppModel(cache: EventCache())
+            model.connection.injectForTesting(.sessions([summary]))
+            model.connection.injectForTesting(.event(event))
+            let state = try XCTUnwrap(model.statesForTesting[event.sessionUID])
+            await state.settleForTesting()
+            let row = try XCTUnwrap(model.fleet.first)
+            let purpose = name.contains("msg_read") ? "read a message" : "send a message"
+            XCTAssertEqual(StartAskWords.blockLine(row, report: nil), "Waiting for you · asks to \(purpose)", name)
+        }
+    }
+
     /// The main session: its report row stands for its own message, the other two messages read are boxes, and each
     /// message it sent is one row at its latest state.
     func testTheMainSessionsLogDrawsEachMessageOnce() throws {
