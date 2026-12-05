@@ -54,7 +54,7 @@ struct SessionPane: View {
                 model.canUpload(row.id) && !boxTaken && edit.item == nil && !inPlace, held: model.files(for: row.id).count,
                 plateBottom: replyHeight
             ) { name, size, read in model.attach(name: name, size: size, to: row.id, read: read) }
-            .padding(.trailing, changesOpen && !inPlace ? 1 + Self.panelWidth : 0)
+            .padding(.trailing, changesOpen && !inPlace ? Self.panelWidth : 0)
             .overlay(alignment: .trailing) { if changesOpen { changes } }
         }
         #if DEBUG
@@ -128,8 +128,8 @@ struct SessionPane: View {
             // The panel ends with the run's shell at its foot, sized by itself: its bar closed, its screen open. In the
             // conversation's place, its tabs row gives the conversation back.
             ChangesPanel(row: row, model: model, back: inPlace ? { changesOpen = false } : nil)
-                .frame(width: inPlace ? nil : Self.panelWidth)
         }
+        .frame(width: inPlace ? nil : Self.panelWidth)
         // Not up into the window's toolbar band: the run's header stands there.
         .background(Theme.window, ignoresSafeAreaEdges: [])
     }
@@ -140,7 +140,7 @@ struct SessionPane: View {
     /// The changes stand in the conversation's place: the pane can't hold the conversation's column and the panel side
     /// by side. Before the pane has a width, they stand beside it: its first frame on a wide window draws both.
     private var inPlace: Bool {
-        changesOpen && size.width > 0 && size.width < Theme.conversationColumn + 1 + Self.panelWidth
+        changesOpen && size.width > 0 && size.width < Theme.conversationColumn + Self.panelWidth
     }
 }
 
@@ -185,6 +185,7 @@ private struct Band: View {
         }
         .padding(.leading, max(Theme.size(20), headerClearance.leading))
         .padding(.trailing, max(Theme.size(14), headerClearance.trailing))
+        .padding(.bottom, 1)
         .frame(height: Theme.size(52))
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
     }
@@ -259,7 +260,7 @@ struct PlaceLine: View {
             }
             Text(verbatim: "·").accessibilityHidden(true)
             HStack(spacing: Theme.size(4)) {
-                ComputerMark(os: os)
+                ComputerMark(os: os, size: 9).frame(width: Theme.size(11))
                 Text(computer).fadingLine()
                 if let word { Text(word).foregroundStyle(Theme.text3).fixedSize() }
             }
@@ -283,11 +284,24 @@ private struct PanelToggle: View {
         let changed = diff.flatMap { $0.added + $0.removed > 0 ? $0 : nil }
         Button { open.toggle() } label: {
             HStack(spacing: Theme.size(6)) {
-                Image(systemName: "sidebar.right").font(.system(size: Theme.size(12)))
+                Canvas { context, size in
+                    let scale = size.width / 18
+                    context.scaleBy(x: scale, y: scale)
+                    var mark = Path(roundedRect: CGRect(x: 1.5, y: 2.5, width: 15, height: 13), cornerRadius: 2.2)
+                    mark.move(to: CGPoint(x: 11.5, y: 2.5))
+                    mark.addLine(to: CGPoint(x: 11.5, y: 15.5))
+                    for y in [5.6, 7.6, 9.6] {
+                        mark.move(to: CGPoint(x: 13.3, y: y))
+                        mark.addLine(to: CGPoint(x: 14.6, y: y))
+                    }
+                    context.stroke(mark, with: .foreground, style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
+                }
+                .frame(width: Theme.size(13), height: Theme.size(13))
+                .accessibilityHidden(true)
                 if let changed { LineDelta(added: changed.added, removed: changed.removed) }
             }
             .foregroundStyle(Theme.text)
-            .padding(.horizontal, Theme.size(8))
+            .padding(.horizontal, Theme.size(9))
             .frame(height: Theme.size(22))
             .background(open ? Theme.buttonFillActive : Theme.buttonFill, in: RoundedRectangle(cornerRadius: Theme.size(6)))
             .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(Theme.buttonBorder))
