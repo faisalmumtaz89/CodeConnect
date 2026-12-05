@@ -133,6 +133,10 @@ async fn run() -> Result<()> {
     let (acceptor, endpoint, tls_until_ms) = resolve_transport(&config, &plan).await;
     let certificate = acceptor.is_some();
     let daemon = Daemon::new(config, Arc::clone(&store), push, endpoint);
+    if !store.slots_to_clean()?.is_empty() {
+        let daemon = Arc::clone(&daemon);
+        tokio::spawn(async move { start_session::refresh_facts(&daemon).await });
+    }
     if let Some(until) = tls_until_ms {
         let _ = daemon.tls_until_ms.set(until);
     }
@@ -285,6 +289,9 @@ async fn run() -> Result<()> {
             loop {
                 ticker.tick().await;
                 daemon.watch_hosted_runs().await;
+                if daemon.db.has_slot_cleanup().await.unwrap_or(false) {
+                    start_session::refresh_facts(&daemon).await;
+                }
             }
         })
     };

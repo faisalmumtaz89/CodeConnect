@@ -243,7 +243,7 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
             row,
             run.request_id.to_string(),
             Some(line),
-            run.account.map(|a| a.id().to_string()),
+            run.account.cloned(),
         )
         .await
     {
@@ -3022,7 +3022,7 @@ async fn relaunch(
     };
     let swapped = match serde_json::to_string(&start) {
         Ok(line) => {
-            let launched = account.as_ref().map(|account| account.id().to_string());
+            let launched = account.clone();
             daemon
                 .db
                 .begin_claude_relaunch(uid.to_string(), line, launched)
@@ -3330,7 +3330,7 @@ pub(crate) async fn relaunch_for_rewind(
     let line = serde_json::to_string(&start).map_err(|err| {
         RelaunchRewindError::Definitive(format!("could not serialize rewind start message: {err}"))
     })?;
-    let launched = account.as_ref().map(|acc| acc.id().to_string());
+    let launched = account.clone();
     let swapped = daemon
         .db
         .begin_rewind_relaunch(uid.to_string(), line, launched)
@@ -3418,22 +3418,9 @@ fn agy_homes(
     environment: &HashMap<OsString, OsString>,
     account: Option<&crate::accounts::AccountEnv>,
 ) -> Result<Option<(PathBuf, PathBuf)>, String> {
-    let was = match daemon.store.run_slot(uid) {
-        Ok(Some(id)) => {
-            let was = crate::store::Account {
-                slot_id: id.clone(),
-                provider_id: None,
-                email: None,
-                id,
-                agent: AgentKind::ANTIGRAVITY.as_str().into(),
-                label: String::new(),
-            };
-            crate::accounts::AccountEnv::for_account(root, &was)
-                .map_err(|err| format!("its account's folder could not be made: {err}"))?
-        }
-        Ok(None) => None,
-        Err(err) => return Err(format!("its account could not be read: {err:#}")),
-    };
+    let was =
+        crate::accounts::AccountEnv::for_session(&daemon.store, root, &AgentKind::ANTIGRAVITY, uid)
+            .map_err(|err| format!("its account's folder could not be read: {err:#}"))?;
     let from = crate::accounts::agy_home(was.as_ref(), environment);
     let to = crate::accounts::agy_home(account, environment);
     Ok(match (from, to) {
@@ -15820,7 +15807,7 @@ mod tests {
         assert_eq!(
             rig.daemon
                 .store
-                .begin_run(&row, &uid, None, Some(&a.id))
+                .begin_run(&row, &uid, None, Some((&a.id, &a.slot_id)))
                 .unwrap(),
             None
         );
@@ -17766,7 +17753,7 @@ mod tests {
                     assert!(rig
                         .daemon
                         .store
-                        .begin_claude_relaunch(&uid, &kept.start, Some(&b.id))
+                        .begin_claude_relaunch(&uid, &kept.start, Some((&b.id, &b.slot_id)))
                         .unwrap());
                 }
                 restarted.recover().await;
@@ -18931,7 +18918,7 @@ mod tests {
         assert!(rig
             .daemon
             .store
-            .begin_claude_relaunch(&uid, &kept.start, Some(&b.id))
+            .begin_claude_relaunch(&uid, &kept.start, Some((&b.id, &b.slot_id)))
             .unwrap());
         let claude = rig.root.join("bin").join("claude");
         let host = rig.root.join("stub-host");
@@ -21067,5 +21054,102 @@ mod tests {
             })),
             None
         );
+    }
+    #[tokio::test]
+    async fn a_released_daemons_account_switch_keeps_the_latest_conversation() {
+        let root = std::env::temp_dir().join(protocol::uid::new().unwrap());
+        std::fs::create_dir_all(&root).unwrap();
+        let path_to_db = root.join("events.db");
+        let open = || {
+            let store = Arc::new(crate::store::Store::open(&path_to_db).unwrap());
+            let daemon = Daemon::new(
+                protocol::config::Config::default(),
+                store.clone(),
+                Arc::new(crate::apns::LoggingPushSender::new()),
+                crate::state::Endpoint {
+                    host: "127.0.0.1".into(),
+                    port: 0,
+                    tls: false,
+                },
+            );
+            (store, daemon)
+        };
+        let (store, daemon) = open();
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNPQR";
+        let agent = AgentKind::ANTIGRAVITY;
+        let file = "antigravity-cli/conversations/transcript.db";
+        let environment = std::collections::HashMap::new();
+        let a = store.add_account(agent.as_str(), "A").unwrap();
+        store.add_account(agent.as_str(), "B").unwrap();
+        store.activate_account(agent.as_str(), Some(&a.id)).unwrap();
+        let now = protocol::time::now_rfc3339();
+        store
+            .begin_run(
+                &crate::store::SessionRow {
+                    session_uid: uid.into(),
+                    session_id: "cc-1".into(),
+                    cwd: root.display().to_string(),
+                    claude_session_id: None,
+                    transcript_path: None,
+                    lifecycle: Lifecycle::Live,
+                    created_at: now.clone(),
+                    updated_at: now,
+                    agent: agent.clone(),
+                    codex_thread_id: None,
+                },
+                uid,
+                None,
+                Some((&a.id, &a.slot_id)),
+            )
+            .unwrap();
+        let home = crate::accounts::AccountEnv::for_account(&root, &a)
+            .unwrap()
+            .unwrap();
+        let path = home.folder().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "turn 1").unwrap();
+        let b = store
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.label == "B")
+            .unwrap();
+        let home = crate::accounts::AccountEnv::for_account(&root, &b)
+            .unwrap()
+            .unwrap();
+        store.activate_account(agent.as_str(), Some(&b.id)).unwrap();
+        let path = home.folder().join(file);
+        let moving = agy_homes(&daemon, uid, &root, &environment, Some(&home)).unwrap();
+        if let Some((from, to)) = &moving {
+            crate::accounts::carry_agy_session(from, to, "transcript").unwrap();
+        }
+        // The released daemon knows the row id alone. This is its set_run_account statement.
+        store
+            .write()
+            .execute(
+                "UPDATE run_hosts SET account_id = ?2 WHERE session_uid = ?1",
+                (uid, &b.id),
+            )
+            .unwrap();
+        std::fs::write(&path, "turn 1 + turn 2").unwrap();
+        drop(daemon);
+        drop(store);
+        let (store, daemon) = open();
+        let moving = agy_homes(&daemon, uid, &root, &environment, Some(&home)).unwrap();
+        if let Some((from, to)) = &moving {
+            crate::accounts::carry_agy_session(from, to, "transcript").unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "turn 1 + turn 2");
+        store
+            .write()
+            .execute(
+                "UPDATE run_hosts SET account_id = NULL WHERE session_uid = ?1",
+                [uid],
+            )
+            .unwrap();
+        assert_eq!(store.run_slot(uid).unwrap(), None);
+        drop(daemon);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

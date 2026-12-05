@@ -1092,7 +1092,16 @@ pub const PROTOCOL_MISMATCH: &str =
 ///
 ///   * `78` — [`ws::ServerMessage::SessionTitle`]: a run's title written by an AI from its first message, pushed at
 ///     once to each connection that has read the session list, and its [`event::SessionSummary`] `title` from then on.
-pub const PROTOCOL_MINOR: u32 = 78;
+///
+///   * `79` — File rewind preview and restoration on computers that advertise it.
+///
+///   * `80` — Changes data for a merged pull request.
+///
+///   * `81` — Confirmation of file contents before a file rewind.
+///
+///   * `82` — [`ws::ClientMessage::AddAccount`] without a label signs in before adding the account.
+///     Reconnecting checks the previous identity in a fresh home. Both reply with the outcome.
+pub const PROTOCOL_MINOR: u32 = 82;
 
 #[cfg(test)]
 mod ledger_tests {

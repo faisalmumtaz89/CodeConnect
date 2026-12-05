@@ -105,6 +105,7 @@ macro_rules! db_ops {
 }
 
 db_ops! {
+    fn has_slot_cleanup() -> bool;
     /// Append one fact. `None` means it was a duplicate.
     fn append_event(pending: PendingEvent) -> Option<Event>;
     fn max_seq(session_uid: String) -> u64;
@@ -317,10 +318,16 @@ impl Db {
         &self,
         session_uid: String,
         start: String,
-        account: Option<String>,
+        account: Option<crate::accounts::AccountEnv>,
     ) -> Result<bool> {
-        self.run(move |store| store.begin_rewind_relaunch(&session_uid, &start, account.as_deref()))
-            .await
+        self.run(move |store| {
+            store.begin_rewind_relaunch(
+                &session_uid,
+                &start,
+                account.as_ref().map(|a| a.row_and_slot()),
+            )
+        })
+        .await
     }
 
     pub async fn restore_run_host_start(
@@ -486,10 +493,15 @@ impl Db {
         row: SessionRow,
         request_id: String,
         start: Option<String>,
-        account: Option<String>,
+        account: Option<crate::accounts::AccountEnv>,
     ) -> Result<Option<crate::store::HostedRun>> {
         self.run(move |store| {
-            store.begin_run(&row, &request_id, start.as_deref(), account.as_deref())
+            store.begin_run(
+                &row,
+                &request_id,
+                start.as_deref(),
+                account.as_ref().map(|a| a.row_and_slot()),
+            )
         })
         .await
     }
@@ -569,9 +581,12 @@ impl Db {
     pub async fn begin_relaunch(
         &self,
         session_uid: String,
+        account: Option<crate::accounts::AccountEnv>,
     ) -> Result<Option<crate::store::LiveCodexRun>> {
-        self.run(move |store| store.begin_relaunch(&session_uid))
-            .await
+        self.run(move |store| {
+            store.begin_relaunch(&session_uid, account.as_ref().map(|a| a.row_and_slot()))
+        })
+        .await
     }
 
     pub async fn undo_relaunch(
@@ -596,10 +611,16 @@ impl Db {
         &self,
         session_uid: String,
         start: String,
-        account: Option<String>,
+        account: Option<crate::accounts::AccountEnv>,
     ) -> Result<bool> {
-        self.run(move |store| store.begin_claude_relaunch(&session_uid, &start, account.as_deref()))
-            .await
+        self.run(move |store| {
+            store.begin_claude_relaunch(
+                &session_uid,
+                &start,
+                account.as_ref().map(|a| a.row_and_slot()),
+            )
+        })
+        .await
     }
 
     pub async fn fail_hosted_start(

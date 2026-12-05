@@ -121,25 +121,12 @@ async fn write(writers: &Writers, uid: &str, agent: &AgentKind, prompt: &str) ->
     } else {
         [AgentKind::Claude, AgentKind::Codex]
     };
+    let own = crate::accounts::AccountEnv::for_session(&writers.store, root, agent, uid).ok()?;
     let mut signed_in = false;
     for writer in order {
         // A run's own agent writes on the run's account; the other, on its active one.
         let account = if writer == *agent {
-            let id = writers.store.run_account_id(uid).ok().flatten();
-            writers
-                .store
-                .accounts()
-                .ok()
-                .and_then(|accounts| {
-                    accounts
-                        .into_iter()
-                        .find(|account| Some(&account.id) == id.as_ref())
-                })
-                .and_then(|account| {
-                    crate::accounts::AccountEnv::for_account(root, &account)
-                        .ok()
-                        .flatten()
-                })
+            own.clone()
         } else {
             crate::accounts::AccountEnv::active(&writers.store, root, &writer)
                 .ok()
@@ -157,7 +144,7 @@ async fn write(writers: &Writers, uid: &str, agent: &AgentKind, prompt: &str) ->
     if signed_in {
         return None;
     }
-    own_agent(writers, environment, agent, &folder, prompt).await
+    own_agent(environment, own.as_ref(), agent, &folder, prompt).await
 }
 
 /// How `writer` is run for a title, when it is installed and signed in.
@@ -235,6 +222,7 @@ async fn writer_args(
     if offers_model {
         args.extend(["-m", CODEX_MODEL].map(OsString::from));
     }
+    args.extend(crate::accounts::codex_store(account).map(OsString::from));
     args.push("-".into());
     Some(
         std::iter::once(ready.path.into_os_string())
@@ -311,8 +299,8 @@ fn answer(stdout: &[u8]) -> Option<String> {
 
 /// The run's own agent's title, when it is one whose own flag or command leaves no session behind.
 async fn own_agent(
-    writers: &Writers,
     environment: &std::collections::HashMap<OsString, OsString>,
+    account: Option<&crate::accounts::AccountEnv>,
     agent: &AgentKind,
     folder: &Path,
     prompt: &str,
@@ -321,10 +309,6 @@ async fn own_agent(
         return None;
     };
     let path: PathBuf = crate::acp_probe::binary_path(provider.spec(), environment, None).await?;
-    let account = crate::accounts::AccountEnv::active(&writers.store, &writers.root, agent)
-        .ok()
-        .flatten();
-    let account = account.as_ref();
     let run = |args: Vec<&'static str>| {
         let mut all = vec![path.as_os_str()];
         all.extend(args.into_iter().map(OsStr::new));
@@ -843,6 +827,37 @@ esac
                 },
                 "{outcome}"
             );
+        }
+    }
+    #[tokio::test]
+    async fn a_title_uses_the_sessions_original_slot_after_reconnect() {
+        for rotate in [false, true] {
+            let mut rig = run_on(AgentKind::Claude);
+            let row = rig.store.add_account("claude", "Work").unwrap();
+            rig.store.set_run_account(&rig.uid, Some(&row.id)).unwrap();
+            let initial = rig.store.run_slot(&rig.uid).unwrap().unwrap();
+            let replacement = protocol::uid::new().unwrap();
+            if rotate {
+                // Model the successful same-person reconnect transaction from the decision.
+                rig.store
+                    .write()
+                    .execute(
+                        "UPDATE accounts SET slot_id=? WHERE id=?",
+                        rusqlite::params![replacement, row.id],
+                    )
+                    .unwrap();
+            }
+            let program = rig.bin.join("claude");
+            let body = std::fs::read_to_string(&program).unwrap().replace(
+                "-p) [ -f",
+                "-p) basename \"$CLAUDE_SECURESTORAGE_CONFIG_DIR\" > \"$0.slot\"; [ -f",
+            );
+            std::fs::write(&program, body).unwrap();
+            rig.says("claude", "Theme settings");
+            assert_eq!(rig.title(AgentKind::Claude).await, "Theme settings");
+            let observed = std::fs::read_to_string(program.with_extension("slot")).unwrap();
+            let observed = observed.trim();
+            assert_eq!(observed, initial);
         }
     }
 }

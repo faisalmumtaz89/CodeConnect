@@ -81,11 +81,63 @@ fn account_programs(
 /// An account request answered. A change it made (anything but a listing) is pushed as that same listing, naming
 /// no request; a sign-in's end is pushed when its login ends.
 async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> ServerMessage {
+    if let ClientMessage::AddAccount {
+        request_id,
+        agent,
+        label,
+    } = &message
+    {
+        if !label.is_empty() {
+            return crate::accounts::legacy_add(
+                &daemon.store,
+                &daemon.sign_ins,
+                agent.clone(),
+                label.clone(),
+                request_id.clone(),
+            );
+        }
+    }
+    if let ClientMessage::SignInAccount {
+        request_id,
+        account_id,
+        wait: false,
+    } = message
+    {
+        // Older clients wait only twenty seconds. Send their acknowledgement now.
+        let mut reply = crate::accounts::listing(&daemon.store, Some(request_id.clone()));
+        if let ServerMessage::Accounts { accounts, .. } = &mut reply {
+            if let Some(row) = accounts.iter_mut().find(|row| row.id == account_id) {
+                row.signing_in = true;
+            }
+        }
+        let daemon = Arc::clone(daemon);
+        tokio::spawn(async move {
+            let reply = account_change(
+                &daemon,
+                ClientMessage::SignInAccount {
+                    request_id,
+                    account_id,
+                    wait: true,
+                },
+            )
+            .await;
+            if let ServerMessage::AccountsRefused { .. } = reply {
+                push_accounts(&daemon).await;
+            }
+        });
+        return reply;
+    }
+    account_change(daemon, message).await
+}
+
+async fn account_change(daemon: &Arc<Daemon>, message: ClientMessage) -> ServerMessage {
     let environment = phone_environment();
     // Only a sign-in and a removal run their agent; every other call is answered from the store and what is held.
     let runs_agent = matches!(
         message,
-        ClientMessage::SignInAccount { .. } | ClientMessage::RemoveAccount { .. }
+        ClientMessage::AddAccount { .. }
+            | ClientMessage::SignInAccount { .. }
+            | ClientMessage::RemoveAccount { .. }
     );
     let configured_for = |agent: &AgentKind| -> Result<Option<&str>, ()> {
         if daemon.config.has_explicit_agent_bin(agent) && daemon.config.agent_bin(agent).is_none() {
@@ -136,29 +188,23 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
         daemon.account_facts.forget_signed();
     }
     let reply = match message {
-        ClientMessage::SignInAccount {
-            request_id,
-            account_id,
-        } => {
-            let ended = Arc::clone(daemon);
-            let signed = account_id.clone();
-            crate::accounts::sign_in(
+        message @ (ClientMessage::SignInAccount { .. } | ClientMessage::AddAccount { .. }) => {
+            let reply = crate::accounts::staged_login(
                 &daemon.store,
                 &daemon.sign_ins,
-                move || {
-                    // What the account said of itself was its old sign-in's: read again, with its sign-in.
-                    ended.account_facts.forget(&signed);
-                    ended.account_facts.forget_signed();
-                    tokio::spawn(async move { refresh_facts(&ended).await });
-                },
                 &environment,
                 agents,
-                request_id,
-                account_id,
+                message,
                 crate::accounts::SIGN_IN_WAIT,
             )
-            .await
-            .0
+            .await;
+            if let ServerMessage::Accounts { accounts, .. } = &reply {
+                for account in accounts {
+                    daemon.account_facts.forget(&account.id);
+                }
+                daemon.account_facts.forget_signed();
+            }
+            reply
         }
         // Antigravity's one sign-in: what it said of itself, and its offer to a start, are its old sign-in's.
         ClientMessage::SignInAgent { request_id, agent } => {
@@ -336,7 +382,7 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
     let keys: Vec<String> = wanted.iter().map(|(key, _, _)| key.clone()).collect();
     let claimed = daemon.account_facts.claim_stale(&keys);
     let signed = daemon.account_facts.signed_stale();
-    if claimed.is_empty() && signed.is_none() {
+    if claimed.is_empty() && signed.is_none() && !daemon.store.has_slot_cleanup().unwrap_or(false) {
         return;
     }
     let environment = phone_environment();
@@ -367,13 +413,14 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
             )
         });
     let acp = account_programs(daemon, &environment, login_path);
+    let agents = crate::accounts::Agents {
+        codex: codex.as_deref(),
+        claude: claude.as_deref(),
+        agy: agy.as_deref(),
+        acp: &acp,
+    };
+    crate::accounts::clean_slots(&daemon.store, &daemon.sign_ins, &environment, agents).await;
     if let Some(asked) = signed {
-        let agents = crate::accounts::Agents {
-            codex: codex.as_deref(),
-            claude: claude.as_deref(),
-            agy: agy.as_deref(),
-            acp: &acp,
-        };
         let store = daemon.store.clone();
         if let Ok(listing) =
             tokio::task::spawn_blocking(move || crate::accounts::listing(&store, None)).await
@@ -485,6 +532,11 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                     }
                     _ => None,
                 };
+                if let (Some(row), Some(home), Some(facts)) =
+                    (account, home.as_ref(), facts.as_ref())
+                {
+                    crate::accounts::bind_verified(&daemon.store, row, home, facts, environment);
+                }
                 daemon.account_facts.read(key, facts);
             }
         });
@@ -2666,6 +2718,9 @@ async fn ask(
     };
     let mut args = program.to_vec();
     args.extend(flags.iter().map(OsStr::new));
+    if *agent == AgentKind::Codex {
+        args.extend(crate::accounts::codex_store(account));
+    }
     let mut command = agent_command(environment, account, &args);
     command
         .current_dir(home_in(environment))
@@ -2785,6 +2840,10 @@ pub(crate) struct Agy {
 }
 
 impl Agy {
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.child.id()
+    }
+
     pub(crate) fn start(
         environment: &HashMap<OsString, OsString>,
         agy: &Path,

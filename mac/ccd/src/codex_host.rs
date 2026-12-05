@@ -196,7 +196,7 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
             row,
             run.request_id.to_string(),
             Some(trust),
-            run.account.map(|a| a.id().to_string()),
+            run.account.cloned(),
         )
         .await
     {
@@ -2802,7 +2802,11 @@ pub(crate) async fn relaunch(
     };
     // A run moved by a switch of account keeps its mode, and a start that cannot go through says so (306 S9).
     let switching = crate::switch::switched(daemon, uid).await;
-    let mut run = match daemon.db.begin_relaunch(uid.to_string()).await {
+    let mut run = match daemon
+        .db
+        .begin_relaunch(uid.to_string(), account.clone())
+        .await
+    {
         Ok(Some(run)) => run,
         Ok(None) => return false,
         Err(err) => {
@@ -3606,22 +3610,24 @@ async fn bring_up(
     let mut listen = OsString::from("unix://");
     listen.push(dir.join("as.sock"));
     let projects = format!("projects={}", launch_projects(folders, run.trust));
+    let mut args = vec![
+        OsStr::new("/bin/sh"),
+        OsStr::new("-c"),
+        OsStr::new(CLAIM),
+        OsStr::new("codeconnect-codex"),
+        dir.as_os_str(),
+        run.codex.as_os_str(),
+        OsStr::new("-c"),
+        OsStr::new(&projects),
+        OsStr::new("app-server"),
+        OsStr::new("--listen"),
+        &listen,
+    ];
+    args.extend(crate::accounts::codex_store(run.account));
     let mut child = crate::start_session::spawn_detached(
         run.environment,
         run.account,
-        &[
-            OsStr::new("/bin/sh"),
-            OsStr::new("-c"),
-            OsStr::new(CLAIM),
-            OsStr::new("codeconnect-codex"),
-            dir.as_os_str(),
-            run.codex.as_os_str(),
-            OsStr::new("-c"),
-            OsStr::new(&projects),
-            OsStr::new("app-server"),
-            OsStr::new("--listen"),
-            &listen,
-        ],
+        &args,
         Path::new(run.cwd),
         uid,
         log,
@@ -10364,7 +10370,7 @@ mod tests {
         assert!(rig
             .daemon
             .db
-            .begin_relaunch(uid.clone())
+            .begin_relaunch(uid.clone(), None)
             .await
             .unwrap()
             .is_some());
@@ -10648,7 +10654,7 @@ mod tests {
         let daemon = relauncher(&rig);
         assert!(daemon
             .db
-            .begin_relaunch(uid.clone())
+            .begin_relaunch(uid.clone(), None)
             .await
             .unwrap()
             .is_some());
@@ -10656,7 +10662,10 @@ mod tests {
             said_now(&daemon, &uid, "say-second").await,
             engine_no_connection()
         );
-        assert_eq!(daemon.db.begin_relaunch(uid.clone()).await.unwrap(), None);
+        assert_eq!(
+            daemon.db.begin_relaunch(uid.clone(), None).await.unwrap(),
+            None
+        );
         assert_eq!(launches(&rig), 1);
     }
 
@@ -10673,13 +10682,17 @@ mod tests {
             db.delete_exited_session(uid.clone()).await.unwrap(),
             DeleteOutcome::Deleted { .. }
         ));
-        assert_eq!(db.begin_relaunch(uid).await.unwrap(), None);
+        assert_eq!(db.begin_relaunch(uid, None).await.unwrap(), None);
 
         let swapped_first = rig();
         let (uid, ws) = engine_run(&swapped_first, "req-del-2", "thr-del-2", "turn-1").await;
         app_server_ended(&swapped_first, &uid, ws).await;
         let db = &swapped_first.daemon.db;
-        assert!(db.begin_relaunch(uid.clone()).await.unwrap().is_some());
+        assert!(db
+            .begin_relaunch(uid.clone(), None)
+            .await
+            .unwrap()
+            .is_some());
         assert_eq!(
             db.delete_exited_session(uid).await.unwrap(),
             DeleteOutcome::NotExited {
@@ -10699,7 +10712,7 @@ mod tests {
         assert!(rig
             .daemon
             .db
-            .begin_relaunch(uid.clone())
+            .begin_relaunch(uid.clone(), None)
             .await
             .unwrap()
             .is_some());
@@ -10870,7 +10883,12 @@ mod tests {
         };
 
         // The watch reads the run while it is starting, then the relaunch puts it back.
-        let old = db.begin_relaunch(uid.clone()).await.unwrap().unwrap().host;
+        let old = db
+            .begin_relaunch(uid.clone(), None)
+            .await
+            .unwrap()
+            .unwrap()
+            .host;
         let noted = rig.root.join("term");
         let dying = group_without_its_leader(&rig.root);
         db.record_host(uid.clone(), dying, boot).await.unwrap();
@@ -10898,7 +10916,12 @@ mod tests {
         );
 
         // The watch fails the run first, for the relaunch's own app-server, then the put-back.
-        let old = db.begin_relaunch(uid.clone()).await.unwrap().unwrap().host;
+        let old = db
+            .begin_relaunch(uid.clone(), None)
+            .await
+            .unwrap()
+            .unwrap()
+            .host;
         let dead = host_gone_with_its_group();
         db.record_host(uid.clone(), dead, boot).await.unwrap();
         crate::claude_host::end_if_host_gone(&rig.daemon, &uid).await;
