@@ -241,12 +241,13 @@ struct FleetView: View {
                     choices: screen.choices, chosen: Binding(get: { filter }, set: { narrow(to: $0) }),
                     openComputers: { showSettings = true }
                 )
-                .fixedSize()
+                .layoutPriority(1)
                 Spacer(minLength: 0)
             }
         }
+        .offset(y: -CC.space.xxs)
         .padding(.horizontal, CC.space.md)
-        .frame(minHeight: 52)
+        .frame(minHeight: CC.size.hitTarget)
         .background(CC.color.bg)
     }
 
@@ -476,7 +477,7 @@ struct FleetView: View {
         let computer: String? = if case .computer(let id) = filter { id } else { nil }
         // Narrowed, the list holds that computer's sessions alone; what needs the person elsewhere is one count.
         let list = SessionList(
-            computer.map { id in every.filter { $0.machineID == id } } ?? every, grouping: .status, revealed: revealed,
+            computer.map { id in every.filter { ($0.machineID ?? "") == id } } ?? every, grouping: .status, revealed: revealed,
             opened: opened, homeStatus: true)
         let entries = list.groups.flatMap(\.entries)
         let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -494,7 +495,7 @@ struct FleetView: View {
         return FleetScreen(
             rows: every,
             list: list,
-            elsewhere: computer.map { id in every.count { $0.machineID != id && SessionList.needsYou($0) } } ?? 0,
+            elsewhere: computer.map { id in every.count { ($0.machineID ?? "") != id && SessionList.needsYou($0) } } ?? 0,
             results: found.map { $0.map(\.id) },
             cells: Dictionary(
                 entries.map { ($0.id, cell($0, narrowed: computer != nil)) }
@@ -603,13 +604,20 @@ struct FleetView: View {
             // sessions, the line says so.
             if !groups.contains(where: { $0.bucket == .needsYou }) {
                 let none = groups.isEmpty ? filter.map { RunListWords.noneOn($0.name(in: machines)) } : nil
-                Text(none ?? RunListWords.nothingNeedsYou)
-                    .ccType(CC.type.reading)
-                    .foregroundStyle(CC.text.tertiary)
-                    .padding(.horizontal, CC.space.md)
-                    .frame(minHeight: 30, alignment: .leading)
-                    .padding(.top, CC.space.xxs)
-                    .padding(.bottom, CC.space.sm)
+                HStack(spacing: 10) {
+                    if none == nil {
+                        Image(systemName: "checkmark")
+                            .font(.footnote)
+                            .frame(width: 15)
+                            .accessibilityHidden(true)
+                    }
+                    Text(none ?? RunListWords.nothingNeedsYou).ccType(CC.type.callout)
+                }
+                .foregroundStyle(CC.text.secondary)
+                .padding(.horizontal, CC.space.md)
+                .frame(minHeight: CC.size.hitTarget)
+                .padding(.top, 2)
+                .padding(.bottom, 6)
                 elsewhere(screen)
             }
             ForEach(groups) { group in
@@ -627,13 +635,13 @@ struct FleetView: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: CC.space.xs)
             Text("\(group.count)")
-                .ccType(CC.type.reading)
+                .ccType(CC.type.callout)
                 .foregroundStyle(CC.text.tertiary)
                 .accessibilityLabel(RunListWords.runs(group.count))
         }
         .padding(.horizontal, CC.space.md)
         .frame(minHeight: 30)
-        .padding(.top, group.id == screen.list.groups.first?.id ? CC.space.xxs : 14)
+        .padding(.top, group.id == screen.list.groups.first?.id ? CC.space.xxs : group.bucket == .running ? 18 : 14)
         .accessibilityElement(children: .combine)
         ForEach(group.entries) { entry in
             if let cell = screen.cells[entry.id] { rowView(cell, removable: screen.removable.contains(entry.id)) }
@@ -682,12 +690,16 @@ struct FleetView: View {
     /// "8 more in Done", or Show fewer: a quiet line in the rows' own column.
     private func reveal(_ title: String, perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
-            Text(title)
-                .ccType(CC.type.reading)
-                .foregroundStyle(CC.text.secondary)
-                .frame(maxWidth: .infinity, minHeight: CC.size.hitTarget, alignment: .leading)
-                .padding(.horizontal, CC.space.md)
-                .contentShape(Rectangle())
+            HStack(spacing: 5) {
+                Text(title).ccType(CC.type.reading)
+                CCIcon("caret-right", size: 9, weight: .bold)
+                    .rotationEffect(.degrees(title == RunListWords.showFewer ? -90 : 0))
+            }
+            .offset(y: title == RunListWords.showFewer ? -2 : -4)
+            .foregroundStyle(CC.text.tertiary)
+            .frame(maxWidth: .infinity, minHeight: CC.size.hitTarget, alignment: .leading)
+            .padding(.horizontal, CC.space.md)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

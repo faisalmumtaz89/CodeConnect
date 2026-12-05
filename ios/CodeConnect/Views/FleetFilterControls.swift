@@ -27,7 +27,7 @@ struct FleetFilterChoices {
             let id = model.machineID ?? ""
             return Choice(
                 filter: .computer(id), name: name, os: model.machineOS,
-                note: Self.note(fleet.filter { $0.machineID == id }), machineID: id)
+                note: Self.note(fleet.filter { ($0.machineID ?? "") == id }), machineID: id)
         }
         allNote = Self.note(fleet)
     }
@@ -63,16 +63,17 @@ struct FleetFilterMenu: View {
                 Button(FleetWords.computers, action: openComputers)
             }
         } label: {
-            HStack(spacing: CC.space.xs) {
+            HStack(spacing: 6) {
                 if let shown { ComputerKindMark(os: shown.os, size: 16) }
                 Text(shown?.name ?? RunListWords.allTitle)
                     .ccType(CC.type.homeTitle, color: nil)
-                    .lineLimit(1)
-                CCIcon("caret-down", size: 13, weight: .bold, relativeTo: .title3)
+                    .ccFade()
+                CCIcon("caret-down", size: 10, weight: .bold, relativeTo: .title3)
                     .foregroundStyle(CC.text.tertiary)
             }
             .ccHitTarget(minWidth: 0)
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(shown?.name ?? RunListWords.allTitle)
         // The home's one heading: VoiceOver's rotor lands on it first.
         .accessibilityAddTraits(.isHeader)
@@ -114,6 +115,7 @@ struct ComputerKindMark: View {
         switch os {
         case "macos": "display"
         case "linux": "server.rack"
+        case "sandbox": "cloud"
         default: nil
         }
     }
