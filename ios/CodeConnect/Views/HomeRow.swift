@@ -197,8 +197,14 @@ private struct HomeRowFace: View, Equatable {
         let text = Text(lit).ccType(CC.type.body)
         if running && !reduceMotion {
             text.foregroundStyle(CC.text.secondary).overlay { HomeShimmer().mask { text } }
+        } else if needsYou {
+            text.foregroundStyle(CC.color.accent)
+        } else if running {
+            text.foregroundStyle(CC.text.secondary)
+        } else if row.status == .running || SessionList.bucket(row) == .done {
+            text.foregroundStyle(CC.text.quietSessionTitle)
         } else {
-            text.foregroundStyle(needsYou ? CC.color.accent : running ? CC.text.secondary : CC.text.primary)
+            text.foregroundStyle(CC.text.primary)
         }
     }
 
