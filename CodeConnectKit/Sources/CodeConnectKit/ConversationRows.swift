@@ -129,9 +129,9 @@ public enum ConversationRows {
         /// `turnRunning`: the session's turn is still running (`ToolRun.isLive`).
         public mutating func fold(
             _ items: [TimelineItem], places: [String], gapAfter: Int? = nil, hidden: Set<String> = [],
-            turnRunning: Bool = false, callOpen: (String) -> Bool = { _ in false }
+            turnRunning: Bool = false, breaksAfter: Set<Int> = [], callOpen: (String) -> Bool = { _ in false }
         ) -> Folded {
-            let breaks: Set<Int> = gapAfter.map { [$0] } ?? []
+            let breaks = breaksAfter.union(gapAfter.map { [$0] } ?? [])
             var renamed: [String: String] = [:], nextRunOf: [String: String] = [:], nextOpen: Set<String> = []
             for run in ConversationRows.runs(items, breaks: breaks) {
                 let members = Array(places[run])

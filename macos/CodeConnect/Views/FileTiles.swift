@@ -522,11 +522,12 @@ private struct CornerButton: View {
 /// whole name; the bytes stay on the computer.
 struct SentFiles: View {
     let paths: [String]
+    var remove: ((String) -> Void)? = nil
 
     var body: some View {
         // One row, sideways past the conversation's width, so every name stays whole.
         ScrollView(.horizontal) {
-            row
+            row.padding(.top, remove == nil ? 0 : Theme.size(6)).padding(.trailing, remove == nil ? 0 : Theme.size(6))
         }
         .scrollIndicators(.never)
     }
@@ -546,6 +547,9 @@ struct SentFiles: View {
                 .help(path)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(name)
+                .overlay(alignment: .topTrailing) {
+                    if let remove { CornerButton(symbol: "xmark", id: "session.edit.remove." + path, label: "Remove " + name) { remove(path) } }
+                }
             }
         }
     }
