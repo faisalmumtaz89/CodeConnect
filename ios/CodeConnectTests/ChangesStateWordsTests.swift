@@ -19,6 +19,21 @@ final class ChangesStateWordsTests: XCTestCase {
         return try JSONDecoder().decode(RunGit.self, from: Data(json.utf8))
     }
 
+    func testAMergedPullRequestNamesOnlyTheMethodItsComputerConfirmed() throws {
+        let now = try XCTUnwrap(ISO8601.parse("2026-11-26T12:02:00Z"))
+        func detail(_ fields: String) throws -> String? {
+            let json = #"{"number":12,"url":"https://github.com/acme/app/pull/12","state":"merged","base":"main","head_oid":"abc1234","merged_at":"2026-11-26T12:00:00Z"\#(fields)}"#
+            let pr = try XCTUnwrap(git(pr: json).pullRequest)
+            return ChangesWords.mergeDetail(pr, now: now)
+        }
+        let commit = #","merge_oid":"3f2a1c9fa7d5ad2e93bd43883c196106a1c08831""#
+        XCTAssertEqual(try detail(commit + #","merged_method":"squash""#), "Squashed as 3f2a1c9 · 2m ago")
+        XCTAssertEqual(try detail(commit + #","merged_method":"rebase""#), "Rebased as 3f2a1c9 · 2m ago")
+        XCTAssertEqual(try detail(commit), "Merged as 3f2a1c9 · 2m ago")
+        XCTAssertEqual(try detail(commit + #","merged_method":"future""#), "Merged as 3f2a1c9 · 2m ago")
+        XCTAssertEqual(try detail(""), "Merged 2m ago")
+    }
+
     func testTheDesignsTwoStatesBeforeAPullRequest() throws {
         XCTAssertEqual(ChangesWords.state(try git(files: 1, ahead: 0)), "1 file changed · nothing committed", "08")
         XCTAssertEqual(ChangesWords.state(try git(files: 0, ahead: 1)), "1 commit · not pushed", "09")

@@ -1606,8 +1606,13 @@ pub struct PullRequest {
     pub head_oid: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_at: Option<String>,
-    /// An open one's checks at its head (minor 62), sorted failed, pending, cancelled, unknown,
-    /// passed, skipped, then by name; at most 100. Absent when not read: a closed or merged
+    /// GitHub's resulting commit, and the method when a confirmed local merge names that commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_oid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_method: Option<MergeMethod>,
+    /// An open or merged PR's checks at its head (minor 62), sorted failed, pending, cancelled, unknown,
+    /// passed, skipped, then by name; at most 100. Absent when not read: an unmerged closed
     /// pull request, an older daemon, or GitHub not answering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<Vec<Check>>,
@@ -3349,7 +3354,15 @@ mod tests {
         );
         // The equality is the point: every bump has to come here and say what it
         // added, so the list above stays a record rather than a guess.
-        assert_eq!(crate::PROTOCOL_MINOR, 78);
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 79,
+            "Claude file checkpoints are minor 79"
+        );
+        assert_eq!(
+            crate::PROTOCOL_MINOR,
+            80,
+            "merged PR details are minor 80"
+        );
     }
 
     /// **The tags, pinned on this side too.**
@@ -5442,6 +5455,8 @@ mod tests {
                     base: "main".into(),
                     head_oid: "abc".into(),
                     merged_at: None,
+                    merge_oid: None,
+                    merged_method: None,
                     checks: Some(vec![Check {
                         name: "test".into(),
                         state: CheckState::Fail,

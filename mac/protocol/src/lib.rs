@@ -1092,7 +1092,12 @@ pub const PROTOCOL_MISMATCH: &str =
 ///
 ///   * `78` — [`ws::ServerMessage::SessionTitle`]: a run's title written by an AI from its first message, pushed at
 ///     once to each connection that has read the session list, and its [`event::SessionSummary`] `title` from then on.
-pub const PROTOCOL_MINOR: u32 = 78;
+///
+///   * `79` — Claude checkpoint preview and file restoration when the daemon advertises `rewind_files`.
+///
+///   * `80` — A merged [`ws::PullRequest`] carries its result commit, the confirmed method when known,
+///     and its head's checks.
+pub const PROTOCOL_MINOR: u32 = 80;
 
 #[cfg(test)]
 mod ledger_tests {

@@ -6274,6 +6274,32 @@ impl Daemon {
                 git.gh_repo = Some(format!("{}/{}", target.owner, target.name));
                 git.gh_host = Some(target.host);
                 git.pr = read.pr;
+                if let Some(pr) = &mut git.pr {
+                    if let Some(oid) = &pr.merge_oid {
+                        let receipt = protocol::ws::GitActionResult::Done {
+                            sha: Some(oid.clone()),
+                            pr: Some(protocol::ws::PrLink {
+                                number: pr.number,
+                                url: pr.url.clone(),
+                            }),
+                        };
+                        if let Ok(Some(hash)) = self
+                            .db
+                            .merge_receipt(
+                                row.session_uid.clone(),
+                                serde_json::to_string(&receipt)?,
+                            )
+                            .await
+                        {
+                            use protocol::ws::MergeMethod::{Merge, Rebase, Squash};
+                            pr.merged_method = [Merge, Squash, Rebase].into_iter().find(|method| {
+                                protocol::hash::sha256_hex(
+                                    merge_claim(*method, &pr.head_oid, pr.number).as_bytes(),
+                                ) == hash
+                            });
+                        }
+                    }
+                }
                 git.gh_read_at = read.read_at;
             }
             _ => git.gh = Some(protocol::ws::GhState::NoGithubRemote),
@@ -6375,10 +6401,7 @@ impl Daemon {
                 if head_oid.is_empty() || !head_oid.chars().all(|c| c.is_ascii_hexdigit()) {
                     return refused(code::BAD_REQUEST, None);
                 }
-                (
-                    "merge",
-                    format!("codeconnect.git_action.merge.v1\n{method:?}\n{head_oid}\n{number}"),
-                )
+                ("merge", merge_claim(*method, head_oid, *number))
             }
             GitAction::Archive { branch, head_oid } => {
                 if branch.is_empty()
@@ -6943,10 +6966,10 @@ impl Daemon {
             // What GitHub has now: a merge queue may hold it open, and a lost answer may hide a
             // merge that happened.
             let now = crate::github::pull_by_number(gh_bin, &target, pr.number).await;
-            let done = ActionOutcome::Done {
+            let done = |sha| ActionOutcome::Done {
                 what: format!("merged pull request #{}", pr.number),
                 result: protocol::ws::GitActionResult::Done {
-                    sha: None,
+                    sha,
                     pr: Some(protocol::ws::PrLink {
                         number: pr.number,
                         url: pr.url.clone(),
@@ -6955,8 +6978,16 @@ impl Daemon {
                 notice: None,
             };
             match (merged, now) {
-                (_, Ok(now)) if now.state == PrState::Merged => done,
-                (Merged::Done, _) => done,
+                (Merged::Done { direct: true }, Ok(now))
+                    if now.state == PrState::Merged
+                        && now.head_oid == head_oid
+                        && now.number == number
+                        && now.url == pr.url =>
+                {
+                    done(now.merge_oid)
+                }
+                (_, Ok(now)) if now.state == PrState::Merged => done(None),
+                (Merged::Done { .. }, _) => done(None),
                 (Merged::HeadMoved, _) => ActionOutcome::Refused(code::HEAD_MOVED, None),
                 (Merged::Refused(detail), Ok(_)) => {
                     ActionOutcome::Refused(code::MERGE_FAILED, Some(detail))
@@ -8186,6 +8217,10 @@ fn unavailable(why: crate::github::Unavailable) -> ActionOutcome {
         },
         None,
     )
+}
+
+fn merge_claim(method: protocol::ws::MergeMethod, head_oid: &str, number: u64) -> String {
+    format!("codeconnect.git_action.merge.v1\n{method:?}\n{head_oid}\n{number}")
 }
 
 /// What an action on a run's repository came to, before it is kept.
@@ -14705,11 +14740,10 @@ mod tests {
         done(&gh, &dir);
     }
 
-    /// **A merged pull request carries no checks, and they are not asked for**: only an open
-    /// one's are read.
+    /// A merged PR carries the resulting commit and its original head's checks.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_merged_pull_request_is_read_without_its_checks() {
+    async fn a_merged_pull_request_is_read_with_its_result_and_checks() {
         use protocol::agent::AgentKind;
         use protocol::ws::PrState;
         let _env = crate::ProcessEnvRead::take();
@@ -14729,29 +14763,64 @@ mod tests {
         );
         git_in(&dir, &["switch", "-q", "-c", "w2-done"]);
         let head = git_in(&dir, &["rev-parse", "HEAD"]).trim().to_string();
-        std::fs::write(gh.with_file_name("open.json"), "[]").unwrap();
+        let oid = "3f2a1c9fa7d5ad2e93bd43883c196106a1c08831";
+        let mut merged: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/github/pulls-closed.json"))
+                .unwrap();
+        merged[0]["head"]["sha"] = head.clone().into();
+        merged[0]["head"]["ref"] = "w2-done".into();
+        merged[0]["merge_commit_sha"] = oid.into();
+        let mut open = merged.clone();
+        open[0]["merged_at"] = serde_json::Value::Null;
+        open[0]["state"] = "open".into();
+        std::fs::write(gh.with_file_name("open.json"), open.to_string()).unwrap();
+        std::fs::write(gh.with_file_name("pull.after"), merged[0].to_string()).unwrap();
+        let mut checks: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(gh.with_file_name("checks.json")).unwrap())
+                .unwrap();
+        checks["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"]["oid"] =
+            head.clone().into();
+        std::fs::write(gh.with_file_name("checks.json"), checks.to_string()).unwrap();
+
         std::fs::write(
-            gh.with_file_name("closed.json"),
-            format!(
-                r#"[{{"number": 15500, "state": "closed", "html_url": "https://github.com/cli/cli/pull/15500",
-                    "merged_at": "2026-11-26T10:00:00Z", "base": {{"ref": "trunk"}},
-                    "head": {{"ref": "w2-done", "sha": "{head}", "repo": {{"full_name": "cli/cli"}}}}}}]"#
-            ),
+            gh.with_file_name("merge.err"),
+            "✓ Squashed and merged pull request cli/cli#15172 (Fix tests)\n",
         )
         .unwrap();
-        let read = daemon.run_git(uid).await.unwrap().unwrap();
-        let pr = read.pr.unwrap();
-        assert_eq!((pr.number, pr.state), (15500, PrState::Merged));
-        assert_eq!((pr.checks, pr.checks_complete), (None, None));
+        let result = daemon
+            .git_action(
+                uid,
+                "merged-details",
+                &protocol::ws::GitAction::Merge {
+                    method: protocol::ws::MergeMethod::Squash,
+                    head_oid: head,
+                    number: 15172,
+                },
+            )
+            .await;
+        assert_eq!(serde_json::to_value(result).unwrap()["sha"], oid);
+        std::fs::write(gh.with_file_name("open.json"), "[]").unwrap();
+        std::fs::write(gh.with_file_name("closed.json"), merged.to_string()).unwrap();
+        let fresh = || daemon_on(Arc::clone(&daemon.store), daemon.config.clone());
+        let pr = fresh().run_git(uid).await.unwrap().unwrap().pr.unwrap();
+        assert_eq!((pr.number, pr.state), (15172, PrState::Merged));
+        assert_eq!(pr.merge_oid.as_deref(), Some(oid));
+        assert_eq!(pr.merged_method, Some(protocol::ws::MergeMethod::Squash));
+        assert!(pr.checks.is_some_and(|checks| !checks.is_empty()));
         let calls = gh_calls(&gh);
         assert_eq!(
             calls.len(),
-            2,
-            "open, then closed; no checks query: {calls:?}"
+            7,
+            "merge and confirmation, then open, closed, details"
         );
+        assert!(calls[6].contains("graphql"));
+        merged[0]["merge_commit_sha"] = "bcdf123456789012345678901234567890123456".into();
+        std::fs::write(gh.with_file_name("closed.json"), merged.to_string()).unwrap();
+        let elsewhere = fresh().run_git(uid).await.unwrap().unwrap().pr.unwrap();
+        assert!(elsewhere.merge_oid.is_some());
         assert!(
-            !calls.iter().any(|call| call.contains("graphql")),
-            "{calls:?}"
+            elsewhere.merged_method.is_none(),
+            "no receipt for a different result"
         );
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(gh.parent().unwrap());

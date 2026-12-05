@@ -97,7 +97,7 @@ public enum FleetWords {
     /// Archiving run `name` (artboard n-11): it removes the worktree, deletes the local branch and ends `agent`’s
     /// session, and says first that files git ignores there go too, so a person keeping secrets in it is told before
     /// pressing.
-    public static func archiveAsk(_ name: String, agent: String) -> AskWords {
+    public static func archiveAsk(_ name: String, agent: String, mergedPR: UInt64? = nil) -> AskWords {
         AskWords(
             title: "Archive “\(name)”?",
             items: [
@@ -105,7 +105,8 @@ public enum FleetWords {
                 .init(mark: "arrow.triangle.branch", words: "Deletes the local branch"),
                 .init(mark: "terminal", words: "Ends the \(agent) session"),
             ],
-            note: "Files git ignores in it, like .env, are deleted too.", cancel: "Cancel", confirm: "Archive")
+            note: mergedPR.map { "PR #\($0) is merged. Ignored files like .env are deleted." }
+                ?? "Files git ignores in it, like .env, are deleted too.", cancel: "Cancel", confirm: "Archive")
     }
     /// A project's menu's way to archive its ended sessions in worktrees of their own, `count` of them (artboard 48).
     public static func archiveEnded(_ count: Int) -> String {
@@ -538,6 +539,18 @@ public enum QuestionWords {
 /// A run's Changes: when they were read, how they are asked for again, and
 /// what is said when there are none or they could not be read.
 public enum ChangesWords {
+    public static func mergeDetail(_ pr: RunGit.PullRequest, now: Date) -> String? {
+        guard pr.state == .merged else { return nil }
+        let age = pr.mergedAt.flatMap(ISO8601.parse).map { Format.ago(since: $0, now: now) }
+        guard let oid = pr.mergeOID, !oid.isEmpty else { return age.map { "Merged \($0)" } }
+        let verb: String = switch pr.mergedMethod {
+        case .squash: "Squashed"
+        case .rebase: "Rebased"
+        default: "Merged"
+        }
+        return "\(verb) as \(oid.prefix(7))" + (age.map { " · \($0)" } ?? "")
+    }
+
     public static func checked(since date: Date?, now: Date) -> String { "Checked \(Format.ago(since: date, now: now))" }
     /// While the run's computer is offline: what the panel says, over the diff it last read, if any, and its age.
     public static func cantReach(_ computer: String) -> String { "Can’t reach \(computer)" }
@@ -1112,8 +1125,8 @@ public enum StartedSessionWords {
 
     /// Archiving `name`, which started sessions: the shipped card, with a line when some go with it (those already
     /// merged into `branch`), and under its note one line for each that stays (`plan.staying`).
-    public static func archiveMainAsk(_ name: String, agent: String, plan: StartedArchive, branch: String) -> AskWords {
-        let shipped = FleetWords.archiveAsk(name, agent: agent)
+    public static func archiveMainAsk(_ name: String, agent: String, plan: StartedArchive, branch: String, mergedPR: UInt64? = nil) -> AskWords {
+        let shipped = FleetWords.archiveAsk(name, agent: agent, mergedPR: mergedPR)
         let names = plan.going.map { "“\($0)”" }.joined(separator: ", ")
         let going: [AskWords.Item] = plan.goes
             ? [.init(mark: "archivebox", words: "Archives its started sessions already merged into \(branch): \(names)")] : []

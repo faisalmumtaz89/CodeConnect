@@ -293,7 +293,7 @@ const MERGE_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Debug, PartialEq, Eq)]
 pub enum Merged {
     /// gh says it merged it, or a merge queue took it.
-    Done,
+    Done { direct: bool },
     /// GitHub refused: the head was not `head_oid`.
     HeadMoved,
     /// GitHub refused: its line.
@@ -335,9 +335,26 @@ pub async fn merge_pr(
         head_oid,
     ];
     let mut command = gh_command(&gh, environment, &args);
-    command.current_dir(cwd);
+    // gh prints its direct merge receipt only for a terminal. Prompts, color and paging stay disabled.
+    command.current_dir(cwd).env("GH_FORCE_TTY", "80");
     match crate::git::run_program(command, &args, MERGE_TIMEOUT, CREATE_CAP).await {
-        Ok(out) if out.ok => Merged::Done,
+        Ok(out) if out.ok => {
+            let verb = match method {
+                protocol::ws::MergeMethod::Merge => "Merged",
+                protocol::ws::MergeMethod::Squash => "Squashed and merged",
+                protocol::ws::MergeMethod::Rebase => "Rebased and merged",
+            };
+            let receipt = format!("✓ {verb} pull request {repo}#{number} (");
+            let direct = [&out.stderr, &out.stdout]
+                .into_iter()
+                .flat_map(|text| text.lines())
+                .any(|line| {
+                    line.trim_start()
+                        .get(..receipt.len())
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&receipt))
+                });
+            Merged::Done { direct }
+        }
         Ok(out) if said(&out, &["head branch was modified"]) => Merged::HeadMoved,
         // gh warns first ("! The merge strategy for main is set by the merge queue"); GitHub's
         // reason follows its warnings.
@@ -488,15 +505,17 @@ async fn read_github(
         return (missing, false);
     };
     match pull_request(&gh, environment, head, target, branch, head_oid).await {
-        Ok(Some(mut pr)) if pr.state == PrState::Open => {
+        Ok(Some(mut pr)) if pr.state != PrState::Closed => {
             match details(&gh, environment, target, &pr).await {
                 Ok(answer) => {
                     if let Some((list, complete)) = checks_from(&answer, &pr.head_oid) {
                         pr.checks = Some(list);
                         pr.checks_complete = Some(complete);
                     }
-                    (pr.merge_state, pr.merge_methods) = merge_from(&answer);
-                    pr.merge_queued = queued_from(&answer);
+                    if pr.state == PrState::Open {
+                        (pr.merge_state, pr.merge_methods) = merge_from(&answer);
+                        pr.merge_queued = queued_from(&answer);
+                    }
                 }
                 Err(Failed::RateLimited) => return (read(GhState::SignedIn, Some(pr)), true),
                 // Not read: the pull request stands without them.
@@ -883,6 +902,14 @@ fn pull(pr: &serde_json::Value) -> Option<PullRequest> {
         },
         base: pr["base"]["ref"].as_str()?.to_string(),
         head_oid: pr["head"]["sha"].as_str()?.to_string(),
+        merge_oid: merged_at
+            .as_ref()
+            .and_then(|_| pr["merge_commit_sha"].as_str())
+            .filter(|oid| {
+                matches!(oid.len(), 40 | 64) && oid.bytes().all(|c| c.is_ascii_hexdigit())
+            })
+            .map(str::to_owned),
+        merged_method: None,
         merged_at,
         checks: None,
         checks_complete: None,

@@ -72,7 +72,7 @@ struct ChangesPanel: View {
                     text: git.pullRequest == nil && opened != nil
                         ? "PR #\(opened?.number ?? 0) · Open"
                         : ChangesWords.state(git, conflicts: compared, started: row.summary.startedBy != nil),
-                    delta: nil, read: ISO8601.parse(git.readAt), merged: git.pullRequest?.mergedAt.flatMap(ISO8601.parse),
+                    delta: nil, read: ISO8601.parse(git.readAt), merged: git.pullRequest,
                     besideAction: proposable, followingField: (reviewed && commitWait(git) == nil) || (proposable && git.gh == .signedOut),
                     unreachable: offline ? computer : nil,
                     note: reviewed
@@ -169,9 +169,9 @@ struct ChangesPanel: View {
         return compared
     }
 
-    /// The run's open pull request's checks, when the computer read some; nil for none, or a pull request not open.
+    /// The checks the computer read at the head of an open or merged pull request.
     private static func checks(_ git: RunGit) -> [RunGit.PullRequest.Check]? {
-        guard let pr = git.pullRequest, pr.state == .open, let checks = pr.checks, !checks.isEmpty else { return nil }
+        guard let pr = git.pullRequest, pr.state != .closed, let checks = pr.checks, !checks.isEmpty else { return nil }
         return checks
     }
 
@@ -319,7 +319,7 @@ private struct StateLine: View {
     /// Lines added and removed, where the line counts them itself.
     let delta: (added: UInt64, removed: UInt64)?
     let read: Date?
-    var merged: Date? = nil
+    var merged: RunGit.PullRequest? = nil
     var besideAction = false
     var followingField = false
     /// The computer the panel cannot reach, while it is offline: said with how old the read is, in place of the note.
@@ -350,8 +350,8 @@ private struct StateLine: View {
                 Text(note).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fadingLine()
                     .accessibilityIdentifier("changes.note.action")
             } else {
-                AgeText(since: merged ?? read) { now in
-                    merged.map { "Merged \(Format.ago(since: $0, now: now))" } ?? ChangesWords.checked(since: read, now: now)
+                AgeText(since: merged?.mergedAt.flatMap(ISO8601.parse) ?? read) { now in
+                    merged.flatMap { ChangesWords.mergeDetail($0, now: now) } ?? ChangesWords.checked(since: read, now: now)
                 }
                 .font(Theme.ui(12))
                 .foregroundStyle(Theme.text3)
@@ -729,10 +729,12 @@ private struct ArchiveRow: View {
         }
         .confirmation($asking) { asked in
             let agent = asked.row.summary.agent.displayName
+            let pr = line.merged
+            let mergedPR = pr?.state == .merged && pr?.headOID == headOID ? pr?.number : nil
             return Confirmation(
                 asked.started.map {
-                    StartedSessionWords.archiveMainAsk(asked.row.title, agent: agent, plan: $0, branch: branch)
-                } ?? FleetWords.archiveAsk(asked.row.title, agent: agent),
+                    StartedSessionWords.archiveMainAsk(asked.row.title, agent: agent, plan: $0, branch: branch, mergedPR: mergedPR)
+                } ?? FleetWords.archiveAsk(asked.row.title, agent: agent, mergedPR: mergedPR),
                 cancelID: "changes.archive.cancel", confirmID: "changes.archive.confirm"
             ) { model.archiveRun(key: asked.row.id, branch: branch, headOID: headOID) }
         }
