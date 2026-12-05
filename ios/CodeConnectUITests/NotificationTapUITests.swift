@@ -91,11 +91,7 @@ final class NotificationTapUITests: XCTestCase {
         XCTAssertTrue(app.buttons["session-more"].waitForExistence(timeout: 20), "fx-1's chat")
 
         tap("done")
-        XCTAssertTrue(
-            app.staticTexts["3 waiting for you"].waitForExistence(timeout: 15),
-            "the fleet is back, with its count under the title")
-        XCTAssertEqual(
-            app.buttons["deck-bar"].label, "3 waiting for you", "and the Deck bar under it")
+        XCTAssertTrue(row.waitForExistence(timeout: 15), "back on the fleet")
         XCTAssertFalse(app.buttons["session-more"].exists, "and the chat is gone")
 
         row.tap()

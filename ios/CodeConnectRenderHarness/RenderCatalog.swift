@@ -361,13 +361,6 @@ struct RenderDriver {
         row.tap()
     }
 
-    func openDeck(_ app: XCUIApplication) throws {
-        let bar = app.buttons["deck-bar"]
-        try require(bar, "the Deck accessory bar")
-        bar.tap()
-        try require(app.navigationBars["Waiting for you"], "the Deck")
-    }
-
     func openSettings(_ app: XCUIApplication) throws {
         try fleet(app)
         let settings = app.buttons["Settings"]
@@ -535,9 +528,9 @@ enum RenderCatalog {
 
         RenderScenario(
             name: "fleet-single",
-            purpose: "one request waiting: the bar's ordinary case",
+            purpose: "one session waiting for a decision",
             arguments: ["-CC_FIXTURE", "single"],
-            reach: { app, driver in try driver.require(app.buttons["deck-bar"], "the Deck bar") }),
+            reach: { app, driver in try driver.fleet(app) }),
 
         RenderScenario(
             name: "fleet-empty",
@@ -571,9 +564,7 @@ enum RenderCatalog {
             arguments: ["-CC_FIXTURE", "stacked", "-CC_FIXTURE_LINK", "stale"],
             // `LinkHealth.staleAfter` is 30s and the fixture withholds its
             // keep-alive `pong`, so the state arrives on its own. There is no
-            // shorter way in, and without it the state is unaudited — which is
-            // how the accessory bar shipped with its blocked reason cut
-            // mid-word at `…but the daem…` and dimmed to 3.16:1.
+            // shorter way in.
             timeout: 90,
             reach: { app, driver in
                 try driver.fleet(app)
@@ -602,10 +593,6 @@ enum RenderCatalog {
         RenderScenario(
             name: "deck-high",
             purpose: "the HIGH card as it arrives, before the command has been read",
-            // The deep link rather than a tap on the accessory bar: at
-            // accessibility sizes the bar's decorative `Review` button is gone
-            // and its label-predicate tap resolves to a container whose centre
-            // misses the control. The bar itself is rendered by `fleet`.
             arguments: [
                 "-CC_FIXTURE", "deck",
                 "-CC_DEEPLINK", "codeconnect://deck/toolu_fixture_high",

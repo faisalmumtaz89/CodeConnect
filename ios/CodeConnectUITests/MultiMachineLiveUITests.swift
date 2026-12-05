@@ -47,14 +47,12 @@ final class MultiMachineLiveUITests: XCTestCase {
         attachScreenshot(app, name: "one-fleet")
     }
 
-    /// One approval held on each machine: the bar and the Deck count both, and
+    /// One approval held on each machine: the Deck counts both, and
     /// the Deck shows each machine's card.
     func testBothMachinesApprovalsAreInOneDeck() throws {
         let app = try launchApp()
-        let review = app.buttons["deck-bar"].firstMatch
-        XCTAssertTrue(review.waitForExistence(timeout: 45), "the bar counts the held approvals")
-        attachScreenshot(app, name: "two-waiting")
-        review.tap()
+        XCTAssertTrue(app.buttons["fleet-filter-menu"].waitForExistence(timeout: 45))
+        XCUIDevice.shared.system.open(URL(string: "codeconnect://deck")!)
         XCTAssertTrue(app.navigationBars["Waiting for you"].waitForExistence(timeout: 15))
         let counter = app.descendants(matching: .any)["deck-count"].firstMatch
         XCTAssertTrue(counter.waitForExistence(timeout: 5))

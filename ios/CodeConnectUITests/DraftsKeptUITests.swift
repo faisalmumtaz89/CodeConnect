@@ -47,10 +47,7 @@ final class DraftsKeptUITests: XCTestCase {
     }
 
     func testADenyReasonOutlivesClosingTheDeck() {
-        let app = launch(["-CC_FIXTURE", "deck"])
-        let bar = app.buttons["deck-bar"]
-        XCTAssertTrue(bar.waitForExistence(timeout: 25), "the Deck's bar")
-        bar.tap()
+        let app = launch(["-CC_FIXTURE", "deck", "-CC_DEEPLINK", "codeconnect://deck"])
         let open = app.buttons["Deny with a reason"].firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 15), "the card's Deny with a reason")
         open.tap()
@@ -60,8 +57,8 @@ final class DraftsKeptUITests: XCTestCase {
         reason.typeText("kept reason")
 
         app.buttons["deck-done"].tap()
-        XCTAssertTrue(bar.waitForExistence(timeout: 10), "back on the fleet")
-        bar.tap()
+        XCTAssertTrue(app.buttons["fleet-filter-menu"].waitForExistence(timeout: 10), "back on the fleet")
+        XCUIDevice.shared.system.open(URL(string: "codeconnect://deck")!)
         // A kept reason keeps its box open.
         let again = field(app, "Reason for denying")
         XCTAssertTrue(again.waitForExistence(timeout: 15), "the same card, its reason box open")

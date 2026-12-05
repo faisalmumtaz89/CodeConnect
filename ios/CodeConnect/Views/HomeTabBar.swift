@@ -14,8 +14,8 @@ struct HomeTabBar: View {
     let dimmed: Set<Tab>
     let choose: (Tab) -> Void
 
-    /// The Sessions mark's box, as large as the Phosphor icons beside it are drawn.
-    @ScaledMetric(relativeTo: .caption) private var sessionsMark: CGFloat = 25
+    /// The custom tab marks' box, as large as the Phosphor icons beside it are drawn.
+    @ScaledMetric(relativeTo: .caption) private var tabMark: CGFloat = 25
 
     /// 11.5pt, semibold on the current tab and medium on the rest.
     private static func labelStyle(current: Bool) -> CCTextStyle {
@@ -70,13 +70,16 @@ struct HomeTabBar: View {
     @ViewBuilder private func icon(_ tab: Tab) -> some View {
         switch tab {
         case .sessions:
-            // Drawn for the home on the boards, outside Phosphor's set.
-            Image("tab-sessions").renderingMode(.template).resizable().scaledToFit()
-                .frame(width: min(sessionsMark, 30), height: min(sessionsMark, 30))
+            customMark("tab-sessions")
         case .search: CCIcon("magnifying-glass", size: 20, weight: .regular, relativeTo: .caption, maxSize: 24)
         case .newSession: CCIcon("plus", size: 20, weight: .regular, relativeTo: .caption, maxSize: 24)
-        case .settings: CCIcon("nut", size: 20, weight: .regular, relativeTo: .caption, maxSize: 24)
+        case .settings: customMark("tab-settings")
         }
+    }
+
+    private func customMark(_ name: String) -> some View {
+        Image(name).renderingMode(.template).resizable().scaledToFit()
+            .frame(width: min(tabMark, 30), height: min(tabMark, 30))
     }
 
     static func name(_ tab: Tab) -> String {

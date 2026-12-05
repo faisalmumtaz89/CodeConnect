@@ -203,14 +203,11 @@ final class FleetApprovalLineTests: XCTestCase {
         XCTAssertEqual(row.height, short.height, accuracy: 0.5, "long \(row), short \(short)")
     }
 
-    /// The Deck bar says how many wait for you, and at which risk, as the card
-    /// itself rates it; the home says it once, under Needs you.
-    func testTheDeckBarSaysHowManyWaitAndAtWhichRisk() async throws {
+    func testTheHomeShowsTheWaitingSessionOnceAboveTheTabs() async throws {
         try setAccessibility(true)
         defer { try? setAccessibility(false) }
         let model = try model()
         _ = try await blockedRow(model)
-        let risk = try XCTUnwrap(model.deck.first).assessment(profile: model.daemonProfile).effective
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
         window.rootViewController = UIHostingController(
             rootView: FleetView().environment(model).environment(Machines(holding: model)))
@@ -219,16 +216,10 @@ final class FleetApprovalLineTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(2))
         let found = elements(in: window)
         let names = found.map { $0.accessibilityLabel ?? "" }
-        let bar = found.first {
-            $0.accessibilityLabel == "1 waiting for you" && !($0.accessibilityValue ?? "").isEmpty
-        }
         window.isHidden = true
-        XCTAssertEqual(
-            names.filter { $0 == "1 waiting for you" }.count, 1, names.joined(separator: " | "))
         XCTAssertTrue(names.contains("Needs you, 1 session"), names.joined(separator: " | "))
-        XCTAssertEqual(
-            bar?.accessibilityValue, "1 \(risk.label.lowercased()) risk",
-            names.joined(separator: " | "))
+        XCTAssertFalse(names.contains("1 waiting for you"), names.joined(separator: " | "))
+        XCTAssertTrue(names.contains("Settings"))
     }
 
     /// The home's heading is its computer menu, then its status groups; a row

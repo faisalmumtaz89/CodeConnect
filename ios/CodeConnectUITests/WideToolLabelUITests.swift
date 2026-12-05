@@ -152,13 +152,7 @@ final class WideToolLabelUITests: XCTestCase {
             assertDraws(row, ask, .fadedEnd, "the \(key) row")
         }
 
-        // Under the Deck bar: scrolled clear of it, so its pixels are the row's.
-        let bar = app.buttons["deck-bar"]
-        var swipes = 0
-        while bar.exists, mcp.frame.maxY > bar.frame.minY, swipes < 6 {
-            app.swipeUp(velocity: .slow)
-            swipes += 1
-        }
+        mcp.scrollClearOfTheBar(in: app)
         let name = "mcp__filesystem__list_directory_with_sizes"
         assertInside(mcp, screen, "the MCP row")
         XCTAssertTrue(mcp.label.contains(name), "the MCP tool's name is spoken in full: \(mcp.label)")

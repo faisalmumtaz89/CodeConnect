@@ -54,7 +54,7 @@ class SwipeToRemoveUITestsBase: XCTestCase {
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: dx, dy: dy)))
     }
 
-    /// Scrolls the ended rows clear of the bottom accessory bar. A drag that
+    /// Scrolls the ended rows clear of the home tabs. A drag that
     /// starts under the bar lands on the bar — measured: the first ended row's
     /// own lower edge starts life beneath it — and a swipe that never touched
     /// the row proves nothing about the row.

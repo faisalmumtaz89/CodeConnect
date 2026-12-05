@@ -35,12 +35,6 @@ private struct PendingRemoval {
         self.remove = remove
     }
 
-    init(count: Int, remove: @escaping () -> Void) {
-        title = FleetWords.removeManyTitle(count)
-        message = FleetWords.removeManyKeeps
-        self.remove = remove
-    }
-
     /// Archiving one run, in the Mac's words (artboard n-11).
     init(archive ask: AskWords, run: @escaping () -> Void) {
         title = ask.title
@@ -310,7 +304,6 @@ struct FleetView: View {
             // deliberately: it reads the link's age, and read from here
             // that read belonged to the whole home.
             if !typeSize.isAccessibilitySize { FleetBanner { showSettings = true } }
-            deckBar(screen)
             HomeTabs(current: searching ? .search : .sessions, nothingToSearch: screen.isEmpty) { tab in
                 switch tab {
                 case .sessions:
@@ -444,13 +437,6 @@ struct FleetView: View {
         let cells: [String: HomeRow.Content]
         /// The rows Remove is offered on, by session: finished, and removable by their computer.
         let removable: Set<String>
-        /// The count the Deck bar prints.
-        let decisions: Int
-        /// How many waiting cards sit at each risk, for the Deck bar; empty until
-        /// a card has arrived, and then the bar rises.
-        let risks: [RiskClass: Int]
-        /// Whether any card waits, an ask to start sessions included, which counts at no risk.
-        let deckWaits: Bool
         let hasLiveFleet: Bool
         /// What the header's menu offers, from the same rows.
         let choices: FleetFilterChoices
@@ -486,11 +472,6 @@ struct FleetView: View {
         let list = SessionList(
             computer.map { id in every.filter { $0.machineID == id } } ?? every, grouping: .status, revealed: revealed,
             opened: opened)
-        // Read once for the same reason, and for a sharper one: `machines.deck`
-        // flat-maps `pendingApprovals` across every session, which walks every
-        // event log the app holds. Read on every layout pass it took the main
-        // thread down on a 24-session daemon. Measured.
-        let deck = machines.deck
         let entries = list.groups.flatMap(\.entries)
         let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let found =
@@ -517,13 +498,6 @@ struct FleetView: View {
             removable: Set(
                 (entries.map(\.row) + entries.filter(\.open).flatMap(\.children) + (found ?? []))
                     .filter { $0.status == .ended && canRemove($0) }.map(\.id)),
-            // Every computer's, narrowed or not: a decision waiting elsewhere is never hidden by a filter.
-            decisions: FleetCount.decisions(in: every),
-            // Each card at the risk its own card shows.
-            risks: deck.reduce(into: [:]) {
-                if let risk = $1.shownRisk(profile: machines.profile(forSession: $1.sessionKey)) { $0[risk, default: 0] += 1 }
-            },
-            deckWaits: !deck.isEmpty,
             hasLiveFleet: machines.hasLiveFleet,
             choices: FleetFilterChoices(machines: machines, fleet: every))
     }
@@ -1021,22 +995,6 @@ struct FleetView: View {
 
     // MARK: Deck
 
-    /// The accessory bar that rises when anything is waiting for you, and the
-    /// door to the cross-fleet queue behind it.
-    ///
-    /// Its count is the *fleet's*, the header's own, rather than recomputed:
-    /// the bar and the header say the same sentence, so they must not each
-    /// arrive at the number their own hand happens to hold.
-    @ViewBuilder
-    private func deckBar(_ screen: FleetScreen) -> some View {
-        if screen.deckWaits {
-            FleetDeckBar(count: screen.decisions, risks: screen.risks) {
-                deckStartsAt = nil
-                showDeck = true
-            }
-        }
-    }
-
     /// Dismisses everything Fleet itself can present.
     ///
     /// One place, so a new sheet added to this screen has exactly one list to
@@ -1087,40 +1045,6 @@ struct FleetView: View {
             break
         }
     }
-}
-
-// MARK: - The screen's two left edges
-
-/// A screen gets exactly two vertical edges, and this is where they are written
-/// down.
-///
-/// A `CCRow` derives them: the card sits 16 from the screen, the row pads 16
-/// inside it, so the gutter starts at **32**; the dot is 8 wide and the row's
-/// own gap is 12, so text starts at **52**. Anything drawn outside a row — a
-/// band header, an `ENDED` footer, a loading skeleton — has to land on the same
-/// two numbers by hand, and four different guesses at it is how one screen ends
-/// up with four content columns.
-enum ContentColumn {
-    /// Where a dot or a glyph sits: 32, out to 40 at reading sizes.
-    static let gutter: CGFloat = CC.space.xxl
-    /// The 12pt gap `CCRow` puts between its leading slot and its text.
-    static let gap: CGFloat = CC.space.sm
-
-    /// Where text starts, given the *scaled* width of the dot in the gutter.
-    ///
-    /// A function rather than a constant because the column moves with Dynamic
-    /// Type — `CCStatusDot` scales, so a header pinned to a literal 52 sat 6pt
-    /// left of the titles beneath it at AX5, which is a third vertical edge
-    /// arriving by accident at exactly the size the two are hardest to hold.
-    /// Shared with the accessory bar so the bar's own dot and text land on
-    /// the columns the rows it summarises are using, at every size.
-    static func text(dot: CGFloat) -> CGFloat {
-        gutter + min(dot, CC.size.dot * CC.size.dotMaxScale) + gap
-    }
-
-    /// The width of the gutter column itself — what a mark gets before the text
-    /// column starts.
-    static func gutterWidth(dot: CGFloat) -> CGFloat { text(dot: dot) - gutter }
 }
 
 private struct FleetBanner: View {
@@ -1277,30 +1201,6 @@ private struct FleetBanner: View {
             icon: "clock-counter-clockwise",
             actionTitle: "Try again",
             action: { machines.retryNow() })
-    }
-}
-
-/// The accessory bar, reading the link by itself.
-///
-/// It quotes the link's own reason for disabling `Review`, and the link's state
-/// is a function of the clock — it goes stale on its own. That is one view at
-/// the bottom of the screen; read from the fleet, it was costing a rebuild of
-/// every row above it.
-private struct FleetDeckBar: View {
-    @Environment(AppModel.self) private var model
-    let count: Int
-    let risks: [RiskClass: Int]
-    let onOpen: () -> Void
-
-    var body: some View {
-        DeckAccessoryBar(
-            count: count,
-            risks: risks,
-            // The link's own per-level sentence. A hard-coded "Link stale"
-            // reported a *rejected token* as a stale link, which sends the
-            // reader to the wrong screen.
-            blockedReason: model.actionsBlockedReason,
-            open: onOpen)
     }
 }
 

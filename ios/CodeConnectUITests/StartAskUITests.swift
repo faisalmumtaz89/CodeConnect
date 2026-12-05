@@ -34,7 +34,6 @@ final class StartAskUITests: XCTestCase {
         XCTAssertFalse(row.label.contains("sessions_start"), row.label)
         XCTAssertFalse(row.label.contains("MEDIUM"), row.label)
         XCTAssertFalse(row.label.contains("risk"), "no risk spoken: \(row.label)")
-        XCTAssertTrue(app.descendants(matching: .any)["deck-bar"].exists, "the Deck's bar, for an ask alone")
     }
 
     /// A stale link closes Keep and Start, as it closes every answer.

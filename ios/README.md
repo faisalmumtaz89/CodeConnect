@@ -65,7 +65,7 @@ iPhone's camera opens it in the app (Associated Domains, `applinks:codeconnect.s
 on a sheet that names the computer and pairs only when Pair is tapped
 (`PairingLinkSheet`).
 
-With nothing paired, the pairing screen also offers "New here? Look around with
+With nothing paired, the Settings tab offers "New here? Look around with
 sample data", for someone without a computer to pair with. It opens a **sample
 fleet**: recorded frames replayed through the real decoders, labelled "Sample fleet"
 where they appear, and connected to nothing. It takes an explicit tap, creates no
@@ -158,7 +158,7 @@ release build:
 | `-CC_HOST -CC_TOKEN` | pairs without typing, with that machine alone |
 | `-CC_PAIR_HOST -CC_PAIR_CODE` | runs the real pairing-code exchange without a camera, adding a machine as a scan does (`-CC_PAIR_PORT` for a port other than 8787) |
 | `-CC_FIXTURE deck` | replays daemon frames for three blocked agents at three risk classes |
-| `-CC_FIXTURE stacked` | the same fleet plus a **second decision on one agent** and a fifth agent **running a tool**. With one card per agent, "count the agents" and "count the cards" return the same number, so the count under the fleet's title and its accessory bar agreed by coincidence while counting different things; and with no Running band, a shell command set in proportional type could not be reached from a fixture at all |
+| `-CC_FIXTURE stacked` | the same fleet plus a **second decision on one agent** and a fifth agent **running a tool**. The Needs you section counts sessions, and the Deck counts pending cards. |
 | `-CC_FIXTURE longOutput` | the `deck` fleet plus `fx-5`'s turn ending in a finished command with **60 lines of output** and one more call after it. The only fixture with a tool output past its 40-line "Show all", which at the tail is the geometry where the timeline once carried the reader to the last line |
 | `-CC_FIXTURE wideTool` | the `stacked` fleet with the running agent one call further on, an MCP tool (`mcp__filesystem__list_directory_with_sizes`) whose name alone is **wider than a phone row**. A row that wide must not move the screen's edge: the fleet's stack once sized itself to it and pushed every band header off the left of the screen |
 | `-CC_FIXTURE mcpApproval` | the `stacked` fleet with `fx-5`'s turn held on an **MCP tool's approval** (`mcp__filesystem__list_directory_with_sizes`, after its last call). The only fixture with an MCP name on the chat's approval row, whose width once left that row and every tool row above it showing no command |
@@ -176,7 +176,7 @@ release build:
 | `-CC_FIXTURE_SECOND_LIVE YES` | with `-CC_FIXTURE_SECOND_MACHINE`, the second machine is online with its own two sessions and five projects, so a start can choose between two computers |
 | `-CC_FILTER <name>` | narrows the home to the computer of that name once the fleet has it, as the header's menu does; `FleetFilterUITests` uses it |
 | `-CC_FIXTURE spoofedCommand` | one blocked agent whose command carries a **right-to-left override** (`git push origin <U+202E>niam ecrof--`, drawn as it arrives as `git push origin --force main`) and whose description carries a NUL. The only fixture whose command reads as a different command; every surface draws the override as U+FFFD |
-| `-CC_FIXTURE single` | the `deck` fleet with **one card**, the force-push on `fx-1`: the accessory bar's ordinary case, which every other fixture overstates |
+| `-CC_FIXTURE single` | the `deck` fleet with **one card**, the force-push on `fx-1` |
 | `-CC_FIXTURE empty` | paired and connected with **no session at all**: the first screen after pairing. The only fixture that reaches the empty fleet: “Start an agent”, “Agents you start with CodeConnect appear here.”, and a Start an agent button when the computer can start one |
 | `-CC_QUESTION <state>` | one Claude session holding a four-question `AskUserQuestion` card from a minor-21 daemon — `held`, `at-mac`, `ended`, `answered`, or `old-mac` (minor 20, no `question_card`). See *Claude's questions* |
 | `-CC_FIXTURE_LATE_EVENTS <n>` | holds back the fixture's last `n` frames and delivers them in stream order, the `i`th on the test's `late-<i>` signal: events that arrive while the reader is on screen, so a test can act first and then see whether each is followed or counted as "N new" |
@@ -479,16 +479,11 @@ is enforced.
   cache folder, its catch-up, its sessions — so nothing one Mac says reaches
   another's state, and the screens under a session (approve, answer, stop,
   compose, diff) are handed the model of the machine the session is
-  on. The fleet, the count under its title, the Deck and its bar merge every
-  machine's sessions and cards; each row carries its machine
-  (`FleetRow.machineID`, `machineName`), whose link is its model's own
-  (`Machines.model(for:)`, `AppModel.linkHealth`). One machine offline leaves the
-  others live and actionable: each session's own screen and its cards speak for
-  that session's machine's link, each project's card on the fleet names its
-  computer and that computer's link (one folder on two computers is two cards,
-  and the summary says how many computers once there are several), and the
-  app-wide link banner speaks only once no machine can be reached
-  (`Machines.linkModel`).
+  on. The home groups sessions by status across computers. The computer filter
+  narrows the list to one machine, and each row uses its own machine's link
+  (`Machines.model(for:)`, `AppModel.linkHealth`). The Deck brings together
+  pending decisions across machines. The offline banner appears when none of the
+  computers can be reached (`Machines.linkModel`).
   Adding a machine dials it on its own link without touching the others';
   removing one closes its link and deletes its cache. A notification tap opens
   the merged Deck, which waits for the machines still catching up on a live
