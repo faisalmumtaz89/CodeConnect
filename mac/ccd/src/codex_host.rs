@@ -938,9 +938,12 @@ async fn link(
                     (Some("account/rateLimits/updated"), _, _) => {
                         limits = frame["params"]["rateLimits"].clone();
                         if let Ok(account) = daemon.store.run_account_id(&uid) {
+                            let windows = crate::accounts::codex_windows(&limits);
+                            if let Err(err) = daemon.store.codex_limit_read(account.as_deref(), &limits, &windows) {
+                                crate::log_error!("could not record Codex account exhaustion: {err:#}");
+                            }
                             let key = account
                                 .unwrap_or_else(|| crate::accounts::default_key(&AgentKind::Codex));
-                            let windows = crate::accounts::codex_windows(&frame["params"]["rateLimits"]);
                             if !windows.is_empty() && daemon.account_facts.update_windows(&key, windows) {
                                 crate::start_session::push_accounts(&daemon).await;
                             }
@@ -12429,6 +12432,51 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(held(&rig.daemon), facts, "a word naming no window");
         assert_eq!(launches(&rig), 1, "no process started");
+    }
+
+    #[tokio::test]
+    async fn spread_honors_codex_account_exhaustion_before_a_turn_fails() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let (_, mut ws) = engine_run_offering(&rig, &recorded_models(), "gpt-6.1-sol").await;
+        let now = protocol::time::now_unix_ms() / 1000;
+        let reset = now + 300;
+        let snapshot = json!({"method":"account/rateLimits/updated","params":{"rateLimits":{
+            "rateLimitReachedType":"rate_limit_reached",
+            "primary":{"usedPercent":98,"windowDurationMins":300,"resetsAt":reset},
+            "secondary":null}}});
+        tell(&mut ws, &snapshot).await;
+        let exhausted = |at| {
+            rig.daemon
+                .store
+                .exhausted(&AgentKind::Codex, None, None, at, &rig.daemon.account_facts)
+                .unwrap()
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !exhausted(now) {
+            assert!(
+                Instant::now() < deadline,
+                "account exhaustion was not observed"
+            );
+            tokio::time::sleep(POLL).await;
+        }
+        assert!(exhausted(reset - 1));
+        assert!(!exhausted(reset));
+
+        let mut full = snapshot;
+        full["params"]["rateLimits"]["rateLimitReachedType"] = Value::Null;
+        full["params"]["rateLimits"]["primary"]["usedPercent"] = 100.into();
+        full["params"]["rateLimits"]["primary"]["resetsAt"] = (reset + 3600).into();
+        tell(&mut ws, &full).await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !exhausted(reset + 3599) {
+            assert!(
+                Instant::now() < deadline,
+                "full window was not kept until its reset"
+            );
+            tokio::time::sleep(POLL).await;
+        }
+        assert!(!exhausted(reset + 3600));
     }
 
     /// **A Codex run offers the model it started on, and can go back to it.** A start's answer

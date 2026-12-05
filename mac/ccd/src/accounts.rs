@@ -898,8 +898,15 @@ pub(crate) async fn read_claude_usage(
                 "seven_day" => 7 * 24 * 60,
                 _ => return None,
             };
+            let used = window["utilization"].as_f64()?.clamp(0.0, 100.0);
+            // Only a truly full window rules this account out of placement.
+            let used_percent = if used >= 100.0 {
+                100
+            } else {
+                (used.round() as u32).min(99)
+            };
             Some(protocol::ws::UsageWindow {
-                used_percent: window["utilization"].as_f64()?.round().clamp(0.0, 100.0) as u32,
+                used_percent,
                 window_minutes: minutes,
                 resets_at: window["resets_at"].as_i64()?,
             })
@@ -919,15 +926,7 @@ pub(crate) async fn read_facts(
     environment: &HashMap<OsString, OsString>,
     account: Option<&AccountEnv>,
     codex: &Path,
-) -> Option<protocol::ws::AccountFacts> {
-    codex_facts(environment, account, codex, true).await
-}
-
-async fn codex_facts(
-    environment: &HashMap<OsString, OsString>,
-    account: Option<&AccountEnv>,
-    codex: &Path,
-    limits: bool,
+    usage: Option<&crate::store::Store>,
 ) -> Option<protocol::ws::AccountFacts> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let asking = concat!(
@@ -954,7 +953,7 @@ async fn codex_facts(
         stdin.write_all(asking.as_bytes()).await.ok()?;
         let mut lines = tokio::io::BufReader::new(child.stdout.take()?).lines();
         let (mut said_account, mut said_limits) = (None, None);
-        while said_account.is_none() || (limits && said_limits.is_none()) {
+        while said_account.is_none() || (usage.is_some() && said_limits.is_none()) {
             let line = lines.next_line().await.ok()??;
             // What the user's shell prints as it starts is not the agent's.
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
@@ -962,7 +961,7 @@ async fn codex_facts(
             };
             // An answer is its result; a refusal or a null is no facts.
             if !value["result"].is_object() {
-                if value["id"] == 2 || (limits && value["id"] == 3) {
+                if value["id"] == 2 || (usage.is_some() && value["id"] == 3) {
                     return None;
                 }
                 continue;
@@ -974,12 +973,25 @@ async fn codex_facts(
             }
         }
         drop(stdin);
-        let (account, limits) = (said_account?, said_limits.unwrap_or_default());
+        let account_read = said_account?;
+        let limits = said_limits.unwrap_or_default();
+        let windows = codex_windows(&limits["rateLimits"]);
+        if let Some(store) = usage {
+            if let Err(err) =
+                store.codex_limit_read(account.map(AccountEnv::id), &limits["rateLimits"], &windows)
+            {
+                crate::log_error!("could not record Codex account exhaustion: {err:#}");
+            }
+        }
         Some(protocol::ws::AccountFacts {
             limits_available: None,
-            email: account["account"]["email"].as_str().map(str::to_string),
-            plan: account["account"]["planType"].as_str().map(str::to_string),
-            windows: codex_windows(&limits["rateLimits"]),
+            email: account_read["account"]["email"]
+                .as_str()
+                .map(str::to_string),
+            plan: account_read["account"]["planType"]
+                .as_str()
+                .map(str::to_string),
+            windows,
             read_at: protocol::time::now_rfc3339(),
         })
     };
@@ -2117,8 +2129,8 @@ pub(crate) mod tests {
         // Both read first, then kept one after the other: what is fresh is judged from when each was kept, and a
         // slow read between the two would age the first.
         let (of_a, of_default) = tokio::join!(
-            super::read_facts(&environment, Some(&on_a), &codex),
-            super::read_facts(&environment, None, &codex)
+            super::read_facts(&environment, Some(&on_a), &codex, Some(&store)),
+            super::read_facts(&environment, None, &codex, Some(&store))
         );
         facts.read(&a.id, of_a);
         facts.read(
@@ -2166,7 +2178,10 @@ pub(crate) mod tests {
             } else {
                 Some(&on_b)
             };
-            facts.read(&key, super::read_facts(&environment, home, &codex).await);
+            facts.read(
+                &key,
+                super::read_facts(&environment, home, &codex, Some(&store)).await,
+            );
         }
         let told = serde_json::to_value(facts.told(super::listing(&store, None))).unwrap();
         assert_eq!(
@@ -2202,8 +2217,9 @@ pub(crate) mod tests {
             (OsString::from("SHELL"), OsString::from("/bin/sh")),
             (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
         ]);
+        let store = crate::store::Store::open_temp("codex-usage-timeout");
         assert_eq!(
-            super::read_facts(&environment, None, &codex).await,
+            super::read_facts(&environment, None, &codex, Some(&store)).await,
             None,
             "no answer, no facts"
         );
@@ -2382,7 +2398,7 @@ pub(crate) mod tests {
             &host,
             "#!/bin/sh\nprintf '%s %s %s\\n' \"$1\" \"$CLAUDE_SECURESTORAGE_CONFIG_DIR\" \"$CLAUDE_CONFIG_DIR\" > \"$(dirname \"$0\")/asked\"\n\
              echo 'a line from the shell'\n\
-             echo '{\"available\":true,\"plan\":\"max\",\"windows\":[{\"name\":\"seven_day\",\"utilization\":41.6,\"resets_at\":1795928400}]}'\n",
+             echo '{\"available\":true,\"plan\":\"max\",\"windows\":[{\"name\":\"seven_day\",\"utilization\":41.6,\"resets_at\":1795928400},{\"name\":\"five_hour\",\"utilization\":99.6,\"resets_at\":1795924800}]}'\n",
         )
         .unwrap();
         std::process::Command::new("chmod")
@@ -2413,11 +2429,18 @@ pub(crate) mod tests {
             Some((
                 true,
                 Some("max".to_string()),
-                vec![protocol::ws::UsageWindow {
-                    used_percent: 42,
-                    window_minutes: 7 * 24 * 60,
-                    resets_at: 1_795_928_400,
-                }]
+                vec![
+                    protocol::ws::UsageWindow {
+                        used_percent: 42,
+                        window_minutes: 7 * 24 * 60,
+                        resets_at: 1_795_928_400,
+                    },
+                    protocol::ws::UsageWindow {
+                        used_percent: 99,
+                        window_minutes: 300,
+                        resets_at: 1_795_924_800
+                    }
+                ]
             ))
         );
         let folder = on_a.folder().display().to_string();

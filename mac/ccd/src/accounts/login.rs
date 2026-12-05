@@ -64,7 +64,7 @@ async fn facts(
 ) -> Option<AccountFacts> {
     match agent {
         "claude" => read_claude_facts(env, home, program).await,
-        "codex" => codex_facts(env, home, program, false).await,
+        "codex" => read_facts(env, home, program, None).await,
         _ => None,
     }
 }
