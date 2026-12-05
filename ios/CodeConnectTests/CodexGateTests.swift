@@ -655,7 +655,7 @@ final class CodexGateTests: XCTestCase {
     /// card waiting, the compose slot shows the block — but right after the reader taps Stop, the slot
     /// must show the Stop's own result, not the standing block about a different thing. Red before the fix
     /// (the block won unconditionally); the slot's precedence is `composeOutcomeOrBlock`.
-    func testAJustTakenStopOutranksTheCardBlockInTheComposeSlot() async {
+    func testAnUnconfirmedStopOutranksTheCardBlockInTheComposeSlot() async {
         let model = AppModel(
             cache: EventCache(),
             codexSpentLedger: CodexSpentLedger(
@@ -669,11 +669,11 @@ final class CodexGateTests: XCTestCase {
         model.connection.injectForTesting(
             .event(try! JSONDecoder().decode(Event.self, from: Data(
                 #"{"seq":1,"session_uid":"u","session_id":"u","ts":"2026-09-04T21:31:59.000Z","kind":"tool_call","source":"codex","turn_id":"t1","payload":{}}"#.utf8))))
-        // The settled Stop lands when the interrupt is sent.
+        // The daemon received the Stop and lost the connection before it saw the outcome.
         model.connection.sendStub = { [weak connection = model.connection] message in
             if case .interrupt(let session, let requestID, _, _) = message {
                 connection?.injectForTesting(
-                    .interruptResult(sessionID: session, requestID: requestID, result: .aborted(turnID: "t1")))
+                    .interruptResult(sessionID: session, requestID: requestID, result: .indeterminate(reason: "the connection closed")))
             }
         }
         // Before any action, the card block is in the slot.
@@ -708,7 +708,7 @@ final class CodexGateTests: XCTestCase {
         model.connection.sendStub = { [weak connection = model.connection] message in
             if case .interrupt(let session, let requestID, _, _) = message {
                 connection?.injectForTesting(
-                    .interruptResult(sessionID: session, requestID: requestID, result: .aborted(turnID: "t1")))
+                    .interruptResult(sessionID: session, requestID: requestID, result: .indeterminate(reason: "the connection closed")))
             }
         }
         _ = await model.stopCodexTurn(sessionKey: "u")

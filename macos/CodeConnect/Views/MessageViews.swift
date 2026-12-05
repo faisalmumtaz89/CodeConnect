@@ -18,6 +18,7 @@ struct MessageBox: View {
     var outcome: String? = nil
     /// In the conversation, a long text folds at `FoldWords.lineLimit` with Show all; a card shows it whole.
     var folds = false
+    var rendersProse = false
     @Environment(\.openSession) private var openSession
     /// In the column, whether it was opened is the row's, kept as the row is made again.
     @Environment(RowOpenings.self) private var openings: RowOpenings?
@@ -34,14 +35,22 @@ struct MessageBox: View {
             // Read as one line, as the session header's is.
             if let place { place.accessibilityElement(children: .combine) }
             if !text.isEmpty {
-                Text(verbatim: folded ? lines.prefix(FoldWords.lineLimit).joined(separator: "\n") : text.displaySafe)
-                    .font(Theme.ui(13))
-                    .foregroundStyle(Theme.text)
-                    .lineSpacing(Theme.size(3))
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.trailing, CopyButton.slot)
-                    .accessibilityIdentifier("\(id).text")
+                let visible = folded ? lines.prefix(FoldWords.lineLimit).joined(separator: "\n") : text.displaySafe
+                Group {
+                    if rendersProse {
+                        Prose(text: visible, isInterrupted: false)
+                            .environment(\.replyFolder, nil)
+                    } else {
+                        Text(verbatim: visible)
+                            .font(Theme.ui(13))
+                            .foregroundStyle(Theme.text)
+                            .lineSpacing(Theme.size(3))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.trailing, CopyButton.slot)
+                .accessibilityIdentifier("\(id).text")
                 if folds, lines.count > FoldWords.lineLimit {
                     Button(open ? FoldWords.showFewer : FoldWords.showAll(lines.count)) { toggle() }
                         .buttonStyle(.hover(bare: true, id: "\(id).fold"))
@@ -111,7 +120,7 @@ extension PlaceLine {
 }
 
 /// A message this session sent, in the tool-row column (Release 4, 56, 57, 59): ↗, who it went to and how it stands
-/// now, a chevron when that session is listed, and its text under it in grey. A click opens the session it went to.
+/// now, a chevron when that session is listed, and its words below. The header opens the recipient.
 struct SentRow: View {
     let mail: NoticeItem.SentMail
     /// This computer's name, for an address's "this.computer".
@@ -125,36 +134,34 @@ struct SentRow: View {
         let recipient = MessageWords.messageTo(
             to?.title, project: mail.toProject?.displaySafe, computer: addressComputer(mail.toComputer, here: here))
         let state = " · " + MessageWords.state(mail.state, at: mail.at)
-        let line = recipient + state
-        let label = VStack(alignment: .leading, spacing: Theme.size(3)) {
-            HStack(spacing: Theme.size(7)) {
-                Image(systemName: "arrow.up.right").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
-                    .frame(width: Theme.size(14)).accessibilityHidden(true)
-                // A long title shortens; the state stays whole.
-                HStack(spacing: 0) {
-                    Text(verbatim: recipient).fadingLine()
-                    Text(verbatim: state).fixedSize()
-                }
-                .font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
-                if to != nil {
-                    Image(systemName: "chevron.right").font(.system(size: Theme.size(8.5), weight: .semibold))
-                        .foregroundStyle(Theme.text3).accessibilityHidden(true)
-                }
-                Spacer(minLength: 0)
+        let label = HStack(spacing: Theme.size(7)) {
+            Image(systemName: "arrow.up.right").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
+                .frame(width: Theme.size(14)).accessibilityHidden(true)
+            // A long title shortens; the state stays whole.
+            HStack(spacing: 0) {
+                Text(verbatim: recipient).fadingLine()
+                Text(verbatim: state).fixedSize()
+            }
+            .font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
+            if to != nil {
+                Image(systemName: "chevron.right").font(.system(size: Theme.size(8.5), weight: .semibold))
+                    .foregroundStyle(Theme.text3).accessibilityHidden(true)
+            }
+            Spacer(minLength: 0)
+        }
+        VStack(alignment: .leading, spacing: Theme.size(3)) {
+            if let to {
+                Button { openSession(to.id) } label: { label.contentShape(Rectangle()) }
+                    .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: id))
+                    .accessibilityLabel(recipient + state)
+                    .accessibilityIdentifier(id)
+            } else {
+                label.accessibilityElement(children: .combine).accessibilityIdentifier(id)
             }
             if !mail.text.isEmpty {
-                Text(verbatim: mail.text.displaySafe).font(Theme.ui(12)).foregroundStyle(Theme.text3)
-                    .fixedSize(horizontal: false, vertical: true).padding(.leading, Theme.size(21))
+                Prose(text: mail.text.displaySafe, isInterrupted: false)
+                    .padding(.leading, Theme.size(21))
             }
-        }
-        if let to {
-            Button { openSession(to.id) } label: { label.contentShape(Rectangle()) }
-                .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: id))
-                .accessibilityLabel(line)
-                .accessibilityValue(mail.text.displaySafe)
-                .accessibilityIdentifier(id)
-        } else {
-            label.accessibilityElement(children: .combine).accessibilityIdentifier(id)
         }
     }
 }
@@ -180,7 +187,7 @@ struct ReceivedBox: View {
                     project: mail.fromProject.displaySafe, branch: nil,
                     computer: addressComputer(mail.fromComputer, here: here),
                     os: nil),
-            text: words ?? mail.text, id: id, time: mail.at, outcome: outcome, folds: true)
+            text: words ?? mail.text, id: id, time: mail.at, outcome: outcome, folds: true, rendersProse: true)
     }
 }
 
@@ -196,7 +203,7 @@ struct ReportBox: View {
             header: MessageWords.from(from?.title), opens: from?.id,
             place: from.map { PlaceLine($0, machines: machines) },
             text: report.text, id: "session.report.\(report.fromUID).\(Int(report.at.timeIntervalSince1970))",
-            time: report.at, outcome: report.outcome, folds: true)
+            time: report.at, outcome: report.outcome, folds: true, rendersProse: true)
     }
 }
 

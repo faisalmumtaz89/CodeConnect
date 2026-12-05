@@ -1739,7 +1739,8 @@ enum RenderCatalog {
             route: "session",
             reach: { app, driver in
                 try driver.require(
-                    driver.element(containing: "Stopped", in: app), "the stopped banner")
+                    app.collectionViews["session-timeline"].descendants(matching: .any)
+                        .matching(NSPredicate(format: "label BEGINSWITH %@", "Stopped")).firstMatch, "the stopped turn")
             }),
         // **The gate, photographed.** `codex_link` is `none`, so the send
         // path refuses before anything leaves: what is on screen is the app's

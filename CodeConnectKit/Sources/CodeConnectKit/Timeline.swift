@@ -230,6 +230,8 @@ public struct NoticeItem: Sendable, Hashable {
         self.severity = severity
     }
 
+    static let stopped = NoticeItem(kind: .turnInterrupted, symbol: "stop-circle", title: SessionWords.stopped, detail: nil, severity: .info)
+
     /// An agent woken to read its CodeConnect messages: a Codex wake line, or ccd's `mail_nudge` notice on a Claude run.
     /// A task report, so a woken run reads Running until the agent replies.
     static let mailWake = NoticeItem(
@@ -469,10 +471,15 @@ public enum TimelineBuilder {
         /// The run was moved to another account and has not started again yet: the start that follows is that
         /// restart, which says nothing to the reader.
         var switched = false
+        var stoppedTurns: Set<String> = []
+        // Older Claude transcripts can carry an interrupt marker without a turn id.
+        var unmatchedMarker: Event?
 
         for event in events {
             switch event.kind {
             case .userMessage:
+                let isInterrupt = event.isClaudeInterrupt
+                if !isInterrupt { unmatchedMarker = nil }
                 // Local-command lines first: a built-in slash command records
                 // itself as XML-ish markup in user-type lines (measured:
                 // caveat, invocation, stdout), and rendering those as a
@@ -532,17 +539,10 @@ public enum TimelineBuilder {
                                             severity: .info))))
                         }
                     }
-                } else if event.isClaudeInterrupt {
-                    // The Mac's own row for it, in the Mac's words.
-                    items.append(
-                        event.item(
-                            .notice(
-                                NoticeItem(
-                                    kind: .turnInterrupted,
-                                    symbol: "stop-circle",
-                                    title: SessionWords.stopped,
-                                    detail: nil,
-                                    severity: .info))))
+                } else if isInterrupt {
+                    if let turn = event.turnID, !stoppedTurns.insert(turn).inserted { break }
+                    unmatchedMarker = event
+                    items.append(event.item(.notice(.stopped)))
                 } else if let notification = event.taskNotification {
                     // The Mac's one row: `⏺ <summary> · <time>`, its dot
                     // coloured by the task's status. A report with no summary
@@ -727,6 +727,7 @@ public enum TimelineBuilder {
                 items.append(event.item(.notice(notice)))
 
             case .sessionEnd:
+                unmatchedMarker = nil
                 while case .notice(let notice)? = items.last?.content, notice.kind == .link {
                     items.removeLast()
                 }
@@ -743,16 +744,11 @@ public enum TimelineBuilder {
                 items.append(event.item(.notice(endNotice(for: event, keepsWorktree: keepsWorktree))))
 
             case .turnComplete:
-                // A stopped turn ends in one "Stopped" row for every agent, never "Turn complete"; Claude's own
-                // interrupt marker may have drawn it already.
+                defer { unmatchedMarker = nil }
                 if event.turnFailure == nil, event.isStoppedTurnEnd {
-                    if case .notice(let last)? = items.last?.content, last.kind == .turnInterrupted { break }
-                    items.append(
-                        event.item(
-                            .notice(
-                                NoticeItem(
-                                    kind: .turnInterrupted, symbol: "stop-circle", title: SessionWords.stopped,
-                                    detail: nil, severity: .info))))
+                    if let turn = event.turnID, !stoppedTurns.insert(turn).inserted { break }
+                    if let marker = unmatchedMarker, marker.turnID == nil || event.turnID == nil { break }
+                    items.append(event.item(.notice(.stopped)))
                     break
                 }
                 var end = endNotice(for: event)
@@ -761,6 +757,7 @@ public enum TimelineBuilder {
                 items.append(event.item(.notice(end)))
 
             case .sessionStart:
+                unmatchedMarker = nil
                 runEnded = false
                 if switched {
                     switched = false

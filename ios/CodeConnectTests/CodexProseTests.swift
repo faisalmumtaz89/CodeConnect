@@ -320,8 +320,8 @@ final class CodexProseTests: XCTestCase {
     /// wrote, a period before one the app wrote.
     func testAVerbatimDaemonSentenceIsNotIntroducedByAFullStop() throws {
         let daemonWritten: [CodexProse.Banner] = [
-            CodexProse.interrupt(.indeterminate(reason: "this interrupt was already sent"), agent: .codex),
-            CodexProse.interrupt(.rejected(reason: "this Mac has lost its control link"), agent: .codex),
+            try XCTUnwrap(CodexProse.interrupt(.indeterminate(reason: "this interrupt was already sent"))),
+            try XCTUnwrap(CodexProse.interrupt(.rejected(reason: "this Mac has lost its control link"))),
             try XCTUnwrap(CodexProse.compose(.indeterminate(reason: "that message was written"))),
             try XCTUnwrap(CodexProse.compose(.rejected(reason: "this Mac is connected but not watching"))),
         ]
@@ -336,9 +336,7 @@ final class CodexProseTests: XCTestCase {
 
         // The app's own sentences are whole sentences and keep the full stop.
         let appWritten: [CodexProse.Banner] = [
-            CodexProse.interrupt(.aborted(turnID: "t-1"), agent: .codex),
-            CodexProse.interrupt(.duplicate(turnID: "t-1"), agent: .codex),
-            CodexProse.interrupt(.unknown(status: "quiesced"), agent: .codex),
+            try XCTUnwrap(CodexProse.interrupt(.unknown(status: "quiesced"))),
             try XCTUnwrap(CodexProse.compose(.unknown(status: "quiesced"))),
         ]
         for banner in appWritten {
@@ -424,16 +422,9 @@ final class CodexProseTests: XCTestCase {
             "a detached hosted run cannot be stopped")
     }
 
-    /// The Stop banner names the agent that stopped: "Codex stopped the turn." for
-    /// a Codex run (unchanged) and "Claude stopped the turn." for a hosted Claude
-    /// run. Must-fail before the agent param: both read "Codex stopped the turn."
-    func testTheStopBannerNamesTheStoppingAgent() {
-        XCTAssertEqual(
-            CodexProse.interrupt(.aborted(turnID: "t-1"), agent: .codex).message,
-            "Codex stopped the turn.")
-        XCTAssertEqual(
-            CodexProse.interrupt(.aborted(turnID: "t-1"), agent: .claude).message,
-            "Claude stopped the turn.")
+    func testAStopAndItsReplayLeaveTheComposerClear() {
+        XCTAssertNil(CodexProse.interrupt(.aborted(turnID: "t-1")))
+        XCTAssertNil(CodexProse.interrupt(.duplicate(turnID: "t-1")))
     }
 
     func testWhyComposeIsNotOffered() {
@@ -502,9 +493,9 @@ final class CodexProseTests: XCTestCase {
         let arbitrary =
             "  Any sentence at all — 4 KiB of it, with «punctuation», a\nnewline, "
             + "and a trailing space "
-        XCTAssertEqual(CodexProse.interrupt(.rejected(reason: arbitrary), agent: .codex).message, arbitrary)
+        XCTAssertEqual(try XCTUnwrap(CodexProse.interrupt(.rejected(reason: arbitrary))).message, arbitrary)
         XCTAssertEqual(try XCTUnwrap(CodexProse.compose(.rejected(reason: arbitrary))).message, arbitrary)
-        XCTAssertEqual(CodexProse.interrupt(.indeterminate(reason: arbitrary), agent: .codex).message, arbitrary)
+        XCTAssertEqual(try XCTUnwrap(CodexProse.interrupt(.indeterminate(reason: arbitrary))).message, arbitrary)
         XCTAssertEqual(try XCTUnwrap(CodexProse.compose(.indeterminate(reason: arbitrary))).message, arbitrary)
     }
 
@@ -526,7 +517,7 @@ final class CodexProseTests: XCTestCase {
     /// `cancelled_before_send` would have read "Sent, outcome unknown".
     func testAnUnknownStatusClaimsNeitherActuationNorNonActuation() throws {
         for banner in [
-            CodexProse.interrupt(.unknown(status: "cancelled_before_send"), agent: .codex),
+            try XCTUnwrap(CodexProse.interrupt(.unknown(status: "cancelled_before_send"))),
             try XCTUnwrap(CodexProse.compose(.unknown(status: "cancelled_before_send"))),
         ] {
             XCTAssertTrue(banner.message.contains("cancelled_before_send"), banner.message)

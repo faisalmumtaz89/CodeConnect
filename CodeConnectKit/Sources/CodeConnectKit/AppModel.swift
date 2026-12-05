@@ -919,6 +919,16 @@ public final class AppModel {
                     connection?.injectForTesting(
                         .interruptResult(
                             sessionID: session, requestID: requestID, result: result))
+                    if case .aborted = result {
+                        for frame in CodexFixtures.frames(state: .clearedTurnAborted) {
+                            switch frame {
+                            case .sessions: connection?.injectForTesting(frame)
+                            case .event(let event) where event.kind == .approvalResolved || event.kind == .turnComplete:
+                                connection?.injectForTesting(frame)
+                            default: break
+                            }
+                        }
+                    }
                 case .putFile(_, let uploadID, _, let size, _, _):
                     // A fixture computer takes every file whole (`-CC_FIXTURE_UPLOADS`).
                     connection?.injectForTesting(.putFileResult(uploadID: uploadID, result: .received(size)))
@@ -2289,7 +2299,7 @@ public final class AppModel {
                     // `displaySafe`: the row's sentence is often the agent's
                     // own last words, or a notice built from someone else's.
                     subtitle: subtitle(for: summary, shown: shown).displaySafe,
-                    activity: activity(for: shown, blocked: status == .blocked),
+                    activity: activity(for: shown, agent: summary.agent, blocked: status == .blocked),
                     label: labels[summary.sessionKey] ?? .unknown,
                     capability: FleetStatusRule.capability(
                         summary: summary, capabilities: connection.capabilities),
@@ -2580,13 +2590,13 @@ public final class AppModel {
     /// A session waiting on you is about its card, the latest still waiting, whatever it did after asking (Claude's
     /// parallel calls); one waiting before its card has arrived has none yet. Otherwise its latest item, where a card
     /// stands aside for the call it was about, which comes before it.
-    private func activity(for shown: SessionState.Shown?, blocked: Bool) -> FleetActivity? {
+    private func activity(for shown: SessionState.Shown?, agent: AgentKind, blocked: Bool) -> FleetActivity? {
         guard let shown else { return nil }
         if blocked {
             return shown.pendingApprovals.last.map { approval in
                 FleetActivity(
-                    tool: approval.card.toolName,
-                    argument: approval.card.argumentBesideName)
+                    tool: approval.card.toolName, argument: approval.card.argumentBesideName,
+                    waitingPurpose: MessageCard.waitingPurpose(card: approval.card, agent: agent))
             }
         }
         for item in shown.timeline.reversed() {
