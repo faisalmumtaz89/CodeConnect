@@ -21,6 +21,27 @@ final class HomeSwipeUITests: SwipeToRemoveUITestsBase {
 
     func testDenyAnswersTheWholeCommand() { answer(at: 120, outcome: "Denied") }
 
+    func testAnsweringOnTheMacClosesTheSwipeBeforeTheNextCommand() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-CC_FIXTURE", "twoCommands", "-CC_FIXTURE_LATE_EVENTS", "1"]
+        let signals = FixtureSignals()
+        signals.arm(app)
+        app.launch()
+
+        let id = "session-fx-1"
+        let cell = row(app, id)
+        _ = open(id, in: app, width: 160)
+        XCTAssertTrue(cell.label.contains("pwd"), cell.label)
+        signals.send("late-1")
+        let nextCommand = NSPredicate(format: "label CONTAINS %@", "date")
+        wait(for: [XCTNSPredicateExpectation(predicate: nextCommand, object: cell)], timeout: 5)
+        XCTAssertEqual(cell.frame.minX, restX, accuracy: 2, "the next command needs a fresh swipe")
+
+        let shown = open(id, in: app, width: 160)
+        tap(120, past: shown, in: app)
+        assertReceipt("Denied", for: cell, in: app)
+    }
+
     private func answer(at dx: CGFloat, outcome: String) {
         let app = XCUIApplication()
         app.launchArguments = ["-CC_FIXTURE", "antigravity"]
@@ -30,6 +51,10 @@ final class HomeSwipeUITests: SwipeToRemoveUITestsBase {
         let shown = open(id, in: app, width: 160)
         XCTAssertTrue(cell.label.contains("cat NOTE.txt"), cell.label)
         tap(dx, past: shown, in: app)
+        assertReceipt(outcome, for: cell, in: app)
+    }
+
+    private func assertReceipt(_ outcome: String, for cell: XCUIElement, in app: XCUIApplication) {
         let closed = NSPredicate { _, _ in cell.exists && abs(cell.frame.minX) < 2 }
         wait(for: [XCTNSPredicateExpectation(predicate: closed, object: nil)], timeout: 5)
         cell.tap()

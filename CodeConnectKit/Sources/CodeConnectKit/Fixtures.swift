@@ -59,6 +59,7 @@ enum Fixtures {
     enum Variant: String, CaseIterable {
         case deck
         case stacked
+        case twoCommands
         case ended
         /// The owner's real machine once held 45 ended soak runs, and the
         /// Ended band materializes every row the moment it expands — the
@@ -159,6 +160,12 @@ enum Fixtures {
             switch self {
             case .deck, .ended, .ended45, .longOutput: return deckCards
             case .stacked, .wideTool, .mcpApproval: return deckCards + [stackedCard]
+            case .twoCommands:
+                return ["pwd", "date"].enumerated().map { index, command in
+                    Card(sessionID: "fx-1", requestID: "req-\(command)", tool: "Bash",
+                         input: .object(["command": .string(command)]), riskClass: "low",
+                         matchedPattern: nil, ageSeconds: index == 0 ? 60 : 30)
+                }
             case .spoofedCommand: return [spoofedCard]
             case .empty, .timeline, .timelineLongName, .hostedSettings, .antigravity, .started, .startedWorking,
                 .startedWorked, .startAsk, .askKept, .reported, .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty, .msgReadCodex,
@@ -179,7 +186,7 @@ enum Fixtures {
             switch self {
             case .ended: return 8
             case .ended45: return 45
-            case .deck, .stacked, .longOutput, .wideTool, .mcpApproval, .spoofedCommand, .empty,
+            case .deck, .stacked, .twoCommands, .longOutput, .wideTool, .mcpApproval, .spoofedCommand, .empty,
                 .single, .timeline, .timelineLongName, .hostedSettings, .sessionGrant, .antigravity, .started,
                 .startedWorking, .startedWorked, .startAsk, .askKept, .reported, .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty,
                 .msgReadCodex, .msgLog, .msgLogDenied, .msgReadDenied:
@@ -194,7 +201,7 @@ enum Fixtures {
         /// either.
         var sessionCount: Int {
             switch self {
-            case .deck, .ended, .ended45, .spoofedCommand, .single, .sessionGrant: return 4
+            case .deck, .ended, .ended45, .spoofedCommand, .single, .sessionGrant, .twoCommands: return 4
             case .stacked, .longOutput, .wideTool, .mcpApproval: return 5
             case .empty: return 0
             case .hostedSettings: return 5
@@ -508,6 +515,14 @@ enum Fixtures {
         #endif
         if let card = variant.heldCard, let event = decode(approvalEventJSON(card, seq: 25, now: now)) {
             messages.append(event)
+        }
+        if variant == .twoCommands, let resolved = decode("""
+            {"type":"event","event":{"seq":4,"session_id":"fx-1","ts":"\(rfc3339(now))",\
+            "kind":"approval_resolved","source":"daemon","payload":{"request_id":"req-pwd","session_id":"fx-1",\
+            "decision":{"type":"allow"},"resolved_by":"phone","answered_on":"mac","applied_via":"hook_return",\
+            "resolved_at":"\(rfc3339(now))"}}}
+            """) {
+            messages.append(resolved)
         }
         return messages
     }

@@ -708,9 +708,11 @@ struct FleetView: View {
                 }
             }
         }
+        let item = row.status == .blocked ? frontCard(row) : nil
+        let swipeID = item.map { "\(cell.placementID)#\($0.card.requestID)" } ?? cell.placementID
         return HomeSwipeRow(
-            rowID: cell.placementID, coordinator: swipeCloses,
-            actions: { swipeActions(cell, removable: removable, lineCut: $0) }
+            rowID: swipeID, coordinator: swipeCloses,
+            actions: { swipeActions(cell, item: item, removable: removable, lineCut: $0) }
         ) { swipe in
             let offline = HomeOfflineCard.shows(owner)
             HomeRow(content: cell, fold: cell.subSessions.map { _ in { fold(row.id) } }) {
@@ -738,6 +740,8 @@ struct FleetView: View {
                     if !offline { actions(row, removable: removable, remove: removeAsking) }
                 }
         }
+        // A new front request gets a closed swipe and its own answer buttons.
+        .id(swipeID)
         .task(id: owner.canReadArchive(for: row) ? row.summary.lastSeq : nil) {
             if owner.canReadArchive(for: row) { _ = await owner.readRunGit(key: row.id) }
         }
@@ -816,13 +820,15 @@ struct FleetView: View {
     /// What a row swipes to. An approval whose whole ask its second line shows: Allow, nearest the row, then Deny, each
     /// on a tap (B6); one whose line is cut opens its card instead, and a question, a failure or a start has no swipe.
     /// A finished one: Archive or Remove, as `rowView` says.
-    private func swipeActions(_ cell: HomeRow.Content, removable: Bool, lineCut: Bool) -> [CCSwipeAction] {
+    private func swipeActions(
+        _ cell: HomeRow.Content, item: ApprovalItem?, removable: Bool, lineCut: Bool
+    ) -> [CCSwipeAction] {
         let row = cell.row
         let summary = row.summary
         let owner = owner(of: row)
         guard !HomeOfflineCard.shows(owner), row.status != .failed else { return [] }
         if row.status == .blocked {
-            guard !cell.asksQuestion, let item = frontCard(row), StartAsk.verified(item.card) == nil else { return [] }
+            guard !cell.asksQuestion, let item, StartAsk.verified(item.card) == nil else { return [] }
             guard !lineCut, cell.mark.id == row.id, HomeLine.showsWholeAsk(item.card, line: cell.line),
                 item.card.verification.renderMatchesDisplayText, case .allowDeny = owner.answerSurface(for: item),
                 owner.answerBlockedReason(for: item, inFlight: false) == nil else {
