@@ -37,8 +37,10 @@ final class FleetFilterUITests: XCTestCase {
         app.buttons["fleet-filter-menu"].tap()
         let second = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", self.second)).firstMatch
         XCTAssertTrue(second.waitForExistence(timeout: 5), "the menu's second computer")
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: second)
+        XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 5), .completed)
         second.tap()
-        XCTAssertFalse(card("app-1", in: app).waitForExistence(timeout: 3), "narrowed again from the menu")
+        XCTAssertTrue(card("app-1", in: app).waitForNonExistence(timeout: 5), "narrowed again from the menu")
     }
 
     /// A computer with no sessions, here one that is not answering: its empty line under the header, and still none of
