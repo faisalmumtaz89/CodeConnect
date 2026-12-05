@@ -13,15 +13,16 @@ struct SlashPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(content.rows.enumerated()), id: \.element.id) { index, row in
+                let item = presentation(row)
                 let rowID = "session.slash.\(row.command)"
                 Button { run(row) } label: {
                     MenuRow {
-                        Image(systemName: Self.symbol(for: row.command)).font(.system(size: Theme.size(11)))
+                        Image(systemName: item.symbol).font(.system(size: Theme.size(11)))
                             .foregroundStyle(Theme.text3)
                             .frame(width: Theme.size(14))
                             .accessibilityHidden(true)
-                        Text(verbatim: row.title).font(Theme.mono(12)).foregroundStyle(Theme.text).fixedSize()
-                        ModelDetail(text: row.subtitle)
+                        Text(verbatim: row.title).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fixedSize()
+                        ModelDetail(text: item.subtitle)
                     }
                     .environment(\.menuRowLit, index == lit || HoverButtonStyle.forced(rowID))
                     .environment(\.menuRowExternalGap, true)
@@ -31,26 +32,28 @@ struct SlashPanel: View {
                 .accessibilityLabel(row.title)
                 .accessibilityIdentifier(rowID)
                 .accessibilityAddTraits(index == lit ? .isSelected : [])
-                .padding(.top, MenuMetrics.rowGap)
+                .padding(.top, index == 0 ? 0 : MenuMetrics.rowGap)
             }
             if let caption = content.caption {
+                Rectangle().fill(Theme.hairline).frame(height: 1).padding(.top, Theme.size(5))
                 Text(caption).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
-                    .padding(.horizontal, Theme.size(12))
-                    .padding(.top, Theme.size(5))
-                    .padding(.bottom, Theme.size(2))
+                    .padding(.horizontal, Theme.size(10))
+                    .padding(.top, Theme.size(8))
+                    .padding(.bottom, Theme.size(4))
             }
         }
+        .padding(1)
         .menuCard()
     }
 
-    /// Each native command's mark, the iPhone's icon in SF Symbols.
-    private static func symbol(for command: String) -> String {
-        switch command {
-        case "model": "cpu"
-        case "effort": "gauge.with.dots.needle.50percent"
-        case "compact": PanelSymbol.compact
-        case "clear": PanelSymbol.clear
-        default: "plusminus"
+    private func presentation(_ row: SlashRow) -> (symbol: String, subtitle: String) {
+        switch row.command {
+        case "model": ("rectangle.stack", "Choose the model and effort")
+        case "effort": ("bolt", "Choose the effort")
+        case "compact": ("list.bullet", "Compact the context, with optional instructions")
+        case "clear": ("trash", "Clear Claude’s context")
+        case "diff": ("sidebar.right", "Show Changes")
+        default: ("terminal", row.subtitle)
         }
     }
 }

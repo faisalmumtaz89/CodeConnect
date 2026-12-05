@@ -293,7 +293,7 @@ private struct Composer: View {
         let agent = summary?.agent.displayName ?? "the agent"
         return InputBox(barHeight: 46) {
             // The files going with the message stand above its words.
-            VStack(alignment: .leading, spacing: Theme.size(12)) {
+            VStack(alignment: .leading, spacing: Theme.size(14)) {
                 if !model.files(for: key).isEmpty {
                     FileTray(
                         files: model.files(for: key), reason: model.filesBlockedReason(for: key),
@@ -308,6 +308,7 @@ private struct Composer: View {
                     .lineSpacing(InputBoxLayout.lineSpacing)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1...5)
+                    .frame(minHeight: Theme.size(22), alignment: .leading)
                     .accessibilityLabel(prompt(agent))
                     .accessibilityIdentifier("session.composer.field")
                     // Inside `sendsOnReturn`: over the palette, ↑ ↓ move its light and Return runs the lit row; anything
@@ -377,7 +378,7 @@ private struct Composer: View {
                     .accessibilityIdentifier("session.composer.count")
             }
         } trailing: {
-            ReplyUsage(model: model, key: key, hovered: $usageHovered)
+            ReplyUsage(model: model, key: key, boxSpace: Self.space, hovered: $usageHovered)
             sendButton
         }
         .coordinateSpace(.named(Self.space))
@@ -391,10 +392,10 @@ private struct Composer: View {
             if let slash {
                 SlashPanel(
                     content: slash, lit: min(slashLit, slash.rows.count - 1), light: { slashLit = $0 }, run: runSlash)
-                    .frame(width: Theme.size(420))
+                    .frame(width: min(Theme.size(420), max(0, rowWidth)))
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { slashHeight = $0 }
                     .openPanel()
-                    .offset(y: -(slashHeight + Theme.panelGap))
+                    .offset(x: InputBoxLayout.barInset, y: -(slashHeight + Theme.size(8)))
             }
         }
         // Around the box and its palette: a click outside or Esc closes the palette and keeps the words.

@@ -44,7 +44,7 @@ struct HostedSettingsButton: View {
     private var effort: String? { model.shownSummary(for: key).flatMap(RunSettings.effortName) }
 
     var body: some View {
-        BarLayout(spacing: Theme.size(2)) {
+        BarLayout(spacing: Theme.size(6)) {
             // Short of room, the model's words cut before the mode's.
             modelButton.yields(0)
             if !settings.modes.isEmpty { modeButton.yields(1) }
@@ -74,7 +74,7 @@ struct HostedSettingsButton: View {
             help: "Model and effort: " + (effort.map { "\(name) · \($0)" } ?? name)
         ) {
             HStack(spacing: Theme.size(5)) {
-                AgentMark(agent: agent)
+                AgentMark(agent: agent, iconSize: 9)
                 // The agent's own report of the model (an id) in code type; a menu row's label in the app's.
                 Text(name).font(settings.modelDisplayReported ? Theme.mono(11.5) : InputBoxChip.font)
                     .foregroundStyle(Theme.text)
@@ -108,8 +108,8 @@ struct HostedSettingsButton: View {
             .more, id: "session.composer.more", label: "More",
             help: agent == .claude ? RunSettingWords.compactOrClear : RunSettingWords.compactOnly
         ) {
-            Image(systemName: "ellipsis").font(.system(size: Theme.size(11), weight: .semibold))
-                .frame(width: Theme.size(12))
+            Image(systemName: "ellipsis").font(.system(size: Theme.size(9), weight: .semibold))
+                .frame(width: Theme.size(11))
         }
     }
 
@@ -128,7 +128,7 @@ struct HostedSettingsButton: View {
             content()
                 .font(InputBoxChip.font)
                 .foregroundStyle(Theme.text2)
-                .inputBoxChip(open: isOpen)
+                .inputBoxChip(open: false, side: which == .more ? Theme.size(6) : nil)
         }
         .buttonStyle(.hover(radius: Theme.size(8), id: id))
         .help(blocked ?? help)
@@ -191,20 +191,24 @@ struct HostedSettingsButton: View {
             firstPanelRow: settings.models.count,
             id: { "session.composer.effort.\($0.value)" },
             offers: settings.offers,
-            choose: { effort in choose { _ = await model.setEffort(for: key, effortValue: effort.value) } }
+            choose: { effort in choose { _ = await model.setEffort(for: key, effortValue: effort.value) } },
+            radius: Theme.size(6), spacing: 0, border: .clear
         ) { effort, chosen in
-            Text(effort.label).font(Theme.ui(11.5)).fadingLine()
-                .foregroundStyle(chosen ? Theme.text : Theme.text2)
-                .frame(maxWidth: .infinity, minHeight: Theme.size(24))
+            Text(effort.label).font(Theme.ui(11.5, chosen ? .medium : .regular)).fadingLine()
+                .foregroundStyle(chosen ? Theme.text : Theme.text3)
+                .padding(.horizontal, Theme.size(5))
+                .frame(minHeight: Theme.size(22))
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Effort")
-        .padding(.horizontal, Theme.size(8))
-        .padding(.bottom, Theme.size(3))
+        .padding(.horizontal, Theme.size(6))
+        .padding(.top, Theme.size(4))
+        .padding(.bottom, Theme.size(5))
     }
 
     private var modeRows: some View {
         ForEach(Array(settings.modes.enumerated()), id: \.element.value) { index, mode in
+            if mode.confirm, index > 0, !settings.modes[index - 1].confirm { divider }
             row(index, mode.label, marked: mode == settings.selectedMode,
                 id: "session.composer.mode.\(mode.value)", asksFirst: mode.confirm) {
                 if mode.confirm {
@@ -221,7 +225,7 @@ struct HostedSettingsButton: View {
         let widest: CGFloat =
             switch which {
             case .model: 330
-            case .mode: 240
+            case .mode: 220
             case .more: 180
             }
         return PanelPlace.place(widest: widest, leading: leading[which] ?? 0, box: box)
@@ -231,8 +235,9 @@ struct HostedSettingsButton: View {
     private func card<Content: View>(_ which: SettingsPanel, @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 0) { content() }
             .disabled(settings.inFlight)
-            .frame(width: placed(which).width - 2 * MenuMetrics.inset)
+            .frame(width: placed(which).width - 2 * (MenuMetrics.inset + 1))
             .fixedSize(horizontal: false, vertical: true)
+            .padding(1)
             .menuCard()
             // The card takes every click inside it: one on a disabled row, a header or a gap does nothing, rather
             // than reaching the reply box or the conversation under it.
@@ -268,7 +273,7 @@ struct HostedSettingsButton: View {
             rowLabel(title, detail: detail, marked: marked, red: asksFirst)
         }
         .buttonStyle(.panelRow)
-        .panelRow(index, id: id, choosable: !marked, choose: act)
+        .panelRow(index, id: id, choosable: !marked, gap: index > 0 && !asksFirst ? MenuMetrics.rowGap : 0, choose: act)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(id)
         .accessibilityAddTraits(marked ? .isSelected : [])
@@ -299,7 +304,7 @@ struct ModelFactLabel: View {
 
     var body: some View {
         HStack(spacing: Theme.size(5)) {
-            AgentMark(agent: agent)
+            AgentMark(agent: agent, iconSize: 9)
             // By its menu's name, or as the run reported it in code type; "Model" while it has reported none.
             Text(fact?.text ?? "Model").font(fact?.reported == true ? Theme.mono(11.5) : InputBoxChip.font)
                 .foregroundStyle(Theme.text)
@@ -330,7 +335,7 @@ extension SettingOutcome.Tone {
 /// sent, quieter, on the label's line, cut at the end.
 struct ModelDetail: View {
     let text: String
-    var size: CGFloat = 11.5
+    var size: CGFloat = 12
 
     var body: some View {
         Text(text).font(Theme.ui(size)).foregroundStyle(Theme.text3).fadingLine()

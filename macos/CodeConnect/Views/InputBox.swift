@@ -30,8 +30,8 @@ struct InputBox<Field: View, Leading: View, Trailing: View>: View {
         .environment(\.inputBoxMetrics, metrics)
         // Drawn behind the contents, rim and all: a menu opened from the bar may sit over the box's edge and covers it.
         .background {
-            surface
             rim
+            surface
         }
     }
 
@@ -46,8 +46,8 @@ struct InputBox<Field: View, Leading: View, Trailing: View>: View {
                 colors: [p.inputTop, p.inputBottom], startPoint: .top, endPoint: .bottom))
             shape.strokeBorder(p.inputBorder)
             Rectangle().fill(p.inputSheen).frame(height: 1)
-                .padding(.horizontal, metrics.radius)
-                .padding(.top, Theme.size(1))
+                .padding(.horizontal, metrics.radius + 1)
+                .padding(.top, 2)
         }
     }
 
@@ -55,7 +55,7 @@ struct InputBox<Field: View, Leading: View, Trailing: View>: View {
     /// dragged over where they would land. It takes no clicks.
     private var rim: some View {
         let p = Theme.palette
-        let stops = filesOver ? p.inputRimDropStops : p.inputRimStops
+        let stops = p.inputRimStops
         return RoundedRectangle(cornerRadius: metrics.radius + metrics.rimGap)
             .strokeBorder(
                 LinearGradient(
@@ -65,7 +65,15 @@ struct InputBox<Field: View, Leading: View, Trailing: View>: View {
                         .init(color: stops[2], location: 1),
                     ],
                     startPoint: .top, endPoint: .bottom),
-                lineWidth: !p.isDark && filesOver ? 1.5 : 1)
+                lineWidth: 1)
+            .overlay {
+                if filesOver {
+                    let color = p.isDark ? Theme.text.opacity(0.55) : p.inputRimDropStops[0]
+                    RoundedRectangle(cornerRadius: metrics.radius + metrics.rimGap + 1.5)
+                        .strokeBorder(color, lineWidth: 1.5)
+                        .padding(-1.5)
+                }
+            }
             .padding(-metrics.rimGap)
             .allowsHitTesting(false)
     }
@@ -193,20 +201,21 @@ extension View {
     /// A chip in the box's bar, drawn around its label to the box's measures (`InputBoxMetrics`): its side inset, height
     /// and corners, filled while its menu is `open`; `bordered`, the model chip's fine border. Its whole frame takes a
     /// click.
-    func inputBoxChip(open: Bool, bordered: Bool = false) -> some View {
-        modifier(InputBoxChipShape(open: open, bordered: bordered))
+    func inputBoxChip(open: Bool, bordered: Bool = false, side: CGFloat? = nil) -> some View {
+        modifier(InputBoxChipShape(open: open, bordered: bordered, side: side))
     }
 }
 
 private struct InputBoxChipShape: ViewModifier {
     let open: Bool
     let bordered: Bool
+    let side: CGFloat?
     @Environment(\.inputBoxMetrics) private var metrics
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: metrics.chipRadius)
         content
-            .padding(.horizontal, metrics.chipSide)
+            .padding(.horizontal, side ?? metrics.chipSide)
             .frame(height: metrics.chipHeight)
             .background(open && metrics != .start ? Theme.selected : .clear, in: shape)
             .overlay {
@@ -292,8 +301,7 @@ enum StartGlyph: String, View {
     }
 }
 
-/// The input box's shadows, which the usage tip casts too: a deep soft one and a close one. A shadow's spread is the
-/// inset of the shape that casts it.
+/// The input box's deep and close shadows. Insetting the backing shapes controls their spread.
 struct BoxShadow: View {
     let radius: CGFloat
     var compact = false
@@ -317,11 +325,28 @@ struct BoxShadow: View {
             }
             .padding(-margin)
             .allowsHitTesting(false)
+        } else if p.isDark {
+            // The canvas extends beyond the box so its bounds leave room for the shadow to fade.
+            let margin = p.boxShadowDeepY + p.boxShadowDeepRadius
+            Canvas { context, size in
+                let box = CGRect(origin: .zero, size: size).insetBy(dx: margin, dy: margin)
+                context.drawLayer { layer in
+                    layer.addFilter(.blur(radius: p.boxShadowDeepRadius / 2))
+                    let deep = box.offsetBy(dx: 0, dy: p.boxShadowDeepY)
+                    layer.fill(shape.inset(by: Theme.size(10)).path(in: deep), with: .color(p.boxShadowDeepColor))
+                }
+                context.drawLayer { layer in
+                    layer.addFilter(.blur(radius: p.boxShadowCloseRadius / 2))
+                    layer.fill(shape.path(in: box.offsetBy(dx: 0, dy: p.boxShadowCloseY)), with: .color(p.boxShadowCloseColor))
+                }
+            }
+            .padding(-margin)
+            .allowsHitTesting(false)
         } else {
             ZStack {
-                shape.inset(by: Theme.size(p.isDark ? 16 : 12)).fill(p.boxShadowBacking)
+                shape.inset(by: Theme.size(12)).fill(p.boxShadowBacking)
                     .shadow(color: p.boxShadowDeepColor, radius: p.boxShadowDeepRadius, y: p.boxShadowDeepY)
-                shape.inset(by: Theme.size(p.isDark ? 4 : 2)).fill(p.boxShadowBacking)
+                shape.inset(by: Theme.size(2)).fill(p.boxShadowBacking)
                     .shadow(color: p.boxShadowCloseColor, radius: p.boxShadowCloseRadius, y: p.boxShadowCloseY)
             }
         }

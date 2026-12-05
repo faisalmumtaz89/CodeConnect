@@ -223,7 +223,7 @@ struct SegmentedTrack<Option: Equatable, Segment: View>: View {
                         .background(isChosen ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: radius - trackInset))
                         .overlay(
                             RoundedRectangle(cornerRadius: radius - trackInset)
-                                .strokeBorder(isChosen ? Theme.selectedBorder : .clear)
+                                .strokeBorder(isChosen ? Theme.selectedBorder : .clear, lineWidth: bordered ? 1 : 0.5)
                         )
                         .contentShape(Rectangle())
                 }
