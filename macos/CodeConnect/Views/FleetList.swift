@@ -1318,7 +1318,9 @@ struct ListFoot: View {
                 }
                 Spacer(minLength: Theme.size(4))
                 Button { openSettings() } label: {
-                    Image(systemName: "gearshape").font(.system(size: Theme.size(14))).foregroundStyle(Theme.text3)
+                    // Phosphor's nut, the iPhone's Settings tab; its art is drawn a quarter larger to read at 14 pt.
+                    Image("nut").resizable().frame(width: Theme.size(14) * 1.25, height: Theme.size(14) * 1.25)
+                        .foregroundStyle(Theme.text3)
                         .frame(width: Theme.size(28), height: Theme.size(28))
                         .contentShape(Rectangle())
                 }
