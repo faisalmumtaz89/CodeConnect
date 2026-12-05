@@ -540,10 +540,11 @@ extension View {
     /// Row `index` of an open panel, in reading order, which `choose` chooses as a click does: lit when it is the panel's
     /// light, its `MenuRow` filled or, on a track's segment, by lightening (`lifts`). A disabled row, or one `choosable` says
     /// isn't, never lights. A test launch's `-CC_HOVER id` lights it as the pointer does.
-    func panelRow(_ index: Int, id: String, choosable: Bool = true, lifts: Bool = false, choose: @escaping () -> Void)
-        -> some View
-    {
-        modifier(PanelRow(index: index, id: id, choosable: choosable, lifts: lifts, choose: choose))
+    func panelRow(
+        _ index: Int, id: String, choosable: Bool = true, lifts: Bool = false, gap: CGFloat = MenuMetrics.rowGap,
+        choose: @escaping () -> Void
+    ) -> some View {
+        modifier(PanelRow(index: index, id: id, choosable: choosable, lifts: lifts, gap: gap, choose: choose))
     }
 }
 
@@ -552,6 +553,7 @@ private struct PanelRow: ViewModifier {
     let id: String
     let choosable: Bool
     let lifts: Bool
+    let gap: CGFloat
     let choose: () -> Void
     @Environment(\.panelLight) private var light
     @Environment(\.isEnabled) private var isEnabled
@@ -578,7 +580,7 @@ private struct PanelRow: ViewModifier {
             }
             .brightness(lit && lifts && isDark ? Theme.segmentLift : 0)
             .onHover { if $0 && active { light?.enter(index) } }
-            .padding(.top, lifts ? 0 : MenuMetrics.rowGap)
+            .padding(.top, lifts ? 0 : gap)
             .onAppear {
                 register()
                 if active && HoverButtonStyle.forced(id) { light?.enter(index) }
@@ -656,7 +658,9 @@ struct MenuHeader: View {
 
 /// A menu card's divider: a fine white line, 4 pt in from the card's sides.
 struct MenuDivider: View {
-    var body: some View { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, Theme.size(4)) }
+    var color = Theme.hairline
+
+    var body: some View { Rectangle().fill(color).frame(height: 1).padding(.horizontal, Theme.size(4)) }
 }
 
 extension View {
@@ -681,6 +685,7 @@ struct MenuRow<Content: View, Second: View, Trailing: View>: View {
     let second: Second
     let trailing: Trailing
     private let twoLines: Bool
+    private let checkWidth: CGFloat
     @Environment(\.menuRowLit) private var lit
     @Environment(\.menuRowExternalGap) private var externalGap
 
@@ -691,7 +696,8 @@ struct MenuRow<Content: View, Second: View, Trailing: View>: View {
         self.init(chosen: chosen, twoLines: true, content: content(), second: second(), trailing: trailing())
     }
 
-    private init(chosen: Bool?, twoLines: Bool, content: Content, second: Second, trailing: Trailing) {
+    private init(chosen: Bool?, checkWidth: CGFloat = 12, twoLines: Bool, content: Content, second: Second, trailing: Trailing) {
+        self.checkWidth = checkWidth
         self.chosen = chosen
         self.twoLines = twoLines
         self.content = content
@@ -703,7 +709,7 @@ struct MenuRow<Content: View, Second: View, Trailing: View>: View {
         HStack(spacing: Theme.size(8)) {
             if let chosen {
                 PanelGlyph("checkmark", size: 11).foregroundStyle(Theme.text)
-                    .frame(width: Theme.size(12))
+                    .frame(width: Theme.size(checkWidth))
                     .opacity(chosen ? 1 : 0)
                     .accessibilityHidden(true)
             }
@@ -729,8 +735,8 @@ extension MenuRow where Trailing == EmptyView {
 }
 
 extension MenuRow where Second == EmptyView {
-    init(chosen: Bool? = nil, @ViewBuilder content: () -> Content, @ViewBuilder trailing: () -> Trailing) {
-        self.init(chosen: chosen, twoLines: false, content: content(), second: EmptyView(), trailing: trailing())
+    init(chosen: Bool? = nil, checkWidth: CGFloat = 12, @ViewBuilder content: () -> Content, @ViewBuilder trailing: () -> Trailing) {
+        self.init(chosen: chosen, checkWidth: checkWidth, twoLines: false, content: content(), second: EmptyView(), trailing: trailing())
     }
 }
 

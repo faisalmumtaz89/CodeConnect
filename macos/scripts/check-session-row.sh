@@ -7,7 +7,7 @@ mkdir -p "$output"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 lib="$products/CodeConnect.app/Contents/MacOS"
-for test in FleetLineRender FleetBranchRender; do
+for test in FleetLineRender FleetBranchRender SessionsMenuLayout; do
     xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macos26.0" \
         -I "$products" -F "$products" -Xlinker -rpath -Xlinker "$lib" -Xlinker -rpath -Xlinker "$products" \
         "$lib/CodeConnect.debug.dylib" "$(dirname "$0")/../tests/$test.swift" -o "$scratch/$test"
@@ -16,3 +16,4 @@ mkdir -p "$scratch/home"
 export CFFIXED_USER_HOME="$scratch/home" PACKAGE_RESOURCE_BUNDLE_PATH="$products"
 "$scratch/FleetLineRender" "$products" "$output"
 "$scratch/FleetBranchRender" "$scratch" "$products"
+"$scratch/SessionsMenuLayout" "$products"

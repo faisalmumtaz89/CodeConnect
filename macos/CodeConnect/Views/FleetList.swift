@@ -1003,7 +1003,7 @@ private struct SessionsMenu: View {
 /// Sessions' menu: Group by (Project, Computer, Status, None) and Sort by (Latest activity, Created), the choice ticked;
 /// then Hidden Projects while any project is hidden, which shows them in the menu's place, a click on one bringing it
 /// back; and Archive N Ended Sessions while the list has any.
-private struct SessionsMenuPanel: View {
+struct SessionsMenuPanel: View {
     @Binding var grouping: SessionList.Grouping
     @Binding var sort: SessionList.Sort
     @Binding var hidden: [String: String]
@@ -1033,15 +1033,15 @@ private struct SessionsMenuPanel: View {
                     .accessibilityIdentifier("fleet.sessions.hidden.\(project.value)")
                 }
             } else {
-                MenuHeader(text: RunListWords.groupBy)
+                heading(RunListWords.groupBy)
                 ForEach(Array(SessionList.Grouping.allCases.enumerated()), id: \.element) { index, choice in
                     item(
                         index, id: "fleet.sessions.group.\(choice.rawValue)", chosen: grouping == choice,
                         title: RunListWords.grouping(choice), note: choice == .none ? RunListWords.noneNote : nil
                     ) { grouping = choice }
                 }
-                MenuDivider().padding(.vertical, Theme.size(4))
-                MenuHeader(text: RunListWords.sortBy)
+                divider
+                heading(RunListWords.sortBy)
                 ForEach(Array(SessionList.Sort.allCases.enumerated()), id: \.element) { index, choice in
                     item(
                         4 + index, id: "fleet.sessions.sort.\(choice.rawValue)", chosen: sort == choice,
@@ -1049,7 +1049,7 @@ private struct SessionsMenuPanel: View {
                     ) { sort = choice }
                 }
                 if !hidden.isEmpty || archive > 0 {
-                    MenuDivider().padding(.vertical, Theme.size(4))
+                    divider
                 }
                 if !hidden.isEmpty {
                     item(6, id: "fleet.sessions.hiddenProjects", chosen: nil, title: RunListWords.showHiddenProjects, closes: false) {
@@ -1061,7 +1061,21 @@ private struct SessionsMenuPanel: View {
                 }
             }
         }
+        // The card supplies 5 pt of padding. Its 1 pt border also stands outside the rows.
+        .padding(Theme.size(1))
         .frame(minWidth: Theme.size(222))
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title).font(Theme.ui(11, .medium)).foregroundStyle(Theme.text3)
+            .frame(height: Theme.size(14))
+            .padding(.leading, Theme.size(32))
+            .padding(.top, Theme.size(6))
+            .padding(.bottom, Theme.size(2))
+    }
+
+    private var divider: some View {
+        MenuDivider(color: Theme.menuBorder.opacity(0.8)).padding(.vertical, Theme.size(5))
     }
 
     /// The menu's row `index`: ticked when `chosen`, in the ticks' column when not; a click acts and, unless it shows
@@ -1075,14 +1089,14 @@ private struct SessionsMenuPanel: View {
             action()
         }
         return Button(action: choose) {
-            MenuRow(chosen: chosen ?? false) {
+            MenuRow(chosen: chosen ?? false, checkWidth: 14) {
                 Text(title).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
             } trailing: {
                 if let note { Text(note).font(Theme.ui(12)).foregroundStyle(Theme.text3) }
             }
         }
         .buttonStyle(.panelRow)
-        .panelRow(index, id: id, choose: choose)
+        .panelRow(index, id: id, gap: 0, choose: choose)
         .accessibilityIdentifier(id)
         .accessibilityAddTraits(chosen == true ? .isSelected : [])
     }
