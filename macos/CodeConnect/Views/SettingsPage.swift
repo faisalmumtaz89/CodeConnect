@@ -390,6 +390,36 @@ struct SettingsSwitch: View {
     }
 }
 
+/// The name and first-line check for the item in use.
+struct SettingsItemName<Name: View>: View {
+    let active: Bool
+    @ViewBuilder let name: Name
+
+    var body: some View {
+        HStack(spacing: Theme.size(8)) {
+            name
+            if active {
+                let unit = Theme.size(11) / 16
+                HStack(spacing: Theme.size(3)) {
+                    Path { path in
+                        path.move(to: CGPoint(x: 3 * unit, y: 8 * unit))
+                        path.addLine(to: CGPoint(x: 6 * unit, y: 11 * unit))
+                        path.addLine(to: CGPoint(x: 13 * unit, y: 4 * unit))
+                    }
+                    .stroke(style: StrokeStyle(lineWidth: 1.4 * unit, lineCap: .round, lineJoin: .round))
+                    .frame(width: Theme.size(11), height: Theme.size(11))
+                    .accessibilityHidden(true)
+                    Text("Active").font(Theme.ui(11, .medium))
+                }
+                .foregroundStyle(Theme.text2)
+                .frame(height: Theme.size(17))
+                .fixedSize()
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// A state in words, quiet: no dot, for none is coloured.
 struct SettingsState: View {
     let words: String
@@ -574,7 +604,7 @@ private struct ComputerSettings: View {
                     let retryInMenu = id != thisMac && why == state && action?.name == "tryAgain"
                     SettingsComputerRow(
                         os: computer.machineSystem?.lowercased(), name: computer.machineName ?? id,
-                        line: line.isEmpty ? nil : line.joined(separator: " · "),
+                        line: line.isEmpty ? nil : line.joined(separator: " · "), isThisMac: id == thisMac,
                         lastSeen: connected ? nil : computer.connection.lastContactAt, connected: connected,
                         why: connected || why == state ? nil : why,
                         action: retryInMenu ? nil : action.map { ($0.title, "settings.computer.\(id).\($0.name)", $0.perform) }
@@ -704,6 +734,7 @@ private struct SettingsComputerRow<Control: View>: View {
     let os: String?
     let name: String
     let line: String?
+    var isThisMac = false
     var lastSeen: Date? = nil
     let connected: Bool
     let why: String?
@@ -716,8 +747,10 @@ private struct SettingsComputerRow<Control: View>: View {
                 .foregroundStyle(connected ? Theme.text2 : Theme.text3)
                 .frame(width: Theme.size(16))
             VStack(alignment: .leading, spacing: Theme.size(3)) {
-                Text(name).font(Theme.ui(13)).foregroundStyle(connected ? Theme.text : Theme.text3)
-                    .fadingLine(start: true)
+                SettingsItemName(active: isThisMac) {
+                    Text(name).font(Theme.ui(13)).foregroundStyle(connected ? Theme.text : Theme.text3)
+                        .fadingLine(start: true)
+                }
                 if line != nil || lastSeen != nil {
                     AgeText(since: lastSeen) { now in
                         [line, lastSeen.map { "last seen \(Format.ago(since: $0, now: now))" }]

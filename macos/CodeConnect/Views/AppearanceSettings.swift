@@ -246,7 +246,7 @@ struct AppearanceSettings: View {
     // MARK: - Theme
 
     private var themeGroup: some View {
-        let activeID = previewTheme.id
+        let chosenID = previewTheme.id
         let systemContrast = store.systemIncreasedContrast
         let themes = AppTheme.builtIn + store.preferences.customThemes
         return SettingsGroup(
@@ -296,7 +296,8 @@ struct AppearanceSettings: View {
                         theme: theme,
                         palette: theme.resolvedPalette(
                             preferring: previewPolarity, increasedContrast: store.effectiveIncreasedContrast),
-                        chosen: activeID == theme.id,
+                        chosen: chosenID == theme.id,
+                        active: store.activeTheme.id == theme.id,
                         compatible: compatible,
                         canCreateCopy: !atCustomThemeCap,
                         onSelect: { selectCard(theme) },
@@ -347,6 +348,24 @@ struct AppearanceSettings: View {
                             }
                         )
                     )
+                }
+                if isBrowsingSeparateSlots {
+                    HStack(alignment: .top, spacing: Theme.size(32)) {
+                        ForEach(ThemePolarity.allCases, id: \.self) { slot in
+                            VStack(alignment: .leading, spacing: Theme.size(3)) {
+                                Text("\(slot.label) theme").font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                                SettingsItemName(active: true) {
+                                    Text(store.activeTheme(for: slot).name.displaySafe)
+                                        .font(Theme.ui(13)).foregroundStyle(Theme.text).fadingLine()
+                                }
+                            }
+                            .frame(minWidth: Theme.size(105), alignment: .leading)
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                    .padding(.horizontal, Theme.size(16))
+                    .padding(.vertical, Theme.size(11))
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
@@ -1152,6 +1171,7 @@ struct ThemeTile: View {
     let theme: AppTheme
     let palette: ResolvedPalette
     let chosen: Bool
+    let active: Bool
     let compatible: Bool
     let canCreateCopy: Bool
     let onSelect: () -> Void
@@ -1174,20 +1194,22 @@ struct ThemeTile: View {
                 PreviewRing(chosen: chosen, radius: Theme.size(7)) {
                     MiniWindow(palette: palette)
                 }
-                Text(theme.name.displaySafe)
-                    .font(Theme.ui(12.5)).modifier(SettingsLineBox(fontSize: 12.5))
-                    .foregroundStyle(chosen ? Theme.text : Theme.text2)
-                    .fadingLine()
-                    .frame(maxWidth: MiniWindow.size.width + Theme.size(7))
+                .opacity(compatible ? 1 : Theme.disabledOpacity)
+                SettingsItemName(active: active) {
+                    Text(theme.name.displaySafe)
+                        .font(Theme.ui(12.5)).modifier(SettingsLineBox(fontSize: 12.5))
+                        .foregroundStyle(chosen ? Theme.text : Theme.text2)
+                        .fadingLine()
+                        .opacity(compatible ? 1 : Theme.disabledOpacity)
+                }
             }
-            .opacity(compatible ? 1 : Theme.disabledOpacity)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .pointerStyle(chosen || !compatible ? .default : .link)
         .disabled(!compatible)
         .help(compatible ? "" : "A \(theme.primaryPolarity.label.lowercased())-only theme: switch to the \(theme.primaryPolarity.label) slot to use it.")
-        .accessibilityLabel("\(theme.name), \(polarityDescription)")
+        .accessibilityLabel([theme.name, polarityDescription, active ? "Active" : nil].compactMap { $0 }.joined(separator: ", "))
         .accessibilityValue(theme.isBuiltIn ? "" : "Custom")
         .accessibilityAddTraits(chosen ? .isSelected : [])
         .accessibilityIdentifier(tileID)
