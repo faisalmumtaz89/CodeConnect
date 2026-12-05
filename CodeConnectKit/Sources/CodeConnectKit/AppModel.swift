@@ -919,6 +919,16 @@ public final class AppModel {
                     connection?.injectForTesting(
                         .interruptResult(
                             sessionID: session, requestID: requestID, result: result))
+                    if case .aborted = result {
+                        for frame in CodexFixtures.frames(state: .clearedTurnAborted) {
+                            switch frame {
+                            case .sessions: connection?.injectForTesting(frame)
+                            case .event(let event) where event.kind == .approvalResolved || event.kind == .turnComplete:
+                                connection?.injectForTesting(frame)
+                            default: break
+                            }
+                        }
+                    }
                 case .putFile(_, let uploadID, _, let size, _, _):
                     // A fixture computer takes every file whole (`-CC_FIXTURE_UPLOADS`).
                     connection?.injectForTesting(.putFileResult(uploadID: uploadID, result: .received(size)))

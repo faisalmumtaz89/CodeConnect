@@ -2057,7 +2057,7 @@ enum CodexFixtures {
         }
 
         // A running turn, carried on the envelope.
-        if state.turnRunningAtRender {
+        if state.turnRunningAtRender || state == .clearedTurnAborted {
             out.append(
                 codexEvent(
                     seq: next(), kind: "tool_call", turn: turnID, now: now,
@@ -2098,12 +2098,13 @@ enum CodexFixtures {
         // A turn that ended, where the state says the session is idle — and
         // only where a turn existed to end.
         if !state.turnRunningAtRender, state.cardHadATurn {
+            let status = state == .clearedTurnAborted ? "interrupted" : "completed"
             out.append(
                 codexEvent(
                     seq: next(), kind: "turn_complete", turn: turnID, now: now,
                     // The adapter's own turn_complete payload, whole:
                     // status, both timestamps, duration, and a null error.
-                    payload: #"{"completed_at":"\#(rfc3339(now))","duration_ms":6385,"error":null,"started_at":"\#(rfc3339(now.addingTimeInterval(-6.385)))","status":"completed"}"#
+                    payload: #"{"completed_at":"\#(rfc3339(now))","duration_ms":6385,"error":null,"started_at":"\#(rfc3339(now.addingTimeInterval(-6.385)))","status":"\#(status)"}"#
                 ))
         }
         // What the phone said, for the compose states — so the C-series renders

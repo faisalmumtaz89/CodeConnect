@@ -67,10 +67,10 @@ final class ComposeProseTests: XCTestCase {
         let marks =
             outcomes.compactMap { ComposeProse.note($0)?.icon }
             + codexMessages.compactMap { CodexProse.compose($0).map(ComposeProse.note)?.icon }
-            + codexStops.compactMap { ComposeProse.note(CodexProse.interrupt($0, agent: .codex)).icon }
+            + codexStops.compactMap { CodexProse.interrupt($0).map(ComposeProse.note)?.icon }
             + ["warning-circle-fill", "question-fill"]
         XCTAssertEqual(
             Set(marks),
-            ["copy", "question", "question-fill", "stop-circle-fill", "warning-circle-fill", "warning-fill", "x-circle-fill"])
+            ["question", "question-fill", "warning-circle-fill", "warning-fill", "x-circle-fill"])
     }
 }

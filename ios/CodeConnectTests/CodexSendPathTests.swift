@@ -556,8 +556,8 @@ final class CodexSendPathTests: XCTestCase {
     }
 
     /// And the sentence stays neutral rather than becoming "already sent".
-    func testTheUnknownSentenceNeverClaimsActuation() {
-        let sentence = CodexProse.interrupt(.unknown(status: "quiesced"), agent: .codex).message
+    func testTheUnknownSentenceNeverClaimsActuation() throws {
+        let sentence = try XCTUnwrap(CodexProse.interrupt(.unknown(status: "quiesced"))).message
         XCTAssertTrue(sentence.contains("quiesced"), "the word is named verbatim")
         for claim in ["already sent", "will not be sent again", "was sent"] {
             XCTAssertFalse(
@@ -603,7 +603,7 @@ final class CodexSendPathTests: XCTestCase {
     /// the Claude sentences describe machinery that is not there. A stop and a
     /// message share the one slot, the later act's outcome in it, and a message
     /// that landed leaves it empty.
-    func testTheComposerLineShowsCodexsOwnOutcomeOverAClaudeSend() async {
+    func testTheComposerLineShowsCodexsOwnOutcomeOverAClaudeSend() async throws {
         let (model, wire) = model(link: "subscribed")
         let typed = ComposeAttempt.refused("the composer is not on screen.")
         XCTAssertEqual(
@@ -616,7 +616,7 @@ final class CodexSendPathTests: XCTestCase {
 
         wire.interruptResult = .rejected(reason: "the turn already ended.")
         _ = await model.stopCodexTurn(sessionKey: key())
-        let refused = CodexProse.interrupt(.rejected(reason: "the turn already ended."), agent: .codex)
+        let refused = try XCTUnwrap(CodexProse.interrupt(.rejected(reason: "the turn already ended.")))
         let stop = model.outcomeNote(for: key(), lastSend: typed)
         XCTAssertEqual(stop?.text, refused.oneLine)
         XCTAssertEqual(stop?.icon, refused.icon)
@@ -643,7 +643,7 @@ final class CodexSendPathTests: XCTestCase {
     }
 
     /// Every outcome that is not a landed send reads, word for word, as it did before a landed send went quiet:
-    /// a Codex message nobody could account for, and every stop, the settled one included.
+    /// a refusal or a message or stop nobody could account for.
     func testEveryOtherOutcomeReadsAsBefore() async {
         let unknown =
             "Answer not recognised. The computer answered with a status this app does not know (“quiesced”), so "
@@ -665,9 +665,6 @@ final class CodexSendPathTests: XCTestCase {
             XCTAssertEqual(note?.icon, icon, "\(result)")
         }
         let stops: [(InterruptResult, String, ComposeProse.Tone, String)] = [
-            (.aborted(turnID: "turn-9"), "Stopped. Codex stopped the turn.", .success, "stop-circle-fill"),
-            (.duplicate(turnID: "turn-9"),
-             "Already stopped. This exact request already did that. The turn was not stopped twice.", .info, "copy"),
             (.rejected(reason: "the turn already ended."), "The computer refused this: the turn already ended.",
              .warning, "warning-fill"),
             (.indeterminate(reason: "written, outcome unknown"), "Sent, outcome unknown: written, outcome unknown",
@@ -685,18 +682,38 @@ final class CodexSendPathTests: XCTestCase {
         }
     }
 
-    /// **A hosted Claude run's Stop outcome shows in the session**, the same slot a
-    /// Codex stop uses, and names Claude. It used to sit behind `isCodex`, so the
-    /// Stop executed and its answer vanished from the session (design-check F1).
-    /// Must-fail before the move: `outcomeNote` is nil for a Claude run.
-    func testAHostedClaudeStopOutcomeShowsInTheSession() async {
-        let (model, wire) = model(
-            link: "subscribed", agent: "claude", claudeInterrupt: true)
-        wire.interruptResult = .aborted(turnID: "turn-9")
-        _ = await model.stopCodexTurn(sessionKey: key())
-        let note = model.outcomeNote(for: key(), lastSend: nil)
-        XCTAssertEqual(note?.text, "Stopped. Claude stopped the turn.")
-        XCTAssertEqual(note?.icon, "stop-circle-fill")
+    /// A Stop has two replies: the acknowledgment to this app and the turn end every app receives.
+    func testAConfirmedStopAppearsOnceAcrossTheTimelineAndComposer() async throws {
+        let recording = try XCTUnwrap(WireRecording.json("declined-command-wire") as? [String: Any])
+        let frames = try XCTUnwrap(recording["frames"] as? [[String: Any]])
+        let codex = try XCTUnwrap(try WireRecording.decode(frames.compactMap { $0["event"] as? [String: Any] })
+            .first(where: \.isStoppedTurnEnd))
+        let claude = try WireRecording.events("sdk-session-events", through: .max)
+        let stoppedTurn = try XCTUnwrap(claude.first(where: \.isStoppedTurnEnd)?.turnID)
+        let acp = try WireRecording.decode([[
+            "kind": "turn_complete", "seq": 2, "session_id": "cc-1", "ts": "2026-09-04T21:32:00.000Z",
+            "source": "acp", "turn_id": "turn-9", "payload": ["stop_reason": "cancelled"],
+        ]])
+
+        for agent in StartAgent.allCases {
+            let (model, wire) = model(link: "subscribed", agent: agent.rawValue, claudeInterrupt: true)
+            wire.interruptResult = .aborted(turnID: "turn-9")
+            let result = await model.stopCodexTurn(sessionKey: key())
+            XCTAssertEqual(result, wire.interruptResult, agent.rawValue)
+            let events: [Event]
+            switch agent {
+            case .codex: events = [codex]
+            case .claude: events = claude.filter { $0.turnID == stoppedTurn }
+            default: events = acp
+            }
+            let rows = TimelineBuilder.drawn(TimelineBuilder.build(events)).compactMap { item -> String? in
+                guard case .notice(let notice) = item.content, notice.kind == .turnInterrupted || notice.kind == .turnComplete
+                else { return nil }
+                return notice.title
+            }
+            let note = model.outcomeNote(for: key(), lastSend: nil)
+            XCTAssertEqual(rows + [note?.text].compactMap { $0 }, ["Stopped"], agent.rawValue)
+        }
     }
 
     /// **A send retires the stale Stop note (round 1, F3).** After a Claude Stop the outcome sits
@@ -707,10 +724,10 @@ final class CodexSendPathTests: XCTestCase {
     func testAHostedClaudeSendRetiresTheStaleStopNote() async {
         let (model, wire) = model(
             link: "subscribed", agent: "claude", claudeInterrupt: true)
-        wire.interruptResult = .aborted(turnID: "turn-9")
+        wire.interruptResult = .rejected(reason: "the turn already ended.")
         _ = await model.stopCodexTurn(sessionKey: key())
         XCTAssertEqual(
-            model.outcomeNote(for: key(), lastSend: nil)?.text, "Stopped. Claude stopped the turn.",
+            model.outcomeNote(for: key(), lastSend: nil)?.text, "The computer refused this: the turn already ended.",
             "precondition: the stop outcome shows right after Stop")
 
         model.connection.sendStub = { message in
@@ -720,7 +737,7 @@ final class CodexSendPathTests: XCTestCase {
         let attempt = await model.send(text: "and the docs", to: key())
         XCTAssertNotEqual(
             model.outcomeNote(for: key(), lastSend: attempt)?.text,
-            "Stopped. Claude stopped the turn.",
+            "The computer refused this: the turn already ended.",
             "a send retires the stale stop note so it cannot shadow the send's own outcome")
     }
 

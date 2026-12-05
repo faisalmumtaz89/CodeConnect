@@ -601,15 +601,14 @@ id open.
 **A hosted Claude run can be stopped too, by its own rule.** `CodexProse.stopUnavailable`
 switches on the agent: a Codex run keeps the gate above, while a hosted Claude run — `claude_interrupt`
 advertised, `lifecycle == live`, and a running turn — is offered Stop with
-**no `codex_link` check**, because a hosted run has no Codex link. The stop outcome shows in the same
-slot and names Claude, and a committed send after a Stop retires that note so it cannot shadow the send's
-own outcome. When a Stop cancels a send, the daemon's `send_not_sent {reason: "stopped"}` marks the
+**no `codex_link` check**, because a hosted run has no Codex link. For every agent, a confirmed stop appears once in the timeline as **Stopped**.
+A refused or unconfirmed stop shows its explanation above the composer until the next send. When a Stop cancels a send, the daemon's `send_not_sent {reason: "stopped"}` marks the
 person's row **"Not sent: stopped"**. On a computer that supports `settle_not_sent`, the message has a
 card above the reply box where it can be sent again, edited or deleted. Returning to the foreground
 keeps known unresolved cards when the app trims history it already saw. If a reconnect skipped events
 that could have settled an older card, load earlier history to see whether it is still available.
 A send the app refuses before it reaches the send path — a native
-slash-command refusal, or one declined early — does not retire the stop note, so the stale "Stopped" can
+slash-command refusal, or one declined early — does not retire the stop note, so an earlier stop warning can
 briefly shadow that refusal until the next action.
 
 ### The fixtures it decodes
