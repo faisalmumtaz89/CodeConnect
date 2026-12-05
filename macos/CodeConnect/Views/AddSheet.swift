@@ -39,12 +39,14 @@ struct AddSheet: View {
         HStack(alignment: .top, spacing: 0) {
             ComputerForm(address: address, reports: { tailscale = $0 })
             Rectangle().fill(Theme.hairline).frame(width: 1)
-            IPhoneSide(tailscale: tailscale).frame(width: Theme.size(330))
+            IPhoneSide(tailscale: tailscale).frame(width: Theme.size(329))
         }
         // As tall as the taller side's content; never taller than the window has room for, where a side gives way.
+        .padding(1)
         .frame(width: Theme.size(900))
-        .frame(maxHeight: room)
+        .frame(minHeight: min(Theme.size(470), room), maxHeight: room)
         .background(Theme.sheet)
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(12)).strokeBorder(Theme.cardBorder).allowsHitTesting(false))
         // A question asked in the sheet, such as New Folder's, is drawn over the sheet, not in the window behind it.
         .confirmationHost()
     }
@@ -93,14 +95,15 @@ struct SheetBar<Leading: View>: View {
                         .keyboardShortcut(asking ? nil : .cancelAction)
                 }
                 if let action {
-                    ActionButton(title: action, key: keyed ? (returnAlone ? "↩" : "⌘↩") : nil, prominent: true, id: actionID, action: perform)
+                    ActionButton(title: action, key: keyed ? (returnAlone ? "↩" : "⌘↩") : nil, prominent: keyed || !blocked, id: actionID, action: perform)
                         .keyboardShortcut(
                             asking || !keyed ? nil : returnAlone ? .defaultAction : KeyboardShortcut(.return, modifiers: .command))
                         .disabled(blocked)
                 }
             }
-            .padding(.horizontal, Theme.size(18))
-            .frame(height: Theme.size(50))
+            .padding(.leading, Theme.size(18))
+            .padding(.trailing, Theme.size(16))
+            .frame(height: Theme.size(52) - 1)
         }
     }
 }
@@ -123,6 +126,11 @@ private struct ComputerForm: View {
     init(address: String?, reports: @escaping (TailscaleNote.Status?) -> Void) {
         _address = State(initialValue: address ?? "")
         _usesCode = State(initialValue: address != nil)
+        #if DEBUG
+            if let draft = UserDefaults.standard.string(forKey: "CC_PAIR_DRAFT_CODE") {
+                _code = State(initialValue: draft)
+            }
+        #endif
         self.reports = reports
     }
 
@@ -154,23 +162,23 @@ private struct ComputerForm: View {
             .background(Theme.boxFill, in: RoundedRectangle(cornerRadius: Theme.boxRadius))
             .overlay(RoundedRectangle(cornerRadius: Theme.boxRadius).strokeBorder(Theme.hairline))
         }
-        .padding(.horizontal, Theme.size(18))
+        .padding(.horizontal, Theme.size(20))
         .padding(.top, Theme.size(14))
     }
     private var problem: String? { refusal ?? machines.pairingError }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: Theme.size(10)) {
+            VStack(alignment: .leading, spacing: Theme.size(14)) {
                 Text("Add a computer").font(Theme.ui(15, .semibold)).foregroundStyle(Theme.text)
                 Text(PeerWords.addIntro(removedListed: !machines.removedComputers.isEmpty))
                     .font(Theme.ui(13))
                     .foregroundStyle(Theme.text2)
-                    .lineSpacing(Theme.size(3))
+                    .lineSpacing(Theme.size(4))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, Theme.size(18))
-            .padding(.top, Theme.size(18))
+            .padding(.horizontal, Theme.size(20))
+            .padding(.top, Theme.size(20))
             if !machines.removedComputers.isEmpty { onYourTailscale }
             TailscaleNote(reports: reports)
 
@@ -191,7 +199,6 @@ private struct ComputerForm: View {
                 .buttonStyle(.hover(bare: true, flush: .leading, id: "computer.useCode"))
                 .accessibilityIdentifier("computer.useCode")
                 .accessibilityValue(usesCode ? "open" : "closed")
-                .padding(.top, Theme.size(4))
                 if usesCode {
                     HStack(alignment: .top, spacing: Theme.size(12)) {
                         field(
@@ -212,8 +219,8 @@ private struct ComputerForm: View {
                     }
                 }
             }
-            .padding(.horizontal, Theme.size(18))
-            .padding(.top, Theme.size(18))
+            .padding(.horizontal, Theme.size(20))
+            .padding(.top, Theme.size(14))
 
             Spacer(minLength: Theme.size(18))
 
@@ -279,12 +286,12 @@ private struct ComputerForm: View {
                 .accessibilityLabel(label)
                 .accessibilityIdentifier(id)
                 .textFieldStyle(.plain)
-                .font(Theme.mono(12.5))
+                .font(Theme.ui(12.5))
                 .foregroundStyle(Theme.text)
                 .autocorrectionDisabled()
                 .padding(.horizontal, Theme.size(10))
                 .frame(height: Theme.size(30))
-                .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(7)))
+                .background(Theme.palette.isDark ? Color.black.opacity(0.25) : Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(7)))
                 .overlay(RoundedRectangle(cornerRadius: Theme.size(7)).strokeBorder(Theme.hairline))
             if let hint { Text(hint).font(Theme.ui(11.5)).foregroundStyle(Theme.text3) }
         }
@@ -313,16 +320,16 @@ private struct IPhoneSide: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: Theme.size(10)) {
+            VStack(alignment: .leading, spacing: Theme.size(14)) {
                 Text("Add an iPhone").font(Theme.ui(15, .semibold)).foregroundStyle(Theme.text)
                 Text(intro)
                     .font(Theme.ui(13))
                     .foregroundStyle(Theme.text2)
-                    .lineSpacing(Theme.size(3))
+                    .lineSpacing(Theme.size(4))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, Theme.size(18))
-            .padding(.top, Theme.size(18))
+            .padding(.horizontal, Theme.size(20))
+            .padding(.top, Theme.size(20))
             if case .shown(let payload) = code, let image = Self.qr(payload.link) {
                 Image(nsImage: image)
                     .interpolation(.none)
@@ -334,19 +341,19 @@ private struct IPhoneSide: View {
                     .background(.white, in: RoundedRectangle(cornerRadius: Theme.size(10)))
                     .overlay(RoundedRectangle(cornerRadius: Theme.size(10)).strokeBorder(Theme.hairline))
                     .frame(maxWidth: .infinity)
-                    .padding(.top, Theme.size(28))
+                    .padding(.top, Theme.size(14))
                 // For what can't scan: an iPhone pairing by hand, or a Mac on another Tailscale account.
                 if case .pairingCode(let pairingCode) = payload.endpoint.credential {
                     VStack(spacing: Theme.size(4)) {
                         Text("Or enter this address and code:").font(Theme.ui(12)).foregroundStyle(Theme.text2)
-                        Text("\(payload.endpoint.typedAddress) · \(pairingCode)").font(Theme.mono(11.5)).foregroundStyle(Theme.text2)
+                        Text("\(payload.endpoint.port == DaemonEndpoint.defaultPort ? payload.endpoint.displayAddress : payload.endpoint.typedAddress) · \(pairingCode)").font(Theme.mono(11.5)).foregroundStyle(Theme.text2)
                             .textSelection(.enabled)
                     }
                     .multilineTextAlignment(.center)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("iphone.code")
                     .frame(maxWidth: .infinity)
-                    .padding(.horizontal, Theme.size(18))
+                    .padding(.horizontal, Theme.size(20))
                     .padding(.top, Theme.size(14))
                 }
             }
@@ -371,7 +378,7 @@ private struct IPhoneSide: View {
                     return
                 }
                 if let shown = RenderWindow.pairCode {
-                    code = .shown(PairingQRPayload(host: "100.64.0.1", port: 8787, code: shown))
+                    code = .shown(PairingQRPayload(host: RenderWindow.pairHost, port: DaemonEndpoint.defaultPort, code: shown))
                     return
                 }
             #endif

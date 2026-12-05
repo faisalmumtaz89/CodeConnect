@@ -122,6 +122,7 @@
         static var listAtEnd: Bool { UserDefaults.standard.bool(forKey: "CC_LIST_END") }
         /// `-CC_CONFIRM endRun|endNote|remove|removeNote|clear|mode|computer|device|batch|batchRun|signOut`: that ask or notice is up at launch,
         /// about the first run listed, the open run (`-CC_OPEN`), the last computer, or the first device Settings lists.
+        static var confirmComputer: String? { UserDefaults.standard.string(forKey: "CC_CONFIRM_COMPUTER") }
         static var confirm: String? { UserDefaults.standard.string(forKey: "CC_CONFIRM") }
         /// `-CC_SELECT all|<n>`: the list opens choosing, with all or the first `n` removable sessions shown chosen; with
         /// `-CC_CONFIRM batch` the one ask for them is up, with `-CC_CONFIRM batchRun` they are removed at once.
@@ -157,12 +158,15 @@
             return named ?? (folders != nil ? .folders : .computers)
         }
 
-        /// `-CC_FOLDERS <folders>`: the `folder_trust` frame's `folders` every computer is taken to answer, read from
+        /// `-CC_FOLDERS <folders>`: the `folder_trust` frame's `folders` per computer id, or one list for all computers, read from
         /// the arguments as given; Settings opens on Folders.
-        static var folders: [FolderAnswer]? {
+        static var folders: [String: [FolderAnswer]]? {
             let arguments = ProcessInfo.processInfo.arguments
             guard let flag = arguments.firstIndex(of: "-CC_FOLDERS"), flag + 1 < arguments.count else { return nil }
-            return try? JSONDecoder().decode([FolderAnswer].self, from: Data(arguments[flag + 1].utf8))
+            let data = Data(arguments[flag + 1].utf8)
+            let decoder = JSONDecoder()
+            if let lists = try? decoder.decode([String: [FolderAnswer]].self, from: data) { return lists }
+            return (try? decoder.decode([FolderAnswer].self, from: data)).map { ["": $0] }
         }
 
         /// `-CC_SETUP_ROWS "service=missing:<sentence>;claude=ready:Ready;codex=checking;antigravity=…;path=missing:<sentence>"`: the
@@ -208,6 +212,8 @@
         /// `-CC_LOOPBACK YES`: this Mac's daemon is taken to answer devices only at loopback, as before Tailscale:
         /// the Tailscale note reads it so, and Add an iPhone has no code an iPhone could reach.
         static var onLoopback: Bool { UserDefaults.standard.bool(forKey: "CC_LOOPBACK") }
+        static var pairHost: String { UserDefaults.standard.string(forKey: "CC_PAIR_HOST") ?? "100.64.0.1" }
+
         /// `-CC_PAIR_CODE <code>`: Add an iPhone shows this code at a tailnet address, in place of one from the daemon.
         static var pairCode: String? { UserDefaults.standard.string(forKey: "CC_PAIR_CODE") }
 
@@ -359,9 +365,9 @@
             case "restarting": return .restarting(version)
             case "updated": return .updated(version)
             case "failed":
-                return .failed(version, reason: "CodeConnect can’t be updated if it’s running from the location it "
+                return .failed(version, reason: defaults.string(forKey: "CC_UPDATE_REASON") ?? ("CodeConnect can’t be updated if it’s running from the location it "
                     + "was downloaded to. Quit CodeConnect, move it into your Applications folder, relaunch it from "
-                    + "there and try again.")
+                    + "there and try again."))
             default: return nil
             }
         }

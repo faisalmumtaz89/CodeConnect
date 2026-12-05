@@ -1959,8 +1959,8 @@ public final class DaemonConnection {
         /// Debug builds only, and that is the whole difference from `ingest`: a
         /// test drives screens whose every action link health gates, and the
         /// sample fleet must never claim the link this one hands it.
-        public func injectForTesting(_ message: ServerMessage) {
-            lastContactAt = Date()
+        public func injectForTesting(_ message: ServerMessage, at date: Date = .now) {
+            lastContactAt = date
             handle(message)
         }
 

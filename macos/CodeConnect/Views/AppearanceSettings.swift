@@ -24,9 +24,43 @@ enum AppearancePreviewMode: String, CaseIterable, Equatable, Identifiable {
     }
 }
 
+/// Equal-width preview columns that wrap as the page narrows. Keep fractional row heights when the interface scales.
+private struct PreviewGrid: Layout {
+    let minimumWidth: CGFloat
+    let gap: CGFloat
+
+    private func columns(in width: CGFloat, count: Int) -> Int {
+        max(1, Int(min(CGFloat(count), (width + gap) / (minimumWidth + gap))))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let idealWidth = CGFloat(subviews.count) * (minimumWidth + gap) - gap
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? idealWidth
+        let columns = columns(in: width, count: subviews.count)
+        let cell = ProposedViewSize(width: (width + gap) / CGFloat(columns) - gap, height: nil)
+        let height = subviews.map { $0.sizeThatFits(cell).height }.max() ?? 0
+        let rows = (subviews.count + columns - 1) / columns
+        return CGSize(width: width, height: CGFloat(rows) * height + CGFloat(rows - 1) * Theme.size(16))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let columns = columns(in: bounds.width, count: subviews.count)
+        let stride = (bounds.width + gap) / CGFloat(columns)
+        let cell = ProposedViewSize(width: stride - gap, height: nil)
+        let rows = (subviews.count + columns - 1) / columns
+        let rowStride = (bounds.height + Theme.size(16)) / CGFloat(rows)
+        for (index, tile) in subviews.enumerated() {
+            let x = bounds.minX + CGFloat(index % columns) * stride + (stride - gap) / 2
+            let y = bounds.minY + CGFloat(index / columns) * rowStride
+            tile.place(at: CGPoint(x: x, y: y), anchor: .top, proposal: cell)
+        }
+    }
+}
+
 /// Settings › Appearance: Mode (System, Light, Dark), the theme (six built-ins, then custom themes, each a tiny window
-/// in its own colours), the start screen's background (its own choice, in the theme's greys), and typography with
-/// Increase contrast.
+/// in its own colours), contrast, the start screen's background, interface size, and typography.
 struct AppearanceSettings: View {
     @Binding var editorActive: Bool
     @Binding var pendingNavigation: SettingsNavigationTarget?
@@ -101,7 +135,7 @@ struct AppearanceSettings: View {
             } else {
                 ScrollViewReader { reader in
                     ScrollView {
-                        SettingsColumn(title: "Appearance", intro: "How CodeConnect looks on this Mac.") {
+                        SettingsColumn(title: "Appearance", intro: "How CodeConnect looks on this Mac.", bottomInset: 90) {
                             modeGroup
                             themeGroup
                             startScreenGroup
@@ -206,32 +240,14 @@ struct AppearanceSettings: View {
                 }
                 .fixedSize()
             }
-
-            if store.preferences.mode == .system {
-                SettingsRow(
-                    title: "Separate light and dark themes",
-                    line: "Choose a different theme for macOS's light and dark appearance."
-                ) {
-                    SettingsSwitch(
-                        label: "Separate light and dark themes",
-                        id: "settings.appearance.separateLightDark",
-                        isOn: Binding(
-                            get: { store.preferences.separateLightDark },
-                            set: { enabled in
-                                applyInstant { store.setSeparateLightDark(enabled) }
-                                if enabled { inspectedSlot = store.desiredPolarity }
-                            }
-                        )
-                    )
-                }
-            }
         }
     }
 
     // MARK: - Theme
 
     private var themeGroup: some View {
-        let activeID = previewTheme.id
+        let chosenID = previewTheme.id
+        let systemContrast = store.systemIncreasedContrast
         let themes = AppTheme.builtIn + store.preferences.customThemes
         return SettingsGroup(
             title: "Theme",
@@ -273,14 +289,15 @@ struct AppearanceSettings: View {
             }
         } rows: {
             // Six to a row at the page's full width; fewer when the window is narrower, so no ring overlaps another.
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: MiniWindow.size.width + Theme.size(7)), spacing: 0)], spacing: Theme.size(16)) {
+            PreviewGrid(minimumWidth: MiniWindow.size.width + Theme.size(7), gap: 0) {
                 ForEach(themes) { theme in
                     let compatible = !isBrowsingSeparateSlots || theme.hasPalette(for: previewPolarity)
                     ThemeTile(
                         theme: theme,
                         palette: theme.resolvedPalette(
                             preferring: previewPolarity, increasedContrast: store.effectiveIncreasedContrast),
-                        chosen: activeID == theme.id,
+                        chosen: chosenID == theme.id,
+                        active: store.activeTheme.id == theme.id,
                         compatible: compatible,
                         canCreateCopy: !atCustomThemeCap,
                         onSelect: { selectCard(theme) },
@@ -297,6 +314,60 @@ struct AppearanceSettings: View {
             .padding(.horizontal, Theme.size(13.5))
             .padding(.top, Theme.size(20))
             .padding(.bottom, Theme.size(16))
+
+            SettingsRow(
+                title: "Increase contrast",
+                line: systemContrast
+                    ? "On in macOS Accessibility: borders, secondary text and selection are stronger."
+                    : "Stronger borders, secondary text and selection."
+            ) {
+                SettingsSwitch(
+                    label: "Increase contrast",
+                    id: "settings.appearance.increaseContrast",
+                    isOn: Binding(
+                        get: { store.effectiveIncreasedContrast },
+                        set: { enabled in applyInstant { store.setIncreaseContrast(enabled) } }
+                    )
+                )
+                .disabled(systemContrast)
+            }
+
+            if store.preferences.mode == .system {
+                SettingsRow(
+                    title: "Separate light and dark themes",
+                    line: "Choose a different theme for macOS's light and dark appearance."
+                ) {
+                    SettingsSwitch(
+                        label: "Separate light and dark themes",
+                        id: "settings.appearance.separateLightDark",
+                        isOn: Binding(
+                            get: { store.preferences.separateLightDark },
+                            set: { enabled in
+                                applyInstant { store.setSeparateLightDark(enabled) }
+                                if enabled { inspectedSlot = store.desiredPolarity }
+                            }
+                        )
+                    )
+                }
+                if isBrowsingSeparateSlots {
+                    HStack(alignment: .top, spacing: Theme.size(32)) {
+                        ForEach(ThemePolarity.allCases, id: \.self) { slot in
+                            VStack(alignment: .leading, spacing: Theme.size(3)) {
+                                Text("\(slot.label) theme").font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                                SettingsItemName(active: true) {
+                                    Text(store.activeTheme(for: slot).name.displaySafe)
+                                        .font(Theme.ui(13)).foregroundStyle(Theme.text).fadingLine()
+                                }
+                            }
+                            .frame(minWidth: Theme.size(105), alignment: .leading)
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                    .padding(.horizontal, Theme.size(16))
+                    .padding(.vertical, Theme.size(11))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
         }
     }
 
@@ -323,10 +394,7 @@ struct AppearanceSettings: View {
             line: "A background behind the input field, on the home screen only. Optional, and drawn in the theme’s own greys, so any one goes with any theme."
         ) {
             // Five to a row at the page's full width; fewer when the window is narrower, so none spills off the card.
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: StartPreview.size.width + Theme.size(7)), spacing: Theme.size(8), alignment: .leading)],
-                alignment: .leading, spacing: Theme.size(16)
-            ) {
+            PreviewGrid(minimumWidth: StartPreview.size.width + Theme.size(7), gap: Theme.size(12)) {
                 ForEach(StartAnimationStyle.allCases) { style in
                     let chosen = start.style == style
                     let id = "settings.appearance.start.\(style.rawValue)"
@@ -342,7 +410,7 @@ struct AppearanceSettings: View {
                             }
                             HStack(spacing: Theme.size(6)) {
                                 Text(style.label)
-                                    .font(Theme.ui(13))
+                                    .font(Theme.ui(13)).modifier(SettingsLineBox(fontSize: 13))
                                     .foregroundStyle(chosen ? Theme.text : Theme.text2)
                                 Spacer(minLength: 0)
                                 if chosen {
@@ -363,7 +431,8 @@ struct AppearanceSettings: View {
                     .accessibilityIdentifier(id)
                 }
             }
-            .padding(.horizontal, Theme.size(16))
+            .padding(.leading, Theme.size(16))
+            .padding(.trailing, Theme.size(1))
             .padding(.top, Theme.size(18))
             .padding(.bottom, Theme.size(20))
 
@@ -408,7 +477,6 @@ struct AppearanceSettings: View {
 
     private var typographyGroup: some View {
         let typo = store.activeTypography
-        let systemContrast = store.systemIncreasedContrast
         return SettingsGroup(title: "Size and type") {
             SettingsRow(title: "Interface size", line: "The whole window: sidebar, icons, text and spacing together.") {
                 SettingsSegmented(
@@ -469,23 +537,6 @@ struct AppearanceSettings: View {
                 ) { next in
                     store.updateTypography { $0.terminalSize = next }
                 }
-            }
-
-            SettingsRow(
-                title: "Increase contrast",
-                line: systemContrast
-                    ? "On in macOS Accessibility: borders, secondary text and selection are stronger."
-                    : "Stronger borders, secondary text and selection."
-            ) {
-                SettingsSwitch(
-                    label: "Increase contrast",
-                    id: "settings.appearance.increaseContrast",
-                    isOn: Binding(
-                        get: { store.effectiveIncreasedContrast },
-                        set: { enabled in applyInstant { store.setIncreaseContrast(enabled) } }
-                    )
-                )
-                .disabled(systemContrast)
             }
         }
     }
@@ -572,27 +623,15 @@ struct AppearanceSettings: View {
         label: String,
         update: @escaping (Double) -> Void
     ) -> some View {
-        let canDec = value > range.lowerBound + 0.01
-        let canInc = value < range.upperBound - 0.01
         let formatted = value.truncatingRemainder(dividingBy: 1) == 0
             ? "\(Int(value)) pt"
             : String(format: "%.1f pt", value)
         return HStack(spacing: Theme.size(4)) {
-            Button {
+            SettingsButton(title: "−", id: "\(idPrefix).decrease") {
                 update(max(range.lowerBound, value - step))
-            } label: {
-                Image(systemName: "minus")
-                    .font(.system(size: Theme.size(10), weight: .semibold))
-                    .foregroundStyle(Theme.text)
-                    .frame(width: Theme.size(24), height: Theme.size(24))
-                    .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: Theme.size(6)))
-                    .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(Theme.buttonBorder))
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.hover(radius: Theme.size(6), id: "\(idPrefix).decrease"))
-            .disabled(!canDec)
+            .disabled(value <= range.lowerBound)
             .accessibilityLabel("Decrease \(label)")
-            .accessibilityIdentifier("\(idPrefix).decrease")
 
             Text(formatted)
                 .font(Theme.mono(12).monospacedDigit())
@@ -601,21 +640,11 @@ struct AppearanceSettings: View {
                 .frame(width: Theme.size(62), alignment: .center)
                 .accessibilityIdentifier("\(idPrefix).value")
 
-            Button {
+            SettingsButton(title: "+", id: "\(idPrefix).increase") {
                 update(min(range.upperBound, value + step))
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: Theme.size(10), weight: .semibold))
-                    .foregroundStyle(Theme.text)
-                    .frame(width: Theme.size(24), height: Theme.size(24))
-                    .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: Theme.size(6)))
-                    .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(Theme.buttonBorder))
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.hover(radius: Theme.size(6), id: "\(idPrefix).increase"))
-            .disabled(!canInc)
+            .disabled(value >= range.upperBound)
             .accessibilityLabel("Increase \(label)")
-            .accessibilityIdentifier("\(idPrefix).increase")
         }
     }
 
@@ -1142,6 +1171,7 @@ struct ThemeTile: View {
     let theme: AppTheme
     let palette: ResolvedPalette
     let chosen: Bool
+    let active: Bool
     let compatible: Bool
     let canCreateCopy: Bool
     let onSelect: () -> Void
@@ -1164,20 +1194,22 @@ struct ThemeTile: View {
                 PreviewRing(chosen: chosen, radius: Theme.size(7)) {
                     MiniWindow(palette: palette)
                 }
-                Text(theme.name.displaySafe)
-                    .font(Theme.ui(12.5))
-                    .foregroundStyle(chosen ? Theme.text : Theme.text2)
-                    .fadingLine()
-                    .frame(maxWidth: MiniWindow.size.width + Theme.size(7))
+                .opacity(compatible ? 1 : Theme.disabledOpacity)
+                SettingsItemName(active: active) {
+                    Text(theme.name.displaySafe)
+                        .font(Theme.ui(12.5)).modifier(SettingsLineBox(fontSize: 12.5))
+                        .foregroundStyle(chosen ? Theme.text : Theme.text2)
+                        .fadingLine()
+                        .opacity(compatible ? 1 : Theme.disabledOpacity)
+                }
             }
-            .opacity(compatible ? 1 : Theme.disabledOpacity)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .pointerStyle(chosen || !compatible ? .default : .link)
         .disabled(!compatible)
         .help(compatible ? "" : "A \(theme.primaryPolarity.label.lowercased())-only theme: switch to the \(theme.primaryPolarity.label) slot to use it.")
-        .accessibilityLabel("\(theme.name), \(polarityDescription)")
+        .accessibilityLabel([theme.name, polarityDescription, active ? "Active" : nil].compactMap { $0 }.joined(separator: ", "))
         .accessibilityValue(theme.isBuiltIn ? "" : "Custom")
         .accessibilityAddTraits(chosen ? .isSelected : [])
         .accessibilityIdentifier(tileID)

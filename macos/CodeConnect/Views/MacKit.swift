@@ -606,8 +606,9 @@ struct ComputerMark: View {
     var size: CGFloat = 11
 
     var body: some View {
-        Image(systemName: os == "linux" ? "server.rack" : "display")
-            .font(.system(size: Theme.size(size)))
+        Image(os == "linux" ? "settings-server" : "settings-computers")
+            .resizable().scaledToFit()
+            .frame(width: Theme.size(size), height: Theme.size(size))
             .accessibilityHidden(true)
     }
 }

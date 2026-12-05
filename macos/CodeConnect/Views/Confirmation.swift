@@ -227,6 +227,8 @@ private struct ConfirmationCard: View {
 
     @ViewBuilder private func mark(_ name: String) -> some View {
         switch name {
+        case "server.rack": ComputerMark(os: "linux", size: 14)
+        case "desktopcomputer": ComputerMark(os: "macos", size: 14)
         case "folder": Image(.archiveFolder).resizable().frame(width: Theme.size(14), height: Theme.size(14))
         case "arrow.triangle.branch": Image(.gitBranch).resizable().frame(width: Theme.size(14), height: Theme.size(14))
         case "terminal": Image(.archiveTerminal).resizable().frame(width: Theme.size(14), height: Theme.size(14))

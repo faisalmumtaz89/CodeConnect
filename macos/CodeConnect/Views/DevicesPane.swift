@@ -98,12 +98,12 @@ struct ReachingDevices: View {
         // By the device Block and Allow Again act on.
         let id = "settings.device.\(group.devices[0].deviceID)"
         return HStack(alignment: .center, spacing: Theme.size(14)) {
-            Image(systemName: group.kind == .iphone ? "iphone" : "display")
-                .font(.system(size: Theme.size(12.5))).foregroundStyle(Theme.text2).frame(width: Theme.size(16))
+            Image(group.kind == .iphone ? "settings-phone" : "settings-computers").resizable().scaledToFit()
+                .frame(width: Theme.size(15)).foregroundStyle(Theme.text2).frame(width: Theme.size(16))
                 .opacity(group.kind == nil ? 0 : 1)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Theme.size(3)) {
-                Text(group.name).font(Theme.ui(14)).foregroundStyle(Theme.text).fadingLine(start: true)
+                Text(group.name).font(Theme.ui(13)).foregroundStyle(Theme.text).fadingLine(start: true)
                 AgeText(since: group.isBlocked ? group.blockedAt : group.lastSeen) { now in group.line(now: now) }
                     .font(Theme.ui(13)).foregroundStyle(Theme.text3)
                     .fixedSize(horizontal: false, vertical: true)

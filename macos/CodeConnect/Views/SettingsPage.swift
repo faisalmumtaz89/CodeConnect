@@ -18,15 +18,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         }
     }
 
-    var symbol: String {
-        switch self {
-        case .general: "gearshape"
-        case .appearance: "circle.lefthalf.filled"
-        case .computers: "display"
-        case .folders: "folder"
-        case .accounts: "person"
-        }
-    }
+    var icon: Image { Image(self == .general ? "nut" : "settings-\(rawValue)") }
 
     /// The heading a section starts, when it is the first under it.
     var group: String? {
@@ -52,6 +44,7 @@ struct SettingsList: View {
             Button(action: close) {
                 HStack(spacing: Theme.size(7)) {
                     Image(systemName: "chevron.left").font(.system(size: Theme.size(10.5), weight: .medium)).foregroundStyle(Theme.text2)
+                        .frame(width: Theme.size(13))
                     Text("Settings").font(Theme.ui(13, .medium)).foregroundStyle(Theme.text)
                 }
                 .padding(.horizontal, Theme.size(6))
@@ -112,9 +105,11 @@ struct SettingsList: View {
             section = each
             focused = true
         } label: {
-            HStack(spacing: Theme.size(12)) {
-                Image(systemName: each.symbol).font(.system(size: Theme.size(11))).foregroundStyle(selected ? Theme.text : Theme.text3)
-                    .frame(width: Theme.size(13), height: Theme.size(13))
+            HStack(spacing: Theme.size(10)) {
+                each.icon.resizable().scaledToFit()
+                    .frame(width: Theme.size(each == .general ? 14 : 13))
+                    .frame(width: Theme.size(15))
+                    .foregroundStyle(selected ? Theme.text : Theme.text3)
                     .accessibilityHidden(true)
                 Text(each.title).font(Theme.ui(13)).foregroundStyle(selected ? Theme.text : Theme.text2)
                 Spacer()
@@ -136,6 +131,19 @@ struct SettingsList: View {
 enum SettingsNavigationTarget: Equatable {
     case section(SettingsSection)
     case close
+}
+
+/// Inter's line box, with the ascent and descent each rounded to the display's pixel grid at the chosen interface size.
+struct SettingsLineBox: ViewModifier {
+    let fontSize: CGFloat
+    @Environment(\.displayScale) private var displayScale
+
+    func body(content: Content) -> some View {
+        let font = Theme.uiFont(fontSize)
+        let ascent = (font.ascender * displayScale).rounded()
+        let descent = (-font.descender * displayScale).rounded()
+        return content.lineHeight(.exact(points: (ascent + descent) / displayScale))
+    }
 }
 
 /// The section chosen, in its page column (`SettingsColumn`). Appearance manages its own scroll container so the
@@ -177,6 +185,7 @@ struct SettingsPage: View {
 struct SettingsColumn<Content: View>: View {
     let title: String
     var intro: String? = nil
+    var bottomInset: CGFloat = 60
     @ViewBuilder let content: Content
 
     static var width: CGFloat { Theme.size(720) }
@@ -185,9 +194,11 @@ struct SettingsColumn<Content: View>: View {
         VStack(alignment: .leading, spacing: Theme.size(36)) {
             VStack(alignment: .leading, spacing: Theme.size(8)) {
                 Text(title).font(Theme.ui(22, .medium)).tracking(Theme.size(-0.22)).foregroundStyle(Theme.text)
+                    .modifier(SettingsLineBox(fontSize: 22))
                     .accessibilityAddTraits(.isHeader)
                 if let intro {
-                    Text(intro).font(Theme.ui(14)).foregroundStyle(Theme.text3).fixedSize(horizontal: false, vertical: true)
+                    Text(intro).font(Theme.ui(14)).foregroundStyle(Theme.text3)
+                        .modifier(SettingsLineBox(fontSize: 14)).fixedSize(horizontal: false, vertical: true)
                 }
             }
             content
@@ -195,7 +206,7 @@ struct SettingsColumn<Content: View>: View {
         .frame(maxWidth: Self.width, alignment: .leading)
         .padding(.horizontal, Theme.size(32))
         .padding(.top, Theme.size(64))
-        .padding(.bottom, Theme.size(60))
+        .padding(.bottom, Theme.size(bottomInset))
         .frame(maxWidth: .infinity)
     }
 }
@@ -216,10 +227,12 @@ struct SettingsGroup<Accessory: View, Rows: View>: View {
                     VStack(alignment: .leading, spacing: Theme.size(4)) {
                         if let title {
                             Text(title).font(Theme.ui(14, .medium)).foregroundStyle(Theme.text)
+                                .modifier(SettingsLineBox(fontSize: 14))
                                 .accessibilityAddTraits(.isHeader)
                         }
                         if let line {
                             Text(line).font(Theme.ui(13)).foregroundStyle(Theme.text3)
+                                .modifier(SettingsLineBox(fontSize: 13))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -248,7 +261,10 @@ struct SettingsCard<Rows: View>: View {
         VStack(spacing: 0) {
             Group(subviews: rows) { subviews in
                 ForEach(Array(subviews.enumerated()), id: \.offset) { index, subview in
-                    if index > 0 { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, Theme.size(16)) }
+                    if index > 0 {
+                        Rectangle().fill(Theme.hairline).frame(height: 1)
+                            .frame(height: Theme.size(1)).padding(.horizontal, Theme.size(16))
+                    }
                     subview
                 }
             }
@@ -371,6 +387,36 @@ struct SettingsSwitch: View {
         .accessibilityAddTraits(.isToggle)
         .accessibilityIdentifier(id)
         .buttonStyle(.hover(radius: Theme.size(9), over: isOn, id: id))
+    }
+}
+
+/// The name and first-line check for the item in use.
+struct SettingsItemName<Name: View>: View {
+    let active: Bool
+    @ViewBuilder let name: Name
+
+    var body: some View {
+        HStack(spacing: Theme.size(8)) {
+            name
+            if active {
+                let unit = Theme.size(11) / 16
+                HStack(spacing: Theme.size(3)) {
+                    Path { path in
+                        path.move(to: CGPoint(x: 3 * unit, y: 8 * unit))
+                        path.addLine(to: CGPoint(x: 6 * unit, y: 11 * unit))
+                        path.addLine(to: CGPoint(x: 13 * unit, y: 4 * unit))
+                    }
+                    .stroke(style: StrokeStyle(lineWidth: 1.4 * unit, lineCap: .round, lineJoin: .round))
+                    .frame(width: Theme.size(11), height: Theme.size(11))
+                    .accessibilityHidden(true)
+                    Text("Active").font(Theme.ui(11, .medium))
+                }
+                .foregroundStyle(Theme.text2)
+                .frame(height: Theme.size(17))
+                .fixedSize()
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -552,24 +598,21 @@ private struct ComputerSettings: View {
                     let id = computer.machineID ?? ""
                     let connected = computer.linkHealth.actionsEnabled
                     let state = connected ? "Connected" : "Offline"
-                    let seen = connected ? nil : computer.connection.lastContactAt.map { "last seen \(Format.clock($0, now: Date()))" }
-                    let line = [id == thisMac ? "This Mac" : nil, computer.machineSystem, seen].compactMap { $0 }
-                    // A plain Offline notice says what the state already says: its action alone.
+                    let line = [id == thisMac ? "This Mac" : nil, computer.machineSystem].compactMap { $0 }
                     let why = computer.linkHealth.notice?.title
+                    let action = connected ? nil : computer.linkAction(pairAgain: pairAgain)
+                    let retryInMenu = id != thisMac && why == state && action?.name == "tryAgain"
                     SettingsComputerRow(
                         os: computer.machineSystem?.lowercased(), name: computer.machineName ?? id,
-                        line: line.isEmpty ? nil : line.joined(separator: " · "), connected: connected,
+                        line: line.isEmpty ? nil : line.joined(separator: " · "), isThisMac: id == thisMac,
+                        lastSeen: connected ? nil : computer.connection.lastContactAt, connected: connected,
                         why: connected || why == state ? nil : why,
-                        action: connected
-                            ? nil
-                            : computer.linkAction(pairAgain: pairAgain).map {
-                                ($0.title, "settings.computer.\(id).\($0.name)", $0.run)
-                            }
+                        action: retryInMenu ? nil : action.map { ($0.title, "settings.computer.\(id).\($0.name)", $0.perform) }
                     ) {
                         HStack(spacing: Theme.size(14)) {
                             SettingsState(words: state, dim: !connected)
                             if id != thisMac {
-                                ComputerMore(computer: computer, id: id, removing: $removing)
+                                ComputerMore(computer: computer, id: id, retry: retryInMenu ? action?.perform : nil, removing: $removing)
                             } else {
                                 Color.clear.frame(width: ComputerMore.side, height: ComputerMore.side)
                             }
@@ -597,7 +640,13 @@ private struct ComputerSettings: View {
         }
         .removesComputer($removing)
         #if DEBUG
-            .task(id: computers.count) { if RenderWindow.confirm == "computer" { removing = computers.last } }
+            .task(id: computers.count) {
+                if RenderWindow.confirm == "computer" {
+                    removing = computers.last
+                } else if let id = RenderWindow.confirmComputer {
+                    removing = computers.first { $0.machineID == id }
+                }
+            }
         #endif
         .task(id: computers.map(\.machineID)) {
             guard let root = setup.installer?.root else { return }
@@ -629,6 +678,7 @@ private struct ComputerMore: View {
     @Environment(RowMenu.self) private var menu
     let computer: AppModel
     let id: String
+    let retry: (() -> Void)?
     @Binding var removing: AppModel?
     @State private var frame: CGRect = .zero
 
@@ -663,12 +713,18 @@ private struct ComputerMore: View {
 
     private func show() {
         let name = computer.machineName ?? id
-        menu.toggle(frame, owner: owner, items: [
+        var items: [RowMenu.Item] = []
+        if let retry {
+            items.append(.init(id: "settings.computer.\(id).tryAgain", title: PeerWords.tryAgain,
+                               symbol: "arrow.clockwise", destructive: false, perform: retry))
+        }
+        items.append(
             RowMenu.Item(
                 id: "settings.computer.\(id).remove", title: "Remove \(name)", symbol: PanelSymbol.remove,
                 destructive: true
             ) { removing = computer }
-        ], trailing: true)
+        )
+        menu.toggle(frame, owner: owner, items: items, trailing: true)
     }
 }
 
@@ -678,6 +734,8 @@ private struct SettingsComputerRow<Control: View>: View {
     let os: String?
     let name: String
     let line: String?
+    var isThisMac = false
+    var lastSeen: Date? = nil
     let connected: Bool
     let why: String?
     let action: (title: String, id: String, run: () -> Void)?
@@ -685,12 +743,20 @@ private struct SettingsComputerRow<Control: View>: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: Theme.size(14)) {
-            ComputerMark(os: os, size: 12.5).foregroundStyle(connected ? Theme.text2 : Theme.text3)
+            ComputerMark(os: os, size: 14)
+                .foregroundStyle(connected ? Theme.text2 : Theme.text3)
                 .frame(width: Theme.size(16))
             VStack(alignment: .leading, spacing: Theme.size(3)) {
-                Text(name).font(Theme.ui(13)).foregroundStyle(connected ? Theme.text : Theme.text3)
-                    .fadingLine(start: true)
-                if let line { Text(line).font(Theme.ui(13)).foregroundStyle(Theme.text3) }
+                SettingsItemName(active: isThisMac) {
+                    Text(name).font(Theme.ui(13)).foregroundStyle(connected ? Theme.text : Theme.text3)
+                        .fadingLine(start: true)
+                }
+                if line != nil || lastSeen != nil {
+                    AgeText(since: lastSeen) { now in
+                        [line, lastSeen.map { "last seen \(Format.ago(since: $0, now: now))" }]
+                            .compactMap { $0 }.joined(separator: " · ")
+                    }.font(Theme.ui(13)).foregroundStyle(Theme.text3)
+                }
                 if why != nil || action != nil { notice }
             }
             Spacer(minLength: Theme.size(12))
@@ -820,7 +886,6 @@ private struct AgentSignInGroup: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 AccountRow.headings(columns)
-                Color.clear.frame(width: AccountRow.trailing, height: 1)
             }
             .padding(.leading, Theme.size(2))
             .padding(.trailing, Theme.size(16))
@@ -883,7 +948,6 @@ private struct AgentAccounts: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 AccountRow.headings(columns)
-                Color.clear.frame(width: AccountRow.trailing, height: 1)
             }
             .padding(.leading, Theme.size(2))
             .padding(.trailing, Theme.size(16))
@@ -1007,7 +1071,7 @@ private struct AccountRow: View {
     var signOut: () -> Void = {}
     /// The columns' headings on the group's title line: "<length> used" over each.
     static func headings(_ columns: [String]) -> some View {
-        HStack(spacing: 0) {
+        HStack(spacing: Theme.size(10)) {
             ForEach(columns, id: \.self) { caption in
                 Text("\(caption) used").fadingLine().frame(width: column, alignment: .trailing)
             }
@@ -1030,17 +1094,13 @@ private struct AccountRow: View {
     static var lead: CGFloat { Theme.size(14) }
     /// A figure's column, as the board draws it: its longest countdown line ("resets in 47h 59m" at 12.5 pt) fits.
     static var column: CGFloat { Theme.size(104) }
-    /// The "…"'s slot and its gap, kept on every row so nothing moves.
-    static var trailing: CGFloat { Theme.size(8) + slot }
-    /// The "…"'s slot in the row, which its button stands centred over: as wide as the one it replaced, so the figures
-    /// keep their places under the captions.
-    private static var slot: CGFloat { Theme.size(22) }
-
     private var rowID: String { "settings.accounts.\(agent.rawValue).\(id ?? "default")" }
     private var moreID: String { "\(rowID).more" }
     private var menuOpen: Bool { menu.shown?.owner == moreID }
     /// Under the pointer, or drawn as if (a test launch's `-CC_HOVER <row id>`).
     private var lit: Bool { hovered || HoverButtonStyle.forced(rowID) }
+
+    private var showsMore: Bool { !acts.isEmpty && (lit || menuOpen || HoverButtonStyle.forced(moreID)) }
 
     var body: some View {
         let canChoose = !inUse && choosable
@@ -1048,42 +1108,40 @@ private struct AccountRow: View {
             guard !inUse else { return }
             Task { await choose() }
         } label: {
-            HStack(spacing: Theme.size(8)) {
-                HStack(spacing: Theme.size(14)) {
-                    ZStack {
-                        Color.clear
-                        if signingIn {
-                            ProgressView().controlSize(.mini)
-                        } else if inUse {
-                            Image(systemName: "checkmark").font(.system(size: Theme.size(12), weight: .semibold)).foregroundStyle(Theme.text)
-                                .accessibilityLabel("In use")
-                                .accessibilityIdentifier("\(rowID).inUse")
-                        }
+            HStack(spacing: Theme.size(14)) {
+                ZStack {
+                    Color.clear
+                    if signingIn {
+                        ProgressView().controlSize(.mini)
+                    } else if inUse {
+                        Image(systemName: "checkmark").font(.system(size: Theme.size(12), weight: .semibold)).foregroundStyle(Theme.text)
+                            .accessibilityLabel("In use")
+                            .accessibilityIdentifier("\(rowID).inUse")
                     }
-                    .frame(width: Self.lead, height: Theme.size(16))
-                    // Every row stands two lines tall; one with no second line centres its name on the row, as
-                    // its figures are.
-                    ZStack(alignment: .leading) {
-                        VStack(alignment: .leading, spacing: Theme.size(3)) {
-                            Text(" ").font(Theme.ui(13))
-                            Text(" ").font(Theme.ui(13))
-                        }
-                        .hidden()
-                        VStack(alignment: .leading, spacing: Theme.size(3)) {
-                            Text(id == nil ? label : facts?.email ?? label).font(Theme.ui(13)).foregroundStyle(Theme.text)
-                                .fadingLine(start: true)
-                                .accessibilityIdentifier("\(rowID).email")
-                            if !secondLine.isEmpty {
-                                Text(secondLine).font(Theme.ui(13)).foregroundStyle(signedOut ? Theme.amber : Theme.text3)
-                                    .fadingLine()
-                                    .accessibilityIdentifier("\(rowID).line")
-                            }
-                        }
-                    }
-                    Spacer(minLength: Theme.size(12))
-                    figures
                 }
-                Color.clear.frame(width: Self.slot, height: 1)
+                .frame(width: Self.lead, height: Theme.size(16))
+                .opacity(showsMore ? 0 : 1)
+                // Every row stands two lines tall; one with no second line centres its name on the row, as
+                // its figures are.
+                ZStack(alignment: .leading) {
+                    VStack(alignment: .leading, spacing: Theme.size(3)) {
+                        Text(" ").font(Theme.ui(13))
+                        Text(" ").font(Theme.ui(13))
+                    }
+                    .hidden()
+                    VStack(alignment: .leading, spacing: Theme.size(3)) {
+                        Text(id == nil ? label : facts?.email ?? label).font(Theme.ui(13)).foregroundStyle(Theme.text)
+                            .fadingLine(start: true)
+                            .accessibilityIdentifier("\(rowID).email")
+                        if !secondLine.isEmpty {
+                            Text(secondLine).font(Theme.ui(13)).foregroundStyle(signedOut ? Theme.amber : Theme.text3)
+                                .fadingLine()
+                                .accessibilityIdentifier("\(rowID).line")
+                        }
+                    }
+                }
+                Spacer(minLength: Theme.size(12))
+                figures
             }
             .padding(.horizontal, Theme.size(16)).padding(.vertical, Theme.size(11))
             .frame(minHeight: Theme.size(60))
@@ -1098,9 +1156,9 @@ private struct AccountRow: View {
                 Button(act.title) { perform(act) }.accessibilityIdentifier("\(rowID).\(Self.name(act))Action")
             }
         }
-        .overlay(alignment: .trailing) {
-            if !acts.isEmpty, lit || menuOpen || HoverButtonStyle.forced(moreID) {
-                more.padding(.trailing, Theme.size(16) + (Self.slot - RunMore.width) / 2)
+        .overlay(alignment: .leading) {
+            if showsMore {
+                more.padding(.leading, Theme.size(16) + (Self.lead - RunMore.width) / 2)
             }
         }
         .onRightClick { point in
@@ -1123,7 +1181,7 @@ private struct AccountRow: View {
             // date is the minute's start, up to 59 s earlier. The figures are the reply bar's (`ReplyBar.limits`).
             TimelineView(.everyMinute) { _ in
                 let limits = ReplyBar.limits(facts, now: .now)
-                HStack(spacing: 0) {
+                HStack(spacing: Theme.size(14)) {
                     ForEach(columns, id: \.self) { caption in
                         let window = limits.first { $0.caption == caption }
                         let used = window?.usedPercent ?? 0
@@ -1283,7 +1341,7 @@ extension AppModel {
     /// The one thing to do about a link that is not working (`LinkNotice.macAction`): Try Again where the link can be
     /// asked again, Open Tailscale where Tailscale is off and its app is here, Pair Again where the pairing or its
     /// address has to change. `name` ends the control's id.
-    fileprivate func linkAction(pairAgain: @escaping (String) -> Void) -> (title: String, name: String, run: () -> Void)? {
+    fileprivate func linkAction(pairAgain: @escaping (String) -> Void) -> (title: String, name: String, perform: () -> Void)? {
         let app = TailscaleApp.url
         switch LinkNotice.macAction(linkHealth.notice?.action, tailscaleFound: app != nil) {
         case .tryAgain: return (PeerWords.tryAgain, "tryAgain", { self.connection.retryNow() })
