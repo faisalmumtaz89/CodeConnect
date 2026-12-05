@@ -159,7 +159,7 @@ struct SentRow: View {
             }
             .frame(height: Theme.size(17))
             if !mail.text.isEmpty {
-                Prose(text: mail.text.displaySafe, isInterrupted: false, recipient: to?.id)
+                Prose(text: mail.text.displaySafe, isInterrupted: false, textColor: Theme.text2, recipient: to?.id)
                     .padding(.leading, Theme.size(21))
             }
         }

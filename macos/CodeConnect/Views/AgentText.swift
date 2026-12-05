@@ -7,6 +7,7 @@ import SwiftUI
 struct Prose: View {
     let text: String
     let isInterrupted: Bool
+    var textColor: Color = Theme.text
     var recipient: String?
     /// The session's folder when it runs on this Mac (`replyFolder`): file links open from there.
     @Environment(\.replyFolder) private var folder
@@ -52,7 +53,7 @@ struct Prose: View {
                 switch flow {
                 case .words(let segments):
                     ReplyText(
-                        string: Self.flow(segments, fileLinks: folder != nil),
+                        string: Self.flow(segments, fileLinks: folder != nil, color: textColor),
                         folder: folder, recipient: recipient)
                         .frame(maxWidth: Self.measure, alignment: .leading)
                 case .code(let code):
@@ -72,7 +73,7 @@ struct Prose: View {
     /// with a little room above; a list item as its marker, a tab and its words, hanging clear of the marker and one
     /// step in per level; `gap` after each block and 5 between list items.
     @MainActor
-    static func flow(_ segments: [AgentProse.Segment], fileLinks: Bool) -> NSAttributedString {
+    static func flow(_ segments: [AgentProse.Segment], fileLinks: Bool, color: Color = Theme.text) -> NSAttributedString {
         let out = NSMutableAttributedString()
         func paragraph(_ build: (NSMutableParagraphStyle) -> Void) -> NSParagraphStyle {
             let style = NSMutableParagraphStyle()
@@ -91,13 +92,13 @@ struct Prose: View {
             let after: CGFloat = index == segments.count - 1 ? 0 : Theme.size(8)
             switch segment {
             case .prose(let words):
-                add(inline(trimmingBlankEdges(words), size: size, fileLinks: fileLinks), paragraph { _ in })
+                add(inline(trimmingBlankEdges(words), size: size, fileLinks: fileLinks, color: color), paragraph { _ in })
                 out.addAttribute(
                     .paragraphStyle, value: paragraph { $0.paragraphSpacing = after },
                     range: (out.string as NSString).paragraphRange(for: NSRange(location: out.length - 1, length: 0)))
             case .heading(let words):
                 add(
-                    inline(words, size: 14, weight: .semibold, fileLinks: fileLinks),
+                    inline(words, size: 14, weight: .semibold, fileLinks: fileLinks, color: color),
                     paragraph {
                         $0.paragraphSpacingBefore = 4
                         $0.paragraphSpacing = after
@@ -109,7 +110,7 @@ struct Prose: View {
                     let line = NSMutableAttributedString(
                         string: marker + "\t",
                         attributes: [.font: font(size), .foregroundColor: NSColor(Theme.text3)])
-                    line.append(inline(item.text, size: size, fileLinks: fileLinks))
+                    line.append(inline(item.text, size: size, fileLinks: fileLinks, color: color))
                     add(line, paragraph {
                         $0.firstLineHeadIndent = indent
                         $0.headIndent = words
@@ -134,7 +135,7 @@ struct Prose: View {
     /// ground, struck text, and links (drawn by the text's `linkTextAttributes`).
     @MainActor
     static func inline(
-        _ words: String, size: CGFloat, weight: NSFont.Weight = .regular, fileLinks: Bool
+        _ words: String, size: CGFloat, weight: NSFont.Weight = .regular, fileLinks: Bool, color: Color
     ) -> NSAttributedString {
         let string = AgentProse.inline(words, fileLinks: fileLinks)
         let out = NSMutableAttributedString()
@@ -142,7 +143,7 @@ struct Prose: View {
             let intent = run.inlinePresentationIntent ?? []
             var face = font(size, intent.contains(.stronglyEmphasized) ? .semibold : weight)
             if intent.contains(.emphasized) { face = NSFontManager.shared.convert(face, toHaveTrait: .italicFontMask) }
-            var attributes: [NSAttributedString.Key: Any] = [.font: face, .foregroundColor: NSColor(Theme.text)]
+            var attributes: [NSAttributedString.Key: Any] = [.font: face, .foregroundColor: NSColor(color)]
             if intent.contains(.code) {
                 attributes[.font] = Theme.monoFont(max(9, size - 1.5 + Theme.typography.codeDelta))
                 attributes[.backgroundColor] = NSColor(Theme.codeGround)

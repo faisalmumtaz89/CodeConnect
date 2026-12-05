@@ -1,5 +1,5 @@
 import AppKit
-import CodeConnectKit
+@testable import CodeConnectKit
 import CoreText
 import SwiftUI
 @testable import CodeConnect
@@ -61,5 +61,29 @@ import SwiftUI
         }
         print("Header ink \(header), message body ink \(body) in a 320 pt box")
         guard header.upperBound >= 300, (33...36).contains(body.lowerBound) else { exit(1) }
+        let machines = Machines(pairing: PairingStore(ephemeral: true), cache: EventCache(root: RenderWindow.appData),
+            relayEnrollment: RelayEnrollment(installID: "message-test"))
+        let mail = NoticeItem.SentMail(messageID: "sent", toUID: "recipient", toComputer: "test", toProject: nil,
+            text: "A **bold** reply", state: .delivered, at: .now)
+        let receipt = SentRow(mail: mail, here: nil, id: "receipt").environment(machines).frame(width: 320)
+        let sentHost = NSHostingView(rootView: receipt)
+        window.contentView = sentHost
+        sentHost.layoutSubtreeIfNeeded()
+        func findText(in view: NSView) -> NSTextView? {
+            if let text = view as? NSTextView { return text }
+            return view.subviews.lazy.compactMap(findText).first
+        }
+        guard let text = findText(in: sentHost), let storage = text.textStorage, storage.string == "A bold reply" else {
+            print("Missing rendered Markdown on the sent receipt")
+            exit(1)
+        }
+        let expected = NSColor(Theme.text2).usingColorSpace(.sRGB)
+        storage.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
+            guard let color = value as? NSColor, color.usingColorSpace(.sRGB) == expected else {
+                print("Sent receipt prose must use the secondary text color")
+                exit(1)
+            }
+        }
+        print("Sent receipt prose uses the secondary text color")
     }
 }
