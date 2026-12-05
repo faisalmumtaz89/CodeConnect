@@ -155,6 +155,7 @@ private struct ConfirmationCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(confirmation.title).font(Theme.ui(15, .semibold)).foregroundStyle(Theme.text)
+                .lineHeight(.exact(points: Theme.size(18)))
                 .fixedSize(horizontal: false, vertical: true)
             if confirmation.items.isEmpty {
                 Spacer().frame(height: Theme.size(8))
@@ -162,8 +163,10 @@ private struct ConfirmationCard: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(confirmation.items, id: \.self) { item in
                         HStack(spacing: Theme.size(10)) {
-                            mark(item.mark).foregroundStyle(Theme.text3)
-                                .frame(width: Theme.size(14)).accessibilityHidden(true)
+                            itemMark(item.mark)
+                                .offset(y: -Theme.size(1.5))
+                                .foregroundStyle(Theme.text3)
+                                .frame(width: Theme.size(14), height: Theme.size(14)).accessibilityHidden(true)
                             Text(item.words).font(Theme.ui(13)).foregroundStyle(Theme.text2)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -176,6 +179,7 @@ private struct ConfirmationCard: View {
                 .padding(.bottom, Theme.size(4))
             }
             Text(unwidowed(confirmation.message)).font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                .lineHeight(.exact(points: Theme.size(14.5)))
                 .fixedSize(horizontal: false, vertical: true)
             if let field = confirmation.field {
                 TextField("", text: field.text, prompt: Text(field.placeholder).foregroundStyle(Theme.text3))
@@ -203,9 +207,16 @@ private struct ConfirmationCard: View {
             }
             .padding(.top, Theme.size(18))
         }
-        .padding(Theme.size(20) + 1)
+        .padding(Theme.size(21))
         .frame(width: Theme.size(400), alignment: .leading)
-        .background(Theme.sheet, in: RoundedRectangle(cornerRadius: Theme.size(12)))
+        .background {
+            let shape = RoundedRectangle(cornerRadius: Theme.size(12))
+            shape.fill(Theme.sheet)
+                .overlay(alignment: .top) {
+                    Rectangle().fill(Theme.hover).frame(height: Theme.size(1)).padding(.top, Theme.size(1))
+                }
+                .clipShape(shape)
+        }
         .overlay(RoundedRectangle(cornerRadius: Theme.size(12)).strokeBorder(Theme.cardBorder))
         .shadow(color: Theme.palette.confirmShadowDeep, radius: Theme.palette.isDark ? Theme.size(32) : Theme.size(28), y: Theme.palette.isDark ? Theme.size(24) : Theme.size(16))
         .shadow(color: Theme.palette.confirmShadowClose, radius: Theme.size(4), y: Theme.size(2))
@@ -225,14 +236,17 @@ private struct ConfirmationCard: View {
         .accessibilityAddTraits(.isModal)
     }
 
-    @ViewBuilder private func mark(_ name: String) -> some View {
-        switch name {
+    @ViewBuilder private func itemMark(_ mark: String) -> some View {
+        switch mark {
+        case "stop": Image("session-stop").resizable()
+        case "arrow.right": Image("session-move").resizable()
+        case "envelope": Image("session-envelope").resizable()
         case "server.rack": ComputerMark(os: "linux", size: 14)
         case "desktopcomputer": ComputerMark(os: "macos", size: 14)
         case "folder": Image(.archiveFolder).resizable().frame(width: Theme.size(14), height: Theme.size(14))
         case "arrow.triangle.branch": Image(.gitBranch).resizable().frame(width: Theme.size(14), height: Theme.size(14))
         case "terminal": Image(.archiveTerminal).resizable().frame(width: Theme.size(14), height: Theme.size(14))
-        default: Image(systemName: name).font(.system(size: Theme.size(12)))
+        default: Image(systemName: mark).font(.system(size: Theme.size(12)))
         }
     }
 

@@ -5,7 +5,7 @@ import SwiftUI
 /// and code, each tool call folded to one line with its output under it, a decision where it was made, and the run's
 /// notices, less a "Turn complete" that something on screen already ends (`TimelineBuilder.drawn`, as the iPhone draws
 /// them), and less a `sessions_start` call, which its ask stands in for; a request still waiting on you keeps its place
-/// as one line, and is answered at the pane's foot, but an ask to start sessions is read whole in its place. A table the
+/// as one line and is read and answered at the pane's foot. A table the
 /// app drives (`ConversationTable`): the app measures every row, keeps the reader's place through every change in the
 /// same step, and builds only the rows near the screen. It opens at the newest row and follows new rows until the
 /// reader scrolls up away from the end or opens a row to read it (`MacColumnLayout.following`); a reader who went up
@@ -185,7 +185,7 @@ struct ConversationRow: View {
     }
 
     @ViewBuilder private var row: some View {
-        if case .approval(let approval) = item.content, approval.isPending, !RequestBlock.asksToStart(approval) {
+        if case .approval(let approval) = item.content, approval.isPending {
             // One element, named by its words.
             WaitingLine().accessibilityIdentifier("session.row.\(item.id)")
         } else {
@@ -200,7 +200,7 @@ struct ConversationRow: View {
         switch item.content {
         case .userMessage(let text, let isCommand):
             if let main = item.briefFrom {
-                BriefBox(text: text, mainUID: main, id: "session.brief.\(item.id)")
+                BriefBox(text: text, mainUID: main, time: item.date, id: "session.brief.\(item.id)")
             } else {
                 if isCommand || item.notSent {
                     Prompt(text: text, isCommand: isCommand, notSent: item.notSent)

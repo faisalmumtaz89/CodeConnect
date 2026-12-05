@@ -82,14 +82,15 @@ struct StartModelSections: View {
     let chosen: (StartModelChoice) -> Bool
     var detail: (StartModelChoice) -> String? = { $0.detail }
     var detailSize: CGFloat = 11.5
+    var isStartAsk = false
     let id: (StartModelChoice) -> String
     let choose: (StartModelChoice) -> Void
 
     /// The rows a choice can be, in the menu's order: each agent's that has its models.
     var rows: [StartModelChoice] {
         context.startAgents.flatMap { agent -> [StartModelChoice] in
-            guard case .choices = context.models(agent) else { return [] }
-            return context.modelChoices.filter { $0.agent == agent }
+            guard case .choices(let choices) = context.models(agent) else { return [] }
+            return choices.filter { !isStartAsk || $0.model != nil || choices.count == 1 || chosen($0) }
         }
     }
 
@@ -110,12 +111,12 @@ struct StartModelSections: View {
             // concerns the person (`AgentNotice`).
             ForEach(Array(shownAgents.enumerated()), id: \.element) { index, agent in
                 if index > 0 { MenuDivider().padding(.vertical, Theme.size(5)) }
-                MenuHeader(text: agent.displayName, agent: AgentKind(agent))
+                MenuHeader(text: agent.displayName, agent: isStartAsk ? nil : AgentKind(agent))
                 if let warning = agent.runsWithoutAsking { warn(warning) }
                 if context.models(agent) == .checking {
                     note(StartContext.checkingTitle)
                 } else {
-                    ForEach(context.modelChoices.filter { $0.agent == agent }, id: \.self) { choice in
+                    ForEach(order.filter { $0.agent == agent }, id: \.self) { choice in
                         row(choice, index: order.firstIndex(of: choice) ?? 0)
                     }
                 }

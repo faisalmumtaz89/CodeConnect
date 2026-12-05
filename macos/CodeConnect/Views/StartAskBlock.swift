@@ -1,15 +1,8 @@
 import CodeConnectKit
 import SwiftUI
 
-/// A session's ask to start sessions (Release 3, 49). In the conversation, as its last row, whole: what Start does
-/// first, the sessions as they will sit in the list, faint under this session on its guide line, each with its title,
-/// model, mode and brief, the title and brief editable. In the reply box's place, the box: typed words answer instead,
-/// Keep in This Session, Start and Stop. The edits are the run's (`RunDrafts.starts`), so both read the same ask, and
-/// they outlive either view. Start works at once. With words typed, Keep becomes Send Instead, which sends them, and
-/// Start keeps no key. In the conversation, an ask that started nothing is its title, greyed, with why where the trail
-/// was; one that started its sessions draws no row (`TimelineBuilder.drawn`). A row's model opens the Start pane's
-/// model menu (31) with its Effort, its mode this session's mode menu (23), each writing the row alone (49b), in the
-/// window's row menu (`RowMenu`): a conversation row would clip them.
+/// The pending start request. Its editable sessions scroll above the answer box, which shares
+/// the run's draft and stays within reach even when a brief takes several screens.
 struct StartAskBlock: View {
     let approval: ApprovalItem
     /// The ask as ccd raised it.
@@ -18,8 +11,8 @@ struct StartAskBlock: View {
     @Environment(Machines.self) private var machines
     @Environment(\.pendingSlot) private var slot
     @Environment(RowMenu.self) private var rowMenu
-    /// The conversation's follow: a row being edited stops it, so its field stays where the reader put it.
-    @Environment(\.conversationTail) private var tail
+    @State private var askHeight: CGFloat = 0
+    @State private var footHeight: CGFloat = 0
     @State private var sending = false
     @FocusState private var wordsFocused: Bool
     /// A row's title or brief being edited: Esc leaves it before it closes the run.
@@ -67,10 +60,19 @@ struct StartAskBlock: View {
 
     var body: some View {
         Group {
-            if slot != nil {
-                if open { foot }
-            } else if open {
-                asked
+            if let slot, open {
+                VStack(spacing: 0) {
+                    ScrollView {
+                        asked
+                            .padding(.horizontal, Theme.size(28))
+                            .padding(.top, Theme.size(14))
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { askHeight = $0 }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: min(askHeight, max(0, slot.maxHeight - footHeight)))
+                    .accessibilityIdentifier("session.pending")
+                    foot.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footHeight = $0 }
+                }
             } else if let line = outcome.flatMap(StartAsk.closedLine) {
                 closed(line)
             }
@@ -104,19 +106,20 @@ struct StartAskBlock: View {
     // MARK: The ask
 
     private var asked: some View {
-        VStack(alignment: .leading, spacing: Theme.size(4)) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Theme.size(8)) {
                 StateIcon(status: .blocked)
                 Text(StartAskWords.heading(ask.rows.count)).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
                 Spacer(minLength: Theme.size(8))
                 Text(StartAskWords.trail(ask.trail)).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fadingLine()
                     .accessibilityIdentifier("\(id).trail")
-                MoreWaiting(count: max(0, (model.shown(for: key)?.pendingApprovals.count ?? 1) - 1))
+                MoreWaiting(count: slot?.more ?? 0)
             }
             .padding(.horizontal, Theme.size(4))
-            .padding(.bottom, Theme.size(6))
+            .padding(.bottom, Theme.size(10))
             HStack(spacing: Theme.size(9)) {
-                StateIcon(status: thisSession?.status ?? .running)
+                StateIcon(status: thisSession.flatMap { $0.status == .blocked ? nil : $0.status } ?? .running,
+                    offline: model.linkHealth.level == .offline)
                 Text(thisSession?.title ?? "").font(Theme.ui(12.5)).foregroundStyle(Theme.text2).fadingLine()
                 Text(StartAskWords.thisSession).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
             }
@@ -128,7 +131,6 @@ struct StartAskBlock: View {
                 }
             }
         }
-        .onChange(of: editing) { _, field in if field != nil { tail?.leave() } }
         // Esc is the field's while one is edited: the window's Esc would close the run.
         .focusedValue(\.composerHoldsEscape, editing != nil ? true : nil)
     }
@@ -147,6 +149,7 @@ struct StartAskBlock: View {
     /// them its brief, whole, exactly as it will be sent.
     private func row(_ index: Int, last: Bool) -> some View {
         let row = ask.rows[index]
+        let briefField = "\(index).brief"
         let chips = session.map {
             StartAsk.chips(row, session: $0, offered: context.modelChoices, raised: raised.rows[index])
         }
@@ -179,18 +182,28 @@ struct StartAskBlock: View {
                 }
             }
             .frame(height: Theme.size(30))
-            TextField("", text: Binding { ask.rows[index].brief } set: { ask.rows[index].brief = $0 }, axis: .vertical)
-                .textFieldStyle(.plain)
+            // Keep the brief's reading measure while its native field takes the keyboard.
+            Text(verbatim: row.brief.isEmpty ? " " : row.brief)
                 .font(Theme.ui(12))
-                .lineSpacing(Theme.size(3))
+                .lineHeight(.exact(points: Theme.size(17.4)))
                 .foregroundStyle(Theme.text3)
-                .disabled(!editable)
-                .focused($editing, equals: "\(index).brief")
-                .onExitCommand { editing = nil }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .opacity(editing == briefField ? 0 : 1)
+                .accessibilityHidden(true)
+                .overlay(alignment: .topLeading) {
+                    TextField("", text: Binding { ask.rows[index].brief } set: { ask.rows[index].brief = $0 }, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(Theme.ui(12))
+                        .foregroundStyle(editing == briefField ? Theme.text3 : .clear)
+                        .disabled(!editable)
+                        .focused($editing, equals: briefField)
+                        .onExitCommand { editing = nil }
+                        .accessibilityLabel(StartAskWords.brief)
+                        .accessibilityIdentifier("\(id).row.\(index).brief")
+                }
                 .padding(.leading, Theme.size(23))
                 .padding(.bottom, Theme.size(8))
-                .accessibilityLabel(StartAskWords.brief)
-                .accessibilityIdentifier("\(id).row.\(index).brief")
         }
         .padding(.leading, Theme.size(28))
         .padding(.trailing, Theme.size(10))
@@ -222,12 +235,16 @@ struct StartAskBlock: View {
                 Text(text == nil ? after : "· \(after)").font(Theme.ui(12))
                     .foregroundStyle(afterChanged ? Theme.text : Theme.text3)
             }
-            if opens != nil { Image(systemName: "chevron.down").font(.system(size: Theme.size(8), weight: .semibold)) }
+            if opens != nil {
+                Image(systemName: "chevron.down").resizable().scaledToFit()
+                    .frame(width: Theme.size(8), height: Theme.size(8)).accessibilityHidden(true)
+            }
         }
         .foregroundStyle(danger ? Theme.red : changed ? Theme.text : Theme.text2)
         .lineLimit(1)
         .fixedSize()
-        .padding(.horizontal, Theme.size(6))
+        .padding(.leading, Theme.size(6))
+        .padding(.trailing, Theme.size(5.5))
         .frame(height: Theme.size(24))
         if let opens {
             let words = [text, after].compactMap { $0 }.joined(separator: " · ")
@@ -253,13 +270,13 @@ struct StartAskBlock: View {
 
     // MARK: A row's menus
 
-    /// `which`'s menu, by its chip in the window's row menu: the model's as wide as the Start pane's, as tall as its
+    /// `which`'s menu, by its chip in the window's row menu: the model's as tall as its
     /// entries up to the `room` the window has beside the chip; longer, it scrolls.
     private func panel(_ which: Chip, session: SessionSummary, room: CGFloat) -> some View {
         let width: CGFloat =
             switch which {
-            case .model: 340
-            case .mode: 240
+            case .model: Theme.size(280)
+            case .mode: Theme.size(240)
             }
         return Group {
             switch which {
@@ -281,6 +298,7 @@ struct StartAskBlock: View {
         let sections = StartModelSections(
             context: context, chosen: { StartAsk.chosen($0, row: row, raised: asRaised, session: session) },
             detail: { StartAsk.sessions($0, session: session) ? StartAskWords.thisSessionsModel : $0.detail },
+            isStartAsk: true,
             id: { "\(id).row.\(index).model.\($0.agent.rawValue).\($0.model ?? "default")" }
         ) { choice in
             ask.rows[index] = StartAsk.choose(choice, row: ask.rows[index], raised: asRaised, session: session)
@@ -300,14 +318,15 @@ struct StartAskBlock: View {
                             rowMenu.close()
                         }
                     ) { effort, chosen in
-                        Text(effort.label).font(Theme.ui(11.5)).fadingLine()
+                        Text(effort.label).font(Theme.ui(11.5)).fixedSize()
                             .foregroundStyle(chosen ? Theme.text : Theme.text2)
-                            .frame(maxWidth: .infinity, minHeight: Theme.size(24))
+                            .padding(.horizontal, Theme.size(4))
+                            .frame(minHeight: Theme.size(22))
                     }
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel("Effort")
-                    .padding(.horizontal, Theme.size(8))
-                    .padding(.bottom, Theme.size(3))
+                    .padding(.horizontal, Theme.size(4))
+                    .padding(.bottom, Theme.size(5))
                 }
             }
         }
@@ -372,6 +391,7 @@ struct StartAskBlock: View {
                 .lineSpacing(InputBoxLayout.lineSpacing)
                 .foregroundStyle(Theme.text)
                 .lineLimit(1...4)
+                .frame(minHeight: Theme.size(22), alignment: .leading)
                 .focused($wordsFocused)
                 .sendsOnReturn { if !typed.isEmpty { send(.text(typed)) } }
                 .onExitCommand { wordsFocused = false }
@@ -388,11 +408,11 @@ struct StartAskBlock: View {
         } trailing: {
             if answerable { answers }
             // Stop, last: it ends the turn without answering.
-            StopTurnButton(model: model, key: key)
+            StopTurnButton(model: model, key: key, besideAnswers: true)
         }
         .padding(.horizontal, Theme.size(28))
         // Where the reply box it stands in for stands.
-        .padding(.top, InputBoxLayout.above - Theme.size(8))
+        .padding(.top, Theme.size(18))
         .padding(.bottom, Theme.size(20))
     }
 

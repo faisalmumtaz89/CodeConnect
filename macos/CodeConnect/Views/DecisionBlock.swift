@@ -174,7 +174,7 @@ struct DecisionBlock: View {
         let to = machines.fleet.first { $0.summary.sessionUID == outgoing.toUID }
         return MessageBox(
             header: MessageWords.to(to?.title) + (to == nil ? " · \(computer(outgoing.computer))" : ""), opens: to?.id,
-            place: to.map { PlaceLine($0, machines: machines) }, text: outgoing.text, id: "\(id).message")
+            place: to.map { PlaceLine($0, machines: machines) }, text: outgoing.text, id: "\(id).message", outgoing: true)
     }
 
     /// The messages a read would hand over, each in its box, oldest first; "No new messages" when none waits.
@@ -214,7 +214,7 @@ struct DecisionBlock: View {
                         .foregroundStyle(actionable ? Theme.text : Theme.text2)
                         .fadingLine()
                     Spacer(minLength: Theme.size(8))
-                    if let cwd = CodexCard.cwd(in: approval.card.toolInput) ?? (slot == nil ? nil : summary?.shownCwd) {
+                    if let cwd = CodexCard.cwd(in: approval.card.toolInput) ?? (slot == nil && step == nil ? nil : summary?.shownCwd) {
                         Text(FleetGroup.worktreePath(cwd) ?? FleetGroup.shellPath(cwd)).font(Theme.mono(11)).foregroundStyle(Theme.text3)
                             .fadingLine(start: true).help(cwd)
                     }
@@ -376,6 +376,7 @@ struct DecisionBlock: View {
                 Image(systemName: showInput ? "chevron.down" : "chevron.right").font(.system(size: Theme.size(9), weight: .semibold))
                     .accessibilityHidden(true)
                 Text("Full tool input").font(Theme.ui(12))
+                    .lineHeight(.exact(points: Theme.size(14.5)))
             }
             .foregroundStyle(Theme.text2)
         }
@@ -587,9 +588,9 @@ struct DecisionBlock: View {
             .textFieldStyle(.plain)
             .font(Theme.ui(15))
             .lineSpacing(InputBoxLayout.lineSpacing)
-            .frame(minHeight: Theme.size(22), alignment: .leading)
             .foregroundStyle(Theme.text)
             .lineLimit(1...4)
+            .frame(minHeight: Theme.size(22), alignment: .leading)
             .focused($reasonFocused)
             // Return sends a Deny only with a reason in it; on an empty field it does nothing.
             .sendsOnReturn { if reasonTyped { send(.text(trimmedReason), from: "reason") } }
@@ -616,7 +617,7 @@ struct DecisionBlock: View {
             .answerKey(reasonTyped ? .return : "d", reasonTyped ? [] : .command, when: keyed)
             if allowForSession {
                 // A grant that outlives this card says yes as Allow does, so it waits as Allow waits; no key.
-                ActionButton(title: CardWords.allowForSession, key: nil, prominent: false, id: "\(id).allowSession") {
+                ActionButton(title: CardWords.allowForSession, key: nil, prominent: false, usesTitleStyle: false, id: "\(id).allowSession") {
                     send(.optionId("acceptForSession"), from: "allowSession")
                 }
                 .disabled(assentBlocked != nil)

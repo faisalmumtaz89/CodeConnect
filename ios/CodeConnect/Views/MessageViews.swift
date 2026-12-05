@@ -281,7 +281,7 @@ struct BriefBox: View {
 }
 
 /// A message this session sent, in the tool-row column: ↗, who it went to and how it stands now, a chevron when that
-/// session is listed, and its words below. The header opens the recipient.
+/// session is listed, and its text under it in grey. A tap opens the session it went to.
 struct SentRow: View {
     let mail: NoticeItem.SentMail
     @Environment(Machines.self) private var machines
@@ -294,40 +294,31 @@ struct SentRow: View {
         let recipient = MessageWords.messageTo(
             title, project: mail.toProject?.displaySafe, computer: addressComputer(mail.toComputer, here: model.machineName))
         let state = " · " + MessageWords.state(mail.state, at: mail.at)
-        // The arrow and the chevron sit on the first line, as a box's caret does.
-        let label = HStack(alignment: .firstTextBaseline, spacing: CC.space.sm) {
-            Image(systemName: "arrow.up.right")
-                .font(.system(size: 12))
-                .foregroundStyle(CC.text.tertiary)
-                .frame(width: TimelineSpine.mark)
-                .accessibilityHidden(true)
-            // The recipient by its short title, as the boxes name a sender, and kept whole: the state goes under
-            // it when one line can't hold both.
-            ViewThatFits(in: .horizontal) {
-                Text(verbatim: recipient + state).lineLimit(1).fixedSize()
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: recipient).ccFade()
-                    Text(verbatim: MessageWords.state(mail.state, at: mail.at))
-                }
-            }
-            .ccType(CC.type.reading)
-            .foregroundStyle(CC.text.secondary)
-            if to != nil {
-                CCIcon("caret-right", size: 12, weight: .semibold)
+        let label = VStack(alignment: .leading, spacing: CC.space.xxs) {
+            // The arrow and the chevron sit on the first line, as a box's caret does.
+            HStack(alignment: .firstTextBaseline, spacing: CC.space.sm) {
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 12))
                     .foregroundStyle(CC.text.tertiary)
+                    .frame(width: TimelineSpine.mark)
                     .accessibilityHidden(true)
-            }
-            Spacer(minLength: 0)
-        }
-        let id = "session.sent.\(mail.messageID)"
-        VStack(alignment: .leading, spacing: CC.space.xxs) {
-            if let to {
-                Button { openSession(to.summary.sessionKey) } label: { label.contentShape(Rectangle()) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(recipient + state)
-                    .accessibilityIdentifier(id)
-            } else {
-                label.accessibilityElement(children: .combine).accessibilityIdentifier(id)
+                // The recipient by its short title, as the boxes name a sender, and kept whole: the state goes under
+                // it when one line can't hold both.
+                ViewThatFits(in: .horizontal) {
+                    Text(verbatim: recipient + state).lineLimit(1).fixedSize()
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(verbatim: recipient).ccFade()
+                        Text(verbatim: MessageWords.state(mail.state, at: mail.at))
+                    }
+                }
+                .ccType(CC.type.reading)
+                .foregroundStyle(CC.text.secondary)
+                if to != nil {
+                    CCIcon("caret-right", size: 12, weight: .semibold)
+                        .foregroundStyle(CC.text.tertiary)
+                        .accessibilityHidden(true)
+                }
+                Spacer(minLength: 0)
             }
             if !mail.text.isEmpty {
                 Prose(text: mail.text.displaySafe)
@@ -335,6 +326,16 @@ struct SentRow: View {
             }
         }
         .padding(.vertical, CC.space.sm)
+        let id = "session.sent.\(mail.messageID)"
+        if let to {
+            Button { openSession(to.summary.sessionKey) } label: { label.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(recipient + state)
+                .accessibilityValue(mail.text.displaySafe)
+                .accessibilityIdentifier(id)
+        } else {
+            label.accessibilityElement(children: .combine).accessibilityIdentifier(id)
+        }
     }
 }
 

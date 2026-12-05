@@ -11,11 +11,12 @@ struct ReplyText: NSViewRepresentable {
     let string: NSAttributedString
     /// The session's folder when it runs on this Mac, where its file links open from; nil leaves only web links.
     let folder: String?
+    var recipient: String?
 
     func makeCoordinator() -> ReplyLinks { ReplyLinks() }
 
-    func makeNSView(context: Context) -> NSTextView {
-        let view = NSTextView(usingTextLayoutManager: false)
+    func makeNSView(context: Context) -> ReplyTextView {
+        let view = ReplyTextView(usingTextLayoutManager: false)
         view.isEditable = false
         view.isSelectable = true
         view.drawsBackground = false
@@ -28,7 +29,9 @@ struct ReplyText: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: NSTextView, context: Context) {
+    func updateNSView(_ view: ReplyTextView, context: Context) {
+        view.recipient = recipient
+        view.openSession = context.environment.openSession
         context.coordinator.folder = folder
         view.linkTextAttributes = [
             .foregroundColor: NSColor(Theme.link), .underlineStyle: NSUnderlineStyle.single.rawValue,
@@ -39,7 +42,7 @@ struct ReplyText: NSViewRepresentable {
     }
 
     /// The text laid out at the width offered, held to the reading measure, by a layout manager of its own.
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ReplyTextView, context: Context) -> CGSize? {
         let width = min(proposal.width ?? Prose.measure, Prose.measure)
         let storage = NSTextStorage(attributedString: string)
         let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
@@ -49,6 +52,41 @@ struct ReplyText: NSViewRepresentable {
         storage.addLayoutManager(layout)
         layout.ensureLayout(for: container)
         return CGSize(width: width, height: layout.usedRect(for: container).height)
+    }
+}
+
+/// The text view takes pointer events inside a receipt's button. A drag still belongs to text selection,
+/// and TextKit keeps its own links. A single click elsewhere follows the receipt.
+final class ReplyTextView: NSTextView {
+    var recipient: String?
+
+    var openSession: OpenSession?
+    private var followedLink = false
+
+    override func clicked(onLink link: Any, at charIndex: Int) {
+        followedLink = true
+        super.clicked(onLink: link, at: charIndex)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let recipient else {
+            super.mouseDown(with: event)
+            return
+        }
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(followReceipt), object: recipient)
+        followedLink = false
+        super.mouseDown(with: event)
+        guard !followedLink, event.clickCount == 1, selectedRange().length == 0,
+            event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty,
+            let up = window?.currentEvent, up.type == .leftMouseUp,
+            bounds.contains(convert(up.locationInWindow, from: nil))
+        else { return }
+        // Leave a second click with TextKit so a double-click can select a word.
+        perform(#selector(followReceipt), with: recipient, afterDelay: NSEvent.doubleClickInterval)
+    }
+
+    @objc private func followReceipt(_ target: String) {
+        if window != nil, recipient == target { openSession?(target) }
     }
 }
 
@@ -62,7 +100,6 @@ extension EnvironmentValues {
 @MainActor
 final class ReplyLinks: NSObject, NSTextViewDelegate {
     var folder: String?
-
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
         guard let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:)) else { return true }
         switch AgentLink.target(url, fileLinks: folder != nil) {

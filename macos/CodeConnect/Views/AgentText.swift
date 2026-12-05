@@ -7,6 +7,8 @@ import SwiftUI
 struct Prose: View {
     let text: String
     let isInterrupted: Bool
+    var textColor: Color = Theme.text
+    var recipient: String?
     var lineHeight: LineHeight = .reply
     /// The session's folder when it runs on this Mac (`replyFolder`): file links open from there.
     @Environment(\.replyFolder) private var folder
@@ -55,8 +57,8 @@ struct Prose: View {
             ForEach(Array(Flow.of(AgentProse.segments(text)).enumerated()), id: \.offset) { _, flow in
                 switch flow {
                 case .words(let segments):
-                    let words = Self.flow(segments, fileLinks: folder != nil, lineHeight: lineHeight)
-                    ReplyText(string: words, folder: folder)
+                    let words = Self.flow(segments, fileLinks: folder != nil, color: textColor, lineHeight: lineHeight)
+                    ReplyText(string: words, folder: folder, recipient: recipient)
                         .frame(maxWidth: Self.measure, alignment: .leading)
                 case .code(let code):
                     CodeBlock(text: code)
@@ -74,7 +76,7 @@ struct Prose: View {
     /// Each paragraph has a full line box, including its last line. Adjacent blocks share the larger margin.
     @MainActor
     static func flow(
-        _ segments: [AgentProse.Segment], fileLinks: Bool, lineHeight: LineHeight = .reply
+        _ segments: [AgentProse.Segment], fileLinks: Bool, color: Color = Theme.text, lineHeight: LineHeight = .reply
     ) -> NSAttributedString {
         let out = NSMutableAttributedString()
         var previousBottom: CGFloat = 0
@@ -106,11 +108,11 @@ struct Prose: View {
             case .prose(let words):
                 let paragraphs = trimmingBlankEdges(words).split(separator: /\n(?:[ \t]*\n)+/)
                 for (index, words) in paragraphs.enumerated() {
-                    add(inline(String(words), size: size, fileLinks: fileLinks), face: font(size),
+                    add(inline(String(words), size: size, fileLinks: fileLinks, color: color), face: font(size),
                         style: NSMutableParagraphStyle(), top: index == 0 ? 0 : 8)
                 }
             case .heading(let words):
-                add(inline(words, size: 14, weight: .semibold, fileLinks: fileLinks), face: font(14, .semibold),
+                add(inline(words, size: 14, weight: .semibold, fileLinks: fileLinks, color: color), face: font(14, .semibold),
                     style: NSMutableParagraphStyle(), top: 4, bottom: 2)
             case .list(let list):
                 for item in list.items {
@@ -118,7 +120,7 @@ struct Prose: View {
                     let marker = item.glyph ?? (item.marker == .task(done: true) ? "☑" : "☐")
                     let line = NSMutableAttributedString(
                         string: marker + "\t", attributes: [.font: font(size), .foregroundColor: NSColor(Theme.text3)])
-                    line.append(inline(item.text, size: size, fileLinks: fileLinks))
+                    line.append(inline(item.text, size: size, fileLinks: fileLinks, color: color))
                     let style = NSMutableParagraphStyle()
                     style.firstLineHeadIndent = indent
                     style.headIndent = indent + Theme.size(18)
@@ -142,7 +144,7 @@ struct Prose: View {
     /// ground, struck text, and links (drawn by the text's `linkTextAttributes`).
     @MainActor
     static func inline(
-        _ words: String, size: CGFloat, weight: NSFont.Weight = .regular, fileLinks: Bool
+        _ words: String, size: CGFloat, weight: NSFont.Weight = .regular, fileLinks: Bool, color: Color
     ) -> NSAttributedString {
         let string = AgentProse.inline(words, fileLinks: fileLinks)
         let out = NSMutableAttributedString()
@@ -156,7 +158,7 @@ struct Prose: View {
             let intent = run.inlinePresentationIntent ?? []
             var face = font(size, intent.contains(.stronglyEmphasized) ? .semibold : weight)
             if intent.contains(.emphasized) { face = NSFontManager.shared.convert(face, toHaveTrait: .italicFontMask) }
-            var attributes: [NSAttributedString.Key: Any] = [.font: face, .foregroundColor: NSColor(Theme.text)]
+            var attributes: [NSAttributedString.Key: Any] = [.font: face, .foregroundColor: NSColor(color)]
             let isCode = intent.contains(.code)
             if isCode != previousWasCode { padEnd() }
             previousWasCode = isCode

@@ -467,6 +467,7 @@ struct ActionButton: View {
     var sizedFor: String? = nil
     /// The small face, for a band's own row (a panel's tabs): 22 pt tall, 11.5 pt words.
     var small = false
+    var usesTitleStyle = true
     /// What a driver finds it by.
     let id: String
     let action: () -> Void
@@ -476,12 +477,12 @@ struct ActionButton: View {
             HStack(spacing: Theme.size(7)) {
                 ZStack {
                     if let sizedFor { Text(sizedFor.titleStyle).font(Theme.ui(small ? 11.5 : 12.5, .medium)).hidden() }
-                    Text(title.titleStyle).font(Theme.ui(small ? 11.5 : 12.5, .medium))
+                    Text(usesTitleStyle ? title.titleStyle : title).font(Theme.ui(small ? 11.5 : 12.5, .medium))
                 }
                 if let key { KeyCap(key, onLight: prominent) }
             }
             .foregroundStyle(prominent ? Theme.onProminent : destructive ? Theme.red : Theme.text)
-            .padding(.horizontal, Theme.size(small ? 8 : 10) + 1)
+            .padding(.horizontal, Theme.size(small ? 9 : 11))
             .frame(height: small ? Theme.size(22) : Theme.size(26))
             .background(prominent ? Theme.prominentFill : Theme.buttonFill, in: RoundedRectangle(cornerRadius: Theme.size(6)))
             .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(prominent ? Color.clear : Theme.buttonBorder))
