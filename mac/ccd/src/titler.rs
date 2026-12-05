@@ -69,35 +69,91 @@ pub(crate) fn prompt(message: &str) -> String {
     )
 }
 
-/// The title in what a writer said: its first line with words, without thinking, quotes, markdown, a "Title:" label
-/// or trailing punctuation; none when that is under 2 or over [`MAX_CHARS`] characters.
-pub(crate) fn sanitize(said: &str) -> Option<String> {
-    let said = match said.rfind("</think>") {
-        Some(end) => &said[end + "</think>".len()..],
-        None => said,
-    };
-    let mut line = said.lines().map(str::trim).find(|line| !line.is_empty())?;
-    while let Some(rest) = line.strip_prefix(['#', '*', '-', '>', ' ']) {
-        if line.starts_with('#') && rest.starts_with(|c: char| c.is_ascii_digit()) {
+const SENTENCE_END: [char; 6] = ['.', ',', ';', ':', '!', '?'];
+
+/// Keep punctuation when the writer copied the final token from the message.
+fn trim_sentence_end<'a>(mut word: &'a str, message: &str) -> &'a str {
+    let name_char = |c: char| c.is_alphanumeric() || c == '_';
+    while let Some(rest) = word.strip_suffix(SENTENCE_END) {
+        if message.match_indices(word).any(|(at, _)| {
+            !message[..at].ends_with(name_char)
+                && !message[at + word.len()..].starts_with(name_char)
+        }) {
             break;
         }
-        line = rest;
+        word = rest;
     }
-    let line = ["Title:", "title:", "TITLE:"]
-        .iter()
-        .find_map(|label| line.strip_prefix(label))
-        .unwrap_or(line);
-    let title: String = line
-        .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '"' | '`' | '*' | '“' | '”'))
-        .collect();
-    let title = title
-        .trim()
-        .trim_matches('\'')
-        .trim_end_matches(['.', ',', ';', ':', '!'])
-        .trim();
+    word
+}
+
+/// A quoted, emphasized or code span starting at a word boundary.
+fn marked_span<'a>(line: &'a str, message: &str) -> Option<(&'a str, &'a str)> {
+    let (open, close) = [
+        ("**", "**"),
+        ("*", "*"),
+        ("`", "`"),
+        ("\"", "\""),
+        ("'", "'"),
+        ("“", "”"),
+    ]
+    .into_iter()
+    .find(|(open, _)| line.starts_with(open))?;
+    let body = &line[open.len()..];
+    for (end, _) in body.match_indices(close) {
+        let tail = &body[end + close.len()..];
+        let after = tail.trim_start_matches(SENTENCE_END);
+        if end > 0 && (after.is_empty() || after.starts_with(char::is_whitespace)) {
+            // A glob can look exactly like Markdown emphasis.
+            if open.starts_with('*')
+                && !body[..end].contains(char::is_whitespace)
+                && message.contains(&line[..line.len() - tail.len()])
+            {
+                return None;
+            }
+            return Some((&body[..end], tail));
+        }
+    }
+    None
+}
+
+/// The writer's first nonempty line after thinking, with title formatting removed.
+fn sanitize(said: &str, message: &str) -> Option<String> {
+    let said = said.rsplit_once("</think>").map_or(said, |(_, rest)| rest);
+    let mut line = said.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let mut title = String::new();
+    while !line.is_empty() {
+        let (word, tail) = line.split_at(line.find(char::is_whitespace).unwrap_or(line.len()));
+        if title.is_empty() {
+            let heading = word.len() <= 6 && word.bytes().all(|c| c == b'#');
+            if heading
+                || matches!(word, "-" | "*" | "+" | ">")
+                || word.eq_ignore_ascii_case("Title:")
+            {
+                line = tail.trim_start();
+                continue;
+            }
+        }
+        let span = marked_span(line, message);
+        let (text, rest) = span.unwrap_or((word, tail));
+        if rest.trim_start_matches(SENTENCE_END).is_empty() {
+            if span.is_none() {
+                title.push_str(trim_sentence_end(word, message));
+            } else if line.starts_with('`') {
+                title.push_str(text);
+            } else {
+                line = text.trim();
+                continue;
+            }
+            break;
+        }
+        title.push_str(text);
+        line = rest.trim_start();
+        title.push_str(&rest[..rest.len() - line.len()]);
+    }
+    title.retain(|c| !c.is_control());
+    let title = title.trim();
     let count = title.chars().count();
-    (2..=MAX_CHARS).contains(&count).then(|| title.to_string())
+    (2..=MAX_CHARS).contains(&count).then(|| title.to_owned())
 }
 
 /// Write the run `uid`'s title from its first message `text`, run on agent `agent`, and when one is written over its
@@ -106,7 +162,10 @@ pub(crate) async fn title(writers: Writers, uid: String, agent: AgentKind, text:
     let Ok(_turn) = AT_ONCE.acquire().await else {
         return;
     };
-    let Some(title) = write(&writers, &uid, &agent, &prompt(&text)).await else {
+    let Some(title) = write(&writers, &uid, &agent, &prompt(&text))
+        .await
+        .and_then(|said| sanitize(&said, &text))
+    else {
         return;
     };
     match writers.db.set_ai_title(uid.clone(), title.clone()).await {
@@ -123,7 +182,7 @@ pub(crate) async fn title(writers: Writers, uid: String, agent: AgentKind, text:
     }
 }
 
-/// A writer's title for `prompt`, the first signed-in writer's that answers; none when it does not read as a title.
+/// The answer to `prompt` from the first available writer.
 async fn write(writers: &Writers, uid: &str, agent: &AgentKind, prompt: &str) -> Option<String> {
     let environment = &writers.environment;
     let root = &writers.root;
@@ -164,7 +223,7 @@ async fn write(writers: &Writers, uid: &str, agent: &AgentKind, prompt: &str) ->
         signed_in = true;
         let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
         if let Some(said) = ask_twice(environment, account.as_ref(), &args, &folder, prompt).await {
-            return sanitize(&said);
+            return Some(said);
         }
     }
     if signed_in {
@@ -344,7 +403,7 @@ async fn own_agent(
         all.push(OsStr::new(prompt));
         all
     };
-    let said = match provider {
+    match provider {
         AcpProvider::QwenCode => {
             ask(
                 environment,
@@ -367,8 +426,7 @@ async fn own_agent(
         }
         AcpProvider::OpenCode => opencode_title(environment, account, &path, folder, prompt).await,
         _ => None,
-    }?;
-    sanitize(&said)
+    }
 }
 
 /// OpenCode keeps a session. Keep its first reported id across the timeout so cleanup runs even on a partial answer.
@@ -484,13 +542,22 @@ mod tests {
                 Some("Build failing on M1 Mac: root cause"),
             ),
             ("`find_user` returns None", Some("find_user returns None")),
+            ("- Title: Fix `*.rs` matching.", Some("Fix *.rs matching")),
+            (
+                "Paths matching src/**/deploy.sh",
+                Some("Paths matching src/**/deploy.sh"),
+            ),
+            ("Read obj[\"name\"]", Some("Read obj[\"name\"]")),
+            ("**Title: Check `deploy.sh`**", Some("Check deploy.sh")),
+            ("Resolve `println!`.", Some("Resolve println!")),
+            ("Export failed!", Some("Export failed")),
             ("Ok", Some("Ok")),
             ("x", None),
             ("", None),
             ("   \n\n", None),
             (&"word ".repeat(20), None),
         ] {
-            assert_eq!(sanitize(said).as_deref(), title, "{said:?}");
+            assert_eq!(sanitize(said, "").as_deref(), title, "{said:?}");
         }
     }
 
@@ -649,6 +716,61 @@ mod tests {
                 }
                 _ => None,
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn stored_and_broadcast_titles_keep_identifier_punctuation() {
+        for (message, answer, expected) in [
+            (
+                "Why does export fail in #412?",
+                "## #412 export failure",
+                "#412 export failure",
+            ),
+            (
+                "Make --dry-run the default",
+                "--dry-run default",
+                "--dry-run default",
+            ),
+            (
+                "Explain the formatting in println!",
+                "println! formatting",
+                "println! formatting",
+            ),
+            (
+                "Explain the formatting in println!",
+                "Formatting with println!",
+                "Formatting with println!",
+            ),
+            (
+                "Fix #412 next_page in deploy.sh",
+                "#412 next_page in deploy.sh",
+                "#412 next_page in deploy.sh",
+            ),
+            (
+                "Trace std::println!(value)",
+                "Trace println!.",
+                "Trace println!",
+            ),
+            (
+                "Why does *bar* match foo?",
+                "Matches for *bar*",
+                "Matches for *bar*",
+            ),
+            ("Check the report!", "Check port!", "Check port"),
+        ] {
+            let mut rig = run_on(AgentKind::Claude);
+            rig.says("claude", answer);
+            title(
+                rig.writers.take().unwrap(),
+                rig.uid.clone(),
+                AgentKind::Claude,
+                message.into(),
+            )
+            .await;
+            let stored = rig.store.run_titles().unwrap()[&rig.uid].clone();
+            assert_eq!(stored, expected, "{answer}");
+            assert_eq!(rig.pushed().as_deref(), Some(expected), "{answer}");
         }
     }
 
