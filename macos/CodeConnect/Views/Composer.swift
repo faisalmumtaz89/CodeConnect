@@ -390,10 +390,10 @@ private struct Composer: View {
             if let slash {
                 SlashPanel(
                     content: slash, lit: min(slashLit, slash.rows.count - 1), light: { slashLit = $0 }, run: runSlash)
-                    .frame(width: Theme.size(420))
+                    .frame(width: min(Theme.size(420), max(0, rowWidth)))
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { slashHeight = $0 }
                     .openPanel()
-                    .offset(y: -(slashHeight + Theme.panelGap))
+                    .offset(x: InputBoxLayout.barInset, y: -(slashHeight + Theme.size(8)))
             }
         }
         // Around the box and its palette: a click outside or Esc closes the palette and keeps the words.
