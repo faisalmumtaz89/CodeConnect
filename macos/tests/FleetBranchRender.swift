@@ -60,7 +60,7 @@ struct FleetBranchRender {
                 let background = ink(8, 410).usingColorSpace(.sRGB)!
                 precondition(dark ? background.redComponent < 0.1 : background.redComponent > 0.8)
                 // Parent at y=128 pt, first child at y=176. The branch meets the child's x=30 pt edge.
-                if ink(28, 323) != ink(32, 323) || ink(64, 378) != ink(64, 382)
+                if ink(28, 323) == ink(32, 323) || ink(64, 378) != ink(64, 382)
                     || ink(32, 410) != ink(8, 410) || ink(40, 378) == ink(40, 382) {
                     failures.append("Guide or card crosses the gutter (dark=\(dark), selected=\(selected))")
                 }

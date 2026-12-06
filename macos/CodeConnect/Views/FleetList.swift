@@ -1461,7 +1461,7 @@ struct FleetLine: View {
                         Path { path in
                             let x = Theme.size(6.5)
                             let y = FleetLine.firstLineMiddle + Theme.size(0.5)
-                            path.move(to: CGPoint(x: x, y: guide.first ? -Theme.size(2) : 0))
+                            path.move(to: CGPoint(x: x, y: guide.first ? -FleetLine.height + FleetLine.firstLineMiddle + Theme.size(3) : 0))
                             path.addLine(to: CGPoint(x: x, y: guide.more ? FleetLine.height + Theme.size(2) : y))
                             path.move(to: CGPoint(x: x, y: y))
                             path.addLine(to: CGPoint(x: FleetLine.nestIndent, y: y))
