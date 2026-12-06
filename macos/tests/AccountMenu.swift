@@ -218,6 +218,18 @@ import Vision
         model.connection.injectForTesting(.accounts(requestID: loginID, book: reply))
         try await Task.sleep(for: .milliseconds(50))
         precondition(committed == row && !window.isVisible)
+        var chosenMethod: String?
+        model.connection.sendStub = { message in
+            if case .addAccount(_, "omp", "", nil, true, let method) = message { chosenMethod = method }
+        }
+        let ompSheet = NSHostingView(rootView: AddAccountSheet(model: model, agent: .omp))
+        window.contentView = ompSheet
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(chosenMethod == nil)
+        precondition(press(ompSheet, "accounts.omp.openai-codex-device"))
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(chosenMethod == "openai-codex-device" && !window.isVisible)
+        print("Choosing the OMP device method sent the matching provider route.")
         print("The browser button, paste field and correlated email completed in the hidden window.")
         print("Removing the last Codex account required confirmation and sent only its ID.")
         precondition(!window.isVisible)

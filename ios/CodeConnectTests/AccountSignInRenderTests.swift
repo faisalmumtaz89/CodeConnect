@@ -21,7 +21,7 @@ final class AccountSignInRenderTests: XCTestCase {
             AppearanceStore.shared.setMode(dark ? .dark : .light)
             #endif
             for narrow in [true, false] {
-                for state in ["starting", "callback", "callback-waiting", "device", "device-waiting", "paste",
+                for state in ["omp-provider", "starting", "callback", "callback-waiting", "device", "device-waiting", "paste",
                               "browser-unavailable", "verifying", "token", "token-refused", "refused", "reconnect-refused"] {
                     try await render(state, narrow: narrow, dark: dark)
                 }
@@ -32,6 +32,7 @@ final class AccountSignInRenderTests: XCTestCase {
 
     private func render(_ state: String, narrow: Bool, dark: Bool) async throws {
         let agent: StartAgent = switch state {
+        case "omp-provider": .omp
         case "token", "token-refused": .copilot
         case "device", "device-waiting": .codex
         case "callback", "callback-waiting", "reconnect-refused": .claude
@@ -53,7 +54,7 @@ final class AccountSignInRenderTests: XCTestCase {
         }
         let form = AccountSignIn(model: model, agent: agent, row: row)
         defer { form.cancel() }
-        if state != "token" {
+        if state != "token", state != "omp-provider" {
             if state == "token-refused" { form.input = "example" }
             form.begin { _ in XCTFail("Unexpected finish while rendering") }
             let id = try XCTUnwrap(request)
@@ -90,7 +91,7 @@ final class AccountSignInRenderTests: XCTestCase {
             }
         }
 
-        let content = AccountSignInContent(signIn: form, submitToken: {}, cancel: {})
+        let content = AccountSignInContent(signIn: form, begin: {}, cancel: {})
         try await capture(content, state: state, narrow: narrow, dark: dark)
     }
 

@@ -15,7 +15,7 @@ struct AddAccountSheet: View {
     }
 
     var body: some View {
-        AccountSignInContent(signIn: signIn, submitToken: begin, cancel: {
+        AccountSignInContent(signIn: signIn, begin: begin, cancel: {
             signIn.cancel()
             dismiss()
         })
@@ -38,7 +38,7 @@ struct AddAccountSheet: View {
 
 struct AccountSignInContent: View {
     @Bindable var signIn: AccountSignIn
-    let submitToken: () -> Void
+    let begin: () -> Void
     let cancel: () -> Void
     @Environment(\.openURL) private var openURL
 
@@ -70,6 +70,21 @@ struct AccountSignInContent: View {
                     .font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
             }
             switch signIn.phase {
+            case .ompProvider:
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Choose a provider").font(.subheadline)
+                    ForEach(AccountSignIn.OmpMethod.allCases, id: \.self) { method in
+                        let id = "accounts.omp." + method.rawValue
+                        #if os(macOS)
+                        ActionButton(title: method.title, key: nil, prominent: false, usesTitleStyle: false, id: id) {
+                            choose(method)
+                        }
+                        #else
+                        Button(method.title) { choose(method) }
+                            .buttonStyle(.bordered).accessibilityIdentifier(id)
+                        #endif
+                    }
+                }
             case .starting:
                 progress("Starting sign-in")
             case .token(let problem):
@@ -78,7 +93,7 @@ struct AccountSignInContent: View {
                     SecureField("GitHub token", text: $signIn.input)
                         .textFieldStyle(.roundedBorder).accessibilityLabel("GitHub token")
                         .accessibilityIdentifier("accounts.add.token")
-                        .onSubmit { submitToken() }
+                        .onSubmit { begin() }
                     if let problem { refusal(problem) }
                 }
             case let .browser(link, needsCode, hint, userCode):
@@ -125,7 +140,7 @@ struct AccountSignInContent: View {
                 #endif
                 switch signIn.phase {
                 case .token:
-                    submit("Sign in", action: submitToken)
+                    submit("Sign in", action: begin)
                 case .browser(_, true, _, _):
                     submit("Verify", action: signIn.submitCode)
                 default: EmptyView()
@@ -133,6 +148,11 @@ struct AccountSignInContent: View {
             }
             .padding(.horizontal, 24).padding(.vertical, 12)
         }
+    }
+
+    private func choose(_ method: AccountSignIn.OmpMethod) {
+        signIn.chooseOmpMethod(method)
+        begin()
     }
 
     private func refusal(_ message: String) -> some View {

@@ -120,6 +120,33 @@ final class AccountSignInTests: XCTestCase {
         XCTAssertEqual(host.model.accountBook, verified)
     }
 
+    func testOmpStartsWithTheChosenProviderAndReconnectsUsingItsVerifiedBinding() async throws {
+        for (method, backend) in [(AccountSignIn.OmpMethod.codexDevice, "openai-codex"), (.anthropic, "anthropic")] {
+            let host = Host()
+            let form = AccountSignIn(model: host.model, agent: .omp, row: nil)
+            host.begin(form)
+            XCTAssertEqual(form.phase, .ompProvider)
+            XCTAssertTrue(host.sent.isEmpty)
+            form.chooseOmpMethod(method)
+            host.begin(form)
+            guard case .addAccount(_, "omp", "", nil, true, method.rawValue) = host.sent.first else {
+                return XCTFail("Expected the selected OMP method")
+            }
+            form.cancel()
+
+            let reconnect = Host()
+            let row = try JSONDecoder().decode(AgentAccount.self, from: Data(
+                #"{"id":"existing","agent":"omp","label":"","provider_id":"\#(backend):subject"}"#.utf8))
+            let renewal = AccountSignIn(model: reconnect.model, agent: .omp, row: row)
+            XCTAssertEqual(renewal.phase, .starting)
+            reconnect.begin(renewal)
+            guard case .signInAccount(_, "existing", nil, true, method.rawValue) = reconnect.sent.first else {
+                return XCTFail("Expected the existing provider for reconnect")
+            }
+            renewal.cancel()
+        }
+    }
+
     func testDeviceCodeStaysReadOnlyAndAnotherConnectionCannotAdvanceTheSheet() async throws {
         let host = Host()
         let other = Host()

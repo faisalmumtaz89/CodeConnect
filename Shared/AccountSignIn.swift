@@ -5,12 +5,25 @@ import Observation
 @MainActor @Observable
 final class AccountSignIn {
     enum Phase: Equatable {
-        case starting, verifying
+        case starting, verifying, ompProvider
         case token(problem: String?)
         case browser(link: URL, needsCode: Bool, hint: String, userCode: String?)
         case refused(String)
     }
 
+    enum OmpMethod: String, CaseIterable {
+        case codexDevice = "openai-codex-device"
+        case anthropic
+
+        var title: String {
+            switch self {
+            case .codexDevice: "ChatGPT Plus/Pro (Codex, headless/device)"
+            case .anthropic: "Anthropic (Claude Pro/Max)"
+            }
+        }
+    }
+
+    private var ompMethod: OmpMethod?
     let agent: StartAgent
     let row: AgentAccount?
     private let model: AppModel
@@ -25,6 +38,19 @@ final class AccountSignIn {
         self.agent = agent
         self.row = row
         phase = agent == .copilot ? .token(problem: nil) : .starting
+        if agent == .omp, model.connection.profile.protocolMinor >= 84 {
+            switch row?.providerID?.split(separator: ":", maxSplits: 1).first {
+            case "openai-codex": ompMethod = .codexDevice
+            case "anthropic": ompMethod = .anthropic
+            default: phase = .ompProvider
+            }
+        }
+    }
+
+    func chooseOmpMethod(_ method: OmpMethod) {
+        guard phase == .ompProvider else { return }
+        ompMethod = method
+        phase = .starting
     }
 
     var canSubmit: Bool {
@@ -66,8 +92,8 @@ final class AccountSignIn {
             return
         }
 
-        let login = row.map { connection.reconnectAccountLogin(accountID: $0.id, token: token) }
-            ?? connection.startAccountLogin(agent: agent, label: "", token: token)
+        let login = row.map { connection.reconnectAccountLogin(accountID: $0.id, method: ompMethod?.rawValue, token: token) }
+            ?? connection.startAccountLogin(agent: agent, label: "", method: ompMethod?.rawValue, token: token)
         requestID = login.requestID
         waiter = Task {
             do {
