@@ -66,7 +66,24 @@ import SwiftUI
         precondition(press(host, key + ".more") || press(window, key + ".more"), "Work inspector menu must open")
         precondition(menu.shown?.items.map(\.title) == actions)
         precondition(menu.shown?.items.map(\.enabled) == [true, false, true])
+        menu.close()
+        model.connection.simulateCapabilitiesForTesting(Capabilities(canApproveReliably: true, sendText: true),
+                                                        minor: Wire.accountSettingsMinor)
+        var reconnected: String?
+        model.connection.sendStub = { message in
+            if case .signInAccount(_, let id) = message { reconnected = id }
+            throw ConnectionError.notConnected
+        }
+        let changed = "settings.accounts.claude.changed"
+        precondition(press(host, changed + ".reconnect") || press(window, changed + ".reconnect"),
+                     "A changed sign-in must offer Sign in again on its row.")
+        try? await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded()
+        precondition(press(host, changed + ".more") || press(window, changed + ".more"),
+                     "Reconnecting must select the changed account.")
+        precondition(reconnected == "changed", "Sign in again must reconnect the row that was pressed.")
         precondition(!window.isVisible)
+        print("The inline button sent SignInAccount for the changed row.")
         print("Work's secondary click and inspector menu both expose Move up, Move down (disabled), and Remove account.")
     }
 }

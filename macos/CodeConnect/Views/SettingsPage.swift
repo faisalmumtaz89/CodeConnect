@@ -1530,7 +1530,7 @@ struct AccountInspectorPage: View {
                     }
                     .buttonStyle(.hover(radius: Theme.size(6), id: choice.key))
                     .accessibilityIdentifier(choice.key)
-                    if signedOut {
+                    if signedOut || account?.reconnectRequired == true {
                         Button {
                             selection = choice
                             Task {
