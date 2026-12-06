@@ -1051,6 +1051,7 @@ struct SessionDetailView: View {
                     barTitle.frame(maxWidth: .infinity, alignment: .leading)
                     changesButton
                 }
+                .padding(.leading, CC.space.sm)
                 .frame(width: barWidth.map { max(0, $0 - 2 * (CC.space.lg + CC.size.hitTarget)) })
             }
             ToolbarItem(placement: .topBarTrailing) { moreMenu }
@@ -1206,7 +1207,7 @@ struct SessionDetailView: View {
             ViewThatFits(in: .horizontal) {
                 barPlace(branch: branch, computer: computer).fixedSize()
                 barPlace(branch: nil, computer: computer).fixedSize()
-                barPlace(branch: nil, computer: computer)
+                barPlace(branch: nil, computer: computer, compact: true)
             }
             .ccType(CC.type.footnote)
             .foregroundStyle(CC.text.secondary)
@@ -1223,15 +1224,15 @@ struct SessionDetailView: View {
         .accessibilityIdentifier("session-title")
     }
 
-    private func barPlace(branch: String?, computer: String?) -> some View {
-        HStack(spacing: 4) {
+    private func barPlace(branch: String?, computer: String?, compact: Bool = false) -> some View {
+        HStack(spacing: compact ? 2 : 4) {
             Text(verbatim: project).ccFade()
             if let branch {
                 Text(verbatim: "›").foregroundStyle(CC.text.tertiary)
                 Text(verbatim: branch).font(.system(size: 11.5, design: .monospaced))
             }
             if let computer {
-                Text(verbatim: "·").foregroundStyle(CC.text.tertiary)
+                if !compact { Text(verbatim: "·").foregroundStyle(CC.text.tertiary) }
                 Image(systemName: model.machineOS == "linux" ? "server.rack" : "desktopcomputer")
                     .font(.system(size: 10)).accessibilityHidden(true)
                 Text(verbatim: computer).ccFade()

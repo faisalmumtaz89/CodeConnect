@@ -200,6 +200,14 @@ extension ConversationLayoutUITests {
     private func assertProjectInSubtitle(size: String) throws {
         let app = open("fx-7", size: size)
         let title = app.navigationBars.descendants(matching: .any)["session-title"].firstMatch
+        let back = app.buttons["nav-back"]
+        XCTAssertTrue(back.exists && title.exists)
+        let gap = title.frame.minX - back.frame.maxX
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "Session header with \(gap) pt back-button gap"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertGreaterThanOrEqual(gap, 8, "space between the back target and the title")
         let request = VNRecognizeTextRequest()
         request.recognitionLanguages = ["en-US"]
         request.usesLanguageCorrection = false
