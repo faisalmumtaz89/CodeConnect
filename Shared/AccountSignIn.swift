@@ -101,7 +101,7 @@ final class AccountSignIn {
                     guard requestID == login.requestID else { return }
                     switch event {
                     case .started(let link, let needsCode, let hint, let userCode):
-                        guard phase == .starting else { continue }
+                        guard phase == .starting || (phase == .verifying && needsCode) else { continue }
                         phase = .browser(link: link, needsCode: needsCode, hint: hint, userCode: userCode)
                     case .finished(let id, let book):
                         input = ""

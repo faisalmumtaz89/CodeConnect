@@ -21,7 +21,7 @@ final class AccountSignInRenderTests: XCTestCase {
             AppearanceStore.shared.setMode(dark ? .dark : .light)
             #endif
             for narrow in [true, false] {
-                for state in ["omp-provider", "starting", "callback", "callback-waiting", "device", "device-waiting", "paste",
+                for state in ["omp-provider", "starting", "callback", "callback-waiting", "device", "device-waiting", "paste", "paste-retry",
                               "browser-unavailable", "verifying", "token", "token-refused", "refused", "reconnect-refused"] {
                     try await render(state, narrow: narrow, dark: dark)
                 }
@@ -66,7 +66,7 @@ final class AccountSignInRenderTests: XCTestCase {
             case "device", "device-waiting":
                 model.connection.injectForTesting(.accountLoginStarted(requestID: id, link: page, needsCode: false,
                                                                       hint: "Enter this code on the website.", userCode: "ABCD-EFGH"))
-            case "paste", "browser-unavailable", "verifying":
+            case "paste", "paste-retry", "browser-unavailable", "verifying":
                 model.connection.injectForTesting(.accountLoginStarted(requestID: id, link: page, needsCode: true,
                                                                       hint: "After signing in, copy the final page address.", userCode: nil))
             case "token-refused":
@@ -84,10 +84,19 @@ final class AccountSignInRenderTests: XCTestCase {
             }
             if state.hasSuffix("-waiting") { form.pageOpened = true }
             if state == "browser-unavailable" { form.pageOpened = false }
-            if state == "verifying" {
+            if state == "verifying" || state == "paste-retry" {
                 form.input = "example"
                 form.submitCode()
                 XCTAssertEqual(form.phase, .verifying)
+                if state == "paste-retry" {
+                    let message = "This URL belongs to another sign-in."
+                    model.connection.injectForTesting(.accountLoginStarted(requestID: id, link: page, needsCode: true,
+                                                                          hint: message, userCode: nil))
+                    for _ in 0..<100 where form.phase == .verifying { try await Task.sleep(for: .milliseconds(5)) }
+                    XCTAssertEqual(form.phase, .browser(link: page, needsCode: true, hint: message, userCode: nil))
+                    XCTAssertEqual(form.input, "")
+                    XCTAssertFalse(form.canSubmit)
+                }
             }
         }
 
@@ -99,7 +108,7 @@ final class AccountSignInRenderTests: XCTestCase {
         let model = AppModel()
         model.connection.simulateCapabilitiesForTesting(Capabilities(), minor: 84)
         let row = try JSONDecoder().decode(AgentAccount.self, from: Data(
-            #"{"id":"new","agent":"claude","label":"","email":"person@example.test","signed_in":true}"#.utf8))
+            #"{"id":"new","agent":"claude","label":"","email":"person@example.test","provider_id":"subject","signed_in":true}"#.utf8))
         let book = AccountBook(accounts: [row], active: [], signedInAccountID: row.id)
         model.connection.sendStub = { [weak model] message in
             guard case .addAccount(let id, _, _, _, true, _) = message else { return }

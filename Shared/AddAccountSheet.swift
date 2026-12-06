@@ -101,7 +101,6 @@ struct AccountSignInContent: View {
                     openURL(link) { signIn.pageOpened = $0 }
                 }
                 if signIn.pageOpened == false { Text("The sign-in page could not open.").foregroundStyle(.red) }
-                if !hint.isEmpty { Text(hint).font(.subheadline).fixedSize(horizontal: false, vertical: true) }
                 if needsCode {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Paste the code or the page address").font(.subheadline)
@@ -109,8 +108,13 @@ struct AccountSignInContent: View {
                             .textFieldStyle(.roundedBorder).accessibilityLabel("Paste the code or the page address")
                             .accessibilityIdentifier("accounts.login.code")
                             .onSubmit { signIn.submitCode() }
+                        if !hint.isEmpty, hint != "After signing in, copy the final page address.",
+                           hint != "After signing in, paste the code or final page URL here." {
+                            Text(hint).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 } else {
+                    if !hint.isEmpty { Text(hint).font(.subheadline).fixedSize(horizontal: false, vertical: true) }
                     if let userCode {
                         Text(userCode).font(.title3.monospaced().weight(.semibold))
                             .textSelection(.enabled).accessibilityIdentifier("accounts.login.deviceCode")

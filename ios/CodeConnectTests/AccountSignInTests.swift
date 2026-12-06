@@ -51,7 +51,7 @@ final class AccountSignInTests: XCTestCase {
 
     private func book(_ agent: StartAgent, id: String = "verified") throws -> AccountBook {
         let row = try JSONDecoder().decode(AgentAccount.self, from: Data(
-            #"{"id":"\#(id)","agent":"\#(agent.rawValue)","label":"","email":"person@example.test","signed_in":true}"#.utf8))
+            #"{"id":"\#(id)","agent":"\#(agent.rawValue)","label":"","email":"person@example.test","provider_id":"subject","signed_in":true}"#.utf8))
         return AccountBook(accounts: [row], active: [], signedInAccountID: id)
     }
 
@@ -194,6 +194,44 @@ final class AccountSignInTests: XCTestCase {
         XCTAssertFalse(host.finished)
         host.receive(.accounts(requestID: id, book: try book(.antigravity)))
         try await wait { host.finished }
+    }
+
+    func testARejectedPasteCanBeCorrectedOnTheSameRequest() async throws {
+        let host = Host()
+        let form = AccountSignIn(model: host.model, agent: .antigravity, row: nil)
+        host.begin(form)
+        let id = try XCTUnwrap(host.id)
+        host.receive(.accountLoginStarted(requestID: id, link: page, needsCode: true, hint: "", userCode: nil))
+        try await wait { form.phase != .starting }
+        form.input = "wrong-code"
+        form.submitCode()
+        try await wait { host.sent.count == 2 }
+        guard case .submitAccountLoginCode(id, "wrong-code") = host.sent.last else {
+            return XCTFail("Expected the first paste on the open request")
+        }
+
+        let message = "This URL belongs to another sign-in."
+        host.receive(.accountLoginStarted(requestID: id, link: page, needsCode: false, hint: "", userCode: nil))
+        host.receive(.accountLoginStarted(requestID: "other", link: page, needsCode: true, hint: message, userCode: nil))
+        host.receive(.accountLoginStarted(requestID: id, link: page, needsCode: true, hint: message, userCode: nil))
+        try await wait { form.phase != .verifying }
+        XCTAssertEqual(form.phase, .browser(link: page, needsCode: true, hint: message, userCode: nil))
+        XCTAssertEqual(form.input, "")
+        XCTAssertFalse(form.canSubmit)
+        XCTAssertFalse(host.finished)
+
+        form.input = "corrected-code"
+        XCTAssertTrue(form.canSubmit)
+        form.submitCode()
+        XCTAssertEqual(form.phase, .verifying)
+        try await wait { host.sent.count == 3 }
+        guard case .submitAccountLoginCode(id, "corrected-code") = host.sent.last else {
+            return XCTFail("Expected the correction on the original request")
+        }
+        let verified = try book(.antigravity)
+        host.receive(.accounts(requestID: id, book: verified))
+        try await wait { host.finished }
+        XCTAssertEqual(host.added, verified.accounts.first)
     }
 
     func testCopilotWaitsForATokenAndCanFinishWithoutOpeningABrowser() async throws {
