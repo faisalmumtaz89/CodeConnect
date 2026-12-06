@@ -500,7 +500,10 @@ public enum AgentProse {
         for run in parsed.runs {
             var piece = AttributedString(String(parsed[run.range].characters).displaySafe)
             piece.setAttributes(run.attributes)
-            if let link = run.link, AgentLink.target(link, fileLinks: fileLinks) == nil { piece.link = nil }
+            if let link = run[AttributeScopes.FoundationAttributes.LinkAttribute.self],
+               AgentLink.target(link, fileLinks: fileLinks) == nil {
+                piece[AttributeScopes.FoundationAttributes.LinkAttribute.self] = nil
+            }
             shown += piece
         }
         return shown
