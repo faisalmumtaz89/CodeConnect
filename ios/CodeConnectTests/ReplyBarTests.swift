@@ -36,7 +36,7 @@ final class ReplyBarTests: XCTestCase {
     private func book(changing label: String? = nil, _ change: (inout [String: JSONValue]) -> Void = { _ in })
         throws -> AccountBook
     {
-        var frame = try XCTUnwrap(try repo("fixtures/accounts/accounts-answer-then-push-wire.json")[15]?.objectValue)
+        var frame = try XCTUnwrap(try repo("fixtures/accounts/accounts-answer-then-push-wire.json").arrayValue?.last?.objectValue)
         if let label {
             var rows = try XCTUnwrap(frame["accounts"]?.arrayValue)
             let index = try XCTUnwrap(rows.firstIndex { $0["label"]?.stringValue == label })
@@ -48,7 +48,7 @@ final class ReplyBarTests: XCTestCase {
             frame["accounts"] = .array(rows)
         }
         guard case .accounts(_, let book) = try decode(ServerMessage.self, .object(frame)) else {
-            throw XCTSkip("frame 15 is not an accounts frame")
+            throw XCTSkip("the final listing is not an accounts frame")
         }
         return book
     }

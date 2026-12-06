@@ -11,7 +11,6 @@ final class SwitchedRunUITests: XCTestCase {
     private static let codex = "01M89T5Z50QTD00VMHHYNBVR4C"
     private static let failed = "01M89T5Z4ZAC3JWB35FH06S29P"
     private static let ended = "01M89G4WF8XNPTVJRGNRVE69DY"
-    private static let planLacksModel = "01M89T5Z51SXVEP19X4QRKVKFK"
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -98,7 +97,10 @@ final class SwitchedRunUITests: XCTestCase {
     }
 
     func testAMoveOntoAPlanWithoutTheModelNamesTheModelItIsNowOn() {
-        let app = open("relaunch-plan-default-codex", session: Self.planLacksModel)
+        let app = open("relaunch-plan-default-codex")
+        let session = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-'")).firstMatch
+        XCTAssertTrue(session.waitForExistence(timeout: 25), "the recorded session")
+        session.tap()
         let row = texts(app, beginningWith: "Now on")
         XCTAssertTrue(row.firstMatch.waitForExistence(timeout: 25), "the model-changed row")
         XCTAssertEqual(rows(app, beginningWith: "Now on"), 1, "one row")

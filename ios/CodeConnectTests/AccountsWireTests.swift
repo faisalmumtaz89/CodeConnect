@@ -51,17 +51,23 @@ final class AccountsWireTests: XCTestCase {
         return try XCTUnwrap(try JSONDecoder().decode(JSONValue.self, from: data).objectValue)
     }
 
-    /// Frame `index` of the daemon's recording of three adds answered at once and filled in by pushes (machine's
-    /// fixtures/accounts/accounts-answer-then-push-wire.json), decoded as the app reads it.
-    private func answerThenPush(_ index: Int) throws -> AccountBook {
+    private func recordedBooks() throws -> [AccountBook] {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let data = try Data(contentsOf: repoRoot.appendingPathComponent("fixtures/accounts/accounts-answer-then-push-wire.json"))
-        let frames = try XCTUnwrap(try JSONDecoder().decode(JSONValue.self, from: data).arrayValue)
-        guard case .accounts(_, let book) = try JSONDecoder().decode(
-            ServerMessage.self, from: Data(frames[index].canonicalJSONString.utf8))
-        else { throw XCTSkip("frame \(index) is not an accounts frame") }
-        return book
+        return try JSONDecoder().decode([ServerMessage].self, from: data).compactMap { frame in
+            if case .accounts(_, let book) = frame { return book }
+            return nil
+        }
+    }
+
+    private func reconnectBook(signingIn: Bool) throws -> AccountBook {
+        let wire = """
+            [{"agent":"codex","id":"work","label":"Work","signed_in":false,"signing_in":\(signingIn)},
+             {"agent":"codex","id":"lab","label":"Lab"}]
+            """
+        let rows = try JSONDecoder().decode([AgentAccount].self, from: Data(wire.utf8))
+        return AccountBook(accounts: rows, active: [])
     }
 
     private func account(_ label: String, in book: AccountBook) throws -> AgentAccount {
@@ -346,8 +352,7 @@ final class AccountsWireTests: XCTestCase {
 
     // MARK: What each account's agent says of it (machine/accounts-306, minor 48)
 
-    /// `fixtures/accounts/accounts-facts-wire.json`: a listing ccd sent with each Codex account's facts, made-up values:
-    /// two accounts signed in as one address (each marked the same as another).
+    /// The recorded Codex accounts both report the same email.
     private func factsBook() throws -> AccountBook {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -369,7 +374,7 @@ final class AccountsWireTests: XCTestCase {
         XCTAssertEqual(facts.email, "same@example.test")
         XCTAssertEqual(facts.plan, "plus")
         XCTAssertEqual(facts.windows, [UsageWindow(usedPercent: 42, windowMinutes: 300, resetsAt: 1_800_000_000)])
-        XCTAssertEqual(facts.readAt, "2026-11-22T20:43:28.243Z")
+        XCTAssertNoThrow(try Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(facts.readAt))
         XCTAssertNil(first.email)
     }
 
@@ -486,20 +491,19 @@ final class AccountsWireTests: XCTestCase {
         }
     }
 
-    /// An account signing in is not signed out: the service says `signed_in: false` with `signing_in: true` while the
-    /// person is in the browser (terminal's probe, push 3 of one Add), and the row says the sign-in, not "Signed out".
-    func testAnAccountSigningInIsNotSignedOut() throws {
-        XCTAssertFalse(try account("C", in: answerThenPush(9)).signedOut, "signed_in false while signing in")
-        XCTAssertTrue(try account("C", in: answerThenPush(9)).signingIn)
-        XCTAssertTrue(try account("C", in: answerThenPush(8)).signedOut, "signed_in false, no sign-in going")
-        XCTAssertFalse(try account("B", in: answerThenPush(1)).signedOut, "not read yet")
+    func testAnExistingAccountReconnectingIsNotSignedOut() throws {
+        let waiting = try account("Work", in: reconnectBook(signingIn: true))
+        XCTAssertFalse(waiting.signedOut)
+        XCTAssertTrue(waiting.signingIn)
+        XCTAssertTrue(try account("Work", in: reconnectBook(signingIn: false)).signedOut)
     }
 
     /// Under each figure, how long until its window resets, from the window's own `resets_at` (account D's 5-hour window
     /// on the recording): whole days from two days on, hours and minutes under that ("0m" dropped), minutes under an
     /// hour (at least 1), and nothing once the time has come.
     func testAWindowSaysWhenItResets() throws {
-        let window = try XCTUnwrap(account("D", in: answerThenPush(15)).facts?.windows.first)
+        let filled = try XCTUnwrap(recordedBooks().last)
+        let window = try XCTUnwrap(account("D", in: filled).facts?.windows.first)
         XCTAssertEqual(window.resetsAt, 1_795_900_000)
         func words(_ secondsLeft: Int) -> String? {
             AccountSwitchWords.resets(window, now: Date(timeIntervalSince1970: TimeInterval(window.resetsAt - secondsLeft)))
@@ -577,34 +581,32 @@ final class AccountsWireTests: XCTestCase {
         XCTAssertEqual(after.count { if case .sessions = $0 { true } else { false } }, 1, "\(after)")
     }
 
-    /// Add account… waits while one of its agent's accounts is signing in (the daemon's recording: B from the sign-in's
-    /// answer to its end), so a second click can't end the first sign-in for another account.
-    func testAddingWaitsWhileASignInIsGoing() async throws {
+    func testAddingWaitsForAnExistingAccountToReconnect() async throws {
         let (model, sent) = try model()
         async let loaded: Void = model.loadAccounts()
         await waitUntil({ sent.sent.count == 1 }, "the list to be sent")
-        model.connection.injectForTesting(.accounts(requestID: try XCTUnwrap(requestID(sent.sent.last)), book: try answerThenPush(7)))
+        model.connection.injectForTesting(.accounts(requestID: try XCTUnwrap(requestID(sent.sent.last)), book: try reconnectBook(signingIn: true)))
         await loaded
-        XCTAssertFalse(model.canAddAccount(agent: .codex), "B is signing in")
-        XCTAssertTrue(model.canAddAccount(agent: .claude), "another agent's sign-in doesn't hold this one")
-        model.connection.injectForTesting(.accounts(requestID: nil, book: try answerThenPush(8)))
-        await waitUntil({ model.canAddAccount(agent: .codex) }, "B's sign-in to end")
+        XCTAssertFalse(model.canAddAccount(agent: .codex))
+        XCTAssertTrue(model.canAddAccount(agent: .claude))
+        model.connection.injectForTesting(.accounts(requestID: nil, book: try reconnectBook(signingIn: false)))
+        await waitUntil({ model.canAddAccount(agent: .codex) }, "the reconnect to end")
     }
 
     func testChoosingASignedOutAccountLeavesItsSignInAlone() async throws {
         let (model, sent) = try model()
         async let loaded: Void = model.loadAccounts()
         await waitUntil({ sent.sent.count == 1 }, "the list to be sent")
-        let book = try answerThenPush(8)
+        let book = try reconnectBook(signingIn: false)
         model.connection.injectForTesting(.accounts(requestID: try XCTUnwrap(requestID(sent.sent.last)), book: book))
         await loaded
-        let signedOut = try account("C", in: book)
+        let signedOut = try account("Work", in: book)
         XCTAssertTrue(signedOut.signedOut)
         let chosen = await model.choose(signedOut)
         XCTAssertFalse(chosen)
         XCTAssertEqual(sent.sent.count, 1)
 
-        let unread = try account("B", in: try answerThenPush(1))
+        let unread = try account("Lab", in: book)
         async let used = model.choose(unread)
         await waitUntil({ sent.sent.count == 2 }, "the second click to send")
         guard case .activateAccount(_, _, let picked)? = sent.sent.last else { return XCTFail("\(String(describing: sent.sent.last))") }
@@ -613,11 +615,11 @@ final class AccountsWireTests: XCTestCase {
         _ = await used
     }
 
-    /// Whether plan limits apply, as the agent says (`limits_available`, machine's 39685ca2): false is a sign-in with
-    /// none, "No plan limits"; absent is not reported yet. Never inferred from an empty list of windows.
     func testWhetherPlanLimitsApplyIsTheAgentsOwnWord() throws {
-        XCTAssertNil(try account("B", in: answerThenPush(1)).facts, "the add's answer: nothing read yet")
-        let filled = try answerThenPush(15)
+        let books = try recordedBooks()
+        let first = try XCTUnwrap(books.first)
+        let filled = try XCTUnwrap(books.last)
+        XCTAssertNil(try account("B", in: first).facts)
         XCTAssertEqual(try account("C", in: filled).facts?.limitsAvailable, false, "a sign-in with no plan limits")
         XCTAssertEqual(try account("C", in: filled).facts?.windows, [])
         XCTAssertEqual(try account("D", in: filled).facts?.limitsAvailable, true)

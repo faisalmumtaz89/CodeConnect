@@ -863,11 +863,9 @@ enum RenderCatalog {
         RenderScenario(
             name: "switch-model-unavailable-session",
             purpose: "a Codex run moved onto a plan without its model: one quiet row names the model it is now on",
-            arguments: [
-                "-CC_SWITCH", "relaunch-plan-default-codex",
-                "-CC_DEEPLINK", "codeconnect://session/01M89T5Z51SXVEP19X4QRKVKFK",
-            ],
+            arguments: ["-CC_SWITCH", "relaunch-plan-default-codex"],
             reach: { app, driver in
+                try driver.openFirstSession(app)
                 try driver.requireExists(driver.text(containing: "Now on", in: app), "the model-changed row")
             }),
         RenderScenario(
