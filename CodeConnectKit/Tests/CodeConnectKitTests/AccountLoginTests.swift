@@ -1,0 +1,46 @@
+import XCTest
+@testable import CodeConnectKit
+
+final class AccountLoginTests: XCTestCase {
+    @MainActor
+    func testOnlyTheStartingRequestCanFinishTheLogin() async throws {
+        let connection = DaemonConnection()
+        connection.simulateCapabilitiesForTesting(Capabilities(), minor: 84)
+        var sent: [ClientMessage] = []
+        connection.sendStub = { sent.append($0) }
+        let login = connection.startAccountLogin(agent: .antigravity, label: "")
+        let id = login.requestID
+        func receive(_ json: String) throws {
+            connection.injectForTesting(try JSONDecoder().decode(ServerMessage.self, from: Data(json.utf8)))
+        }
+        try receive(#"{"type":"accounts","accounts":[],"active":[]}"#)
+        try receive(#"{"type":"account_login_started","request_id":"\#(id)","link":"https://example.test/login","needs_code":true,"hint":"Paste the code."}"#)
+        var events = login.events.makeAsyncIterator()
+        guard case .started(_, true, _, nil) = try await events.next() else { return XCTFail("missing link") }
+        try await connection.submitAccountLoginCode("test", requestID: id)
+        try receive(#"{"type":"accounts","request_id":"\#(id)","signed_in_account_id":"new","accounts":[{"id":"new","agent":"antigravity","label":""}],"active":[]}"#)
+        guard case .finished("new", _) = try await events.next() else { return XCTFail("missing row") }
+        let end = try await events.next()
+        XCTAssertNil(end)
+        XCTAssertEqual(sent.count, 2)
+    }
+
+    @MainActor
+    func testCancelBeforeTheFirstLinkReceivesTheCorrelatedRefusal() async throws {
+        let connection = DaemonConnection()
+        connection.simulateCapabilitiesForTesting(Capabilities(), minor: 84)
+        var sent: [ClientMessage] = []
+        connection.sendStub = { sent.append($0) }
+        let login = connection.reconnectAccountLogin(accountID: "existing")
+        try await connection.cancelAccountLogin(requestID: login.requestID)
+        guard case .cancelAccountLogin(login.requestID) = sent.last else { return XCTFail("missing cancel") }
+        connection.injectForTesting(.accountsRefused(requestID: login.requestID, code: "login_cancelled", message: "Sign-in cancelled."))
+        var iterator = login.events.makeAsyncIterator()
+        do {
+            _ = try await iterator.next()
+            XCTFail("expected refusal")
+        } catch let refusal as AccountsRefusal {
+            XCTAssertEqual(refusal.code, "login_cancelled")
+        }
+    }
+}

@@ -277,6 +277,8 @@ where
         | ClientMessage::UpdateAccountSettings { .. }
         | ClientMessage::ContinueAccount { .. }
         | ClientMessage::ListAccounts { .. }
+        | ClientMessage::SubmitAccountLoginCode { .. }
+        | ClientMessage::CancelAccountLogin { .. }
         | ClientMessage::AddAccount { .. }
         | ClientMessage::ActivateAccount { .. }
         | ClientMessage::SignInAccount { .. }

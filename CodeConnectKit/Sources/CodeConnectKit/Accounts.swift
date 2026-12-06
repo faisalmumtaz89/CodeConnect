@@ -140,11 +140,13 @@ public struct AgentAccountSettings: Decodable, Hashable, Sendable {
 /// Each agent's accounts on one computer, oldest first, and the one its new starts use (`accounts` reply). An agent
 /// missing from `active` has no selected account.
 public struct AccountBook: Hashable, Sendable {
+    public let signedInAccountID: String?
     public let accounts: [AgentAccount]
     public let active: [ActiveAccount]
     public let settings: [AgentAccountSettings]
 
-    public init(accounts: [AgentAccount], active: [ActiveAccount], settings: [AgentAccountSettings] = []) {
+    public init(accounts: [AgentAccount], active: [ActiveAccount], settings: [AgentAccountSettings] = [], signedInAccountID: String? = nil) {
+        self.signedInAccountID = signedInAccountID
         self.accounts = accounts
         self.active = active
         self.settings = settings
@@ -173,7 +175,18 @@ public struct AccountBook: Hashable, Sendable {
 }
 
 /// An accounts request the computer refused, in its own words (`accounts_refused`, naming the request).
+public struct AccountLogin: Sendable {
+    public let requestID: String
+    public let events: AsyncThrowingStream<AccountLoginEvent, Error>
+}
+
+public enum AccountLoginEvent: Sendable {
+    case started(link: URL, needsCode: Bool, hint: String, userCode: String?)
+    case finished(accountID: String, book: AccountBook)
+}
+
 public struct AccountsRefusal: LocalizedError, Sendable, Equatable {
+    public var code: String? = nil
     public let message: String
     public var errorDescription: String? { message }
 }

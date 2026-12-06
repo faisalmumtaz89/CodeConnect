@@ -229,6 +229,7 @@ async fn account_change(daemon: &Arc<Daemon>, message: ClientMessage) -> ServerM
     ) = (changes, &reply)
     {
         let _ = daemon.accounts_tx.send(ServerMessage::Accounts {
+            signed_in_account_id: None,
             request_id: None,
             accounts: accounts.clone(),
             active: active.clone(),

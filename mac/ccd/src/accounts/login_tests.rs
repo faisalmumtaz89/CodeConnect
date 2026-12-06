@@ -77,11 +77,15 @@ esac
     async fn login(&self, id: Option<&str>, wait: Duration) -> ServerMessage {
         let message = match id {
             Some(id) => ClientMessage::SignInAccount {
+                in_app: true,
+                method: None,
                 request_id: "r".into(),
                 account_id: id.into(),
                 token: None,
             },
             None => ClientMessage::AddAccount {
+                in_app: true,
+                method: None,
                 request_id: "r".into(),
                 agent: AgentKind::Claude,
                 label: String::new(),
@@ -350,6 +354,8 @@ async fn a_label_bound_account_keeps_its_history_and_signs_in_in_a_new_home() {
         ..Default::default()
     };
     let add = ClientMessage::AddAccount {
+        in_app: true,
+        method: None,
         agent: AgentKind::ANTIGRAVITY,
         request_id: "a".into(),
         label: String::new(),
@@ -405,6 +411,8 @@ async fn a_label_bound_account_keeps_its_history_and_signs_in_in_a_new_home() {
         .unwrap();
     std::fs::write(home.folder().join("conversation"), "both turns").unwrap();
     let reconnect = ClientMessage::SignInAccount {
+        in_app: true,
+        method: None,
         account_id: old.id.clone(),
         request_id: "b".into(),
         token: None,
@@ -553,6 +561,8 @@ esac
         ..Agents::default()
     };
     let add = ClientMessage::AddAccount {
+        in_app: true,
+        method: None,
         request_id: "c".into(),
         agent: AgentKind::Codex,
         label: String::new(),
@@ -573,6 +583,8 @@ esac
     assert_eq!(row.provider_id.as_deref(), Some("work@example.test"));
     std::fs::write(test.dir.join("browser"), "other@example.test").unwrap();
     let reconnect = ClientMessage::SignInAccount {
+        in_app: true,
+        method: None,
         request_id: "r".into(),
         account_id: row.id.clone(),
         token: None,
@@ -618,6 +630,8 @@ async fn an_interactive_add_ends_when_the_person_cancels_in_terminal() {
         ..Agents::default()
     };
     let add = ClientMessage::AddAccount {
+        in_app: true,
+        method: None,
         request_id: "t".into(),
         agent: AgentKind::from_str_lossy("omp"),
         label: String::new(),

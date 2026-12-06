@@ -634,11 +634,22 @@ pub enum ClientMessage {
     /// Sign in through a new home and add the verified account.
     AddAccount {
         request_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        in_app: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method: Option<String>,
         agent: crate::agent::AgentKind,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         label: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<crate::secret::Redacted>,
+    },
+    SubmitAccountLoginCode {
+        request_id: String,
+        code: crate::secret::Redacted,
+    },
+    CancelAccountLogin {
+        request_id: String,
     },
     /// **Makes `account_id` the account `agent`'s starts use**. An id that is not one of `agent`'s accounts is refused. Each of `agent`'s sessions running then moves
     /// to it at the person's next message, when that finds it certainly quiet (its turn over, nothing of the person's
@@ -655,6 +666,10 @@ pub enum ClientMessage {
     /// Older clients receive the immediate acknowledgement followed by a listing when sign-in ends.
     SignInAccount {
         request_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        in_app: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method: Option<String>,
         account_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<crate::secret::Redacted>,
@@ -1006,7 +1021,17 @@ pub enum ServerMessage {
     /// its `request_id`; and pushed, with no `request_id`, to every paired device whenever the list changes (an
     /// account added, chosen or removed from any device, a sign-in started or ended). A reader keeps the latest. An
     /// agent missing from `active` has no selected account.
+    AccountLoginStarted {
+        request_id: String,
+        link: crate::secret::Redacted,
+        needs_code: bool,
+        hint: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_code: Option<crate::secret::Redacted>,
+    },
     Accounts {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signed_in_account_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
         accounts: Vec<AgentAccount>,
@@ -3361,7 +3386,11 @@ mod tests {
             crate::PROTOCOL_MINOR >= 81,
             "file content confirmation is minor 81"
         );
-        assert_eq!(crate::PROTOCOL_MINOR, 83, "isolated accounts are minor 83");
+        assert_eq!(
+            crate::PROTOCOL_MINOR,
+            84,
+            "in-app account sign-in is minor 84"
+        );
     }
 
     /// **The tags, pinned on this side too.**
@@ -4501,6 +4530,8 @@ mod tests {
         );
         round_trip_client(
             ClientMessage::AddAccount {
+                in_app: false,
+                method: None,
                 request_id: "a2".into(),
                 agent: crate::agent::AgentKind::Codex,
                 label: "Work".into(),
@@ -4525,6 +4556,7 @@ mod tests {
         // An id ccd made (a store's `add_account` in a test run), as every account id is.
         assert!(crate::uid::is_well_formed("01M80QGTWR9RCHBSJWR169GXCN"));
         let reply = ServerMessage::Accounts {
+            signed_in_account_id: None,
             request_id: Some("a2".into()),
             accounts: vec![AgentAccount {
                 provider_id: None,
@@ -4553,6 +4585,8 @@ mod tests {
         // A sign-in names the account; a listed account says whether it is signed in, when that is known.
         round_trip_client(
             ClientMessage::SignInAccount {
+                in_app: false,
+                method: None,
                 request_id: "a7".into(),
                 account_id: "01M80QGTWR9RCHBSJWR169GXCN".into(),
                 token: None,
@@ -4600,6 +4634,7 @@ mod tests {
             read_at: "2026-11-22T21:00:00.000Z".into(),
         };
         let told = ServerMessage::Accounts {
+            signed_in_account_id: None,
             request_id: None,
             accounts: vec![AgentAccount {
                 provider_id: None,
@@ -4626,6 +4661,7 @@ mod tests {
         );
         // Pushed, a listing names no request.
         let pushed = ServerMessage::Accounts {
+            signed_in_account_id: None,
             request_id: None,
             accounts: Vec::new(),
             active: Vec::new(),
