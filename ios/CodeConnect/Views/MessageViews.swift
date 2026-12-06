@@ -48,7 +48,6 @@ struct MessageBox: View {
     var outcome: String? = nil
     /// In the conversation, a long text folds at `FoldWords.lineLimit` with Show all; a card shows it whole.
     var folds = true
-    var rendersProse = false
     @Environment(\.openSession) private var openSession
     @State private var open = false
 
@@ -64,18 +63,8 @@ struct MessageBox: View {
                 if let place { placeLine(place) }
                 if !text.isEmpty {
                     let visible = folded ? lines.prefix(FoldWords.lineLimit).joined(separator: "\n") : text.displaySafe
-                    Group {
-                        if rendersProse {
-                            Prose(text: visible)
-                        } else {
-                            Text(verbatim: visible)
-                                .ccType(CC.type.reading)
-                                .foregroundStyle(CC.text.primary)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .accessibilityIdentifier("\(id).text")
+                    Prose(text: visible, codeLineLimit: folds ? 12 : nil)
+                        .accessibilityIdentifier("\(id).text")
                     if folds, lines.count > FoldWords.lineLimit {
                         Button(open ? FoldWords.showFewer : FoldWords.showAll(lines.count)) { open.toggle() }
                             .ccType(CC.type.footnote)
@@ -258,7 +247,7 @@ struct ReceivedBox: View {
                     project: mail.fromProject.displaySafe, branch: nil,
                     computer: addressComputer(mail.fromComputer, here: model.machineName)),
             text: report?.text ?? mail.text, id: "session.received.\(mail.messageID)", time: mail.at,
-            outcome: report?.outcome, rendersProse: true)
+            outcome: report?.outcome)
         .timelineInset()
     }
 }
@@ -273,7 +262,7 @@ struct ReportBox: View {
         MessageBox(
             header: MessageWords.from(from.map { StartAskWords.shortTitle($0.title) }), opens: from?.summary.sessionKey, place: from.map(messagePlace),
             text: report.text, id: "session.report.\(report.fromUID).\(Int(report.at.timeIntervalSince1970))",
-            time: report.at, outcome: report.outcome, rendersProse: true)
+            time: report.at, outcome: report.outcome)
         .timelineInset()
     }
 }

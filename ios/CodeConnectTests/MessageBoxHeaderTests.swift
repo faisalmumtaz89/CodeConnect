@@ -31,6 +31,25 @@ final class MessageBoxHeaderTests: XCTestCase {
         XCTAssertEqual(height("From “Devices pane”"), height("From “alpha”"), accuracy: 0.5)
     }
 
+    func testBriefAndCardBoxesDrawEquivalentMarkdownAlike() throws {
+        let model = AppModel(pairing: PairingStore(ephemeral: true))
+        let machines = Machines(holding: model)
+        func pictures(_ text: String) throws -> [Data] {
+            let brief = BriefBox(text: text, mainUID: "main", date: time, id: "brief")
+            let box = MessageBox(header: "To a session", opens: nil, place: nil, text: text, id: "card", folds: false)
+            return try [AnyView(brief), AnyView(box)].map { view in
+                try XCTUnwrap(ImageRenderer(content: view.environment(machines).frame(width: width)).uiImage?.pngData())
+            }
+        }
+        let bold = try pictures("**Checkpoint**")
+        let equivalent = try pictures("__Checkpoint__")
+        let plain = try pictures("Checkpoint")
+        for index in bold.indices {
+            XCTAssertEqual(bold[index], equivalent[index])
+            XCTAssertNotEqual(bold[index], plain[index])
+        }
+    }
+
     func testReportDrawsEquivalentMarkdownAlike() throws {
         let machines = Machines(holding: AppModel(pairing: PairingStore(ephemeral: true)))
         func image(_ text: String) throws -> Data {

@@ -241,6 +241,7 @@ private struct UserMessageRewindAccessibilityAction: ViewModifier {
 
 struct Prose: View {
     let text: String
+    var codeLineLimit: Int? = 12
 
     var body: some View {
         VStack(alignment: .leading, spacing: CC.space.xxs) {
@@ -255,7 +256,7 @@ struct Prose: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 case .code(let code):
-                    CCMonoBlock(code, lineLimit: 12)
+                    CCMonoBlock(code, lineLimit: codeLineLimit)
                 case .table(let table):
                     AgentTableView(table: table)
                 case .list(let list):
