@@ -1231,3 +1231,48 @@ async fn a_minor_83_codex_binding_reconnects_in_place_and_blocks_a_duplicate_add
         let _ = std::fs::remove_dir_all(dir.folder());
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_exited_login_delivers_the_link_still_in_its_pipe() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let row = test.store.add_account("codex", "Work").unwrap();
+    let home = AccountEnv::for_account(&test.dir, &row).unwrap().unwrap();
+    let cli = test.dir.join("device-login");
+    std::fs::write(&cli, "#!/bin/sh\necho $$ > child.pid\nprintf 'https://auth.openai.com/codex/device\\nTEST-CODE\\n'\n").unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (replies, mut frames) = tokio::sync::mpsc::unbounded_channel();
+    let (_input, flow) = LoginInput::new("fast".into(), replies);
+    let task = login_in_slot(
+        &test.store,
+        &test.signs,
+        &test.env,
+        &cli,
+        "fast".into(),
+        &row,
+        &home,
+        Duration::from_secs(5),
+        Some(flow.prompt),
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Keep this single runtime thread busy until the child is waitable. Its output is
+    // already in the OS pipe when the supervisor first polls the exit and read futures.
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let pid = std::fs::read_to_string(home.folder().join("child.pid"))
+            .ok()
+            .and_then(|s| s.trim().parse().ok());
+        if pid.is_some_and(|p| protocol::proc_identity::is_zombie(p) == Some(true)) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "fixture did not exit");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    task.await.unwrap().unwrap();
+    assert!(
+        matches!(frames.try_recv(), Ok(ServerMessage::AccountLoginStarted { request_id, .. }) if request_id == "fast")
+    );
+}

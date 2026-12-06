@@ -164,7 +164,7 @@ impl BrowserLogin {
         &self,
         request: &str,
         mut prompt: Option<Prompt>,
-        announced: &mut bool,
+        child: &mut tokio::process::Child,
     ) -> Result<()> {
         let mut buf = [0; 4096];
         let mut output = Vec::new();
@@ -172,25 +172,42 @@ impl BrowserLogin {
         let mut selected = false;
         let mut quit_typed = false;
         let mut quit_sent = false;
-        loop {
+        let needs_link = prompt.is_some();
+        let mut exited = false;
+        let mut eof = false;
+        while !(exited && eof) {
             tokio::select! {
-                read = self.output.async_io(Interest::READABLE, |mut fd| fd.read(&mut buf)) => {
+                status = child.wait(), if !exited => {
+                    ensure!(status.is_ok_and(|s| s.success()), "Sign-in ended before it finished. Try again.");
+                    exited = true;
+                }
+                read = async {
+                    if exited {
+                        // The child has finished writing. A descendant may still own the pipe.
+                        match self.output.get_ref().read(&mut buf) {
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(0),
+                            result => result,
+                        }
+                    } else {
+                        self.output.async_io(Interest::READABLE, |mut fd| fd.read(&mut buf)).await
+                    }
+                }, if !eof => {
                     let n = match read {
-                        Err(e) if e.raw_os_error() == Some(libc::EIO) && self.agent == "qwen-code" => return Ok(()),
+                        Err(e) if e.raw_os_error() == Some(libc::EIO) && self.agent == "qwen-code" => 0,
                         other => other?,
                     };
-                    if n == 0 { return Ok(()); }
+                    if n == 0 { eof = true; continue; }
                     output.extend_from_slice(&buf[..n]);
                     if output.len() > 32768 { output.drain(..output.len()-24576); }
                     let text = plain(&output);
                     if self.agent == "qwen-code" && link.is_some() && text.contains("Qwen OAuth Authentication Error") {
                         anyhow::bail!("Qwen declined the sign-in. Try again.");
                     }
-                    if self.agent == "qwen-code" && !selected && text.contains("Qwen Account with Subscription") {
+                    if !exited && self.agent == "qwen-code" && !selected && text.contains("Qwen Account with Subscription") {
                         self.write(b"\r").await?;
                         selected = true;
                     }
-                    if self.agent == "qwen-code" && link.is_some() {
+                    if !exited && self.agent == "qwen-code" && link.is_some() {
                         // After exchanging the grant Qwen opens its chat editor. Sending /quit while
                         // the OAuth dialog is still mounted loses the keystrokes.
                         if !quit_typed && text.contains("Signed in successfully") && text.contains("for shortcuts") {
@@ -214,12 +231,11 @@ impl BrowserLogin {
                                     hint: hint.into(), user_code: user_code.map(Into::into),
                                 }).map_err(|_| anyhow::anyhow!("Sign-in cancelled."))?;
                             }
-                            *announced = true;
                             link = Some(url);
                         }
                     }
                 }
-                value = async { (&mut prompt.as_mut().expect("guarded prompt").code).await }, if prompt.is_some() && link.is_some() => {
+                value = async { (&mut prompt.as_mut().expect("guarded prompt").code).await }, if !exited && prompt.is_some() && link.is_some() => {
                     let value = value.context("Sign-in cancelled.")?;
                     let value = value.expose();
                     validate_response(&self.agent, link.as_deref().unwrap_or_default(), value)?;
@@ -229,6 +245,11 @@ impl BrowserLogin {
 
             }
         }
+        ensure!(
+            !needs_link || link.is_some(),
+            "The agent did not provide a sign-in link."
+        );
+        Ok(())
     }
 }
 
