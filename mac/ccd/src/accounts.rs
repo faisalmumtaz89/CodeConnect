@@ -985,6 +985,22 @@ pub(crate) async fn with_signed_in(
     reply
 }
 
+/// Read the file the provider wrote in this slot. Opening the descriptor without following
+/// links also covers a credential replaced during sign-in.
+fn private_json(path: &Path) -> std::io::Result<serde_json::Value> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    serde_json::from_reader(file)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 /// What a registry provider's account says of its sign-in, as its spec reads it (`account_status`): a file in its home
 /// that holds more than an empty `{}`, or its own command's answer, run in its home with its program at `program`;
 /// None when it is not read, or its command did not answer within [`FACTS_WAIT`].
@@ -1010,13 +1026,18 @@ async fn provider_signed_in(
             .and_then(|offer| offer.signed_in)
         }
         AccountStatus::Unread => None,
-        AccountStatus::File(name) => {
-            Some(match std::fs::read_to_string(home.folder().join(name)) {
-                Ok(kept) => !kept.trim().is_empty() && kept.trim() != "{}",
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-                Err(_) => return None,
-            })
-        }
+        AccountStatus::File(name, valid) => match private_json(&home.folder().join(name)) {
+            Ok(value) => Some(valid(&value)),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+                ) || err.raw_os_error() == Some(libc::ELOOP) =>
+            {
+                Some(false)
+            }
+            Err(_) => None,
+        },
         AccountStatus::Command(args, reads) => {
             let program = program?;
             let argv: Vec<&std::ffi::OsStr> = std::iter::once(program.as_os_str())
@@ -1548,6 +1569,49 @@ pub(crate) mod tests {
         let spec = protocol::acp::AcpProvider::Copilot.spec();
         assert!(spec.capabilities.supports_accounts);
         assert_eq!(spec.account_env_var, Some("COPILOT_HOME"));
+    }
+    #[tokio::test]
+    async fn qwen_preferences_are_not_a_login() {
+        let store = crate::store::Store::open_temp("qwen-preferences");
+        let db = store.temp_db();
+        let root = db.path().parent().unwrap();
+        let row = store.add_account("qwen-code", "Work").unwrap();
+        let home = super::AccountEnv::for_account(root, &row).unwrap().unwrap();
+        std::fs::write(
+            home.folder().join("settings.json"),
+            r#"{"ui":{"autoModeAcknowledged":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            super::provider_signed_in(
+                &HashMap::new(),
+                &home,
+                None,
+                super::account_spec("qwen-code").unwrap()
+            )
+            .await,
+            Some(false)
+        );
+    }
+
+    #[tokio::test]
+    async fn grok_requires_its_own_key() {
+        let store = crate::store::Store::open_temp("grok-keys");
+        let db = store.temp_db();
+        let root = db.path().parent().unwrap();
+        let row = store.add_account("grok", "Work").unwrap();
+        let home = super::AccountEnv::for_account(root, &row).unwrap().unwrap();
+        std::fs::write(home.folder().join("auth.json"), r#"{"token":"fixture"}"#).unwrap();
+        assert_eq!(
+            super::provider_signed_in(
+                &HashMap::new(),
+                &home,
+                None,
+                super::account_spec("grok").unwrap()
+            )
+            .await,
+            Some(false)
+        );
     }
     #[test]
     fn placement_lists_only_the_accounts_added() {
@@ -2334,6 +2398,7 @@ pub(crate) mod tests {
         let script = format!(
             r#"#!/bin/sh
 d='{d}'
+if [ "$1" = --login ]; then : > "$GEMINI_HOME/signed"; exit 0; fi
 [ "$2" = --gemini-dir ] && d="$3"
 while read -r line; do
   printf '%s\n' "$line" >> "$d/asks"
@@ -3115,7 +3180,7 @@ done
         std::fs::write(
             &grok,
             "#!/bin/sh\nhere=$(dirname \"$0\")\necho \"$* $GROK_HOME\" >> \"$here/runs\"\n\
-             if [ \"$1\" = login ]; then echo '{\"token\":\"t\"}' > \"$GROK_HOME/auth.json\"; fi\n\
+             if [ \"$1\" = login ]; then echo '{\"https://issuer.example.test::cli\":{\"key\":\"fixture\"}}' > \"$GROK_HOME/auth.json\"; fi\n\
              if [ \"$1\" = logout ] && [ ! -e \"$here/keep\" ]; then echo '{}' > \"$GROK_HOME/auth.json\"; fi\n",
         )
         .unwrap();
@@ -3158,7 +3223,7 @@ done
         assert!(
             std::fs::read_to_string(folder.join("auth.json"))
                 .unwrap()
-                .contains("token"),
+                .contains("\"key\""),
             "S1: the token is in the account's own home"
         );
         let runs = std::fs::read_to_string(root.join("runs")).unwrap();
@@ -3168,13 +3233,8 @@ done
             "S2"
         );
         assert!(
-            folder
-                .join("sessions")
-                .symlink_metadata()
-                .unwrap()
-                .file_type()
-                .is_symlink(),
-            "S3"
+            super::missing_file(&folder.join("sessions")),
+            "session history stays private"
         );
 
         std::fs::write(root.join("keep"), "").unwrap();
@@ -3228,7 +3288,7 @@ done
         std::fs::write(
             &omp,
             "#!/bin/sh\nhere=$(dirname \"$0\")\n\
-             if [ \"$1\" = login ]; then echo \"login $PI_CODING_AGENT_DIR key=${OPENAI_API_KEY:-none} pwd=$(pwd)\" >> \"$here/runs\"; echo x > \"$PI_CODING_AGENT_DIR/agent.db\"; fi\n\
+             if [ \"$1\" = login ]; then echo \"login $PI_CODING_AGENT_DIR key=${OPENAI_API_KEY:-none} pwd=$(pwd -P)\" >> \"$here/runs\"; echo x > \"$PI_CODING_AGENT_DIR/agent.db\"; fi\n\
              if [ \"$1\" = usage ]; then if [ -f \"$PI_CODING_AGENT_DIR/agent.db\" ]; then echo '{\"accounts\":[{\"id\":\"a\"}]}'; else echo '{\"accounts\":[]}'; fi; fi\n",
         )
         .unwrap();
@@ -3282,13 +3342,8 @@ done
             "T2"
         );
         assert!(
-            folder
-                .join("sessions")
-                .symlink_metadata()
-                .unwrap()
-                .file_type()
-                .is_symlink(),
-            "T2: linked"
+            super::missing_file(&folder.join("sessions")),
+            "session history stays private"
         );
         let facts = super::Facts::default();
         let before = super::with_signed_in(

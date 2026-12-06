@@ -73,7 +73,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     account_credentials: &["auth.json", "mcp_credentials.json"],
     account_login: &["login", "--oauth"],
     account_logout: &["logout"],
-    account_status: AccountStatus::File("auth.json"),
+    account_status: AccountStatus::File("auth.json", signed_in),
     capabilities: AcpCapabilities {
         advertise_elicitation_form: false,
         supports_mcp_bridge: true,
@@ -727,6 +727,26 @@ fn extract_usage(message: &Value) -> Option<UsageSample> {
         }
         _ => None,
     }
+}
+
+pub fn credential_records(value: &Value) -> impl Iterator<Item = &Value> {
+    value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(issuer, record)| {
+            let (url, client) = issuer.split_once("::")?;
+            (!url.is_empty()
+                && !client.is_empty()
+                && record["key"]
+                    .as_str()
+                    .is_some_and(|key| !key.trim().is_empty()))
+            .then_some(record)
+        })
+}
+
+fn signed_in(value: &Value) -> bool {
+    credential_records(value).next().is_some()
 }
 
 #[cfg(test)]

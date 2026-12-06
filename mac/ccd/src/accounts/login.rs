@@ -104,7 +104,11 @@ async fn clear(store: &Store, env: &HashMap<OsString, OsString>, agents: Agents<
                 }
             }
         }
-        if logout_home(env, agents, &agent, &home).await.is_ok() {
+        // File-backed credentials disappear with an abandoned slot, even if its CLI
+        // exited before creating a grant or was uninstalled during sign-in.
+        if (discard && agent != "claude" && agent != "copilot")
+            || logout_home(env, agents, &agent, &home).await.is_ok()
+        {
             if discard {
                 std::fs::remove_dir_all(home.folder())?;
             }
@@ -298,10 +302,13 @@ async fn verify_login(
     } else if let Some(spec) = account_spec(agent).filter(|s| s.account_login_in_terminal) {
         tokio::time::timeout(wait, async {
             while provider_signed_in(env, &home, Some(program), spec).await != Some(true) {
-                ensure!(
-                    home.folder().join(".sign-in-allowed").is_file(),
-                    "Sign-in ended before it finished. Try again."
-                );
+                if !home.folder().join(".sign-in-allowed").is_file() {
+                    ensure!(
+                        provider_signed_in(env, &home, Some(program), spec).await == Some(true),
+                        "Sign-in ended before it finished. Try again."
+                    );
+                    break;
+                }
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
             Ok::<_, anyhow::Error>(())
@@ -340,7 +347,7 @@ async fn verify_login(
         }
         row.provider_id = Some(id);
         row.email = Some(email);
-    } else if let Some(spec) = account_spec(agent).filter(|_| agent != "antigravity") {
+    } else if let Some(spec) = account_spec(agent) {
         ensure!(
             provider_signed_in(env, &home, Some(program), spec).await == Some(true),
             "The agent could not verify this sign-in."

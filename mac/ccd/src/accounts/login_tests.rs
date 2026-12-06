@@ -344,15 +344,49 @@ async fn a_label_bound_account_keeps_its_history_and_signs_in_in_a_new_home() {
         label: String::new(),
         token: None,
     };
-    let reply = staged_login(
-        &test.store,
-        &test.signs,
-        &test.env,
-        agents,
-        add,
-        SIGN_IN_WAIT,
-    )
-    .await;
+    async fn in_terminal(
+        test: &Login,
+        agents: Agents<'_>,
+        message: ClientMessage,
+    ) -> ServerMessage {
+        let login = staged_login(
+            &test.store,
+            &test.signs,
+            &test.env,
+            agents,
+            message,
+            Duration::from_secs(8),
+        );
+        let run_script = async {
+            let script = tokio::time::timeout(Duration::from_secs(4), async {
+                loop {
+                    for (agent, slot, discard) in test.store.slots_to_clean().unwrap() {
+                        if discard {
+                            let script = protocol::root_dir()
+                                .join("accounts")
+                                .join(agent)
+                                .join(slot)
+                                .join("sign-in.command");
+                            if script.is_file() {
+                                return script;
+                            }
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(tokio::process::Command::new("/bin/sh")
+                .arg(script)
+                .status()
+                .await
+                .unwrap()
+                .success());
+        };
+        tokio::join!(login, run_script).0
+    }
+    let reply = in_terminal(&test, agents, add).await;
     assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
     let old = test.store.accounts().unwrap().pop().unwrap();
     let home = AccountEnv::for_account(&protocol::root_dir(), &old)
@@ -364,15 +398,7 @@ async fn a_label_bound_account_keeps_its_history_and_signs_in_in_a_new_home() {
         request_id: "b".into(),
         token: None,
     };
-    let reply = staged_login(
-        &test.store,
-        &test.signs,
-        &test.env,
-        agents,
-        reconnect,
-        SIGN_IN_WAIT,
-    )
-    .await;
+    let reply = in_terminal(&test, agents, reconnect).await;
     assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
     let new = test.store.accounts().unwrap().pop().unwrap();
     assert_eq!(old.id, new.id);
