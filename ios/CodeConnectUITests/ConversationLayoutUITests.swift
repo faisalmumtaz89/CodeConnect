@@ -13,11 +13,11 @@ final class ConversationLayoutUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func open(_ session: String) -> XCUIApplication {
+    private func open(_ session: String, size: String = "UICTContentSizeCategoryL") -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
             "-CC_FIXTURE", "timeline", "-CC_DEEPLINK", "codeconnect://session/\(session)",
-            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+            "-UIPreferredContentSizeCategoryName", size,
         ]
         app.launch()
         XCTAssertTrue(app.buttons["session-more"].waitForExistence(timeout: 20), "the session screen")
@@ -185,5 +185,30 @@ extension ConversationLayoutUITests {
         XCTAssertTrue(clock.waitForExistence(timeout: 10))
         let text = clock.label + (clock.value as? String ?? "")
         XCTAssertNil(text.range(of: #"[0-9]{4}-[0-9]{2}-[0-9]{2}T"#, options: .regularExpression), text)
+    }
+}
+
+extension ConversationLayoutUITests {
+    func testHeaderShowsTheProjectAtDefaultSize() throws {
+        try assertProjectInSubtitle(size: "UICTContentSizeCategoryL")
+    }
+
+    func testHeaderShowsTheProjectAtLargestSize() throws {
+        try assertProjectInSubtitle(size: "UICTContentSizeCategoryAccessibilityXXXL")
+    }
+
+    private func assertProjectInSubtitle(size: String) throws {
+        let app = open("fx-7", size: size)
+        let title = app.navigationBars.descendants(matching: .any)["session-title"].firstMatch
+        let request = VNRecognizeTextRequest()
+        request.recognitionLanguages = ["en-US"]
+        request.usesLanguageCorrection = false
+        request.customWords = ["app-7"]
+        let image = try XCTUnwrap(title.screenshot().image.cgImage)
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        let subtitle = (request.results ?? []).filter { $0.boundingBox.midY < 0.5 }
+            .compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        // Vision can return Cyrillic homoglyphs for the lowercase letters in this font.
+        XCTAssertNotNil(subtitle.range(of: "[aа][pр][pр]-7", options: .regularExpression), subtitle)
     }
 }

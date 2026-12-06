@@ -1046,12 +1046,12 @@ struct SessionDetailView: View {
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                // The back and more buttons have equal targets. The title and changes share the width between them.
-                HStack(spacing: CC.space.sm) {
+                // The native back and more buttons each occupy one target inside the bar margins.
+                HStack(spacing: CC.space.xs) {
                     barTitle.frame(maxWidth: .infinity, alignment: .leading)
                     changesButton
                 }
-                .frame(width: barWidth.map { max(0, $0 - 2 * (CC.space.lg + CC.size.hitTarget + CC.space.sm)) })
+                .frame(width: barWidth.map { max(0, $0 - 2 * (CC.space.lg + CC.size.hitTarget)) })
             }
             ToolbarItem(placement: .topBarTrailing) { moreMenu }
                 .ccPlainToolbarItem()
@@ -1234,7 +1234,7 @@ struct SessionDetailView: View {
                 Text(verbatim: "·").foregroundStyle(CC.text.tertiary)
                 Image(systemName: model.machineOS == "linux" ? "server.rack" : "desktopcomputer")
                     .font(.system(size: 10)).accessibilityHidden(true)
-                Text(verbatim: computer).ccFade().layoutPriority(1)
+                Text(verbatim: computer).ccFade()
             }
         }
     }
