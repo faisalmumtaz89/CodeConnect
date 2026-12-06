@@ -18,7 +18,6 @@ struct MessageBox: View {
     var outcome: String? = nil
     /// In the conversation, a long text folds at `FoldWords.lineLimit` with Show all; a card shows it whole.
     var inConversation = false
-    var rendersProse = false
     var outgoing = false
     @Environment(\.openSession) private var openSession
     /// In the column, whether it was opened is the row's, kept as the row is made again.
@@ -41,19 +40,8 @@ struct MessageBox: View {
             }
             if !text.isEmpty {
                 let visible = folded ? lines.prefix(FoldWords.lineLimit).joined(separator: "\n") : text.displaySafe
-                Group {
-                    if rendersProse {
-                        Prose(text: visible, isInterrupted: false, lineHeight: .message)
-                            .environment(\.replyFolder, nil)
-                    } else {
-                        Text(verbatim: visible)
-                            .font(Theme.ui(13))
-                            .foregroundStyle(Theme.text)
-                            .lineHeight(.exact(points: Theme.size(13 * 1.45)))
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+                Prose(text: visible, isInterrupted: false, lineHeight: .message)
+                    .environment(\.replyFolder, nil)
                     .padding(.trailing, CopyButton.slot - Theme.size(8))
                     .offset(y: Theme.size(1))
                     .padding(.leading, Theme.size(22))
@@ -205,7 +193,7 @@ struct ReceivedBox: View {
                     project: mail.fromProject.displaySafe, branch: nil,
                     computer: addressComputer(mail.fromComputer, here: here),
                     os: nil),
-            text: words ?? mail.text, id: id, time: mail.at, outcome: outcome, inConversation: true, rendersProse: true)
+            text: words ?? mail.text, id: id, time: mail.at, outcome: outcome, inConversation: true)
     }
 }
 
@@ -221,7 +209,7 @@ struct ReportBox: View {
             header: MessageWords.from(from?.title), opens: from?.id,
             place: from.map { PlaceLine($0, machines: machines) },
             text: report.text, id: "session.report.\(report.fromUID).\(Int(report.at.timeIntervalSince1970))",
-            time: report.at, outcome: report.outcome, inConversation: true, rendersProse: true)
+            time: report.at, outcome: report.outcome, inConversation: true)
     }
 }
 

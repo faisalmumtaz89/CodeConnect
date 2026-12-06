@@ -28,26 +28,61 @@ struct Prose: View {
     /// What a reply is drawn as: the words between code blocks and tables as one text, and each of those.
     enum Flow {
         case words([AgentProse.Segment])
+        case quote(String)
+        case rule
         case code(String)
         case table(MarkdownTable)
 
         static func of(_ segments: [AgentProse.Segment]) -> [Flow] {
             var flows: [Flow] = [], words: [AgentProse.Segment] = []
+            func flush() {
+                if !words.isEmpty { flows.append(.words(words)); words.removeAll() }
+            }
             for segment in segments {
                 switch segment {
                 case .code(let code):
-                    if !words.isEmpty { flows.append(.words(words)) }
-                    words = []
+                    flush()
                     flows.append(.code(code))
                 case .table(let table):
-                    if !words.isEmpty { flows.append(.words(words)) }
-                    words = []
+                    flush()
                     flows.append(.table(table))
-                case .prose, .heading, .list:
+                case .prose(let text):
+                    var paragraph: [Substring] = []
+                    var quote: [Substring] = []
+                    func finishParagraph() {
+                        let text = paragraph.joined(separator: "\n")
+                        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { words.append(.prose(text)) }
+                        paragraph.removeAll()
+                    }
+                    func finishQuote() {
+                        if !quote.isEmpty {
+                            flows.append(.quote(quote.joined(separator: "\n")))
+                            quote.removeAll()
+                        }
+                    }
+                    for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+                        if let mark = line.prefixMatch(of: /^ {0,3}>[ \t]?/) {
+                            finishParagraph()
+                            flush()
+                            quote.append(line[mark.range.upperBound...])
+                        } else {
+                            finishQuote()
+                            if line.wholeMatch(of: /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/) != nil {
+                                finishParagraph()
+                                flush()
+                                flows.append(.rule)
+                            } else {
+                                paragraph.append(line)
+                            }
+                        }
+                    }
+                    finishQuote()
+                    finishParagraph()
+                case .heading, .list:
                     words.append(segment)
                 }
             }
-            if !words.isEmpty { flows.append(.words(words)) }
+            flush()
             return flows
         }
     }
@@ -60,6 +95,12 @@ struct Prose: View {
                     let words = Self.flow(segments, fileLinks: folder != nil, color: textColor, lineHeight: lineHeight)
                     ReplyText(string: words, folder: folder, recipient: recipient)
                         .frame(maxWidth: Self.measure, alignment: .leading)
+                case .rule:
+                    Rectangle().fill(Theme.hairline).frame(height: 1).accessibilityHidden(true)
+                case .quote(let quote):
+                    Prose(text: quote, isInterrupted: false, textColor: Theme.text2, recipient: recipient, lineHeight: lineHeight)
+                        .padding(.leading, Theme.size(10))
+                        .overlay(alignment: .leading) { Rectangle().fill(Theme.strongRule).frame(width: Theme.size(2)) }
                 case .code(let code):
                     CodeBlock(text: code)
                 case .table(let table):
