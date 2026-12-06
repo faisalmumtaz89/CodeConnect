@@ -124,6 +124,15 @@ async fn run() -> Result<()> {
     // for them to block. Everything after this point goes through
     // [`crate::db::Db`], which runs the same operations on the blocking pool.
     let store = Arc::new(Store::open(&protocol::db_path())?);
+    for row in store.accounts()? {
+        if let Err(err) = accounts::AccountEnv::for_account(&protocol::root_dir(), &row) {
+            log_error!(
+                "could not prepare the {} account {}: {err}",
+                row.agent,
+                row.id
+            );
+        }
+    }
     let token = Arc::new(load_or_create_token(&protocol::token_path())?);
     let push = crate::apns::build(&config, Arc::clone(&store));
 

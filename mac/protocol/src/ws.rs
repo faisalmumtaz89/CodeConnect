@@ -1291,7 +1291,7 @@ pub struct AccountSettings {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountPlacement {
-    pub account_id: Option<String>,
+    pub account_id: String,
     pub enabled: bool,
 }
 

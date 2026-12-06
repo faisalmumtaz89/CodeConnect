@@ -753,20 +753,19 @@ async fn named_claude_shares_only_portable_settings_and_project_decisions() {
         "settings.json",
         "settings.local.json",
         "CLAUDE.md",
-        "history.jsonl",
         "agents",
         "commands",
         "skills",
         "output-styles",
         "plugins",
-        "hooks",
-        "projects",
-        "file-history",
     ] {
         assert_eq!(
             std::fs::read_link(home.folder().join(name)).unwrap(),
             own.join(name)
         );
+    }
+    for name in ["history.jsonl", "hooks", "projects", "file-history"] {
+        assert!(missing_file(&home.folder().join(name)));
     }
     assert!(!home.folder().join(".credentials.json").exists());
     let read =
@@ -844,4 +843,37 @@ exec sleep 8
         .unwrap();
     assert_eq!(facts.provider_id.as_deref(), Some("fixture"));
     assert_eq!(facts.email.as_deref(), Some("late@example.test"));
+}
+
+#[test]
+fn reopening_a_legacy_slot_detaches_its_external_links_at_the_slot() {
+    let t = Login::new();
+    let external = t.dir.join("outside");
+    std::fs::write(&external, "untouched").unwrap();
+    for (agent, credential) in [
+        ("qwen-code", "subscription_credentials.json"),
+        ("opencode", "opencode/auth.json"),
+        ("claude", ".claude.json"),
+        ("codex", "auth.json"),
+        ("grok", "auth.json"),
+    ] {
+        let row = t.store.add_account(agent, "Personal").unwrap();
+        let home = AccountEnv::for_account(&t.dir, &row).unwrap().unwrap();
+        let path = home.folder().join(credential);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&external, &path).unwrap();
+        AccountEnv::for_account(&t.dir, &row).unwrap().unwrap();
+        assert!(missing_file(&path), "{agent}");
+        assert_eq!(std::fs::read_to_string(&external).unwrap(), "untouched");
+    }
+}
+
+#[test]
+fn agy_usage_refuses_a_home_pointing_outside_the_slot() {
+    let t = Login::new();
+    let folder = t.dir.join("slot");
+    let home = folder.join(".home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::os::unix::fs::symlink(&t.dir, home.join(".gemini")).unwrap();
+    assert!(agy_print_home(&folder).is_err());
 }

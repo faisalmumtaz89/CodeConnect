@@ -1630,6 +1630,20 @@ impl Store {
             add_missing_columns(&tx)?;
         }
         tx.execute("UPDATE accounts SET slot_id = id WHERE slot_id IS NULL", [])?;
+        // Keep each real selection. Older versions represented the external login with an absent selection.
+        tx.execute_batch(
+            "DELETE FROM account_selection WHERE NOT EXISTS
+               (SELECT 1 FROM accounts a WHERE a.agent=account_selection.agent AND a.id=account_selection.account_id);
+             INSERT OR IGNORE INTO account_selection(agent,account_id)
+               SELECT agent,id FROM accounts ORDER BY created_at,id;
+             DELETE FROM spread_destination WHERE account_id IS NULL;
+             DELETE FROM exhausted_accounts WHERE account_id='';
+             UPDATE account_placement SET settings=json_set(settings, '$.rows',
+               (SELECT json_group_array(json(r.value)) FROM json_each(settings, '$.rows') r
+                JOIN accounts a ON a.id=json_extract(r.value, '$.account_id') AND a.agent=account_placement.agent))
+               WHERE EXISTS (SELECT 1 FROM json_each(settings, '$.rows') r WHERE NOT EXISTS
+                 (SELECT 1 FROM accounts a WHERE a.id=json_extract(r.value, '$.account_id') AND a.agent=account_placement.agent));"
+        )?;
         // An earlier daemon could leave a failed or abandoned move approved across restart.
         tx.execute(
             "DELETE FROM spread_destination WHERE approved=1 AND EXISTS
@@ -10552,6 +10566,48 @@ mod tests {
             .unwrap()
             .unwrap()
             .transcript_path
+    }
+
+    #[test]
+    fn reopening_preserves_the_selected_slot_and_drops_external_placements() {
+        let (store, path) = temp_store();
+        let personal = store.add_account("codex", "Personal").unwrap();
+        let work = store.add_account("codex", "Work").unwrap();
+        store.activate_account("codex", &work.id).unwrap();
+        let lone = store.add_account("claude", "Work").unwrap();
+        {
+            let conn = store.write();
+            conn.execute("DELETE FROM account_selection WHERE agent='claude'", [])
+                .unwrap();
+            let rows = serde_json::json!({"agent":"codex","rows":[{"account_id":null,"enabled":true},
+                {"account_id":work.id,"enabled":false},{"account_id":personal.id,"enabled":true}]});
+            conn.execute(
+                "INSERT INTO account_placement VALUES ('codex',?1)",
+                [rows.to_string()],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO spread_destination(session_uid,label,approved,move_id) VALUES('legacy','old',1,'move')", []).unwrap();
+        }
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.active_account("codex").unwrap().unwrap().slot_id,
+            work.slot_id
+        );
+        assert_eq!(store.active_account("claude").unwrap().unwrap().id, lone.id);
+        assert!(store.destination("legacy").unwrap().is_none());
+        let settings: String = store
+            .read()
+            .query_row(
+                "SELECT settings FROM account_placement WHERE agent='codex'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&settings).unwrap()["rows"],
+            serde_json::json!([{"account_id":work.id,"enabled":false},{"account_id":personal.id,"enabled":true}])
+        );
     }
 
     #[test]

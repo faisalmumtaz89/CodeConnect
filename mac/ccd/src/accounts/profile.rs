@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{symlink, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
-const ENTRIES: &[&str] = &[
+pub(super) const ENTRIES: &[&str] = &[
     "settings.json",
     "settings.local.json",
     "CLAUDE.md",

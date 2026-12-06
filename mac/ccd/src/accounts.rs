@@ -144,6 +144,31 @@ fn product(agent: &str) -> String {
     AgentKind::from_str_lossy(agent).product_name().to_string()
 }
 
+/// Older releases linked the external CLI home's entries into the slot.
+fn detach_legacy_links(folder: &Path, agent: &str) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            let shared = match agent {
+                "claude" => name.to_str().is_some_and(|s| profile::ENTRIES.contains(&s)),
+                "codex" => name == "config.toml",
+                _ => false,
+            };
+            if !shared {
+                match std::fs::remove_file(entry.path()) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    other => other?,
+                }
+            }
+        } else if agent == "opencode" && name == "opencode" && kind.is_dir() {
+            detach_legacy_links(&entry.path(), "")?;
+        }
+    }
+    Ok(())
+}
+
 impl AccountEnv {
     /// `account`'s folder under `root`, made (0700) when it is not there yet. None for an agent with no such variable.
     pub(crate) fn for_account(
@@ -165,8 +190,13 @@ impl AccountEnv {
         if !protocol::uid::is_well_formed(slot) {
             return Err(std::io::Error::other("an account id ccd did not make"));
         }
-        let folder = root.join("accounts").join(agent).join(slot);
-        protocol::fsperm::private_dir(&folder)?;
+        let accounts = root.join("accounts");
+        let provider = accounts.join(agent);
+        let folder = provider.join(slot);
+        for dir in [&accounts, &provider, &folder] {
+            protocol::fsperm::private_dir(dir)?;
+        }
+        detach_legacy_links(&folder, agent)?;
         Ok(Some(Self {
             id: id.into(),
             variable,
@@ -316,8 +346,12 @@ pub(crate) fn agy_print_home(folder: &Path) -> std::io::Result<PathBuf> {
     let home = folder.join(".home");
     protocol::fsperm::private_dir(&home)?;
     let gemini = home.join(".gemini");
-    if gemini.symlink_metadata().is_err() {
-        std::os::unix::fs::symlink("..", &gemini)?;
+    match std::os::unix::fs::symlink("..", &gemini) {
+        Ok(()) => {}
+        Err(e)
+            if e.kind() == std::io::ErrorKind::AlreadyExists
+                && std::fs::read_link(&gemini)? == Path::new("..") => {}
+        Err(e) => return Err(e),
     }
     Ok(home)
 }
