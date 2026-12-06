@@ -878,8 +878,7 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     [`event::notice::MODEL_UNAVAILABLE`], its menu then the plan's. Each run CodeConnect started names the account its process runs on
 ///     ([`event::SessionSummary::account`]; Default is `id` null). A listing carries what each Codex account and the
 ///     Default say of themselves ([`ws::AccountFacts`]: email, plan, usage windows, read on demand and held in the
-///     computer's memory only), and marks two signed in as one email. An account whose Codex sign-in is kept outside its home reads
-///     [`ws::AgentAccount::not_separate`]. A daemon below 48 answers them `bad_request` and advertises no
+///     computer's memory only). A daemon below 48 advertises no
 ///     `accounts`.
 ///   * `49` — **A Claude turn's usage names the context it ended with.**
 ///
@@ -902,13 +901,7 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     [`ws::ClientMessage::StartSession`]'s `attachments` move it into the new run's folder before its first message,
 ///     which carries the same path lines. A daemon below 50 answers `put_file` with `bad_request` and advertises no
 ///     `uploads`.
-///   * `51` — **Antigravity signs in and out from an app.**
-///
-///     [`ws::ClientMessage::SignInAgent`] and [`ws::ClientMessage::SignOutAgent`] sign an agent that keeps one sign-in
-///     and no accounts of CodeConnect's (Antigravity) in, with its own sign-in in a browser on the computer, and out;
-///     the accounts listing carries its sign-in as [`ws::AgentSignIn`] (`agent_sign_ins`) and its plan, in agy's own
-///     words, as its Default's facts. Any other agent is refused `bad_request`. A daemon below 51 answers the two
-///     frames as undecodable and sends no `agent_sign_ins`, so an app offers them only from 51.
+///   * `51` — Introduced Antigravity sign-in, superseded in minor 83.
 ///   * `52` — **A switch of account moves a run at its next message.**
 ///
 ///     No message changes shape. Choosing an account ([`ws::ClientMessage::ActivateAccount`]) stops nothing: each live
@@ -1103,7 +1096,8 @@ pub const PROTOCOL_MISMATCH: &str =
 ///   * `82` — [`ws::ClientMessage::AddAccount`] without a label signs in before adding the account.
 ///     Reconnecting checks the previous identity in a fresh home. Both reply with the outcome.
 ///     Per-agent settings set the order of enabled accounts (including Default) and whether to spread usage.
-pub const PROTOCOL_MINOR: u32 = 82;
+///   * `83` — Accounts are owned by CodeConnect. Adding a Copilot account accepts a private token.
+pub const PROTOCOL_MINOR: u32 = 83;
 
 #[cfg(test)]
 mod ledger_tests {

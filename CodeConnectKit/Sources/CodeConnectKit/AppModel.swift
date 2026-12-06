@@ -1383,15 +1383,15 @@ public final class AppModel {
 
     /// Adds an account for `agent` named `label`; true once the computer has it.
     @discardableResult
-    public func addAccount(agent: StartAgent) async -> Bool {
-        await accountsRequest { try await $0.addAccount(agent: agent) }
+    public func addAccount(agent: StartAgent, label: String, token: String? = nil) async -> Bool {
+        await accountsRequest { try await $0.addAccount(agent: agent, label: label, token: token) }
     }
 
-    /// Makes `accountID` (nil: Default) the account `agent`'s next starts use; true once the computer has made it. Then
+    /// Makes `accountID` the account `agent`'s next starts use; true once the computer has made it. Then
     /// its sessions are asked for once, so the switch's sentence counts them now: the computer lists them only when
     /// asked.
     @discardableResult
-    public func activateAccount(agent: StartAgent, accountID: String?) async -> Bool {
+    public func activateAccount(agent: StartAgent, accountID: String) async -> Bool {
         guard await accountsRequest({ try await $0.activateAccount(agent: agent, accountID: accountID) }) else { return false }
         refreshFleet()
         return true
@@ -1411,16 +1411,6 @@ public final class AppModel {
         return await activateAccount(agent: agent, accountID: account.id)
     }
 
-    /// A click on `agent`'s Default row: chosen, unless its own sign-in (Antigravity's) reads signed out, when it is
-    /// signed in instead, as an added account's row is ([`choose`]); while that sign-in is going on, nothing.
-    @discardableResult
-    public func chooseDefault(_ agent: StartAgent) async -> Bool {
-        if let signIn = accountBook?.agentSignIn(for: agent), !signIn.choosable {
-            return signIn.signedOut ? await signInAgent(agent) : false
-        }
-        return await activateAccount(agent: agent, accountID: nil)
-    }
-
     /// The switch `agent`'s sessions on this computer are in (their summaries' `switching`), toward the account its
     /// new starts now use; nil while none is moving.
     public func accountSwitch(for agent: StartAgent) -> AccountSwitch? {
@@ -1429,10 +1419,8 @@ public final class AppModel {
             return summary.agent == AgentKind(agent)
         }
         guard !moving.isEmpty else { return nil }
-        let active = accountBook?.activeID(for: agent)
-        let target = accountBook?.facts(for: agent, accountID: active)?.email
-            ?? active.flatMap { id in accountBook?.accounts(for: agent).first { $0.id == id }?.label }
-            ?? "Default"
+        guard let book = accountBook, let active = book.activeID(for: agent),
+            let target = book.accounts(for: agent).first(where: { $0.id == active })?.displayName else { return nil }
         return AccountSwitch(
             target: target,
             waiting: moving.count { $0.switching == .waiting },
@@ -1455,54 +1443,11 @@ public final class AppModel {
         await accountsRequest { try await $0.signInAccount(accountID: accountID) }
     }
 
-    /// This computer signs an agent in and out with its own sign-in (minor 51: Antigravity's); one before it would
-    /// answer those requests as undecodable, so none is offered there.
-    public var signsAgentsIn: Bool {
-        #if DEBUG
-            if fixtureAccountBook != nil { return true }
-        #endif
-        return keepsAccounts && connection.profile.protocolMinor >= 51
-    }
-
-    /// This computer keeps accounts for `agent`, as its descriptor says (minor 75): from the registry, so an agent ccd
-    /// gives accounts needs no list here. Before minor 75: Claude Code and Codex, and Antigravity from minor 57. A
-    /// fixture's computer keeps them for those three and for any agent its recorded accounts name.
     public func keepsAccounts(for agent: StartAgent) -> Bool {
         #if DEBUG
-            if let book = fixtureAccountBook {
-                return [.claude, .codex, .antigravity].contains(agent) || !book.accounts(for: agent).isEmpty
-            }
-        #endif
-        guard keepsAccounts else { return false }
-        if let descriptor = connection.profile.descriptor(for: AgentKind(agent)) { return descriptor.supportsAccounts }
-        switch agent {
-        case .claude, .codex: return true
-        case .antigravity: return keepsAntigravityAccounts
-        default: return false
-        }
-    }
-
-    /// This computer keeps accounts for Antigravity as it does for Claude Code and Codex (minor 57), each its own home of
-    /// agy's; one before it refuses them, and offers Antigravity's one sign-in alone ([`signsAgentsIn`]).
-    public var keepsAntigravityAccounts: Bool {
-        #if DEBUG
             if fixtureAccountBook != nil { return true }
         #endif
-        return keepsAccounts && connection.profile.protocolMinor >= 57
-    }
-
-    /// Starts `agent`'s own sign-in in a browser on the computer; true once the computer has it going.
-    @discardableResult
-    public func signInAgent(_ agent: StartAgent) async -> Bool {
-        guard signsAgentsIn else { return false }
-        return await accountsRequest { try await $0.signInAgent(agent.rawValue) }
-    }
-
-    /// Signs `agent` out of the computer; true once it has.
-    @discardableResult
-    public func signOutAgent(_ agent: StartAgent) async -> Bool {
-        guard signsAgentsIn else { return false }
-        return await accountsRequest { try await $0.signOutAgent(agent.rawValue) }
+        return supportsAccountSettings && connection.profile.descriptor(for: AgentKind(agent))?.supportsAccounts == true
     }
 
     private func accountsRequest(_ ask: (DaemonConnection) async throws -> AccountBook) async -> Bool {

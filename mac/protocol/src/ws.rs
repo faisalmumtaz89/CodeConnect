@@ -631,16 +631,16 @@ pub enum ClientMessage {
         #[serde(default)]
         spread: Option<bool>,
     },
-    /// Sign in through a new home and add the verified account. Before minor 82 an app sends a
-    /// label and expects a provisional id for its following SignInAccount.
+    /// Sign in through a new home and add the verified account.
     AddAccount {
         request_id: String,
         agent: crate::agent::AgentKind,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<crate::secret::Redacted>,
     },
-    /// **Makes `account_id` the account `agent`'s starts use**, or its Default (the agent as it is on the computer)
-    /// for none. An id that is not one of `agent`'s accounts is refused. Each of `agent`'s sessions running then moves
+    /// **Makes `account_id` the account `agent`'s starts use**. An id that is not one of `agent`'s accounts is refused. Each of `agent`'s sessions running then moves
     /// to it at the person's next message, when that finds it certainly quiet (its turn over, nothing of the person's
     /// unanswered, no card waiting): its process is ended and the message starts it again on the account active then,
     /// in the same session (minor 52). Nothing is stopped by the choice itself. It reads live throughout, with
@@ -649,8 +649,7 @@ pub enum ClientMessage {
     ActivateAccount {
         request_id: String,
         agent: crate::agent::AgentKind,
-        #[serde(default)]
-        account_id: Option<String>,
+        account_id: String,
     },
     /// Reconnect the row through a new home. With `wait`, the reply carries the verified outcome.
     /// Older clients receive the immediate acknowledgement followed by a listing when sign-in ends.
@@ -668,23 +667,6 @@ pub enum ClientMessage {
     RemoveAccount {
         request_id: String,
         account_id: String,
-    },
-    /// **Signs `agent` in with its own sign-in, on this computer** (minor 51): Antigravity's, which keeps one sign-in
-    /// and no accounts of CodeConnect's; agy opens Google's sign-in in a browser here. Answered at once with one
-    /// [`ServerMessage::Accounts`] whose [`AgentSignIn`] for it is `signing_in`; when the sign-in ends (finished in the
-    /// browser, replaced by a newer sign-in, or after ten minutes) the list is pushed with its sign-in as it then is.
-    /// It takes the computer's one sign-in at a time, as [`ClientMessage::SignInAccount`] does. Any other agent is
-    /// refused `bad_request`.
-    SignInAgent {
-        request_id: String,
-        agent: crate::agent::AgentKind,
-    },
-    /// **Signs `agent` out of this computer** (minor 51): Antigravity's own logout. Answered with one
-    /// [`ServerMessage::Accounts`], or [`ServerMessage::AccountsRefused`] when agy could not sign out. Any other agent
-    /// is refused `bad_request`.
-    SignOutAgent {
-        request_id: String,
-        agent: crate::agent::AgentKind,
     },
     /// **The git worktrees and branches of one folder** (minor 29,
     /// `start_worktree`), answered with one [`ServerMessage::ProjectGit`]. Read
@@ -1023,19 +1005,12 @@ pub enum ServerMessage {
     /// [`ClientMessage::SignInAccount`] and [`ClientMessage::RemoveAccount`] once the request's change is made, naming
     /// its `request_id`; and pushed, with no `request_id`, to every paired device whenever the list changes (an
     /// account added, chosen or removed from any device, a sign-in started or ended). A reader keeps the latest. An
-    /// agent missing from `active` uses its Default.
+    /// agent missing from `active` has no selected account.
     Accounts {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
         accounts: Vec<AgentAccount>,
         active: Vec<ActiveAccount>,
-        /// Each agent's Default with what it says of it, once read; omitted when none is.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        defaults: Vec<DefaultAccount>,
-        /// The sign-in of each agent that keeps one and no accounts of CodeConnect's (minor 51: Antigravity), as
-        /// last read; omitted when none is.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        agent_sign_ins: Vec<AgentSignIn>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         settings: Vec<AccountSettings>,
     },
@@ -1339,11 +1314,6 @@ pub struct AgentAccount {
     /// A sign-in for it is going on this computer, waiting on the browser. Omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub signing_in: bool,
-    /// Its agent says it is signed in, but the sign-in is not this account's own: Codex keeps its credential in the
-    /// computer's credential store (`cli_auth_credentials_store`), not in the account's home, so the account is not
-    /// separate. `signed_in` then reads false. Omitted when false.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub not_separate: bool,
     /// What its agent says of the account, read on demand ([`AccountFacts`]); absent until read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facts: Option<AccountFacts>,
@@ -1388,26 +1358,6 @@ pub struct UsageWindow {
     pub window_minutes: u64,
     /// When the window resets (Unix seconds); 0 for a window the agent has not opened yet (Antigravity's, unused).
     pub resets_at: i64,
-}
-
-/// An agent's Default account (the agent as it is on the computer), with what it says of it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DefaultAccount {
-    pub agent: crate::agent::AgentKind,
-    pub facts: AccountFacts,
-}
-
-/// The sign-in of an agent that keeps one and no accounts of CodeConnect's (minor 51: Antigravity's), its plan in
-/// [`ServerMessage::Accounts`]' `defaults`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentSignIn {
-    pub agent: crate::agent::AgentKind,
-    /// Whether it is signed in, as it last said; absent while not known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signed_in: Option<bool>,
-    /// A sign-in for it is going on this computer, waiting on the browser. Omitted when false.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub signing_in: bool,
 }
 
 /// The account an agent's starts use now.
@@ -3296,10 +3246,6 @@ mod tests {
             "files for a session's agent (`put_file`, `attachments`, `uploads`) are minor 50"
         );
         const _: () = assert!(
-            crate::PROTOCOL_MINOR >= 51,
-            "Antigravity's sign-in from an app (`sign_in_agent`, `sign_out_agent`, `agent_sign_ins`) is minor 51"
-        );
-        const _: () = assert!(
             crate::PROTOCOL_MINOR >= 52,
             "a switch of account moving a run at its next message, a moving run's `menus` offered, is minor 52"
         );
@@ -3421,11 +3367,7 @@ mod tests {
             crate::PROTOCOL_MINOR >= 81,
             "file content confirmation is minor 81"
         );
-        assert_eq!(
-            crate::PROTOCOL_MINOR,
-            82,
-            "account identity and placement are minor 82"
-        );
+        assert_eq!(crate::PROTOCOL_MINOR, 83, "isolated accounts are minor 83");
     }
 
     /// **The tags, pinned on this side too.**
@@ -4546,6 +4488,25 @@ mod tests {
     /// **The accounts wire, pinned as the apps will match it** (minor 48). Each frame encodes to exactly this JSON
     /// and decodes back to it; Default is an explicit null; an older daemon's capabilities decode `accounts` false.
     #[test]
+    fn accounts_emit_only_saved_identities() {
+        let frame = serde_json::json!({"type":"accounts","accounts":[],"active":[],
+            "defaults":[{"agent":"codex","facts":{"read_at":"today"}}]});
+        let listed: ServerMessage = serde_json::from_value(frame).unwrap();
+        assert_eq!(
+            serde_json::to_value(listed).unwrap(),
+            serde_json::json!({"type":"accounts","accounts":[],"active":[]})
+        );
+    }
+
+    #[test]
+    fn copilot_add_transports_the_token_privately() {
+        let frame = serde_json::json!({"type":"add_account","request_id":"r","agent":"copilot","label":"Work","token":"synthetic-token"});
+        let request: ClientMessage = serde_json::from_value(frame.clone()).unwrap();
+        assert!(!format!("{request:?}").contains("synthetic-token"));
+        assert_eq!(serde_json::to_value(request).unwrap(), frame);
+    }
+
+    #[test]
     fn the_accounts_wire_is_pinned() {
         fn round_trip_client(message: ClientMessage, expected: serde_json::Value) {
             assert_eq!(serde_json::to_value(&message).unwrap(), expected);
@@ -4563,6 +4524,7 @@ mod tests {
                 request_id: "a2".into(),
                 agent: crate::agent::AgentKind::Codex,
                 label: "Work".into(),
+                token: None,
             },
             serde_json::json!({"type": "add_account", "request_id": "a2", "agent": "codex", "label": "Work"}),
         );
@@ -4570,32 +4532,15 @@ mod tests {
             ClientMessage::ActivateAccount {
                 request_id: "a3".into(),
                 agent: crate::agent::AgentKind::Claude,
-                account_id: Some("01M80QGTWR9RCHBSJWR169GXCN".into()),
+                account_id: "01M80QGTWR9RCHBSJWR169GXCN".into(),
             },
             serde_json::json!({"type": "activate_account", "request_id": "a3", "agent": "claude",
                 "account_id": "01M80QGTWR9RCHBSJWR169GXCN"}),
         );
-        round_trip_client(
-            ClientMessage::ActivateAccount {
-                request_id: "a4".into(),
-                agent: crate::agent::AgentKind::Claude,
-                account_id: None,
-            },
-            serde_json::json!({"type": "activate_account", "request_id": "a4", "agent": "claude",
-                "account_id": null}),
-        );
-        // A Default asked for with the field left out reads the same.
-        let bare: ClientMessage = serde_json::from_value(
-            serde_json::json!({"type": "activate_account", "request_id": "a5", "agent": "codex"}),
-        )
-        .unwrap();
-        assert!(matches!(
-            bare,
-            ClientMessage::ActivateAccount {
-                account_id: None,
-                ..
-            }
-        ));
+        assert!(serde_json::from_value::<ClientMessage>(serde_json::json!({
+            "type": "activate_account", "request_id": "a4", "agent": "claude", "account_id": null
+        }))
+        .is_err());
 
         // An id ccd made (a store's `add_account` in a test run), as every account id is.
         assert!(crate::uid::is_well_formed("01M80QGTWR9RCHBSJWR169GXCN"));
@@ -4609,7 +4554,6 @@ mod tests {
                 label: "Work".into(),
                 signed_in: None,
                 signing_in: false,
-                not_separate: false,
                 facts: None,
                 email: None,
             }],
@@ -4617,9 +4561,7 @@ mod tests {
                 agent: crate::agent::AgentKind::Codex,
                 account_id: "01M80QGTWR9RCHBSJWR169GXCN".into(),
             }],
-            defaults: Vec::new(),
             settings: Vec::new(),
-            agent_sign_ins: Vec::new(),
         };
         let expected = serde_json::json!({"type": "accounts", "request_id": "a2",
             "accounts": [{"id": "01M80QGTWR9RCHBSJWR169GXCN", "agent": "codex", "label": "Work"}],
@@ -4646,7 +4588,6 @@ mod tests {
             label: "Work".into(),
             signed_in: Some(true),
             signing_in: true,
-            not_separate: false,
             facts: None,
             email: None,
         };
@@ -4664,7 +4605,6 @@ mod tests {
             "a listing without it reads not known"
         );
         assert!(!older.signing_in, "nor signing in");
-        assert!(!older.not_separate, "nor not separate");
         // What the agent says of an account, and of its Default, made-up values in the agent's shapes: each window
         // the agent names, an unnamed one absent.
         let facts = AccountFacts {
@@ -4689,21 +4629,11 @@ mod tests {
                 label: "Work".into(),
                 signed_in: Some(true),
                 signing_in: false,
-                not_separate: false,
                 facts: Some(facts.clone()),
                 email: Some("work@example.test".into()),
             }],
             active: Vec::new(),
-            defaults: vec![DefaultAccount {
-                agent: crate::agent::AgentKind::Codex,
-                facts: AccountFacts {
-                    provider_id: None,
-                    windows: Vec::new(),
-                    ..facts
-                },
-            }],
             settings: Vec::new(),
-            agent_sign_ins: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&told).unwrap(),
@@ -4712,71 +4642,19 @@ mod tests {
                     "signed_in": true, "email": "work@example.test",
                     "facts": {"email": "work@example.test", "plan": "plus", "read_at": "2026-11-22T21:00:00.000Z",
                         "windows": [{"used_percent": 42, "window_minutes": 300, "resets_at": 1800000000}]}}],
-                "defaults": [{"agent": "codex",
-                    "facts": {"email": "work@example.test", "plan": "plus", "read_at": "2026-11-22T21:00:00.000Z"}}]})
-        );
-        let shared = AgentAccount {
-            provider_id: None,
-            same_as: None,
-            id: "01M80QGTWR9RCHBSJWR169GXCN".into(),
-            agent: crate::agent::AgentKind::Codex,
-            label: "Work".into(),
-            signed_in: Some(false),
-            signing_in: false,
-            not_separate: true,
-            facts: None,
-            email: None,
-        };
-        assert_eq!(
-            serde_json::to_value(&shared).unwrap(),
-            serde_json::json!({"id": "01M80QGTWR9RCHBSJWR169GXCN", "agent": "codex", "label": "Work",
-                "signed_in": false, "not_separate": true})
+            })
         );
         // Pushed, a listing names no request.
         let pushed = ServerMessage::Accounts {
             request_id: None,
             accounts: Vec::new(),
             active: Vec::new(),
-            defaults: Vec::new(),
             settings: Vec::new(),
-            agent_sign_ins: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&pushed).unwrap(),
             serde_json::json!({"type": "accounts", "accounts": [], "active": []})
         );
-        // Antigravity's own sign-in and sign-out (minor 51) name its agent; its sign-in state rides the listing.
-        round_trip_client(
-            ClientMessage::SignInAgent {
-                request_id: "a9".into(),
-                agent: crate::agent::AgentKind::ANTIGRAVITY,
-            },
-            serde_json::json!({"type": "sign_in_agent", "request_id": "a9", "agent": "antigravity"}),
-        );
-        round_trip_client(
-            ClientMessage::SignOutAgent {
-                request_id: "a10".into(),
-                agent: crate::agent::AgentKind::ANTIGRAVITY,
-            },
-            serde_json::json!({"type": "sign_out_agent", "request_id": "a10", "agent": "antigravity"}),
-        );
-        let states = ServerMessage::Accounts {
-            request_id: None,
-            accounts: Vec::new(),
-            active: Vec::new(),
-            defaults: Vec::new(),
-            settings: Vec::new(),
-            agent_sign_ins: vec![AgentSignIn {
-                agent: crate::agent::AgentKind::ANTIGRAVITY,
-                signed_in: Some(false),
-                signing_in: true,
-            }],
-        };
-        let expected = serde_json::json!({"type": "accounts", "accounts": [], "active": [],
-            "agent_sign_ins": [{"agent": "antigravity", "signed_in": false, "signing_in": true}]});
-        assert_eq!(serde_json::to_value(&states).unwrap(), expected);
-        let decoded: ServerMessage = serde_json::from_value(expected.clone()).unwrap();
-        assert_eq!(serde_json::to_value(decoded).unwrap(), expected);
         // A removal names the account.
         round_trip_client(
             ClientMessage::RemoveAccount {

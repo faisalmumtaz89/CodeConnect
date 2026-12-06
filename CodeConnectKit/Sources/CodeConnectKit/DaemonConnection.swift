@@ -1167,12 +1167,12 @@ public final class DaemonConnection {
     }
 
     /// Adds an account for `agent` named `label`; every account, once added. Not made the one its starts use.
-    public func addAccount(agent: StartAgent) async throws -> AccountBook {
-        try await accountLogin { .addAccount(requestID: $0, agent: agent.rawValue) }
+    public func addAccount(agent: StartAgent, label: String, token: String? = nil) async throws -> AccountBook {
+        try await accountLogin { .addAccount(requestID: $0, agent: agent.rawValue, label: label, token: token) }
     }
 
-    /// Makes `accountID` the account `agent`'s next starts use, nil its Default; every account, once made.
-    public func activateAccount(agent: StartAgent, accountID: String?) async throws -> AccountBook {
+    /// Makes `accountID` the account `agent`'s next starts use; every account, once made.
+    public func activateAccount(agent: StartAgent, accountID: String) async throws -> AccountBook {
         try await accountsRequest { .activateAccount(requestID: $0, agent: agent.rawValue, accountID: accountID) }
     }
 
@@ -1185,17 +1185,6 @@ public final class DaemonConnection {
     /// signing in. Its end comes in a pushed listing.
     public func signInAccount(accountID: String) async throws -> AccountBook {
         try await accountLogin { .signInAccount(requestID: $0, accountID: accountID) }
-    }
-
-    /// Starts `agent`'s own sign-in in a browser on the computer (minor 51, Antigravity); every account, its sign-in
-    /// going. Its end comes in a pushed listing.
-    public func signInAgent(_ agent: String) async throws -> AccountBook {
-        try await accountsRequest { .signInAgent(requestID: $0, agent: agent) }
-    }
-
-    /// Signs `agent` out of the computer (minor 51, Antigravity).
-    public func signOutAgent(_ agent: String) async throws -> AccountBook {
-        try await accountsRequest { .signOutAgent(requestID: $0, agent: agent) }
     }
 
     func updateAccountSettings(agent: StartAgent, id: String?, enabled: Bool?, position: Int?, spread: Bool?) async throws -> AccountBook {

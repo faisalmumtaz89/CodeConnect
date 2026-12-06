@@ -14,8 +14,6 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
     public let signedIn: Bool?
     /// A sign-in for it is going on the computer, waiting on the browser.
     public let signingIn: Bool
-    /// Its agent says it is signed in, but with the computer's own credential, so it is not a separate account.
-    public let notSeparate: Bool
     /// The verified address kept while the account is signed out.
     public let email: String?
     /// What its agent says of it; nil until the computer has read it.
@@ -33,14 +31,13 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
     }
 
     /// Signed out, as a row says it: its agent says it isn't signed in, and no sign-in for it is going on (the computer
-    /// says `signed_in: false` while the person is still in the browser). Not while unread, nor when not separate.
-    public var signedOut: Bool { signedIn == false && !signingIn && !notSeparate }
+    /// says `signed_in: false` while the person is still in the browser). A pending check has no signed-out status.
+    public var signedOut: Bool { signedIn == false && !signingIn }
 
     private enum CodingKeys: String, CodingKey {
         case id, agent, label, facts
         case signedIn = "signed_in"
         case signingIn = "signing_in"
-        case notSeparate = "not_separate"
         case email
         case providerID = "provider_id"
         case sameAs = "same_as"
@@ -54,7 +51,6 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
         signedIn = try c.decodeIfPresent(Bool.self, forKey: .signedIn)
         // Each omitted when false.
         signingIn = try c.decodeIfPresent(Bool.self, forKey: .signingIn) ?? false
-        notSeparate = try c.decodeIfPresent(Bool.self, forKey: .notSeparate) ?? false
         sameAs = try c.decodeIfPresent(String.self, forKey: .sameAs)
         providerID = try c.decodeIfPresent(String.self, forKey: .providerID)
         email = try c.decodeIfPresent(String.self, forKey: .email)
@@ -114,60 +110,6 @@ public struct UsageWindow: Decodable, Hashable, Sendable {
     }
 }
 
-/// An agent's Default (the agent as it is on the computer), with what it says of it.
-public struct DefaultAccount: Decodable, Hashable, Sendable {
-    public let agent: String
-    public let facts: AccountFacts
-}
-
-/// The sign-in of an agent that keeps one and no accounts of CodeConnect's (Antigravity's, minor 51), as the computer
-/// last read it: its plan is its Default's facts'.
-public struct AgentSignIn: Decodable, Hashable, Sendable {
-    public let agent: String
-    /// Whether it is signed in; nil while the computer does not know.
-    public let signedIn: Bool?
-    /// A sign-in for it is going on the computer, waiting on the browser.
-    public let signingIn: Bool
-
-    private enum CodingKeys: String, CodingKey {
-        case agent
-        case signedIn = "signed_in"
-        case signingIn = "signing_in"
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        agent = try c.decode(String.self, forKey: .agent)
-        signedIn = try c.decodeIfPresent(Bool.self, forKey: .signedIn)
-        signingIn = try c.decodeIfPresent(Bool.self, forKey: .signingIn) ?? false
-    }
-
-    /// The words its one row says signed in: its plan as the agent names it (`plan`, passed through as sent), as Claude
-    /// Code's row says "Max"; "Signed in" when it names none; nil otherwise, where the row says it is signed out or
-    /// signing in.
-    public func line(plan: String?) -> String? {
-        guard signedIn == true, !signingIn else { return nil }
-        return plan ?? "Signed in"
-    }
-
-    /// Whether its Default can be chosen: not while the agent says it is signed out, a sign-in going on or not, so no
-    /// session moves onto a Default that can't start ([`AppModel.chooseDefault`]).
-    public var choosable: Bool { signedIn != false }
-
-    /// Signed out, as its row says it: the agent says so and no sign-in is going on.
-    public var signedOut: Bool { signedIn == false && !signingIn }
-
-    /// Its row's acts: Sign In signed out, Sign Out signed in, none while not known or signing in.
-    public var acts: [AccountRowAct] {
-        if signingIn { return [] }
-        switch signedIn {
-        case true?: return [.signOut]
-        case false?: return [.signIn]
-        case nil: return []
-        }
-    }
-}
-
 /// The account an agent's new starts use.
 public struct ActiveAccount: Decodable, Hashable, Sendable {
     public let agent: String
@@ -180,7 +122,7 @@ public struct ActiveAccount: Decodable, Hashable, Sendable {
 }
 
 public struct AccountPlacement: Decodable, Hashable, Sendable {
-    public let accountID: String?
+    public let accountID: String
     public let enabled: Bool
 
     private enum CodingKeys: String, CodingKey {
@@ -196,55 +138,35 @@ public struct AgentAccountSettings: Decodable, Hashable, Sendable {
 }
 
 /// Each agent's accounts on one computer, oldest first, and the one its new starts use (`accounts` reply). An agent
-/// missing from `active` starts on its Default: the agent as it is on that computer.
+/// missing from `active` has no selected account.
 public struct AccountBook: Hashable, Sendable {
     public let accounts: [AgentAccount]
     public let active: [ActiveAccount]
-    /// What each agent's Default says of itself, where the computer has read it.
-    public let defaults: [DefaultAccount]
-    /// The sign-in of each agent that keeps one and no accounts (minor 51: Antigravity).
     public let settings: [AgentAccountSettings]
-    public let agentSignIns: [AgentSignIn]
 
-    public init(
-        accounts: [AgentAccount], active: [ActiveAccount], defaults: [DefaultAccount] = [],
-        agentSignIns: [AgentSignIn] = [], settings: [AgentAccountSettings] = []
-    ) {
-        self.settings = settings
+    public init(accounts: [AgentAccount], active: [ActiveAccount], settings: [AgentAccountSettings] = []) {
         self.accounts = accounts
         self.active = active
-        self.defaults = defaults
-        self.agentSignIns = agentSignIns
+        self.settings = settings
     }
 
     public func placement(for agent: StartAgent) -> AgentAccountSettings {
         if let saved = settings.first(where: { $0.agent == agent.rawValue }) { return saved }
         return AgentAccountSettings(agent: agent.rawValue, spread: false,
-            rows: ([nil] + accounts(for: agent).map(\.id)).map { AccountPlacement(accountID: $0, enabled: true) })
+            rows: accounts(for: agent).map { AccountPlacement(accountID: $0.id, enabled: true) })
     }
 
-    /// `agent`'s own sign-in, where the computer has said it.
-    public func agentSignIn(for agent: StartAgent) -> AgentSignIn? {
-        agentSignIns.first { $0.agent == agent.rawValue }
-    }
-
-    /// What `agent`'s Default says of itself; nil until read.
-    public func defaultFacts(for agent: StartAgent) -> AccountFacts? {
-        defaults.first { $0.agent == agent.rawValue }?.facts
-    }
-
-    /// The facts of the account `accountID` names (nil: the Default); nil for one unknown, or since removed.
     public func facts(for agent: StartAgent, accountID: String?) -> AccountFacts? {
-        guard let accountID else { return defaultFacts(for: agent) }
+        guard let accountID else { return nil }
         return accounts.first { $0.id == accountID && $0.agent == agent.rawValue }?.facts
     }
 
-    /// `agent`'s accounts, oldest first, Default not among them.
+    /// `agent`'s accounts, oldest first.
     public func accounts(for agent: StartAgent) -> [AgentAccount] {
         accounts.filter { $0.agent == agent.rawValue }
     }
 
-    /// The account `agent`'s next starts use; nil is its Default.
+    /// The account `agent`'s next starts use; nil when none is selected.
     public func activeID(for agent: StartAgent) -> String? {
         active.first { $0.agent == agent.rawValue }?.accountID
     }
@@ -317,23 +239,17 @@ public enum AccountSwitchWords {
     /// A row's second line while its sign-in waits on the browser; the computer ends it after ten minutes.
     public static let signingIn = "Finish signing in in your browser. This stops by itself after 10 minutes."
 
-    /// A row's second line when Codex keeps its sign-in in the computer's own store.
-    public static let notSeparate = "Uses this computer's own Codex sign-in, so it isn't a separate account"
 }
 
 /// What an account's row on Settings › Accounts offers in its "…": Sign In Again where the account is signed out, and
-/// Remove for every account added here. The Default is the agent as set up on the computer and offers neither.
+/// Remove for every account added here.
 public enum AccountRowAct: Sendable, Hashable {
     case signInAgain, remove
-    /// An agent's own sign-in (Antigravity's), signed out or in.
-    case signIn, signOut
 
     public var title: String {
         switch self {
         case .signInAgain: "Sign In Again"
         case .remove: "Remove"
-        case .signIn: "Sign In"
-        case .signOut: "Sign Out"
         }
     }
 

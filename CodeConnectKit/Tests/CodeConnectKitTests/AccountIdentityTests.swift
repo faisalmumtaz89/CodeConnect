@@ -2,6 +2,11 @@ import XCTest
 @testable import CodeConnectKit
 
 final class AccountIdentityTests: XCTestCase {
+    func testPlacementContainsOnlyAddedAccounts() throws {
+        let book = AccountBook(accounts: [], active: [])
+        XCTAssertTrue(book.placement(for: .qwenCode).rows.isEmpty)
+    }
+
     func testClaudeTitleFollowsTheVerifiedPerson() throws {
         func row(_ liveID: String) throws -> AgentAccount {
             let frame = """

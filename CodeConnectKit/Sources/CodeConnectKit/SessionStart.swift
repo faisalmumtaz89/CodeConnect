@@ -46,22 +46,7 @@ public enum StartAgent: String, CaseIterable, Identifiable, Sendable {
         runsWithoutAsking == nil ? nil : "\(displayName) runs commands without asking you first."
     }
 
-    /// How an agent CodeConnect reads nothing of signs in on its computer today, as Settings › Accounts says under its
-    /// Default (each its own command, measured 12-04); nil for the agents whose sign-in CodeConnect reads (Claude Code,
-    /// Codex, Antigravity).
-    /// The switch is exhaustive, so an agent added to `StartAgent` doesn't compile until it says how it signs in; an
-    /// agent name the Kit doesn't know never reaches the page, since `StartAgentStatus.Wire` drops it when it decodes.
-    public var signInLine: String? {
-        switch self {
-        case .claude, .codex, .antigravity: return nil
-        case .opencode: return "Signs in with opencode auth login in a terminal."
-        case .hermes: return "Signs in with hermes auth add in a terminal."
-        case .omp: return "Signs in with omp login in a terminal."
-        case .grok: return "Signs in with grok login in a terminal."
-        case .copilot: return "Signs in with copilot login in a terminal."
-        case .qwenCode: return "Signs in with /auth inside a Qwen Code session."
-        }
-    }
+
 }
 
 /// One checkout of a repository, as `project_git` lists it (minor 29): the

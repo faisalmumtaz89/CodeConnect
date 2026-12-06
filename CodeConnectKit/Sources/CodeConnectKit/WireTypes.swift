@@ -18,7 +18,7 @@ public enum Wire {
     public static let protocolVersion: UInt32 = 2
     /// First daemon minor that verifies each file still matches its preview.
     static let confirmedRewindFilesMinor: UInt32 = 81
-    static let accountSettingsMinor: UInt32 = 82
+    static let accountSettingsMinor: UInt32 = 83
     /// Matches `MAX_CLIENT_MESSAGE_BYTES`; the daemon closes anything larger.
     public static let maxClientMessageBytes = 1024 * 1024
     /// `MAX_COMPOSE_BYTES` (`ws.rs`), enforced at the Mac on `text.len()` —
@@ -2997,23 +2997,18 @@ public enum ClientMessage: Sendable {
     case listAccounts(requestID: String)
     /// Adds an account for `agent` named `label` (1 to 64 characters); it is not made the one its starts use.
     /// Answered `accounts` or `accounts_refused`.
-    case addAccount(requestID: String, agent: String)
+    case addAccount(requestID: String, agent: String, label: String, token: String?)
     case updateAccountSettings(requestID: String, agent: String, accountID: String?, enabled: Bool?, position: Int?, spread: Bool?)
     case continueAccount(requestID: String, sessionUID: String, accountID: String?)
-    /// Makes `accountID` the account `agent`'s next starts use, or its Default for nil. Answered `accounts` or
+    /// Makes `accountID` the account `agent`'s next starts use. Answered `accounts` or
     /// `accounts_refused`.
-    case activateAccount(requestID: String, agent: String, accountID: String?)
+    case activateAccount(requestID: String, agent: String, accountID: String)
     /// Signs `accountID` in with its agent's own login in a browser on the computer. Answered at once with `accounts`,
     /// that account `signing_in`; its end (finished, replaced, or after ten minutes) comes in a pushed `accounts`.
     case signInAccount(requestID: String, accountID: String)
     /// Removes `accountID` after its agent's own sign-out. Answered `accounts`, or `accounts_refused`
     /// (`accounts_in_use` while a session runs on it, `accounts_unavailable` when it could not be signed out).
     case removeAccount(requestID: String, accountID: String)
-    /// Signs `agent` in with its own sign-in in a browser on the computer (minor 51, Antigravity only). Answered at once
-    /// with `accounts`, its sign-in `signing_in`; its end comes in a pushed `accounts`.
-    case signInAgent(requestID: String, agent: String)
-    /// Signs `agent` out of the computer (minor 51, Antigravity only). Answered `accounts`, or `accounts_refused`.
-    case signOutAgent(requestID: String, agent: String)
     /// One folder's repository: its checkouts and free branches. Minor 29,
     /// sent only when `Capabilities.startsInWorktrees`.
     case getProjectGit(path: String)
@@ -3034,7 +3029,7 @@ public enum ClientMessage: Sendable {
 
 extension ClientMessage: Encodable {
     private enum CodingKeys: String, CodingKey {
-        case enabled, position, spread
+        case enabled, position, spread, label
         case type
         case sessionTitle = "session_title"
         case protocolVersion = "protocol_version"
@@ -3338,7 +3333,9 @@ extension ClientMessage: Encodable {
             try c.encode(requestID, forKey: .requestID)
             try c.encode(sessionUID, forKey: .sessionUID)
             try c.encode(accountID, forKey: .accountID)
-        case .addAccount(let requestID, let agent):
+        case .addAccount(let requestID, let agent, let label, let token):
+            try c.encode(label, forKey: .label)
+            try c.encodeIfPresent(token, forKey: .token)
             try c.encode("add_account", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(agent, forKey: .agent)
@@ -3346,7 +3343,6 @@ extension ClientMessage: Encodable {
             try c.encode("activate_account", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(agent, forKey: .agent)
-            // Null names the Default, as the daemon reads an absent or null id.
             try c.encode(accountID, forKey: .accountID)
         case .signInAccount(let requestID, let accountID):
             try c.encode(true, forKey: .wait)
@@ -3357,14 +3353,6 @@ extension ClientMessage: Encodable {
             try c.encode("remove_account", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(accountID, forKey: .accountID)
-        case .signInAgent(let requestID, let agent):
-            try c.encode("sign_in_agent", forKey: .type)
-            try c.encode(requestID, forKey: .requestID)
-            try c.encode(agent, forKey: .agent)
-        case .signOutAgent(let requestID, let agent):
-            try c.encode("sign_out_agent", forKey: .type)
-            try c.encode(requestID, forKey: .requestID)
-            try c.encode(agent, forKey: .agent)
         case .getProjectGit(let path):
             try c.encode("get_project_git", forKey: .type)
             try c.encode(path, forKey: .path)
@@ -3741,10 +3729,8 @@ extension ServerMessage: Decodable {
         case truncated
         case accounts
         case active
-        case defaults
         case uploadID = "upload_id"
         case settings
-        case agentSignIns = "agent_sign_ins"
         case attachmentID = "attachment_id"
         case inputCredit = "input_credit"
         case maxChunkBytes = "max_chunk_bytes"
@@ -3915,8 +3901,6 @@ extension ServerMessage: Decodable {
                 book: AccountBook(
                     accounts: try c.decode([AgentAccount].self, forKey: .accounts),
                     active: try c.decode([ActiveAccount].self, forKey: .active),
-                    defaults: try c.decodeIfPresent([DefaultAccount].self, forKey: .defaults) ?? [],
-                    agentSignIns: try c.decodeIfPresent([AgentSignIn].self, forKey: .agentSignIns) ?? [],
                     settings: try c.decodeIfPresent([AgentAccountSettings].self, forKey: .settings) ?? []))
         case "accounts_refused":
             self = .accountsRefused(
