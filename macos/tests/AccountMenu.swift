@@ -210,7 +210,7 @@ import Vision
         try await Task.sleep(for: .milliseconds(100))
         precondition(submitted == "example" && committed == nil)
         let row = try JSONDecoder().decode(AgentAccount.self, from: Data(
-            #"{"id":"verified","agent":"qwen-code","label":"","email":"person@example.test","signed_in":true}"#.utf8))
+            #"{"id":"verified","agent":"qwen-code","label":"","provider_id":"person-id","email":"person@example.test","signed_in":true}"#.utf8))
         let reply = AccountBook(accounts: [row], active: [], signedInAccountID: row.id)
         model.connection.injectForTesting(.accounts(requestID: nil, book: reply))
         try await Task.sleep(for: .milliseconds(50))
