@@ -5004,6 +5004,7 @@ public final class AppModel {
         if fixturesActive, case .loaded = review.diff { return }
         if review.diff.isLoading { return }
         guard connection.phase.isConnected else {
+            if case .loaded = review.diff { return }
             review.diff = .failed(.app(linkHealth.disabledReason ?? "Not connected to \(HostDevice.current.computer("your computer"))."))
             review.previous = nil
             return
@@ -5037,6 +5038,8 @@ public final class AppModel {
                         : " \(HostDevice.current.computer("The computer"))’s CodeConnect never said it can show diffs, which would explain it."
                     if let quoted = self.connection.daemonErrorReported(since: askedAt) {
                         review.diff = .failed(.daemon(quoted + hint))
+                    } else if !connection.phase.isConnected, let previous = review.previous {
+                        review.diff = previous
                     } else {
                         let observed =
                             self.connection.errorReported(since: askedAt)
