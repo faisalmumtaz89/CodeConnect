@@ -1,6 +1,6 @@
 //! Process-group cleanup for background subprocesses left behind by an ACP agent.
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 use tokio::process::Command;
 
 /// Find any processes still alive in the host's process group (excluding the host itself).
@@ -45,7 +45,27 @@ async fn leftovers() -> Vec<i32> {
         }
         pids
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let mut pids = vec![0i32; 16];
+        loop {
+            let count = unsafe {
+                libc::proc_listpgrppids(
+                    my_pid,
+                    pids.as_mut_ptr().cast(),
+                    std::mem::size_of_val(&pids[..]) as i32,
+                )
+            }
+            .max(0) as usize;
+            if count < pids.len() {
+                pids.truncate(count);
+                pids.retain(|&pid| pid > 0 && pid != my_pid);
+                return pids;
+            }
+            pids.resize(pids.len() * 2, 0);
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let Ok(out) = Command::new("/bin/ps")
             .args(["-A", "-o", "pid=,pgid=,state=,comm="])
@@ -87,6 +107,9 @@ pub(super) async fn end_leftovers() {
         for &pid in pids {
             if pid > 0 {
                 unsafe {
+                    if libc::getpgid(pid) != std::process::id() as i32 {
+                        continue;
+                    }
                     libc::kill(pid, sig);
                 }
             }
