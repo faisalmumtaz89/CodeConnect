@@ -926,8 +926,7 @@ private struct HistoryHead: View {
 /// The semantic timeline for one session, plus the two things you can do to it:
 /// answer a card, or say something.
 ///
-/// The bar is the header: its title is the project and the path, its one
-/// trailing item the "…" menu with the changes and the link.
+/// The bar names the session and its computer, with changes and the session menu at its end.
 /// Handed the model of the machine the session is on, so everything done here
 /// goes to that machine.
 struct SessionDetailView: View {
@@ -982,6 +981,7 @@ struct SessionDetailView: View {
     /// every launch, not only a slow one. Spent when the sheet opens, or when
     /// the screen goes; never on a miss.
     @State private var wantedRequestID: String?
+    @State private var barWidth: CGFloat?
     @State private var showDiff = false
     @State private var showLinkDetail = false
     @State private var confirmingEndRun = false
@@ -1039,14 +1039,20 @@ struct SessionDetailView: View {
         .background(CC.color.bg)
         .environment(\.openSession, OpenSessionAction(open: onOpenSession))
         .ccNavigationChrome()
-        // Empty: the title is the bar's principal item, the project over its
-        // path, which a title string cannot draw.
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .ccHorizontalBars()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
+        .toolbar(.visible, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .principal) { barTitle }
-            ToolbarItem(placement: .topBarTrailing) { changesButton }
-                .ccPlainToolbarItem()
+            ToolbarItem(placement: .principal) {
+                // The back and more buttons have equal targets. The title and changes share the width between them.
+                HStack(spacing: CC.space.sm) {
+                    barTitle.frame(maxWidth: .infinity, alignment: .leading)
+                    changesButton
+                }
+                .frame(width: barWidth.map { max(0, $0 - 2 * (CC.space.lg + CC.size.hitTarget + CC.space.sm)) })
+            }
             ToolbarItem(placement: .topBarTrailing) { moreMenu }
                 .ccPlainToolbarItem()
         }
@@ -1187,11 +1193,8 @@ struct SessionDetailView: View {
 
     // MARK: Bar
 
-    /// **Who this is, as the bar's title**: the session's title (its first message, else its folder), and under it,
-    /// on one line, where it runs: the folder › the branch · the computer, by the Mac's or Linux's mark. Each part stays
-    /// on one line; short of room the branch (at its start) and the computer (at its end) fade together, the folder
-    /// last. It stops growing where iOS's own bar titles do, since a bar has one height. A long press copies the whole
-    /// path.
+    /// The session title and its location. When space is tight the branch gives way first,
+    /// then the folder and computer fade. A long press copies the whole path.
     private var barTitle: some View {
         let branch = summary?.gitBranch?.displaySafe
         let computer = model.machineName
@@ -1200,26 +1203,15 @@ struct SessionDetailView: View {
                 .ccType(CC.type.rowTitle)
                 .foregroundStyle(CC.text.primary)
                 .ccFade()
-            HStack(spacing: 4) {
-                Text(verbatim: project).ccFade().layoutPriority(2)
-                if let branch {
-                    Text(verbatim: "›").foregroundStyle(CC.text.tertiary)
-                    Text(verbatim: branch).font(.system(size: 11.5, design: .monospaced))
-                        .ccFade(.start).layoutPriority(1)
-                }
-                if let computer {
-                    Text(verbatim: "·").foregroundStyle(CC.text.tertiary)
-                    Image(systemName: model.machineOS == "linux" ? "server.rack" : "desktopcomputer")
-                        .font(.system(size: 10)).accessibilityHidden(true)
-                    Text(verbatim: computer).ccFade().layoutPriority(1)
-                }
+            ViewThatFits(in: .horizontal) {
+                barPlace(branch: branch, computer: computer).fixedSize()
+                barPlace(branch: nil, computer: computer).fixedSize()
+                barPlace(branch: nil, computer: computer)
             }
             .ccType(CC.type.footnote)
             .foregroundStyle(CC.text.secondary)
         }
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        // From the back button, however short: the bar centres its title item.
-        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .onLongPressGesture {
             if let summary { CCPasteboard.copy(summary.cwd) }
@@ -1229,6 +1221,22 @@ struct SessionDetailView: View {
             [summary?.title ?? project, project, branch.map { "branch \($0)" }, computer.map { "on \($0)" }]
                 .compactMap { $0 }.joined(separator: ", "))
         .accessibilityIdentifier("session-title")
+    }
+
+    private func barPlace(branch: String?, computer: String?) -> some View {
+        HStack(spacing: 4) {
+            Text(verbatim: project).ccFade()
+            if let branch {
+                Text(verbatim: "›").foregroundStyle(CC.text.tertiary)
+                Text(verbatim: branch).font(.system(size: 11.5, design: .monospaced))
+            }
+            if let computer {
+                Text(verbatim: "·").foregroundStyle(CC.text.tertiary)
+                Image(systemName: model.machineOS == "linux" ? "server.rack" : "desktopcomputer")
+                    .font(.system(size: 10)).accessibilityHidden(true)
+                Text(verbatim: computer).ccFade().layoutPriority(1)
+            }
+        }
     }
 
     /// **The session's changes, at the bar's end**: the Mac's changes mark (a right sidebar) and +N −M uncommitted, its

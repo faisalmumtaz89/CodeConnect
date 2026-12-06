@@ -36,3 +36,14 @@ final class FirstRunUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Connect"].exists)
     }
 }
+
+extension FirstRunUITests {
+    func testFirstRunTabsSpanTheScreen() {
+        let app = XCUIApplication()
+        app.launch()
+        let first = app.buttons["tab-sessions"]
+        let last = app.buttons["tab-settings"]
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        XCTAssertEqual(first.frame.minX, app.windows.firstMatch.frame.maxX - last.frame.maxX, accuracy: 2)
+    }
+}

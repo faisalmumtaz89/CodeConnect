@@ -122,6 +122,8 @@ struct FleetView: View {
         return NavigationStack(path: $path) {
             fleet(screen)
         }
+        // On a pushed screen the inset places the horizontal navigation bar below the Duo status bar.
+        .padding(.top, path.isEmpty ? 0 : 1)
         #if DEBUG
             .overlay(alignment: .topLeading) { FleetRowRenderProbe() }
         #endif
@@ -188,7 +190,7 @@ struct FleetView: View {
     }
 
     @ViewBuilder private func navigation(_ list: some View, _ screen: FleetScreen) -> some View {
-        let home = list
+        list
             // Opaque `bg` *and* a hard scroll edge, welded together in the kit
             // because either one alone is a different wrong bar.
             .ccNavigationChrome()
@@ -199,16 +201,7 @@ struct FleetView: View {
                 destination(route).ccBackButton(to: RunListWords.sessions)
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { footer(screen) }
-        // Home’s custom header and tabs use the full width between horizontal system bars.
-        #if canImport(SwiftUI, _version: 8.0.85) // iOS 27.1 SDK
-            if #available(iOS 27.1, *) {
-                home.toolbarVerticalBehavior(.disabled)
-            } else {
-                home
-            }
-        #else
-            home
-        #endif
+            .ccHorizontalBars()
     }
 
     // One chat per session. A link that swaps the chat on top for

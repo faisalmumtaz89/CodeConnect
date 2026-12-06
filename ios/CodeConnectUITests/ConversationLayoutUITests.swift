@@ -1,3 +1,4 @@
+import Vision
 import XCTest
 
 /// How a conversation reads on the session screen, on the running app: your
@@ -126,5 +127,35 @@ final class ConversationLayoutUITests: XCTestCase {
         paste.tap()
         let value = field.value as? String ?? ""
         XCTAssertEqual(value, "/Users/dev/app-6", "the pasted text is the session's whole path")
+    }
+}
+
+extension ConversationLayoutUITests {
+    func testSessionBarSpansTheScreenAndKeepsItsTitle() throws {
+        let app = open("fx-6")
+        let bar = app.navigationBars.firstMatch
+        let title = bar.descendants(matching: .any)["session-title"].firstMatch
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "Session header"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertTrue(title.exists, bar.debugDescription)
+        XCTAssertTrue(title.label.contains("Jordan’s Mac Studio"))
+        let message = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'You said: hi'")).firstMatch
+        XCTAssertTrue(message.exists)
+        let margins = app.windows.firstMatch.frame.maxX - message.frame.maxX
+        XCTAssertEqual(margins, message.frame.minX, accuracy: 2)
+        let request = VNRecognizeTextRequest()
+        let image = try XCTUnwrap(title.screenshot().image.cgImage)
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        let subtitle = lines.joined(separator: " ").lowercased().filter(\.isLetter)
+        if app.windows.firstMatch.frame.width >= 460 {
+            // The fixture names both its title and project app-6.
+            XCTAssertEqual(lines.filter { $0.contains("-6") }.count, 2, lines.description)
+        }
+        XCTAssertTrue(subtitle.contains("jordansmacstudio"), lines.description)
+        app.buttons["nav-back"].tap()
+        XCTAssertTrue(app.buttons["fleet-filter-menu"].waitForExistence(timeout: 10))
     }
 }

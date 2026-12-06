@@ -17,7 +17,7 @@ struct RootView: View {
     var body: some View {
         Group {
             if !machines.showsFleet {
-                PairingView(isOnboarding: true)
+                PairingView(isOnboarding: true).ccHorizontalBars()
             } else if machines.launchSettled || splash != nil {
                 // Under the splash the fleet is laid out while it catches up,
                 // so the splash leaves to a complete first screen.

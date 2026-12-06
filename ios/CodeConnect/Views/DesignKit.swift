@@ -201,6 +201,15 @@ extension View {
         modifier(CCNavigationChrome())
     }
 
+    /// Keep the status bar above the screen on the Duo's outer display.
+    @ViewBuilder func ccHorizontalBars() -> some View {
+        #if canImport(SwiftUI, _version: 8.0.85) // iOS 27.1 SDK
+            if #available(iOS 27.1, *) { toolbarVerticalBehavior(.disabled) } else { self }
+        #else
+            self
+        #endif
+    }
+
     /// A bar title in the app's headline face. iOS draws a `.navigationTitle`
     /// in its own face, so the bar's principal item draws the words instead;
     /// `.navigationTitle` stays as the bar's name, for the back button, for
