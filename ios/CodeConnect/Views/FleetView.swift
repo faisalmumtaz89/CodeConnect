@@ -1458,7 +1458,8 @@ struct LinkHealthSheet: View {
     private var gapCount: Int { model.sessionDiagnostics.gaps }
 
     private var linkSection: some View {
-        section("Link") {
+        let clock = model.connection.serverTime.flatMap(ISO8601.parse)
+        return section("Link") {
             CCFactRow(
                 "State", value: model.linkHealth.word,
                 tone: model.linkHealth.level.ccTone, separator: true)
@@ -1482,8 +1483,8 @@ struct LinkHealthSheet: View {
                 separator: true)
             CCFactRow(
                 "Computer’s clock",
-                value: model.connection.serverTime ?? Self.unmeasured,
-                isUnmeasured: model.connection.serverTime == nil,
+                value: clock?.formatted(date: .abbreviated, time: .standard) ?? Self.unmeasured,
+                isUnmeasured: clock == nil,
                 separator: model.connection.lastErrorMessage != nil)
             if let error = model.connection.lastErrorMessage {
                 // The daemon's words, verbatim and monospace. Never paraphrased.

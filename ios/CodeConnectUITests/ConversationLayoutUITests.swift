@@ -178,4 +178,14 @@ extension ConversationLayoutUITests {
         XCTAssertTrue(timeline.exists)
         XCTAssertLessThanOrEqual(timeline.frame.maxY, latest.frame.minY + 1)
     }
+
+    func testLinkHealthShowsTheComputersClockInLocalFormat() {
+        let app = open("fx-6")
+        app.buttons["session-more"].tap()
+        app.buttons["Link health"].tap()
+        let clock = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Computer’s clock")).firstMatch
+        XCTAssertTrue(clock.waitForExistence(timeout: 10))
+        let text = clock.label + (clock.value as? String ?? "")
+        XCTAssertNil(text.range(of: #"[0-9]{4}-[0-9]{2}-[0-9]{2}T"#, options: .regularExpression), text)
+    }
 }

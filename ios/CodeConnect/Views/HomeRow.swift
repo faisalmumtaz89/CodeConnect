@@ -85,6 +85,7 @@ private struct HomeRowFace: View, Equatable {
     @State private var lastTick = Date()
     @ScaledMetric(relativeTo: .body) private var height: CGFloat = 62
     @ScaledMetric(relativeTo: .footnote) private var markSize: CGFloat = 9
+    @ScaledMetric(relativeTo: .footnote) private var agentSize: CGFloat = 14
     /// A sub-session's guide: its line 20pt in, its tick into the title's middle, its text 40pt in.
     @ScaledMetric(relativeTo: .body) private var tickY: CGFloat = 22
 
@@ -112,7 +113,7 @@ private struct HomeRowFace: View, Equatable {
                 HStack(spacing: 8) {
                     second
                     Spacer(minLength: CC.space.xs)
-                    AgentIcon(row.summary.agent, size: 14).foregroundStyle(CC.text.tertiary)
+                    AgentIcon(row.summary.agent, size: agentSize).foregroundStyle(CC.text.tertiary)
                     if let subSessions = content.subSessions { subSessionsControl(subSessions) }
                     if needsYou {
                         HomeStateMark(status: content.mark.status, limited: content.mark.summary.atLimit, question: content.asksQuestion)
@@ -227,7 +228,9 @@ private struct HomeRowFace: View, Equatable {
                 ?? Text(verbatim: "")) + Text(name) + (labelsOffline ? Text(verbatim: " \(RunListWords.offline)") : Text(verbatim: ""))
         }
         if let line = content.displayedLine {
-            let said = Text(line).foregroundStyle(lineColour)
+            // Keep a shell option's leading hyphens with its name when the activity wraps.
+            let words = line.replacingOccurrences(of: #"(?<!\S)--(?=\S)"#, with: "-\u{2060}-\u{2060}", options: .regularExpression)
+            let said = Text(verbatim: words).foregroundStyle(lineColour)
             return place.map { ($0 + dot).foregroundStyle(CC.text.tertiary) + said } ?? said
         }
         let project = Text(content.project).foregroundStyle(CC.text.tertiary)
@@ -312,10 +315,11 @@ struct HomeStateMark: View {
                         Circle().fill(CC.color.warning).frame(width: side, height: side)
                     case .failed:
                         Path { path in
-                            path.move(to: .zero)
-                            path.addLine(to: CGPoint(x: side, y: side))
-                            path.move(to: CGPoint(x: side, y: 0))
-                            path.addLine(to: CGPoint(x: 0, y: side))
+                            let inset = side / 5
+                            path.move(to: CGPoint(x: inset, y: inset))
+                            path.addLine(to: CGPoint(x: side - inset, y: side - inset))
+                            path.move(to: CGPoint(x: side - inset, y: inset))
+                            path.addLine(to: CGPoint(x: inset, y: side - inset))
                         }
                         .stroke(CC.color.danger, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
                         .frame(width: side, height: side)

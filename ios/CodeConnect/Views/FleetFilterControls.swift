@@ -43,7 +43,7 @@ struct FleetFilterChoices {
     func choice(_ filter: FleetFilter?) -> Choice? { computers.first { $0.filter == filter } }
 }
 
-/// The home's header: the computer menu, in the system's own menu style. All computers, each computer with what it has
+/// The home's header: the computer menu, anchored under the heading. All computers, each computer with what it has
 /// for the person or Offline, then Computers, which opens Settings at its Computers. The title names what the list
 /// shows: All computers, or the chosen computer with its mark.
 struct FleetFilterMenu: View {
@@ -52,17 +52,11 @@ struct FleetFilterMenu: View {
     @Binding var chosen: FleetFilter?
     let openComputers: () -> Void
 
+    @State private var isOpen = false
+
     var body: some View {
         let shown = choices.choice(chosen)
-        Menu {
-            item(RunListWords.allTitle, os: nil, note: choices.allNote, filter: nil)
-            Section {
-                ForEach(choices.computers) { item($0.name, os: $0.os, note: note($0), filter: $0.filter) }
-            }
-            Section {
-                Button(FleetWords.computers, action: openComputers)
-            }
-        } label: {
+        Button { isOpen = true } label: {
             HStack(spacing: 6) {
                 if let shown { ComputerKindMark(os: shown.os, size: 18) }
                 Text(shown?.name ?? RunListWords.allTitle)
@@ -79,21 +73,62 @@ struct FleetFilterMenu: View {
         .accessibilityAddTraits(.isHeader)
         .accessibilityHint(FleetWords.chooseComputer)
         .accessibilityIdentifier("fleet-filter-menu")
+        .popover(isPresented: $isOpen, arrowEdge: .top) {
+            ViewThatFits(in: .vertical) {
+                menuRows
+                ScrollView { menuRows }
+            }
+            .frame(idealWidth: 290)
+            .presentationCompactAdaptation(.popover)
+        }
     }
 
-    /// A computer's line under its name: "Offline" while it is not reached, else what it has for the person.
+    private var menuRows: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            item(RunListWords.allTitle, os: nil, note: choices.allNote, filter: nil)
+            Divider()
+            ForEach(choices.computers) { choice in
+                item(choice.name, os: choice.os, note: note(choice), filter: choice.filter)
+            }
+            Divider()
+            Button(FleetWords.computers) {
+                isOpen = false
+                openComputers()
+            }
+            .frame(maxWidth: .infinity, minHeight: CC.size.hitTarget, alignment: .leading)
+            .padding(.leading, CC.space.lg)
+        }
+        .buttonStyle(.plain)
+        .ccType(CC.type.callout)
+        .padding(.horizontal, CC.space.md)
+        .padding(.vertical, CC.space.xs)
+    }
+
+    /// The status beside a computer's name: "Offline" while it is not reached, else what it has for the person.
     private func note(_ choice: FleetFilterChoices.Choice) -> String? {
         let link = machines.model(for: choice.machineID)?.linkHealth
         return link?.level == .offline ? link?.word : choice.note
     }
 
-    /// One line of the menu, checked while it is the one shown: the name, its mark, and what it has as the subtitle.
     private func item(_ name: String, os: String?, note: String?, filter: FleetFilter?) -> some View {
-        Toggle(isOn: Binding(get: { chosen == filter }, set: { if $0 { chosen = filter } })) {
-            Text(name)
-            if let note { Text(note) }
-            if let symbol = ComputerKindMark.symbol(os) { Image(systemName: symbol) }
+        Button {
+            chosen = filter
+            isOpen = false
+        } label: {
+            HStack(spacing: CC.space.xs) {
+                Image(systemName: "checkmark").opacity(chosen == filter ? 1 : 0)
+                    .accessibilityHidden(true)
+                ComputerKindMark(os: os, size: 14)
+                Text(verbatim: name)
+                Spacer(minLength: CC.space.sm)
+                if let note {
+                    Text(verbatim: note).ccType(CC.type.footnote).foregroundStyle(CC.text.secondary)
+                }
+            }
+            .frame(minHeight: CC.size.hitTarget)
+            .contentShape(Rectangle())
         }
+        .accessibilityAddTraits(chosen == filter ? .isSelected : [])
     }
 }
 

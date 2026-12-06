@@ -60,3 +60,20 @@ final class FleetFilterUITests: XCTestCase {
         XCTAssertTrue(app.buttons["fleet-elsewhere"].exists, "what waits elsewhere still shows")
     }
 }
+
+extension FleetFilterUITests {
+    func testComputerChoicesOpenBelowTheirHeading() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-CC_FIXTURE", "deck", "-CC_FIXTURE_SECOND_MACHINE", second]
+        app.launch()
+        let heading = app.buttons["fleet-filter-menu"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 15))
+        let bottom = heading.frame.maxY
+        heading.tap()
+        let all = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'All computers' AND identifier != 'fleet-filter-menu'")).firstMatch
+        XCTAssertTrue(all.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(all.frame.minY, bottom - 1)
+        app.buttons["Computers"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
+    }
+}
