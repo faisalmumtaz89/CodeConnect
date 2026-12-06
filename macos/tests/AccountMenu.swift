@@ -84,6 +84,19 @@ import Vision
             let children = attr("accessibilityChildren") as? [NSObject] ?? []
             return children.contains { press($0, wanted, depth+1) }
         }
+        precondition(press(host, key) || press(window, key), "Work row must be selectable in the stacked layout")
+        try await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded()
+        precondition(press(host, key + ".more") || press(window, key + ".more"))
+        guard let narrowAnchor = menu.shown?.rect, host.bounds.contains(narrowAnchor) else {
+            fatalError("Selecting a narrow account row must bring its inspector into view")
+        }
+        menu.close()
+        if let page = descendants(host).compactMap({ $0 as? NSScrollView }).first {
+            page.contentView.scroll(to: .zero)
+            page.reflectScrolledClipView(page.contentView)
+        }
+
         window.setContentSize(bounds.size)
         host.rootView = view(in: bounds)
         host.frame = bounds

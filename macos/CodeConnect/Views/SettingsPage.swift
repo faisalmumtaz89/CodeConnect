@@ -1411,52 +1411,61 @@ struct AccountInspectorPage: View {
     }
 
     var body: some View {
-        GeometryReader { size in
-            let narrow = size.size.width < Theme.size(690)
-            let width = min(size.size.width - Theme.size(64), Theme.size(900))
-            let gap = Theme.size(22)
-            let layout = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.size(16))) :
-                AnyLayout(HStackLayout(alignment: .top, spacing: gap))
-            let inset = Theme.size(10)
-            ScrollView {
-                VStack(alignment: .leading, spacing: Theme.size(26)) {
-                    VStack(alignment: .leading, spacing: Theme.size(7)) {
-                        Text("Accounts").font(Theme.ui(22, .medium)).tracking(Theme.size(-0.22)).frame(height: Theme.size(28))
-                        Text("Select an account to see its limits and settings. Drag to change its order.")
-                            .font(Theme.ui(14)).foregroundStyle(Theme.text3).frame(minHeight: Theme.size(20))
-                    }
-                    layout {
-                        VStack(spacing: Theme.size(5)) {
-                            ForEach(agents) { agent in
-                                if agent != agents.first { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.top, Theme.size(1)) }
-                                group(agent)
+        ScrollViewReader { page in
+            GeometryReader { size in
+                let narrow = size.size.width < Theme.size(690)
+                let width = min(size.size.width - Theme.size(64), Theme.size(900))
+                let gap = Theme.size(22)
+                let layout = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.size(16))) :
+                    AnyLayout(HStackLayout(alignment: .top, spacing: gap))
+                let inset = Theme.size(10)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Theme.size(26)) {
+                        VStack(alignment: .leading, spacing: Theme.size(7)) {
+                            Text("Accounts").font(Theme.ui(22, .medium)).tracking(Theme.size(-0.22)).frame(height: Theme.size(28))
+                            Text("Select an account to see its limits and settings. Drag to change its order.")
+                                .font(Theme.ui(14)).foregroundStyle(Theme.text3).frame(minHeight: Theme.size(20))
+                        }
+                        layout {
+                            VStack(spacing: Theme.size(5)) {
+                                ForEach(agents) { agent in
+                                    if agent != agents.first { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.top, Theme.size(1)) }
+                                    group(agent) { choice in
+                                        selection = choice
+                                        if narrow { page.scrollTo("settings.accounts.inspector", anchor: .top) }
+                                    }
+                                }
+                            }
+                            .padding(Theme.size(7))
+                            .frame(maxWidth: .infinity)
+                            .frame(width: narrow ? nil : (width - gap) * 1.15 / 2.15)
+                            .accountSurface()
+                            if let selected {
+                                AccountInspector(model: model, book: book, agent: selected.agent, id: selected.id, problem: model.accountsProblem)
+                                    .id(selected).frame(maxWidth: .infinity, alignment: .leading)
+                                    .visualEffect { inspector, proxy in
+                                        let visible = proxy.bounds(of: .scrollView) ?? .zero
+                                        // A tall inspector travels with the list until its last control fits.
+                                        let top = visible.minY + min(inset, visible.height - proxy.size.height - inset)
+                                        return inspector.offset(y: narrow ? 0 : max(0, top))
+                                    }
+                                    .id("settings.accounts.inspector")
                             }
                         }
-                        .padding(Theme.size(7))
-                        .frame(maxWidth: .infinity)
-                        .frame(width: narrow ? nil : (width - gap) * 1.15 / 2.15)
-                        .accountSurface()
-                        if let selected {
-                            AccountInspector(model: model, book: book, agent: selected.agent, id: selected.id, problem: model.accountsProblem)
-                                .id(selected).frame(maxWidth: .infinity, alignment: .leading)
-                                .visualEffect { inspector, proxy in
-                                    let visible = proxy.bounds(of: .scrollView) ?? .zero
-                                    // A tall inspector travels with the list until its last control fits.
-                                    let top = visible.minY + min(inset, visible.height - proxy.size.height - inset)
-                                    return inspector.offset(y: narrow ? 0 : max(0, top))
-                                }
-                        }
                     }
+                    .foregroundStyle(Theme.text).frame(maxWidth: Theme.size(900), alignment: .leading)
+                    .padding(.horizontal, Theme.size(32)).padding(.top, Theme.size(64)).padding(.bottom, inset)
+                    .frame(maxWidth: .infinity)
                 }
-                .foregroundStyle(Theme.text).frame(maxWidth: Theme.size(900), alignment: .leading)
-                .padding(.horizontal, Theme.size(32)).padding(.top, Theme.size(64)).padding(.bottom, inset)
-                .frame(maxWidth: .infinity)
+                .onChange(of: model.accountsProblem) { _, problem in
+                    if narrow, problem != nil { page.scrollTo("settings.accounts.problem", anchor: .top) }
+                }
             }
         }
         .padding(.vertical, 1)
     }
 
-    private func group(_ agent: StartAgent) -> some View {
+    private func group(_ agent: StartAgent, select: @escaping (AccountChoice) -> Void) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: Theme.size(8)) {
                 AgentIcon(AgentKind(agent), size: Theme.size(15)).frame(width: Theme.size(17))
@@ -1488,7 +1497,7 @@ struct AccountInspectorPage: View {
                 let managed = model.keepsAccounts(for: agent)
                 let sub = account?.identityNote ?? [choice.id == nil ? facts?.email : nil, facts?.plan].compactMap { $0 }.joined(separator: " · ")
                 HStack(spacing: Theme.size(8)) {
-                    Button { selection = choice } label: {
+                    Button { select(choice) } label: {
                         HStack(spacing: Theme.size(8)) {
                             if managed {
                                 Canvas { context, size in
@@ -1645,6 +1654,7 @@ struct AccountInspector: View {
                         .overlay(RoundedRectangle(cornerRadius: Theme.size(7)).strokeBorder(Theme.hairline))
                         .padding(.top, Theme.size(1))
                         .accessibilityIdentifier("settings.accounts.problem")
+                        .id("settings.accounts.problem")
                     }
                     if let move = model.accountSwitch(for: agent) {
                         if let sentence = move.sentence { Text(sentence).foregroundStyle(Theme.text3) }
