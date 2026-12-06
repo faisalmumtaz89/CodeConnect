@@ -1731,8 +1731,15 @@ private struct SessionTimeline: View {
             // that coupling, with an animated sibling over this scroll view,
             // was measured as a permanent layout loop (identical frames 175s
             // apart, ages frozen, `explicitAlignment` pegged in `sample`).
-            scrollBody(proxy: proxy)
-                .overlay(alignment: .bottomTrailing) { jumpToLatest(proxy) }
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .trailing, spacing: 0) {
+                    scrollBody(proxy: proxy).clipped()
+                    if !tailWatch.following { jumpToLatest(proxy) }
+                }
+            } else {
+                scrollBody(proxy: proxy)
+                    .overlay(alignment: .bottomTrailing) { jumpToLatest(proxy) }
+            }
         }
     }
 

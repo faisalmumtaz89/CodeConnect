@@ -159,3 +159,23 @@ extension ConversationLayoutUITests {
         XCTAssertTrue(app.buttons["fleet-filter-menu"].waitForExistence(timeout: 10))
     }
 }
+
+extension ConversationLayoutUITests {
+    func testLargestReplyLeavesRoomForLatest() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CC_FIXTURE", "hostedSettings", "-CC_FIXTURE_LONG_REPLY", "YES",
+            "-CC_DEEPLINK", "codeconnect://session/fx-2",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+        ]
+        app.launch()
+        let more = app.buttons["Show more"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 15))
+        more.tap()
+        let latest = app.buttons["Jump to the latest event"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        let timeline = app.collectionViews.firstMatch
+        XCTAssertTrue(timeline.exists)
+        XCTAssertLessThanOrEqual(timeline.frame.maxY, latest.frame.minY + 1)
+    }
+}

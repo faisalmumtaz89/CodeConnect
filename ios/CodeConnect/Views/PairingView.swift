@@ -27,6 +27,7 @@ struct PairingView: View {
     /// machine rather than repointing this one.
     @Environment(AppModel.self) private var model
     @Environment(Machines.self) private var machines
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
@@ -72,31 +73,14 @@ struct PairingView: View {
                             glyph: "home-laptop", title: "Connect your computer",
                             message: "On your Mac, open CodeConnect, then Settings › Computers › Add, and choose iPhone."
                         )
-                        .padding(.top, viewport.size.height * 0.315)
+                        .padding(.top, typeSize.isAccessibilitySize ? CC.space.md : viewport.size.height * 0.315)
                         Spacer(minLength: CC.space.md)
                         VStack(spacing: 6) {
                             scanFailure
                             if let error = machines.pairingError {
                                 CCBanner("Pairing failed", message: error, tone: .danger)
                             }
-                            CCButton("Scan Code", icon: "scan", variant: .primary, size: .lg, fullWidth: true) {
-                                scanError = nil
-                                entry = .scan
-                            }
-                            .clipShape(Capsule())
-                            Button {
-                                CCHaptic.light.fire()
-                                entry = .manual
-                            } label: {
-                                HStack(spacing: CC.space.xs) {
-                                    CCIcon("keyboard", size: 16, weight: .regular)
-                                    Text("Enter Code").ccType(CC.type.headline.weight(.medium))
-                                }
-                                .foregroundStyle(CC.text.secondary)
-                                .frame(maxWidth: .infinity, minHeight: 46)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
+                            if !typeSize.isAccessibilitySize { pairingActions }
                         }
                         .padding(.horizontal, CC.space.lg)
                     }
@@ -106,12 +90,42 @@ struct PairingView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            HomeTabBar(current: .sessions, dimmed: [.search, .newSession]) { tab in
-                if tab == .settings { showSettings = true }
+            VStack(spacing: 0) {
+                if typeSize.isAccessibilitySize, !machines.isPairing {
+                    VStack(spacing: 6) { pairingActions }
+                        .padding(.horizontal, CC.space.lg)
+                        .padding(.vertical, CC.space.xs)
+                }
+                HomeTabBar(current: .sessions, dimmed: [.search, .newSession]) { tab in
+                    if tab == .settings { showSettings = true }
+                }
             }
+            .background(CC.color.bg)
         }
         .background(CC.color.bg)
         .sheet(isPresented: $showSettings) { PairingView() }
+    }
+
+    @ViewBuilder
+    private var pairingActions: some View {
+        CCButton("Scan Code", icon: "scan", variant: .primary, size: .lg, fullWidth: true) {
+            scanError = nil
+            entry = .scan
+        }
+        .clipShape(Capsule())
+        Button {
+            CCHaptic.light.fire()
+            entry = .manual
+        } label: {
+            HStack(spacing: CC.space.xs) {
+                CCIcon("keyboard", size: 16, weight: .regular)
+                Text("Enter Code").ccType(CC.type.headline.weight(.medium))
+            }
+            .foregroundStyle(CC.text.secondary)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -293,6 +307,8 @@ struct PairingView: View {
         } label: {
             Text("Done")
                 .ccType(CC.type.callout.weight(.semibold))
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .fixedSize()
                 .foregroundStyle(CC.text.primary)
         }
         .buttonStyle(.plain)

@@ -13,39 +13,30 @@ final class ToolColumnUITests: XCTestCase {
         return app
     }
 
-    /// The left edges of commands inside the visible timeline.
-    private func commandOrigins(_ app: XCUIApplication, containing needles: [String]) -> [CGFloat] {
+    /// Center the middle of the three calls. At AX5, opening the group can leave the calls
+    /// below the viewport, while a session that opens on its tail needs to scroll the other way.
+    private func showToolCalls(in app: XCUIApplication) {
         let list = app.collectionViews["session-timeline"]
-        guard list.waitForExistence(timeout: 10) else { return [] }
-        let bounds = list.frame
-        // The rows sit above the tail the screen opens on, and a `List` holds
-        // only the rows near its viewport: nudge the first one into the list's
-        // frame, a short drag at a time so the others stay in it too.
-        if let first = needles.first {
-            let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", first)).firstMatch
-            var attempts = 0
-            while !(row.exists && bounds.contains(CGPoint(x: row.frame.midX, y: row.frame.midY))),
-                attempts < 8
-            {
-                list.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.3)).press(
-                    forDuration: 0.05,
-                    thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.45)),
-                    withVelocity: .default, thenHoldForDuration: 0.25)
-                attempts += 1
+        let middle = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Read tool call,' AND label CONTAINS 'README.md'")).firstMatch
+        let later = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Bash tool call, ./soak/run.sh'")).firstMatch
+        for _ in 0..<12 {
+            let top = max(list.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+            let composer = app.textFields.firstMatch
+            let bottom = composer.exists ? min(list.frame.maxY, composer.frame.minY) : list.frame.maxY
+            let center = (top + bottom) / 2
+            let step = (bottom - top) / 3
+            let distance: CGFloat
+            if middle.exists && !middle.frame.isEmpty {
+                distance = center - middle.frame.midY
+                if abs(distance) < step / 2 { return }
+            } else {
+                distance = later.exists && later.frame.minY < bottom ? step : -step
             }
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: list.frame.maxX - 12, dy: center))
+            let end = start.withOffset(CGVector(dx: 0, dy: max(-step, min(step, distance))))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
         }
-        var origins: [CGFloat] = []
-        for index in 0..<app.staticTexts.count {
-            let element = app.staticTexts.element(boundBy: index)
-            guard element.exists, element.frame.width > 0 else { continue }
-            guard bounds.contains(CGPoint(x: element.frame.midX, y: element.frame.midY)) else {
-                continue
-            }
-            if needles.contains(where: { element.label.contains($0) }) {
-                origins.append(element.frame.minX)
-            }
-        }
-        return origins
     }
 
     /// In the conversation each command follows its own tool's name on the
@@ -64,7 +55,7 @@ final class ToolColumnUITests: XCTestCase {
             // `Bash`, `Read` and `MultiEdit`: different widths, so a shared
             // column would show as commands starting on one edge.
             let commands = ["echo soak", "README.md", "Router.swift"]
-            _ = commandOrigins(app, containing: commands)
+            showToolCalls(in: app)
             let list = app.collectionViews["session-timeline"].frame
             let texts = (0..<app.staticTexts.count).map { app.staticTexts.element(boundBy: $0) }
                 .filter { $0.exists && $0.frame.width > 0 && list.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }

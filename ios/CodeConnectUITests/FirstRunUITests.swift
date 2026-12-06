@@ -1,3 +1,4 @@
+import Vision
 import XCTest
 
 final class FirstRunUITests: XCTestCase {
@@ -45,5 +46,32 @@ extension FirstRunUITests {
         let last = app.buttons["tab-settings"]
         XCTAssertTrue(first.waitForExistence(timeout: 15))
         XCTAssertEqual(first.frame.minX, app.windows.firstMatch.frame.maxX - last.frame.maxX, accuracy: 2)
+    }
+
+    func testPairingActionsFitAboveTabsAtLargestSize() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let scan = app.buttons["Scan Code"]
+        let enter = app.buttons["Enter Code"]
+        XCTAssertTrue(scan.waitForExistence(timeout: 15))
+        XCTAssertTrue(scan.isHittable && enter.isHittable)
+        XCTAssertLessThanOrEqual(enter.frame.maxY, app.buttons["tab-sessions"].frame.minY)
+    }
+}
+
+extension FirstRunUITests {
+    func testSettingsDrawsTheWholeDoneLabelAtLargestSize() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-CC_FIXTURE", "deck", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        app.buttons["tab-settings"].tap()
+        let done = app.navigationBars.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        let image = try XCTUnwrap(done.screenshot().image.cgImage)
+        let request = VNRecognizeTextRequest()
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        XCTAssertEqual(request.results?.first?.topCandidates(1).first?.string, "Done")
     }
 }
