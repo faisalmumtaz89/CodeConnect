@@ -12,6 +12,7 @@ const ENTRIES: &[&str] = &[
     "agents",
     "commands",
     "skills",
+    "output-styles",
     "plugins",
     "hooks",
     "projects",
