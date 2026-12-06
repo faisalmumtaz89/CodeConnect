@@ -47,6 +47,16 @@ final class StartAccountsUITests: XCTestCase {
         capture("iphone-copilot-add")
     }
 
+    func testCopilotReconnectKeepsItsNameAndAsksForAFreshToken() {
+        let app = agents(#"{"type":"accounts","accounts":[{"id":"work","agent":"copilot","label":"Work","signed_in":false}],"active":[]}"#,
+                         installed: #"[{"agent":"copilot","available":true,"models":[]}]"#)
+        tap(app.buttons["start-agent-copilot"])
+        tap(app.buttons["start-account-work"])
+        XCTAssertTrue(app.secureTextFields.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.textFields["accounts.add.name"].exists)
+        XCTAssertFalse(app.buttons["accounts.add.submit"].isEnabled)
+    }
+
     func testASingleAccountNeedingSignInKeepsStartClosed() {
         let app = agents(#"{"type":"accounts","accounts":[{"id":"old","agent":"claude","label":"Personal","signed_in":false}],"active":[{"agent":"claude","account_id":"old"}]}"#)
         tap(app.buttons["start-agent-claude"])
@@ -63,6 +73,17 @@ final class StartAccountsUITests: XCTestCase {
         XCTAssertEqual(message.label.split(whereSeparator: \.isWhitespace).joined(separator: " "), "This removes Personal from CodeConnect.")
         tap(app.buttons["accounts.remove.cancel"])
         XCTAssertTrue(row.exists)
+    }
+
+    func testOneNamedAccountHasNoActiveMark() {
+        let app = agents(#"{"type":"accounts","accounts":[{"id":"one","agent":"claude","label":"Studio","signed_in":true}],"active":[{"agent":"claude","account_id":"one"}]}"#)
+        tap(app.buttons["start-agent-claude"])
+        tap(app.buttons["start-place-main"])
+        tap(app.buttons["start-summary-Account"])
+        let row = app.buttons["start-account-one"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertEqual(row.label, "Studio")
+        capture("iphone-one")
     }
 
     func testThePickerShowsOnlyAddedAccounts() {

@@ -56,6 +56,7 @@ struct StartAddAccount: View {
 struct AddAccountSheet: View {
     let model: AppModel
     let agent: StartAgent
+    var reconnecting: AgentAccount?
     var added: (AgentAccount) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
     @State private var label = ""
@@ -64,8 +65,9 @@ struct AddAccountSheet: View {
     @State private var problem: String?
 
     private var name: String { label.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var title: String { reconnecting == nil ? "Add Account" : "Sign in again" }
     private var ready: Bool {
-        !name.isEmpty && name.count <= 64 && (agent != .copilot || !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        (reconnecting != nil || (!name.isEmpty && name.unicodeScalars.count <= 64)) && (agent != .copilot || !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     var body: some View {
@@ -73,13 +75,15 @@ struct AddAccountSheet: View {
             VStack(alignment: .leading, spacing: Theme.size(18)) {
                 HStack(spacing: Theme.size(8)) {
                     AgentIcon(AgentKind(agent), size: Theme.size(18))
-                    Text(agent.displayName).font(Theme.ui(14, .medium))
+                    Text(reconnecting?.displayName ?? agent.displayName).font(Theme.ui(14, .medium))
                 }
-                Text("Add Account").font(Theme.ui(21, .medium)).accessibilityAddTraits(.isHeader)
+                Text(title).font(Theme.ui(21, .medium)).accessibilityAddTraits(.isHeader)
                 VStack(alignment: .leading, spacing: Theme.size(7)) {
-                    Text("Account name").font(Theme.ui(12)).foregroundStyle(Theme.text2)
-                    TextField("Account name", text: $label).textFieldStyle(.roundedBorder)
-                        .accessibilityLabel("Account name").accessibilityIdentifier("accounts.add.name")
+                    if reconnecting == nil {
+                        Text("Account name").font(Theme.ui(12)).foregroundStyle(Theme.text2)
+                        TextField("Account name", text: $label).textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Account name").accessibilityIdentifier("accounts.add.name")
+                    }
                     if agent == .copilot {
                         Text("GitHub token with Copilot access").font(Theme.ui(12)).foregroundStyle(Theme.text2)
                             .padding(.top, Theme.size(6))
@@ -102,7 +106,7 @@ struct AddAccountSheet: View {
                 }
             }
             .padding(Theme.size(24))
-            SheetBar(action: "Add Account", actionID: "accounts.add.submit",
+            SheetBar(action: title, actionID: "accounts.add.submit",
                     blocked: !ready || waiting || model.accountsBusy, perform: submit,
                     cancel: { dismiss() }, cancelID: "accounts.add.cancel", cancelTitle: waiting ? "Close" : "Cancel",
                     returnAlone: true) {
@@ -121,11 +125,16 @@ struct AddAccountSheet: View {
         waiting = true
         problem = nil
         Task {
-            let ok = await model.addAccount(agent: agent, label: name, token: credential)
+            let ok: Bool
+            if let reconnecting {
+                ok = await model.signInAccount(accountID: reconnecting.id, token: credential)
+            } else {
+                ok = await model.addAccount(agent: agent, label: name, token: credential)
+            }
             waiting = false
             if ok {
                 model.listProjects()
-                if let row = model.accountBook?.accounts(for: agent).first(where: { !existing.contains($0.id) }) { added(row) }
+                if reconnecting == nil, let row = model.accountBook?.accounts(for: agent).first(where: { !existing.contains($0.id) }) { added(row) }
                 dismiss()
             } else {
                 problem = model.accountsProblem

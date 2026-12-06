@@ -4,7 +4,7 @@ import SwiftUI
 struct StartAccounts: View {
     let model: AppModel
     let agent: StartAgent
-    let add: () -> Void
+    let signIn: (AgentAccount?) -> Void
     let selected: () -> Void
     @State private var removing: AgentAccount?
 
@@ -16,12 +16,12 @@ struct StartAccounts: View {
                     let accounts = book.accounts(for: agent)
                     ForEach(prefs.rows, id: \.accountID) { entry in
                         if let row = accounts.first(where: { $0.id == entry.accountID }) {
-                            accountRow(row, active: !prefs.spread && book.activeID(for: agent) == row.id,
+                            accountRow(row, active: entry.enabled && !row.signingIn && !prefs.spread && book.activeID(for: agent) == row.id,
                                        showsMark: accounts.count > 1, selectable: entry.enabled && !prefs.spread)
                             CCHairline().padding(.leading, CC.space.md)
                         }
                     }
-                    Button(action: add) {
+                    Button { signIn(nil) } label: {
                         Label("Add Account", systemImage: "plus").ccType(CC.type.body)
                             .padding(.horizontal, CC.space.md).frame(maxWidth: .infinity, minHeight: CC.size.rowMin, alignment: .leading)
                             .contentShape(Rectangle())
@@ -47,6 +47,7 @@ struct StartAccounts: View {
         let reconnect = row.signedOut || row.reconnectRequired
         return HStack(spacing: 0) {
             Button {
+                if reconnect, agent == .copilot { signIn(row); return }
                 Task {
                     if reconnect {
                         await model.signInAccount(accountID: row.id)
@@ -69,6 +70,7 @@ struct StartAccounts: View {
                             Text(plan).ccType(CC.type.footnote).foregroundStyle(CC.text.secondary)
                         }
                     }
+                    .layoutPriority(1)
                     Spacer(minLength: 0)
                     if reconnect {
                         Text("Sign in again").ccType(CC.type.footnote)
@@ -76,6 +78,7 @@ struct StartAccounts: View {
                         let period = AccountSwitchWords.caption(minutes: window.windowMinutes).lowercased()
                         Text("\(window.usedPercent)% of \(period) limit used")
                             .ccType(CC.type.footnote).foregroundStyle(CC.text.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .foregroundStyle(CC.text.primary).padding(.horizontal, CC.space.md)
@@ -92,9 +95,10 @@ struct StartAccounts: View {
     }
 }
 
-struct PhoneAddAccount: View {
+struct AccountSignInForm: View {
     let model: AppModel
     let agent: StartAgent
+    let row: AgentAccount?
     let added: () -> Void
     @State private var label = ""
     @State private var token = ""
@@ -103,14 +107,16 @@ struct PhoneAddAccount: View {
 
     private var name: String { label.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var ready: Bool {
-        !name.isEmpty && name.count <= 64 && (agent != .copilot || !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        (row != nil || (!name.isEmpty && name.unicodeScalars.count <= 64)) && (agent != .copilot || !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: CC.space.md) {
-                CCField(label: "Account name", text: $label, placeholder: "Account name")
-                    .accessibilityIdentifier("accounts.add.name")
+                if row == nil {
+                    CCField(label: "Account name", text: $label, placeholder: "Account name")
+                        .accessibilityIdentifier("accounts.add.name")
+                }
                 if agent == .copilot {
                     CCField(label: "GitHub token with Copilot access", text: $token, placeholder: "GitHub token",
                             isSecure: true, autocapitalization: .never, disableAutocorrection: true)
@@ -132,13 +138,18 @@ struct PhoneAddAccount: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             CCActionBar {
-                CCButton("Add Account", size: .lg, fullWidth: true) {
+                CCButton(row == nil ? "Add Account" : "Sign in again", size: .lg, fullWidth: true) {
                     let credential = agent == .copilot ? token.trimmingCharacters(in: .whitespacesAndNewlines) : nil
                     token = ""
                     waiting = true
                     problem = nil
                     Task {
-                        let ok = await model.addAccount(agent: agent, label: name, token: credential)
+                        let ok: Bool
+                        if let row {
+                            ok = await model.signInAccount(accountID: row.id, token: credential)
+                        } else {
+                            ok = await model.addAccount(agent: agent, label: name, token: credential)
+                        }
                         waiting = false
                         if ok {
                             model.listProjects()

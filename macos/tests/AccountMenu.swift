@@ -145,7 +145,7 @@ import Vision
         var reconnected: String?
         model.connection.sendStub = { message in
             if case .removeAccount(_, let id) = message { removed = id }
-            if case .signInAccount(_, let id) = message { reconnected = id }
+            if case .signInAccount(_, let id, nil) = message { reconnected = id }
             throw ConnectionError.notConnected
         }
         let changed = "settings.accounts.claude.changed"

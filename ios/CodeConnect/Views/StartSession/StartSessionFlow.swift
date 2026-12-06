@@ -36,7 +36,7 @@ struct StartStepsSheet: View {
     /// back retraces the way in; nil is the home folder, which the computer
     /// names.
     enum Screen: Hashable {
-        case computer, folder, browse(String?), agent, account, addAccount, branch, newWorktree, start, model, trust
+        case computer, folder, browse(String?), agent, account, signIn(AgentAccount?), branch, newWorktree, start, model, trust
     }
 
     @State private var trail: [Screen] = [.computer]
@@ -158,7 +158,7 @@ struct StartStepsSheet: View {
             return shown == "/" ? "/" : String(shown.split(separator: "/").last ?? "")
         case .agent: return "Which agent?"
         case .account: return "Account for new sessions"
-        case .addAccount: return "Add Account"
+        case .signIn(let row): return row == nil ? "Add Account" : "Sign in again"
         case .branch: return StartWords.whichBranch
         case .newWorktree: return StartWords.newWorktree
         case .start: return "Ready to start"
@@ -173,7 +173,8 @@ struct StartStepsSheet: View {
         switch screen {
         case .computer, .start: return nil
         case .folder, .browse, .trust: return chosen?.machineName
-        case .account, .addAccount: return agent?.displayName
+        case .account: return agent?.displayName
+        case .signIn(let row): return row?.displayName ?? agent?.displayName
         case .agent, .branch, .newWorktree, .model: return project?.name
         }
     }
@@ -188,14 +189,14 @@ struct StartStepsSheet: View {
         case .agent: agentStep
         case .account:
             if let computer, let agent {
-                StartAccounts(model: computer, agent: agent, add: { go(.addAccount) }) {
+                StartAccounts(model: computer, agent: agent, signIn: { go(.signIn($0)) }) {
                     if trail.contains(.start) { revisit(.start) } else { go(branchAhead ? .branch : .start) }
                 }
             }
-        case .addAccount:
+        case .signIn(let row):
             if let computer, let agent {
-                PhoneAddAccount(model: computer, agent: agent) {
-                    guard screen == .addAccount else { return }
+                AccountSignInForm(model: computer, agent: agent, row: row) {
+                    guard screen == .signIn(row) else { return }
                     withAnimation(CC.motion.medium) { _ = trail.popLast() }
                     if screen == .agent { go(.account) }
                 }
@@ -468,7 +469,7 @@ struct StartStepsSheet: View {
                         Button {
                             if agent != candidate { modelValue = nil }
                             agent = candidate
-                            if empty { go(.addAccount) }
+                            if empty { go(.signIn(nil)) }
                             else if canStart(candidate) { go(branchAhead ? .branch : .start) }
                             else { go(.account) }
                         } label: {

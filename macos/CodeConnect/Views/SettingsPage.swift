@@ -885,8 +885,10 @@ private extension AgentAccount {
 
 private extension AccountBook {
     func showsActive(_ row: AgentAccount, for agent: StartAgent) -> Bool {
-        accounts(for: agent).count > 1 && !row.needsSignIn
-            && !placement(for: agent).spread && activeID(for: agent) == row.id
+        let prefs = placement(for: agent)
+        return accounts(for: agent).count > 1 && !row.needsSignIn && !row.signingIn
+            && !prefs.spread && activeID(for: agent) == row.id
+            && prefs.rows.contains { $0.accountID == row.id && $0.enabled }
     }
 }
 
@@ -898,6 +900,7 @@ struct AccountInspectorPage: View {
     let model: AppModel
     let book: AccountBook
     @State private var selection: String?
+    @State private var renewingToken: AgentAccount?
 
     private var agents: [StartAgent] {
         [.claude, .codex, .antigravity, .grok, .hermes, .omp, .opencode, .qwenCode, .copilot]
@@ -967,6 +970,9 @@ struct AccountInspectorPage: View {
             }
         }
         .padding(.vertical, 1)
+        .sheet(item: $renewingToken) { row in
+            AddAccountSheet(model: model, agent: .copilot, reconnecting: row)
+        }
     }
 
     private func group(_ agent: StartAgent, select: @escaping (AgentAccount) -> Void) -> some View {
@@ -1006,7 +1012,8 @@ struct AccountInspectorPage: View {
                     if row.needsSignIn {
                         Button {
                             select(row)
-                            Task { await model.signInAccount(accountID: row.id) }
+                            if agent == .copilot { renewingToken = row }
+                            else { Task { await model.signInAccount(accountID: row.id) } }
                         } label: { Text("Sign in again").accountAction() }
                         .buttonStyle(.hover(radius: Theme.size(7), id: row.settingsID + ".reconnect"))
                         .disabled(model.accountsBusy || row.signingIn)
@@ -1121,6 +1128,7 @@ struct AccountInspector: View {
 
     private func meter(_ window: UsageWindow, now: Date) -> some View {
         let color = usageColor(window.usedPercent)
+        let remaining = window.resetsAt - Int(now.timeIntervalSince1970)
         return VStack(alignment: .leading, spacing: Theme.size(6)) {
             Text(window.usedLimit).foregroundStyle(color)
                 .frame(maxWidth: .infinity, minHeight: Theme.size(16), alignment: .leading)
@@ -1130,13 +1138,13 @@ struct AccountInspector: View {
                     Capsule().fill(color).frame(width: size.size.width * CGFloat(max(0, min(100, window.usedPercent))) / 100)
                 }
             }.frame(height: Theme.size(5))
-            if window.resetsAt > 0, window.windowMinutes >= 10080 {
+            if remaining > 0, window.windowMinutes >= 10080 {
                 Text("Resets \(Date(timeIntervalSince1970: Double(window.resetsAt)).formatted(.dateTime.weekday(.abbreviated)))")
                     .font(Theme.ui(11.5)).frame(height: Theme.size(16))
-            } else if (3600..<86400).contains(window.resetsAt - Int(now.timeIntervalSince1970)) {
-                let minutes = (window.resetsAt - Int(now.timeIntervalSince1970)) / 60
+            } else if (3600..<86400).contains(remaining) {
+                let minutes = remaining / 60
                 Text("Resets in \(minutes / 60)h \(String(format: "%02d", minutes % 60))m").font(Theme.ui(11.5)).frame(height: Theme.size(16))
-            } else if let reset = AccountSwitchWords.resets(window, now: now) {
+            } else if remaining > 0, let reset = AccountSwitchWords.resets(window, now: now) {
                 Text(reset.prefix(1).uppercased() + reset.dropFirst()).font(Theme.ui(11.5)).frame(height: Theme.size(16))
             }
         }.foregroundStyle(Theme.text3)
@@ -1151,7 +1159,7 @@ private struct AccountMenu: ViewModifier {
     let inRow: Bool
     @Environment(RowMenu.self) private var menu
     @State private var rect = CGRect.zero
-    @State private var removing = false
+    @State private var removing: AgentAccount?
 
     func body(content: Content) -> some View {
         Group {
@@ -1165,8 +1173,8 @@ private struct AccountMenu: ViewModifier {
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect = $0 }
             }
         }
-        .confirmation(Binding(get: { removing ? row : nil }, set: { removing = $0 != nil })) { account in
-            Confirmation(title: "Remove \(row.displayName)?", message: "This removes \(row.displayName) from CodeConnect.",
+        .confirmation($removing) { account in
+            Confirmation(title: "Remove \(account.displayName)?", message: "This removes \(account.displayName) from CodeConnect.",
                 answers: [.init(title: "Cancel", kind: .cancel, id: "settings.accounts.remove.cancel"),
                     .init(title: "Remove", kind: .destructive, id: "settings.accounts.remove.confirm") { Task { await model.removeAccount(accountID: account.id) } }])
         }
@@ -1197,7 +1205,7 @@ private struct AccountMenu: ViewModifier {
                 }
             }
         }
-        add("remove", "Remove account", PanelSymbol.remove, destructive: true) { removing = true }
+        add("remove", "Remove account", PanelSymbol.remove, destructive: true) { removing = row }
         menu.toggle(rect, owner: row.settingsID + ".more", items: actions, trailing: !inRow)
     }
 }
