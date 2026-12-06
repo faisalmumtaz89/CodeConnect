@@ -88,7 +88,7 @@ fn projected(
     Ok(own)
 }
 
-// The slot can acquire a local history or settings file before Default creates its own.
+// The slot can acquire a local history or settings file before the shared directory contains it.
 fn keep_local(slot: &Path, name: &str, source: &Path) -> io::Result<()> {
     let lock = slot.join(".claude.json.lock");
     fs::create_dir(&lock)?;
@@ -124,7 +124,7 @@ fn keep_local(slot: &Path, name: &str, source: &Path) -> io::Result<()> {
 pub(super) fn share(slot: &Path, dir: &Path, profile: &Path) -> io::Result<()> {
     if fs::canonicalize(dir).ok() == Some(fs::canonicalize(slot)?) {
         return Err(io::Error::other(
-            "Default points at the named Claude account",
+            "The shared configuration points at this account",
         ));
     }
     let target = slot.join(".claude.json");
@@ -215,21 +215,15 @@ impl Probe {
     pub(super) fn command(
         &self,
         env: &std::collections::HashMap<std::ffi::OsString, std::ffi::OsString>,
-        account: Option<&super::AccountEnv>,
+        account: &super::AccountEnv,
         args: &[&std::ffi::OsStr],
     ) -> tokio::process::Command {
         use std::ffi::OsStr;
-        let mut wrapped = vec![
-            OsStr::new("/bin/sh"),
-            OsStr::new("-c"),
-            OsStr::new(
-                r#"export CLAUDE_SECURESTORAGE_CONFIG_DIR="${CLAUDE_SECURESTORAGE_CONFIG_DIR-${CLAUDE_CONFIG_DIR-}}" CLAUDE_CONFIG_DIR="$1"; shift; exec "$@""#,
-            ),
-            OsStr::new("claude-status"),
-            self.0.as_os_str(),
-        ];
+        let mut config = std::ffi::OsString::from("CLAUDE_CONFIG_DIR=");
+        config.push(&self.0);
+        let mut wrapped = vec![OsStr::new("/usr/bin/env"), config.as_os_str()];
         wrapped.extend_from_slice(args);
-        crate::start_session::agent_command(env, account, &wrapped)
+        crate::start_session::agent_command(env, Some(account), &wrapped)
     }
 
     pub(super) fn person(&self, status: &Value) -> Option<(String, String)> {

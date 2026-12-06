@@ -937,13 +937,12 @@ async fn link(
                     // word that names no window changes nothing.
                     (Some("account/rateLimits/updated"), _, _) => {
                         limits = frame["params"]["rateLimits"].clone();
-                        if let Ok(account) = daemon.store.run_account_id(&uid) {
+                        if let Ok(Some(account)) = daemon.store.run_account_id(&uid) {
                             let windows = crate::accounts::codex_windows(&limits);
-                            if let Err(err) = daemon.store.codex_limit_read(account.as_deref(), &limits, &windows) {
+                            if let Err(err) = daemon.store.codex_limit_read(Some(&account), &limits, &windows) {
                                 crate::log_error!("could not record Codex account exhaustion: {err:#}");
                             }
-                            let key = account
-                                .unwrap_or_else(|| crate::accounts::default_key(&AgentKind::Codex));
+                            let key = account;
                             if !windows.is_empty() && daemon.account_facts.update_windows(&key, windows) {
                                 crate::start_session::push_accounts(&daemon).await;
                             }
@@ -3881,8 +3880,11 @@ mod tests {
             (OsString::from("SHELL"), OsString::from("/bin/sh")),
             (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
         ]);
+        let daemon = daemon_sending(&root, "/usr/bin/false", push);
+        let row = daemon.store.add_account("codex", "Test").unwrap();
+        daemon.store.activate_account("codex", &row.id).unwrap();
         Rig {
-            daemon: daemon_sending(&root, "/usr/bin/false", push),
+            daemon,
             project: root.join("project").display().to_string(),
             root,
             environment,
@@ -9381,11 +9383,7 @@ mod tests {
         let first = after["thread"]["turns"][0]["id"].as_str().unwrap();
         let a = rig.daemon.store.add_account("codex", "A").unwrap();
         let b = rig.daemon.store.add_account("codex", "B").unwrap();
-        assert!(rig
-            .daemon
-            .store
-            .activate_account("codex", Some(&a.id))
-            .unwrap());
+        assert!(rig.daemon.store.activate_account("codex", &a.id).unwrap());
         let on_a = crate::accounts::AccountEnv::for_account(&rig.root, &a)
             .unwrap()
             .unwrap();
@@ -9439,11 +9437,7 @@ mod tests {
             "the run records A"
         );
 
-        assert!(rig
-            .daemon
-            .store
-            .activate_account("codex", Some(&b.id))
-            .unwrap());
+        assert!(rig.daemon.store.activate_account("codex", &b.id).unwrap());
         app_server_ended(&rig, &uid, ws).await;
         let daemon = relauncher(&rig);
         if spread {
@@ -9459,7 +9453,7 @@ mod tests {
 
             daemon
                 .store
-                .update_placement(&AgentKind::Codex, None, Some(false), None, Some(true))
+                .update_placement(&AgentKind::Codex, None, None, None, Some(true))
                 .unwrap();
         }
         let mut said = saying(&daemon, &uid, "say-again", "on B now?");
@@ -9497,7 +9491,7 @@ mod tests {
             protocol::ws::ClientMessage::ActivateAccount {
                 request_id: "choose".into(),
                 agent: AgentKind::Codex,
-                account_id: Some(account.id.clone()),
+                account_id: account.id.clone(),
             },
         )
         .await;
@@ -9606,11 +9600,7 @@ mod tests {
             .to_string();
         let a = rig.daemon.store.add_account("codex", "A").unwrap();
         let b = rig.daemon.store.add_account("codex", "B").unwrap();
-        assert!(rig
-            .daemon
-            .store
-            .activate_account("codex", Some(&a.id))
-            .unwrap());
+        assert!(rig.daemon.store.activate_account("codex", &a.id).unwrap());
         let home = |account: &crate::store::Account| {
             crate::accounts::AccountEnv::for_account(&rig.root, account)
                 .unwrap()
@@ -9662,11 +9652,7 @@ mod tests {
 
         let (window_over, window) = crate::switch::window::record(&rig.daemon, &uid);
         // Chosen in the store: an app's choice also reads each account's facts, which runs the stand-in.
-        assert!(rig
-            .daemon
-            .store
-            .activate_account("codex", Some(&b.id))
-            .unwrap());
+        assert!(rig.daemon.store.activate_account("codex", &b.id).unwrap());
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(alive(leader), "choosing an account stops nothing");
         let due = serde_json::to_value(summary_of(&rig.daemon, &uid).await).unwrap();
@@ -9835,11 +9821,7 @@ mod tests {
             let (uid, mut ws) = engine_run(&rig, "req-c2", "thr-c2", "turn-1").await;
             turn_over(&rig.daemon, &uid, &mut ws, "thr-c2", "turn-1", &[]).await;
             let b = rig.daemon.store.add_account("codex", "B").unwrap();
-            assert!(rig
-                .daemon
-                .store
-                .activate_account("codex", Some(&b.id))
-                .unwrap());
+            assert!(rig.daemon.store.activate_account("codex", &b.id).unwrap());
             rig.daemon
                 .store
                 .set_switch_state(&uid, Some(crate::store::Store::SWITCH_MOVED))
@@ -9924,11 +9906,7 @@ mod tests {
         let leader = leader_of(&rig.daemon, &uid).await;
         let b = rig.daemon.store.add_account("codex", "B").unwrap();
         // Chosen in the store: an app's choice also reads each account's facts, which runs the stand-in.
-        assert!(rig
-            .daemon
-            .store
-            .activate_account("codex", Some(&b.id))
-            .unwrap());
+        assert!(rig.daemon.store.activate_account("codex", &b.id).unwrap());
         std::fs::write(&fail, "").unwrap();
         let mut said = saying(&rig.daemon, &uid, "say-s9", "on B?");
         ended_by_the_move(&mut said, leader, ws).await;
@@ -10030,11 +10008,7 @@ mod tests {
         turn_over(&rig.daemon, &uid, &mut ws, "thr-slow", "turn-1", &[]).await;
         let leader = leader_of(&rig.daemon, &uid).await;
         let b = rig.daemon.store.add_account("codex", "B").unwrap();
-        assert!(rig
-            .daemon
-            .store
-            .activate_account("codex", Some(&b.id))
-            .unwrap());
+        assert!(rig.daemon.store.activate_account("codex", &b.id).unwrap());
         let asked_at = Instant::now();
         let mut said = saying(&rig.daemon, &uid, "say-slow", "on B?");
         ended_by_the_move(&mut said, leader, ws).await;
@@ -10070,11 +10044,7 @@ mod tests {
         let (uid, mut ws) = engine_run(&rig, "req-retry", "thr-retry", "turn-1").await;
         turn_over(&rig.daemon, &uid, &mut ws, "thr-retry", "turn-1", &[]).await;
         let b = rig.daemon.store.add_account("codex", "B").unwrap();
-        assert!(rig
-            .daemon
-            .store
-            .activate_account("codex", Some(&b.id))
-            .unwrap());
+        assert!(rig.daemon.store.activate_account("codex", &b.id).unwrap());
         rig.daemon
             .store
             .set_switch_state(&uid, Some(Store::SWITCH_FAILED))
@@ -10126,11 +10096,7 @@ mod tests {
             let leader = leader_of(&rig.daemon, &uid).await;
             let b = rig.daemon.store.add_account("codex", "B").unwrap();
             // Chosen in the store: an app's choice also reads each account's facts, which runs the stand-in.
-            assert!(rig
-                .daemon
-                .store
-                .activate_account("codex", Some(&b.id))
-                .unwrap());
+            assert!(rig.daemon.store.activate_account("codex", &b.id).unwrap());
             let (window_over, window) = crate::switch::window::record(&rig.daemon, &uid);
             let mut said = saying(&rig.daemon, &uid, "say-nr", "go on");
             ended_by_the_move(&mut said, leader, ws).await;
@@ -10378,9 +10344,7 @@ mod tests {
         store
             .save_destination(&uid, &AgentKind::Codex, Some(&home), Some(&at))
             .unwrap();
-        rig.daemon
-            .account_facts
-            .keep_agent_signed(&account.id, Some(false));
+        rig.daemon.account_facts.set_signed(&account.id, false);
         assert!(
             crate::accounts::spread::continue_on(&rig.daemon, &uid, Some(&account.id), "late")
                 .await
@@ -10389,9 +10353,7 @@ mod tests {
                 .contains("no longer available")
         );
         assert!(store.destination(&uid).unwrap().is_none());
-        rig.daemon
-            .account_facts
-            .keep_agent_signed(&account.id, Some(true));
+        rig.daemon.account_facts.set_signed(&account.id, true);
         let daemon = Arc::clone(&rig.daemon);
         let session = uid.clone();
         let mut next = tokio::spawn(async move {
@@ -10662,11 +10624,7 @@ mod tests {
         let b = rig.daemon.store.add_account("codex", "B").unwrap();
         let (window_over, window) = crate::switch::window::record(&rig.daemon, &uid);
         // Chosen in the store: an app's choice also reads each account's facts, which runs the stand-in.
-        assert!(rig
-            .daemon
-            .store
-            .activate_account("codex", Some(&b.id))
-            .unwrap());
+        assert!(rig.daemon.store.activate_account("codex", &b.id).unwrap());
         let mut said = saying(&rig.daemon, &uid, "say-plan", "go on");
         ended_by_the_move(&mut said, leader, ws).await;
         let dir = run_folder(&rig).await;
@@ -10794,11 +10752,7 @@ mod tests {
         let (uid, mut ws) = engine_run(&rig, "req-unrec", "thr-unrec", "turn-1").await;
         turn_over(&rig.daemon, &uid, &mut ws, "thr-unrec", "turn-1", &[]).await;
         let b = rig.daemon.store.add_account("codex", "B").unwrap();
-        assert!(rig
-            .daemon
-            .store
-            .activate_account("codex", Some(&b.id))
-            .unwrap());
+        assert!(rig.daemon.store.activate_account("codex", &b.id).unwrap());
         rig.daemon
             .store
             .set_switch_state(&uid, Some(crate::store::Store::SWITCH_MOVED))
@@ -10868,11 +10822,7 @@ mod tests {
         turn_over(&rig.daemon, &uid, &mut ws, "thr-retry", "turn-3", &[]).await;
         let leader = leader_of(&rig.daemon, &uid).await;
         let b = rig.daemon.store.add_account("codex", "B").unwrap();
-        assert!(rig
-            .daemon
-            .store
-            .activate_account("codex", Some(&b.id))
-            .unwrap());
+        assert!(rig.daemon.store.activate_account("codex", &b.id).unwrap());
         let again = saying(&rig.daemon, &uid, "say-1", "hello");
         let again = tokio::time::timeout(Duration::from_secs(10), again)
             .await
@@ -10905,11 +10855,7 @@ mod tests {
         turn_over(&rig.daemon, &uid, &mut ws, "thr-fc", "turn-1", &[change]).await;
         let leader = leader_of(&rig.daemon, &uid).await;
         let b = rig.daemon.store.add_account("codex", "B").unwrap();
-        assert!(rig
-            .daemon
-            .store
-            .activate_account("codex", Some(&b.id))
-            .unwrap());
+        assert!(rig.daemon.store.activate_account("codex", &b.id).unwrap());
         let mut said = saying(&rig.daemon, &uid, "say-fc", "go on");
         ended_by_the_move(&mut said, leader, ws).await;
         let (mut ws, _) = relaunch_served(
@@ -12391,15 +12337,10 @@ mod tests {
     async fn a_codex_runs_rate_limits_update_its_accounts_windows() {
         let _env = crate::ProcessEnvRead::take();
         let rig = rig();
-        let key = crate::accounts::default_key(&AgentKind::Codex);
-        let held = |daemon: &Daemon| {
-            let listing = crate::accounts::listing(&daemon.store, None);
-            serde_json::to_value(daemon.account_facts.told(listing)).unwrap()["defaults"]
-                .as_array()
-                .and_then(|defaults| defaults.iter().find(|default| default["agent"] == "codex"))
-                .map_or(serde_json::Value::Null, |default| default["facts"].clone())
-        };
-        let (_uid, mut ws) = engine_run_offering(&rig, &recorded_models(), "gpt-6.1-sol").await;
+        let key = rig.daemon.store.add_account("codex", "Work").unwrap().id;
+        let held = |daemon: &Daemon| serde_json::to_value(daemon.account_facts.get(&key)).unwrap();
+        let (uid, mut ws) = engine_run_offering(&rig, &recorded_models(), "gpt-6.1-sol").await;
+        rig.daemon.store.set_run_account(&uid, Some(&key)).unwrap();
         // The keys and types codex 0.170.0 sends signed in (values made up):
         // one window, the secondary null.
         let limits = json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {

@@ -204,19 +204,22 @@ async fn write(writers: &Writers, uid: &str, agent: &AgentKind, prompt: &str) ->
                 .ok()
                 .flatten()
         };
-        let Some(args) = writer_args(writers, environment, account.as_ref(), &writer).await else {
+        let Some(account) = account else {
+            continue;
+        };
+        let Some(args) = writer_args(writers, environment, Some(&account), &writer).await else {
             continue;
         };
         signed_in = true;
         let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
-        if let Some(said) = ask_twice(environment, account.as_ref(), &args, &folder, prompt).await {
+        if let Some(said) = ask_twice(environment, Some(&account), &args, &folder, prompt).await {
             return Some(said);
         }
     }
     if signed_in {
         return None;
     }
-    own_agent(environment, own.as_ref(), agent, &folder, prompt).await
+    own_agent(environment, Some(own.as_ref()?), agent, &folder, prompt).await
 }
 
 /// How `writer` is run for a title, when it is installed and signed in.

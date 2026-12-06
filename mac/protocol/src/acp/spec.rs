@@ -175,8 +175,6 @@ pub struct AcpCapabilities {
     pub has_account_facts: bool,
     /// Whether `ccd` supports multi-account switching (`accounts.rs`) for this provider (Antigravity only).
     pub supports_accounts: bool,
-    /// Whether this provider supports CodeConnect multi-account sign-in (`accounts.rs`, Antigravity only).
-    pub supports_agent_sign_in: bool,
     /// Whether the provider accepts `--model` at CLI launch time (OMP).
     pub launches_with_model: bool,
 }
@@ -195,7 +193,6 @@ impl AcpCapabilities {
         retry_busy_prompts: false,
         has_account_facts: false,
         supports_accounts: false,
-        supports_agent_sign_in: false,
         launches_with_model: false,
     };
 }

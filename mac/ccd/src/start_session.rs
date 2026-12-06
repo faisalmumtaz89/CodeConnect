@@ -101,22 +101,6 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
             Err(err) => crate::accounts::refused(request_id, err.to_string()),
         };
     }
-    if let ClientMessage::AddAccount {
-        request_id,
-        agent,
-        label,
-    } = &message
-    {
-        if !label.is_empty() {
-            return crate::accounts::legacy_add(
-                &daemon.store,
-                &daemon.sign_ins,
-                agent.clone(),
-                label.clone(),
-                request_id.clone(),
-            );
-        }
-    }
     if let ClientMessage::SignInAccount {
         request_id,
         account_id,
@@ -226,71 +210,6 @@ async fn account_change(daemon: &Arc<Daemon>, message: ClientMessage) -> ServerM
             }
             reply
         }
-        // Antigravity's one sign-in: what it said of itself, and its offer to a start, are its old sign-in's.
-        ClientMessage::SignInAgent { request_id, agent } => {
-            let agy = match configured_for(&AgentKind::ANTIGRAVITY) {
-                Ok(bin) => agy_path(&environment, bin).await,
-                Err(()) => None,
-            };
-            let ended = Arc::clone(daemon);
-            crate::accounts::sign_in_agent(
-                &daemon.store,
-                &daemon.sign_ins,
-                // What agy said is the sign-in the list carries at once; with no answer of agy's, it is read again.
-                // Signed in, its plan goes out at once and its limits follow: what is held is aged, so the refresh reads
-                // agy's /usage now rather than a FACTS_FRESH later.
-                move |said| {
-                    ended.agents.forget(&AgentKind::ANTIGRAVITY, None);
-                    let known = said.is_some();
-                    let signed_in = matches!(said, Some((true, _)));
-                    crate::accounts::keep_antigravity(&ended.account_facts, said);
-                    tokio::spawn(async move {
-                        if known {
-                            push_accounts(&ended).await;
-                        }
-                        if signed_in {
-                            ended
-                                .account_facts
-                                .age(&crate::accounts::default_key(&AgentKind::ANTIGRAVITY));
-                        }
-                        if !known || signed_in {
-                            refresh_facts(&ended).await
-                        }
-                    });
-                },
-                &environment,
-                agent,
-                agy.as_deref(),
-                request_id,
-                crate::accounts::SIGN_IN_WAIT,
-                None,
-            )
-            .await
-            .0
-        }
-        ClientMessage::SignOutAgent { request_id, agent } => {
-            let agy = match configured_for(&AgentKind::ANTIGRAVITY) {
-                Ok(bin) => agy_path(&environment, bin).await,
-                Err(()) => None,
-            };
-            let reply = crate::accounts::sign_out_agent(
-                &daemon.store,
-                &daemon.account_facts,
-                &environment,
-                agent,
-                agy.as_deref(),
-                request_id,
-            )
-            .await;
-            daemon.agents.forget(&AgentKind::ANTIGRAVITY, None);
-            // Refused, agy's sign-in is not known: read again.
-            if !matches!(reply, ServerMessage::Accounts { .. }) {
-                daemon
-                    .account_facts
-                    .forget(&crate::accounts::default_key(&AgentKind::ANTIGRAVITY));
-            }
-            reply
-        }
         ClientMessage::RemoveAccount {
             request_id,
             account_id,
@@ -333,8 +252,7 @@ async fn account_change(daemon: &Arc<Daemon>, message: ClientMessage) -> ServerM
         ServerMessage::Accounts {
             accounts,
             active,
-            defaults,
-            agent_sign_ins,
+
             settings,
             ..
         },
@@ -344,9 +262,8 @@ async fn account_change(daemon: &Arc<Daemon>, message: ClientMessage) -> ServerM
             request_id: None,
             accounts: accounts.clone(),
             active: active.clone(),
-            defaults: defaults.clone(),
+
             settings: settings.clone(),
-            agent_sign_ins: agent_sign_ins.clone(),
         });
     }
     reply
@@ -384,17 +301,18 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
     let Ok(accounts) = daemon.store.accounts() else {
         return;
     };
-    let mut wanted: Vec<(String, AgentKind, Option<crate::store::Account>)> = Vec::new();
-    for agent in [AgentKind::Codex, AgentKind::Claude, AgentKind::ANTIGRAVITY] {
-        wanted.push((crate::accounts::default_key(&agent), agent.clone(), None));
-        for account in accounts
-            .iter()
-            .filter(|account| account.agent == agent.as_str())
-        {
-            wanted.push((account.id.clone(), agent.clone(), Some(account.clone())));
-        }
-    }
-    let keys: Vec<String> = wanted.iter().map(|(key, _, _)| key.clone()).collect();
+    let wanted: Vec<_> = accounts
+        .iter()
+        .filter_map(|row| {
+            let agent = AgentKind::from_str_lossy(&row.agent);
+            matches!(
+                agent,
+                AgentKind::Claude | AgentKind::Codex | AgentKind::ANTIGRAVITY
+            )
+            .then_some((row.id.clone(), agent, row))
+        })
+        .collect();
+    let keys: Vec<_> = wanted.iter().map(|(id, _, _)| id.clone()).collect();
     let claimed = daemon.account_facts.claim_stale(&keys);
     let signed = daemon.account_facts.signed_stale();
     if claimed.is_empty() && signed.is_none() && !daemon.store.has_slot_cleanup().unwrap_or(false) {
@@ -456,98 +374,47 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                 let record_usage = |windows: &[protocol::ws::UsageWindow]| {
                     if let Err(err) = daemon.store.record_full_window(
                         agent,
-                        account.as_ref().map(|row| row.id.as_str()),
+                        Some(&account.id),
                         windows,
                         protocol::time::now_unix_ms() / 1000,
                     ) {
                         crate::log_error!("could not record account exhaustion: {err:#}");
                     }
                 };
-                // Antigravity, its Default (agy's own sign-in) or an account's folder: what agy offers a start there
-                // (kept while it is signed in, so no new run of agy), its plan its tier's name as agy gives it.
+                let Ok(Some(home)) = crate::accounts::AccountEnv::for_account(root, account) else {
+                    daemon.account_facts.read(key, None);
+                    return;
+                };
                 if *agent == AgentKind::ANTIGRAVITY {
-                    let home = match account {
-                        Some(account) => {
-                            match crate::accounts::AccountEnv::for_account(root, account) {
-                                Ok(home) => home,
-                                Err(_) => {
-                                    daemon.account_facts.read(key, None);
-                                    return;
-                                }
-                            }
-                        }
-                        None => None,
-                    };
                     let offer = match agy {
-                        Some(agy) => {
-                            agy_offer(&daemon.agents, environment, agy, home.as_ref()).await
-                        }
+                        Some(agy) => agy_offer(&daemon.agents, environment, agy, Some(&home)).await,
                         None => None,
                     };
-                    if let (Some(offer), None) = (&offer, account) {
-                        daemon.account_facts.keep_agent_signed(key, offer.signed_in);
-                    }
-                    // Signed in, its plan's limits too, from agy's own /usage: one run of agy a read, so at most one a
-                    // FACTS_FRESH, however many apps and turns ask. An account's are read in its own folder, through
-                    // the HOME whose .gemini is that folder (agy's print mode takes no folder).
-                    let mut facts = offer.as_ref().and_then(agy_default_facts);
+                    let mut facts = offer.as_ref().and_then(agy_account_facts);
                     if let (Some(facts), Some(agy)) = (facts.as_mut(), agy) {
-                        let print_home = match crate::accounts::agy_home(home.as_ref(), environment)
-                        {
-                            Some(folder) if account.is_some() => {
-                                match crate::accounts::agy_print_home(&folder) {
-                                    Ok(print_home) => Some(print_home),
-                                    Err(err) => {
-                                        crate::log_error!(
-                                            "could not make the HOME agy reads {} from: {err}",
-                                            folder.display()
-                                        );
-                                        daemon.account_facts.read(key, Some(facts.clone()));
-                                        return;
-                                    }
-                                }
-                            }
-                            _ => None,
-                        };
-                        facts.windows = agy_usage(environment, agy, print_home.as_deref()).await;
+                        if let Ok(dir) = crate::accounts::agy_print_home(home.folder()) {
+                            facts.windows = agy_usage(environment, agy, Some(&dir)).await;
+                        }
                         record_usage(&facts.windows);
                     }
                     daemon.account_facts.read(key, facts);
                     return;
                 }
-                let home = match account {
-                    Some(account) => {
-                        match crate::accounts::AccountEnv::for_account(root, account) {
-                            Ok(home) => home,
-                            Err(_) => {
-                                daemon.account_facts.read(key, None);
-                                return;
-                            }
-                        }
-                    }
-                    None => None,
-                };
                 let facts = match (agent, codex, claude) {
                     (AgentKind::Codex, Some(codex), _) => {
-                        crate::accounts::read_facts(
-                            environment,
-                            home.as_ref(),
-                            codex,
-                            Some(&daemon.store),
-                        )
-                        .await
+                        crate::accounts::read_facts(environment, &home, codex, Some(&daemon.store))
+                            .await
                     }
                     (AgentKind::Claude, _, Some(claude)) => {
                         let facts =
-                            crate::accounts::read_claude_facts(environment, home.as_ref(), claude)
-                                .await;
+                            crate::accounts::read_claude_facts(environment, &home, claude).await;
                         // Its plan's limits, through the host, for a signed-in account only.
                         match (facts, crate::claude_host::host_binary(&daemon.config)) {
                             (Some(mut facts), Ok(host)) => {
                                 if let Some((available, plan, windows)) =
                                     crate::accounts::read_claude_usage(
                                         environment,
-                                        home.as_ref(),
+                                        &home,
                                         claude,
                                         &host,
                                     )
@@ -565,36 +432,13 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                     }
                     _ => None,
                 };
-                if let (Some(row), Some(home), Some(facts)) = (
-                    account.as_ref().filter(|r| r.agent != "claude"),
-                    home.as_ref(),
-                    facts.as_ref(),
-                ) {
-                    crate::accounts::bind_verified(&daemon.store, row, home, facts);
+                if let Some(facts) = &facts {
+                    crate::accounts::bind_verified(&daemon.store, account, &home, facts);
                 }
                 daemon.account_facts.read(key, facts);
             }
         });
     futures_util::future::join_all(reads).await;
-    let default = daemon
-        .account_facts
-        .get(&crate::accounts::default_key(&AgentKind::Claude))
-        .and_then(|f| f.provider_id);
-    for row in accounts
-        .iter()
-        .filter(|r| r.agent == "claude" && claimed.contains(&r.id))
-    {
-        if let Some(facts) = daemon.account_facts.get(&row.id) {
-            if let (Some(id), Some(email)) = (facts.provider_id.as_deref(), facts.email.as_deref())
-            {
-                if row.provider_id.is_some() || Some(id) != default.as_deref() {
-                    if let Err(e) = daemon.store.bind_account(row, id, email) {
-                        crate::log_error!("could not keep the account identity: {e}");
-                    }
-                }
-            }
-        }
-    }
     push_accounts(daemon).await;
 }
 
@@ -645,8 +489,6 @@ pub async fn answer(
         | ClientMessage::AddAccount { .. }
         | ClientMessage::ActivateAccount { .. }
         | ClientMessage::SignInAccount { .. }
-        | ClientMessage::SignInAgent { .. }
-        | ClientMessage::SignOutAgent { .. }
         | ClientMessage::RemoveAccount { .. } => accounts_answer(daemon, message).await,
         ClientMessage::GetProjectGit { path } => project_git(daemon, path).await,
         // Off the async workers: a read can wait on macOS asking the user.
@@ -962,10 +804,7 @@ fn active_accounts(daemon: &Daemon) -> Vec<Option<crate::accounts::AccountEnv>> 
             match crate::accounts::AccountEnv::active(&daemon.store, &root, agent) {
                 Ok(account) => account,
                 Err(err) => {
-                    crate::log_error!(
-                        "could not read {}'s account; its Default stands: {err:#}",
-                        agent.as_str()
-                    );
+                    crate::log_error!("could not read {}'s account: {err:#}", agent.as_str());
                     None
                 }
             }
@@ -1102,10 +941,10 @@ impl AgentCheck<'_> {
             else {
                 continue;
             };
-            let mut offer = if active == home.as_ref() {
+            let mut offer = if active == Some(&home) {
                 active_offer.clone()
             } else {
-                self.availability(home.as_ref()).await
+                self.availability(Some(&home)).await
             };
             if !offer.available
                 || offer.signed_in == Some(false)
@@ -1120,14 +959,14 @@ impl AgentCheck<'_> {
             if matches!(agent, AgentKind::Acp(p) if *p != protocol::acp::AcpProvider::Antigravity)
                 && offer.models.is_empty()
             {
-                offer.models = daemon.store.observed_models(agent, home.as_ref())?;
+                offer.models = daemon.store.observed_models(agent, Some(&home))?;
             }
             for model in offer.models {
                 let route = daemon
                     .agents
-                    .routing(agent, home.as_ref(), Some(&model.value));
+                    .routing(agent, Some(&home), Some(&model.value));
                 let source = daemon.agents.routing(agent, active, Some(&model.value));
-                if home.as_ref() != active
+                if Some(&home) != active
                     && !crate::accounts::spread::same_route(
                         agent,
                         Some(&model.value),
@@ -2269,6 +2108,31 @@ pub(crate) async fn agent_availability_in(
         models: Vec::new(),
         signed_in: None,
     };
+    if account.is_none() {
+        let binary = match agent {
+            AgentKind::Claude => claude_path_in(environment, configured, login_path),
+            AgentKind::Codex => codex_path_in(environment, configured, login_path),
+            AgentKind::Acp(provider) => crate::acp_probe::binary_path_in(
+                provider.spec(),
+                environment,
+                configured,
+                login_path,
+                launcher,
+            ),
+            AgentKind::Unsupported(_) => None,
+        };
+        return AgentAvailability {
+            agent: agent.clone(),
+            available: binary.is_some(),
+            signed_in: Some(false),
+            detail: Some(if binary.is_some() {
+                "Add an account to start a session.".into()
+            } else {
+                format!("{} is not installed.", agent.product_name())
+            }),
+            models: Vec::new(),
+        };
+    }
     match agent {
         AgentKind::Acp(provider) => {
             crate::acp_probe::probe_availability(
@@ -2583,20 +2447,6 @@ fn codex_path_in(
         ),
         launcher.as_deref(),
     )
-}
-
-/// The `agy` an Antigravity start runs: config `agy_bin`, else the first on the login
-/// shell's `PATH`, else its installer's `~/.local/bin/agy`.
-pub(crate) async fn agy_path(
-    environment: &HashMap<OsString, OsString>,
-    agy_bin: Option<&str>,
-) -> Option<PathBuf> {
-    crate::acp_probe::binary_path(
-        protocol::acp::AcpProvider::Antigravity.spec(),
-        environment,
-        agy_bin,
-    )
-    .await
 }
 
 /// The `gh` a run's Changes panel reads GitHub with: config `gh_bin`, else the first on the
@@ -2975,7 +2825,7 @@ async fn ask(
 
 /// What Antigravity's Default says of itself, from what agy offers a start: signed in, its plan is agy's tier's name
 /// exactly as agy gives it (none when agy names none); signed out or not known, nothing.
-pub(crate) fn agy_default_facts(offer: &Offer) -> Option<protocol::ws::AccountFacts> {
+pub(crate) fn agy_account_facts(offer: &Offer) -> Option<protocol::ws::AccountFacts> {
     (offer.signed_in == Some(true)).then(|| protocol::ws::AccountFacts {
         provider_id: None,
         email: None,
@@ -3833,13 +3683,6 @@ pub(crate) fn test_account_offer(
     model: &str,
 ) {
     let facts = &daemon.account_facts;
-    for kind in [AgentKind::Claude, AgentKind::Codex, AgentKind::ANTIGRAVITY] {
-        let key = crate::accounts::default_key(&kind);
-        facts.read(
-            &key,
-            (kind == AgentKind::Claude).then(|| test_claude_identity(&key)),
-        );
-    }
     facts.read(
         &account.id,
         (*agent == AgentKind::Claude).then(|| test_claude_identity(&account.id)),
@@ -3966,6 +3809,11 @@ mod tests {
         use crate::accounts::AccountEnv;
         let agent = AgentKind::Claude;
         let store = &rig.daemon.store;
+        let personal = store.active_account("claude").unwrap().unwrap();
+        store.activate_account("claude", &personal.id).unwrap();
+        let primary = AccountEnv::for_account(&rig.root, &personal)
+            .unwrap()
+            .unwrap();
         let work = store.add_account("claude", "Work").unwrap();
         let home = AccountEnv::for_account(&rig.root, &work).unwrap().unwrap();
         let offer = |value: &str| Offer {
@@ -3984,14 +3832,14 @@ mod tests {
             .version;
         rig.daemon
             .agents
-            .keep(&agent, None, &version, offer("sonnet"));
+            .keep(&agent, Some(&primary), &version, offer("sonnet"));
         rig.daemon
             .agents
             .keep(&agent, Some(&home), &version, offer(work_model));
-        let default = crate::accounts::default_key(&agent);
+        let primary_id = personal.id;
         rig.daemon
             .account_facts
-            .read(&default, Some(super::test_claude_identity(&default)));
+            .read(&primary_id, Some(super::test_claude_identity(&primary_id)));
         rig.daemon
             .account_facts
             .read(&work.id, Some(super::test_claude_identity(&work.id)));
@@ -4005,13 +3853,19 @@ mod tests {
         let work = spread_accounts(&rig, "opus").await;
         let store = &rig.daemon.store;
         let agent = AgentKind::Claude;
-        for (default, work_enabled, expected) in [
+        for (enabled, work_enabled, expected) in [
             (false, true, vec!["opus"]),
             (true, true, vec!["sonnet", "opus"]),
             (true, false, vec!["sonnet"]),
         ] {
             store
-                .update_placement(&agent, None, Some(default), None, Some(true))
+                .update_placement(
+                    &agent,
+                    Some(&store.active_account("claude").unwrap().unwrap().id),
+                    Some(enabled),
+                    None,
+                    Some(true),
+                )
                 .unwrap();
             store
                 .update_placement(&agent, Some(&work.id), Some(work_enabled), None, None)
@@ -4057,7 +3911,13 @@ mod tests {
         };
         store.begin_run(&row, "warm", None, None).unwrap();
         store
-            .update_placement(&agent, None, Some(false), None, Some(true))
+            .update_placement(
+                &agent,
+                Some(&store.active_account("claude").unwrap().unwrap().id),
+                Some(false),
+                None,
+                Some(true),
+            )
             .unwrap();
         let append = |kind, ts: &str, payload| {
             let mut ev =
@@ -4136,11 +3996,17 @@ mod tests {
         };
         assert_eq!(
             choose().await.unwrap().as_ref().map(|home| home.id()),
-            None,
+            Some(store.active_account("claude").unwrap().unwrap().id.as_str()),
             "Unknown precedes Full"
         );
         store
-            .update_placement(&agent, None, Some(false), None, None)
+            .update_placement(
+                &agent,
+                Some(&store.active_account("claude").unwrap().unwrap().id),
+                Some(false),
+                None,
+                None,
+            )
             .unwrap();
         assert!(choose().await.is_err(), "the only enabled row is full");
         report(now);
@@ -4158,6 +4024,11 @@ mod tests {
         let rig = Rig::new("room", "exit 1");
         let agent = AgentKind::Claude;
         let store = &rig.daemon.store;
+        let personal = store.active_account("claude").unwrap().unwrap();
+        store.activate_account("claude", &personal.id).unwrap();
+        let primary = AccountEnv::for_account(&rig.root, &personal)
+            .unwrap()
+            .unwrap();
         let work = store.add_account("claude", "Work").unwrap();
         let home = AccountEnv::for_account(&rig.root, &work).unwrap().unwrap();
         let offer = |value: &str| Offer {
@@ -4176,7 +4047,7 @@ mod tests {
             .version;
         rig.daemon
             .agents
-            .keep(&agent, None, &version, offer("sonnet"));
+            .keep(&agent, Some(&primary), &version, offer("sonnet"));
         rig.daemon
             .agents
             .keep(&agent, Some(&home), &version, offer("sonnet"));
@@ -4215,18 +4086,21 @@ mod tests {
                 .map(|h| h.map(|a| a.id().to_owned()))
             }
         };
-        let default = crate::accounts::default_key(&agent);
+        let primary_id = personal.id;
         store
             .update_placement(&agent, None, None, None, Some(true))
             .unwrap();
-        report(&default, 5, 94);
+        report(&primary_id, 5, 94);
         report(&work.id, 30, 70);
         assert_eq!(
             pick("sonnet", None).await.unwrap().as_deref(),
             Some(work.id.as_str())
         );
-        report(&default, 70, 30);
-        assert_eq!(pick("sonnet", None).await.unwrap(), None);
+        report(&primary_id, 70, 30);
+        assert_eq!(
+            pick("sonnet", None).await.unwrap(),
+            Some(primary_id.clone())
+        );
         store
             .update_placement(&agent, Some(&work.id), None, Some(0), None)
             .unwrap();
@@ -4234,19 +4108,31 @@ mod tests {
             pick("sonnet", None).await.unwrap().as_deref(),
             Some(work.id.as_str())
         );
-        report(&default, 71, 20);
-        assert_eq!(pick("sonnet", Some(None)).await.unwrap(), None);
-        let mut duplicate = rig.daemon.account_facts.get(&default).unwrap();
+        report(&primary_id, 71, 20);
+        assert_eq!(
+            pick("sonnet", Some(primary_id.as_str())).await.unwrap(),
+            Some(primary_id.clone())
+        );
+        let mut duplicate = rig.daemon.account_facts.get(&primary_id).unwrap();
         duplicate.windows.clear();
         rig.daemon.account_facts.read(&work.id, Some(duplicate));
-        assert_eq!(pick("sonnet", Some(None)).await.unwrap().as_deref(), Some(work.id.as_str()), "the first enabled row represents the verified person even when the other row has more room");
+        assert_eq!(pick("sonnet", Some(primary_id.as_str())).await.unwrap().as_deref(), Some(work.id.as_str()), "the first enabled row represents the verified person even when the other row has more room");
         report(&work.id, 30, 70);
         rig.daemon
             .agents
             .keep(&agent, Some(&home), &version, offer("opus"));
-        assert_eq!(pick("sonnet", None).await.unwrap(), None);
+        assert_eq!(
+            pick("sonnet", None).await.unwrap(),
+            Some(primary_id.clone())
+        );
         store
-            .update_placement(&agent, None, Some(false), None, None)
+            .update_placement(
+                &agent,
+                Some(&store.active_account("claude").unwrap().unwrap().id),
+                Some(false),
+                None,
+                None,
+            )
             .unwrap();
         assert!(pick("sonnet", None).await.is_err());
         rig.daemon.account_facts.read(&work.id, None);
@@ -4268,7 +4154,7 @@ mod tests {
         store
             .update_placement(&agent, None, None, None, Some(false))
             .unwrap();
-        assert_eq!(pick("opus", None).await.unwrap(), None);
+        assert_eq!(pick("opus", None).await.unwrap(), Some(primary_id.clone()));
     }
 
     #[tokio::test]
@@ -4278,6 +4164,7 @@ mod tests {
         let rig = Rig::new("spreadlimit", "exit 1");
         let store = &rig.daemon.store;
         let agent = AgentKind::Claude;
+        let primary = store.active_account("claude").unwrap().unwrap();
         let at = protocol::time::now_rfc3339();
         let uid = protocol::uid::new().unwrap();
         store
@@ -4296,7 +4183,7 @@ mod tests {
                 },
                 "limited",
                 None,
-                None,
+                Some((&primary.id, &primary.slot_id)),
             )
             .unwrap();
         let now = protocol::time::now_unix_ms() / 1000;
@@ -4310,18 +4197,36 @@ mod tests {
                 at: at.clone(),
                 next_account: None,
             };
-            crate::accounts::spread::limit(&rig.daemon, &uid, &limit, Some(now + 60), None)
-                .await
-                .unwrap();
+            crate::accounts::spread::limit(
+                &rig.daemon,
+                &uid,
+                &limit,
+                Some(now + 60),
+                Some(primary.id.clone()),
+            )
+            .await
+            .unwrap();
             assert_eq!(
                 store
-                    .exhausted(&agent, None, None, now, &rig.daemon.account_facts)
+                    .exhausted(
+                        &agent,
+                        Some(&primary.id),
+                        None,
+                        now,
+                        &rig.daemon.account_facts
+                    )
                     .unwrap(),
                 exhausted
             );
         }
         assert!(!store
-            .exhausted(&agent, None, None, now + 60, &rig.daemon.account_facts)
+            .exhausted(
+                &agent,
+                Some(&primary.id),
+                None,
+                now + 60,
+                &rig.daemon.account_facts
+            )
             .unwrap());
         assert!(store.destination(&uid).unwrap().is_none());
     }
@@ -4409,6 +4314,10 @@ mod tests {
             let project = root.join("my app");
             std::fs::create_dir_all(&project).unwrap();
             let store = Arc::new(crate::store::Store::open(&root.join("events.db")).unwrap());
+            for agent in ["claude", "codex", "antigravity"] {
+                let row = store.add_account(agent, "Personal").unwrap();
+                store.activate_account(agent, &row.id).unwrap();
+            }
             let program = |name: &str, script: String| {
                 let path = root.join(name);
                 std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
@@ -4464,6 +4373,12 @@ mod tests {
                 env,
                 requests: std::sync::atomic::AtomicUsize::new(0),
             }
+        }
+
+        fn account(&self, agent: &AgentKind) -> crate::accounts::AccountEnv {
+            crate::accounts::AccountEnv::active(&self.daemon.store, &self.root, agent)
+                .unwrap()
+                .unwrap()
         }
 
         /// Make the stub claude answer `what` (`version`, `version_exit`, `auth`,
@@ -4784,40 +4699,6 @@ mod tests {
         )
         .unwrap();
         agy
-    }
-
-    /// **A sign-in's limits are read at once** (as the sign-in does: agy's answer kept, then aged): the refresh after
-    /// it runs agy's `/usage` once and holds its windows; held as fresh instead (the must-fail), it runs none.
-    #[tokio::test]
-    async fn a_sign_ins_limits_are_read_at_once() {
-        let _env = crate::ProcessEnvRead::take();
-        let rig = Rig::new("agysig", "exit 1");
-        let agy = usage_agy(&rig);
-        let key = crate::accounts::default_key(&AgentKind::ANTIGRAVITY);
-        let runs = || std::fs::read_to_string(format!("{}.p", agy.display())).unwrap_or_default();
-        crate::accounts::keep_antigravity(
-            &rig.daemon.account_facts,
-            Some((true, Some("Google AI Ultra".into()))),
-        );
-        refresh_facts(&rig.daemon).await;
-        assert_eq!(runs(), "", "held as fresh, nothing is read");
-        rig.daemon.account_facts.age(&key);
-        refresh_facts(&rig.daemon).await;
-        assert_eq!(runs(), "/usage\n", "aged, /usage is read at once");
-        let told = serde_json::to_value(
-            rig.daemon
-                .account_facts
-                .told(crate::accounts::listing(&rig.daemon.store, None)),
-        )
-        .unwrap();
-        let held = told["defaults"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|d| d["agent"] == "antigravity")
-            .map(|d| d["facts"]["windows"].as_array().map(Vec::len));
-        assert_eq!(held, Some(Some(1)), "{told}");
-        let _ = std::fs::remove_dir_all(&rig.root);
     }
 
     /// **An added Antigravity account's plan is agy's tier in its own folder, and its Gemini week is read there too**
@@ -7666,7 +7547,14 @@ esac"#;
     }
 
     async fn codex_listed(rig: &Rig, known: &KnownAgents) -> AgentAvailability {
-        agent_availability(&AgentKind::Codex, known, &rig.env, None, None).await
+        agent_availability(
+            &AgentKind::Codex,
+            known,
+            &rig.env,
+            Some(&rig.account(&AgentKind::Codex)),
+            None,
+        )
+        .await
     }
 
     /// A stand-in `agy` at `path` answering `agy acp` as agy 1.5.15 does: `initialize`, then `session/new` with its
@@ -7726,8 +7614,9 @@ esac"#;
                 agy.to_str(),
             )
         };
-        let mine = listed(None).await;
-        assert_eq!(mine.signed_in, Some(true), "{mine:?}");
+        let empty = listed(None).await;
+        assert_eq!(empty.signed_in, Some(false));
+        assert!(!argv.exists());
         let theirs = listed(Some(&on_b)).await;
         assert_eq!(theirs.signed_in, Some(false), "{theirs:?}");
         assert_eq!(theirs.models, Vec::new());
@@ -7736,10 +7625,7 @@ esac"#;
                 .unwrap()
                 .lines()
                 .collect::<Vec<_>>(),
-            [
-                "acp",
-                &format!("acp --gemini-dir {}", on_b.folder().display())
-            ],
+            [&format!("acp --gemini-dir {}", on_b.folder().display())],
         );
     }
 
@@ -7753,12 +7639,13 @@ esac"#;
         let known = KnownAgents::default();
         let agy = rig.root.join("agy");
         agy_says(&agy, false);
+        let account = rig.account(&AgentKind::ANTIGRAVITY);
         let listed = || {
             agent_availability(
                 &AgentKind::ANTIGRAVITY,
                 &known,
                 &rig.env,
-                None,
+                Some(&account),
                 agy.to_str(),
             )
         };
@@ -7801,7 +7688,7 @@ esac"#;
             &AgentKind::ANTIGRAVITY,
             &KnownAgents::default(),
             &rig.env,
-            None,
+            Some(&rig.account(&AgentKind::ANTIGRAVITY)),
             signed_out.to_str(),
         )
         .await;
@@ -7819,7 +7706,7 @@ esac"#;
             &AgentKind::ANTIGRAVITY,
             &known,
             &rig.env,
-            None,
+            Some(&rig.account(&AgentKind::ANTIGRAVITY)),
             Some("/nonexistent/agy"),
         )
         .await;
@@ -8170,7 +8057,7 @@ esac"#;
             &AgentKind::Claude,
             &KnownAgents::default(),
             &rig.env,
-            None,
+            Some(&rig.account(&AgentKind::Claude)),
             None,
         )
         .await;
@@ -8256,7 +8143,7 @@ esac"#;
             &AgentKind::Claude,
             &KnownAgents::default(),
             &rig.env,
-            None,
+            Some(&rig.account(&AgentKind::Claude)),
             None,
         )
         .await;
@@ -8302,7 +8189,7 @@ esac"#;
             &AgentKind::Claude,
             &KnownAgents::default(),
             &rig.env,
-            None,
+            Some(&rig.account(&AgentKind::Claude)),
             None,
         )
         .await;
@@ -8352,7 +8239,14 @@ esac"#;
             assert_eq!(ready.signed_in, (exit == "0").then_some(true));
             assert!(clean(&format!("{ready:?}")), "{ready:?}");
             let known = KnownAgents::default();
-            let listed = agent_availability(&AgentKind::Claude, &known, &rig.env, None, None).await;
+            let listed = agent_availability(
+                &AgentKind::Claude,
+                &known,
+                &rig.env,
+                Some(&rig.account(&AgentKind::Claude)),
+                None,
+            )
+            .await;
             let kept = format!(
                 "{:?}",
                 known.offered(&AgentKind::Claude, None, &ready.version)
@@ -8567,38 +8461,21 @@ esac"#;
         assert_eq!(auth_checks(&rig), 2);
     }
 
-    /// **The probe runs claude itself, never the launcher**, and adds no
-    /// `CLAUDE_CONFIG_DIR` (decision 159): the claude is asked its version, its
-    /// sign-in and its models, and the launcher only the start.
     #[tokio::test]
-    async fn the_probe_runs_claude_itself_with_no_config_dir() {
-        let rig = recording("direct");
-        rig.claude_says("ask", CLAUDE_SIGNED_OUT);
-        let listed = agent_availability(
+    async fn an_installed_agent_without_accounts_is_listed_without_running_it() {
+        let rig = recording("no-accounts");
+        let entry = agent_availability(
             &AgentKind::Claude,
             &KnownAgents::default(),
             &rig.env,
             None,
-            None,
+            rig.claude.to_str(),
         )
         .await;
-        assert_eq!(listed.models.len(), 5);
-        let runs = rig.claude_runs();
-        assert!(runs.lines().any(|run| run == "--version"), "{runs}");
-        assert!(runs.lines().any(|run| run == "auth status"), "{runs}");
-        assert!(runs.lines().any(|run| run.starts_with("-p ")), "{runs}");
-        assert_eq!(rig.runs(), 0, "the list starts no run");
-        let seen = rig.root.join("config-dir-seen");
-        std::fs::write(
-            &rig.claude,
-            format!(
-                "#!/bin/sh\nprintf '%s' \"${{CLAUDE_CONFIG_DIR-unset}}\" > '{}'\necho '2.1.268 (Claude Code)'\n",
-                seen.display()
-            ),
-        )
-        .unwrap();
-        claude_probe(&rig.env, None, None).await.unwrap();
-        assert_eq!(std::fs::read_to_string(&seen).unwrap(), "unset");
+        assert!(entry.available);
+        assert_eq!(entry.signed_in, Some(false));
+        assert!(entry.models.is_empty());
+        assert!(rig.claude_runs().is_empty());
     }
 
     /// **What the user's shell start-up prints with no newline at its end does not

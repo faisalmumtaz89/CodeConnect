@@ -2176,9 +2176,6 @@ pub struct AgentDescriptor {
     /// Whether this daemon supports multi-account switching for this agent.
     #[serde(default)]
     pub supports_accounts: bool,
-    /// Whether this daemon supports in-app agent sign-in/sign-out for this agent.
-    #[serde(default)]
-    pub supports_agent_sign_in: bool,
     /// Whether this agent supports the CodeConnect MCP bridge (e.g. `msg_sessions`).
     #[serde(default)]
     pub supports_mcp_bridge: bool,
@@ -2206,7 +2203,6 @@ impl AgentDescriptor {
                 product_name: agent.product_name().to_string(),
                 protocol: AgentProtocol::ClaudeSdk,
                 supports_accounts: true,
-                supports_agent_sign_in: false,
                 supports_mcp_bridge: agent.supports_mcp_bridge(),
                 asks_folder_trust: agent.asks_folder_trust(),
                 safe_modes: vec!["default".into(), "acceptEdits".into(), "plan".into()],
@@ -2218,7 +2214,6 @@ impl AgentDescriptor {
                 product_name: agent.product_name().to_string(),
                 protocol: AgentProtocol::CodexAppServer,
                 supports_accounts: true,
-                supports_agent_sign_in: false,
                 supports_mcp_bridge: agent.supports_mcp_bridge(),
                 asks_folder_trust: agent.asks_folder_trust(),
                 safe_modes: vec!["auto".into(), "read-only".into(), "plan".into()],
@@ -2232,7 +2227,6 @@ impl AgentDescriptor {
                     product_name: spec.product_name.to_string(),
                     protocol: AgentProtocol::Acp,
                     supports_accounts: spec.capabilities.supports_accounts,
-                    supports_agent_sign_in: spec.capabilities.supports_agent_sign_in,
                     supports_mcp_bridge: spec.capabilities.supports_mcp_bridge,
                     asks_folder_trust: spec.capabilities.asks_folder_trust,
                     safe_modes: spec.safe_modes.iter().map(|s| (*s).to_string()).collect(),
@@ -4222,7 +4216,6 @@ mod tests {
         assert_eq!(agy.id, crate::agent::AgentKind::ANTIGRAVITY);
         assert_eq!(agy.protocol, AgentProtocol::Acp);
         assert!(agy.supports_accounts);
-        assert!(agy.supports_agent_sign_in);
         assert!(agy.supports_mcp_bridge);
         assert!(!agy.asks_folder_trust);
 

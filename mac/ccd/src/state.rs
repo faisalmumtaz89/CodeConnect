@@ -12324,10 +12324,12 @@ mod tests {
             "read_at": "2026-11-28T12:00:00Z",
         }))
         .unwrap();
-        daemon.account_facts.read(
-            &crate::accounts::default_key(&protocol::agent::AgentKind::Claude),
-            Some(facts),
-        );
+        let named = daemon.store.add_account("claude", "Work").unwrap();
+        daemon
+            .store
+            .set_run_account(child, Some(&named.id))
+            .unwrap();
+        daemon.account_facts.read(&named.id, Some(facts));
         let at = protocol::time::now_rfc3339();
         daemon
             .store

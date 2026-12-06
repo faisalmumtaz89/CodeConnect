@@ -1334,9 +1334,9 @@ async fn link(
                         let agent_kind = AgentKind::Acp(provider);
                         let account = launched_on.clone().flatten();
                         daemon.agents.forget(&agent_kind, account.as_deref());
-                        daemon.account_facts.forget(
-                            &account.unwrap_or_else(|| crate::accounts::default_key(&agent_kind)),
-                        );
+                        if let Some(id) = account {
+                            daemon.account_facts.forget(&id);
+                        }
                         let daemon = Arc::clone(&daemon);
                         tokio::spawn(
                             async move { crate::start_session::refresh_facts(&daemon).await },
@@ -2866,7 +2866,7 @@ async fn relaunch(
         };
     // An Antigravity run going on in another home of agy's than its last: its session's files are copied there below.
     let moving = if antigravity {
-        match agy_homes(daemon, uid, root, &environment, account.as_ref()) {
+        match agy_homes(daemon, uid, root, account.as_ref()) {
             Ok(moving) => moving,
             Err(why) => {
                 if switching {
@@ -3449,14 +3449,13 @@ fn agy_homes(
     daemon: &Daemon,
     uid: &str,
     root: &Path,
-    environment: &HashMap<OsString, OsString>,
     account: Option<&crate::accounts::AccountEnv>,
 ) -> Result<Option<(PathBuf, PathBuf)>, String> {
     let was =
         crate::accounts::AccountEnv::for_session(&daemon.store, root, &AgentKind::ANTIGRAVITY, uid)
             .map_err(|err| format!("its account's folder could not be read: {err:#}"))?;
-    let from = crate::accounts::agy_home(was.as_ref(), environment);
-    let to = crate::accounts::agy_home(account, environment);
+    let from = was.as_ref().map(|a| a.folder().to_path_buf());
+    let to = account.map(|a| a.folder().to_path_buf());
     Ok(match (from, to) {
         (Some(from), Some(to)) if from != to => Some((from, to)),
         _ => None,
@@ -4337,6 +4336,17 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         std::fs::create_dir(root.join("home")).unwrap();
         let daemon = daemon_sending(&root, Config::default(), push);
+        let account = daemon.store.add_account("claude", "Test").unwrap();
+        daemon
+            .store
+            .activate_account("claude", &account.id)
+            .unwrap();
+        let account = crate::accounts::AccountEnv::for_account(&root, &account).unwrap();
+        let agy = daemon.store.add_account("antigravity", "Test").unwrap();
+        daemon
+            .store
+            .activate_account("antigravity", &agy.id)
+            .unwrap();
         let environment = HashMap::from([
             (OsString::from("HOME"), root.join("home").into_os_string()),
             (OsString::from("SHELL"), OsString::from("/bin/sh")),
@@ -4346,7 +4356,7 @@ mod tests {
             root,
             daemon,
             environment,
-            account: None,
+            account,
         }
     }
 
@@ -5345,59 +5355,6 @@ mod tests {
         stop(&dir);
     }
 
-    /// **An Antigravity start agy refuses as signed out forgets what is kept of its sign-in** (round 1): agy signed out
-    /// outside CodeConnect (in agy itself, or Google ended it) still read "Signed in" from what ccd kept. agy's own
-    /// "Authentication required" for a start drops that, reads agy again and pushes the accounts listing.
-    #[tokio::test]
-    async fn an_antigravity_start_refused_as_signed_out_forgets_its_kept_sign_in() {
-        let _env = crate::ProcessEnvRead::take();
-        let rig = rig();
-        let key = crate::accounts::default_key(&AgentKind::ANTIGRAVITY);
-        rig.daemon.account_facts.keep_agent_signed(&key, Some(true));
-        let mut pushed = rig.daemon.accounts_tx.subscribe();
-        let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
-        let cwd = rig.root.to_str().unwrap().to_string();
-        let (result, played) = tokio::join!(
-            start(
-                &rig.daemon,
-                Run {
-                    agent: AgentKind::ANTIGRAVITY,
-                    claude_path: "/nonexistent/agy",
-                    ..run(&rig, "req-agy-out", &cwd, &host)
-                }
-            ),
-            async {
-                let mut played = play_to_start(&rig).await;
-                let uuid = played.start_uuid();
-                say(
-                    &mut played.write,
-                    serde_json::json!({"type": "outcome", "seq": 2, "uuid": uuid,
-                                       "status": "refused", "detail": "Authentication required"}),
-                )
-                .await;
-                assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 2 }));
-                played
-            }
-        );
-        assert_eq!(result, failed("Authentication required".into()));
-        let listing = rig
-            .daemon
-            .account_facts
-            .told(crate::accounts::listing(&rig.daemon.store, None));
-        assert_eq!(
-            serde_json::to_value(listing).unwrap().get("agent_sign_ins"),
-            None,
-            "what was kept of agy's sign-in is gone, to be read again"
-        );
-        // Read again at once and told: a Settings page already open does not keep "Signed in".
-        let told = tokio::time::timeout(Duration::from_secs(10), pushed.recv()).await;
-        assert!(
-            matches!(told, Ok(Ok(protocol::ws::ServerMessage::Accounts { .. }))),
-            "the accounts listing is pushed after the refusal: {told:?}"
-        );
-        stop(&played.dir);
-    }
-
     /// **An added account's start refused as signed out forgets that account's, not the Default's** (306, round 1 C5):
     /// a start on Antigravity account B that agy refuses ("Authentication required") drops what is held of B, to be read
     /// again, and leaves the person's own agy's kept sign-in as it was.
@@ -5405,8 +5362,6 @@ mod tests {
     async fn an_antigravity_accounts_start_refused_as_signed_out_forgets_that_account() {
         let _env = crate::ProcessEnvRead::take();
         let mut rig = rig();
-        let key = crate::accounts::default_key(&AgentKind::ANTIGRAVITY);
-        rig.daemon.account_facts.keep_agent_signed(&key, Some(true));
         let b = rig.daemon.store.add_account("antigravity", "B").unwrap();
         rig.daemon.account_facts.read(
             &b.id,
@@ -5451,17 +5406,7 @@ mod tests {
                 .told(crate::accounts::listing(&rig.daemon.store, None)),
         )
         .unwrap();
-        assert_eq!(
-            (
-                listing["accounts"][0].get("facts"),
-                &listing["agent_sign_ins"]
-            ),
-            (
-                None,
-                &serde_json::json!([{"agent": "antigravity", "signed_in": true}])
-            ),
-            "B's facts dropped, the Default's sign-in kept: {listing}"
-        );
+        assert!(listing["accounts"][0].get("facts").is_none());
         stop(&played.dir);
     }
 
@@ -10475,6 +10420,8 @@ mod tests {
                 ..Default::default()
             },
         );
+        let named = rig.daemon.store.add_account("claude", "Work").unwrap();
+        rig.account = crate::accounts::AccountEnv::for_account(&rig.root, &named).unwrap();
         let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
         let mut one = live_run_as(&rig, &host, "req-one").await;
         let mut two = live_run_as(&rig, &host, "req-two").await;
@@ -10515,9 +10462,7 @@ mod tests {
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(reads(&rig), (1, 1), "six events inside the hold");
-        rig.daemon
-            .account_facts
-            .age(&crate::accounts::default_key(&AgentKind::Claude));
+        rig.daemon.account_facts.age(&named.id);
         event(&mut one, seq).await;
         for _ in 0..200 {
             if reads(&rig) == (2, 2) {
@@ -16037,11 +15982,7 @@ mod tests {
         drop(played);
         until_detached(&rig.daemon, &uid).await;
         let a = rig.daemon.store.add_account("claude", "A").unwrap();
-        assert!(rig
-            .daemon
-            .store
-            .activate_account("claude", Some(&a.id))
-            .unwrap());
+        assert!(rig.daemon.store.activate_account("claude", &a.id).unwrap());
         let sending = {
             let (daemon, uid) = (Arc::clone(&rig.daemon), uid.clone());
             tokio::spawn(async move { send_as_app(&daemon, &uid, "r-1", "carry on").await })
@@ -16257,7 +16198,7 @@ mod tests {
         assert!(rig
             .daemon
             .store
-            .activate_account("antigravity", Some(&a.id))
+            .activate_account("antigravity", &a.id)
             .unwrap());
         rig.account = crate::accounts::AccountEnv::for_account(&rig.root, &a).unwrap();
         let cwd = rig.root.to_str().unwrap().to_string();
@@ -16320,7 +16261,7 @@ mod tests {
             protocol::ws::ClientMessage::ActivateAccount {
                 request_id: "choose".into(),
                 agent: AgentKind::ANTIGRAVITY,
-                account_id: Some(b.id.clone()),
+                account_id: b.id.clone(),
             },
         )
         .await;
@@ -16465,7 +16406,7 @@ mod tests {
         assert!(rig
             .daemon
             .store
-            .activate_account("antigravity", Some(&a.id))
+            .activate_account("antigravity", &a.id)
             .unwrap());
         let meta = std::fs::metadata(&agy).unwrap();
         let version = format!("{} {:?}", meta.len(), meta.modified().ok());
@@ -16566,7 +16507,7 @@ mod tests {
         assert!(rig
             .daemon
             .store
-            .activate_account("antigravity", Some(&b.id))
+            .activate_account("antigravity", &b.id)
             .unwrap());
         // A removed as Remove… removes it: its row gone, its folder kept for the run that records it.
         rig.daemon.store.remove_account(&a.id).unwrap();
@@ -16786,7 +16727,7 @@ mod tests {
         assert!(rig
             .daemon
             .store
-            .activate_account("antigravity", Some(&b.id))
+            .activate_account("antigravity", &b.id)
             .unwrap());
         let sent = send_as_app(&rig.daemon, &uid, "r-move", "carry on").await;
         end_hosts(&dir).await;
@@ -17116,11 +17057,7 @@ mod tests {
         .unwrap();
         let a = rig.daemon.store.add_account("claude", "A").unwrap();
         let b = rig.daemon.store.add_account("claude", "B").unwrap();
-        assert!(rig
-            .daemon
-            .store
-            .activate_account("claude", Some(&a.id))
-            .unwrap());
+        assert!(rig.daemon.store.activate_account("claude", &a.id).unwrap());
         let on_a = crate::accounts::AccountEnv::for_account(&rig.root, &a)
             .unwrap()
             .unwrap();
@@ -17157,16 +17094,12 @@ mod tests {
         );
         let session_id = capture()[2]["session_id"].as_str().unwrap().to_string();
 
-        assert!(rig
-            .daemon
-            .store
-            .activate_account("claude", Some(&b.id))
-            .unwrap());
+        assert!(rig.daemon.store.activate_account("claude", &b.id).unwrap());
         let claude = rig.root.join("bin").join("claude");
         rig.daemon = relauncher(&rig.root, &claude, &host);
         if path != AccountRelaunch::Active {
             rig.daemon.store.remove_account(&a.id).unwrap();
-            rig.daemon.store.activate_account("claude", None).unwrap();
+
             crate::start_session::test_account_offer(
                 &rig.daemon,
                 &rig.root,
@@ -17178,7 +17111,7 @@ mod tests {
 
             rig.daemon
                 .store
-                .update_placement(&AgentKind::Claude, None, Some(false), None, Some(true))
+                .update_placement(&AgentKind::Claude, None, None, None, Some(true))
                 .unwrap();
         }
         let old = pid_in(&ended.dir, "stub.pid");
@@ -17241,15 +17174,15 @@ mod tests {
         stop(&played.dir);
     }
 
-    /// The person chooses `account` (Default for none) for Claude on this computer, as an app does.
-    async fn choose(daemon: &Arc<Daemon>, account: Option<&crate::store::Account>) {
+    /// The person chooses another Claude account.
+    async fn choose(daemon: &Arc<Daemon>, account: &crate::store::Account) {
         let told = crate::start_session::answer(
             daemon,
             0,
             protocol::ws::ClientMessage::ActivateAccount {
                 request_id: "choose".into(),
                 agent: AgentKind::Claude,
-                account_id: account.map(|account| account.id.clone()),
+                account_id: account.id.clone(),
             },
         )
         .await;
@@ -17263,11 +17196,7 @@ mod tests {
     fn on_a_with_b(rig: &mut Rig) -> crate::store::Account {
         let a = rig.daemon.store.add_account("claude", "A").unwrap();
         let b = rig.daemon.store.add_account("claude", "B").unwrap();
-        assert!(rig
-            .daemon
-            .store
-            .activate_account("claude", Some(&a.id))
-            .unwrap());
+        assert!(rig.daemon.store.activate_account("claude", &a.id).unwrap());
         rig.account = crate::accounts::AccountEnv::for_account(&rig.root, &a).unwrap();
         b
     }
@@ -17375,7 +17304,7 @@ mod tests {
         let (mut played, b) = quiet_on_a(&mut rig).await;
         let uid = played.uid.clone();
         let before = serde_json::to_value(summary(&rig.daemon, &uid).await).unwrap();
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         assert!(
             tokio::time::timeout(Duration::from_secs(1), next(&mut played.lines))
                 .await
@@ -17464,7 +17393,7 @@ mod tests {
         );
 
         let (window_over, window) = crate::switch::window::record(&rig.daemon, &uid);
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let due = serde_json::to_value(summary(&rig.daemon, &uid).await).unwrap();
         assert_eq!(
             (due["lifecycle"].as_str(), due["switching"].as_str()),
@@ -17631,7 +17560,7 @@ mod tests {
                 );
                 assert_eq!(woken(&mut played.lines).await, crate::mail::nudge());
             }
-            choose(&rig.daemon, Some(&b)).await;
+            choose(&rig.daemon, &b).await;
             let at = step();
             let (sent, (_, text)) = tokio::join!(
                 send_as_app(&rig.daemon, &uid, "r-1", "go on"),
@@ -17678,8 +17607,8 @@ mod tests {
         let (mut played, b) = quiet_on_a(&mut rig).await;
         let a = rig.daemon.store.active_account("claude").unwrap().unwrap();
         let uid = played.uid.clone();
-        choose(&rig.daemon, Some(&b)).await;
-        choose(&rig.daemon, Some(&a)).await;
+        choose(&rig.daemon, &b).await;
+        choose(&rig.daemon, &a).await;
         let (sent, (_, text)) = tokio::join!(
             send_as_app(&rig.daemon, &uid, "r-1", "still on A?"),
             host_takes(&mut played, 5, "done")
@@ -17694,7 +17623,7 @@ mod tests {
         let mut rig = relaunch_rig();
         let (played, b) = quiet_on_a(&mut rig).await;
         let uid = played.uid.clone();
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let mut initialize = initialize_answer();
         initialize["commands"] = serde_json::json!([{"name": "compact"}, {"name": "clear"}]);
         let (sent, (_, prompt, relaunched)) = tokio::join!(
@@ -17721,7 +17650,7 @@ mod tests {
         let mut rig = relaunch_rig();
         let (played, b) = quiet_on_a(&mut rig).await;
         let uid = played.uid.clone();
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let daemon = Arc::clone(&rig.daemon);
         let (first, second, relaunched) = tokio::join!(
             send_as_app(&rig.daemon, &uid, "r-mac", "first"),
@@ -17838,7 +17767,7 @@ mod tests {
         let mut rig = relaunch_rig();
         let (played, b) = stopped_with_mail_on_a(&mut rig).await;
         let uid = played.uid.clone();
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         assert_eq!(mail_states(&rig, &uid), ["waiting"]);
         let (sent, _, _, mut relaunched) = moved_by(&rig, played, "r-on-b", "go on", 6).await;
         assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
@@ -17861,7 +17790,7 @@ mod tests {
         let (played, b) = stopped_with_mail_on_a(&mut rig).await;
         let uid = played.uid.clone();
         let (window_over, window) = crate::switch::window::record(&rig.daemon, &uid);
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let (sent, (_, _, refused)) = tokio::join!(
             send_as_app(&rig.daemon, &uid, "r-on-b", "on B?"),
             moved_then_started(
@@ -17964,7 +17893,7 @@ mod tests {
         let (mut played, b) = quiet_on_a(&mut rig).await;
         let uid = played.uid.clone();
         let (window_over, window) = crate::switch::window::record(&rig.daemon, &uid);
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         assert_eq!(stop_run(&rig.daemon, &uid).await, StopRunResult::Stopping);
         assert!(
             matches!(next(&mut played.lines).await, Some(ToHost::Stop { .. })),
@@ -18014,7 +17943,7 @@ mod tests {
         let mut rig = relaunch_rig();
         let (mut played, b) = quiet_on_a(&mut rig).await;
         let uid = played.uid.clone();
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let due = serde_json::to_value(summary(&rig.daemon, &uid).await).unwrap();
         assert_eq!(due["switching"], "waiting", "{due}");
         assert!(due.get("menus").is_some(), "{due}");
@@ -18051,7 +17980,7 @@ mod tests {
         )
         .await;
         assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 4 }));
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         say(
             &mut played.write,
             serde_json::json!({"type": "exited", "seq": 5, "code": 1}),
@@ -18117,7 +18046,7 @@ mod tests {
         let mut rig = relaunch_rig();
         let (mut played, b) = quiet_on_a(&mut rig).await;
         let uid = played.uid.clone();
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let (sent, relaunched) =
             tokio::join!(send_as_app(&rig.daemon, &uid, "r-late", "on B?"), async {
                 let read = next(&mut played.lines).await;
@@ -18178,7 +18107,7 @@ mod tests {
             let mut rig = relaunch_rig();
             let (mut played, b) = quiet_on_a(&mut rig).await;
             let uid = played.uid.clone();
-            choose(&rig.daemon, Some(&b)).await;
+            choose(&rig.daemon, &b).await;
             // What the moving message had written: its claim, and the run's switch under way.
             let hash = protocol::hash::send_text_hash(&uid, "go on", true);
             assert_eq!(
@@ -18309,7 +18238,7 @@ mod tests {
         let (mut played, b) = quiet_on_a(&mut rig).await;
         let a = rig.daemon.store.active_account("claude").unwrap().unwrap();
         let uid = played.uid.clone();
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let daemon = Arc::clone(&rig.daemon);
         let (sent, relaunched) =
             tokio::join!(send_as_app(&rig.daemon, &uid, "r-1", "go on"), async {
@@ -18329,7 +18258,7 @@ mod tests {
                 } = played;
                 drop((lines, write));
                 let mut relaunched = play_relaunched(&dir, old).await;
-                choose(&daemon, Some(&a)).await;
+                choose(&daemon, &a).await;
                 let uuid = relaunched.start_uuid();
                 say(
                     &mut relaunched.write,
@@ -18359,7 +18288,7 @@ mod tests {
         let mut rig = relaunch_rig();
         let (mut played, b) = quiet_on_a(&mut rig).await;
         let uid = played.uid.clone();
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let sending = {
             let (daemon, uid) = (Arc::clone(&rig.daemon), uid.clone());
             tokio::spawn(async move { send_as_app(&daemon, &uid, "r-1", "go on").await })
@@ -18456,7 +18385,7 @@ mod tests {
         let mut rig = relaunch_rig();
         let (played, b) = quiet_on_a(&mut rig).await;
         let uid = played.uid.clone();
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let (sent, relaunched) =
             tokio::join!(send_as_app(&rig.daemon, &uid, "r-1", "go on"), async {
                 let Played {
@@ -18518,7 +18447,7 @@ mod tests {
         sdk(&mut played.write, 3, init_in(&rig.root)).await;
         assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
         turn_ends(&mut played, 4).await;
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let (sent, relaunched) =
             tokio::join!(send_as_app(&rig.daemon, &uid, "r-1", "go on"), async {
                 let Played {
@@ -18559,7 +18488,7 @@ mod tests {
         let mut rig = relaunch_rig();
         let (played, b) = quiet_on_a(&mut rig).await;
         let uid = played.uid.clone();
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         // Claude Code on B answers its version and its sign-in, each 9 s on.
         let claude = rig.root.join("bin").join("claude");
         let real = rig.root.join("bin").join("claude-real");
@@ -18616,7 +18545,7 @@ mod tests {
         let mut rig = relaunch_rig();
         let (mut played, b) = quiet_on_a(&mut rig).await;
         let uid = played.uid.clone();
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         rig.daemon
             .store
             .set_switch_state(&uid, Some(Store::SWITCH_MOVED))
@@ -18682,7 +18611,7 @@ mod tests {
         let _env = crate::ProcessEnvRead::take();
         let mut rig = relaunch_rig();
         let (played, b) = quiet_on_a(&mut rig).await;
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let claude = rig.root.join("bin").join("claude");
         let host = rig.root.join("stub-host");
         let Played { uid, dir, .. } = played;
@@ -18720,7 +18649,7 @@ mod tests {
         sdk(&mut played.write, 3, init_in(&rig.root)).await;
         assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
         turn_ends(&mut played, 4).await;
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let pid = pid_in(&played.dir, "child.pid");
         let child = ProcessIdentity {
             pid,
@@ -18802,7 +18731,7 @@ mod tests {
         let _env = crate::ProcessEnvRead::take();
         let mut rig = relaunch_rig();
         let (played, b) = quiet_on_a(&mut rig).await;
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         rusqlite::Connection::open(rig.root.join("events.db"))
             .unwrap()
             .pragma_update(None, "user_version", 6i64)
@@ -18864,7 +18793,7 @@ mod tests {
         let (played, b) = quiet_on_a(&mut rig).await;
         let uid = played.uid.clone();
         if chosen_before {
-            choose(&rig.daemon, Some(&b)).await;
+            choose(&rig.daemon, &b).await;
         }
         let hash = protocol::hash::send_text_hash(&uid, "lost", true);
         assert_eq!(
@@ -18897,7 +18826,7 @@ mod tests {
         assert_eq!(next(&mut lines).await, Some(ToHost::Ack { seq: 5 }));
         rig.daemon = restarted;
         if !chosen_before {
-            choose(&rig.daemon, Some(&b)).await;
+            choose(&rig.daemon, &b).await;
         }
         let again = Played {
             uid: uid.clone(),
@@ -18926,7 +18855,7 @@ mod tests {
         let mut rig = relaunch_rig();
         let (mut played, b) = quiet_on_a(&mut rig).await;
         let uid = played.uid.clone();
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let hash = protocol::hash::send_text_hash(&uid, "go on", true);
         assert_eq!(
             rig.daemon
@@ -19048,7 +18977,7 @@ mod tests {
             let mut rig = relaunch_rig();
             let (played, b) = quiet_on_a(&mut rig).await;
             let uid = played.uid.clone();
-            choose(&rig.daemon, Some(&b)).await;
+            choose(&rig.daemon, &b).await;
             let sending = {
                 let (daemon, uid) = (Arc::clone(&rig.daemon), uid.clone());
                 tokio::spawn(async move { send_as_app(&daemon, &uid, "r-1", "go on").await })
@@ -19092,7 +19021,7 @@ mod tests {
         let mut rig = relaunch_rig();
         let (mut played, b) = quiet_on_a(&mut rig).await;
         let uid = played.uid.clone();
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let setting = {
             let (daemon, uid) = (Arc::clone(&rig.daemon), uid.clone());
             tokio::spawn(async move {
@@ -19145,8 +19074,8 @@ mod tests {
         let a = rig.daemon.store.active_account("claude").unwrap().unwrap();
         let uid = played.uid.clone();
         let before = serde_json::to_value(summary(&rig.daemon, &uid).await).unwrap();
-        choose(&rig.daemon, Some(&b)).await;
-        choose(&rig.daemon, Some(&a)).await;
+        choose(&rig.daemon, &b).await;
+        choose(&rig.daemon, &a).await;
         let after = serde_json::to_value(summary(&rig.daemon, &uid).await).unwrap();
         assert_eq!(after, before);
         stop(&played.dir);
@@ -19167,7 +19096,7 @@ mod tests {
         sdk(&mut played.write, 3, init_in(&rig.root)).await;
         assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
         turn_ends(&mut played, 4).await;
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let pid = pid_in(&played.dir, "child.pid");
         let child = ProcessIdentity {
             pid,
@@ -19274,7 +19203,7 @@ mod tests {
             .filter(|event| event["payload"]["task_id"] == "bdev1")
             .map(|event| event["kind"].clone())
             .collect();
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let (read, _) = first_line_of_a_message(&rig, &mut played, 10).await;
         stop(&played.dir);
         assert!(
@@ -19301,7 +19230,7 @@ mod tests {
         let mut played = live_run(&rig).await;
         let uid = played.uid.clone();
         with_a_background_task(&mut played, false, false).await;
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let (read, sent) = first_line_of_a_message(&rig, &mut played, 10).await;
         stop(&played.dir);
         assert!(
@@ -19353,7 +19282,7 @@ mod tests {
                 record,
                 start,
             };
-            choose(&rig.daemon, Some(&b)).await;
+            choose(&rig.daemon, &b).await;
             let (read, _) = first_line_of_a_message(&rig, &mut again, 11).await;
             stop(&again.dir);
             if ended {
@@ -19379,7 +19308,7 @@ mod tests {
         let mut rig = relaunch_rig();
         let (played, b) = quiet_on_a(&mut rig).await;
         let uid = played.uid.clone();
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let (sent, (_, _, refused)) = tokio::join!(
             send_as_app(&rig.daemon, &uid, "r-on-b", "on B?"),
             moved_then_started(
@@ -19445,7 +19374,7 @@ mod tests {
         let Some(ToHost::SetModel { uuid, .. }) = next(&mut played.lines).await else {
             panic!("no settings line");
         };
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         let sending = {
             let (daemon, uid) = (Arc::clone(&rig.daemon), uid.clone());
             tokio::spawn(async move { send_as_app(&daemon, &uid, "r-1", "go on").await })
@@ -19483,7 +19412,7 @@ mod tests {
         let mut rig = relaunch_rig();
         let (mut played, b) = quiet_on_a(&mut rig).await;
         let uid = played.uid.clone();
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         rig.daemon
             .store
             .set_switch_state(&uid, Some(Store::SWITCH_MOVED))
@@ -19518,7 +19447,7 @@ mod tests {
         let mut rig = relaunch_rig();
         let (mut played, b) = quiet_on_a(&mut rig).await;
         let uid = played.uid.clone();
-        choose(&rig.daemon, Some(&b)).await;
+        choose(&rig.daemon, &b).await;
         rig.daemon
             .store
             .set_switch_state(&uid, Some(Store::SWITCH_MOVED))
@@ -21571,10 +21500,10 @@ mod tests {
         let uid = "01K1B3XQ8ZC0DE5FGH7JKMNPQR";
         let agent = AgentKind::ANTIGRAVITY;
         let file = "antigravity-cli/conversations/transcript.db";
-        let environment = std::collections::HashMap::new();
+
         let a = store.add_account(agent.as_str(), "A").unwrap();
         store.add_account(agent.as_str(), "B").unwrap();
-        store.activate_account(agent.as_str(), Some(&a.id)).unwrap();
+        store.activate_account(agent.as_str(), &a.id).unwrap();
         let now = protocol::time::now_rfc3339();
         store
             .begin_run(
@@ -21610,9 +21539,9 @@ mod tests {
         let home = crate::accounts::AccountEnv::for_account(&root, &b)
             .unwrap()
             .unwrap();
-        store.activate_account(agent.as_str(), Some(&b.id)).unwrap();
+        store.activate_account(agent.as_str(), &b.id).unwrap();
         let path = home.folder().join(file);
-        let moving = agy_homes(&daemon, uid, &root, &environment, Some(&home)).unwrap();
+        let moving = agy_homes(&daemon, uid, &root, Some(&home)).unwrap();
         if let Some((from, to)) = &moving {
             crate::accounts::carry_agy_session(from, to, "transcript").unwrap();
         }
@@ -21628,7 +21557,7 @@ mod tests {
         drop(daemon);
         drop(store);
         let (store, daemon) = open();
-        let moving = agy_homes(&daemon, uid, &root, &environment, Some(&home)).unwrap();
+        let moving = agy_homes(&daemon, uid, &root, Some(&home)).unwrap();
         if let Some((from, to)) = &moving {
             crate::accounts::carry_agy_session(from, to, "transcript").unwrap();
         }

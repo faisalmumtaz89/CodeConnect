@@ -47,7 +47,6 @@ pub const SPEC: AcpSpec = AcpSpec {
         retry_busy_prompts: false,
         has_account_facts: true,
         supports_accounts: true,
-        supports_agent_sign_in: true,
         launches_with_model: false,
     },
     not_trusted_policy: NotTrustedPolicy::Isolate {

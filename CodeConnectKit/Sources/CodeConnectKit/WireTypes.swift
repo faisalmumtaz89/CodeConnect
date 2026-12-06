@@ -225,7 +225,6 @@ public struct AgentDescriptor: Codable, Sendable, Hashable, Identifiable {
     public let productName: String
     public let agentProtocol: AgentProtocol
     public let supportsAccounts: Bool
-    public let supportsAgentSignIn: Bool
     public let supportsMcpBridge: Bool
     public let asksFolderTrust: Bool
     public let safeModes: [String]
@@ -233,7 +232,7 @@ public struct AgentDescriptor: Codable, Sendable, Hashable, Identifiable {
 
     public init(
         id: String, displayName: String, productName: String, agentProtocol: AgentProtocol,
-        supportsAccounts: Bool = false, supportsAgentSignIn: Bool = false,
+        supportsAccounts: Bool = false,
         supportsMcpBridge: Bool = false, asksFolderTrust: Bool = true,
         safeModes: [String] = [], compactCommand: String? = nil
     ) {
@@ -242,7 +241,6 @@ public struct AgentDescriptor: Codable, Sendable, Hashable, Identifiable {
         self.productName = productName
         self.agentProtocol = agentProtocol
         self.supportsAccounts = supportsAccounts
-        self.supportsAgentSignIn = supportsAgentSignIn
         self.supportsMcpBridge = supportsMcpBridge
         self.asksFolderTrust = asksFolderTrust
         self.safeModes = safeModes
@@ -255,7 +253,6 @@ public struct AgentDescriptor: Codable, Sendable, Hashable, Identifiable {
         case productName = "product_name"
         case agentProtocol = "protocol"
         case supportsAccounts = "supports_accounts"
-        case supportsAgentSignIn = "supports_agent_sign_in"
         case supportsMcpBridge = "supports_mcp_bridge"
         case asksFolderTrust = "asks_folder_trust"
         case safeModes = "safe_modes"
@@ -269,7 +266,6 @@ public struct AgentDescriptor: Codable, Sendable, Hashable, Identifiable {
         productName = try c.decode(String.self, forKey: .productName)
         agentProtocol = try c.decode(AgentProtocol.self, forKey: .agentProtocol)
         supportsAccounts = try c.decodeIfPresent(Bool.self, forKey: .supportsAccounts) ?? false
-        supportsAgentSignIn = try c.decodeIfPresent(Bool.self, forKey: .supportsAgentSignIn) ?? false
         supportsMcpBridge = try c.decodeIfPresent(Bool.self, forKey: .supportsMcpBridge) ?? false
         asksFolderTrust = try c.decodeIfPresent(Bool.self, forKey: .asksFolderTrust) ?? true
         safeModes = try c.decodeIfPresent([String].self, forKey: .safeModes) ?? []
@@ -289,7 +285,6 @@ public struct AgentDescriptor: Codable, Sendable, Hashable, Identifiable {
         self.productName = productName
         self.agentProtocol = agentProtocol
         self.supportsAccounts = json["supports_accounts"]?.boolValue ?? false
-        self.supportsAgentSignIn = json["supports_agent_sign_in"]?.boolValue ?? false
         self.supportsMcpBridge = json["supports_mcp_bridge"]?.boolValue ?? false
         self.asksFolderTrust = json["asks_folder_trust"]?.boolValue ?? true
         self.safeModes = (json["safe_modes"]?.arrayValue ?? []).compactMap(\.stringValue)

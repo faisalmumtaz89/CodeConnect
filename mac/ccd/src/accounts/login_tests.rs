@@ -85,6 +85,7 @@ esac
                 request_id: "r".into(),
                 agent: AgentKind::Claude,
                 label: String::new(),
+                token: None,
             },
         };
         staged_login(
@@ -107,7 +108,7 @@ esac
         let home = AccountEnv::for_account(&protocol::root_dir(), row)
             .unwrap()
             .unwrap();
-        read_claude_facts(&self.env, Some(&home), &self.claude)
+        read_claude_facts(&self.env, &home, &self.claude)
             .await
             .and_then(|f| f.email)
     }
@@ -236,7 +237,7 @@ async fn cached_claude_identity_alone_cannot_bind_an_old_row() {
 }
 
 #[tokio::test]
-async fn default_and_named_accounts_cannot_add_the_same_person() {
+async fn adding_an_account_leaves_the_external_login_alone() {
     let _env = crate::ProcessEnvRead::take();
     let test = Login::new();
     std::fs::create_dir(test.dir.join("keychain")).unwrap();
@@ -252,11 +253,8 @@ async fn default_and_named_accounts_cannot_add_the_same_person() {
     .unwrap();
     test.browser("one", "renamed@example.test");
     let reply = test.login(None, SIGN_IN_WAIT).await;
-    assert!(
-        matches!(reply, ServerMessage::AccountsRefused {message,..} if message.starts_with("renamed@example.test is already here."))
-    );
-    assert!(test.store.accounts().unwrap().is_empty());
-    assert!(!test.slots()[0].exists());
+    assert!(matches!(reply, ServerMessage::Accounts { .. }));
+    assert_eq!(test.store.accounts().unwrap().len(), 1);
     assert!(test.dir.join("keychain/default").exists());
 }
 
@@ -344,6 +342,7 @@ async fn a_label_bound_account_keeps_its_history_and_signs_in_in_a_new_home() {
         agent: AgentKind::ANTIGRAVITY,
         request_id: "a".into(),
         label: String::new(),
+        token: None,
     };
     let reply = staged_login(
         &test.store,
@@ -520,6 +519,7 @@ esac
         request_id: "c".into(),
         agent: AgentKind::Codex,
         label: String::new(),
+        token: None,
     };
     std::fs::write(test.dir.join("browser"), "work@example.test").unwrap();
     let reply = staged_login(
@@ -584,6 +584,7 @@ async fn an_interactive_add_ends_when_the_person_cancels_in_terminal() {
         request_id: "t".into(),
         agent: AgentKind::from_str_lossy("omp"),
         label: String::new(),
+        token: None,
     };
     let (reply, folder) = tokio::join!(
         staged_login(
@@ -762,44 +763,6 @@ async fn named_claude_shares_only_portable_settings_and_project_decisions() {
     assert_eq!(read()["projects"]["/work"], serde_json::json!({"visits":7}));
 }
 
-#[tokio::test]
-async fn default_facts_verify_the_grant_without_writing_the_terminal_profile() {
-    let t = Login::new();
-    let profile = t.dir.join(".claude.json");
-    let poisoned =
-        r#"{"oauthAccount":{"accountUuid":"wrong","emailAddress":"wrong@example.test"}}"#;
-    std::fs::write(&profile, poisoned).unwrap();
-    std::fs::write(&t.claude,r#"#!/bin/sh
-set -eu
-if [ -e "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" ]; then
-  echo '{"loggedIn":true,"email":"wrong@example.test"}'
-else
-  printf '%s' '{"oauthAccount":{"accountUuid":"right","emailAddress":"right@example.test"}}' > "$CLAUDE_CONFIG_DIR/.claude.json"
-  echo '{"loggedIn":true,"email":"right@example.test"}'
-fi
-"#).unwrap();
-    let result = read_claude_facts(&t.env, None, &t.claude).await.unwrap();
-    assert_eq!(result.email.as_deref(), Some("right@example.test"));
-    assert_eq!(std::fs::read_to_string(profile).unwrap(), poisoned);
-}
-
-#[tokio::test]
-async fn reconnect_refuses_the_person_now_using_default() {
-    let _env = crate::ProcessEnvRead::take();
-    let test = Login::new();
-    let row = test.add().await;
-    std::fs::write(
-        test.dir.join("keychain/default"),
-        "one renamed@example.test",
-    )
-    .unwrap();
-    let reply = test.login(Some(&row.id), SIGN_IN_WAIT).await;
-    assert!(
-        matches!(reply, ServerMessage::AccountsRefused {message,..} if message.contains("already here"))
-    );
-    assert_eq!(test.store.accounts().unwrap(), [row]);
-}
-
 #[test]
 fn existing_claude_duplicates_stay_visible_and_legacy_rows_do_not_bind_twice() {
     let test = Login::new();
@@ -821,12 +784,18 @@ fn existing_claude_duplicates_stay_visible_and_legacy_rows_do_not_bind_twice() {
     );
     let facts = Facts::default();
     let live = serde_json::json!({"provider_id":"person","email":"current@example.test","read_at":"today"});
-    for key in [&first.id, &second.id, &default_key(&AgentKind::Claude)] {
+    for key in [&first.id, &second.id] {
         facts.read(key, Some(serde_json::from_value(live.clone()).unwrap()));
     }
     let listing = serde_json::to_value(facts.told(listing(&test.store, None))).unwrap();
     assert_eq!(listing["accounts"].as_array().unwrap().len(), 2);
-    for row in listing["accounts"].as_array().unwrap() {
-        assert_eq!(row["same_as"], "Default");
-    }
+    assert_eq!(
+        listing["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["same_as"].is_string())
+            .count(),
+        1
+    );
 }

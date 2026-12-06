@@ -4284,6 +4284,10 @@ impl Store {
             )? == 1,
             "This sign-in has ended."
         );
+        tx.execute(
+            "INSERT OR IGNORE INTO account_selection(agent,account_id) VALUES (?1,?2)",
+            (&row.agent, &row.id),
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -4324,7 +4328,7 @@ impl Store {
         Ok(rows)
     }
 
-    /// The account `agent`'s starts use now; `None` is its Default, the agent as it is on this computer.
+    /// The selected account, when one has been added.
     pub fn active_account(&self, agent: &str) -> Result<Option<Account>> {
         Ok(self
             .read()
@@ -4338,37 +4342,18 @@ impl Store {
             .optional()?)
     }
 
-    /// Makes `id` the account `agent`'s starts use, or its Default for `None`, and marks `agent`'s live runs on another
-    /// account due to move to it ([`crate::switch`]), in one transaction. False, and nothing changed, for an id that is
-    /// not one of `agent`'s accounts.
-    pub fn activate_account(&self, agent: &str, id: Option<&str>) -> Result<bool> {
+    /// Selects an added account and marks live runs on another account for a switch.
+    pub fn activate_account(&self, agent: &str, id: &str) -> Result<bool> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        match id {
-            Some(id) => {
-                let known = tx
-                    .query_row(
-                        "SELECT 1 FROM accounts WHERE id = ?1 AND agent = ?2",
-                        params![id, agent],
-                        |_| Ok(()),
-                    )
-                    .optional()?
-                    .is_some();
-                if !known {
-                    return Ok(false);
-                }
-                tx.execute(
-                    "INSERT INTO account_selection(agent, account_id) VALUES (?1, ?2)
-                     ON CONFLICT(agent) DO UPDATE SET account_id = excluded.account_id",
-                    params![agent, id],
-                )?;
-            }
-            None => {
-                tx.execute(
-                    "DELETE FROM account_selection WHERE agent = ?1",
-                    params![agent],
-                )?;
-            }
+        if tx.execute(
+            "INSERT INTO account_selection(agent,account_id)
+             SELECT agent,id FROM accounts WHERE agent=?1 AND id=?2
+             ON CONFLICT(agent) DO UPDATE SET account_id=excluded.account_id",
+            params![agent, id],
+        )? == 0
+        {
+            return Ok(false);
         }
         // Its live runs are due to move to it, each at its next message ([`crate::switch::moves`]), but a run already
         // on it; a run already moving goes on moving, and starts on the account active then.
@@ -4382,10 +4367,7 @@ impl Store {
         Ok(true)
     }
 
-    /// The account a run started on, as `begin_run` recorded it; `None` for its Default, and for every run recorded
-    /// before accounts.
-    /// Removes the account `id` and any agent's choice of it (that agent goes back to its Default). The runs that
-    /// recorded it keep the id, which then names no account. The removed account, or None when there was none.
+    /// Removing an active account selects the oldest remaining account for that agent.
     pub fn remove_account(&self, id: &str) -> Result<Option<Account>> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -4401,6 +4383,13 @@ impl Store {
             params![id],
         )?;
         tx.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
+        if let Some(row) = &removed {
+            tx.execute(
+                "INSERT OR IGNORE INTO account_selection(agent,account_id)
+                SELECT agent,id FROM accounts WHERE agent=?1 ORDER BY created_at,id LIMIT 1",
+                [&row.agent],
+            )?;
+        }
         tx.commit()?;
         Ok(removed)
     }
@@ -10424,13 +10413,14 @@ mod tests {
         );
         store.set_lifecycle(&run.uid, Lifecycle::Live).unwrap();
         assert!(store.account_in_use(&a.id).unwrap());
+        let other = store.add_account("codex", "Other").unwrap();
         for (chosen, words) in [
             (
-                Some(a.id.as_str()),
+                a.id.as_str(),
                 "Sessions are running on this account. Choose another account first.",
             ),
             (
-                None,
+                other.id.as_str(),
                 "Open sessions started on A move with their next message; end them or send to them first.",
             ),
         ] {
@@ -10601,12 +10591,12 @@ mod tests {
         );
         let work = store.add_account("codex", "Work").unwrap();
         let home = store.add_account("claude", "Home").unwrap();
-        assert!(store.activate_account("codex", Some(&work.id)).unwrap());
+        assert!(store.activate_account("codex", &work.id).unwrap());
         assert!(
-            !store.activate_account("claude", Some(&work.id)).unwrap(),
+            !store.activate_account("claude", &work.id).unwrap(),
             "codex's account is not claude's"
         );
-        assert!(store.activate_account("claude", Some(&home.id)).unwrap());
+        assert!(store.activate_account("claude", &home.id).unwrap());
         let on_work = key("BB", "cx-1");
         assert_eq!(
             store
@@ -10629,11 +10619,11 @@ mod tests {
             assert_eq!(store.run_account(&legacy.uid).unwrap(), None);
         }
         let store = Store::open(&path).unwrap();
-        assert!(store.activate_account("codex", None).unwrap());
+        assert!(!store.activate_account("codex", "unknown-account").unwrap());
         assert_eq!(
             store.active_account("codex").unwrap(),
-            None,
-            "Default again"
+            Some(work.clone()),
+            "an unknown account leaves the selection alone"
         );
         assert_eq!(
             store.run_account(&on_work.uid).unwrap(),

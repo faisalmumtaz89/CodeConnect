@@ -633,7 +633,7 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
         .map(|(_, limit)| limit.which);
     let outcome = match (ending, limit) {
         (Ending::Ended, _) => "you ended it".to_string(),
-        (_, Some(which)) => match resets_at(daemon, uid, &row.agent, which).await {
+        (_, Some(which)) => match resets_at(daemon, uid, which).await {
             Some(at) => format!("at its {} limit, resets {}", limit_name(which), clock(at)),
             None => format!("at its {} limit", limit_name(which)),
         },
@@ -777,12 +777,7 @@ pub(crate) async fn owe_report(daemon: &Daemon, uid: &str) {
 
 /// When the usage window of the limit `which` that the run `uid` stopped at resets (Unix seconds), as its account's
 /// facts last said; none for a limit with no window, or a window not read.
-async fn resets_at(
-    daemon: &Daemon,
-    uid: &str,
-    agent: &protocol::agent::AgentKind,
-    which: protocol::event::LimitKind,
-) -> Option<i64> {
+async fn resets_at(daemon: &Daemon, uid: &str, which: protocol::event::LimitKind) -> Option<i64> {
     use protocol::event::LimitKind;
     let minutes = match which {
         LimitKind::FiveHour => 300,
@@ -798,10 +793,7 @@ async fn resets_at(
         .into_iter()
         .find(|(run, _)| run == uid)
         .and_then(|(_, account)| account);
-    let key = match account {
-        Some((id, _)) => id,
-        None => crate::accounts::default_key(agent),
-    };
+    let (key, _) = account?;
     daemon
         .account_facts
         .windows(&key)
