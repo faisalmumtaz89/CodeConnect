@@ -2,8 +2,7 @@
 //!
 //! An account is a row in the store ([`crate::store::Account`]) and a folder of ccd's own, `<root>/accounts/<agent>/<id>/`
 //! (0700), named only by the id ccd made. A start on it is given the folder in the one variable its agent reads for
-//! that: Claude Code's sign-in store (`CLAUDE_SECURESTORAGE_CONFIG_DIR`: only where the sign-in is kept moves; the
-//! person's settings, MCP servers and sessions stay their own) and Codex's whole home (`CODEX_HOME`). An agent's
+//! that: Claude Code's config and sign-in store (`CLAUDE_CONFIG_DIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR`) and Codex's whole home (`CODEX_HOME`). An agent's
 //! Default is the agent as it is on this computer: nothing is added to its environment and nothing taken out.
 //!
 //! The variable is set at exec, after the login shell's start-up files ([`AccountEnv::argv`]), so nothing those files
@@ -111,10 +110,6 @@ pub(crate) struct AccountEnv {
     variable: &'static str,
     outranking: &'static [&'static str],
     folder: PathBuf,
-    /// Claude Code's config directory set to the folder too: for its own sign-in, status and logout only, so the
-    /// identity they write and read is the account's own and the person's shared one is never touched (measured on
-    /// claude 2.1.330, 2026-11-22). A session on the account runs with the storage variable alone, as before.
-    signing: bool,
 }
 
 /// The programs of the agents on this computer, as a start would find them.
@@ -176,7 +171,6 @@ impl AccountEnv {
             variable,
             outranking: outranking(agent),
             folder,
-            signing: false,
         }))
     }
 
@@ -282,20 +276,12 @@ impl AccountEnv {
             argv.extend([OsString::from("-u"), OsString::from(name)]);
         }
         argv.push(setting);
-        if self.signing && self.variable == "CLAUDE_SECURESTORAGE_CONFIG_DIR" {
+        if self.variable == "CLAUDE_SECURESTORAGE_CONFIG_DIR" {
             let mut config = OsString::from("CLAUDE_CONFIG_DIR=");
             config.push(&self.folder);
             argv.push(config);
         }
         argv
-    }
-
-    /// This account's environment for its agent's own sign-in, status and logout ([`AccountEnv::signing`]).
-    pub(crate) fn signing(&self) -> AccountEnv {
-        AccountEnv {
-            signing: true,
-            ..self.clone()
-        }
     }
 }
 
@@ -831,10 +817,9 @@ pub(crate) async fn read_claude_facts(
     account: Option<&AccountEnv>,
     claude: &Path,
 ) -> Option<protocol::ws::AccountFacts> {
-    let signing = account.map(AccountEnv::signing);
     let mut command = crate::start_session::agent_command(
         environment,
-        signing.as_ref(),
+        account,
         &[
             claude.as_os_str(),
             std::ffi::OsStr::new("auth"),
@@ -870,10 +855,9 @@ pub(crate) async fn read_claude_usage(
     claude: &Path,
     host: &Path,
 ) -> Option<(bool, Option<String>, Vec<protocol::ws::UsageWindow>)> {
-    let signing = account.map(AccountEnv::signing);
     let mut command = crate::start_session::agent_command(
         environment,
-        signing.as_ref(),
+        account,
         &[
             host.as_os_str(),
             std::ffi::OsStr::new("--usage"),
@@ -1078,12 +1062,8 @@ pub(crate) async fn with_signed_in(
                 return;
             };
             if row.agent == "claude" {
-                account.signed_in = crate::start_session::claude_signed_in(
-                    environment,
-                    Some(&home.signing()),
-                    program,
-                )
-                .await;
+                account.signed_in =
+                    crate::start_session::claude_signed_in(environment, Some(&home), program).await;
                 return;
             }
             let signed_in =
@@ -1268,7 +1248,7 @@ async fn login_in_slot(
         return (refused(request_id, missing), None);
     };
     let home = match AccountEnv::for_account(&protocol::root_dir(), account) {
-        Ok(Some(home)) => home.signing(),
+        Ok(Some(home)) => home,
         Ok(None) => {
             return (
                 refused(
@@ -1653,7 +1633,7 @@ pub(crate) async fn remove_with(
     // A sign-in held for it is ended first, so no credential lands in its home after it is gone.
     sign_ins.end_for(&account.id).await;
     let home = match AccountEnv::for_account(&protocol::root_dir(), &account) {
-        Ok(Some(home)) => home.signing(),
+        Ok(Some(home)) => home,
         Ok(None) => {
             return refused(
                 request_id,

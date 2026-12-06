@@ -168,9 +168,8 @@ async fn close_terminal(folder: &Path) -> std::io::Result<bool> {
 async fn clear(store: &Store, env: &HashMap<OsString, OsString>, agents: Agents<'_>) -> Result<()> {
     let root = protocol::root_dir();
     for (agent, slot, discard) in store.slots_to_clean()? {
-        let home = AccountEnv::for_slot(&root, &agent, &slot, &slot)?
-            .context("unknown account agent")?
-            .signing();
+        let home =
+            AccountEnv::for_slot(&root, &agent, &slot, &slot)?.context("unknown account agent")?;
         if account_spec(&agent).is_some_and(|s| s.account_login_in_terminal)
             && !close_terminal(home.folder()).await?
         {

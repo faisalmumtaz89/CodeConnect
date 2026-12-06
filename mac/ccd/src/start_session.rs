@@ -6964,7 +6964,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(
             home.join(".profile"),
-            "export CODEX_HOME=/conflict/codex\nexport CLAUDE_SECURESTORAGE_CONFIG_DIR=/conflict/claude\n\
+            "export CLAUDE_CONFIG_DIR=/conflict/config\nexport CODEX_HOME=/conflict/codex\nexport CLAUDE_SECURESTORAGE_CONFIG_DIR=/conflict/claude\n\
              export ANTHROPIC_API_KEY=sk-from-profile\n",
         )
         .unwrap();
@@ -6982,7 +6982,7 @@ mod tests {
                     OsStr::new("/bin/sh"),
                     OsStr::new("-c"),
                     OsStr::new(
-                        "printf '%s %s %s\\n' \"$CODEX_HOME\" \"$CLAUDE_SECURESTORAGE_CONFIG_DIR\" \
+                        "printf '%s %s %s %s\\n' \"$CLAUDE_CONFIG_DIR\" \"$CODEX_HOME\" \"$CLAUDE_SECURESTORAGE_CONFIG_DIR\" \
                          \"${ANTHROPIC_API_KEY-unset}\"",
                     ),
                 ],
@@ -7023,17 +7023,20 @@ mod tests {
 
         assert_eq!(
             said(env.clone(), None).await,
-            "/conflict/codex /conflict/claude sk-from-profile",
+            "/conflict/config /conflict/codex /conflict/claude sk-from-profile",
             "Default is the person's own, its key included"
         );
         assert_eq!(
             said(env.clone(), Some(codex.clone())).await,
-            format!("{} /conflict/claude sk-from-profile", folder(&codex)),
+            format!(
+                "/conflict/config {} /conflict/claude sk-from-profile",
+                folder(&codex)
+            ),
             "Codex's account wins over the file, and nothing else moves"
         );
         assert_eq!(
             said(env.clone(), Some(claude.clone())).await,
-            format!("/conflict/codex {} unset", folder(&claude)),
+            format!("{0} /conflict/codex {0} unset", folder(&claude)),
             "Claude Code's account wins over the file, and the key that would outrank it is gone"
         );
         // Red: set before the shell, the file's export wins and the start would leave its account.
@@ -7041,7 +7044,7 @@ mod tests {
         naive.insert(OsString::from("CODEX_HOME"), OsString::from(folder(&codex)));
         assert_eq!(
             said(naive, None).await,
-            "/conflict/codex /conflict/claude sk-from-profile"
+            "/conflict/config /conflict/codex /conflict/claude sk-from-profile"
         );
         assert_eq!(
             protocol::fsperm::mode_of(Path::new(&folder(&codex))).unwrap() & 0o777,
