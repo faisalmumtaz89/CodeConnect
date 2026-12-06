@@ -565,15 +565,36 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                     }
                     _ => None,
                 };
-                if let (Some(row), Some(home), Some(facts)) =
-                    (account, home.as_ref(), facts.as_ref())
-                {
+                if let (Some(row), Some(home), Some(facts)) = (
+                    account.as_ref().filter(|r| r.agent != "claude"),
+                    home.as_ref(),
+                    facts.as_ref(),
+                ) {
                     crate::accounts::bind_verified(&daemon.store, row, home, facts);
                 }
                 daemon.account_facts.read(key, facts);
             }
         });
     futures_util::future::join_all(reads).await;
+    let default = daemon
+        .account_facts
+        .get(&crate::accounts::default_key(&AgentKind::Claude))
+        .and_then(|f| f.provider_id);
+    for row in accounts
+        .iter()
+        .filter(|r| r.agent == "claude" && claimed.contains(&r.id))
+    {
+        if let Some(facts) = daemon.account_facts.get(&row.id) {
+            if let (Some(id), Some(email)) = (facts.provider_id.as_deref(), facts.email.as_deref())
+            {
+                if row.provider_id.is_some() || Some(id) != default.as_deref() {
+                    if let Err(e) = daemon.store.bind_account(row, id, email) {
+                        crate::log_error!("could not keep the account identity: {e}");
+                    }
+                }
+            }
+        }
+    }
     push_accounts(daemon).await;
 }
 
@@ -3789,6 +3810,18 @@ pub(crate) fn claude_env_log() -> PathBuf {
     std::env::temp_dir().join("claude-env.log")
 }
 
+#[cfg(test)]
+fn test_claude_identity(key: &str) -> protocol::ws::AccountFacts {
+    protocol::ws::AccountFacts {
+        provider_id: Some(key.to_owned()),
+        email: None,
+        plan: None,
+        windows: Vec::new(),
+        limits_available: None,
+        read_at: protocol::time::now_rfc3339(),
+    }
+}
+
 /// Cached reads for a host test whose stand-in handles the session protocol only.
 #[cfg(test)]
 pub(crate) fn test_account_offer(
@@ -3801,9 +3834,16 @@ pub(crate) fn test_account_offer(
 ) {
     let facts = &daemon.account_facts;
     for kind in [AgentKind::Claude, AgentKind::Codex, AgentKind::ANTIGRAVITY] {
-        facts.read(&crate::accounts::default_key(&kind), None);
+        let key = crate::accounts::default_key(&kind);
+        facts.read(
+            &key,
+            (kind == AgentKind::Claude).then(|| test_claude_identity(&key)),
+        );
     }
-    facts.read(&account.id, None);
+    facts.read(
+        &account.id,
+        (*agent == AgentKind::Claude).then(|| test_claude_identity(&account.id)),
+    );
     facts.keep_signed(
         &crate::accounts::listing(&daemon.store, None),
         facts.signed_stale().unwrap(),
@@ -3948,6 +3988,13 @@ mod tests {
         rig.daemon
             .agents
             .keep(&agent, Some(&home), &version, offer(work_model));
+        let default = crate::accounts::default_key(&agent);
+        rig.daemon
+            .account_facts
+            .read(&default, Some(super::test_claude_identity(&default)));
+        rig.daemon
+            .account_facts
+            .read(&work.id, Some(super::test_claude_identity(&work.id)));
         work
     }
 
@@ -4058,12 +4105,12 @@ mod tests {
             .unwrap();
         let now = protocol::time::now_unix_ms() / 1000;
         let facts = &rig.daemon.account_facts;
-        facts.read(&crate::accounts::default_key(&agent), None);
+
         let report = |resets_at| {
             facts.read(
                 &work.id,
                 Some(AccountFacts {
-                    provider_id: None,
+                    provider_id: Some(work.id.clone()),
                     windows: vec![UsageWindow {
                         used_percent: 100,
                         window_minutes: 300,
@@ -4137,7 +4184,7 @@ mod tests {
             rig.daemon.account_facts.read(
                 key,
                 Some(AccountFacts {
-                    provider_id: None,
+                    provider_id: Some(key.to_owned()),
                     windows: [(300, short), (10080, week)]
                         .into_iter()
                         .map(|(window_minutes, used_percent)| UsageWindow {
@@ -4189,6 +4236,11 @@ mod tests {
         );
         report(&default, 71, 20);
         assert_eq!(pick("sonnet", Some(None)).await.unwrap(), None);
+        let mut duplicate = rig.daemon.account_facts.get(&default).unwrap();
+        duplicate.windows.clear();
+        rig.daemon.account_facts.read(&work.id, Some(duplicate));
+        assert_eq!(pick("sonnet", Some(None)).await.unwrap().as_deref(), Some(work.id.as_str()), "the first enabled row represents the verified person even when the other row has more room");
+        report(&work.id, 30, 70);
         rig.daemon
             .agents
             .keep(&agent, Some(&home), &version, offer("opus"));
@@ -4198,6 +4250,13 @@ mod tests {
             .unwrap();
         assert!(pick("sonnet", None).await.is_err());
         rig.daemon.account_facts.read(&work.id, None);
+        assert!(
+            pick("opus", None).await.is_err(),
+            "an unverified row cannot place a session"
+        );
+        rig.daemon
+            .account_facts
+            .read(&work.id, Some(super::test_claude_identity(&work.id)));
         assert_eq!(
             pick("opus", None).await.unwrap().as_deref(),
             Some(work.id.as_str())

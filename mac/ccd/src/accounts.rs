@@ -574,6 +574,7 @@ pub(crate) fn listing(
         accounts: accounts
             .into_iter()
             .map(|account| protocol::ws::AgentAccount {
+                same_as: None,
                 id: account.id,
                 agent: AgentKind::from_str_lossy(&account.agent),
                 label: account.label,
@@ -641,6 +642,10 @@ impl Facts {
     }
 
     /// The read of `key` is over: what it found, if anything, is kept.
+    pub(crate) fn get(&self, key: &str) -> Option<protocol::ws::AccountFacts> {
+        self.known.lock().unwrap().get(key)?.0.clone()
+    }
+
     pub(crate) fn read(&self, key: &str, facts: Option<protocol::ws::AccountFacts>) {
         if !self.dropped.lock().unwrap().remove(key) {
             self.known
@@ -783,6 +788,34 @@ impl Facts {
                 defaults.push(protocol::ws::DefaultAccount { agent, facts });
             }
         }
+        let mut people = HashMap::new();
+        if let Some(id) = defaults
+            .iter()
+            .find(|d| d.agent == AgentKind::Claude)
+            .and_then(|d| d.facts.provider_id.as_ref())
+        {
+            people.insert(id.clone(), "Default".to_owned());
+        }
+        for row in accounts.iter_mut().filter(|r| r.agent == AgentKind::Claude) {
+            if let Some(facts) = &row.facts {
+                if let Some(id) = &facts.provider_id {
+                    match people.entry(id.clone()) {
+                        std::collections::hash_map::Entry::Occupied(name) => {
+                            row.same_as = Some(name.get().clone())
+                        }
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            entry.insert(
+                                row.email
+                                    .as_ref()
+                                    .or(facts.email.as_ref())
+                                    .unwrap_or(&row.label)
+                                    .clone(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
         // Antigravity's one sign-in, as last read, beside the one a sign-in going marked.
         let key = default_key(&AgentKind::ANTIGRAVITY);
         if let Some(&(signed_in, _)) = signed.get(&key) {
@@ -843,6 +876,15 @@ pub(crate) async fn read_claude_facts(
     account: Option<&AccountEnv>,
     claude: &Path,
 ) -> Option<protocol::ws::AccountFacts> {
+    claude_login(environment, account, claude).await.flatten()
+}
+
+/// An authenticated reading, an explicit sign-out, or no trustworthy answer.
+async fn claude_login(
+    environment: &HashMap<OsString, OsString>,
+    account: Option<&AccountEnv>,
+    claude: &Path,
+) -> Option<Option<protocol::ws::AccountFacts>> {
     let probe = profile::Probe::new().ok()?;
     let mut command = probe.command(
         environment,
@@ -860,18 +902,21 @@ pub(crate) async fn read_claude_facts(
         .stderr(std::process::Stdio::null());
     let output = crate::start_session::agent_output(command, FACTS_WAIT).await?;
     let status = crate::start_session::auth_status_object(&output.stdout)?;
+    if output.status.code() == Some(1) && status["loggedIn"] == false {
+        return Some(None);
+    }
     if !output.status.success() || status["loggedIn"] != true {
         return None;
     }
     let (provider_id, email) = probe.person(&status).unzip();
-    Some(protocol::ws::AccountFacts {
+    Some(Some(protocol::ws::AccountFacts {
         provider_id,
         limits_available: None,
         email,
         plan: status["subscriptionType"].as_str().map(str::to_string),
         windows: Vec::new(),
         read_at: protocol::time::now_rfc3339(),
-    })
+    }))
 }
 
 /// What Claude Code at `claude` says of its plan's limits for the account whose folder `account` gives (its Default for

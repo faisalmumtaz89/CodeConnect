@@ -780,3 +780,51 @@ fi
     assert_eq!(result.email.as_deref(), Some("right@example.test"));
     assert_eq!(std::fs::read_to_string(profile).unwrap(), poisoned);
 }
+
+#[tokio::test]
+async fn reconnect_refuses_the_person_now_using_default() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let row = test.add().await;
+    std::fs::write(
+        test.dir.join("keychain/default"),
+        "one renamed@example.test",
+    )
+    .unwrap();
+    let reply = test.login(Some(&row.id), SIGN_IN_WAIT).await;
+    assert!(
+        matches!(reply, ServerMessage::AccountsRefused {message,..} if message.contains("already here"))
+    );
+    assert_eq!(test.store.accounts().unwrap(), [row]);
+}
+
+#[test]
+fn existing_claude_duplicates_stay_visible_and_legacy_rows_do_not_bind_twice() {
+    let test = Login::new();
+    let first = test.store.add_account("claude", "First").unwrap();
+    let second = test.store.add_account("claude", "Second").unwrap();
+    for row in [&first, &second] {
+        test.store
+            .bind_account(row, "person", "person@example.test")
+            .unwrap();
+    }
+    assert_eq!(
+        test.store
+            .accounts()
+            .unwrap()
+            .iter()
+            .filter(|r| r.provider_id.is_some())
+            .count(),
+        1
+    );
+    let facts = Facts::default();
+    let live = serde_json::json!({"provider_id":"person","email":"current@example.test","read_at":"today"});
+    for key in [&first.id, &second.id, &default_key(&AgentKind::Claude)] {
+        facts.read(key, Some(serde_json::from_value(live.clone()).unwrap()));
+    }
+    let listing = serde_json::to_value(facts.told(listing(&test.store, None))).unwrap();
+    assert_eq!(listing["accounts"].as_array().unwrap().len(), 2);
+    for row in listing["accounts"].as_array().unwrap() {
+        assert_eq!(row["same_as"], "Default");
+    }
+}

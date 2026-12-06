@@ -4177,7 +4177,8 @@ impl Store {
     pub fn bind_account(&self, row: &Account, provider_id: &str, email: &str) -> Result<()> {
         self.write().execute(
             "UPDATE accounts SET provider_id = ?3, email = ?4
-            WHERE id = ?1 AND slot_id = ?2 AND (provider_id IS NULL OR provider_id = ?3)",
+            WHERE id = ?1 AND slot_id = ?2 AND (provider_id = ?3 OR (provider_id IS NULL AND NOT EXISTS
+                (SELECT 1 FROM accounts other WHERE other.agent = accounts.agent AND other.provider_id = ?3 AND other.id != ?1)))",
             params![row.id, row.slot_id, provider_id, email],
         )?;
         Ok(())
@@ -4221,6 +4222,18 @@ impl Store {
     pub fn accept_slot(&self, row: &Account, old: Option<&Account>) -> Result<()> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(identity) = &row.provider_id {
+            let duplicate: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM accounts WHERE agent = ?1 AND provider_id = ?2 AND id != ?3)",
+                    (&row.agent, identity, &row.id),
+                    |r| r.get(0),
+                )?;
+            anyhow::ensure!(
+                !duplicate,
+                "{} is already here. Switch accounts in your browser, then Add Account.",
+                row.email.as_deref().unwrap_or(identity)
+            );
+        }
         if let Some(old) = old {
             anyhow::ensure!(
                 tx.execute(
@@ -4235,18 +4248,6 @@ impl Store {
                 (&row.agent, &old.slot_id),
             )?;
         } else {
-            if let Some(identity) = &row.provider_id {
-                let duplicate: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM accounts WHERE agent = ?1 AND provider_id = ?2)",
-                    (&row.agent, identity),
-                    |r| r.get(0),
-                )?;
-                anyhow::ensure!(
-                    !duplicate,
-                    "{} is already here. Switch accounts in your browser, then Add Account.",
-                    row.email.as_deref().unwrap_or(identity)
-                );
-            }
             let mut label = row.label.clone();
             let mut number = 2;
             while label.is_empty()

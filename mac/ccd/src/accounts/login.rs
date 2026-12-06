@@ -99,6 +99,7 @@ pub(crate) fn legacy_add(
             Err(e) => return unavailable(request, "start the sign-in", e),
         };
         accounts.push(protocol::ws::AgentAccount {
+            same_as: None,
             id: row.id.clone(),
             agent,
             label: row.label.clone(),
@@ -221,6 +222,28 @@ pub(crate) async fn staged_login(
     }
 }
 
+async fn verified_claude_id(
+    env: &HashMap<OsString, OsString>,
+    home: Option<&AccountEnv>,
+    claude: &Path,
+) -> Result<Option<String>> {
+    let error = || {
+        anyhow!(
+            "The agent could not verify the {} account. Try again.",
+            if home.is_none() {
+                "Default"
+            } else {
+                "existing"
+            }
+        )
+    };
+    claude_login(env, home, claude)
+        .await
+        .ok_or_else(error)?
+        .map(|facts| facts.provider_id.ok_or_else(error))
+        .transpose()
+}
+
 async fn verify_login(
     store: &Store,
     signs: &Arc<SignIns>,
@@ -261,6 +284,15 @@ async fn verify_login(
     let root = protocol::root_dir();
     // Older rows acquire a binding only from an authenticated status in their original folder.
     if named {
+        let default = if agent == "claude"
+            && rows
+                .iter()
+                .any(|r| r.agent == *agent && r.provider_id.is_none())
+        {
+            verified_claude_id(env, None, program).await?
+        } else {
+            None
+        };
         for existing in rows
             .iter()
             .filter(|r| r.agent == *agent && r.provider_id.is_none())
@@ -268,7 +300,9 @@ async fn verify_login(
             let home =
                 AccountEnv::for_account(&root, existing)?.context("unknown account agent")?;
             if let Some(status) = facts(agent, Some(&home), program, env).await {
-                bind_verified(store, existing, &home, &status);
+                if default.is_none() || default != status.provider_id {
+                    bind_verified(store, existing, &home, &status);
+                }
             }
         }
     }
@@ -335,26 +369,34 @@ async fn verify_login(
             .context("The agent could not verify this account's identity.")?;
         if let Some(old) = old {
             ensure!(old.provider_id.as_ref() == Some(&id), "Your browser signed in as {email}, not {}. Switch accounts in your browser and try again.", old.email.as_deref().unwrap_or(&old.label));
-        } else if let Some(default) = facts(agent, None, program, env).await {
-            let duplicate = identity(agent, None, &default).map_or_else(
-                || {
-                    default
-                        .email
-                        .as_ref()
-                        .is_some_and(|e| e.eq_ignore_ascii_case(&email))
-                },
-                |(other, _)| id == other,
-            );
+        }
+        if agent == "claude" {
+            let already = || {
+                anyhow!(
+                    "{email} is already here. Switch accounts in your browser, then Add Account."
+                )
+            };
+            if verified_claude_id(env, None, program).await?.as_ref() == Some(&id) {
+                return Err(already());
+            }
+            for other in rows.iter().filter(|r| r.agent == *agent && r.id != row.id) {
+                let other_home =
+                    AccountEnv::for_account(&root, other)?.context("unknown account agent")?;
+                if verified_claude_id(env, Some(&other_home), program)
+                    .await?
+                    .as_ref()
+                    == Some(&id)
+                {
+                    return Err(already());
+                }
+            }
+        } else if old.is_none() {
+            let default = facts(agent, None, program, env)
+                .await
+                .context("The agent could not verify the Default account. Try again.")?;
             ensure!(
-                !duplicate,
+                identity(agent, None, &default).is_none_or(|(other, _)| id != other),
                 "{email} is already here. Switch accounts in your browser, then Add Account."
-            );
-        } else {
-            ensure!(
-                agent == "claude"
-                    && crate::start_session::claude_signed_in(env, None, program).await
-                        == Some(false),
-                "The agent could not verify the Default account. Try again."
             );
         }
         row.provider_id = Some(id);

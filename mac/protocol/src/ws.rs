@@ -1323,6 +1323,9 @@ pub struct AccountPlacement {
 /// One of an agent's accounts on a computer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentAccount {
+    /// The displayed row whose verified Claude credential identifies the same person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_as: Option<String>,
     /// The computer's own id for it.
     pub id: String,
     pub agent: crate::agent::AgentKind,
@@ -4596,6 +4599,7 @@ mod tests {
         let reply = ServerMessage::Accounts {
             request_id: Some("a2".into()),
             accounts: vec![AgentAccount {
+                same_as: None,
                 id: "01M80QGTWR9RCHBSJWR169GXCN".into(),
                 agent: crate::agent::AgentKind::Codex,
                 label: "Work".into(),
@@ -4631,6 +4635,7 @@ mod tests {
                 "account_id": "01M80QGTWR9RCHBSJWR169GXCN"}),
         );
         let known = AgentAccount {
+            same_as: None,
             id: "01M80QGTWR9RCHBSJWR169GXCN".into(),
             agent: crate::agent::AgentKind::Codex,
             label: "Work".into(),
@@ -4672,6 +4677,7 @@ mod tests {
         let told = ServerMessage::Accounts {
             request_id: None,
             accounts: vec![AgentAccount {
+                same_as: None,
                 id: "01M80QGTWR9RCHBSJWR169GXCN".into(),
                 agent: crate::agent::AgentKind::Codex,
                 label: "Work".into(),
@@ -4704,6 +4710,7 @@ mod tests {
                     "facts": {"email": "work@example.test", "plan": "plus", "read_at": "2026-11-22T21:00:00.000Z"}}]})
         );
         let shared = AgentAccount {
+            same_as: None,
             id: "01M80QGTWR9RCHBSJWR169GXCN".into(),
             agent: crate::agent::AgentKind::Codex,
             label: "Work".into(),

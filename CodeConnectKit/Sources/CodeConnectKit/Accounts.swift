@@ -7,6 +7,7 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
     public let id: String
     /// The agent as the computer names it; one this build does not know is kept and shown nowhere.
     public let agent: String
+    public let sameAs: String?
     public let label: String
     /// Whether its agent says it is signed in; nil when the computer does not know.
     public let signedIn: Bool?
@@ -29,6 +30,7 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
         case signingIn = "signing_in"
         case notSeparate = "not_separate"
         case email
+        case sameAs = "same_as"
     }
 
     public init(from decoder: Decoder) throws {
@@ -40,6 +42,7 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
         // Each omitted when false.
         signingIn = try c.decodeIfPresent(Bool.self, forKey: .signingIn) ?? false
         notSeparate = try c.decodeIfPresent(Bool.self, forKey: .notSeparate) ?? false
+        sameAs = try c.decodeIfPresent(String.self, forKey: .sameAs)
         email = try c.decodeIfPresent(String.self, forKey: .email)
         facts = try c.decodeIfPresent(AccountFacts.self, forKey: .facts)
     }

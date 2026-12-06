@@ -429,6 +429,7 @@ pub(crate) async fn choose(
     );
     let mut reference_route = None;
     let mut choices = Vec::new();
+    let mut people = std::collections::HashSet::new();
     for row in &prefs.rows {
         let id = row.account_id.as_deref();
         if !row.enabled && !(id == reference && native_menu) {
@@ -454,6 +455,21 @@ pub(crate) async fn choose(
         let route = daemon.agents.routing(agent, home.as_ref(), selected);
         if id == reference {
             reference_route = Some(route.clone());
+        }
+        let key = id
+            .map(str::to_owned)
+            .unwrap_or_else(|| super::default_key(agent));
+        if *agent == AgentKind::Claude && row.enabled {
+            let Some(person) = daemon.account_facts.get(&key).and_then(|f| f.provider_id) else {
+                continue;
+            };
+            let bound = accounts
+                .iter()
+                .find(|row| Some(row.id.as_str()) == id)
+                .and_then(|row| row.provider_id.as_ref());
+            if bound.is_some_and(|b| b != &person) || !people.insert(person) {
+                continue;
+            }
         }
         if !row.enabled
             || daemon.store.exhausted(
@@ -482,9 +498,6 @@ pub(crate) async fn choose(
                 continue;
             }
         }
-        let key = id
-            .map(str::to_owned)
-            .unwrap_or_else(|| super::default_key(agent));
         let room = daemon
             .account_facts
             .room(&key, agent, selected.or(route.1.as_deref()), now);

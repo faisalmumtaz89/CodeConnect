@@ -1383,7 +1383,7 @@ private struct AccountChoice: Hashable {
 
 private extension AccountBook {
     func showsActive(_ id: String?, for agent: StartAgent, signedOut: Bool) -> Bool {
-        !signedOut && !placement(for: agent).spread && activeID(for: agent) == id
+        !signedOut && !placement(for: agent).spread && activeID(for: agent) == id && accounts.first { $0.id == id }?.sameAs == nil
     }
 }
 
@@ -1485,7 +1485,7 @@ struct AccountInspectorPage: View {
                 let facts = book.facts(for: agent, accountID: choice.id)
                 let signedOut = account?.signedOut ?? (book.agentSignIn(for: agent)?.signedOut == true)
                 let managed = model.keepsAccounts(for: agent)
-                let sub = [choice.id == nil ? facts?.email : nil, facts?.plan].compactMap { $0 }.joined(separator: " · ")
+                let sub = account?.sameAs.map { "Same Claude account as \($0)" } ?? [choice.id == nil ? facts?.email : nil, facts?.plan].compactMap { $0 }.joined(separator: " · ")
                 HStack(spacing: Theme.size(8)) {
                     Button { selection = choice } label: {
                         HStack(spacing: Theme.size(8)) {
