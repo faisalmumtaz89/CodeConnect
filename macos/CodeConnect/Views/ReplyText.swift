@@ -12,6 +12,7 @@ struct ReplyText: NSViewRepresentable {
     /// The session's folder when it runs on this Mac, where its file links open from; nil leaves only web links.
     let folder: String?
     var recipient: String?
+    var idealWidth: CGFloat?
 
     func makeCoordinator() -> ReplyLinks { ReplyLinks() }
 
@@ -44,7 +45,7 @@ struct ReplyText: NSViewRepresentable {
 
     /// The text laid out at the width offered, held to the reading measure, by a layout manager of its own.
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: ReplyTextView, context: Context) -> CGSize? {
-        let width = min(proposal.width ?? Prose.measure, Prose.measure)
+        let width = min(proposal.width ?? idealWidth ?? Prose.measure, Prose.measure)
         let storage = NSTextStorage(attributedString: string)
         let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0

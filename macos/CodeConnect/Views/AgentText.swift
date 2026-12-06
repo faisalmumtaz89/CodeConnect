@@ -271,6 +271,7 @@ struct CodeBlock: View {
 /// scroll bar shown. The wheel's vertical turns over it scroll the conversation (`PanningTable`).
 private struct TableBlock: View {
     let table: MarkdownTable
+    @Environment(\.replyFolder) private var folder
 
     static let size: CGFloat = 12.5
     /// A column whose longest cell is this many characters or fewer is set at its own width.
@@ -321,16 +322,7 @@ private struct TableBlock: View {
     /// so the estimate errs wide.
     @MainActor
     private static func width(_ cell: String) -> CGFloat {
-        let text = Prose.inline(cell, size: size)
-        let words = Theme.uiFont(max(10, size + Theme.typography.readingDelta), .semibold)
-        let code = Theme.monoFont(max(9, size - 1.5 + Theme.typography.codeDelta))
-        return ceil(
-            text.runs.reduce(0) { sum, run in
-                let isCode = run[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self]?
-                    .contains(.code) == true
-                let piece = String(text[run.range].characters) as NSString
-                return sum + piece.size(withAttributes: [.font: isCode ? code : words]).width
-            })
+        ceil(Prose.inline(cell, size: size, weight: .semibold, fileLinks: false, color: Theme.text).size().width)
     }
 
     private func grid(sized: Bool) -> some View {
@@ -358,15 +350,18 @@ private struct TableBlock: View {
         Rectangle().fill(strong ? Theme.strongRule : Theme.hairline).frame(height: 1).gridCellUnsizedAxes(.horizontal)
     }
 
-    @ViewBuilder private func cell(
+    private func cell(
         _ words: String, column: Int, header: Bool, short: Set<Int>, sized: Bool
     ) -> some View {
-        let text = Text(Prose.inline(words, size: Self.size))
-            .font(Theme.reading(Self.size, header ? .semibold : .regular))
-            .foregroundStyle(Theme.text)
-            .lineSpacing(Theme.size(3.5))
-            .multilineTextAlignment(Self.textAlignment(table.alignments[column]))
-        Group {
+        let content = Prose.inline(words, size: Self.size, weight: header ? .semibold : .regular,
+                                   fileLinks: folder != nil, color: Theme.text)
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = Theme.size(3.5)
+        style.alignment = Self.textAlignment(table.alignments[column])
+        let string = NSMutableAttributedString(attributedString: content)
+        string.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: string.length))
+        let text = ReplyText(string: string, folder: folder, idealWidth: ceil(content.size().width))
+        return Group {
             if short.contains(column) {
                 text.fixedSize(horizontal: true, vertical: false)
             } else if sized {
@@ -389,11 +384,11 @@ private struct TableBlock: View {
         }
     }
 
-    static func textAlignment(_ alignment: MarkdownTable.Alignment) -> TextAlignment {
+    static func textAlignment(_ alignment: MarkdownTable.Alignment) -> NSTextAlignment {
         switch alignment {
-        case .leading: .leading
+        case .leading: .left
         case .center: .center
-        case .trailing: .trailing
+        case .trailing: .right
         }
     }
 }
