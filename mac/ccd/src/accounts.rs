@@ -1566,6 +1566,33 @@ async fn logout_home(
         return protocol::copilot::remove(home.row_and_slot().1)
             .context("CodeConnect could not remove the Copilot token.");
     }
+    let program = agents.path(agent).filter(|path| path.is_file());
+    let files = match agent {
+        "codex" if program.is_none() => Some(&["auth.json"][..]),
+        "antigravity" if program.is_some() => None,
+        _ => account_spec(agent)
+            .filter(|spec| program.is_none() || spec.account_logout.is_empty())
+            .map(|spec| spec.account_credentials),
+    };
+    if let Some(files) = files {
+        for name in files {
+            match remove_credential(&protocol::root_dir(), agent, home.row_and_slot().1, name) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(e)
+                        .context("CodeConnect couldn't clear the account's files. Try again.")
+                }
+            }
+        }
+        ensure!(
+            files
+                .iter()
+                .all(|name| missing_file(&home.folder().join(name))),
+            "CodeConnect couldn't clear the account's files. Try again."
+        );
+        return Ok(());
+    }
     if agent == "antigravity" {
         let agy = agents.agy.context("Antigravity is not installed.")?;
         let mut signing = crate::start_session::Agy::start(environment, agy, home)
@@ -1595,31 +1622,11 @@ async fn logout_home(
         );
         return Ok(());
     }
-    if let Some(spec) = account_spec(agent).filter(|s| s.account_logout.is_empty()) {
-        for name in spec.account_credentials {
-            if let Err(err) =
-                remove_credential(&protocol::root_dir(), agent, home.row_and_slot().1, name)
-            {
-                if err.kind() != std::io::ErrorKind::NotFound {
-                    return Err(err)
-                        .context("CodeConnect couldn't clear the account's files. Try again.");
-                }
-            }
-        }
-        ensure!(
-            spec.account_credentials
-                .iter()
-                .all(|name| missing_file(&home.folder().join(name))),
-            "CodeConnect couldn't clear the account's files. Try again."
-        );
-        return Ok(());
-    }
     if agent == "codex" && missing_file(&home.folder().join("auth.json")) {
         return Ok(());
     }
-    let program = agents
-        .path(agent)
-        .ok_or_else(|| anyhow!("{} isn't installed on this computer.", product(agent)))?;
+    let program =
+        program.ok_or_else(|| anyhow!("{} isn't installed on this computer.", product(agent)))?;
     let mut logout = crate::start_session::account_command(
         environment,
         Some(home),

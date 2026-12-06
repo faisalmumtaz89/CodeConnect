@@ -927,3 +927,48 @@ fn only_the_requested_conversation_follows_an_account_switch() {
         );
     }
 }
+
+#[tokio::test]
+async fn remove_without_the_agent_clears_only_that_slots_credentials() {
+    let _env = crate::ProcessEnvRead::take();
+    let t = Login::new();
+    let mut refused = Vec::new();
+    for (agent, names) in [
+        ("codex", &["auth.json"][..]),
+        ("grok", &["auth.json", "mcp_credentials.json"]),
+        ("antigravity", &["antigravity-cli/antigravity-oauth-token"]),
+    ] {
+        let row = t.store.add_account(agent, "A").unwrap();
+        let home = AccountEnv::for_account(&protocol::root_dir(), &row)
+            .unwrap()
+            .unwrap();
+        for name in names {
+            let f = home.folder().join(name);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "synthetic").unwrap();
+        }
+        let history = home.folder().join("history.jsonl");
+        std::fs::write(&history, "history").unwrap();
+        let reply = remove_with(
+            &t.store,
+            &t.signs,
+            &t.env,
+            Agents::default(),
+            "remove".into(),
+            row.id.clone(),
+        )
+        .await;
+        if !matches!(reply, ServerMessage::Accounts { .. }) {
+            refused.push(agent);
+            continue;
+        }
+        assert!(names.iter().all(|n| missing_file(&home.folder().join(n))));
+        assert!(t.store.accounts().unwrap().iter().all(|a| a.id != row.id));
+        assert_eq!(std::fs::read_to_string(history).unwrap(), "history");
+    }
+    assert!(
+        refused.is_empty(),
+        "removal refused: {}",
+        refused.join(", ")
+    );
+}
