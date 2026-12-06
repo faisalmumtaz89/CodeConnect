@@ -3,6 +3,11 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.55, with the iPhone app 1.1.55
+
+- An added Claude account could appear twice in Settings › Accounts while another address disappeared. On the first launch after this update, CodeConnect checks each sign-in and shows the address it can verify. Existing accounts stay in the list. If two rows use the same sign-in, the extra row says “Same Claude account as Default” or names the matching account. Spread counts that person once. If a row says “Reconnect required,” choose “Sign in again” on that row to reconnect the original account.
+- On the Mac, long account lists scroll inside Settings. In a wide window, the selected account’s details stay in view as you scroll. In a narrow window, selecting an account brings its details into view below the list. Short lists take only the space they need.
+
 ## CodeConnect 0.19.54, with the iPhone app 1.1.54
 
 - On the Mac, each tool call has its own row in the conversation. The grouped tool disclosure and the
