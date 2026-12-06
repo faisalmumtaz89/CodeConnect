@@ -35,9 +35,8 @@ pub const SPEC: AcpSpec = AcpSpec {
         "OPENROUTER_API_KEY",
         "XAI_API_KEY",
     ],
-    account_credentials: &["auth.json", ".env"],
-    account_login: &["auth", "add"],
-    account_login_in_terminal: true,
+    account_credentials: &["auth.json", ".env", "shared/nous_auth.json"],
+    account_login: &["auth", "add", "nous", "--type", "oauth", "--no-browser"],
     account_status: AccountStatus::Command(&["auth", "list"], signed_in),
     capabilities: AcpCapabilities {
         keeps_every_session: true,

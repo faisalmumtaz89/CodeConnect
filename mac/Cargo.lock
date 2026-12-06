@@ -192,6 +192,7 @@ version = "0.19.55"
 dependencies = [
  "anyhow",
  "base64",
+ "form_urlencoded",
  "futures-util",
  "h2",
  "http",

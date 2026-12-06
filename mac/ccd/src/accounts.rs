@@ -30,6 +30,8 @@ use crate::store::Account;
 mod history;
 mod login;
 mod profile;
+mod runner;
+pub(crate) use runner::{LoginFlow, LoginInput};
 pub(crate) mod spread;
 pub(crate) use history::{carry_transcript, Transcript};
 pub(crate) use login::{bind_verified, clean_slots, staged_login};
@@ -41,25 +43,19 @@ fn account_spec(agent: &str) -> Option<&'static protocol::acp::spec::AcpSpec> {
         .filter(|spec| spec.capabilities.supports_accounts)
 }
 
-/// `program`'s argv for its own `what` (`login`, `logout`): Codex's `login` / `logout`, Claude Code's
-/// `auth login` / `auth logout`, an ACP provider's `account_login` / `account_logout`.
-fn login_args<'a>(agent: &str, program: &'a Path, what: &'static str) -> Vec<&'a std::ffi::OsStr> {
+/// The provider's logout argv, using the same credential store as its login.
+fn logout_args<'a>(agent: &str, program: &'a Path) -> Vec<&'a std::ffi::OsStr> {
     let mut args = vec![program.as_os_str()];
     if let Some(spec) = account_spec(agent) {
-        let own = if what == "login" {
-            spec.account_login
-        } else {
-            spec.account_logout
-        };
-        args.extend(own.iter().map(std::ffi::OsStr::new));
-        return args;
-    }
-    if agent == "claude" {
-        args.push(std::ffi::OsStr::new("auth"));
-    }
-    args.push(std::ffi::OsStr::new(what));
-    if agent == "codex" {
-        args.extend(CODEX_STORE.map(std::ffi::OsStr::new));
+        args.extend(spec.account_logout.iter().map(std::ffi::OsStr::new));
+    } else {
+        if agent == "claude" {
+            args.push(std::ffi::OsStr::new("auth"));
+        }
+        args.push(std::ffi::OsStr::new("logout"));
+        if agent == "codex" {
+            args.extend(CODEX_STORE.map(std::ffi::OsStr::new));
+        }
     }
     args
 }
@@ -316,6 +312,11 @@ impl AccountEnv {
         if self.variable == "GEMINI_HOME" {
             argv.push("AGY_ACP_FORCE_FILE_STORAGE=1".into());
             argv.push("SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0".into());
+        }
+        if self.variable == "HERMES_HOME" {
+            let mut shared = OsString::from("HERMES_SHARED_AUTH_DIR=");
+            shared.push(self.folder.join("shared"));
+            argv.push(shared);
         }
         if self.variable == "XDG_DATA_HOME" {
             let mut state = OsString::from("XDG_STATE_HOME=");
@@ -680,7 +681,6 @@ impl Facts {
         true
     }
 
-    #[cfg(test)]
     pub(crate) fn set_signed(&self, id: &str, value: bool) {
         self.signed
             .lock()
@@ -710,14 +710,7 @@ impl Facts {
             for account in accounts {
                 signed.insert(account.id.clone(), account.signed_in);
             }
-            // An account whose sign-in runs in Terminal and is still signed out is read again on the next call: the
-            // person comes back from Terminal to the app, and that call is the one that should find it signed in.
-            let waiting = accounts.iter().any(|account| {
-                account.signed_in == Some(false)
-                    && account_spec(account.agent.as_str())
-                        .is_some_and(|spec| spec.account_login_in_terminal)
-            });
-            signed_at.0 = (!waiting).then(std::time::Instant::now);
+            signed_at.0 = Some(std::time::Instant::now());
         }
     }
 
@@ -872,12 +865,14 @@ pub(crate) async fn read_facts(
     usage: Option<&crate::store::Store>,
 ) -> Option<protocol::ws::AccountFacts> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-    let asking = concat!(
+    let initialize = concat!(
         r#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"codeconnect-ccd","title":"CodeConnect daemon","version":"0"}}}"#,
         "\n",
+    );
+    let asking = concat!(
         r#"{"method":"initialized"}"#,
         "\n",
-        r#"{"id":2,"method":"account/read","params":{}}"#,
+        r#"{"id":2,"method":"account/read","params":{"refreshToken":false}}"#,
         "\n",
         r#"{"id":3,"method":"account/rateLimits/read","params":{}}"#,
         "\n",
@@ -894,7 +889,7 @@ pub(crate) async fn read_facts(
     let mut child = crate::spawn::spawn(&mut command).ok()?;
     let asked = async {
         let mut stdin = child.stdin.take()?;
-        stdin.write_all(asking.as_bytes()).await.ok()?;
+        stdin.write_all(initialize.as_bytes()).await.ok()?;
         let mut lines = tokio::io::BufReader::new(child.stdout.take()?).lines();
         let (mut said_account, mut said_limits) = (None, None);
         while said_account.is_none() || (usage.is_some() && said_limits.is_none()) {
@@ -911,6 +906,7 @@ pub(crate) async fn read_facts(
                 continue;
             }
             match value["id"].as_u64() {
+                Some(1) => stdin.write_all(asking.as_bytes()).await.ok()?,
                 Some(2) => said_account = Some(value["result"].clone()),
                 Some(3) => said_limits = Some(value["result"].clone()),
                 _ => {}
@@ -1107,158 +1103,23 @@ async fn status_output(
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// `word` as one word of a POSIX shell line, in single quotes.
-fn sh_word(word: &std::ffi::OsStr) -> String {
-    format!("'{}'", word.to_string_lossy().replace('\'', "'\\''"))
-}
-
-/// Has the person's own Terminal run `program`'s sign-in for the account whose home `home` gives: writes
-/// `sign-in.command` in the home (0700) that removes itself first, goes to the home, and execs the sign-in with the
-/// account's environment exactly as a launch gives it ([`AccountEnv::argv`]); Terminal runs it after the person's
-/// login shell's own files.
-fn open_in_terminal(home: &AccountEnv, agent: &str, program: &Path) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut words = home.argv();
-    words.extend(
-        login_args(agent, program, "login")
-            .into_iter()
-            .map(OsString::from),
-    );
-    if let Some(flag) = account_spec(agent).and_then(|spec| spec.account_home_flag) {
-        words.extend([flag.into(), home.folder().as_os_str().to_owned()]);
-    }
-    let line: Vec<String> = words.iter().map(|word| sh_word(word)).collect();
-    let script = home.folder().join("sign-in.command");
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o700)
-        .open(&script)?;
-    // Hold the lock for the lifetime of the interactive process. Revoking its marker ends the
-    // login even when the daemon that opened Terminal has since restarted.
-    std::fs::File::create(home.folder().join(".sign-in-lock"))?;
-    std::fs::File::create(home.folder().join(".sign-in-allowed"))?;
-    let lock = if cfg!(target_os = "macos") {
-        "/usr/bin/lockf -k"
-    } else {
-        "flock"
-    };
-    let supervise = r#"
-[ -f .sign-in-allowed ] || exit 1
-exec 3<&0
-"$@" <&3 &
-login=$!
-(while [ -f .sign-in-allowed ]; do sleep 1; done
- kill "$login" 2>/dev/null) &
-watch=$!
-wait "$login"
-result=$?
-rm -f .sign-in-allowed
-kill "$watch" 2>/dev/null
-exit "$result"
-"#;
-    writeln!(
-        file,
-        "#!/bin/sh\nrm -f \"$0\"\ncd {} || exit 1\nexec {lock} .sign-in-lock /bin/sh -c {} sign-in {}",
-        sh_word(home.folder().as_os_str()),
-        sh_word(std::ffi::OsStr::new(supervise)),
-        line.join(" ")
-    )?;
-    drop(file);
-    // A test never opens a window on the screen it runs on: it runs the script itself.
-    let opener = if cfg!(test) {
-        "/usr/bin/true"
-    } else {
-        "/usr/bin/open"
-    };
-    let opened = crate::spawn::output_std(
-        std::process::Command::new(opener)
-            .args(["-a", "Terminal"])
-            .arg(&script)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null()),
-    )?
-    .status;
-    if opened.success() {
-        Ok(())
-    } else {
-        let _ = std::fs::remove_file(&script);
-        Err(std::io::Error::other(format!(
-            "Terminal did not open it ({opened})"
-        )))
-    }
-}
-
-/// Signs `account_id` in with its agent's own login on this computer, `codex` being Codex's path here. Answers at
-/// once: the listing, that account `signing_in`. The login runs on in a group of its own; when it ends (finished in
-/// the browser, after `wait`, or replaced by a newer sign-in), its group is ended and `on_end` called, which pushes
-/// the list. The handle is the login's, for a test to wait on.
+/// Supervise a staged login until the provider exits or the owning connection ends it.
 #[allow(clippy::too_many_arguments)]
 async fn login_in_slot(
     store: &crate::store::Store,
     sign_ins: &Arc<SignIns>,
-    on_end: impl FnOnce(bool) + Send + 'static,
     environment: &HashMap<OsString, OsString>,
-    agents: Agents<'_>,
+    program: &Path,
     request_id: String,
     account: &Account,
+    home: &AccountEnv,
     wait: std::time::Duration,
-) -> (
-    protocol::ws::ServerMessage,
-    Option<tokio::task::JoinHandle<()>>,
-) {
-    let Some(program) = agents.path(&account.agent) else {
-        let missing = format!(
-            "{} isn't installed on this computer.",
-            product(&account.agent)
-        );
-        return (refused(request_id, missing), None);
-    };
-    let home = match AccountEnv::for_account(&protocol::root_dir(), account) {
-        Ok(Some(home)) => home,
-        Ok(None) => {
-            return (
-                refused(
-                    request_id,
-                    "This account's agent can't be signed in from here.".into(),
-                ),
-                None,
-            )
-        }
-        Err(err) => {
-            return (
-                unavailable(request_id, "set up the account's folder", err.into()),
-                None,
-            )
-        }
-    };
-    // A sign-in that asks the person things runs in their own Terminal; its row says it is signed in once its status,
-    // read when the accounts are next asked for, says so.
-    if account_spec(&account.agent).is_some_and(|spec| spec.account_login_in_terminal) {
-        home.link_shared(environment);
-        return match open_in_terminal(&home, &account.agent, program) {
-            Ok(()) => (listing(store, Some(request_id)), None),
-            Err(err) => (
-                unavailable(request_id, "open the sign-in in Terminal", err.into()),
-                None,
-            ),
-        };
-    }
-    // In a group of its own, so ending it ends what it started ([`crate::start_session::agent_command`]).
-    let mut login = crate::start_session::account_command(
-        environment,
-        Some(&home),
-        &login_args(&account.agent, program, "login"),
-    )
-    .await;
-    login
-        .current_dir(protocol::home_dir())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let (end, ended) = tokio::sync::oneshot::channel::<tokio::sync::oneshot::Sender<()>>();
+    prompt: Option<runner::Prompt>,
+    method: Option<&str>,
+) -> anyhow::Result<tokio::task::JoinHandle<anyhow::Result<()>>> {
+    let (browser, mut child) =
+        runner::BrowserLogin::start(environment, account, home, program, method).await?;
+    let (end, mut ended) = tokio::sync::oneshot::channel::<tokio::sync::oneshot::Sender<()>>();
     let mine = sign_ins
         .count
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1271,43 +1132,57 @@ async fn login_in_slot(
     {
         let _ = earlier.send(tokio::sync::oneshot::channel().0);
     }
-    // The answer is read before the login starts, so it says this account is signing in, and the push at the
-    // login's end is the newer.
-    let reply = sign_ins.marked(listing(store, Some(request_id.clone())));
-    let mut child = match crate::spawn::spawn(&mut login) {
-        Ok(child) => child,
-        Err(err) => {
-            sign_ins.forget(mine);
-            return (
-                unavailable(request_id, "start the sign-in", err.into()),
-                None,
-            );
-        }
-    };
     if let Err(err) = store.record_login_process(&account.slot_id, child.id()) {
+        drop(browser);
         crate::start_session::end_agent(&mut child).await;
         sign_ins.forget(mine);
-        return (unavailable(request_id, "keep the sign-in", err), None);
+        return Err(err.context("CodeConnect could not record the sign-in process."));
     }
-    let running = {
-        let sign_ins = Arc::clone(sign_ins);
-        tokio::spawn(async move {
-            let mut told = None;
-            let success = tokio::select! {
-                status = child.wait() => status.is_ok_and(|s| s.success()),
-                ending = ended => { told = ending.ok(); false },
-                _ = tokio::time::sleep(wait) => false,
-            };
-            // Its group ended as a run host's is ([`crate::start_session::end_agent`]).
-            crate::start_session::end_agent(&mut child).await;
-            sign_ins.forget(mine);
-            if let Some(told) = told {
-                let _ = told.send(());
+    let sign_ins = Arc::clone(sign_ins);
+    Ok(tokio::spawn(async move {
+        let mut told = None;
+        let needs_link = prompt.is_some();
+        let mut announced = false;
+        let outcome = {
+            let interaction = browser.interact(&request_id, prompt, &mut announced);
+            tokio::pin!(interaction);
+            let mut reading = true;
+            let timeout = tokio::time::sleep(wait);
+            tokio::pin!(timeout);
+            loop {
+                tokio::select! {
+                    biased;
+                    ending = &mut ended => {
+                        told = ending.ok();
+                        break Err(anyhow::anyhow!("Sign-in cancelled."));
+                    }
+                    _ = &mut timeout => break Err(anyhow::anyhow!("Sign-in timed out. Try again.")),
+                    result = &mut interaction, if reading => match result {
+                        Ok(()) => reading = false,
+                        Err(e) => break Err(e),
+                    },
+                    status = child.wait() => break match status {
+                        Ok(s) if s.success() => Ok(()),
+                        _ => Err(anyhow::anyhow!("Sign-in ended before it finished. Try again.")),
+                    },
+                }
             }
-            on_end(success);
-        })
-    };
-    (reply, Some(running))
+        };
+        // Close our pipe ends or PTY master before reaping. A terminal application can still
+        // be flushing its final screen when it receives the termination signal.
+        drop(browser);
+        crate::start_session::end_agent(&mut child).await;
+        sign_ins.forget(mine);
+        if let Some(told) = told {
+            let _ = told.send(());
+        }
+        outcome?;
+        anyhow::ensure!(
+            !needs_link || announced,
+            "The agent did not provide a sign-in link."
+        );
+        Ok(())
+    }))
 }
 
 impl SignIns {
@@ -1340,12 +1215,12 @@ impl SignIns {
         reply
     }
 
-    /// Ends the sign-in going for `account_id`, if one is, and waits until its login's group is gone.
-    async fn end_for(&self, account_id: &str) {
+    /// Wait for the owned login group to end before its staged folder can be removed.
+    async fn end(&self, account_id: Option<&str>) {
         let going = {
             let mut going = self.going.lock().unwrap();
             match going.as_ref() {
-                Some((_, account, _)) if account == account_id => going.take(),
+                Some((_, account, _)) if account_id.is_none_or(|id| account == id) => going.take(),
                 _ => None,
             }
         };
@@ -1431,7 +1306,7 @@ pub(crate) async fn remove_with(
         Err(err) => return unavailable(request_id, "read the account's sessions", err),
     }
     // A sign-in held for it is ended first, so no credential lands in its home after it is gone.
-    sign_ins.end_for(&account.id).await;
+    sign_ins.end(Some(&account.id)).await;
     let home = match AccountEnv::for_account(&protocol::root_dir(), &account) {
         Ok(Some(home)) => home,
         Ok(None) => {
@@ -1523,7 +1398,7 @@ async fn logout_home(
     let mut logout = crate::start_session::account_command(
         environment,
         Some(home),
-        &login_args(agent, program, "logout"),
+        &logout_args(agent, program),
     )
     .await;
     logout
@@ -1745,17 +1620,52 @@ pub(crate) mod tests {
             .into_iter()
             .find(|row| row.id == id)
             .unwrap();
-        super::login_in_slot(
+        let task = start_login(
             store,
             sign_ins,
-            move |_| ended(),
             environment,
             agents,
-            request,
             &row,
+            request.clone(),
             wait,
         )
+        .await;
+        let listing = sign_ins.marked(super::listing(store, Some(request)));
+        (
+            listing,
+            Some(tokio::spawn(async move {
+                let _ = task.await.unwrap();
+                ended();
+            })),
+        )
+    }
+
+    pub(super) async fn start_login(
+        store: &crate::store::Store,
+        signs: &Arc<super::SignIns>,
+        env: &HashMap<OsString, OsString>,
+        agents: super::Agents<'_>,
+        row: &super::Account,
+        request: String,
+        wait: std::time::Duration,
+    ) -> tokio::task::JoinHandle<anyhow::Result<()>> {
+        let home = super::AccountEnv::for_account(&protocol::root_dir(), row)
+            .unwrap()
+            .unwrap();
+        super::login_in_slot(
+            store,
+            signs,
+            env,
+            agents.path(&row.agent).unwrap(),
+            request,
+            row,
+            &home,
+            wait,
+            None,
+            None,
+        )
         .await
+        .unwrap()
     }
 
     /// A stand-in codex in `dir`: `login` writes `auth.json` into its `CODEX_HOME`, or, while `dir/hang` exists, waits
@@ -1769,7 +1679,14 @@ pub(crate) mod tests {
             &path,
             "#!/bin/sh\nhere=$(dirname \"$0\")\necho \"$1 $2\" >> \"$here/runs\"\nif [ \"$1\" = login ] && [ \"$2\" = status ]; then [ -e \"$here/slowstatus\" ] && sleep 3; [ -f \"$CODEX_HOME/auth.json\" ] || [ -f \"$here/keyring-login\" ]; exit $?; fi\n\
              if [ \"$1\" = login ] && [ -e \"$here/keyring\" ]; then echo '{}' > \"$here/keyring-login\"; exit 0; fi\n\
-             if [ \"$1\" = login ]; then if [ -e \"$here/hang\" ]; then sleep 30 & kid=$!; echo $kid > \"$here/kid\"; echo $$ > \"$here/pid\"; trap 'kill -TERM $kid; exit 0' TERM; wait; fi; echo '{}' > \"$CODEX_HOME/auth.json\"; fi\n\
+             if [ \"$1\" = login ]; then\n\
+               echo 'https://auth.openai.com/codex/device'\n\
+               echo 'TEST-CODE'\n\
+               if [ -e \"$here/hang\" ]; then sleep 30 & kid=$!; echo $kid > \"$here/kid\"; echo $$ > \"$here/pid\"; trap 'kill -TERM $kid; exit 0' TERM; wait; fi\n\
+               n=$(basename \"$CODEX_HOME\"); [ ! -e \"$here/same\" ] || n=same\n\
+               claims=$(printf '{\"sub\":\"subject-%s\",\"email\":\"%s@example.test\"}' \"$n\" \"$n\" | base64 | tr -d '=\\n' | tr '/+' '_-')\n\
+               printf '{\"tokens\":{\"access_token\":\"fixture\",\"id_token\":\"fixture.%s.fixture\"}}' \"$claims\" > \"$CODEX_HOME/auth.json\"\n\
+             fi\n\
              if [ \"$1\" = app-server ] && [ -e \"$here/hangfacts\" ]; then sleep 120 & kid=$!; echo $kid > \"$here/kid\"; wait; fi\n\
              if [ \"$1\" = app-server ]; then n=$(basename \"${CODEX_HOME:-default}\"); while IFS= read -r line; do case \"$line\" in *'\"id\":1,'*) printf '{\"id\":1,\"result\":{\"userAgent\":\"stand-in\"}}\\n';; *account/rateLimits/read*) printf '{\"id\":3,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":42,\"windowDurationMins\":300,\"resetsAt\":1800000000},\"secondary\":null,\"planType\":\"plus\"}}}\\n';; *account/read*) [ -e \"$here/same\" ] && n=same; if [ -n \"$CODEX_HOME\" ] && [ ! -f \"$CODEX_HOME/auth.json\" ] && [ ! -e \"$here/keyring-login\" ]; then printf '{\"id\":2,\"result\":{\"account\":null,\"requiresOpenaiAuth\":true}}\\n'; else printf '{\"id\":2,\"result\":{\"account\":{\"email\":\"%s@example.test\",\"planType\":\"plus\",\"type\":\"chatgpt\",\"workspaceName\":null},\"requiresOpenaiAuth\":true}}\\n' \"$n\"; fi;; esac; done; exit 0; fi\n\
              if [ \"$1\" = logout ]; then echo \"$CODEX_HOME\" >> \"$here/logouts\"; [ -e \"$here/keep\" ] || rm -f \"$CODEX_HOME/auth.json\"; fi\n",
@@ -1796,7 +1713,7 @@ pub(crate) mod tests {
         std::fs::write(
             &path,
             "#!/bin/sh\nhere=$(dirname \"$0\")\nn=$(basename \"${CLAUDE_SECURESTORAGE_CONFIG_DIR:-default}\")\n\
-             if [ \"$1\" = auth ] && [ \"$2\" = login ]; then if [ -n \"$CLAUDE_CONFIG_DIR\" ]; then printf '{\"oauthAccount\":{\"accountUuid\":\"%s\",\"emailAddress\":\"%s@example.test\"}}' \"$n\" \"$n\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"; else echo \"$n@example.test\" > \"$here/shared-identity\"; echo \"$n\" >> \"$here/shared\"; fi; : > \"$here/item-$n\"; echo 'Login successful'; exit 0; fi\n\
+             if [ \"$1\" = auth ] && [ \"$2\" = login ]; then echo https://claude.ai/oauth/authorize?fixture; if [ -n \"$CLAUDE_CONFIG_DIR\" ]; then printf '{\"oauthAccount\":{\"accountUuid\":\"%s\",\"emailAddress\":\"%s@example.test\"}}' \"$n\" \"$n\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"; else echo \"$n@example.test\" > \"$here/shared-identity\"; echo \"$n\" >> \"$here/shared\"; fi; : > \"$here/item-$n\"; echo 'Login successful'; exit 0; fi\n\
              if [ \"$1\" = auth ] && [ \"$2\" = status ]; then if [ -n \"$CLAUDE_CONFIG_DIR\" ]; then e=\"$n@example.test\"; else e=$(cat \"$here/shared-identity\" 2>/dev/null || echo default@example.test); fi; if [ -e \"$here/item-$n\" ]; then if [ -n \"$CLAUDE_CONFIG_DIR\" ] && [ ! -f \"$CLAUDE_CONFIG_DIR/.claude.json\" ]; then printf '{\"oauthAccount\":{\"accountUuid\":\"%s\",\"emailAddress\":\"%s\"}}' \"$n\" \"$e\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"; fi; printf '{\\n  \"loggedIn\": true,\\n  \"authMethod\": \"claude.ai\",\\n  \"apiProvider\": \"firstParty\",\\n  \"email\": \"%s\",\\n  \"orgId\": \"org-made-up\",\\n  \"orgName\": \"Made Up Org\",\\n  \"planTier\": \"made-up-tier\",\\n  \"subscriptionType\": \"max\",\\n  \"storedClaudeAiLogin\": true,\\n  \"loginExpiresAt\": \"2026-12-01T00:00:00Z\",\\n  \"consoleProfileSignInOffered\": false,\\n  \"analyticsDisabled\": false,\\n  \"projectsDirectory\": \"/p\",\\n  \"configDirectory\": \"%s\"\\n}\\n' \"$e\" \"${CLAUDE_CONFIG_DIR:-}\"; exit 0; fi; printf '{\\n  \"loggedIn\": false,\\n  \"authMethod\": \"none\",\\n  \"apiProvider\": \"firstParty\",\\n  \"loginExpiresAt\": null,\\n  \"consoleProfileSignInOffered\": true,\\n  \"analyticsDisabled\": false,\\n  \"projectsDirectory\": \"/p\",\\n  \"configDirectory\": \"%s\"\\n}\\n' \"${CLAUDE_CONFIG_DIR:-}\"; exit 1; fi\n\
              if [ \"$1\" = auth ] && [ \"$2\" = logout ]; then rm -f \"$here/item-$n\"; exit 0; fi\nexit 2\n",
         )
@@ -3143,14 +3060,22 @@ done
         let environment = crate::start_session::phone_environment();
         for (provider, credentials) in [
             (AcpProvider::OpenCode, &["opencode/auth.json"][..]),
-            (AcpProvider::Hermes, &["auth.json", ".env"]),
+            (
+                AcpProvider::Hermes,
+                &["auth.json", ".env", "shared/nous_auth.json"],
+            ),
             (
                 AcpProvider::Omp,
                 &["agent.db", "agent.db-shm", "agent.db-wal"],
             ),
             (
                 AcpProvider::QwenCode,
-                &["settings.json", "oauth_creds.json", ".env"],
+                &[
+                    "settings.json",
+                    "oauth_creds.json",
+                    "subscription_credentials.json",
+                    ".env",
+                ],
             ),
         ] {
             let account = store.add_account(provider.wire_name(), "Work").unwrap();
@@ -3167,7 +3092,7 @@ done
                 std::fs::write(home.folder().join("gateway_state.json"), "{}").unwrap();
             }
             let shared = store.temp_db();
-            std::os::unix::fs::symlink(shared.path(), home.folder().join("shared")).unwrap();
+            std::os::unix::fs::symlink(shared.path(), home.folder().join("old-link")).unwrap();
             let agents = [(provider, "/usr/bin/false".into())];
             let reply = super::remove_with(
                 &store,
@@ -3198,7 +3123,7 @@ done
                     "{}"
                 );
             }
-            assert!(super::missing_file(&home.folder().join("shared")));
+            assert!(super::missing_file(&home.folder().join("old-link")));
             assert!(shared.path().is_file());
             assert!(store.accounts().unwrap().is_empty());
             std::fs::remove_dir_all(home.folder()).unwrap();
@@ -3206,7 +3131,7 @@ done
     }
 
     /// **A Grok account signs in and out with Grok's own commands, in its own home**: Add's sign-in runs `grok login
-    /// --oauth` with GROK_HOME the account's folder, so the token lands there; Remove runs `grok logout`, which leaves
+    /// --device-auth` with GROK_HOME the account's folder, so the token lands there; Remove runs `grok logout`, which leaves
     /// `{}`, and only then drops the row; a logout that leaves the token keeps the account.
     #[tokio::test]
     async fn a_grok_account_signs_in_and_out_in_its_own_home() {
@@ -3270,7 +3195,7 @@ done
         let runs = std::fs::read_to_string(root.join("runs")).unwrap();
         assert_eq!(
             runs.lines().next().unwrap(),
-            format!("login --oauth {}", folder.display()),
+            format!("login --device-auth {}", folder.display()),
             "S2"
         );
         assert!(
@@ -3310,161 +3235,6 @@ done
         .unwrap();
         assert_eq!(gone["type"], "accounts", "R2: {gone}");
         assert!(store.accounts().unwrap().is_empty(), "R2: its row is gone");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// **A sign-in that asks things runs in the person's own Terminal, with the account's environment**: an OMP
-    /// account's Add writes `sign-in.command` (0700) in its folder and answers at once; the script removes itself,
-    /// goes to the folder and runs `omp login` with PI_CODING_AGENT_DIR the folder and the ambient key that would
-    /// outrank its sign-in dropped; once OMP says the account is signed in, its row does. (A test runs the script
-    /// itself: its opener is `true`, never Terminal.)
-    #[tokio::test]
-    async fn a_sign_in_that_asks_runs_in_terminal_with_the_accounts_environment() {
-        let _env = crate::ProcessEnvRead::take();
-        let root =
-            std::env::temp_dir().join(format!("ccs-term.{}", &protocol::uid::new().unwrap()[20..]));
-        let home = root.join("home");
-        std::fs::create_dir_all(home.join(".omp").join("agent").join("sessions")).unwrap();
-        let omp = root.join("omp");
-        std::fs::write(
-            &omp,
-            "#!/bin/sh\nhere=$(dirname \"$0\")\n\
-             if [ \"$1\" = login ]; then echo \"login $PI_CODING_AGENT_DIR key=${OPENAI_API_KEY:-none} pwd=$(pwd -P)\" >> \"$here/runs\"; echo x > \"$PI_CODING_AGENT_DIR/agent.db\"; fi\n\
-             if [ \"$1\" = usage ]; then if [ -f \"$PI_CODING_AGENT_DIR/agent.db\" ]; then echo '{\"accounts\":[{\"id\":\"a\"}]}'; else echo '{\"accounts\":[]}'; fi; fi\n",
-        )
-        .unwrap();
-        std::process::Command::new("chmod")
-            .arg("755")
-            .arg(&omp)
-            .status()
-            .unwrap();
-        let environment: HashMap<OsString, OsString> = HashMap::from([
-            (OsString::from("HOME"), home.clone().into_os_string()),
-            (OsString::from("SHELL"), OsString::from("/bin/sh")),
-            (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
-            (OsString::from("OPENAI_API_KEY"), OsString::from("ambient")),
-        ]);
-        let store = crate::store::Store::open_temp("ccd-term");
-        let _db = store.temp_db();
-        let a = store.add_account("omp", "Work").unwrap();
-        let folder = protocol::root_dir()
-            .join("accounts")
-            .join("omp")
-            .join(&a.id);
-        let acp = [(protocol::acp::AcpProvider::Omp, omp.clone())];
-        let agents = || super::Agents {
-            codex: None,
-            claude: None,
-            agy: None,
-            acp: &acp,
-        };
-        let (reply, running) = sign_in(
-            &store,
-            &Arc::new(super::SignIns::default()),
-            || {},
-            &environment,
-            agents(),
-            "s1".into(),
-            a.id.clone(),
-            std::time::Duration::from_secs(20),
-        )
-        .await;
-        assert!(running.is_none(), "T1: nothing runs on behind the answer");
-        assert_eq!(
-            serde_json::to_value(&reply).unwrap()["type"],
-            "accounts",
-            "T1"
-        );
-        let script = folder.join("sign-in.command");
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            script.metadata().unwrap().permissions().mode() & 0o777,
-            0o700,
-            "T2"
-        );
-        assert!(
-            super::missing_file(&folder.join("sessions")),
-            "session history stays private"
-        );
-        let facts = super::Facts::default();
-        let before = super::with_signed_in(
-            &store.accounts().unwrap(),
-            &environment,
-            agents(),
-            super::listing(&store, None),
-        )
-        .await;
-        assert_eq!(
-            serde_json::to_value(&before).unwrap()["accounts"][0]["signed_in"],
-            false,
-            "T6"
-        );
-        let asked = facts.signed_stale().unwrap();
-        facts.keep_signed(&before, asked);
-        assert!(
-            facts.signed_stale().is_some(),
-            "T6: signed out in Terminal, read again on the next call"
-        );
-        let ran = std::process::Command::new("/bin/sh")
-            .arg(&script)
-            .env("OPENAI_API_KEY", "ambient")
-            .current_dir(&root)
-            .status()
-            .unwrap();
-        assert!(ran.success(), "T3");
-        assert!(!script.exists(), "T3: the script removed itself");
-        let runs = std::fs::read_to_string(root.join("runs")).unwrap();
-        let folder_real = std::fs::canonicalize(&folder).unwrap();
-        assert_eq!(
-            runs.trim(),
-            format!(
-                "login {} key=none pwd={}",
-                folder.display(),
-                folder_real.display()
-            ),
-            "T3: the account's home, in it, and the ambient key dropped"
-        );
-        assert!(
-            folder
-                .join("agent.db")
-                .symlink_metadata()
-                .unwrap()
-                .file_type()
-                .is_file(),
-            "T3: its own"
-        );
-        let told = super::with_signed_in(
-            &store.accounts().unwrap(),
-            &environment,
-            agents(),
-            super::listing(&store, None),
-        )
-        .await;
-        assert_eq!(
-            serde_json::to_value(&told).unwrap()["accounts"][0]["signed_in"],
-            true,
-            "T4"
-        );
-        let asked = facts.signed_stale().unwrap();
-        facts.keep_signed(&told, asked);
-        assert!(
-            facts.signed_stale().is_none(),
-            "T7: signed in, held as fresh"
-        );
-        use protocol::acp::spec::AccountStatus;
-        let reads = |provider: protocol::acp::AcpProvider| match provider.spec().account_status {
-            AccountStatus::Command(_, reads) => reads,
-            other => panic!("{other:?}"),
-        };
-        assert!(
-            !reads(protocol::acp::AcpProvider::Omp)("{\"accounts\":[]}"),
-            "T5"
-        );
-        assert!(
-            reads(protocol::acp::AcpProvider::Hermes)("openrouter (1 credentials):\n  #1  x\n"),
-            "T5"
-        );
-        assert!(!reads(protocol::acp::AcpProvider::Hermes)(""), "T5");
         let _ = std::fs::remove_dir_all(&root);
     }
 

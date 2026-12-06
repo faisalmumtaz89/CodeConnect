@@ -101,10 +101,14 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
             Err(err) => crate::accounts::refused(request_id, err.to_string()),
         };
     }
-    account_change(daemon, message).await
+    account_change(daemon, message, None).await
 }
 
-async fn account_change(daemon: &Arc<Daemon>, message: ClientMessage) -> ServerMessage {
+pub(crate) async fn account_change(
+    daemon: &Arc<Daemon>,
+    message: ClientMessage,
+    flow: Option<crate::accounts::LoginFlow>,
+) -> ServerMessage {
     let environment = phone_environment();
     // Only a sign-in and a removal run their agent; every other call is answered from the store and what is held.
     let runs_agent = matches!(
@@ -170,12 +174,16 @@ async fn account_change(daemon: &Arc<Daemon>, message: ClientMessage) -> ServerM
                 agents,
                 message,
                 crate::accounts::SIGN_IN_WAIT,
+                flow,
             )
             .await;
-            if let ServerMessage::Accounts { accounts, .. } = &reply {
-                for account in accounts {
-                    daemon.account_facts.forget(&account.id);
-                }
+            if let ServerMessage::Accounts {
+                signed_in_account_id: Some(id),
+                ..
+            } = &reply
+            {
+                daemon.account_facts.forget(id);
+                daemon.account_facts.set_signed(id, true);
                 daemon.account_facts.forget_signed();
             }
             reply
