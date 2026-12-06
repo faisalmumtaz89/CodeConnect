@@ -1,11 +1,12 @@
 // Run against a Debug build of the Mac app, with its signed-in account fixture.
 import AppKit
 import SwiftUI
+import Vision
 @testable import CodeConnect
 @testable import CodeConnectKit
 
 @main struct AccountMenuTest {
-    @MainActor static func main() async {
+    @MainActor static func main() async throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         NSApp.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
         Keychain.service = nil
@@ -18,12 +19,16 @@ import SwiftUI
         })
         let menu = RowMenu()
         let bounds = NSRect(x: 0, y: 0, width: 1000, height: 680)
-        let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: true)
-        let view = AccountInspectorPage(model: model, book: book)
-            .confirmationHost().environment(menu).frame(width: bounds.width, height: bounds.height)
-        let host = NSHostingView(rootView: view)
+        // The page beside the 256 pt sidebar in a 960 × 620 window.
+        let narrow = NSRect(x: 0, y: 0, width: 704, height: 620)
+        let window = NSWindow(contentRect: narrow, styleMask: .borderless, backing: .buffered, defer: true)
+        func view(in rect: NSRect) -> some View {
+            AccountInspectorPage(model: model, book: book)
+                .confirmationHost().environment(menu).frame(width: rect.width, height: rect.height)
+        }
+        let host = NSHostingView(rootView: view(in: narrow))
         window.contentView = host
-        host.frame = bounds
+        host.frame = narrow
         host.layoutSubtreeIfNeeded()
         try? await Task.sleep(for: .milliseconds(150))
         host.layoutSubtreeIfNeeded()
@@ -32,6 +37,7 @@ import SwiftUI
         let actions = ["Move up", "Move down", "Remove account"]
         let key = "settings.accounts.claude.work"
         var checkedRow = false
+        var failures: [String] = []
         for view in descendants(host) where String(reflecting: type(of: view)).contains("RightClick.Catcher") {
             let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
             let event = NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [], timestamp: 0,
@@ -40,6 +46,22 @@ import SwiftUI
             if let shown = menu.shown, shown.owner == key + ".more" {
                 precondition(shown.items.map(\.title) == actions)
                 precondition(shown.items.map(\.enabled) == [true, false, true])
+                let rowWidth = narrow.width - 2 * (Theme.mainCardInset + Theme.size(32 + 7))
+                if abs(view.bounds.width - rowWidth) > 0.5 {
+                    failures.append("Narrow account row spans \(view.bounds.width) pt, expected \(rowWidth) pt")
+                }
+                let row = host.convert(view.bounds, from: view)
+                let bitmap = host.bitmapImageRepForCachingDisplay(in: row)!
+                host.cacheDisplay(in: row, to: bitmap)
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .accurate
+                request.usesLanguageCorrection = false
+                try VNImageRequestHandler(cgImage: bitmap.cgImage!).perform([request])
+                let words = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined()
+                let letters = words.filter(\.isLetter)
+                if !letters.contains("Worksubscriptions") || !letters.contains("Usageunavailableusesyourorder") {
+                    failures.append("Narrow account row rendered: \(words)")
+                }
                 checkedRow = true
             }
             menu.close()
@@ -62,6 +84,11 @@ import SwiftUI
             let children = attr("accessibilityChildren") as? [NSObject] ?? []
             return children.contains { press($0, wanted, depth+1) }
         }
+        window.setContentSize(bounds.size)
+        host.rootView = view(in: bounds)
+        host.frame = bounds
+        host.layoutSubtreeIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
         precondition(press(host, key) || press(window, key), "Work row must be selectable")
         try? await Task.sleep(for: .milliseconds(100))
         host.layoutSubtreeIfNeeded()
@@ -79,15 +106,26 @@ import SwiftUI
         }
         let bottom = document.bounds.height - page.contentView.bounds.height
         precondition(bottom > 0)
-        page.contentView.scroll(to: CGPoint(x: 0, y: bottom))
+        let visibleTop = page.convert(page.bounds, to: host).minY
+        // The menu is centered in the inspector's 72 pt heading.
+        for offset in [24, bottom / 2, bottom] {
+            page.contentView.scroll(to: CGPoint(x: 0, y: offset))
+            page.reflectScrolledClipView(page.contentView)
+            try? await Task.sleep(for: .milliseconds(100))
+            host.layoutSubtreeIfNeeded()
+            precondition(press(host, key + ".more") || press(window, key + ".more"), "Work inspector menu must open")
+            let expected = max(anchor.midY - page.contentView.bounds.minY, visibleTop + Theme.size(36))
+            if let shown = menu.shown, abs(shown.rect.midY - expected) > 0.5 {
+                failures.append("Menu center at \(shown.rect.midY), expected \(expected) after scrolling \(offset) pt")
+            }
+            precondition(menu.shown?.items.map(\.title) == actions)
+            precondition(menu.shown?.items.map(\.enabled) == [true, false, true])
+            menu.close()
+        }
+        if !failures.isEmpty { failures.forEach { print($0) }; exit(EXIT_FAILURE) }
+        page.contentView.scroll(to: .zero)
         page.reflectScrolledClipView(page.contentView)
-        try? await Task.sleep(for: .milliseconds(100))
         host.layoutSubtreeIfNeeded()
-        precondition(press(host, key + ".more") || press(window, key + ".more"), "Work inspector menu must open")
-        precondition(menu.shown?.rect == anchor, "The inspector must stay in place while the accounts scroll")
-        precondition(menu.shown?.items.map(\.title) == actions)
-        precondition(menu.shown?.items.map(\.enabled) == [true, false, true])
-        menu.close()
         model.connection.simulateCapabilitiesForTesting(Capabilities(canApproveReliably: true, sendText: true),
                                                         minor: Wire.accountSettingsMinor)
         var reconnected: String?
