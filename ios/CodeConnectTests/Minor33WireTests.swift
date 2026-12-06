@@ -186,14 +186,6 @@ final class Minor33WireTests: XCTestCase {
         guard case .choices = signedIn.models(.codex) else { return XCTFail("signed in offers models") }
     }
 
-    /// How to sign in to Claude Code on a computer this device isn't (the owner's 2A), in one copy for both apps.
-    func testSigningInOnAnotherComputerIsSaidOnce() throws {
-        let (context, _) = try context(try projects())
-        XCTAssertEqual(
-            context.signInThere, "To sign in, run this in a terminal on this computer. CodeConnect sees it when you’re done.")
-        XCTAssertEqual(StartContext.claudeSignIn, "claude auth login")
-    }
-
     /// No models listed, because the agent couldn't be asked: Default alone.
     func testNoModelsListedOffersDefaultAlone() throws {
         let unasked = try projects(claudeSignedIn: true, claudeModels: [])

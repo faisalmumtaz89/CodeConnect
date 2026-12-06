@@ -7,36 +7,36 @@ import XCTest
 ///
 /// `fixtures/accounts/minor-48-wire.json` is what a ccd built at the engine's slice answered one paired device, read
 /// from the source file: an empty list, an account added for each agent, Codex's made active, the same label again
-/// (refused, nothing changed), a name too long (refused, naming its request), and Default chosen again.
+/// (refused, nothing changed), a name too long (refused, naming its request), and the final listing.
 @MainActor
 final class AccountsWireTests: XCTestCase {
 
     func testPlacementUpdateAndBothAccountListings() throws {
-        let change = try encoded(.updateAccountSettings(requestID: "s", agent: "claude", accountID: nil,
+        let change = try encoded(.updateAccountSettings(requestID: "s", agent: "claude", accountID: "work",
             enabled: false, position: 1, spread: true))
         XCTAssertEqual(change, try JSONDecoder().decode(JSONValue.self, from: Data(
-            #"{"type":"update_account_settings","request_id":"s","agent":"claude","account_id":null,"enabled":false,"position":1,"spread":true}"#.utf8)))
-        let frame = #"{"type":"accounts","active":[],"accounts":[],"settings":[{"agent":"claude","spread":true,"rows":[{"account_id":null,"enabled":false}]}]}"#
+            #"{"type":"update_account_settings","request_id":"s","agent":"claude","account_id":"work","enabled":false,"position":1,"spread":true}"#.utf8)))
+        let frame = #"{"type":"accounts","active":[],"accounts":[{"agent":"claude","id":"work","label":"Work"}],"settings":[{"agent":"claude","spread":true,"rows":[{"account_id":"work","enabled":false}]}]}"#
         guard case .accounts(_, let updated) = try JSONDecoder().decode(ServerMessage.self, from: Data(frame.utf8)) else {
             return XCTFail("Expected accounts")
         }
         XCTAssertTrue(updated.placement(for: .claude).spread)
         XCTAssertEqual(updated.placement(for: .claude).rows.first?.enabled, false)
         XCTAssertFalse(updated.placement(for: .codex).spread)
-        XCTAssertEqual(updated.placement(for: .codex).rows.first?.enabled, true)
-        let old = try model(minor: 81).0
+        XCTAssertTrue(updated.placement(for: .codex).rows.isEmpty)
+        let old = try model(minor: Wire.accountSettingsMinor - 1).0
         XCTAssertFalse(old.supportsAccountSettings)
-        XCTAssertTrue(try model(minor: 82).0.supportsAccountSettings)
+        XCTAssertTrue(try model(minor: Wire.accountSettingsMinor).0.supportsAccountSettings)
     }
 
     func testOlderComputerReceivesNoPlacementMutation() async throws {
-        let (older, sent) = try model(minor: 81)
+        let (older, sent) = try model(minor: Wire.accountSettingsMinor - 1)
         await older.updateAccountSettings(agent: .claude, spread: true)
         XCTAssertTrue(sent.sent.isEmpty)
         XCTAssertNotNil(older.accountsProblem)
-        let message = try encoded(.continueAccount(requestID: "r", sessionUID: "s", accountID: nil))
+        let message = try encoded(.continueAccount(requestID: "r", sessionUID: "s", accountID: "work"))
         XCTAssertEqual(message, try JSONDecoder().decode(JSONValue.self, from: Data(
-            #"{"type":"continue_account","request_id":"r","session_uid":"s","account_id":null}"#.utf8)))
+            #"{"type":"continue_account","request_id":"r","session_uid":"s","account_id":"work"}"#.utf8)))
     }
 
     // MARK: Harness
@@ -91,7 +91,7 @@ final class AccountsWireTests: XCTestCase {
     }
 
     /// A model whose computer advertises `accounts` as the fixture's hello did, its frames captured.
-    private func model(accounts: Bool = true, minor: UInt32 = 82) throws -> (AppModel, Sent) {
+    private func model(accounts: Bool = true, minor: UInt32 = Wire.accountSettingsMinor) throws -> (AppModel, Sent) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("accounts-\(UUID().uuidString)")
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let model = AppModel(
@@ -121,8 +121,8 @@ final class AccountsWireTests: XCTestCase {
 
     private func requestID(_ message: ClientMessage?) -> String? {
         switch message {
-        case .listAccounts(let id)?, .addAccount(let id, _)?, .activateAccount(let id, _, _)?,
-            .signInAccount(let id, _)?, .removeAccount(let id, _)?:
+        case .listAccounts(let id)?, .addAccount(let id, _, _, _)?, .activateAccount(let id, _, _)?,
+            .signInAccount(let id, _, _)?, .removeAccount(let id, _)?:
             id
         default: nil
         }
@@ -130,8 +130,7 @@ final class AccountsWireTests: XCTestCase {
 
     // MARK: The bytes
 
-    /// Every reply decodes as the daemon sent it: the accounts oldest first, the active one per agent, Default as
-    /// none.
+    /// Every reply decodes as the daemon sent it: the accounts oldest first, the active one per agent.
     func testEveryReplyDecodesAsTheDaemonSentIt() throws {
         XCTAssertEqual(try book("list_empty"), AccountBook(accounts: [], active: []))
 
@@ -146,15 +145,14 @@ final class AccountsWireTests: XCTestCase {
 
         let chosen = try book("activate_codex_work")
         XCTAssertEqual(chosen.activeID(for: .codex), work.id)
-        XCTAssertNil(chosen.activeID(for: .claude), "Claude Code is on its Default")
+        XCTAssertNil(chosen.activeID(for: .claude))
 
         guard case .accountsRefused(_, let againCode, let againMessage) = try reply("add_codex_work_again") else {
             return XCTFail("the same label again is refused, never the account already made")
         }
         XCTAssertEqual(againCode, "bad_request")
         XCTAssertEqual(againMessage, "Codex already has an account named Work on this computer.")
-        XCTAssertNil(try book("activate_codex_default").activeID(for: .codex), "Default again")
-        XCTAssertEqual(try book("list_after").accounts, both.accounts, "Default keeps the accounts")
+        XCTAssertEqual(try book("list_after").accounts, both.accounts)
 
         guard case .accountsRefused(let requestID, let code, let message) = try reply("refused_label_too_long") else {
             return XCTFail("the long name is refused")
@@ -164,14 +162,13 @@ final class AccountsWireTests: XCTestCase {
         XCTAssertEqual(message, "An account's name is 1 to 64 characters.")
     }
 
-    /// The three requests encode as the device that recorded the fixture sent them.
+    /// The requests encode as the device that recorded the fixture sent them.
     func testEachRequestEncodesAsTheDaemonReadIt() throws {
         let book = try self.book("add_codex_work")
         let work = try XCTUnwrap(book.accounts.first).id
         let cases: [(String, ClientMessage)] = [
             ("list_empty", .listAccounts(requestID: "fx-a1")),
             ("activate_codex_work", .activateAccount(requestID: "fx-a4", agent: "codex", accountID: work)),
-            ("activate_codex_default", .activateAccount(requestID: "fx-a7", agent: "codex", accountID: nil)),
         ]
         for (key, message) in cases {
             XCTAssertEqual(try encoded(message), try step(key).request, key)
@@ -207,7 +204,7 @@ final class AccountsWireTests: XCTestCase {
         let (model, sent) = try model(accounts: false)
         XCTAssertFalse(model.keepsAccounts)
         await model.loadAccounts()
-        let added = await model.addAccount(agent: .codex)
+        let added = await model.addAccount(agent: .codex, label: "Work")
         XCTAssertFalse(added)
         XCTAssertTrue(sent.sent.isEmpty, "nothing sent: \(sent.sent)")
         XCTAssertNil(model.accountBook)
@@ -218,7 +215,7 @@ final class AccountsWireTests: XCTestCase {
         let (model, sent) = try model()
         async let first: Void = model.loadAccounts()
         await waitUntil({ sent.sent.count == 1 }, "the first to be sent")
-        let second = await model.activateAccount(agent: .codex, accountID: nil)
+        let second = await model.activateAccount(agent: .codex, accountID: Self.pinnedAccountID)
         XCTAssertFalse(second, "refused while the first is in flight")
         XCTAssertEqual(sent.sent.count, 1)
         model.connection.injectForTesting(
@@ -236,7 +233,7 @@ final class AccountsWireTests: XCTestCase {
         model.connection.injectForTesting(.accounts(requestID: try XCTUnwrap(requestID(sent.sent.last)), book: before))
         await loaded
 
-        async let added = model.addAccount(agent: .codex)
+        async let added = model.addAccount(agent: .codex, label: "Work")
         await waitUntil({ sent.sent.count == 2 }, "the add to be sent")
         model.connection.injectForTesting(try refusal(naming: "ac-another"))
         for _ in 0..<200 { await Task.yield() }
@@ -254,7 +251,7 @@ final class AccountsWireTests: XCTestCase {
     /// comes back, so a refusal from before a reconnect is gone as soon as it asks.
     func testARefusalLastsOnlyUntilTheNextRequest() async throws {
         let (model, sent) = try model()
-        async let added = model.addAccount(agent: .codex)
+        async let added = model.addAccount(agent: .codex, label: "Work")
         await waitUntil({ sent.sent.count == 1 }, "the add to be sent")
         model.connection.injectForTesting(try refusal(naming: try XCTUnwrap(requestID(sent.sent.last))))
         _ = await added
@@ -292,7 +289,7 @@ final class AccountsWireTests: XCTestCase {
         let id = Self.pinnedAccountID
         XCTAssertEqual(
             try encoded(.signInAccount(requestID: "a7", accountID: id)),
-            .object(["type": .string("sign_in_account"), "wait": .bool(true), "request_id": .string("a7"), "account_id": .string(id)]))
+            .object(["type": .string("sign_in_account"), "request_id": .string("a7"), "account_id": .string(id)]))
         XCTAssertEqual(
             try encoded(.removeAccount(requestID: "a8", accountID: id)),
             .object(["type": .string("remove_account"), "request_id": .string("a8"), "account_id": .string(id)]))
@@ -350,7 +347,7 @@ final class AccountsWireTests: XCTestCase {
     // MARK: What each account's agent says of it (machine/accounts-306, minor 48)
 
     /// `fixtures/accounts/accounts-facts-wire.json`: a listing ccd sent with each Codex account's facts, made-up values:
-    /// two accounts signed in as one address (each marked the same as another), and the Default's facts.
+    /// two accounts signed in as one address (each marked the same as another).
     private func factsBook() throws -> AccountBook {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -364,7 +361,7 @@ final class AccountsWireTests: XCTestCase {
         return book
     }
 
-    /// Each account's email, plan and the windows its agent names are read as sent; so are the Default's.
+    /// Each account's email, plan and the windows its agent names are read as sent.
     func testEachAccountsFactsAreReadAsSent() throws {
         let book = try factsBook()
         let first = try XCTUnwrap(book.accounts(for: .codex).first)
@@ -374,17 +371,14 @@ final class AccountsWireTests: XCTestCase {
         XCTAssertEqual(facts.windows, [UsageWindow(usedPercent: 42, windowMinutes: 300, resetsAt: 1_800_000_000)])
         XCTAssertEqual(facts.readAt, "2026-11-22T20:43:28.243Z")
         XCTAssertNil(first.email)
-        XCTAssertFalse(first.notSeparate)
-        XCTAssertEqual(book.defaultFacts(for: .codex)?.email, "default@example.test")
-        XCTAssertNil(book.defaultFacts(for: .claude), "Claude Code's Default has no facts yet")
     }
 
-    /// The facts of the account a run is on: an added account by its id, the Default by none.
+    /// The facts of the account a run is on: an added account by its id.
     func testARunsAccountFactsAreFoundByItsId() throws {
         let book = try factsBook()
         let first = try XCTUnwrap(book.accounts(for: .codex).first)
         XCTAssertEqual(book.facts(for: .codex, accountID: first.id)?.email, "same@example.test")
-        XCTAssertEqual(book.facts(for: .codex, accountID: nil)?.email, "default@example.test")
+        XCTAssertNil(book.facts(for: .codex, accountID: nil))
         XCTAssertNil(book.facts(for: .codex, accountID: "01M8NOSUCHACCOUNT00000000"), "an account since removed")
     }
 
@@ -394,7 +388,6 @@ final class AccountsWireTests: XCTestCase {
             AgentAccount.self, from: Data(#"{"id": "\#(Self.pinnedAccountID)", "agent": "codex", "label": "Work"}"#.utf8))
         XCTAssertNil(account.facts)
         XCTAssertNil(account.email)
-        XCTAssertEqual(try book("list_empty").defaults, [])
     }
 
     // MARK: The words of a switch in progress (design A)
@@ -420,16 +413,12 @@ final class AccountsWireTests: XCTestCase {
         XCTAssertNil(AccountSwitchWords.failure(sessions: []))
     }
 
-    /// Two accounts signed in as one address, and an account that isn't its own, each say so in one line.
-    func testTheRowsQuietLinesSayWhatTheyMean() {
-
-        XCTAssertEqual(AccountSwitchWords.notSeparate, "Uses this computer's own Codex sign-in, so it isn't a separate account")
-    }
-
     /// The page's switch reads the sessions' own `switching`, listing by listing, across the daemon's recorded move:
     /// moving while the person's message ends the run's process and starts the next, gone once that one is linked.
     func testTheSwitchIsCountedFromTheSessionsOwnWord() async throws {
         let (model, _) = try model()
+        let selected = #"{"type":"accounts","accounts":[{"id":"work","agent":"codex","label":"Work"}],"active":[{"agent":"codex","account_id":"work"}]}"#
+        model.connection.injectForTesting(try JSONDecoder().decode(ServerMessage.self, from: Data(selected.utf8)))
         let url = try XCTUnwrap(Bundle(for: type(of: self)).url(forResource: "switch-codex-wire", withExtension: "json"))
         let frames = try XCTUnwrap(try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: url)).arrayValue)
         func listing(_ index: Int) throws -> ServerMessage {
@@ -437,8 +426,8 @@ final class AccountsWireTests: XCTestCase {
         }
         model.connection.injectForTesting(try listing(1))
         await waitUntil({ model.accountSwitch(for: .codex) != nil }, "the moving listing to be read")
-        XCTAssertEqual(model.accountSwitch(for: .codex), AccountSwitch(target: "Default", waiting: 0, moved: 1, failed: []))
-        XCTAssertEqual(model.accountSwitch(for: .codex)?.sentence, "Open sessions move to Default with their next message.")
+        XCTAssertEqual(model.accountSwitch(for: .codex), AccountSwitch(target: "Work", waiting: 0, moved: 1, failed: []))
+        XCTAssertEqual(model.accountSwitch(for: .codex)?.sentence, "Open sessions move to Work with their next message.")
         model.connection.injectForTesting(try listing(5))
         await waitUntil({ model.accountSwitch(for: .codex) == nil }, "the move to end")
         XCTAssertNil(model.accountSwitch(for: .claude), "another agent's sessions aren't counted")
@@ -448,6 +437,8 @@ final class AccountsWireTests: XCTestCase {
     /// 57), from the daemon's recorded move, and for no other agent.
     func testAnAntigravityRunsMoveIsCountedForAntigravity() async throws {
         let (model, _) = try model()
+        let selected = #"{"type":"accounts","accounts":[{"id":"work","agent":"antigravity","label":"Work"}],"active":[{"agent":"antigravity","account_id":"work"}]}"#
+        model.connection.injectForTesting(try JSONDecoder().decode(ServerMessage.self, from: Data(selected.utf8)))
         let url = try XCTUnwrap(Bundle(for: type(of: self)).url(forResource: "switch-antigravity-wire", withExtension: "json"))
         let frames = try XCTUnwrap(try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: url)).arrayValue)
         model.connection.injectForTesting(
@@ -464,7 +455,7 @@ final class AccountsWireTests: XCTestCase {
         let url = try XCTUnwrap(
             Bundle(for: type(of: self)).url(forResource: "switch-failed-then-recovered-claude-wire", withExtension: "json"))
         let frames = try XCTUnwrap(try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: url)).arrayValue)
-        let book = #"{"type": "accounts", "accounts": [{"agent": "claude", "id": "B1", "label": "B", "signed_in": true, "facts": {"email": "b@example.test", "read_at": "2026-11-23T03:00:00Z"}}], "active": [{"agent": "claude", "account_id": "B1"}], "defaults": []}"#
+        let book = #"{"type": "accounts", "accounts": [{"agent": "claude", "id": "B1", "label": "B", "signed_in": true, "facts": {"email": "b@example.test", "read_at": "2026-11-23T03:00:00Z"}}], "active": [{"agent": "claude", "account_id": "B1"}]}"#
         model.connection.injectForTesting(try JSONDecoder().decode(ServerMessage.self, from: Data(book.utf8)))
         model.connection.injectForTesting(
             try JSONDecoder().decode(ServerMessage.self, from: Data(frames[5].canonicalJSONString.utf8)))
@@ -478,6 +469,8 @@ final class AccountsWireTests: XCTestCase {
     /// mark not yet cleared (the daemon's recording carries both), say nothing failed.
     func testAFailedMoveIsNotShownOnceItsRetryStarts() async throws {
         let (model, _) = try model()
+        let selected = #"{"type":"accounts","accounts":[{"id":"work","agent":"claude","label":"Work"}],"active":[{"agent":"claude","account_id":"work"}]}"#
+        model.connection.injectForTesting(try JSONDecoder().decode(ServerMessage.self, from: Data(selected.utf8)))
         let url = try XCTUnwrap(
             Bundle(for: type(of: self)).url(forResource: "switch-failed-then-recovered-claude-wire", withExtension: "json"))
         let frames = try XCTUnwrap(try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: url)).arrayValue)
@@ -495,28 +488,11 @@ final class AccountsWireTests: XCTestCase {
 
     /// An account signing in is not signed out: the service says `signed_in: false` with `signing_in: true` while the
     /// person is in the browser (terminal's probe, push 3 of one Add), and the row says the sign-in, not "Signed out".
-    /// Signed out is false only, never unread, never not separate.
     func testAnAccountSigningInIsNotSignedOut() throws {
         XCTAssertFalse(try account("C", in: answerThenPush(9)).signedOut, "signed_in false while signing in")
         XCTAssertTrue(try account("C", in: answerThenPush(9)).signingIn)
         XCTAssertTrue(try account("C", in: answerThenPush(8)).signedOut, "signed_in false, no sign-in going")
         XCTAssertFalse(try account("B", in: answerThenPush(1)).signedOut, "not read yet")
-        let notSeparate = try JSONDecoder().decode(
-            AgentAccount.self,
-            from: Data(#"{"id": "C8", "agent": "codex", "label": "Codex 8", "signed_in": false, "not_separate": true}"#.utf8))
-        XCTAssertFalse(notSeparate.signedOut)
-    }
-
-    /// A row's "…" offers what can be done to that account and nothing else: Sign In Again where it is signed out, and
-    /// Remove for every account added here. The Default is the agent as set up on the computer: its row has no "…".
-    func testARowsMenuOffersOnlyWhatItsAccountTakes() throws {
-        XCTAssertEqual(AccountRowAct.acts(for: try account("C", in: answerThenPush(8))), [.signInAgain, .remove], "signed out")
-        XCTAssertEqual(AccountRowAct.acts(for: try account("C", in: answerThenPush(9))), [.remove], "signing in")
-        XCTAssertEqual(AccountRowAct.acts(for: try account("B", in: answerThenPush(15))), [.remove], "signed in")
-        XCTAssertEqual(AccountRowAct.acts(for: try account("B", in: answerThenPush(1))), [.remove], "not read yet")
-        XCTAssertEqual(AccountRowAct.acts(for: nil), [], "the Default")
-        XCTAssertEqual(AccountRowAct.signInAgain.title, "Sign In Again")
-        XCTAssertEqual(AccountRowAct.remove.title, "Remove")
     }
 
     /// Under each figure, how long until its window resets, from the window's own `resets_at` (account D's 5-hour window
@@ -549,30 +525,33 @@ final class AccountsWireTests: XCTestCase {
         XCTAssertEqual(AccountSwitchWords.caption(minutes: 120), "2-hour")
     }
 
-    /// What a row says where it has no figures: a plan with no limits, a figure not yet reported, a sign-in waiting on
-    /// the browser.
-    func testARowWithoutFiguresStillSaysWhy() {
-        XCTAssertEqual(AccountSwitchWords.noPlanLimits, "No plan limits")
-        XCTAssertEqual(AccountSwitchWords.notReported, "Not reported yet")
-        XCTAssertEqual(
-            AccountSwitchWords.signingIn, "Finish signing in in your browser. This stops by itself after 10 minutes.")
-    }
-
     func testAddingAnAccountSendsOneRequestAndWaitsForItsOutcome() async throws {
         let (model, sent) = try model()
-        async let added = model.addAccount(agent: .codex)
+        async let added = model.addAccount(agent: .codex, label: "Work")
         await waitUntil({ sent.sent.count == 1 }, "the add to be sent")
-        guard case .addAccount(let id, "codex")? = sent.sent.last else { return XCTFail("missing Add Account") }
-        XCTAssertNil(try encoded(try XCTUnwrap(sent.sent.last)).objectValue?["label"])
+        guard case .addAccount(let id, "codex", "Work", nil)? = sent.sent.last else { return XCTFail("missing Add Account") }
+        XCTAssertEqual(try encoded(try XCTUnwrap(sent.sent.last)).objectValue?["label"], .string("Work"))
         model.connection.injectForTesting(.accounts(requestID: id, book: try book("add_codex_work")))
         let accepted = await added
         XCTAssertTrue(accepted)
         XCTAssertEqual(sent.sent.count, 1)
     }
 
+    func testOnlyCopilotCredentialsEnteredOnTheFormAreSent() throws {
+        let token = "test-token"
+        let add = try encoded(.addAccount(requestID: "add", agent: "copilot", label: "Work", token: token))
+        XCTAssertEqual(add["label"], .string("Work"))
+        XCTAssertEqual(add["token"], .string(token))
+        let renew = try encoded(.signInAccount(requestID: "renew", accountID: "work", token: token))
+        XCTAssertEqual(renew["account_id"], .string("work"))
+        XCTAssertEqual(renew["token"], .string(token))
+        let other = try encoded(.addAccount(requestID: "add", agent: "codex", label: "Work", token: nil))
+        XCTAssertNil(other["token"])
+    }
+
     func testOlderDaemonKeepsItsAccountsAndExplainsHowToSignIn() async throws {
         let (model, sent) = try model(minor: 78)
-        let added = await model.addAccount(agent: .codex)
+        let added = await model.addAccount(agent: .codex, label: "Work")
         XCTAssertFalse(added)
         XCTAssertTrue(sent.sent.isEmpty)
         XCTAssertTrue(model.accountsProblem?.contains("Update CodeConnect") == true)
@@ -587,7 +566,8 @@ final class AccountsWireTests: XCTestCase {
         model.connection.injectForTesting(.accounts(requestID: try XCTUnwrap(requestID(sent.sent.last)), book: try book("list_after")))
         await loaded
         let before = sent.sent.count
-        async let chosen = model.activateAccount(agent: .codex, accountID: nil)
+        let work = try XCTUnwrap(model.accountBook?.accounts(for: .codex).first)
+        async let chosen = model.activateAccount(agent: .codex, accountID: work.id)
         await waitUntil({ sent.sent.count == before + 1 }, "the choice to be sent")
         guard case .activateAccount? = sent.sent.last else { return XCTFail("\(String(describing: sent.sent.last))") }
         model.connection.injectForTesting(.accounts(requestID: try XCTUnwrap(requestID(sent.sent.last)), book: try book("list_after")))

@@ -5,10 +5,10 @@ import XCTest
 /// session whose account's 5-hour window is full, stopped at that limit (`-CC_FIXTURE_LIMIT`).
 final class LimitBandUITests: XCTestCase {
 
-    /// Codex's Default as you@example.com: its 5-hour window full, its week at 41%.
+    /// The Codex account signed in as you@example.com: its 5-hour window full, its week at 41%.
     private let accounts = """
-        {"type":"accounts","request_id":"fx-usage","accounts":[],"active":[],"defaults":[\
-        {"agent":"codex","facts":{"email":"you@example.com","plan":"plus","read_at":"2026-11-24T09:00:00Z","windows":[\
+        {"type":"accounts","request_id":"fx-usage","active":[{"agent":"codex","account_id":"codex-work"}],"accounts":[\
+        {"id":"codex-work","agent":"codex","label":"Work","signed_in":true,"facts":{"email":"you@example.com","plan":"plus","read_at":"2026-11-24T09:00:00Z","windows":[\
         {"used_percent":100,"window_minutes":300,"resets_at":4102444800},\
         {"used_percent":41,"window_minutes":10080,"resets_at":4102444800}]}}]}
         """

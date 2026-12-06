@@ -120,7 +120,7 @@ final class AccountNamesTests: XCTestCase {
         XCTAssertNil(lookup(account.id), "no book yet")
         model.connection.injectForTesting(.accounts(requestID: nil, book: book))
         XCTAssertEqual(lookup(account.id), account.facts?.email)
-        XCTAssertEqual(lookup(nil), book.defaultFacts(for: .codex)?.email, "nil: the Default")
+        XCTAssertNil(lookup(nil))
         XCTAssertNil(lookup("01M8REMOVED0000000000000000"), "an account the book no longer lists")
     }
 
@@ -161,7 +161,7 @@ final class AccountNamesTests: XCTestCase {
         }
         await waitUntil({ written().contains { $0.lastPathComponent == "fleet.json" } }, "the fleet to be written")
         let files = written()
-        let emails = Set((book.accounts.compactMap(\.facts?.email)) + StartAgent.allCases.compactMap { book.defaultFacts(for: $0)?.email })
+        let emails = Set(book.accounts.compactMap(\.facts?.email))
         XCTAssertFalse(emails.isEmpty)
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)

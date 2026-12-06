@@ -7,7 +7,7 @@ import XCTest
 /// absent when nothing is held, never a placeholder. From the daemon's recordings: `sdk-session-events.json` (Claude's
 /// usage events), `mail-wake-turn-wire.json` (Codex's), `fixtures/claude/minor-49-wire.json` (a /compact turn's
 /// usage), `fixtures/accounts/accounts-answer-then-push-wire.json` (Claude's D with both windows, C with no plan
-/// limits, Codex's Default with one).
+/// limits, Codex's B with one).
 final class ReplyBarTests: XCTestCase {
 
     private var repoRoot: URL {
@@ -32,21 +32,20 @@ final class ReplyBarTests: XCTestCase {
         try XCTUnwrap(try bundled("sdk-session-events").arrayValue).map { try decode(Event.self, $0) }
     }
 
-    /// The recorded accounts frame, with `change` applied to the account named `label` (`"Default"`: Codex's Default).
+    /// The recorded accounts frame, with `change` applied to the account named `label`.
     private func book(changing label: String? = nil, _ change: (inout [String: JSONValue]) -> Void = { _ in })
         throws -> AccountBook
     {
         var frame = try XCTUnwrap(try repo("fixtures/accounts/accounts-answer-then-push-wire.json")[15]?.objectValue)
         if let label {
-            let key = label == "Default" ? "defaults" : "accounts"
-            var rows = try XCTUnwrap(frame[key]?.arrayValue)
-            let index = try XCTUnwrap(rows.firstIndex { label == "Default" || $0["label"]?.stringValue == label })
+            var rows = try XCTUnwrap(frame["accounts"]?.arrayValue)
+            let index = try XCTUnwrap(rows.firstIndex { $0["label"]?.stringValue == label })
             var row = try XCTUnwrap(rows[index].objectValue)
             var facts = try XCTUnwrap(row["facts"]?.objectValue)
             change(&facts)
             row["facts"] = .object(facts)
             rows[index] = .object(row)
-            frame[key] = .array(rows)
+            frame["accounts"] = .array(rows)
         }
         guard case .accounts(_, let book) = try decode(ServerMessage.self, .object(frame)) else {
             throw XCTSkip("frame 15 is not an accounts frame")
@@ -71,10 +70,9 @@ final class ReplyBarTests: XCTestCase {
 
     private func on(_ label: String, in book: AccountBook) throws -> (AgentAccount, SessionSummary) {
         let account = try XCTUnwrap(book.accounts.first { $0.label == label }, label)
-        return (account, try summary(.claude, account: .object(["id": .string(account.id), "label": .string(label)])))
+        let agent = try XCTUnwrap(StartAgent(rawValue: account.agent))
+        return (account, try summary(agent, account: .object(["id": .string(account.id), "label": .string(label)])))
     }
-
-    private var onCodexDefault: JSONValue { .object(["id": .null, "label": .string("Default")]) }
 
     /// 2h 10m before D's 5-hour window resets.
     private let now = Date(timeIntervalSince1970: 1_795_900_000 - (2 * 3600 + 10 * 60))
@@ -93,9 +91,10 @@ final class ReplyBarTests: XCTestCase {
         XCTAssertNil(bar.limitsNote)
         XCTAssertEqual(bar.account, "\(try XCTUnwrap(d.facts?.email)) · Max", "its email and plan, as the band names it")
 
-        let codex = ReplyBar.of(events: [], summary: try summary(.codex, account: onCodexDefault), book: book, now: now)
-        XCTAssertEqual(codex.limits, ReplyBar.limits(book.defaultFacts(for: .codex), now: now), "the Default's row")
-        XCTAssertEqual(codex.account, "default@example.test · Plus")
+        let (b, codexRun) = try on("B", in: book)
+        let codex = ReplyBar.of(events: [], summary: codexRun, book: book, now: now)
+        XCTAssertEqual(codex.limits, ReplyBar.limits(b.facts, now: now), "the session’s account")
+        XCTAssertEqual(codex.account, "\(try XCTUnwrap(b.facts?.email)) · Plus")
     }
 
     // MARK: Context
@@ -190,8 +189,8 @@ final class ReplyBarTests: XCTestCase {
     }
 
     func testACodexAccountWithNoWindowsHasNoLimits() throws {
-        let book = try book(changing: "Default") { $0["windows"] = .array([]) }
-        let bar = ReplyBar.of(events: [], summary: try summary(.codex, account: onCodexDefault), book: book, now: now)
+        let book = try book(changing: "B") { $0["windows"] = .array([]) }
+        let bar = ReplyBar.of(events: [], summary: try on("B", in: book).1, book: book, now: now)
         XCTAssertEqual(bar.limits, [])
         XCTAssertNil(bar.limitsNote)
     }
@@ -206,8 +205,9 @@ final class ReplyBarTests: XCTestCase {
     }
 
     func testAPassedResetHasNoCountdown() throws {
+        let book = try book()
         let bar = ReplyBar.of(
-            events: [], summary: try summary(.codex, account: onCodexDefault), book: try book(),
+            events: [], summary: try on("B", in: book).1, book: book,
             now: Date(timeIntervalSince1970: 1_800_000_000))
         XCTAssertEqual(bar.limits.map(\.resets), [nil])
     }
@@ -227,10 +227,11 @@ final class ReplyBarTests: XCTestCase {
         XCTAssertEqual(
             ReplyBar.of(events: [], summary: noLimits, book: book, now: now).spoken,
             "No plan limits; Account \(try XCTUnwrap(c.facts?.email)) · Max")
+        let (b, codexRun) = try on("B", in: book)
         let passed = ReplyBar.of(
-            events: [], summary: try summary(.codex, account: onCodexDefault), book: book,
+            events: [], summary: codexRun, book: book,
             now: Date(timeIntervalSince1970: 1_800_000_000))
-        XCTAssertEqual(passed.spoken, "5-hour 42%; Account default@example.test · Plus")
+        XCTAssertEqual(passed.spoken, "5-hour 42%; Account \(try XCTUnwrap(b.facts?.email)) · Plus")
         XCTAssertEqual(ReplyBar.of(events: [], summary: try summary(.claude, account: nil), book: nil, now: now).spoken, "")
     }
 
