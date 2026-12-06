@@ -1342,6 +1342,8 @@ where
         | ClientMessage::ActivateAccount { .. }
         | ClientMessage::SignInAccount { .. }
         | ClientMessage::RemoveAccount { .. }
+        | ClientMessage::SubmitAccountLoginCode { .. }
+        | ClientMessage::CancelAccountLogin { .. }
         | ClientMessage::GetMachineStats => {}
         ClientMessage::RegisterPush {
             token,
@@ -7902,6 +7904,8 @@ mod tests {
         // Adding completes the provider's login before returning a row. Facts follow by push.
         phone
             .send(send(ClientMessage::AddAccount {
+                in_app: true,
+                method: None,
                 request_id: "p1".into(),
                 agent: AgentKind::Codex,
                 label: "B".into(),
@@ -7942,6 +7946,8 @@ mod tests {
         // Removed: answered once its own logout is done, not after the other accounts' sign-ins are asked again.
         phone
             .send(send(ClientMessage::AddAccount {
+                in_app: true,
+                method: None,
                 request_id: "p4".into(),
                 agent: AgentKind::Codex,
                 label: "X".into(),
@@ -8054,6 +8060,8 @@ mod tests {
             let request = format!("add-{n}");
             phone
                 .send(send(ClientMessage::AddAccount {
+                    in_app: true,
+                    method: None,
                     request_id: request.clone(),
                     agent,
                     label: label.into(),
@@ -8637,6 +8645,8 @@ mod tests {
         };
         let add = |id: &str, agent: AgentKind, label: &str| {
             frame(ClientMessage::AddAccount {
+                in_app: true,
+                method: None,
                 request_id: id.into(),
                 agent,
                 label: label.into(),

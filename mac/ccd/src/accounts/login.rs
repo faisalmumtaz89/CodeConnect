@@ -145,11 +145,13 @@ pub(crate) async fn staged_login(
             agent,
             label,
             token,
+            ..
         } => (request_id, Some((agent, label)), None, token),
         ClientMessage::SignInAccount {
             request_id,
             account_id,
             token,
+            ..
         } => (request_id, None, Some(account_id), token),
         _ => unreachable!(),
     };

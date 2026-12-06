@@ -1097,7 +1097,8 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     Reconnecting checks the previous identity in a fresh home. Both reply with the outcome.
 ///     Per-agent settings set the order of enabled accounts and whether to spread usage.
 ///   * `83` — Accounts are owned by CodeConnect. Adding a Copilot account accepts a private token.
-pub const PROTOCOL_MINOR: u32 = 83;
+///   * `84` — Account sign-in can be completed or cancelled in the app.
+pub const PROTOCOL_MINOR: u32 = 84;
 
 #[cfg(test)]
 mod ledger_tests {

@@ -2582,7 +2582,7 @@ public final class AppModel {
         case .accounts(nil, let book):
             // Pushed when the list changes on the computer (from any device, or a sign-in's end): the latest is kept.
             accountBook = book
-        case .folderTrust, .accounts, .accountsRefused:
+        case .folderTrust, .accounts, .accountsRefused, .accountLoginStarted:
             // The same again: `listFolderTrust`, `setFolderTrust` and
             // `forgetFolderTrust`, and the accounts requests (answered or refused), each await
             // their reply by id.

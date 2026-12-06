@@ -545,6 +545,7 @@ pub(crate) fn listing(
         }
     }
     protocol::ws::ServerMessage::Accounts {
+        signed_in_account_id: None,
         request_id,
         accounts: accounts
             .into_iter()

@@ -18,6 +18,7 @@ public enum Wire {
     public static let protocolVersion: UInt32 = 2
     /// First daemon minor that verifies each file still matches its preview.
     static let confirmedRewindFilesMinor: UInt32 = 81
+    static let accountLoginMinor: UInt32 = 84
     static let accountSettingsMinor: UInt32 = 83
     /// Matches `MAX_CLIENT_MESSAGE_BYTES`; the daemon closes anything larger.
     public static let maxClientMessageBytes = 1024 * 1024
@@ -2987,7 +2988,7 @@ public enum ClientMessage: Sendable {
     case listAccounts(requestID: String)
     /// Adds an account for `agent` named `label` (1 to 64 characters); it is not made the one its starts use.
     /// Answered `accounts` or `accounts_refused`.
-    case addAccount(requestID: String, agent: String, label: String, token: String?)
+    case addAccount(requestID: String, agent: String, label: String, token: String?, inApp: Bool = false, method: String? = nil)
     case updateAccountSettings(requestID: String, agent: String, accountID: String?, enabled: Bool?, position: Int?, spread: Bool?)
     case continueAccount(requestID: String, sessionUID: String, accountID: String?)
     /// Makes `accountID` the account `agent`'s next starts use. Answered `accounts` or
@@ -2995,7 +2996,9 @@ public enum ClientMessage: Sendable {
     case activateAccount(requestID: String, agent: String, accountID: String)
     /// Signs `accountID` in with its agent's own login in a browser on the computer. Answered at once with `accounts`,
     /// that account `signing_in`; its end (finished, replaced, or after ten minutes) comes in a pushed `accounts`.
-    case signInAccount(requestID: String, accountID: String, token: String? = nil)
+    case signInAccount(requestID: String, accountID: String, token: String? = nil, inApp: Bool = false, method: String? = nil)
+    case submitAccountLoginCode(requestID: String, code: String)
+    case cancelAccountLogin(requestID: String)
     /// Removes `accountID` after its agent's own sign-out. Answered `accounts`, or `accounts_refused`
     /// (`accounts_in_use` while a session runs on it, `accounts_unavailable` when it could not be signed out).
     case removeAccount(requestID: String, accountID: String)
@@ -3024,6 +3027,8 @@ extension ClientMessage: Encodable {
         case sessionTitle = "session_title"
         case protocolVersion = "protocol_version"
         case token
+        case inApp = "in_app"
+        case method, code
         case pairingCode = "pairing_code"
         case clientID = "client_id"
         case clientName = "client_name"
@@ -3322,7 +3327,9 @@ extension ClientMessage: Encodable {
             try c.encode(requestID, forKey: .requestID)
             try c.encode(sessionUID, forKey: .sessionUID)
             try c.encode(accountID, forKey: .accountID)
-        case .addAccount(let requestID, let agent, let label, let token):
+        case .addAccount(let requestID, let agent, let label, let token, let inApp, let method):
+            if inApp { try c.encode(true, forKey: .inApp) }
+            try c.encodeIfPresent(method, forKey: .method)
             try c.encode(label, forKey: .label)
             try c.encodeIfPresent(token, forKey: .token)
             try c.encode("add_account", forKey: .type)
@@ -3333,11 +3340,20 @@ extension ClientMessage: Encodable {
             try c.encode(requestID, forKey: .requestID)
             try c.encode(agent, forKey: .agent)
             try c.encode(accountID, forKey: .accountID)
-        case .signInAccount(let requestID, let accountID, let token):
+        case .signInAccount(let requestID, let accountID, let token, let inApp, let method):
+            if inApp { try c.encode(true, forKey: .inApp) }
+            try c.encodeIfPresent(method, forKey: .method)
             try c.encodeIfPresent(token, forKey: .token)
             try c.encode("sign_in_account", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(accountID, forKey: .accountID)
+        case .submitAccountLoginCode(let requestID, let code):
+            try c.encode("submit_account_login_code", forKey: .type)
+            try c.encode(requestID, forKey: .requestID)
+            try c.encode(code, forKey: .code)
+        case .cancelAccountLogin(let requestID):
+            try c.encode("cancel_account_login", forKey: .type)
+            try c.encode(requestID, forKey: .requestID)
         case .removeAccount(let requestID, let accountID):
             try c.encode("remove_account", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
@@ -3661,6 +3677,7 @@ public enum ServerMessage: Sendable {
     case accounts(requestID: String?, book: AccountBook)
     /// A refused `list_accounts`, `add_account` or `activate_account`, naming the request: nothing changed. `code` is
     /// `bad_request` or `accounts_unavailable`; `message` says why, in the computer's words.
+    case accountLoginStarted(requestID: String, link: URL, needsCode: Bool, hint: String, userCode: String?)
     case accountsRefused(requestID: String, code: String, message: String)
     /// The answer to `get_project_git`: nil when the folder is not a repository.
     case projectGit(path: String, git: StartGit?)
@@ -3687,6 +3704,10 @@ extension ServerMessage: Decodable {
     private enum CodingKeys: String, CodingKey {
         case type
         case protocolVersion = "protocol_version"
+        case link, hint
+        case userCode = "user_code"
+        case needsCode = "needs_code"
+        case signedInAccountID = "signed_in_account_id"
         case serverTime = "server_time"
         case capabilities
         case protocolMinor = "protocol_minor"
@@ -3884,13 +3905,18 @@ extension ServerMessage: Decodable {
             self = .folderTrust(
                 requestID: try c.decode(String.self, forKey: .requestID),
                 folders: try c.decode([FolderAnswer].self, forKey: .folders))
+        case "account_login_started":
+            self = .accountLoginStarted(requestID: try c.decode(String.self, forKey: .requestID),
+                link: try c.decode(URL.self, forKey: .link), needsCode: try c.decode(Bool.self, forKey: .needsCode),
+                hint: try c.decode(String.self, forKey: .hint), userCode: try c.decodeIfPresent(String.self, forKey: .userCode))
         case "accounts":
             self = .accounts(
                 requestID: try c.decodeIfPresent(String.self, forKey: .requestID),
                 book: AccountBook(
                     accounts: try c.decode([AgentAccount].self, forKey: .accounts),
                     active: try c.decode([ActiveAccount].self, forKey: .active),
-                    settings: try c.decodeIfPresent([AgentAccountSettings].self, forKey: .settings) ?? []))
+                    settings: try c.decodeIfPresent([AgentAccountSettings].self, forKey: .settings) ?? [],
+                    signedInAccountID: try c.decodeIfPresent(String.self, forKey: .signedInAccountID)))
         case "accounts_refused":
             self = .accountsRefused(
                 requestID: try c.decode(String.self, forKey: .requestID),

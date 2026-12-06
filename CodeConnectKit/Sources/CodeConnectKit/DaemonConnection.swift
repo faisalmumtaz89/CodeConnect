@@ -329,6 +329,7 @@ public final class DaemonConnection {
     private var deleteWaiters: [String: [Waiter<DeleteSessionResult>]] = [:]
     private var testPushWaiters: [String: [Waiter<TestPushResult>]] = [:]
     private var folderTrustWaiters: [String: [Waiter<[FolderAnswer]>]] = [:]
+    private var logins: [String: AsyncThrowingStream<AccountLoginEvent, Error>.Continuation] = [:]
     private var accountsWaiters: [String: [Waiter<AccountBook>]] = [:]
     private var diffWaiters: [String: [Waiter<SessionDiff>]] = [:]
     private var runGitWaiters: [String: [Waiter<RunGitReply>]] = [:]
@@ -1199,6 +1200,42 @@ public final class DaemonConnection {
         return try await accountsRequest { .continueAccount(requestID: $0, sessionUID: sessionUID, accountID: accountID) }
     }
 
+    public func startAccountLogin(agent: StartAgent, label: String, method: String? = nil, token: String? = nil) -> AccountLogin {
+        beginAccountLogin { .addAccount(requestID: $0, agent: agent.rawValue, label: label, token: token, inApp: true, method: method) }
+    }
+
+    public func reconnectAccountLogin(accountID: String, method: String? = nil, token: String? = nil) -> AccountLogin {
+        beginAccountLogin { .signInAccount(requestID: $0, accountID: accountID, token: token, inApp: true, method: method) }
+    }
+
+    private func beginAccountLogin(_ message: (String) -> ClientMessage) -> AccountLogin {
+        let id = "ac-" + UUID().uuidString
+        let (events, continuation) = AsyncThrowingStream<AccountLoginEvent, Error>.makeStream()
+        let login = AccountLogin(requestID: id, events: events)
+        guard profile.protocolMinor >= Wire.accountLoginMinor else {
+            continuation.finish(throwing: ConnectionError.transport("Update CodeConnect to add accounts."))
+            return login
+        }
+        logins[id] = continuation
+        if !sendInOrder(message(id)) {
+            logins.removeValue(forKey: id)?.finish(throwing: ConnectionError.notConnected)
+        }
+        return login
+    }
+
+    public func submitAccountLoginCode(_ code: String, requestID: String) async throws {
+        guard logins[requestID] != nil, !code.isEmpty, code.utf8.count <= 8192,
+              !code.contains(where: { $0.isNewline }) else {
+            throw ConnectionError.transport("Sign-in cannot accept this code.")
+        }
+        try await send(.submitAccountLoginCode(requestID: requestID, code: code))
+    }
+
+    public func cancelAccountLogin(requestID: String) async throws {
+        guard logins[requestID] != nil else { return }
+        try await send(.cancelAccountLogin(requestID: requestID))
+    }
+
     private func accountLogin(_ message: (String) -> ClientMessage) async throws -> AccountBook {
         guard profile.protocolMinor >= Wire.accountSettingsMinor else {
             throw ConnectionError.transport("Update CodeConnect on this computer to sign in to an account.")
@@ -1689,6 +1726,8 @@ public final class DaemonConnection {
         folderTrustWaiters = [:]
         for queue in folderAnswers.values { for w in queue { w.continuation?.resume(throwing: error) } }
 
+        for login in logins.values { login.finish(throwing: error) }
+        logins.removeAll()
         let accounts = accountsWaiters
         accountsWaiters = [:]
         for queue in accounts.values { for w in queue { w.continuation?.resume(throwing: error) } }
@@ -1821,10 +1860,21 @@ public final class DaemonConnection {
             deliver(store: \.testPushWaiters, key: requestID, value: result)
         case .folderTrust(let requestID, let folders):
             deliver(store: \.folderTrustWaiters, key: requestID, value: folders)
+        case .accountLoginStarted(let id, let link, let needsCode, let hint, let userCode):
+            logins[id]?.yield(.started(link: link, needsCode: needsCode, hint: hint, userCode: userCode))
         case .accounts(let requestID, let book):
+            if let id = requestID, let login = logins.removeValue(forKey: id) {
+                if let accountID = book.signedInAccountID, book.accounts.contains(where: { $0.id == accountID }) {
+                    login.yield(.finished(accountID: accountID, book: book))
+                    login.finish()
+                } else {
+                    login.finish(throwing: ConnectionError.transport("The computer could not verify the account."))
+                }
+            }
             // A pushed listing names no request: the model keeps it (AppModel's own handling).
             if let requestID { deliver(store: \.accountsWaiters, key: requestID, value: book) }
-        case .accountsRefused(let requestID, _, let message):
+        case .accountsRefused(let requestID, let code, let message):
+            logins.removeValue(forKey: requestID)?.finish(throwing: AccountsRefusal(code: code, message: message))
             guard let waiter = accountsWaiters[requestID]?.first(where: { $0.continuation != nil }) else { break }
             abandon(
                 store: \.accountsWaiters, key: requestID, ticket: waiter.ticket, with: AccountsRefusal(message: message),
