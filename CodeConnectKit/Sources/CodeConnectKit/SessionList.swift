@@ -113,7 +113,9 @@ public struct SessionList: Sendable, Equatable {
         let held = searching || held?.grouping != grouping ? nil : held
         let open = held?.session
         let pool = searching ? rows : rows.filter { !$0.summary.archived }
-        let project = Self.keys(pool)
+        let remotes = Self.checkoutRemotes(pool)
+        let project = Self.keys(pool, remotes: remotes)
+        let heldGroup = held.map { grouping == .project ? remotes[$0.group] ?? $0.group : $0.group }
         let every = Dictionary(pool.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         let shown = { (row: FleetRow) -> Bool in
@@ -176,8 +178,8 @@ public struct SessionList: Sendable, Equatable {
         var keyed: [String: [(entry: Entry, latest: Date)]] = [:]
         for item in entries.values {
             let key: String
-            if let held, !held.group.isEmpty, holds(item.entry) {
-                key = held.group
+            if let heldGroup, !heldGroup.isEmpty, holds(item.entry) {
+                key = heldGroup
             } else {
                 switch grouping {
                 case .project: key = project[item.entry.id]!
@@ -208,7 +210,7 @@ public struct SessionList: Sendable, Equatable {
                 drawn.append(late)
                 more -= 1
             }
-            if let held, held.group == key, let at = drawn.firstIndex(where: holds) {
+            if let held, heldGroup == key, let at = drawn.firstIndex(where: holds) {
                 let entry = drawn.remove(at: at)
                 drawn.insert(entry, at: min(held.index, drawn.count))
             }
@@ -234,7 +236,7 @@ public struct SessionList: Sendable, Equatable {
             return a.latest != b.latest ? a.latest > b.latest : a.group.id < b.group.id
         }
         var groups = built.map(\.group)
-        if let held, let at = groups.firstIndex(where: { $0.id == held.group }) {
+        if let held, let at = groups.firstIndex(where: { $0.id == heldGroup }) {
             let group = groups.remove(at: at)
             groups.insert(group, at: min(held.groupIndex, groups.count))
         }
@@ -316,18 +318,25 @@ public struct SessionList: Sendable, Equatable {
         return "\(row.machineID ?? "")\u{1F}\(home(row))"
     }
 
-    /// Every session's project: its own, except that a session without the repository fact joins the project with a
-    /// remote whose main checkout is its folder on its computer, so an upgrade or a session not yet read splits none.
-    public static func keys(_ rows: [FleetRow]) -> [String: String] {
+    private static func checkoutRemotes(_ rows: [FleetRow]) -> [String: String] {
         var remotes: [String: String] = [:]
         for row in rows {
             guard let repo = row.summary.repo, repo.remote != nil else { continue }
             remotes["\(row.machineID ?? "")\u{1F}\(repo.mainPath)"] = key(row)
         }
+        return remotes
+    }
+
+    /// A session whose remote is missing shares the remote known for its checkout on the same computer.
+    public static func keys(_ rows: [FleetRow]) -> [String: String] {
+        keys(rows, remotes: checkoutRemotes(rows))
+    }
+
+    private static func keys(_ rows: [FleetRow], remotes: [String: String]) -> [String: String] {
         var keys: [String: String] = [:]
         for row in rows {
             let own = key(row)
-            keys[row.id] = row.summary.repo == nil ? remotes[own] ?? own : own
+            keys[row.id] = remotes[own] ?? own
         }
         return keys
     }
