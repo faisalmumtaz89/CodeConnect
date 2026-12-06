@@ -13,7 +13,9 @@ import SwiftUI
         model.applyFixtures()
         await model.loadAccounts()
         guard let book = model.accountBook else { fatalError("Missing Accounts fixture") }
-        model.starter.receive(projects: [], agents: [.init(agent: .claude, available: true, detail: nil, models: [], signedIn: true)])
+        model.starter.receive(projects: [], agents: StartAgent.allCases.map {
+            .init(agent: $0, available: true, detail: nil, models: [], signedIn: true)
+        })
         let menu = RowMenu()
         let bounds = NSRect(x: 0, y: 0, width: 1000, height: 680)
         let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: true)
@@ -63,7 +65,26 @@ import SwiftUI
         precondition(press(host, key) || press(window, key), "Work row must be selectable")
         try? await Task.sleep(for: .milliseconds(100))
         host.layoutSubtreeIfNeeded()
+        precondition(press(host, key + ".more") || press(window, key + ".more"))
+        guard let anchor = menu.shown?.rect, host.bounds.contains(anchor) else {
+            fatalError("Work's menu must open inside the viewport")
+        }
+        menu.close()
+        let scrolls = descendants(host).compactMap { $0 as? NSScrollView }
+        guard scrolls.count == 1, let page = scrolls.first, let document = page.documentView,
+              let bar = page.verticalScroller, bar.bounds.width > 0,
+              bar.convert(bar.bounds, to: host).maxX == host.bounds.maxX else {
+            print("Expected one Accounts scroller at the right edge, found \(scrolls.count) scroll views")
+            exit(EXIT_FAILURE)
+        }
+        let bottom = document.bounds.height - page.contentView.bounds.height
+        precondition(bottom > 0)
+        page.contentView.scroll(to: CGPoint(x: 0, y: bottom))
+        page.reflectScrolledClipView(page.contentView)
+        try? await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded()
         precondition(press(host, key + ".more") || press(window, key + ".more"), "Work inspector menu must open")
+        precondition(menu.shown?.rect == anchor, "The inspector must stay in place while the accounts scroll")
         precondition(menu.shown?.items.map(\.title) == actions)
         precondition(menu.shown?.items.map(\.enabled) == [true, false, true])
         menu.close()

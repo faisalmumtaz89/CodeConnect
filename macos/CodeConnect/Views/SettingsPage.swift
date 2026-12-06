@@ -164,6 +164,7 @@ struct SettingsPage: View {
                 onNavigate: onNavigate
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .mainCard()
         } else if section == .accounts {
             AccountSettings()
         } else {
@@ -176,6 +177,7 @@ struct SettingsPage: View {
                 case .accounts: EmptyView()
                 }
             }
+            .mainCard()
         }
     }
 }
@@ -817,7 +819,7 @@ private struct AccountSettings: View {
             if let model, keeps, model.supportsAccountSettings, let book = model.accountBook {
                 AccountInspectorPage(model: model, book: book)
             } else {
-                ScrollView { legacy }
+                ScrollView { legacy }.mainCard()
             }
         }
         // Asked again when the link comes back, so a refusal from before is gone once it asks.
@@ -1399,7 +1401,7 @@ struct AccountInspectorPage: View {
     let model: AppModel
     let book: AccountBook
     @State private var selection: AccountChoice?
-    @State private var scrollThumb = CGRect.zero
+    @State private var listTop: CGFloat = 0
 
     private var agents: [StartAgent] {
         [.claude, .codex, .antigravity, .grok, .hermes, .omp, .opencode, .qwenCode, .copilot]
@@ -1413,54 +1415,53 @@ struct AccountInspectorPage: View {
 
     var body: some View {
         GeometryReader { size in
-            let narrow = size.size.width < Theme.size(690)
+            let sideInset = Theme.size(32) + Theme.mainCardInset
+            let width = min(size.size.width - 2 * sideInset, Theme.size(900))
+            let gap = Theme.size(22)
+            let listWidth = (width - gap) * 1.15 / 2.15
+            let bottom = Theme.size(10)
             ScrollView {
-                VStack(alignment: .leading, spacing: Theme.size(26)) {
-                    VStack(alignment: .leading, spacing: Theme.size(7)) {
-                        Text("Accounts").font(Theme.ui(22, .medium)).tracking(Theme.size(-0.22)).frame(height: Theme.size(28))
-                        Text("Select an account to see its limits and settings. Drag to change its order.")
-                            .font(Theme.ui(14)).foregroundStyle(Theme.text3).frame(minHeight: Theme.size(20))
-                    }
-                    let layout = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.size(16))) :
-                        AnyLayout(HStackLayout(alignment: .top, spacing: Theme.size(22)))
-                    layout {
-                        ScrollView {
-                            VStack(spacing: Theme.size(5)) {
-                                ForEach(agents) { agent in
-                                    if agent != agents.first { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.top, Theme.size(1)) }
-                                    group(agent)
-                                }
-                            }.padding(Theme.size(7))
+                HStack(alignment: .top, spacing: gap) {
+                    VStack(alignment: .leading, spacing: Theme.size(26)) {
+                        VStack(alignment: .leading, spacing: Theme.size(7)) {
+                            Text("Accounts").font(Theme.ui(22, .medium)).tracking(Theme.size(-0.22)).frame(height: Theme.size(28))
+                            Text("Select an account to see its limits and settings. Drag to change its order.")
+                                .font(Theme.ui(14)).foregroundStyle(Theme.text3).frame(minHeight: Theme.size(20))
                         }
-                        .scrollIndicators(.hidden)
-                        .onScrollGeometryChange(for: CGRect.self) { geometry in
-                            let visible = geometry.containerSize.height
-                            let total = geometry.contentSize.height
-                            guard total > visible, visible > 10 else { return .zero }
-                            let track = visible - Theme.size(10)
-                            let thumb = track * visible / total
-                            let offset = max(0, min(total - visible, geometry.contentOffset.y))
-                            return CGRect(x: 0, y: Theme.size(5) + (track - thumb) * offset / (total - visible),
-                                width: Theme.size(3), height: thumb)
-                        } action: { _, thumb in scrollThumb = thumb }
-                        .overlay(alignment: .topTrailing) {
-                            Capsule().fill(Theme.text3.opacity(0.55)).frame(width: scrollThumb.width, height: scrollThumb.height)
-                                .offset(x: -Theme.size(2), y: scrollThumb.minY).allowsHitTesting(false).accessibilityHidden(true)
+                        .padding(.trailing, -gap)
+                        VStack(spacing: Theme.size(5)) {
+                            ForEach(agents) { agent in
+                                if agent != agents.first { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.top, Theme.size(1)) }
+                                group(agent)
+                            }
                         }
-                        .frame(width: narrow ? nil : (min(size.size.width - Theme.size(64), Theme.size(900)) - Theme.size(22)) * 1.15 / 2.15,
-                               height: narrow ? size.size.height * 0.38 : max(Theme.size(180), size.size.height - Theme.size(165)))
+                        .padding(Theme.size(7))
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: max(Theme.size(180), size.size.height - listTop - 2 * bottom), alignment: .top)
                         .accountSurface()
-                        if let selected {
-                            AccountInspector(model: model, book: book, agent: selected.agent, id: selected.id, problem: model.accountsProblem)
-                                .id(selected).frame(maxWidth: .infinity, alignment: .leading)
-                        }
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("accountsContent")).minY } action: { listTop = $0 }
+                    }
+                    .frame(width: listWidth)
+                    .padding(.top, Theme.size(64))
+                    if let selected {
+                        AccountInspector(model: model, book: book, agent: selected.agent, id: selected.id, problem: model.accountsProblem)
+                            .id(selected).frame(maxWidth: .infinity, alignment: .leading)
+                            .visualEffect { [listTop] inspector, proxy in
+                                let visible = proxy.bounds(of: .scrollView) ?? .zero
+                                // Align with the list when there is room. A taller inspector can scroll until its bottom fits.
+                                let top = min(listTop, visible.height - proxy.size.height - bottom)
+                                return inspector.offset(y: max(0, visible.minY + top))
+                            }
                     }
                 }
                 .foregroundStyle(Theme.text).frame(maxWidth: Theme.size(900), alignment: .leading)
-                .padding(.horizontal, Theme.size(32)).padding(.top, Theme.size(64)).padding(.bottom, Theme.size(10))
+                .padding(.horizontal, sideInset).padding(.bottom, bottom)
                 .frame(maxWidth: .infinity)
+                .coordinateSpace(name: "accountsContent")
             }
         }
+        .padding(.vertical, Theme.mainCardInset)
+        .background { Color.clear.mainCard() }
     }
 
     private func group(_ agent: StartAgent) -> some View {
