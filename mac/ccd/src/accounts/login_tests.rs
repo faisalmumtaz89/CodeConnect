@@ -840,7 +840,10 @@ async fn claude_waits_for_the_identity_written_during_initialize() {
     let row = test.store.add_account("claude", "Personal").unwrap();
     let home = AccountEnv::for_account(&test.dir, &row).unwrap().unwrap();
     std::fs::write(&test.claude, r#"#!/bin/sh
-if [ "$1" = auth ]; then echo '{"loggedIn":true,"email":"late@example.test"}'; exit; fi
+if [ "$1" = auth ]; then
+    if [ -f "$CLAUDE_CONFIG_DIR/.claude.json" ]; then echo '{"loggedIn":true,"email":"late@example.test"}'; else echo '{"loggedIn":true}'; fi
+    exit
+fi
 read -r request || exit 1
 sleep 0.05
 echo '{"oauthAccount":{"accountUuid":"fixture","emailAddress":"late@example.test"}}' > "$CLAUDE_CONFIG_DIR/.claude.json"

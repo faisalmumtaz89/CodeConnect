@@ -885,38 +885,23 @@ async fn claude_login(
     claude: &Path,
 ) -> Option<Option<protocol::ws::AccountFacts>> {
     let probe = profile::Probe::new().ok()?;
-    let mut command = probe.command(
-        environment,
-        account,
-        &[
-            claude.as_os_str(),
-            std::ffi::OsStr::new("auth"),
-            std::ffi::OsStr::new("status"),
-        ],
-    );
-    command
-        .current_dir(protocol::home_dir())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
-    let output = crate::start_session::agent_output(command, FACTS_WAIT).await?;
-    let status = crate::start_session::auth_status_object(&output.stdout)?;
-    if output.status.code() == Some(1) && status["loggedIn"] == false {
+    let (exit, status) = probe
+        .status(environment, account, claude, FACTS_WAIT)
+        .await?;
+    if exit.code() == Some(1) && status["loggedIn"] == false {
         return Some(None);
     }
-    if !output.status.success() || status["loggedIn"] != true {
+    if !exit.success() || status["loggedIn"] != true {
         return None;
     }
-    let person = match probe.person(&status) {
-        None if status["email"]
-            .as_str()
-            .is_some_and(|s| !s.trim().is_empty()) =>
-        {
+    let expected = status["email"].as_str().filter(|s| !s.trim().is_empty());
+    let person = match expected.and_then(|email| probe.person(Some(email))) {
+        Some(person) => Some(person),
+        None => {
             probe
-                .wait_for_person(environment, account, claude, &status)
+                .wait_for_person(environment, account, claude, expected)
                 .await
         }
-        person => person,
     };
     let (provider_id, email) = person.unzip();
     Some(Some(protocol::ws::AccountFacts {

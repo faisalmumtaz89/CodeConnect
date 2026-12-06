@@ -208,7 +208,7 @@ impl Probe {
         Ok(Self(path))
     }
 
-    pub(super) fn command(
+    fn command(
         &self,
         env: &std::collections::HashMap<std::ffi::OsString, std::ffi::OsString>,
         account: &super::AccountEnv,
@@ -222,12 +222,37 @@ impl Probe {
         crate::start_session::agent_command(env, Some(account), &wrapped)
     }
 
+    pub(super) async fn status(
+        &self,
+        environment: &std::collections::HashMap<std::ffi::OsString, std::ffi::OsString>,
+        account: &super::AccountEnv,
+        claude: &Path,
+        wait: std::time::Duration,
+    ) -> Option<(std::process::ExitStatus, Value)> {
+        use std::{ffi::OsStr, process::Stdio};
+        let mut command = self.command(
+            environment,
+            account,
+            &[claude.as_os_str(), OsStr::new("auth"), OsStr::new("status")],
+        );
+        command
+            .current_dir(&self.0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let output = crate::start_session::agent_output(command, wait).await?;
+        Some((
+            output.status,
+            crate::start_session::auth_status_object(&output.stdout)?,
+        ))
+    }
+
     pub(super) async fn wait_for_person(
         &self,
         environment: &std::collections::HashMap<std::ffi::OsString, std::ffi::OsString>,
         account: &super::AccountEnv,
         claude: &Path,
-        status: &Value,
+        email: Option<&str>,
     ) -> Option<(String, String)> {
         use std::{ffi::OsStr, process::Stdio, time::Duration};
         use tokio::io::AsyncWriteExt;
@@ -245,15 +270,16 @@ impl Probe {
             .map(OsStr::new),
         );
         let mut cmd = self.command(environment, account, &args);
-        cmd.current_dir(protocol::home_dir())
+        cmd.current_dir(&self.0)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         let mut child = crate::spawn::spawn(&mut cmd).ok()?;
-        let result = tokio::time::timeout(Duration::from_secs(4), async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+        let result = tokio::time::timeout_at(deadline, async {
             child.stdin.as_mut()?.write_all(b"{\"type\":\"control_request\",\"request_id\":\"1\",\"request\":{\"subtype\":\"initialize\"}}\n").await.ok()?;
             loop {
-                if self.person(status).is_some() { break; }
+                if self.person(email).is_some() { break; }
                 if child.try_wait().ok()?.is_some() { return None; }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -261,32 +287,22 @@ impl Probe {
         }).await.ok().flatten();
         crate::start_session::end_agent(&mut child).await;
         result?;
-        let mut confirm = self.command(
-            environment,
-            account,
-            &[claude.as_os_str(), OsStr::new("auth"), OsStr::new("status")],
-        );
-        confirm
-            .current_dir(protocol::home_dir())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let output = crate::start_session::agent_output(confirm, Duration::from_secs(2)).await?;
-        let confirmed = crate::start_session::auth_status_object(&output.stdout)?;
-        if !output.status.success() || confirmed["loggedIn"] != true {
+        let remaining = deadline.checked_duration_since(tokio::time::Instant::now())?;
+        let (exit, confirmed) = self.status(environment, account, claude, remaining).await?;
+        if !exit.success() || confirmed["loggedIn"] != true {
             return None;
         }
-        self.person(&confirmed)
+        self.person(Some(confirmed["email"].as_str()?))
     }
 
-    pub(super) fn person(&self, status: &Value) -> Option<(String, String)> {
+    pub(super) fn person(&self, expected: Option<&str>) -> Option<(String, String)> {
         let config = object(&self.0.join(".claude.json")).ok()?;
         let profile = config.get("oauthAccount")?;
         let email = profile["emailAddress"].as_str()?.trim();
         let id = profile["accountUuid"].as_str()?.trim();
         (!id.is_empty()
             && !email.is_empty()
-            && email.eq_ignore_ascii_case(status["email"].as_str()?))
+            && expected.is_none_or(|other| email.eq_ignore_ascii_case(other)))
         .then(|| (id.into(), email.into()))
     }
 }
