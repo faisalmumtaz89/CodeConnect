@@ -1435,8 +1435,6 @@ struct AccountInspectorPage: View {
                         .padding(Theme.size(7))
                         .frame(maxWidth: .infinity)
                         .frame(width: narrow ? nil : (width - gap) * 1.15 / 2.15)
-                        .frame(minHeight: narrow ? size.size.height * 0.38 : max(Theme.size(180), size.size.height - Theme.size(165)),
-                               alignment: .top)
                         .accountSurface()
                         if let selected {
                             AccountInspector(model: model, book: book, agent: selected.agent, id: selected.id, problem: model.accountsProblem)
