@@ -995,10 +995,12 @@ struct ApprovalRow: View {
     @ViewBuilder
     private func codexResolvedFooter(_ resolution: CodexResolution) -> some View {
         CCAdaptiveStack(horizontalSpacing: CC.space.sm, verticalSpacing: CC.space.xs) {
-            Text(CodexProse.resolution(resolution).title)
-                .ccType(CC.type.reading)
-                .foregroundStyle(CC.text.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if resolution != .cleared(cause: .turnAborted) {
+                Text(CodexProse.resolution(resolution).title)
+                    .ccType(CC.type.reading)
+                    .foregroundStyle(CC.text.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             CCAdaptiveSpacer(minLength: CC.space.xs)
             CCButton("View", variant: .ghost, size: .sm, action: onOpen)
         }
@@ -1032,6 +1034,7 @@ struct ApprovalRow: View {
     static func codexHeader(for resolution: CodexResolution) -> String {
         switch resolution {
         case .answered: return "RESOLVED"
+        case .cleared(.turnAborted): return "UNANSWERED"
         case .cleared, .timeout: return "RETIRED"
         case .unknown, .unrecognisedStatus: return "UNCONFIRMED"
         }
@@ -1083,6 +1086,7 @@ struct ApprovalRow: View {
             return Self.resolvedAccessibilityLabel(for: outcome, call: spokenCall)
         }
         if let resolution = approval.codexResolution {
+            if resolution == .cleared(cause: .turnAborted) { return "Unanswered. \(spokenCall)." }
             let banner = CodexProse.resolution(resolution)
             return "\(banner.oneLine) \(spokenCall)."
         }

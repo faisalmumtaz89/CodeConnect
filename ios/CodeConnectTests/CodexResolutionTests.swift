@@ -131,7 +131,7 @@ final class CodexResolutionTests: XCTestCase {
         // and the row says which kind of ending it was. It was two sweeps of the
         // same eight bodies through the same builder, in two files.
         for (body, header) in zip(
-            bodies, ["RESOLVED", "RESOLVED", "RETIRED", "RETIRED", "RETIRED", "RETIRED",
+            bodies, ["RESOLVED", "RESOLVED", "UNANSWERED", "RETIRED", "RETIRED", "RETIRED",
                      "RETIRED", "UNCONFIRMED"])
         {
             let timeline = TimelineBuilder.build([
