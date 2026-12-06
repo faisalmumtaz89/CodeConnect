@@ -17,12 +17,19 @@ final class AccountLoginTests: XCTestCase {
         try receive(#"{"type":"account_login_started","request_id":"\#(id)","link":"https://example.test/login","needs_code":true,"hint":"Paste the code."}"#)
         var events = login.events.makeAsyncIterator()
         guard case .started(_, true, _, nil) = try await events.next() else { return XCTFail("missing link") }
-        try await connection.submitAccountLoginCode("test", requestID: id)
+        try await connection.submitAccountLoginCode("first", requestID: id)
+        try receive(#"{"type":"account_login_started","request_id":"\#(id)","link":"https://example.test/login","needs_code":true,"hint":"This URL belongs to another sign-in."}"#)
+        guard case let .started(link, true, hint, nil) = try await events.next() else {
+            return XCTFail("missing retry prompt")
+        }
+        XCTAssertEqual(link.absoluteString, "https://example.test/login")
+        XCTAssertEqual(hint, "This URL belongs to another sign-in.")
+        try await connection.submitAccountLoginCode("corrected", requestID: id)
         try receive(#"{"type":"accounts","request_id":"\#(id)","signed_in_account_id":"new","accounts":[{"id":"new","agent":"antigravity","label":"","email":"user@example.test","signed_in":true,"provider_id":"subject"}],"active":[]}"#)
         guard case .finished("new", _) = try await events.next() else { return XCTFail("missing row") }
         let end = try await events.next()
         XCTAssertNil(end)
-        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(sent.count, 3)
     }
 
     @MainActor

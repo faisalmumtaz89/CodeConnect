@@ -1015,12 +1015,8 @@ pub enum ServerMessage {
         request_id: String,
         folders: Vec<FolderAnswer>,
     },
-    /// Every account, oldest first, and the one each agent's starts use. The answer to
-    /// [`ClientMessage::ListAccounts`], [`ClientMessage::AddAccount`], [`ClientMessage::ActivateAccount`],
-    /// [`ClientMessage::SignInAccount`] and [`ClientMessage::RemoveAccount`] once the request's change is made, naming
-    /// its `request_id`; and pushed, with no `request_id`, to every paired device whenever the list changes (an
-    /// account added, chosen or removed from any device, a sign-in started or ended). A reader keeps the latest. An
-    /// agent missing from `active` has no selected account.
+    /// Sent to the connection that started this login. If a pasted response fails local
+    /// validation, the same request and link are sent again with the reason in `hint`.
     AccountLoginStarted {
         request_id: String,
         link: crate::secret::Redacted,
@@ -1029,6 +1025,12 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         user_code: Option<crate::secret::Redacted>,
     },
+    /// Every account, oldest first, and the one each agent's starts use. The answer to
+    /// [`ClientMessage::ListAccounts`], [`ClientMessage::AddAccount`], [`ClientMessage::ActivateAccount`],
+    /// [`ClientMessage::SignInAccount`] and [`ClientMessage::RemoveAccount`] once the request's change is made, naming
+    /// its `request_id`; and pushed, with no `request_id`, to every paired device whenever the list changes (an
+    /// account added, chosen or removed from any device, a sign-in started or ended). A reader keeps the latest. An
+    /// agent missing from `active` has no selected account.
     Accounts {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         signed_in_account_id: Option<String>,

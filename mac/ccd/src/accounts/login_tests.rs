@@ -1113,7 +1113,7 @@ async fn antigravity_waits_for_the_browser_even_when_models_are_available() {
 if [ "$1 $2" = "acp --login" ]; then
     [ "$4" = "$GEMINI_HOME" ] && [ "$AGY_ACP_FORCE_FILE_STORAGE" = 1 ] && [ -n "$SSH_CONNECTION" ] || exit 1
     echo 'https://accounts.google.com/o/oauth2/auth?response_type=code&state=test&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback'
-    read -r answer || exit 1
+    read -r answer && [ "$answer" = "fixture-code" ] || exit 1
     exit 0
 fi
 echo '{"models":[{"id":"available"}]}'
@@ -1148,6 +1148,14 @@ echo '{"models":[{"id":"available"}]}'
                 needs_code: true,
                 ..
             }
+        ));
+        assert!(test.store.accounts().unwrap().is_empty());
+        input.submit("https://antigravity.google/oauth-callback?code=x&state=WRONG".into());
+        let retry = events.recv().await.expect("correctable paste");
+        assert!(matches!(
+            retry,
+            ServerMessage::AccountLoginStarted { request_id, needs_code: true, hint, .. }
+                if request_id == "a" && hint == "This URL belongs to another sign-in."
         ));
         assert!(test.store.accounts().unwrap().is_empty());
         input.submit("fixture-code".into());
