@@ -935,7 +935,7 @@ private struct AgentSignInGroup: View {
 
 /// One agent's accounts on this Mac, as design A draws them (decision 307): its Default, then the accounts added,
 /// each by the email its agent signs in as and its plan beneath; the share used of each window the agent names, in
-/// columns captioned on the group's title line; the row in use marked by a check at its leading edge; a click on
+/// columns captioned on the group's title line; the row in use marked beside its name; a click on
 /// another uses it. "…" on hover (and a right-click) holds Sign In Again on a signed-out row and Remove on an added
 /// one. "Add Account" is the group's quiet last row: it adds an account and starts its sign-in in the browser at once,
 /// no name asked (the row reads its email once signed in). Under the group, a switch in progress in words. An agent with
@@ -1049,7 +1049,7 @@ struct AgentAccounts: View {
 
 /// One account's row, the whole of it the choice: the email (else its name) and its plan, "Signed out" in amber, or
 /// its quiet note beneath; the Default titled "Default", its email · plan beneath; its figures under the group's columns, right-aligned, an empty cell where it names no such
-/// window. In use: the Settings selection fill and a leading check; a sign-in waiting on the browser: a spinner there.
+/// window. In use: the Settings selection fill and an Active mark beside the name; a sign-in waiting on the browser: a spinner there.
 /// Under the pointer: a choosable row takes the hover fill and pointing hand, and a row with acts shows a "…" at the
 /// trailing edge opening the window's row menu (`RowMenu`), as a run's does (`RunMore`); a right-click on the row opens
 /// the same menu at the pointer. The "…" stands over the row's button, never inside it, so a click anywhere on it never
@@ -1120,10 +1120,6 @@ private struct AccountRow: View {
                     Color.clear
                     if signingIn {
                         ProgressView().controlSize(.mini)
-                    } else if inUse {
-                        Image(systemName: "checkmark").font(.system(size: Theme.size(12), weight: .semibold)).foregroundStyle(Theme.text)
-                            .accessibilityLabel("In use")
-                            .accessibilityIdentifier("\(rowID).inUse")
                     }
                 }
                 .frame(width: Self.lead, height: Theme.size(16))
@@ -1137,9 +1133,11 @@ private struct AccountRow: View {
                     }
                     .hidden()
                     VStack(alignment: .leading, spacing: Theme.size(3)) {
-                        Text(id == nil ? label : facts?.email ?? label).font(Theme.ui(13)).foregroundStyle(Theme.text)
-                            .fadingLine(start: true)
-                            .accessibilityIdentifier("\(rowID).email")
+                        SettingsItemName(active: model.accountBook?.showsActive(id, for: agent, signedOut: signedOut) == true) {
+                            Text(id == nil ? label : facts?.email ?? label).font(Theme.ui(13)).foregroundStyle(Theme.text)
+                                .fadingLine(start: true)
+                        }
+                        .accessibilityIdentifier("\(rowID).email")
                         if !secondLine.isEmpty {
                             Text(secondLine).font(Theme.ui(13)).foregroundStyle(signedOut ? Theme.amber : Theme.text3)
                                 .fadingLine()
@@ -1383,12 +1381,9 @@ private struct AccountChoice: Hashable {
     var key: String { "settings.accounts.\(agent.rawValue).\(id ?? "default")" }
 }
 
-private struct AccountActiveMark: View {
-    var body: some View {
-        HStack(spacing: Theme.size(3)) {
-            Image(systemName: "checkmark").resizable().scaledToFit().frame(width: Theme.size(11), height: Theme.size(11))
-            Text("Active").font(Theme.ui(11, .medium))
-        }.foregroundStyle(Theme.text2).fixedSize()
+private extension AccountBook {
+    func showsActive(_ id: String?, for agent: StartAgent, signedOut: Bool) -> Bool {
+        !signedOut && !placement(for: agent).spread && activeID(for: agent) == id
     }
 }
 
@@ -1492,24 +1487,23 @@ struct AccountInspectorPage: View {
                 let managed = model.keepsAccounts(for: agent)
                 let sub = [choice.id == nil ? facts?.email : nil, facts?.plan].compactMap { $0 }.joined(separator: " · ")
                 HStack(spacing: Theme.size(8)) {
-                    if managed {
-                        Canvas { context, size in
-                            for x in [size.width / 2 - 2, size.width / 2 + 2] {
-                                for y in [size.height / 2 - 4, size.height / 2, size.height / 2 + 4] {
-                                    context.fill(Path(ellipseIn: CGRect(x: x - 0.7, y: y - 0.7, width: 1.4, height: 1.4)), with: .foreground)
-                                }
-                            }
-                        }.frame(height: Theme.size(22))
-                            .foregroundStyle(Theme.text3).frame(width: Theme.size(14))
-                            .draggable(choice.key)
-                    }
                     Button { selection = choice } label: {
-                        HStack(spacing: Theme.size(5)) {
+                        HStack(spacing: Theme.size(8)) {
+                            if managed {
+                                Canvas { context, size in
+                                    for x in [size.width / 2 - 2, size.width / 2 + 2] {
+                                        for y in [size.height / 2 - 4, size.height / 2, size.height / 2 + 4] {
+                                            context.fill(Path(ellipseIn: CGRect(x: x - 0.7, y: y - 0.7, width: 1.4, height: 1.4)), with: .foreground)
+                                        }
+                                    }
+                                }.frame(height: Theme.size(22))
+                                    .foregroundStyle(Theme.text3).frame(width: Theme.size(14))
+                                    .draggable(choice.key)
+                            }
                             VStack(alignment: .leading, spacing: Theme.size(3)) {
-                                HStack(spacing: Theme.size(8)) {
+                                SettingsItemName(active: managed && book.showsActive(choice.id, for: agent, signedOut: signedOut)) {
                                     Text(account?.email ?? facts.flatMap { choice.id == nil ? nil : $0.email } ?? account?.label ?? "Default")
                                         .font(Theme.ui(13)).fadingLine()
-                                    if managed && book.activeID(for: agent) == choice.id { AccountActiveMark() }
                                 }
                                 HStack(spacing: Theme.size(3)) {
                                     Text(sub.isEmpty && !managed ? agent.signInLine ?? "" : sub + (signedOut && !sub.isEmpty ? " ·" : ""))
@@ -1522,7 +1516,9 @@ struct AccountInspectorPage: View {
                                 Text("\(window.usedPercent)% \(AccountSwitchWords.caption(minutes: window.windowMinutes).lowercased())")
                                     .foregroundStyle(usageColor(window.usedPercent))
                             } else if managed && !signedOut { Text("Usage unavailable · uses your order").foregroundStyle(Theme.text3).fadingLine() }
-                        }.font(Theme.ui(11.5)).contentShape(Rectangle())
+                        }.font(Theme.ui(11.5))
+                        .padding(.horizontal, Theme.size(7)).frame(minHeight: Theme.size(52))
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.hover(radius: Theme.size(6), id: choice.key))
                     .accessibilityIdentifier(choice.key)
@@ -1538,7 +1534,6 @@ struct AccountInspectorPage: View {
                         .accessibilityIdentifier(choice.key + ".reconnect")
                     }
                 }
-                .padding(.horizontal, Theme.size(7)).frame(minHeight: Theme.size(52))
                 .background(selected == choice ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(6)))
                 .modifier(AccountMenu(model: model, book: book, choice: choice, inRow: true))
                 .dropDestination(for: String.self) { keys, _ in
@@ -1593,9 +1588,8 @@ struct AccountInspector: View {
                         .background(Theme.hover, in: RoundedRectangle(cornerRadius: Theme.size(8)))
                     VStack(alignment: .leading, spacing: 0) {
                         Text(agent.displayName).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).frame(height: Theme.size(16))
-                        HStack(spacing: Theme.size(8)) {
+                        SettingsItemName(active: managed && book.showsActive(id, for: agent, signedOut: signedOut)) {
                             Text(title).font(Theme.ui(14, .medium)).fadingLine().frame(height: Theme.size(20))
-                            if managed && book.activeID(for: agent) == id { AccountActiveMark() }
                         }
                     }
                     Spacer(minLength: 0)
