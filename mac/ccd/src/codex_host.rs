@@ -12419,6 +12419,7 @@ mod tests {
         rig.daemon.account_facts.read(
             &key,
             Some(protocol::ws::AccountFacts {
+                provider_id: None,
                 limits_available: None,
                 email: Some("default@example.test".into()),
                 plan: Some("plus".into()),

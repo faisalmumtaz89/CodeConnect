@@ -2,13 +2,11 @@ use super::*;
 use crate::store::Store;
 use anyhow::{anyhow, ensure, Context, Result};
 use protocol::ws::{AccountFacts, ClientMessage, ServerMessage};
-use std::ffi::OsStr;
 
 fn identity(
     agent: &str,
     home: Option<&AccountEnv>,
     facts: &AccountFacts,
-    env: &HashMap<OsString, OsString>,
 ) -> Option<(String, String)> {
     let email = facts.email.as_deref()?.trim();
     if email.is_empty() {
@@ -21,35 +19,14 @@ fn identity(
             }
             email.to_ascii_lowercase()
         }
-        "claude" => {
-            let file = match home {
-                Some(home) => home.folder().join(".claude.json"),
-                None => match env.get(OsStr::new("CLAUDE_CONFIG_DIR")) {
-                    Some(dir) => Path::new(dir).join(".claude.json"),
-                    None => Path::new(env.get(OsStr::new("HOME"))?).join(".claude.json"),
-                },
-            };
-            let cache: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-            let person = &cache["oauthAccount"];
-            if !person["emailAddress"].as_str()?.eq_ignore_ascii_case(email) {
-                return None;
-            }
-            person["accountUuid"].as_str()?.trim().to_string()
-        }
+        "claude" => facts.provider_id.clone()?,
         _ => return None,
     };
     (!id.is_empty()).then(|| (id, email.to_string()))
 }
 
-pub(crate) fn bind_verified(
-    store: &Store,
-    row: &Account,
-    home: &AccountEnv,
-    facts: &AccountFacts,
-    env: &HashMap<OsString, OsString>,
-) {
-    if let Some((id, email)) = identity(&row.agent, Some(home), facts, env) {
+pub(crate) fn bind_verified(store: &Store, row: &Account, home: &AccountEnv, facts: &AccountFacts) {
+    if let Some((id, email)) = identity(&row.agent, Some(home), facts) {
         if let Err(err) = store.bind_account(row, &id, &email) {
             crate::log_error!("could not keep the account identity: {err}");
         }
@@ -291,7 +268,7 @@ async fn verify_login(
             let home =
                 AccountEnv::for_account(&root, existing)?.context("unknown account agent")?;
             if let Some(status) = facts(agent, Some(&home), program, env).await {
-                bind_verified(store, existing, &home, &status, env);
+                bind_verified(store, existing, &home, &status);
             }
         }
     }
@@ -354,12 +331,12 @@ async fn verify_login(
         let status = facts(agent, Some(&home), program, env)
             .await
             .context("The agent could not verify this sign-in.")?;
-        let (id, email) = identity(agent, Some(&home), &status, env)
+        let (id, email) = identity(agent, Some(&home), &status)
             .context("The agent could not verify this account's identity.")?;
         if let Some(old) = old {
             ensure!(old.provider_id.as_ref() == Some(&id), "Your browser signed in as {email}, not {}. Switch accounts in your browser and try again.", old.email.as_deref().unwrap_or(&old.label));
         } else if let Some(default) = facts(agent, None, program, env).await {
-            let duplicate = identity(agent, None, &default, env).map_or_else(
+            let duplicate = identity(agent, None, &default).map_or_else(
                 || {
                     default
                         .email

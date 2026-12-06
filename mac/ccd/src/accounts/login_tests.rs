@@ -29,11 +29,16 @@ case "$2" in
     [ -f "$here/hang" ] && sleep 60
     read -r id email < "$here/browser"
     mkdir -p "$(dirname "$item")"
-    echo "$email" > "$item"
+    echo "$id $email" > "$item"
     printf '{"oauthAccount":{"accountUuid":"%s","emailAddress":"%s"}}' "$id" "$email" > "$CLAUDE_CONFIG_DIR/.claude.json"
     ;;
   status)
-    if [ -f "$item" ]; then printf '{"loggedIn":true,"email":"%s"}\n' "$(cat "$item")"
+    if [ -f "$item" ]; then
+      read -r id email < "$item"
+      if [ -n "$CLAUDE_CONFIG_DIR" ] && [ ! -e "$CLAUDE_CONFIG_DIR/.claude.json" ]; then
+        printf '{"oauthAccount":{"accountUuid":"%s","emailAddress":"%s"}}' "$id" "$email" > "$CLAUDE_CONFIG_DIR/.claude.json"
+      fi
+      printf '{"loggedIn":true,"email":"%s"}\n' "$email"
     else echo '{"loggedIn":false}'; exit 1; fi
     ;;
   logout) rm -f "$item" ;;
@@ -235,7 +240,11 @@ async fn default_and_named_accounts_cannot_add_the_same_person() {
     let _env = crate::ProcessEnvRead::take();
     let test = Login::new();
     std::fs::create_dir(test.dir.join("keychain")).unwrap();
-    std::fs::write(test.dir.join("keychain/default"), "default@example.test").unwrap();
+    std::fs::write(
+        test.dir.join("keychain/default"),
+        "one default@example.test",
+    )
+    .unwrap();
     std::fs::write(
         test.dir.join(".claude.json"),
         r#"{"oauthAccount":{"emailAddress":"default@example.test","accountUuid":"one"}}"#,
@@ -749,4 +758,25 @@ async fn named_claude_shares_only_portable_settings_and_project_decisions() {
     home.prepare_claude(&t.env).await.unwrap();
     assert!(read().get("mcpServers").is_none());
     assert_eq!(read()["projects"]["/work"], serde_json::json!({"visits":7}));
+}
+
+#[tokio::test]
+async fn default_facts_verify_the_grant_without_writing_the_terminal_profile() {
+    let t = Login::new();
+    let profile = t.dir.join(".claude.json");
+    let poisoned =
+        r#"{"oauthAccount":{"accountUuid":"wrong","emailAddress":"wrong@example.test"}}"#;
+    std::fs::write(&profile, poisoned).unwrap();
+    std::fs::write(&t.claude,r#"#!/bin/sh
+set -eu
+if [ -e "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" ]; then
+  echo '{"loggedIn":true,"email":"wrong@example.test"}'
+else
+  printf '%s' '{"oauthAccount":{"accountUuid":"right","emailAddress":"right@example.test"}}' > "$CLAUDE_CONFIG_DIR/.claude.json"
+  echo '{"loggedIn":true,"email":"right@example.test"}'
+fi
+"#).unwrap();
+    let result = read_claude_facts(&t.env, None, &t.claude).await.unwrap();
+    assert_eq!(result.email.as_deref(), Some("right@example.test"));
+    assert_eq!(std::fs::read_to_string(profile).unwrap(), poisoned);
 }

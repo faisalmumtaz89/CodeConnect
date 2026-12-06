@@ -805,6 +805,7 @@ pub(crate) fn keep_antigravity(facts: &Facts, said: Option<(bool, Option<String>
     facts.read(
         &key,
         signed_in.then(|| protocol::ws::AccountFacts {
+            provider_id: None,
             email: None,
             plan,
             windows: Vec::new(),
@@ -842,7 +843,8 @@ pub(crate) async fn read_claude_facts(
     account: Option<&AccountEnv>,
     claude: &Path,
 ) -> Option<protocol::ws::AccountFacts> {
-    let mut command = crate::start_session::account_command(
+    let probe = profile::Probe::new().ok()?;
+    let mut command = probe.command(
         environment,
         account,
         &[
@@ -850,8 +852,7 @@ pub(crate) async fn read_claude_facts(
             std::ffi::OsStr::new("auth"),
             std::ffi::OsStr::new("status"),
         ],
-    )
-    .await;
+    );
     command
         .current_dir(protocol::home_dir())
         .stdin(std::process::Stdio::null())
@@ -862,9 +863,11 @@ pub(crate) async fn read_claude_facts(
     if !output.status.success() || status["loggedIn"] != true {
         return None;
     }
+    let (provider_id, email) = probe.person(&status).unzip();
     Some(protocol::ws::AccountFacts {
+        provider_id,
         limits_available: None,
-        email: status["email"].as_str().map(str::to_string),
+        email,
         plan: status["subscriptionType"].as_str().map(str::to_string),
         windows: Vec::new(),
         read_at: protocol::time::now_rfc3339(),
@@ -881,16 +884,20 @@ pub(crate) async fn read_claude_usage(
     claude: &Path,
     host: &Path,
 ) -> Option<(bool, Option<String>, Vec<protocol::ws::UsageWindow>)> {
-    let mut command = crate::start_session::account_command(
-        environment,
-        account,
-        &[
-            host.as_os_str(),
-            std::ffi::OsStr::new("--usage"),
-            claude.as_os_str(),
-        ],
-    )
-    .await;
+    let args = [
+        host.as_os_str(),
+        std::ffi::OsStr::new("--usage"),
+        claude.as_os_str(),
+    ];
+    let probe = if account.is_none() {
+        Some(profile::Probe::new().ok()?)
+    } else {
+        None
+    };
+    let mut command = match &probe {
+        Some(probe) => probe.command(environment, None, &args),
+        None => crate::start_session::account_command(environment, account, &args).await,
+    };
     command
         .current_dir(protocol::home_dir())
         .stdin(std::process::Stdio::null())
@@ -995,6 +1002,7 @@ pub(crate) async fn read_facts(
             }
         }
         Some(protocol::ws::AccountFacts {
+            provider_id: None,
             limits_available: None,
             email: account_read["account"]["email"]
                 .as_str()
@@ -1930,7 +1938,7 @@ pub(crate) mod tests {
             &path,
             "#!/bin/sh\nhere=$(dirname \"$0\")\nn=$(basename \"${CLAUDE_SECURESTORAGE_CONFIG_DIR:-default}\")\n\
              if [ \"$1\" = auth ] && [ \"$2\" = login ]; then if [ -n \"$CLAUDE_CONFIG_DIR\" ]; then printf '{\"oauthAccount\":{\"accountUuid\":\"%s\",\"emailAddress\":\"%s@example.test\"}}' \"$n\" \"$n\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"; else echo \"$n@example.test\" > \"$here/shared-identity\"; echo \"$n\" >> \"$here/shared\"; fi; : > \"$here/item-$n\"; echo 'Login successful'; exit 0; fi\n\
-             if [ \"$1\" = auth ] && [ \"$2\" = status ]; then if [ -n \"$CLAUDE_CONFIG_DIR\" ]; then e=\"$n@example.test\"; else e=$(cat \"$here/shared-identity\" 2>/dev/null || echo default@example.test); fi; if [ -e \"$here/item-$n\" ]; then printf '{\\n  \"loggedIn\": true,\\n  \"authMethod\": \"claude.ai\",\\n  \"apiProvider\": \"firstParty\",\\n  \"email\": \"%s\",\\n  \"orgId\": \"org-made-up\",\\n  \"orgName\": \"Made Up Org\",\\n  \"planTier\": \"made-up-tier\",\\n  \"subscriptionType\": \"max\",\\n  \"storedClaudeAiLogin\": true,\\n  \"loginExpiresAt\": \"2026-12-01T00:00:00Z\",\\n  \"consoleProfileSignInOffered\": false,\\n  \"analyticsDisabled\": false,\\n  \"projectsDirectory\": \"/p\",\\n  \"configDirectory\": \"%s\"\\n}\\n' \"$e\" \"${CLAUDE_CONFIG_DIR:-}\"; exit 0; fi; printf '{\\n  \"loggedIn\": false,\\n  \"authMethod\": \"none\",\\n  \"apiProvider\": \"firstParty\",\\n  \"loginExpiresAt\": null,\\n  \"consoleProfileSignInOffered\": true,\\n  \"analyticsDisabled\": false,\\n  \"projectsDirectory\": \"/p\",\\n  \"configDirectory\": \"%s\"\\n}\\n' \"${CLAUDE_CONFIG_DIR:-}\"; exit 1; fi\n\
+             if [ \"$1\" = auth ] && [ \"$2\" = status ]; then if [ -n \"$CLAUDE_CONFIG_DIR\" ]; then e=\"$n@example.test\"; else e=$(cat \"$here/shared-identity\" 2>/dev/null || echo default@example.test); fi; if [ -e \"$here/item-$n\" ]; then if [ -n \"$CLAUDE_CONFIG_DIR\" ] && [ ! -f \"$CLAUDE_CONFIG_DIR/.claude.json\" ]; then printf '{\"oauthAccount\":{\"accountUuid\":\"%s\",\"emailAddress\":\"%s\"}}' \"$n\" \"$e\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"; fi; printf '{\\n  \"loggedIn\": true,\\n  \"authMethod\": \"claude.ai\",\\n  \"apiProvider\": \"firstParty\",\\n  \"email\": \"%s\",\\n  \"orgId\": \"org-made-up\",\\n  \"orgName\": \"Made Up Org\",\\n  \"planTier\": \"made-up-tier\",\\n  \"subscriptionType\": \"max\",\\n  \"storedClaudeAiLogin\": true,\\n  \"loginExpiresAt\": \"2026-12-01T00:00:00Z\",\\n  \"consoleProfileSignInOffered\": false,\\n  \"analyticsDisabled\": false,\\n  \"projectsDirectory\": \"/p\",\\n  \"configDirectory\": \"%s\"\\n}\\n' \"$e\" \"${CLAUDE_CONFIG_DIR:-}\"; exit 0; fi; printf '{\\n  \"loggedIn\": false,\\n  \"authMethod\": \"none\",\\n  \"apiProvider\": \"firstParty\",\\n  \"loginExpiresAt\": null,\\n  \"consoleProfileSignInOffered\": true,\\n  \"analyticsDisabled\": false,\\n  \"projectsDirectory\": \"/p\",\\n  \"configDirectory\": \"%s\"\\n}\\n' \"${CLAUDE_CONFIG_DIR:-}\"; exit 1; fi\n\
              if [ \"$1\" = auth ] && [ \"$2\" = logout ]; then rm -f \"$here/item-$n\"; exit 0; fi\nexit 2\n",
         )
         .unwrap();
@@ -2330,7 +2338,7 @@ pub(crate) mod tests {
         kept.as_object_mut().unwrap().remove("read_at");
         assert_eq!(
             kept,
-            serde_json::json!({"email": format!("{}@example.test", a.id), "plan": "max"})
+            serde_json::json!({"provider_id": a.id, "email": format!("{}@example.test", a.id), "plan": "max"})
         );
         std::fs::write(root.join("item-default"), "").unwrap();
         let default = super::read_claude_facts(&environment, None, &claude).await;
@@ -3116,6 +3124,7 @@ done
             facts.read(
                 &key,
                 (signed_in == Some(true)).then(|| protocol::ws::AccountFacts {
+                    provider_id: None,
                     email: None,
                     plan: plan.map(str::to_string),
                     windows: if plan == Some("Google AI Ultra") {
@@ -3143,6 +3152,7 @@ done
                 .unwrap());
             let facts = super::Facts::default();
             let read = |plan: &str, windows| protocol::ws::AccountFacts {
+                provider_id: None,
                 email: None,
                 plan: Some(plan.into()),
                 windows,

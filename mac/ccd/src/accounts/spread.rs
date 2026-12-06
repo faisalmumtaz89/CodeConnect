@@ -947,6 +947,7 @@ mod tests {
         use protocol::acp::AcpProvider;
         let facts = Facts::default();
         let reading = protocol::ws::AccountFacts {
+            provider_id: None,
             email: None,
             plan: None,
             limits_available: None,

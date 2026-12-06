@@ -1351,6 +1351,9 @@ pub struct AgentAccount {
 /// logged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountFacts {
+    /// The provider identity verified from the current Claude credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
     /// The address it is signed in as.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
@@ -4655,6 +4658,7 @@ mod tests {
         // What the agent says of an account, and of its Default, made-up values in the agent's shapes: each window
         // the agent names, an unnamed one absent.
         let facts = AccountFacts {
+            provider_id: None,
             limits_available: None,
             email: Some("work@example.test".into()),
             plan: Some("plus".into()),
@@ -4681,6 +4685,7 @@ mod tests {
             defaults: vec![DefaultAccount {
                 agent: crate::agent::AgentKind::Codex,
                 facts: AccountFacts {
+                    provider_id: None,
                     windows: Vec::new(),
                     ..facts
                 },

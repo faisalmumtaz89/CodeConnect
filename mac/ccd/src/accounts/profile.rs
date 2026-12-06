@@ -196,3 +196,55 @@ pub(super) fn share(slot: &Path, dir: &Path, profile: &Path) -> io::Result<()> {
     let _ = fs::remove_file(temp);
     result.and(fs::remove_dir(lock))
 }
+
+/// A status read starts with no cached person, using the caller's original credential selector.
+pub(super) struct Probe(std::path::PathBuf);
+
+impl Probe {
+    pub(super) fn new() -> io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let path = std::env::temp_dir().join(format!(
+            "cc-profile-{}",
+            protocol::uid::new().map_err(io::Error::other)?
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+
+    pub(super) fn command(
+        &self,
+        env: &std::collections::HashMap<std::ffi::OsString, std::ffi::OsString>,
+        account: Option<&super::AccountEnv>,
+        args: &[&std::ffi::OsStr],
+    ) -> tokio::process::Command {
+        use std::ffi::OsStr;
+        let mut wrapped = vec![
+            OsStr::new("/bin/sh"),
+            OsStr::new("-c"),
+            OsStr::new(
+                r#"export CLAUDE_SECURESTORAGE_CONFIG_DIR="${CLAUDE_SECURESTORAGE_CONFIG_DIR-${CLAUDE_CONFIG_DIR-}}" CLAUDE_CONFIG_DIR="$1"; shift; exec "$@""#,
+            ),
+            OsStr::new("claude-status"),
+            self.0.as_os_str(),
+        ];
+        wrapped.extend_from_slice(args);
+        crate::start_session::agent_command(env, account, &wrapped)
+    }
+
+    pub(super) fn person(&self, status: &Value) -> Option<(String, String)> {
+        let config = object(&self.0.join(".claude.json")).ok()?;
+        let profile = config.get("oauthAccount")?;
+        let email = profile["emailAddress"].as_str()?.trim();
+        let id = profile["accountUuid"].as_str()?.trim();
+        (!id.is_empty()
+            && !email.is_empty()
+            && email.eq_ignore_ascii_case(status["email"].as_str()?))
+        .then(|| (id.into(), email.into()))
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}

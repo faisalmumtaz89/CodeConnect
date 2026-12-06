@@ -568,7 +568,7 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                 if let (Some(row), Some(home), Some(facts)) =
                     (account, home.as_ref(), facts.as_ref())
                 {
-                    crate::accounts::bind_verified(&daemon.store, row, home, facts, environment);
+                    crate::accounts::bind_verified(&daemon.store, row, home, facts);
                 }
                 daemon.account_facts.read(key, facts);
             }
@@ -2956,6 +2956,7 @@ async fn ask(
 /// exactly as agy gives it (none when agy names none); signed out or not known, nothing.
 pub(crate) fn agy_default_facts(offer: &Offer) -> Option<protocol::ws::AccountFacts> {
     (offer.signed_in == Some(true)).then(|| protocol::ws::AccountFacts {
+        provider_id: None,
         email: None,
         plan: offer.tier.clone(),
         windows: Vec::new(),
@@ -4062,6 +4063,7 @@ mod tests {
             facts.read(
                 &work.id,
                 Some(AccountFacts {
+                    provider_id: None,
                     windows: vec![UsageWindow {
                         used_percent: 100,
                         window_minutes: 300,
@@ -4135,6 +4137,7 @@ mod tests {
             rig.daemon.account_facts.read(
                 key,
                 Some(AccountFacts {
+                    provider_id: None,
                     windows: [(300, short), (10080, week)]
                         .into_iter()
                         .map(|(window_minutes, used_percent)| UsageWindow {

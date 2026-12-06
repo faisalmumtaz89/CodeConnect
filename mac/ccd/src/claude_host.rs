@@ -5411,6 +5411,7 @@ mod tests {
         rig.daemon.account_facts.read(
             &b.id,
             Some(protocol::ws::AccountFacts {
+                provider_id: None,
                 email: None,
                 plan: Some("Google AI Pro".into()),
                 windows: Vec::new(),
@@ -17536,6 +17537,7 @@ mod tests {
             rig.daemon.account_facts.read(
                 &account.id,
                 Some(protocol::ws::AccountFacts {
+                    provider_id: None,
                     limits_available: None,
                     email: Some(format!("{}@example.test", account.label.to_lowercase())),
                     plan: Some("max".into()),
