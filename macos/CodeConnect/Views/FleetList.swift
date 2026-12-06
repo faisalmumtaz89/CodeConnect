@@ -1582,7 +1582,7 @@ struct FleetLine: View {
                     Image(os == "linux" ? .sidebarServer : .sidebarMac)
                         .resizable().frame(width: Theme.size(10), height: Theme.size(10))
                         .accessibilityHidden(true)
-                    Text(SessionList.everydayName(row.machineName ?? ""))
+                    Text(SessionList.everydayName(row.machineName ?? "Unknown computer"))
                 }
             }
             if offline { Text(RunListWords.offline).fixedSize() }

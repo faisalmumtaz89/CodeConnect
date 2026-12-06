@@ -5,7 +5,7 @@ public enum RunList {
     /// How many sessions `computer` has, or every computer when nil, that have not ended (one stopped at its usage
     /// limit has not): its count in the head's menu.
     public static func activeCount(_ rows: [FleetRow], on computer: String?) -> Int {
-        rows.count { (computer == nil || $0.machineID == computer) && ($0.status != .ended || $0.summary.atLimit) }
+        rows.count { (computer == nil || ($0.machineID ?? "") == computer) && ($0.status != .ended || $0.summary.atLimit) }
     }
 }
 
