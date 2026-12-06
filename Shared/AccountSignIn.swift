@@ -80,13 +80,19 @@ final class AccountSignIn {
                     case .finished(let id, let book):
                         input = ""
                         requestID = nil
-                        waiter = nil
                         guard let account = book.accounts(for: agent).first(where: { $0.id == id }),
                               let email = account.email, !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                               row == nil || row?.id == id else {
+                            waiter = nil
                             refuse("The computer could not verify the account.")
                             return
                         }
+                        if model.accountBook?.accounts.first(where: { $0.id == id }) != account {
+                            phase = .verifying
+                            await model.loadAccounts()
+                        }
+                        guard !Task.isCancelled else { return }
+                        waiter = nil
                         finished(account)
                         return
                     }

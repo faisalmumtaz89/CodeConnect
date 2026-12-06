@@ -12,6 +12,7 @@ final class AccountSignInTests: XCTestCase {
         var sent: [ClientMessage] = []
         var finished = false
         var added: AgentAccount?
+        var serverBook: AccountBook?
 
         init(minor: UInt32 = 84) {
             #if os(macOS)
@@ -20,14 +21,22 @@ final class AccountSignInTests: XCTestCase {
             model = AppModel()
             model.connection.simulateConnectedForTesting()
             model.connection.simulateCapabilitiesForTesting(Capabilities(extra: ["accounts": .bool(true)]), minor: minor)
-            model.connection.sendStub = { [weak self] in self?.sent.append($0) }
+            model.connection.sendStub = { [weak self] message in
+                self?.sent.append(message)
+                if case .listAccounts(let id) = message, let book = self?.serverBook {
+                    self?.model.connection.injectForTesting(.accounts(requestID: id, book: book))
+                }
+            }
         }
 
         func begin(_ signIn: AccountSignIn) {
             signIn.begin { self.finished = true; self.added = $0 }
         }
 
-        func receive(_ frame: ServerMessage) { model.connection.injectForTesting(frame) }
+        func receive(_ frame: ServerMessage) {
+            if case .accounts(_, let book) = frame { serverBook = book }
+            model.connection.injectForTesting(frame)
+        }
 
         var id: String? {
             for message in sent {
@@ -75,6 +84,40 @@ final class AccountSignInTests: XCTestCase {
         form.cancel()
         await Task.yield()
         XCTAssertEqual(host.sent.count, 1)
+    }
+
+    func testFinalBeforeBroadcastShowsTheVerifiedEmailBeforeTheSheetCloses() async throws {
+        let host = Host()
+        host.receive(.accounts(requestID: nil, book: AccountBook(accounts: [], active: [])))
+        let form = AccountSignIn(model: host.model, agent: .claude, row: nil)
+        var visibleAtClose: String?
+        form.begin { account in
+            visibleAtClose = host.model.accountBook?.accounts.first(where: { $0.id == account?.id })?.displayName
+            host.finished = true
+        }
+        let id = try XCTUnwrap(host.id)
+        host.receive(.accounts(requestID: id, book: try book(.claude)))
+        try await wait { host.finished }
+        XCTAssertEqual(visibleAtClose, "person@example.test")
+    }
+
+    func testDismissingWhileTheCommittedBookLoadsDoesNotFinishANewerSheet() async throws {
+        let host = Host()
+        let form = AccountSignIn(model: host.model, agent: .claude, row: nil)
+        host.model.connection.sendStub = { [weak host] in host?.sent.append($0) }
+        host.begin(form)
+        let login = try XCTUnwrap(host.id)
+        let verified = try book(.claude)
+        host.receive(.accounts(requestID: login, book: verified))
+        try await wait { host.sent.count == 2 }
+        guard case .listAccounts(let listing) = host.sent.last else { return XCTFail("Expected an accounts read") }
+        form.cancel()
+        host.receive(.accounts(requestID: listing, book: verified))
+        host.receive(.accounts(requestID: nil, book: verified))
+        await Task.yield()
+        XCTAssertFalse(host.finished)
+        XCTAssertEqual(host.sent.count, 2)
+        XCTAssertEqual(host.model.accountBook, verified)
     }
 
     func testDeviceCodeStaysReadOnlyAndAnotherConnectionCannotAdvanceTheSheet() async throws {
@@ -133,9 +176,12 @@ final class AccountSignInTests: XCTestCase {
         XCTAssertEqual(form.phase, .token(problem: nil))
         XCTAssertTrue(host.sent.isEmpty)
         let verified = try book(.copilot)
-        host.model.connection.sendStub = { message in
+        host.model.connection.sendStub = { [weak host] message in
+            guard let host else { return }
             host.sent.append(message)
             if case .addAccount(let id, _, _, _, true, _) = message {
+                host.receive(.accounts(requestID: id, book: verified))
+            } else if case .listAccounts(let id) = message {
                 host.receive(.accounts(requestID: id, book: verified))
             }
         }
