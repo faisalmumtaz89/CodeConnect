@@ -70,7 +70,7 @@ struct TimelineRow: View {
                 ) { onOpenApproval(approval) }
             } else {
                 ApprovalRow(
-                    approval: approval, risk: approval.shownRisk(profile: profile) ?? .low
+                    approval: approval, risk: approval.shownRisk(profile: profile) ?? .low, agent: agent
                 ) { onOpenApproval(approval) }
             }
         case .notice(let notice):
@@ -776,6 +776,7 @@ private struct CCToolRowStyle: ButtonStyle {
 struct ApprovalRow: View {
     let approval: ApprovalItem
     let risk: RiskClass
+    var agent: AgentKind? = nil
     let onOpen: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
     /// See `CCToolColumn` — one left edge for every command on this screen.
@@ -877,6 +878,11 @@ struct ApprovalRow: View {
     /// An ask to start sessions whose rows are what ccd hashed: named by its heading, never by its tool.
     private var startAsk: StartAsk? { StartAsk.verified(approval.card) }
 
+    private var messageHeading: String? {
+        guard let agent, MessageCard.step(card: approval.card, agent: agent) != nil else { return nil }
+        return CardWords.asks(agent.displayName, card: approval.card, kind: agent)
+    }
+
     @ViewBuilder
     private var summaryLine: some View {
         if let startAsk {
@@ -891,6 +897,8 @@ struct ApprovalRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+        } else if let messageHeading {
+            Text(messageHeading).ccType(CC.type.reading).foregroundStyle(CC.text.primary)
         } else {
             callLine
         }
@@ -1058,6 +1066,7 @@ struct ApprovalRow: View {
     /// empty clause (`Bash, , waiting`).
     private var spokenCall: String {
         if let startAsk { return StartAskWords.heading(startAsk.rows.count) }
+        if let messageHeading { return messageHeading }
         let tool = approval.card.toolName
         guard
             let argument = approval.card.argumentBesideName?.firstLine,

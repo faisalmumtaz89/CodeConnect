@@ -184,6 +184,9 @@ struct DecisionCardView: View {
                 header
                 if MessageCard.step(card: approval.card, agent: sessionAgent) == .read {
                     readBlock
+                } else if let message = MessageCard.outgoing(card: approval.card, agent: sessionAgent) {
+                    OutgoingMessageBox(message: message, id: "card.\(approval.card.requestID).message")
+                        .background { bottomProbe(CommandBottomKey.self) }
                 } else {
                     commandBlock
                 }
@@ -1455,7 +1458,7 @@ struct DecisionCardView: View {
             // that outlives the card, so it waits on the same read gate as
             // Allow — never less than a one-time Allow.
             if offersAllowForSession {
-                if let caption = DecisionCard.sessionRuleCaption(card: approval.card, namingOwnStep: true) {
+                if let caption = DecisionCard.sessionRuleCaption(card: approval.card, namingOwnStep: sessionAgent != .claude) {
                     // The whole sentence on screen, as the Mac shows it: the
                     // bare rule above the button did not say it is a grant.
                     Text(CardWords.allowingGrants(caption))

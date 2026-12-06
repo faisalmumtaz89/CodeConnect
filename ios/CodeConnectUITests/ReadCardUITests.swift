@@ -47,3 +47,26 @@ final class ReadCardUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["card.toolu_read_empty.noMessages"].exists, "No new messages")
     }
 }
+
+extension ReadCardUITests {
+    func testWaitingMessageCardsNameTheStepAndShowTheOutgoingMessage() {
+        for (fixture, step) in [("msgRead", "read"), ("msgSend", "send")] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-CC_FIXTURE", fixture, "-CC_DEEPLINK", "codeconnect://session/\(main)"]
+            app.launch()
+            let review = app.buttons["Review"].firstMatch
+            XCTAssertTrue(review.waitForExistence(timeout: 20))
+            let heading = "Claude asks to \(step) a message"
+            let rows = app.descendants(matching: .any)
+            XCTAssertTrue(rows.matching(NSPredicate(format: "label CONTAINS %@", heading)).firstMatch.exists, heading)
+            XCTAssertFalse(rows.matching(NSPredicate(format: "label CONTAINS 'mcp__codeconnect__'")).firstMatch.exists)
+            if step == "send" {
+                review.tap()
+                XCTAssertTrue(app.staticTexts[heading].waitForExistence(timeout: 10))
+                XCTAssertTrue(rows.matching(NSPredicate(format: "label BEGINSWITH 'To “'")).firstMatch.exists)
+                XCTAssertTrue(app.staticTexts["Which checkpoint should the router use?"].exists)
+                XCTAssertFalse(rows.matching(NSPredicate(format: "label CONTAINS '@this.computer' OR label CONTAINS 'mcp__codeconnect__'")).firstMatch.exists)
+            }
+        }
+    }
+}

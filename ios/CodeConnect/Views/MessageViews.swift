@@ -181,6 +181,22 @@ extension View {
     }
 }
 
+/// A send approval shows the recipient and the whole message covered by the card.
+struct OutgoingMessageBox: View {
+    let message: MessageCard.Outgoing
+    let id: String
+    @Environment(Machines.self) private var machines
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let to = machines.fleet.first { $0.summary.sessionUID == message.toUID }
+        let computer = addressComputer(message.computer, here: model.machineName)
+        MessageBox(
+            header: MessageWords.to(to.map { StartAskWords.shortTitle($0.title) }) + (to == nil ? " · \(computer)" : ""),
+            opens: nil, place: to.map(messagePlace), text: message.text, id: id, folds: false)
+    }
+}
+
 /// The messages a read card would hand over, each in its box, whole, oldest first; "No new messages" when none waits
 /// (P5). Read in the card, where nothing opens another session.
 struct ReadMailBoxes: View {
