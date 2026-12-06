@@ -203,7 +203,10 @@ pub fn default_extract_menus(_init: &Value, opening: &Value) -> InitializeAnswer
     InitializeAnswer {
         commands: Vec::new(),
         models,
-        account: Account { api_provider: None },
+        account: Account {
+            api_provider: None,
+            email: None,
+        },
         claude_code_version: None,
         modes,
     }

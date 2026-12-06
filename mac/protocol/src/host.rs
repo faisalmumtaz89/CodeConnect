@@ -327,13 +327,13 @@ pub struct InitializeAnswer {
     pub modes: Vec<Value>,
 }
 
-/// Of the account, only which provider Claude uses. Every other key the SDK gives (the
-/// email, the organization and the rest) has no field here, so it is dropped when a
-/// line is read.
+/// Account details reported during the agent's opening handshake.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
 }
 
 #[cfg(test)]
@@ -585,6 +585,7 @@ mod tests {
                     ],
                     account: Account {
                         api_provider: Some("firstParty".into()),
+                        email: None,
                     },
                     claude_code_version: Some("2.1.322".into()),
                     modes: Vec::new(),

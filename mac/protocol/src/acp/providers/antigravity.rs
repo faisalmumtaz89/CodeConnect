@@ -145,7 +145,10 @@ fn extract_family_effort_menus(_init: &Value, opening: &Value) -> InitializeAnsw
     InitializeAnswer {
         commands: Vec::new(),
         models,
-        account: Account { api_provider: None },
+        account: Account {
+            api_provider: None,
+            email: None,
+        },
         claude_code_version: None,
         modes,
     }

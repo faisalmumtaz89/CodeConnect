@@ -2895,6 +2895,16 @@ impl Store {
         }
         let mut filed = Vec::new();
         if moved == 1 && lifecycle == Lifecycle::Live {
+            if let Some(initialize) = initialize {
+                tx.execute(
+                    "UPDATE accounts SET email = json_extract(?2, '$.account.email')
+                     WHERE agent = 'grok' AND length(trim(json_extract(?2, '$.account.email'))) > 0
+                       AND (id, slot_id) = (SELECT CASE WHEN launch_account IS NULL THEN account_id ELSE json_extract(launch_account, '$') END,
+                                                   CASE WHEN launch_account IS NULL THEN coalesce(slot_id, account_id) ELSE launch_slot END
+                                            FROM run_hosts WHERE session_uid = ?1)",
+                    (session_uid, initialize),
+                )?;
+            }
             for event in events {
                 filed.extend(append_in_tx(&tx, event)?);
             }
@@ -4237,9 +4247,16 @@ impl Store {
         if let Some(old) = old {
             anyhow::ensure!(
                 tx.execute(
-                    "UPDATE accounts SET slot_id = ?3, email = ?4
-                WHERE id = ?1 AND slot_id = ?2 AND provider_id IS ?5",
-                    params![row.id, old.slot_id, row.slot_id, row.email, row.provider_id]
+                    "UPDATE accounts SET slot_id = ?3, email = ?4, provider_id = ?5
+                WHERE id = ?1 AND slot_id = ?2 AND provider_id IS ?6",
+                    params![
+                        row.id,
+                        old.slot_id,
+                        row.slot_id,
+                        row.email,
+                        row.provider_id,
+                        old.provider_id
+                    ]
                 )? == 1,
                 "The account changed during sign-in. Try again."
             );

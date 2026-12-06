@@ -755,7 +755,18 @@ async fn claude_login(
     if !output.status.success() || status["loggedIn"] != true {
         return None;
     }
-    let (provider_id, email) = probe.person(&status).unzip();
+    let person = match probe.person(&status) {
+        None if status["email"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty()) =>
+        {
+            probe
+                .wait_for_person(environment, account, claude, &status)
+                .await
+        }
+        person => person,
+    };
+    let (provider_id, email) = person.unzip();
     Some(Some(protocol::ws::AccountFacts {
         provider_id,
         limits_available: None,

@@ -1343,6 +1343,10 @@ async fn link(
                         );
                     }
                 }
+                let has_email = acp_provider == Some(protocol::acp::AcpProvider::Grok)
+                    && initialize
+                        .as_ref()
+                        .is_some_and(|init| init.account.email.is_some());
                 let initialize = match initialize.as_ref().map(serde_json::to_string).transpose() {
                     Ok(initialize) => initialize,
                     Err(err) => {
@@ -1384,6 +1388,9 @@ async fn link(
                         // then due to move unless that is the active one ([`crate::switch::settle`]). One whose
                         // launch account is not known (attached again after a restart) is due when it was moving.
                         if live {
+                            if has_email {
+                                crate::start_session::push_accounts(&daemon).await;
+                            }
                             let known = launched_on.take();
                             if let Some(account) = &known {
                                 if let Err(err) = daemon

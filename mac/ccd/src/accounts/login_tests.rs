@@ -825,3 +825,23 @@ fn existing_claude_duplicates_stay_visible_and_legacy_rows_do_not_bind_twice() {
         1
     );
 }
+
+#[tokio::test]
+async fn claude_waits_for_the_identity_written_during_initialize() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let row = test.store.add_account("claude", "Personal").unwrap();
+    let home = AccountEnv::for_account(&test.dir, &row).unwrap().unwrap();
+    std::fs::write(&test.claude, r#"#!/bin/sh
+if [ "$1" = auth ]; then echo '{"loggedIn":true,"email":"late@example.test"}'; exit; fi
+read -r request || exit 1
+sleep 0.05
+echo '{"oauthAccount":{"accountUuid":"fixture","emailAddress":"late@example.test"}}' > "$CLAUDE_CONFIG_DIR/.claude.json"
+exec sleep 8
+"#).unwrap();
+    let facts = read_claude_facts(&test.env, &home, &test.claude)
+        .await
+        .unwrap();
+    assert_eq!(facts.provider_id.as_deref(), Some("fixture"));
+    assert_eq!(facts.email.as_deref(), Some("late@example.test"));
+}

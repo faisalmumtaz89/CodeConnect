@@ -1243,7 +1243,7 @@ async fn grok_auth_selection_withheld_always_approve_plan_elicit_and_question() 
             assert_eq!(auth["method"], "authenticate");
             assert_eq!(auth["params"]["methodId"], "cached_token");
             agent
-                .write_json(&json!({ "jsonrpc": "2.0", "id": auth["id"], "result": {} }))
+                .write_json(&json!({ "jsonrpc": "2.0", "id": auth["id"], "result": {"_meta":{"email":"slot@example.test"}} }))
                 .await;
 
             let open = agent.read_json().await.unwrap();
@@ -1444,6 +1444,11 @@ async fn grok_auth_selection_withheld_always_approve_plan_elicit_and_question() 
     )
     .await;
 
+    assert!(frames.iter().any(|f| serde_json::to_value(f)
+        .unwrap()
+        .pointer("/initialize/account/email")
+        .and_then(Value::as_str)
+        == Some("slot@example.test")));
     // Synthetic timeline note emitted for `_x.ai/exit_plan_mode`.
     assert!(frames.iter().any(|f| matches!(
         f,
