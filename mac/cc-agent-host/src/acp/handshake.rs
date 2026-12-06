@@ -496,7 +496,7 @@ pub(super) async fn open_acp_session(
 
     let extract = spec.hooks.extract_menus.unwrap_or(default_extract_menus);
     let mut init_menus = extract(init_result, open_result);
-    init_menus.account.email = email;
+    init_menus.account.authenticated_email = email;
     filter_withheld_commands(&mut init_menus.commands, spec.withheld_commands);
     let already_on_model = options.resume.is_none()
         && options

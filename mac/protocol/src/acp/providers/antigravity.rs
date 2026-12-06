@@ -147,7 +147,7 @@ fn extract_family_effort_menus(_init: &Value, opening: &Value) -> InitializeAnsw
         models,
         account: Account {
             api_provider: None,
-            email: None,
+            authenticated_email: None,
         },
         claude_code_version: None,
         modes,

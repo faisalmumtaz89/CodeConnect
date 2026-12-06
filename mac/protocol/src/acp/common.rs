@@ -205,7 +205,7 @@ pub fn default_extract_menus(_init: &Value, opening: &Value) -> InitializeAnswer
         models,
         account: Account {
             api_provider: None,
-            email: None,
+            authenticated_email: None,
         },
         claude_code_version: None,
         modes,

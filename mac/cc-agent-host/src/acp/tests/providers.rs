@@ -1446,7 +1446,7 @@ async fn grok_auth_selection_withheld_always_approve_plan_elicit_and_question() 
 
     assert!(frames.iter().any(|f| serde_json::to_value(f)
         .unwrap()
-        .pointer("/initialize/account/email")
+        .pointer("/initialize/account/authenticated_email")
         .and_then(Value::as_str)
         == Some("slot@example.test")));
     // Synthetic timeline note emitted for `_x.ai/exit_plan_mode`.

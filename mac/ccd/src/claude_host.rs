@@ -1346,7 +1346,7 @@ async fn link(
                 let has_email = acp_provider == Some(protocol::acp::AcpProvider::Grok)
                     && initialize
                         .as_ref()
-                        .is_some_and(|init| init.account.email.is_some());
+                        .is_some_and(|init| init.account.authenticated_email.is_some());
                 let initialize = match initialize.as_ref().map(serde_json::to_string).transpose() {
                     Ok(initialize) => initialize,
                     Err(err) => {

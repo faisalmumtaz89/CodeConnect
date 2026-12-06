@@ -168,7 +168,7 @@ fn build_initialize_answer(resp: &Value) -> InitializeAnswer {
         models,
         account: Account {
             api_provider,
-            email: None,
+            authenticated_email: None,
         },
         claude_code_version,
         modes: Vec::new(),

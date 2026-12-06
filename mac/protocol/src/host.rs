@@ -333,7 +333,7 @@ pub struct Account {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub email: Option<String>,
+    pub authenticated_email: Option<String>,
 }
 
 #[cfg(test)]
@@ -585,7 +585,7 @@ mod tests {
                     ],
                     account: Account {
                         api_provider: Some("firstParty".into()),
-                        email: None,
+                        authenticated_email: None,
                     },
                     claude_code_version: Some("2.1.322".into()),
                     modes: Vec::new(),

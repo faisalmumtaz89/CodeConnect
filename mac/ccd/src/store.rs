@@ -2911,8 +2911,8 @@ impl Store {
         if moved == 1 && lifecycle == Lifecycle::Live {
             if let Some(initialize) = initialize {
                 tx.execute(
-                    "UPDATE accounts SET email = json_extract(?2, '$.account.email')
-                     WHERE agent = 'grok' AND length(trim(json_extract(?2, '$.account.email'))) > 0
+                    "UPDATE accounts SET email = json_extract(?2, '$.account.authenticated_email')
+                     WHERE agent = 'grok' AND length(trim(json_extract(?2, '$.account.authenticated_email'))) > 0
                        AND (id, slot_id) = (SELECT CASE WHEN launch_account IS NULL THEN account_id ELSE json_extract(launch_account, '$') END,
                                                    CASE WHEN launch_account IS NULL THEN coalesce(slot_id, account_id) ELSE launch_slot END
                                             FROM run_hosts WHERE session_uid = ?1)",
@@ -10566,6 +10566,73 @@ mod tests {
             .unwrap()
             .unwrap()
             .transcript_path
+    }
+
+    #[test]
+    fn grok_authentication_updates_only_the_slot_that_started_the_session() {
+        let (store, _path) = temp_store();
+        let current = store.add_account("grok", "Work").unwrap();
+        let other = store.add_account("grok", "Personal").unwrap();
+        let opened = |key: &SessionKey| {
+            let uid = key.uid.as_str();
+            let mut run = session_row(key);
+            run.lifecycle = Lifecycle::Starting;
+            run.agent = AgentKind::from_str_lossy("grok");
+            store
+                .begin_run(&run, uid, None, Some((&current.id, &current.slot_id)))
+                .unwrap();
+            store.record_host(uid, &HOST, None).unwrap();
+        };
+        let authenticate = |uid: &str, email: &str| {
+            let init = serde_json::json!({"account":{"authenticated_email":email}});
+            store
+                .commit_outcome(
+                    uid,
+                    &HOST,
+                    1,
+                    Lifecycle::Live,
+                    Some(&init.to_string()),
+                    &[],
+                    None,
+                )
+                .unwrap();
+        };
+        let first = key("AA", "first");
+        let later = key("BB", "later");
+        opened(&first);
+        opened(&later);
+        authenticate(&first.uid, "work@example.test");
+        let rows = store.accounts().unwrap();
+        assert_eq!(
+            rows.iter()
+                .find(|a| a.id == current.id)
+                .unwrap()
+                .email
+                .as_deref(),
+            Some("work@example.test")
+        );
+        assert!(rows
+            .iter()
+            .find(|a| a.id == other.id)
+            .unwrap()
+            .email
+            .is_none());
+        let mut replacement = current.clone();
+        replacement.slot_id = protocol::uid::new().unwrap();
+        replacement.email = Some("renewed@example.test".into());
+        store.stage_slot("grok", &replacement.slot_id).unwrap();
+        store.accept_slot(&replacement, Some(&current)).unwrap();
+        authenticate(&later.uid, "stale@example.test");
+        assert_eq!(
+            store
+                .accounts()
+                .unwrap()
+                .into_iter()
+                .find(|a| a.id == current.id)
+                .unwrap()
+                .email,
+            replacement.email
+        );
     }
 
     #[test]
