@@ -901,7 +901,6 @@ enum PanelSymbol {
     static let copy = "doc.on.doc"
     /// iPhone: `sign-in`.
     static let signIn = "person.badge.key"
-    static let signOut = "rectangle.portrait.and.arrow.right"
 }
 
 /// One act in a "…" panel, on the Model and Mode panels' row: an 11 pt mark in a 14 pt slot and the 12.5 pt label in a
