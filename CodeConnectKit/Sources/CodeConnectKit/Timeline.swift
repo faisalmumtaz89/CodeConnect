@@ -264,6 +264,7 @@ public struct TimelineItem: Sendable, Hashable, Identifiable {
     /// is false. The row model carries it rather than the enum, so nothing that
     /// pattern-matches `Content` changes.
     public let notSent: Bool
+    public fileprivate(set) var stoppedRequestID: String?
     /// A started session's first message, its brief, as its main sent it: the main's uid (52). Nil on every other row.
     public var briefFrom: String?
 
@@ -1316,6 +1317,8 @@ extension Event {
     fileprivate func item(_ content: TimelineItem.Content, suffix: String = "", notSent: Bool = false)
         -> TimelineItem
     {
-        TimelineItem(id: id + suffix, seq: seq, date: date, content: content, notSent: notSent)
+        var item = TimelineItem(id: id + suffix, seq: seq, date: date, content: content, notSent: notSent)
+        if notSent { item.stoppedRequestID = sendRequestID }
+        return item
     }
 }

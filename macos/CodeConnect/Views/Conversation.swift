@@ -62,7 +62,10 @@ struct Conversation: View {
 
     private func conversationItems(_ shown: SessionState.Shown?) -> [TimelineItem] {
         guard let shown else { return [] }
-        var items = shown.timeline
+        let cards = Set(model.stoppedCards(for: key).map(\.requestID))
+        var items = shown.timeline.filter { item in
+            item.stoppedRequestID.map { !cards.contains($0) } ?? true
+        }
         if let opening = shown.opening, opening.seq <= shown.drawnThrough, model.shownSummary(for: key)?.startedBy == nil,
             !items.contains(where: { $0.id == opening.id })
         {

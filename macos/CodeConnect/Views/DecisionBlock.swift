@@ -231,7 +231,7 @@ struct DecisionBlock: View {
                 if let banner { banner.accessibilityIdentifier("\(id).banner") }
                 // The banner says how a Codex question ended; this says what was chosen, as far as the record proves it.
                 chosen
-                if case .noneAnswerable = surface, actionable || banner == nil { readOnly }
+                if case .noneAnswerable = surface, actionable || (banner == nil && codexEnding == nil) { readOnly }
                 if let sentAt, inFlight, model.now.timeIntervalSince(sentAt) >= 3 {
                     Text(
                         DecisionCard.stillWaiting(
@@ -315,7 +315,9 @@ struct DecisionBlock: View {
 
     /// What a Codex question ended with, as far as the record proves it.
     @ViewBuilder private var chosen: some View {
-        if let codexEnding {
+        if codexEnding == .cleared(cause: .turnAborted) {
+            Text("Closed without an answer").font(Theme.ui(12)).foregroundStyle(Theme.text2)
+        } else if let codexEnding {
             VStack(alignment: .leading, spacing: Theme.size(3)) {
                 Text("What was chosen").font(Theme.ui(12, .semibold)).foregroundStyle(Theme.text)
                 Text(CodexProse.whatWasChosen(codexEnding, card: approval.card)).font(Theme.ui(12))
@@ -335,6 +337,7 @@ struct DecisionBlock: View {
         if !approval.card.verification.hashMatchesDisplayText {
             return BannerLine(title: CardWords.cantBeVerified, message: DecisionCard.hashMismatchSentence, tone: .danger)
         }
+        if codexEnding == .cleared(cause: .turnAborted) { return nil }
         if let codexEnding {
             let ending = CodexProse.resolution(codexEnding)
             return BannerLine(title: ending.title, message: ending.message, tone: ending.tone)
