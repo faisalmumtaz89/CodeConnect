@@ -977,9 +977,9 @@ struct AgentAccounts: View {
                         signOut: { signingOut = true })
                     ForEach(book.accounts(for: agent)) { account in
                         AccountRow(
-                            model: model, agent: agent, id: account.id, facts: account.facts, label: account.email ?? account.label,
+                            model: model, agent: agent, id: account.id, facts: account.facts, label: account.displayName,
                             signedOut: account.signedOut, signingIn: account.signingIn,
-                            note: account.notSeparate ? AccountSwitchWords.notSeparate : nil, columns: columns, inUse: active == account.id,
+                            note: account.identityNote ?? (account.notSeparate ? AccountSwitchWords.notSeparate : nil), columns: columns, inUse: active == account.id,
                             choosable: !account.signedOut && !account.signingIn, choose: { await model.choose(account) }, acts: AccountRowAct.acts(for: account),
                             remove: { removing = account })
                     }
@@ -1381,6 +1381,14 @@ private struct AccountChoice: Hashable {
     var key: String { "settings.accounts.\(agent.rawValue).\(id ?? "default")" }
 }
 
+private extension AgentAccount {
+    var identityNote: String? {
+        let duplicate = sameAs.map { "Same Claude account as \($0)" }
+        if reconnectRequired { return ["Reconnect required", duplicate].compactMap { $0 }.joined(separator: " · ") }
+        return duplicate
+    }
+}
+
 private extension AccountBook {
     func showsActive(_ id: String?, for agent: StartAgent, signedOut: Bool) -> Bool {
         !signedOut && !placement(for: agent).spread && activeID(for: agent) == id && accounts.first { $0.id == id }?.sameAs == nil
@@ -1485,7 +1493,7 @@ struct AccountInspectorPage: View {
                 let facts = book.facts(for: agent, accountID: choice.id)
                 let signedOut = account?.signedOut ?? (book.agentSignIn(for: agent)?.signedOut == true)
                 let managed = model.keepsAccounts(for: agent)
-                let sub = account?.sameAs.map { "Same Claude account as \($0)" } ?? [choice.id == nil ? facts?.email : nil, facts?.plan].compactMap { $0 }.joined(separator: " · ")
+                let sub = account?.identityNote ?? [choice.id == nil ? facts?.email : nil, facts?.plan].compactMap { $0 }.joined(separator: " · ")
                 HStack(spacing: Theme.size(8)) {
                     Button { selection = choice } label: {
                         HStack(spacing: Theme.size(8)) {
@@ -1502,7 +1510,7 @@ struct AccountInspectorPage: View {
                             }
                             VStack(alignment: .leading, spacing: Theme.size(3)) {
                                 SettingsItemName(active: managed && book.showsActive(choice.id, for: agent, signedOut: signedOut)) {
-                                    Text(account?.email ?? facts.flatMap { choice.id == nil ? nil : $0.email } ?? account?.label ?? "Default")
+                                    Text(account?.displayName ?? "Default")
                                         .font(Theme.ui(13)).fadingLine()
                                 }
                                 HStack(spacing: Theme.size(3)) {
@@ -1572,7 +1580,7 @@ struct AccountInspector: View {
     private var row: AgentAccount? { book.accounts.first { $0.id == id } }
     private var prefs: AgentAccountSettings { book.placement(for: agent) }
     private var index: Int? { prefs.rows.firstIndex { $0.accountID == id } }
-    private var title: String { row?.email ?? row?.facts?.email ?? row?.label ?? "Default" }
+    private var title: String { row?.displayName ?? "Default" }
     private var facts: AccountFacts? { book.facts(for: agent, accountID: id) }
     private var signIn: AgentSignIn? { id == nil ? book.agentSignIn(for: agent) : nil }
     private var signedOut: Bool { row?.signedOut ?? signIn?.signedOut ?? false }
@@ -1597,7 +1605,7 @@ struct AccountInspector: View {
                 }.padding(Theme.size(18))
                 divider
                 VStack(alignment: .leading, spacing: Theme.size(14)) {
-                    if signedOut || row?.signingIn == true || signIn?.signingIn == true || !managed {
+                    if signedOut || row?.reconnectRequired == true || row?.signingIn == true || signIn?.signingIn == true || !managed {
                         heading("Sign-in")
                         VStack(alignment: .leading, spacing: Theme.size(12)) {
                             if agent == .copilot, signIn?.signedIn == nil {
@@ -1605,10 +1613,10 @@ struct AccountInspector: View {
                                     .font(Theme.ui(12)).foregroundStyle(Theme.text3)
                             } else {
                                 Text(row?.signingIn == true || signIn?.signingIn == true ? AccountSwitchWords.signingIn :
-                                    signedOut ? "Signed out" : signIn?.line(plan: facts?.plan) ?? agent.signInLine ?? "As set up on this Mac")
+                                    row?.reconnectRequired == true ? "Reconnect required" : signedOut ? "Signed out" : signIn?.line(plan: facts?.plan) ?? agent.signInLine ?? "As set up on this Mac")
                                     .foregroundStyle(signedOut ? Theme.amber : Theme.text2)
                             }
-                            if signedOut {
+                            if signedOut || row?.reconnectRequired == true {
                                 Button { reconnect() } label: { Text(id == nil ? "Sign in" : "Sign in again").accountAction() }
                                     .buttonStyle(.hover(radius: Theme.size(6), id: key + ".signInAgain"))
                                     .accessibilityIdentifier(key + ".signInAgain")
@@ -1739,7 +1747,7 @@ private struct AccountMenu: ViewModifier {
     private var agent: StartAgent { choice.agent }
     private var id: String? { choice.id }
     private var row: AgentAccount? { book.accounts.first { $0.id == id } }
-    private var title: String { row?.email ?? row?.facts?.email ?? row?.label ?? "Default" }
+    private var title: String { row?.displayName ?? "Default" }
     private var signIn: AgentSignIn? { id == nil ? book.agentSignIn(for: agent) : nil }
 
     func body(content: Content) -> some View {
@@ -1789,7 +1797,7 @@ private struct AccountMenu: ViewModifier {
                 Task { await model.updateAccountSettings(agent: agent, id: id, position: index + 1) }
             }
         }
-        if signedOut {
+        if signedOut || row?.reconnectRequired == true {
             add("signIn", id == nil ? "Sign in" : "Sign in again", PanelSymbol.signIn) {
                 Task { if let id { await model.signInAccount(accountID: id) } else { await model.signInAgent(agent) } }
             }

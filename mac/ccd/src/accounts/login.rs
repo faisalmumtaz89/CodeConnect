@@ -99,6 +99,7 @@ pub(crate) fn legacy_add(
             Err(e) => return unavailable(request, "start the sign-in", e),
         };
         accounts.push(protocol::ws::AgentAccount {
+            provider_id: None,
             same_as: None,
             id: row.id.clone(),
             agent,

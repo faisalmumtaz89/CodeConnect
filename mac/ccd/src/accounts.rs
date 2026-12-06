@@ -574,6 +574,7 @@ pub(crate) fn listing(
         accounts: accounts
             .into_iter()
             .map(|account| protocol::ws::AgentAccount {
+                provider_id: account.provider_id,
                 same_as: None,
                 id: account.id,
                 agent: AgentKind::from_str_lossy(&account.agent),

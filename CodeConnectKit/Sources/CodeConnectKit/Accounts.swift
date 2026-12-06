@@ -7,6 +7,7 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
     public let id: String
     /// The agent as the computer names it; one this build does not know is kept and shown nowhere.
     public let agent: String
+    public let providerID: String?
     public let sameAs: String?
     public let label: String
     /// Whether its agent says it is signed in; nil when the computer does not know.
@@ -20,6 +21,17 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
     /// What its agent says of it; nil until the computer has read it.
     public let facts: AccountFacts?
 
+    public var reconnectRequired: Bool {
+        guard agent == "claude", let providerID, let live = facts?.providerID else { return false }
+        return live != providerID
+    }
+
+    public var displayName: String {
+        if reconnectRequired { return email ?? label }
+        if agent == "claude", facts?.providerID != nil { return facts?.email ?? email ?? label }
+        return email ?? facts?.email ?? label
+    }
+
     /// Signed out, as a row says it: its agent says it isn't signed in, and no sign-in for it is going on (the computer
     /// says `signed_in: false` while the person is still in the browser). Not while unread, nor when not separate.
     public var signedOut: Bool { signedIn == false && !signingIn && !notSeparate }
@@ -30,6 +42,7 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
         case signingIn = "signing_in"
         case notSeparate = "not_separate"
         case email
+        case providerID = "provider_id"
         case sameAs = "same_as"
     }
 
@@ -43,6 +56,7 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
         signingIn = try c.decodeIfPresent(Bool.self, forKey: .signingIn) ?? false
         notSeparate = try c.decodeIfPresent(Bool.self, forKey: .notSeparate) ?? false
         sameAs = try c.decodeIfPresent(String.self, forKey: .sameAs)
+        providerID = try c.decodeIfPresent(String.self, forKey: .providerID)
         email = try c.decodeIfPresent(String.self, forKey: .email)
         facts = try c.decodeIfPresent(AccountFacts.self, forKey: .facts)
     }
@@ -53,6 +67,7 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
 /// Antigravity's, only the Gemini models' week).
 public struct AccountFacts: Decodable, Hashable, Sendable {
     public let email: String?
+    public let providerID: String?
     public let plan: String?
     public let windows: [UsageWindow]
     /// Whether plan limits apply to this sign-in, as the agent says: false for one with none ("No plan limits"); nil
@@ -63,12 +78,14 @@ public struct AccountFacts: Decodable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case email, plan, windows
+        case providerID = "provider_id"
         case limitsAvailable = "limits_available"
         case readAt = "read_at"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        providerID = try c.decodeIfPresent(String.self, forKey: .providerID)
         email = try c.decodeIfPresent(String.self, forKey: .email)
         plan = try c.decodeIfPresent(String.self, forKey: .plan)
         windows = try c.decodeIfPresent([UsageWindow].self, forKey: .windows) ?? []
