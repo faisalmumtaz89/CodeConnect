@@ -59,7 +59,7 @@ import Vision
                 try VNImageRequestHandler(cgImage: bitmap.cgImage!).perform([request])
                 let words = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined()
                 let letters = words.filter(\.isLetter)
-                if !letters.contains("Worksubscriptions") || !letters.contains("Usageunavailableusesyourorder") {
+                if !letters.contains("Worksubscriptions") || letters.contains("Usageunavailableusesyourorder") {
                     failures.append("Narrow account row rendered: \(words)")
                 }
                 checkedRow = true
@@ -141,8 +141,10 @@ import Vision
         host.layoutSubtreeIfNeeded()
         model.connection.simulateCapabilitiesForTesting(Capabilities(canApproveReliably: true, sendText: true),
                                                         minor: Wire.accountSettingsMinor)
+        var removed: String?
         var reconnected: String?
         model.connection.sendStub = { message in
+            if case .removeAccount(_, let id) = message { removed = id }
             if case .signInAccount(_, let id) = message { reconnected = id }
             throw ConnectionError.notConnected
         }
@@ -154,6 +156,24 @@ import Vision
         precondition(press(host, changed + ".more") || press(window, changed + ".more"),
                      "Reconnecting must select the changed account.")
         precondition(reconnected == "changed", "Sign in again must reconnect the row that was pressed.")
+        menu.close()
+        let onlyCodex = "settings.accounts.codex.work-codex"
+        precondition(press(host, onlyCodex) || press(window, onlyCodex))
+        try await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded()
+        precondition(press(host, onlyCodex + ".more") || press(window, onlyCodex + ".more"))
+        guard let remove = menu.shown?.items.first(where: { $0.id == onlyCodex + ".remove" }) else {
+            fatalError("A provider’s last account must be removable")
+        }
+        menu.close()
+        remove.perform()
+        try await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded()
+        precondition(removed == nil)
+        precondition(press(host, "settings.accounts.remove.confirm") || press(window, "settings.accounts.remove.confirm"))
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(removed == "work-codex")
+        print("Removing the last Codex account required confirmation and sent only its ID.")
         precondition(!window.isVisible)
         print("The inline button sent SignInAccount for the changed row.")
         print("Work's secondary click and inspector menu both expose Move up, Move down (disabled), and Remove account.")

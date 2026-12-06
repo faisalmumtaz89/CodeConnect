@@ -8,12 +8,10 @@ extension RenderCatalog {
     /// Every screen, at L and AX5.
     static let startSession: [RenderScenario] = steps
 
-    /// ccd's `agents` for a computer whose Claude Code is installed but signed
-    /// out, in its own sentence (`mac/ccd/src/start_session.rs`, `signed_out`).
     /// ccd's `agents` for a computer whose Claude Code lists its models, in the
     /// shape of the recorded minor-33 frame: Default first, then each by name.
     private static let modelAgents = #"[{"agent":"claude","available":true,"models":[{"value":"default","label":"Default (recommended)"},{"value":"sonnet","label":"Sonnet"},{"value":"opus","label":"Opus"}],"signed_in":true},{"agent":"codex","available":true,"models":[],"signed_in":true}]"#
-    private static let signedOutAgents = #"[{"agent":"claude","available":true,"detail":"Claude Code on Jordan’s Mac Studio isn’t signed in.","models":[],"signed_in":false},{"agent":"codex","available":true,"models":[],"signed_in":true}]"#
+    private static let accounts = #"{"type":"accounts","accounts":[{"agent":"claude","id":"work","label":"Work","signed_in":true},{"agent":"codex","id":"lab","label":"Lab","signed_in":true},{"agent":"hermes","id":"personal","label":"Personal","signed_in":true}],"active":[{"agent":"claude","account_id":"work"},{"agent":"codex","account_id":"lab"},{"agent":"hermes","account_id":"personal"}]}"#
     /// ccd's `agents` with Hermes installed beside Claude Code and Codex.
     private static let hermesAgents = #"[{"agent":"claude","available":true,"models":[],"signed_in":true},{"agent":"codex","available":true,"models":[],"signed_in":true},{"agent":"hermes","available":true,"models":[],"signed_in":true}]"#
     private static let server = "build-server-eu-west-1"
@@ -22,9 +20,9 @@ extension RenderCatalog {
 
     private static func args(
         fixture: String = "deck", outcome: String? = nil, noCodex: Bool = false, twoComputers: Bool = false,
-        linkDrop: Bool = false
+        linkDrop: Bool = false, book: String = accounts
     ) -> [String] {
-        ["-CC_FIXTURE", fixture, "-CC_FIXTURE_REAL_NAMES", "YES"]
+        ["-CC_FIXTURE", fixture, "-CC_FIXTURE_REAL_NAMES", "YES", "-CC_ACCOUNTS_WIRE", book]
             + (linkDrop ? ["-CC_FIXTURE_LINK_DROP", "YES"] : [])
             + (outcome.map { ["-CC_START_OUTCOME", $0] } ?? [])
             + (noCodex ? ["-CC_START_AGENTS", "claude"] : [])
@@ -285,12 +283,12 @@ extension RenderCatalog {
             try driver.requireExists(driver.text(containing: "Codex isn’t installed on", in: app), "the computer's reason")
         },
         RenderScenario(
-            name: "start2-c3-signed-out", purpose: "steps: the agent, Claude Code signed out, and how to sign in",
-            arguments: args() + ["-CC_START_AGENTS_WIRE", signedOutAgents]
+            name: "start2-c3-add-account", purpose: "steps: add an account for an empty provider",
+            arguments: args(book: #"{"type":"accounts","accounts":[],"active":[]}"#)
         ) { app, driver in
             try toAgents(app, driver)
-            try driver.requireExists(driver.text(containing: "isn’t signed in", in: app), "the computer's sentence")
-            try driver.requireExists(driver.text(containing: "claude auth login", in: app), "the command to sign in")
+            try tap(app, "start-agent-claude", driver)
+            try driver.requireExists(driver.text(containing: "Account name", in: app), "the account name field")
         },
         RenderScenario(
             name: "start2-c4-hermes", purpose: "steps: the agent, Hermes warned as running commands unasked",

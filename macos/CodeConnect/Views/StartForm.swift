@@ -57,6 +57,10 @@ struct StartForm: View {
             ?? contexts.max { ($0.lastUsed ?? .distantPast) < ($1.lastUsed ?? .distantPast) }
     }
 
+    private var computer: AppModel? {
+        context.flatMap { context in machines.models.first { $0.starter === context.starter } }
+    }
+
     /// The chosen computer's choices, from the draft.
     private var choices: StartDraft.Choices { context.map { draft.choices(on: $0.id) } ?? StartDraft.Choices() }
     private var folderPath: String? { choices.folderPath }
@@ -122,6 +126,7 @@ struct StartForm: View {
         guard let context else { return "Choose a computer." }
         if context.startAgents.contains(where: { context.models($0) == .checking }) { return context.checkingModels }
         guard let pick else { return context.noAgent }
+        if let reason = accountProblem(pick.agent, on: computer) { return reason }
         guard let folder else { return "Choose a folder." }
         // Where in the repository it goes is known once the computer has read it (screen 34's default needs it).
         if context.branchAhead(folder), context.git(folder.path) == nil { return StartWords.readingBranches(folder.name) }
@@ -136,6 +141,18 @@ struct StartForm: View {
             return StartPlace.newBranchProposal(name, for: pick.agent, in: context.git(folder.path) ?? nil).problem
         }
         return nil
+    }
+
+    private func accountProblem(_ agent: StartAgent, on computer: AppModel?) -> String? {
+        guard let book = computer?.accountBook else { return "Checking accounts." }
+        let rows = book.accounts(for: agent)
+        guard !rows.isEmpty else { return "Add Account" }
+        let placement = book.placement(for: agent)
+        let eligible = placement.rows.filter { $0.enabled && (placement.spread || $0.accountID == book.activeID(for: agent)) }
+        for entry in eligible {
+            if let row = rows.first(where: { $0.id == entry.accountID }), !row.signedOut, !row.reconnectRequired, !row.signingIn { return nil }
+        }
+        return rows.allSatisfy { $0.signedOut || $0.reconnectRequired } ? "Sign in again" : "Choose an account in Settings."
     }
 
     /// The window has less room than the tallest form needs (under a notice): after the folder list, the heading goes,
@@ -169,6 +186,9 @@ struct StartForm: View {
             }
         }
         .task(id: contexts.map(\.id)) { contexts.forEach { $0.load() } }
+        .task(id: context?.id) {
+            await computer?.loadAccounts()
+        }
         // Only while composing: a sent start takes no more files.
         .onChange(of: context?.takesUploads == true && phase == .composing, initial: true) { takesFiles = $1 }
         // Another folder, or the same path on another computer, has its repository read, as the iPhone's folder step
@@ -290,7 +310,13 @@ struct StartForm: View {
                 .zIndex(1)
             }
             if let context {
-                AgentNotice(context: context, elsewhere: !isThisMac(context))
+                if let computer, let book = computer.accountBook {
+                    let empty = context.startAgents.filter { context.missingReason($0) == nil && book.accounts(for: $0).isEmpty }
+                    AgentNotice(context: context, adding: empty)
+                    if !empty.isEmpty { StartAddAccount(model: computer, agents: empty) }
+                } else {
+                    AgentNotice(context: context, adding: [])
+                }
                 composer(context)
                     .alignmentGuide(.startBox) { $0[VerticalAlignment.center] }
                     // What the question asks about stays as it was asked while it is open.
@@ -354,6 +380,7 @@ struct StartForm: View {
     /// The folder question's answer: the start that asked, sent again with it. Only the question on screen is
     /// answered, and only once.
     private func answer(_ asked: SessionStart, _ trust: FolderTrust, in context: StartContext) {
+        guard accountProblem(asked.agent, on: sentStart?.owner) == nil else { backToForm(from: asked); return }
         guard let ask = draft.sent?.ask, draft.sent?.requestID == asked.requestID else { return }
         let requestID = context.start(
             asked.project, place: asked.place, agent: asked.agent, model: asked.model, prompt: asked.prompt ?? "",

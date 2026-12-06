@@ -36,7 +36,7 @@ struct StartStepsSheet: View {
     /// back retraces the way in; nil is the home folder, which the computer
     /// names.
     enum Screen: Hashable {
-        case computer, folder, browse(String?), agent, branch, newWorktree, start, model, trust
+        case computer, folder, browse(String?), agent, account, addAccount, branch, newWorktree, start, model, trust
     }
 
     @State private var trail: [Screen] = [.computer]
@@ -97,6 +97,18 @@ struct StartStepsSheet: View {
         guard let chosen else { preconditionFailure("a step after the computer, before one was chosen") }
         return chosen
     }
+    private var computer: AppModel? { chosen.flatMap { context in machines.models.first { $0.starter === context.starter } } }
+
+    private func canStart(_ agent: StartAgent) -> Bool {
+        guard let book = computer?.accountBook else { return false }
+        let prefs = book.placement(for: agent)
+        return book.accounts(for: agent).contains { row in
+            !row.signedOut && !row.reconnectRequired && !row.signingIn
+                && prefs.rows.contains { $0.accountID == row.id && $0.enabled }
+                && (prefs.spread || book.activeID(for: agent) == row.id)
+        }
+    }
+
     private var screen: Screen { trail.last ?? .computer }
 
     /// The chosen folder's repository; nil outside one, or until the computer
@@ -133,6 +145,7 @@ struct StartStepsSheet: View {
             }
         }
         .onAppear { for context in contexts { context.load() } }
+        .task(id: chosen?.id) { await computer?.loadAccounts() }
     }
 
     private var title: String {
@@ -144,6 +157,8 @@ struct StartStepsSheet: View {
             guard let shown else { return "Home" }
             return shown == "/" ? "/" : String(shown.split(separator: "/").last ?? "")
         case .agent: return "Which agent?"
+        case .account: return "Account for new sessions"
+        case .addAccount: return "Add Account"
         case .branch: return StartWords.whichBranch
         case .newWorktree: return StartWords.newWorktree
         case .start: return "Ready to start"
@@ -158,6 +173,7 @@ struct StartStepsSheet: View {
         switch screen {
         case .computer, .start: return nil
         case .folder, .browse, .trust: return chosen?.machineName
+        case .account, .addAccount: return agent?.displayName
         case .agent, .branch, .newWorktree, .model: return project?.name
         }
     }
@@ -170,6 +186,20 @@ struct StartStepsSheet: View {
         case .folder: folderStep
         case .browse(let path): browseStep(path)
         case .agent: agentStep
+        case .account:
+            if let computer, let agent {
+                StartAccounts(model: computer, agent: agent, add: { go(.addAccount) }) {
+                    if trail.contains(.start) { revisit(.start) } else { go(branchAhead ? .branch : .start) }
+                }
+            }
+        case .addAccount:
+            if let computer, let agent {
+                PhoneAddAccount(model: computer, agent: agent) {
+                    guard screen == .addAccount else { return }
+                    withAnimation(CC.motion.medium) { _ = trail.popLast() }
+                    if screen == .agent { go(.account) }
+                }
+            }
         case .branch: branchStep
         case .newWorktree: newWorktreeStep
         case .start: startStep
@@ -433,56 +463,32 @@ struct StartStepsSheet: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(context.startAgents) { candidate in
-                        let missing = context.missingReason(candidate) ?? signedOut(candidate)
+                        let missing = context.missingReason(candidate)
+                        let empty = computer?.accountBook?.accounts(for: candidate).isEmpty == true
                         Button {
                             if agent != candidate { modelValue = nil }
                             agent = candidate
-                            go(branchAhead ? .branch : .start)
+                            if empty { go(.addAccount) }
+                            else if canStart(candidate) { go(branchAhead ? .branch : .start) }
+                            else { go(.account) }
                         } label: {
                             StartStepRow(
                                 title: candidate.displayName,
                                 agent: AgentKind(candidate),
-                                detail: missing ?? candidate.runsWithoutAsking
+                                detail: missing ?? (empty ? "Add Account" : nil) ?? candidate.runsWithoutAsking
                                     ?? (project.lastAgent == candidate ? "Last used here" : nil),
-                                warns: missing == nil && candidate.runsWithoutAsking != nil,
+                                warns: missing == nil && !empty && candidate.runsWithoutAsking != nil,
                                 disabled: missing != nil)
                         }
                         .buttonStyle(StartRowStyle())
-                        .disabled(missing != nil)
+                        .disabled(missing != nil || computer?.accountBook == nil)
                         .accessibilityIdentifier("start-agent-\(candidate.rawValue)")
-                        // How to sign in, under the row it is about.
-                        if candidate == .claude, signedOut(.claude) != nil { signInHelp }
                         CCHairline().padding(.leading, CC.space.md)
                     }
                 }
             }
             .accessibilityIdentifier("start-list")
         }
-    }
-
-    /// The computer's own sentence for an agent that is installed but signed
-    /// out, which cannot start until it is signed in.
-    private func signedOut(_ candidate: StartAgent) -> String? {
-        if case .signedOut(let sentence) = context.models(candidate) { return sentence }
-        return nil
-    }
-
-    /// How to sign Claude Code in on that computer, as the Mac's start form
-    /// says it: where to run it, the command to copy, and the computer asked
-    /// again while this shows (`StartContext.watchSignIn`).
-    private var signInHelp: some View {
-        VStack(alignment: .leading, spacing: CC.rhythm.textSurface) {
-            Text(context.signInThere)
-                .ccType(CC.type.footnote)
-                .foregroundStyle(CC.text.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            CCMonoBlock(StartContext.claudeSignIn).onContainerEdge()
-        }
-        .padding(CC.space.md)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: context.id) { await context.watchSignIn() }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("start-sign-in")
     }
 
     // MARK: Branch
@@ -655,6 +661,12 @@ struct StartStepsSheet: View {
                     summary("Computer", context.machineName, .computer)
                     summary("Folder", project.shownPath, .folder, mono: true, oneLine: true)
                     summary("Agent", agent.displayName, .agent)
+                    if let book = computer?.accountBook {
+                        let prefs = book.placement(for: agent)
+                        let active = book.accounts(for: agent).first { $0.id == book.activeID(for: agent) }
+                        summary("Account", prefs.spread ? "Spread usage" : active?.displayName
+                                ?? (book.accounts(for: agent).isEmpty ? "Add Account" : "Choose account"), .account)
+                    }
                     if let sentence = agent.runsWithoutAskingSentence { noAsk(sentence) }
                     if let pick = pick(agent) {
                         summary("Model", pick.isDefault ? "Default" : pick.name, .model)
@@ -670,6 +682,7 @@ struct StartStepsSheet: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 CCActionBar {
                     CCButton("Start", size: .lg, fullWidth: true) { start(project, agent) }
+                        .disabled(!canStart(agent))
                         .accessibilityIdentifier("start-go")
                 }
             }
@@ -677,6 +690,7 @@ struct StartStepsSheet: View {
     }
 
     private func start(_ project: StartProject, _ agent: StartAgent) {
+        guard canStart(agent) else { go(.account); return }
         onStarted(context.start(project, place: place, agent: agent, model: pick(agent)?.model))
     }
 
@@ -757,6 +771,7 @@ struct StartStepsSheet: View {
         if let project, let agent, let trustPath {
             ScrollView {
                 TrustFolderCard(path: trustPath, computerName: context.machineName) { trust in
+                    guard canStart(agent) else { go(.account); return }
                     onStarted(
                         context.start(project, place: place, agent: agent, model: pick(agent)?.model, trust: trust))
                 }
@@ -793,7 +808,7 @@ struct StartStepsSheet: View {
             Button {
                 // Back to the screen that made the choice; the Model step is
                 // reached only from here, so it is a step forward.
-                if trail.contains(step) { revisit(step) } else { go(step) }
+                if step == .account || !trail.contains(step) { go(step) } else { revisit(step) }
             } label: {
                 HStack(spacing: CC.space.sm) {
                     VStack(alignment: .leading, spacing: CC.space.xxs) {

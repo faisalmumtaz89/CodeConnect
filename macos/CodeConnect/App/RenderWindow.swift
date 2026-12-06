@@ -83,14 +83,6 @@
         static var browsed: String? { UserDefaults.standard.string(forKey: "CC_BROWSE") }
         static var browsesHidden: Bool { UserDefaults.standard.bool(forKey: "CC_BROWSE_HIDDEN") }
         static var browseUnasked: Bool { UserDefaults.standard.bool(forKey: "CC_BROWSE_UNASKED") }
-        /// An account, or an agent's own sign-in, in `-CC_ACCOUNTS_WIRE`'s listing is signing in: its row's spinner turns.
-        static var accountSigningIn: Bool {
-            let arguments = ProcessInfo.processInfo.arguments
-            guard let flag = arguments.firstIndex(of: "-CC_ACCOUNTS_WIRE"), flag + 1 < arguments.count,
-                case .accounts(_, let book)? = try? JSONDecoder().decode(ServerMessage.self, from: Data(arguments[flag + 1].utf8))
-            else { return false }
-            return book.accounts.contains(where: \.signingIn) || book.agentSignIns.contains(where: \.signingIn)
-        }
         static var newFolderName: String? { UserDefaults.standard.string(forKey: "CC_NEW_FOLDER") }
         /// `-CC_BRANCH_PLACE <branch>`: the start form's place, the repository's worktree on that branch.
         /// `-CC_BRANCH_NAME <name>`: a new worktree being named, as typed.
@@ -112,10 +104,6 @@
         /// moment later, as a click does; the open menu's frame, its control's and the window's are printed once
         /// (`panel: …; control: …; window: …`).
         static var openRunMenu: String? { UserDefaults.standard.string(forKey: "CC_RUN_MENU") }
-        /// `-CC_ACCOUNT_MENU <account id>`: that account's row on Settings › Accounts, drawn as under the pointer
-        /// (`-CC_HOVER settings.accounts.<agent>.<id>`), opens its "…"'s menu a moment later, as a click does; an agent's
-        /// Default by `default:<agent>`.
-        static var openAccountMenu: String? { UserDefaults.standard.string(forKey: "CC_ACCOUNT_MENU") }
         /// `-CC_COMPUTER_ROW_MENU <machine id>`: that computer's ⋯ menu in Settings › Computers opens a moment after launch.
         static var openComputerMenu: String? { UserDefaults.standard.string(forKey: "CC_COMPUTER_ROW_MENU") }
         /// `-CC_LIST_END YES`: the run list opens scrolled to its end.
@@ -598,11 +586,10 @@
                 }
                 started = true
                 // A start still reading its folder's repository (`-CC_GIT_PENDING`), a browsed folder never asked for
-                // (`-CC_BROWSE_UNASKED`) or an account signing in shows a turning ring, which never stops changing.
+                // (`-CC_BROWSE_UNASKED`) shows a turning ring, which never stops changing.
                 RenderWindow.renderAndQuit(
                     window,
-                    still: !UserDefaults.standard.bool(forKey: "CC_GIT_PENDING") && !RenderWindow.browseUnasked
-                        && !RenderWindow.accountSigningIn)
+                    still: !UserDefaults.standard.bool(forKey: "CC_GIT_PENDING") && !RenderWindow.browseUnasked)
             }
         }
 
