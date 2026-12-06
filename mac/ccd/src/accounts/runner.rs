@@ -1,0 +1,387 @@
+//! A provider owns its OAuth exchange. The paired connection sees the browser action and can answer it once.
+use super::{Account, AccountEnv};
+use anyhow::{ensure, Context, Result};
+use protocol::secret::Redacted;
+use protocol::ws::ServerMessage;
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use tokio::io::{unix::AsyncFd, Interest};
+use tokio::sync::{mpsc, oneshot};
+
+pub(crate) struct LoginInput {
+    pub request: String,
+    cancel: oneshot::Sender<()>,
+    code: Option<oneshot::Sender<Redacted>>,
+    accepting: Arc<AtomicBool>,
+}
+
+pub(crate) struct LoginFlow {
+    pub cancelled: oneshot::Receiver<()>,
+    pub prompt: Prompt,
+}
+
+pub(crate) struct Prompt {
+    replies: mpsc::UnboundedSender<ServerMessage>,
+    code: oneshot::Receiver<Redacted>,
+    accepting: Arc<AtomicBool>,
+}
+
+impl LoginInput {
+    pub fn new(
+        request: String,
+        replies: mpsc::UnboundedSender<ServerMessage>,
+    ) -> (Self, LoginFlow) {
+        let (cancel, cancelled) = oneshot::channel();
+        let (send, code) = oneshot::channel();
+        let accepting = Arc::new(AtomicBool::new(false));
+        (
+            Self {
+                request,
+                cancel,
+                code: Some(send),
+                accepting: accepting.clone(),
+            },
+            LoginFlow {
+                cancelled,
+                prompt: Prompt {
+                    replies,
+                    code,
+                    accepting,
+                },
+            },
+        )
+    }
+
+    pub fn active(&self) -> bool {
+        !self.cancel.is_closed()
+    }
+
+    pub fn submit(&mut self, value: Redacted) {
+        if self.accepting.swap(false, Ordering::AcqRel) {
+            if let Some(code) = self.code.take() {
+                let _ = code.send(value);
+            }
+        }
+    }
+}
+
+pub(super) struct BrowserLogin {
+    output: AsyncFd<File>,
+    input: AsyncFd<File>,
+    agent: String,
+}
+
+impl BrowserLogin {
+    pub async fn start(
+        env: &std::collections::HashMap<OsString, OsString>,
+        row: &Account,
+        home: &AccountEnv,
+        program: &Path,
+        method: Option<&str>,
+    ) -> Result<(Self, tokio::process::Child)> {
+        let agent = row.agent.as_str();
+        ensure!(
+            method.is_none() || agent == "omp",
+            "This agent does not offer a sign-in method choice."
+        );
+        let args: &[&str] = match agent {
+            "claude" => &["auth", "login", "--claudeai"],
+            "codex" => &[
+                "login",
+                "-c",
+                "cli_auth_credentials_store=\"file\"",
+                "--device-auth",
+            ],
+            "omp" => match method.unwrap_or("anthropic") {
+                "anthropic" => &["login", "anthropic"],
+                "openai-codex-device" => &["login", "openai-codex-device"],
+                _ => anyhow::bail!("This Oh My Pi method cannot verify an account."),
+            },
+            _ => {
+                super::account_spec(agent)
+                    .context("This agent cannot sign in here.")?
+                    .account_login
+            }
+        };
+        // Set BROWSER after the login shell's environment. echo hands its URL to the same output reader.
+        let mut argv = vec![OsStr::new("/usr/bin/env")];
+        if agent == "antigravity" {
+            // Gateway access can make agy skip Google login before displaying a link.
+            argv.extend(
+                ["-u", "AGY_LLM_GATEWAY_URL", "-u", "AGY_LLM_GATEWAY_API_KEY"].map(OsStr::new),
+            );
+        }
+        argv.extend([OsStr::new("BROWSER=/bin/echo"), program.as_os_str()]);
+        argv.extend(args.iter().map(OsStr::new));
+        if let Some(flag) = super::account_spec(agent).and_then(|s| s.account_home_flag) {
+            argv.push(OsStr::new(flag));
+            argv.push(home.folder().as_os_str());
+        }
+        home.prepare_claude(env).await?;
+        let mut command = crate::start_session::login_shell_command(env, Some(home), &argv);
+        command.current_dir(home.folder()).kill_on_drop(true);
+        let (output, input, child) = if agent == "qwen-code" {
+            let (master, slave) = crate::terminal::open_terminal(240, 40)?;
+            let input = master.try_clone()?;
+            command.env("TERM", "xterm-256color");
+            (
+                master,
+                input,
+                crate::spawn::spawn_in_terminal(command, slave)?,
+            )
+        } else {
+            crate::spawn::spawn_login(command)?
+        };
+        Ok((
+            Self {
+                output: AsyncFd::new(File::from(output))?,
+                input: AsyncFd::new(File::from(input))?,
+                agent: agent.into(),
+            },
+            child,
+        ))
+    }
+
+    async fn write(&self, mut bytes: &[u8]) -> Result<()> {
+        while !bytes.is_empty() {
+            let n = self
+                .input
+                .async_io(Interest::WRITABLE, |mut fd| fd.write(bytes))
+                .await?;
+            ensure!(n > 0, "The sign-in input closed.");
+            bytes = &bytes[n..];
+        }
+        Ok(())
+    }
+
+    pub async fn interact(
+        &self,
+        request: &str,
+        mut prompt: Option<Prompt>,
+        announced: &mut bool,
+    ) -> Result<()> {
+        let mut buf = [0; 4096];
+        let mut output = Vec::new();
+        let mut link = None;
+        let mut selected = false;
+        let mut quit_typed = false;
+        let mut quit_sent = false;
+        loop {
+            tokio::select! {
+                read = self.output.async_io(Interest::READABLE, |mut fd| fd.read(&mut buf)) => {
+                    let n = match read {
+                        Err(e) if e.raw_os_error() == Some(libc::EIO) && self.agent == "qwen-code" => return Ok(()),
+                        other => other?,
+                    };
+                    if n == 0 { return Ok(()); }
+                    output.extend_from_slice(&buf[..n]);
+                    if output.len() > 32768 { output.drain(..output.len()-24576); }
+                    let text = plain(&output);
+                    if self.agent == "qwen-code" && link.is_some() && text.contains("Qwen OAuth Authentication Error") {
+                        anyhow::bail!("Qwen declined the sign-in. Try again.");
+                    }
+                    if self.agent == "qwen-code" && !selected && text.contains("Qwen Account with Subscription") {
+                        self.write(b"\r").await?;
+                        selected = true;
+                    }
+                    if self.agent == "qwen-code" && link.is_some() {
+                        // After exchanging the grant Qwen opens its chat editor. Sending /quit while
+                        // the OAuth dialog is still mounted loses the keystrokes.
+                        if !quit_typed && text.contains("Signed in successfully") && text.contains("for shortcuts") {
+                            self.write(b"/quit").await?;
+                            quit_typed = true;
+                            output.clear();
+                        } else if quit_typed && !quit_sent && text.contains("/quit") {
+                            self.write(b"\r").await?;
+                            quit_sent = true;
+                        }
+                    }
+                    if link.is_none() {
+                        if let Some((url, user_code, paste)) = handoff(&self.agent, &text) {
+                            if let Some(p) = &prompt {
+                                p.accepting.store(paste, Ordering::Release);
+                                let hint = if self.agent == "claude" { "Paste the code from Claude here." } else if paste { "After signing in, paste the code or final page URL here." }
+                                    else if user_code.is_some() { "Enter this code on the provider’s website." }
+                                    else { "Finish signing in on the provider’s website." };
+                                p.replies.send(ServerMessage::AccountLoginStarted {
+                                    request_id: request.into(), link: url.clone().into(), needs_code: paste,
+                                    hint: hint.into(), user_code: user_code.map(Into::into),
+                                }).map_err(|_| anyhow::anyhow!("Sign-in cancelled."))?;
+                            }
+                            *announced = true;
+                            link = Some(url);
+                        }
+                    }
+                }
+                value = async { (&mut prompt.as_mut().expect("guarded prompt").code).await }, if prompt.is_some() && link.is_some() => {
+                    let value = value.context("Sign-in cancelled.")?;
+                    let value = value.expose();
+                    validate_response(&self.agent, link.as_deref().unwrap_or_default(), value)?;
+                    self.write(format!("{value}\n").as_bytes()).await?;
+                    prompt = None;
+                }
+
+            }
+        }
+    }
+}
+
+// Strip terminal colour and cursor controls without interpreting them as input.
+fn plain(bytes: &[u8]) -> String {
+    let mut clean = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"\x1b[") {
+            i += 2;
+            while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                i += 1;
+            }
+        } else if bytes[i..].starts_with(b"\x1b]") {
+            i += 2;
+            while i < bytes.len() && bytes[i] != 7 && !bytes[i..].starts_with(b"\x1b\\") {
+                i += 1;
+            }
+            if bytes.get(i) == Some(&27) {
+                i += 1;
+            }
+        } else {
+            clean.push(bytes[i]);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&clean).into_owned()
+}
+
+fn param(uri: &http::Uri, key: &str) -> Option<String> {
+    let mut values = form_urlencoded::parse(uri.query()?.as_bytes()).filter(|(k, _)| k == key);
+    let first = values.next()?.1.into_owned();
+    (values.next().is_none() && !first.is_empty()).then_some(first)
+}
+
+fn handoff(agent: &str, text: &str) -> Option<(String, Option<String>, bool)> {
+    for word in text.split_inclusive(char::is_whitespace) {
+        // A pipe read may end in the middle of a URL.
+        if !word.ends_with(char::is_whitespace) {
+            continue;
+        }
+        let word = word.trim();
+        let Ok(uri) = word.parse::<http::Uri>() else {
+            continue;
+        };
+        if uri.scheme_str() != Some("https") || word.len() > 8192 {
+            continue;
+        }
+        let host = uri.authority().map(|a| a.as_str()).unwrap_or("");
+        let path = uri.path();
+        let device = match (agent, host) {
+            ("claude" | "omp", "claude.ai") if path.ends_with("/authorize") => false,
+            ("antigravity", "accounts.google.com")
+                if path == "/o/oauth2/auth"
+                    && param(&uri, "redirect_uri").as_deref()
+                        == Some("https://antigravity.google/oauth-callback")
+                    && param(&uri, "state").is_some() =>
+            {
+                false
+            }
+            ("codex" | "opencode" | "omp", "auth.openai.com") if path.ends_with("/device") => true,
+            ("grok", "auth.x.ai" | "accounts.x.ai")
+                if path.contains("device") || path.contains("activate") =>
+            {
+                true
+            }
+            ("hermes", "portal.nousresearch.com")
+                if path.contains("device")
+                    || path.contains("verify")
+                    || path.contains("activate") =>
+            {
+                true
+            }
+            ("qwen-code", "chat.qwen.ai") if path == "/authorize" => true,
+            _ => continue,
+        };
+        let user_code = if device {
+            let valid = |s: &str| {
+                (4..=32).contains(&s.len())
+                    && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            };
+            let code = param(&uri, "user_code").filter(|s| valid(s)).or_else(|| {
+                text.split_inclusive(char::is_whitespace)
+                    .filter(|s| s.ends_with(char::is_whitespace))
+                    .map(str::trim)
+                    .find(|s| {
+                        valid(s) && s.contains('-') && !s.bytes().any(|b| b.is_ascii_lowercase())
+                    })
+                    .map(str::to_owned)
+            });
+            if code.is_none() {
+                continue;
+            }
+            code
+        } else {
+            None
+        };
+        return Some((word.to_owned(), user_code, !device));
+    }
+    None
+}
+
+fn validate_response(agent: &str, link: &str, value: &str) -> Result<()> {
+    ensure!(
+        !value.is_empty() && value.len() <= 8192 && value.bytes().all(|b| b.is_ascii_graphic()),
+        "Paste one sign-in code or the final page URL."
+    );
+    if value.contains("://") {
+        let url: http::Uri = value.parse()?;
+        let source: http::Uri = link.parse()?;
+        let redirect = param(&source, "redirect_uri").context("This sign-in needs the code.")?;
+        ensure!(
+            value.split('?').next() == Some(redirect.as_str())
+                && param(&url, "code").is_some()
+                && param(&url, "state") == param(&source, "state"),
+            "This URL belongs to another sign-in."
+        );
+    } else if agent == "claude" && value.contains('#') {
+        let (_, state) = value.rsplit_once('#').unwrap();
+        let uri: http::Uri = link.parse()?;
+        if let Some(expected) = param(&uri, "state") {
+            ensure!(expected == state, "This code belongs to another sign-in.");
+        }
+        // Claude also issues opaque authorization links. Its CLI validates those responses.
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_code_must_be_complete_before_the_browser_handoff() {
+        let partial = "https://auth.openai.com/codex/device\nABCD-E";
+        assert!(handoff("codex", partial).is_none());
+        let (_, code, paste) = handoff("codex", &format!("{partial}FGH\n")).unwrap();
+        assert_eq!(code.as_deref(), Some("ABCD-EFGH"));
+        assert!(!paste);
+    }
+
+    #[test]
+    fn a_pasted_callback_must_match_the_prompt_and_contain_one_code() {
+        let link = "https://accounts.google.com/o/oauth2/auth?state=one&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback";
+        let callback = "https://antigravity.google/oauth-callback?code=test&state=one";
+        assert!(validate_response("antigravity", link, callback).is_ok());
+        for invalid in [
+            callback.replace("state=one", "state=two"),
+            callback.replace("antigravity.google", "example.test"),
+            format!("{callback}&code=again"),
+            "first\nsecond".into(),
+        ] {
+            assert!(validate_response("antigravity", link, &invalid).is_err());
+        }
+    }
+}

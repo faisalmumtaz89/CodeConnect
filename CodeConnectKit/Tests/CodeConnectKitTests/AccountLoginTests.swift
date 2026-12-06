@@ -18,11 +18,28 @@ final class AccountLoginTests: XCTestCase {
         var events = login.events.makeAsyncIterator()
         guard case .started(_, true, _, nil) = try await events.next() else { return XCTFail("missing link") }
         try await connection.submitAccountLoginCode("test", requestID: id)
-        try receive(#"{"type":"accounts","request_id":"\#(id)","signed_in_account_id":"new","accounts":[{"id":"new","agent":"antigravity","label":""}],"active":[]}"#)
+        try receive(#"{"type":"accounts","request_id":"\#(id)","signed_in_account_id":"new","accounts":[{"id":"new","agent":"antigravity","label":"","email":"user@example.test","signed_in":true,"provider_id":"subject"}],"active":[]}"#)
         guard case .finished("new", _) = try await events.next() else { return XCTFail("missing row") }
         let end = try await events.next()
         XCTAssertNil(end)
         XCTAssertEqual(sent.count, 2)
+    }
+
+    @MainActor
+    func testMissingIdentityRefusesACorrelatedFinishedRow() async throws {
+        let connection = DaemonConnection()
+        connection.simulateCapabilitiesForTesting(Capabilities(), minor: 84)
+        connection.sendStub = { _ in }
+        let login = connection.startAccountLogin(agent: .antigravity, label: "")
+        let json = #"{"type":"accounts","request_id":"\#(login.requestID)","signed_in_account_id":"new","accounts":[{"id":"new","agent":"antigravity","label":"","signed_in":true}],"active":[]}"#
+        connection.injectForTesting(try JSONDecoder().decode(ServerMessage.self, from: Data(json.utf8)))
+        var events = login.events.makeAsyncIterator()
+        do {
+            _ = try await events.next()
+            XCTFail("expected an unverified row to fail")
+        } catch let error as ConnectionError {
+            guard case .transport = error else { return XCTFail("unexpected error") }
+        }
     }
 
     @MainActor

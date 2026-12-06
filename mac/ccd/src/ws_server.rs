@@ -395,6 +395,7 @@ where
     // The accounts listing, pushed whenever it changes (minor 48), once this connection has itself sent an accounts
     // request: an app too old to read the frame never asks, and an iPhone's warns of every frame it can't read.
     // Subscribed at that first request, so nothing older than its answer follows it.
+    let mut login_input: Option<crate::accounts::LoginInput> = None;
     let mut accounts_pushed: Option<broadcast::Receiver<ServerMessage>> = None;
     let mut reads_titles = false;
     let mut titles_pushed: Option<broadcast::Receiver<ServerMessage>> = None;
@@ -894,6 +895,8 @@ where
                         | ClientMessage::ForgetFolderTrust { .. }
                         | ClientMessage::UpdateAccountSettings { .. }
                         | ClientMessage::ContinueAccount { .. }
+                        | ClientMessage::SubmitAccountLoginCode { .. }
+                        | ClientMessage::CancelAccountLogin { .. }
                         | ClientMessage::ListAccounts { .. }
                         | ClientMessage::AddAccount { .. }
                         | ClientMessage::ActivateAccount { .. }
@@ -916,6 +919,36 @@ where
                             | ClientMessage::RemoveAccount { .. }
                     ) {
                         accounts_pushed = Some(daemon.accounts_tx.subscribe());
+                    }
+                    match &parsed {
+                        ClientMessage::CancelAccountLogin { request_id } => {
+                            if login_input.as_ref().is_some_and(|i| &i.request == request_id) { login_input = None; }
+                            continue;
+                        }
+                        ClientMessage::SubmitAccountLoginCode { .. } => {
+                            if let ClientMessage::SubmitAccountLoginCode { request_id, code } = parsed {
+                                if let Some(input) = login_input.as_mut().filter(|i| i.request == request_id) { input.submit(code); }
+                            }
+                            continue;
+                        }
+                        ClientMessage::AddAccount { request_id, in_app, .. } | ClientMessage::SignInAccount { request_id, in_app, .. } => {
+                            if login_input.as_ref().is_some_and(|i| i.active() && &i.request == request_id) { continue; }
+                            if !in_app || login_input.as_ref().is_some_and(|i| i.active()) {
+                                let reason = if !in_app { "Update CodeConnect to add accounts." } else { "A sign-in is already in progress on this computer." };
+                                send(&mut sink, &crate::accounts::refused(request_id.clone(), reason.into())).await?;
+                                continue;
+                            }
+                            let (input, flow) = crate::accounts::LoginInput::new(request_id.clone(), replies_tx.clone());
+                            login_input = Some(input);
+                            let daemon = daemon.clone();
+                            let replies = replies_tx.clone();
+                            tokio::spawn(async move {
+                                let result = crate::start_session::account_change(&daemon, parsed, Some(flow)).await;
+                                let _ = replies.send(result);
+                            });
+                            continue;
+                        }
+                        _ => {}
                     }
                     let daemon = daemon.clone();
                     let replies = replies_tx.clone();
@@ -8029,6 +8062,10 @@ mod tests {
             let started = std::time::Instant::now();
             while started.elapsed() < Duration::from_secs(30) {
                 if let Frame::Json(frame) = next_frame(phone, Duration::from_secs(1)).await {
+                    assert_ne!(
+                        frame["type"], "accounts_refused",
+                        "sign-in refused: {frame}"
+                    );
                     if frame["type"] == "accounts" {
                         frames.push(frame.clone());
                         if done(&frame) {
@@ -8082,9 +8119,10 @@ mod tests {
                 .clone();
             assert_eq!(
                 (row.get("signed_in"), row.get("facts")),
-                (None, None),
-                "not read yet: {row}"
+                (Some(&serde_json::Value::Bool(true)), None),
+                "the login has verified the account, and usage follows: {row}"
             );
+            assert_eq!(added["signed_in_account_id"], row["id"]);
             let id = row["id"].as_str().unwrap().to_string();
             if n == 1 {
                 std::fs::write(agents.join(format!("nolimits-{id}")), "").unwrap();

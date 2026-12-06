@@ -3,6 +3,15 @@ use crate::store::Store;
 use anyhow::{anyhow, ensure, Context, Result};
 use protocol::ws::{AccountFacts, ClientMessage, ServerMessage};
 
+#[derive(Debug)]
+struct IdentityUnavailable;
+impl std::fmt::Display for IdentityUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The agent could not verify this account's identity.")
+    }
+}
+impl std::error::Error for IdentityUnavailable {}
+
 fn identity(agent: &str, home: &AccountEnv, facts: &AccountFacts) -> Option<(String, String)> {
     let email = facts.email.as_deref()?.trim();
     if email.is_empty() {
@@ -10,10 +19,17 @@ fn identity(agent: &str, home: &AccountEnv, facts: &AccountFacts) -> Option<(Str
     }
     let id = match agent {
         "codex" => {
-            if !home.folder().join("auth.json").is_file() {
+            use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+            let auth = private_json(&home.folder().join("auth.json")).ok()?;
+            let tokens = &auth["tokens"];
+            field(tokens, "access_token")?;
+            let claims = field(tokens, "id_token")?.split('.').nth(1)?;
+            let payload: serde_json::Value =
+                serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims).ok()?).ok()?;
+            if !field(&payload, "email")?.eq_ignore_ascii_case(email) {
                 return None;
             }
-            email.to_ascii_lowercase()
+            field(&payload, "sub")?.to_owned()
         }
         "claude" => facts.provider_id.clone()?,
         _ => return None,
@@ -54,45 +70,11 @@ fn fresh(agent: String, label: String) -> Result<Account> {
     })
 }
 
-async fn close_terminal(folder: &Path) -> std::io::Result<bool> {
-    use std::os::fd::AsRawFd;
-    if let Err(err) = std::fs::remove_file(folder.join(".sign-in-allowed")) {
-        if err.kind() != std::io::ErrorKind::NotFound {
-            return Err(err);
-        }
-    }
-    let lock = match std::fs::File::open(folder.join(".sign-in-lock")) {
-        Ok(lock) => lock,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-        Err(err) => return Err(err),
-    };
-    let deadline = tokio::time::Instant::now() + LOGOUT_WAIT;
-    loop {
-        // SAFETY: the file holds this descriptor across the flock call.
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(true);
-        }
-        let err = std::io::Error::last_os_error();
-        if err.kind() != std::io::ErrorKind::WouldBlock {
-            return Err(err);
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Ok(false);
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-}
-
 async fn clear(store: &Store, env: &HashMap<OsString, OsString>, agents: Agents<'_>) -> Result<()> {
     let root = protocol::root_dir();
     for (agent, slot, discard) in store.slots_to_clean()? {
         let home =
             AccountEnv::for_slot(&root, &agent, &slot, &slot)?.context("unknown account agent")?;
-        if account_spec(&agent).is_some_and(|s| s.account_login_in_terminal)
-            && !close_terminal(home.folder()).await?
-        {
-            continue;
-        }
         if let Some((process, boot)) = store.login_process(&slot)? {
             if protocol::proc_identity::boot_identity() == Some(boot) {
                 let ended = crate::claude_host::stop_group(process, boot).await;
@@ -106,12 +88,13 @@ async fn clear(store: &Store, env: &HashMap<OsString, OsString>, agents: Agents<
         }
         // File-backed credentials disappear with an abandoned slot, even if its CLI
         // exited before creating a grant or was uninstalled during sign-in.
-        if (discard && agent != "claude" && agent != "copilot")
-            || logout_home(env, agents, &agent, &home).await.is_ok()
-        {
-            if discard {
-                std::fs::remove_dir_all(home.folder())?;
-            }
+        let logged_out = (discard && agent != "claude" && agent != "copilot")
+            || logout_home(env, agents, &agent, &home).await.is_ok();
+        if discard {
+            std::fs::remove_dir_all(home.folder())?;
+        }
+        // If the secure store was unavailable, keep its slot key for a later logout retry.
+        if logged_out {
             store.cleaned_slot(&slot)?;
         }
     }
@@ -124,6 +107,9 @@ pub(crate) async fn clean_slots(
     env: &HashMap<OsString, OsString>,
     agents: Agents<'_>,
 ) {
+    if matches!(store.has_slot_cleanup(), Ok(false)) {
+        return;
+    }
     if let Ok(_guard) = signs.slots.try_lock() {
         if let Err(err) = clear(store, env, agents).await {
             crate::log_error!("could not clean an account folder: {err}");
@@ -138,21 +124,28 @@ pub(crate) async fn staged_login(
     agents: Agents<'_>,
     message: ClientMessage,
     wait: std::time::Duration,
+    flow: Option<LoginFlow>,
 ) -> ServerMessage {
-    let (request, agent, target, token) = match message {
+    let (request, agent, target, token, method) = match message {
         ClientMessage::AddAccount {
             request_id,
             agent,
             label,
             token,
-            ..
-        } => (request_id, Some((agent, label)), None, token),
+            in_app: true,
+            method,
+        } => (request_id, Some((agent, label)), None, token, method),
         ClientMessage::SignInAccount {
             request_id,
             account_id,
             token,
-            ..
-        } => (request_id, None, Some(account_id), token),
+            in_app: true,
+            method,
+        } => (request_id, None, Some(account_id), token, method),
+        ClientMessage::AddAccount { request_id, .. }
+        | ClientMessage::SignInAccount { request_id, .. } => {
+            return refused(request_id, "Update CodeConnect to add accounts.".into())
+        }
         _ => unreachable!(),
     };
     let Ok(_guard) = signs.slots.try_lock() else {
@@ -161,7 +154,9 @@ pub(crate) async fn staged_login(
             "A sign-in is already in progress on this computer.".into(),
         );
     };
-    let result = verify_login(
+    let (mut cancelled, prompt) =
+        flow.map_or((None, None), |f| (Some(f.cancelled), Some(f.prompt)));
+    let verify = verify_login(
         store,
         signs,
         env,
@@ -169,14 +164,43 @@ pub(crate) async fn staged_login(
         (agent, target, token),
         &request,
         wait,
-    )
-    .await;
+        prompt,
+        method.as_deref(),
+    );
+    let result = tokio::select! {
+        biased;
+        _ = async { if let Some(cancelled) = cancelled.as_mut() { let _ = cancelled.await; } }, if cancelled.is_some() => Err(("login_cancelled", "Sign-in cancelled.".into())),
+        result = tokio::time::timeout(wait, verify) => match result {
+            Ok(result) => result.map_err(|e| {
+                let code = if e.is::<IdentityUnavailable>() { "identity_unavailable" } else { "accounts_unavailable" };
+                (code, e.to_string())
+            }),
+            Err(_) => Err(("login_expired", "Sign-in timed out. Try again.".into())),
+        },
+    };
+    if result.is_err() {
+        signs.end(None).await;
+    }
     if let Err(err) = clear(store, env, agents).await {
         crate::log_error!("could not finish account cleanup: {err}");
     }
     match result {
-        Ok(()) => listing(store, Some(request)),
-        Err(e) => refused(request, e.to_string()),
+        Ok(id) => {
+            let mut book = listing(store, Some(request));
+            if let ServerMessage::Accounts {
+                signed_in_account_id,
+                ..
+            } = &mut book
+            {
+                *signed_in_account_id = Some(id);
+            }
+            book
+        }
+        Err((code, message)) => ServerMessage::AccountsRefused {
+            request_id: request,
+            code: code.into(),
+            message,
+        },
     }
 }
 
@@ -193,6 +217,7 @@ async fn verified_claude_id(
         .transpose()
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn verify_login(
     store: &Store,
     signs: &Arc<SignIns>,
@@ -205,7 +230,9 @@ async fn verify_login(
     ),
     request: &str,
     wait: std::time::Duration,
-) -> Result<()> {
+    prompt: Option<runner::Prompt>,
+    method: Option<&str>,
+) -> Result<String> {
     let (agent, target, token) = target;
     let rows = store.accounts()?;
     let old = rows.iter().find(|r| Some(&r.id) == target.as_ref());
@@ -228,6 +255,10 @@ async fn verify_login(
     ensure!(
         token.is_none() || agent == "copilot",
         "Only Copilot accepts a sign-in token."
+    );
+    ensure!(
+        method.is_none() || agent == "omp",
+        "Only Oh My Pi accepts a sign-in method."
     );
     let program = agents
         .path(agent)
@@ -255,9 +286,6 @@ async fn verify_login(
                 .context("That account is no longer on this computer.")
         })
         .transpose()?;
-    store.stage_slot(agent, &row.slot_id)?;
-    let home = AccountEnv::for_account(&root, &row)?
-        .context("This agent has no accounts on this computer.")?;
     if agent == "copilot" {
         let token = token.context("Enter a GitHub token with Copilot access.")?;
         let user = bearer_user("https://api.github.com/copilot_internal/user", &token)
@@ -266,69 +294,94 @@ async fn verify_login(
         let name = field(&user, "login")
             .context("GitHub did not return a Copilot account.")?
             .to_owned();
+        let user = bearer_user("https://api.github.com/user", &token).await?;
+        let id = user["id"]
+            .as_u64()
+            .context("GitHub did not return the account ID.")?
+            .to_string();
+        ensure!(
+            field(&user, "login").is_some_and(|handle| handle.eq_ignore_ascii_case(&name)),
+            "GitHub returned a different account."
+        );
+        let email = if let Some(email) = field(&user, "email").filter(|email| valid_email(email)) {
+            email.to_string()
+        } else {
+            let emails = bearer_user("https://api.github.com/user/emails", &token).await?;
+            emails
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|item| item["primary"] == true && item["verified"] == true)
+                .and_then(|item| field(item, "email"))
+                .filter(|email| valid_email(email))
+                .context("This GitHub token cannot read the account email.")?
+                .to_string()
+        };
         if let Some(previous) = old.and_then(|r| r.provider_id.as_deref()) {
             ensure!(
-                name.eq_ignore_ascii_case(previous),
+                id == previous
+                    || (old
+                        .and_then(|r| r.email.as_deref())
+                        .is_some_and(|s| s.eq_ignore_ascii_case(&name))
+                        && name.eq_ignore_ascii_case(previous)),
                 "This token belongs to another GitHub account."
             );
         }
+        ensure!(
+            !rows
+                .iter()
+                .filter(|other| other.agent == *agent && other.id != row.id)
+                .any(|other| other
+                    .provider_id
+                    .as_deref()
+                    .is_some_and(|prior| prior == id || prior.eq_ignore_ascii_case(&name))),
+            "This GitHub account has already been added."
+        );
+        store.stage_slot(agent, &row.slot_id)?;
+        AccountEnv::for_account(&root, &row)?
+            .context("This agent has no accounts on this computer.")?;
         protocol::copilot::store(&row.slot_id, &token)
             .context("CodeConnect could not save the Copilot token.")?;
-        row.provider_id = Some(name.to_ascii_lowercase());
-        row.email = Some(name);
-        return store.accept_slot(&row, old);
+        row.provider_id = Some(id);
+        row.email = Some(email);
+        store.accept_slot(&row, old)?;
+        return Ok(row.id);
     }
-    let (send, done) = tokio::sync::oneshot::channel();
-    let (reply, child) = login_in_slot(
+    store.stage_slot(agent, &row.slot_id)?;
+    let home = AccountEnv::for_account(&root, &row)?
+        .context("This agent has no accounts on this computer.")?;
+    let child = login_in_slot(
         store,
         signs,
-        move |ok| {
-            let _ = send.send(ok);
-        },
         env,
-        agents,
-        request.to_string(),
+        program,
+        request.to_owned(),
         &row,
+        &home,
         wait,
+        prompt,
+        method,
     )
-    .await;
-    if let ServerMessage::AccountsRefused { message, .. } = reply {
-        return Err(anyhow!(message));
-    }
-    if let Some(child) = child {
-        child.await?;
-        ensure!(
-            done.await.unwrap_or(false),
-            "Sign-in ended before it finished. Try again."
-        );
-    } else if let Some(spec) = account_spec(agent).filter(|s| s.account_login_in_terminal) {
-        tokio::time::timeout(wait, async {
-            while provider_signed_in(env, &home, Some(program), spec).await != Some(true) {
-                if !home.folder().join(".sign-in-allowed").is_file() {
-                    ensure!(
-                        provider_signed_in(env, &home, Some(program), spec).await == Some(true),
-                        "Sign-in ended before it finished. Try again."
-                    );
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            }
-            Ok::<_, anyhow::Error>(())
-        })
-        .await
-        .context("Sign-in timed out. Try again.")??;
-    } else {
-        return Err(anyhow!("Sign-in did not start."));
-    }
+    .await?;
+    child.await.context("Sign-in ended before it finished.")??;
     let mut command_identity = None;
     if named {
         let status = facts(agent, &home, program, env)
             .await
             .context("The agent could not verify this sign-in.")?;
-        let (id, email) = identity(agent, &home, &status)
-            .context("The agent could not verify this account's identity.")?;
+        let (id, email) = identity(agent, &home, &status).context(IdentityUnavailable)?;
         if let Some(old) = old.filter(|r| r.provider_id.is_some()) {
-            ensure!(old.provider_id.as_ref() == Some(&id), "Your browser signed in as {email}, not {}. Switch accounts in your browser and try again.", old.email.as_deref().unwrap_or(&old.label));
+            // Minor 83 bound Codex to the verified email. Upgrade it on the next verified login.
+            let legacy_codex = agent == "codex"
+                && old
+                    .provider_id
+                    .as_deref()
+                    .is_some_and(|prior| prior.eq_ignore_ascii_case(&email))
+                && old
+                    .email
+                    .as_deref()
+                    .is_some_and(|prior| prior.eq_ignore_ascii_case(&email));
+            ensure!(legacy_codex || old.provider_id.as_ref() == Some(&id), "Your browser signed in as {email}, not {}. Switch accounts in your browser and try again.", old.email.as_deref().unwrap_or(&old.label));
         }
         if agent == "claude" {
             let already = || {
@@ -352,12 +405,36 @@ async fn verify_login(
         row.email = Some(email);
     } else if agent == "omp" {
         use protocol::acp::providers::omp;
-        let status = status_output(env, &home, program, omp::ACCOUNTS)
-            .await
-            .filter(|output| omp::signed_in(output))
-            .context("The agent could not verify this sign-in.")?;
-        command_identity = omp::account_identity(&status);
-    } else if let Some(spec) = account_spec(agent) {
+        let backend = if method == Some("openai-codex-device") {
+            "openai-codex"
+        } else {
+            "anthropic"
+        };
+        // A fresh private database must contain an enabled OAuth grant for the selected backend.
+        // Only its presence is read; OMP resolves the account identity even for encrypted grants.
+        let db = rusqlite::Connection::open_with_flags(
+            home.folder().join("agent.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .context("Oh My Pi did not save the account.")?;
+        let grants: u32 = db.query_row(
+            "SELECT count(*) FROM auth_credentials WHERE provider = ?1 AND credential_type = 'oauth' AND disabled_cause IS NULL AND length(data) > 0",
+            [backend], |r| r.get(0))?;
+        drop(db);
+        ensure!(grants == 1, "Oh My Pi did not save the account.");
+        // With no credit target this native command lists the signed-in account and makes no changes.
+        let status = status_output(
+            env,
+            &home,
+            program,
+            &["usage", "reset", "--provider", backend, "--json"],
+        )
+        .await
+        .context(IdentityUnavailable)?;
+        command_identity = omp::account_identity(&status, backend);
+    } else if let Some(spec) = account_spec(agent)
+        .filter(|_| !matches!(agent.as_str(), "antigravity" | "opencode" | "hermes"))
+    {
         ensure!(
             provider_signed_in(env, &home, Some(program), spec).await == Some(true),
             "The agent could not verify this sign-in."
@@ -379,7 +456,8 @@ async fn verify_login(
             )
             .await
             .ok();
-            user.and_then(|v| Some((field(&v, "id")?.to_owned(), field(&v, "email")?.to_owned())))
+            user.filter(|v| v["verified_email"] != false && v["email_verified"] != false)
+                .and_then(|v| Some((field(&v, "id")?.to_owned(), field(&v, "email")?.to_owned())))
         }
         "qwen-code" => qwen_identity(&home).await,
         "grok" => {
@@ -395,6 +473,37 @@ async fn verify_login(
                     ))
                 })
         }
+        "hermes" | "opencode" => {
+            let (record, endpoint) = if agent == "hermes" {
+                let auth = private_json(&home.folder().join("auth.json"))?;
+                (
+                    auth["providers"]["nous"]["access_token"]
+                        .as_str()
+                        .map(str::to_owned),
+                    "https://portal.nousresearch.com/api/oauth/account",
+                )
+            } else {
+                let auth = private_json(&home.folder().join("opencode/auth.json"))?;
+                (
+                    auth["openai"]["access"]
+                        .as_str()
+                        .filter(|_| auth["openai"]["type"] == "oauth")
+                        .map(str::to_owned),
+                    "https://chatgpt.com/backend-api/me",
+                )
+            };
+            let token = record
+                .context("The provider did not save a credential.")?
+                .into();
+            let profile = bearer_user(endpoint, &token).await?;
+            if agent == "hermes" {
+                let user = &profile["user"];
+                field(user, "privy_did").zip(field(user, "email"))
+            } else {
+                field(&profile, "id").zip(field(&profile, "email"))
+            }
+            .map(|(id, email)| (id.to_owned(), email.to_owned()))
+        }
         _ => command_identity,
     };
     if let Some((id, email)) = person {
@@ -403,14 +512,36 @@ async fn verify_login(
         }
         row.provider_id = Some(id);
         row.email = Some(email);
-    } else if matches!(agent.as_str(), "antigravity" | "qwen-code" | "grok" | "omp")
-        && old.is_some_and(|r| r.provider_id.is_some())
-    {
-        return Err(anyhow!(
-            "The agent could not verify this account's identity."
-        ));
+    } else if !named {
+        return Err(IdentityUnavailable.into());
     }
-    store.accept_slot(&row, old)
+    if !row.email.as_deref().is_some_and(valid_email) {
+        return Err(IdentityUnavailable.into());
+    }
+    ensure!(
+        !rows.iter().any(|other| other.id != row.id
+            && other.agent == row.agent
+            && (other.provider_id == row.provider_id
+                || (agent == "codex"
+                    && other
+                        .provider_id
+                        .as_deref()
+                        .zip(other.email.as_deref())
+                        .is_some_and(|(prior, email)| prior.eq_ignore_ascii_case(email)
+                            && row
+                                .email
+                                .as_deref()
+                                .is_some_and(|current| current.eq_ignore_ascii_case(email)))))),
+        "This account has already been added."
+    );
+    store.accept_slot(&row, old)?;
+    Ok(row.id)
+}
+
+fn valid_email(value: &str) -> bool {
+    value.split_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+    }) && !value.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 fn field<'a>(value: &'a serde_json::Value, name: &str) -> Option<&'a str> {
@@ -427,11 +558,12 @@ async fn qwen_identity(home: &AccountEnv) -> Option<(String, String)> {
     let user = bearer_user("https://auth.qwen.ai/api/oauth/userinfo", &token)
         .await
         .ok()?;
+    if user["email_verified"] == false {
+        return None;
+    }
     Some((
         field(&user, "sub")?.to_owned(),
-        field(&user, "email")
-            .or_else(|| field(&user, "name"))?
-            .to_owned(),
+        field(&user, "email")?.to_owned(),
     ))
 }
 

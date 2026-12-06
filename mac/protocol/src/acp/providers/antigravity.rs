@@ -35,7 +35,6 @@ pub const SPEC: AcpSpec = AcpSpec {
     account_home_flag: Some("--gemini-dir"),
     account_login: &["acp", "--login"],
     account_credentials: &[OAUTH_TOKEN_FILE],
-    account_login_in_terminal: true,
     client_info: None,
     capabilities: AcpCapabilities {
         // Antigravity handles forms via `interaction_*` permission requests; keep `elicitation`

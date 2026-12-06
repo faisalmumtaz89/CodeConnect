@@ -51,13 +51,10 @@ pub struct AcpSpec {
     pub account_outranking: &'static [&'static str],
     /// Credential files kept in the account's home and cleared for providers without a logout command.
     pub account_credentials: &'static [&'static str],
-    /// The provider's own sign-in, run in an account's home with no terminal (empty: none from Settings).
+    /// The provider's own sign-in, run in an account's home (empty for an interactive CLI with no login subcommand).
     pub account_login: &'static [&'static str],
     /// The provider's own sign-out, run in an account's home before it is removed (empty: none).
     pub account_logout: &'static [&'static str],
-    /// Its sign-in asks the person things (which AI company, a key), so it runs in the person's own Terminal, in the
-    /// account's home, rather than headless.
-    pub account_login_in_terminal: bool,
     /// How an account's sign-in is read without asking anything.
     pub account_status: AccountStatus,
     /// Optional `clientInfo` sent in ACP `initialize` (`None` omits `clientInfo`).
@@ -111,7 +108,6 @@ impl AcpSpec {
             account_credentials: &[],
             account_login: &[],
             account_logout: &[],
-            account_login_in_terminal: false,
             account_status: AccountStatus::Unread,
             client_info: None,
             capabilities: AcpCapabilities::DEFAULT,

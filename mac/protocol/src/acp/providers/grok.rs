@@ -71,7 +71,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     // A home's own sign-in (auth.json, its locks, MCP OAuth tokens) and its background service's socket; everything
     // else (config, plugins, `sessions/`) is the person's, measured on grok 1.0.98 (12-04).
     account_credentials: &["auth.json", "mcp_credentials.json"],
-    account_login: &["login", "--oauth"],
+    account_login: &["login", "--device-auth"],
     account_logout: &["logout"],
     account_status: AccountStatus::File("auth.json", signed_in),
     capabilities: AcpCapabilities {

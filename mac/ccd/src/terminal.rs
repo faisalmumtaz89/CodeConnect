@@ -621,7 +621,7 @@ fn login_shell(environment: &HashMap<OsString, OsString>) -> std::path::PathBuf 
 
 /// A new terminal of `cols` by `rows`: its master, non-blocking, and its slave, both close-on-exec from the moment
 /// they exist, so no child another thread starts meanwhile inherits either.
-fn open_terminal(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
+pub(crate) fn open_terminal(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
     let master = open_fd(
         c"/dev/ptmx",
         libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,

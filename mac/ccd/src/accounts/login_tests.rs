@@ -99,6 +99,7 @@ esac
             self.agents(),
             message,
             wait,
+            None,
         )
         .await
     }
@@ -289,18 +290,17 @@ async fn an_interrupted_sign_in_is_discarded_on_reopen() {
         .unwrap()
         .unwrap();
     test.browser("other", "other@example.test");
-    let (_, login) = login_in_slot(
+    let login = super::tests::start_login(
         &test.store,
         &test.signs,
-        |_| {},
         &test.env,
         test.agents(),
-        "r".into(),
         &candidate,
+        "r".into(),
         SIGN_IN_WAIT,
     )
     .await;
-    login.unwrap().await.unwrap();
+    login.await.unwrap().unwrap();
     assert_eq!(
         test.status(&candidate).await.as_deref(),
         Some("other@example.test")
@@ -322,18 +322,17 @@ async fn an_existing_account_binds_from_its_verified_home_before_reconnect() {
     let test = Login::new();
     let original = test.store.add_account("claude", "Work").unwrap();
     test.browser("one", "one@example.test");
-    let (_, login) = login_in_slot(
+    let login = super::tests::start_login(
         &test.store,
         &test.signs,
-        |_| {},
         &test.env,
         test.agents(),
-        "r".into(),
         &original,
+        "r".into(),
         SIGN_IN_WAIT,
     )
     .await;
-    login.unwrap().await.unwrap();
+    login.await.unwrap().unwrap();
     test.browser("one", "renamed@example.test");
     let reply = test.login(Some(&original.id), SIGN_IN_WAIT).await;
     assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
@@ -348,81 +347,20 @@ async fn an_existing_account_binds_from_its_verified_home_before_reconnect() {
 async fn a_label_bound_account_keeps_its_history_and_signs_in_in_a_new_home() {
     let _env = crate::ProcessEnvRead::take();
     let test = Login::new();
-    let agy = super::tests::stand_in_agy(&test.dir);
-    let agents = Agents {
-        agy: Some(&agy),
-        ..Default::default()
-    };
-    let add = ClientMessage::AddAccount {
-        in_app: true,
-        method: None,
-        agent: AgentKind::ANTIGRAVITY,
-        request_id: "a".into(),
-        label: String::new(),
-        token: None,
-    };
-    async fn in_terminal(
-        test: &Login,
-        agents: Agents<'_>,
-        message: ClientMessage,
-    ) -> ServerMessage {
-        let login = staged_login(
-            &test.store,
-            &test.signs,
-            &test.env,
-            agents,
-            message,
-            Duration::from_secs(8),
-        );
-        let run_script = async {
-            let script = tokio::time::timeout(Duration::from_secs(4), async {
-                loop {
-                    for (agent, slot, discard) in test.store.slots_to_clean().unwrap() {
-                        if discard {
-                            let script = protocol::root_dir()
-                                .join("accounts")
-                                .join(agent)
-                                .join(slot)
-                                .join("sign-in.command");
-                            if script.is_file() {
-                                return script;
-                            }
-                        }
-                    }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .unwrap();
-            assert!(tokio::process::Command::new("/bin/sh")
-                .arg(script)
-                .status()
-                .await
-                .unwrap()
-                .success());
-        };
-        tokio::join!(login, run_script).0
-    }
-    let reply = in_terminal(&test, agents, add).await;
+    test.browser("one", "work@example.test");
+    let reply = test.login(None, SIGN_IN_WAIT).await;
     assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
     let old = test.store.accounts().unwrap().pop().unwrap();
     let home = AccountEnv::for_account(&protocol::root_dir(), &old)
         .unwrap()
         .unwrap();
     std::fs::write(home.folder().join("conversation"), "both turns").unwrap();
-    let reconnect = ClientMessage::SignInAccount {
-        in_app: true,
-        method: None,
-        account_id: old.id.clone(),
-        request_id: "b".into(),
-        token: None,
-    };
-    let reply = in_terminal(&test, agents, reconnect).await;
+    let reply = test.login(Some(&old.id), SIGN_IN_WAIT).await;
     assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
     let new = test.store.accounts().unwrap().pop().unwrap();
     assert_eq!(old.id, new.id);
     assert_eq!(old.label, new.label);
-    assert_eq!(new.provider_id, None);
+    assert_eq!(new.provider_id.as_deref(), Some("one"));
     assert_ne!(old.slot_id, new.slot_id);
     assert!(!home.folder().join("signed").exists());
     assert_eq!(
@@ -432,7 +370,10 @@ async fn a_label_bound_account_keeps_its_history_and_signs_in_in_a_new_home() {
     let current = AccountEnv::for_account(&protocol::root_dir(), &new)
         .unwrap()
         .unwrap();
-    assert!(current.folder().join("signed").is_file());
+    assert_eq!(
+        test.status(&new).await.as_deref(),
+        Some("work@example.test")
+    );
     for folder in [home, current] {
         std::fs::remove_dir_all(folder.folder()).unwrap();
     }
@@ -451,14 +392,13 @@ async fn restart_ends_a_candidate_still_waiting_for_the_browser() {
         .stage_slot(&candidate.agent, &candidate.slot_id)
         .unwrap();
     std::fs::write(test.dir.join("hang"), "").unwrap();
-    let (_, task) = login_in_slot(
+    let task = super::tests::start_login(
         &test.store,
         &test.signs,
-        |_| {},
         &test.env,
         test.agents(),
-        "r".into(),
         &candidate,
+        "r".into(),
         SIGN_IN_WAIT,
     )
     .await;
@@ -475,7 +415,7 @@ async fn restart_ends_a_candidate_still_waiting_for_the_browser() {
         std::slice::from_ref(&original)
     );
     clean_slots(&reopened, &SignIns::default(), &test.env, test.agents()).await;
-    tokio::time::timeout(Duration::from_secs(3), task.unwrap())
+    let _ = tokio::time::timeout(Duration::from_secs(3), task)
         .await
         .unwrap()
         .unwrap();
@@ -542,12 +482,16 @@ here=$(dirname "$0")
 case "$1" in
 login|logout)
     [ "$2" = -c ] && [ "$3" = 'cli_auth_credentials_store="file"' ] || exit 2
-    if [ "$1" = login ]; then cat "$here/browser" > "$CODEX_HOME/auth.json"
+    if [ "$1" = login ]; then
+        email=$(cat "$here/browser")
+        claims=$(printf '{"sub":"person-%s","email":"%s"}' "$email" "$email" | /usr/bin/base64 | tr -d '=\n' | tr '+/' '-_')
+        printf '{"tokens":{"access_token":"fixture","id_token":"fixture.%s.fixture"}}' "$claims" > "$CODEX_HOME/auth.json"
+        echo "$email" > "$CODEX_HOME/person"
     else rm -f "$CODEX_HOME/auth.json"; fi ;;
 app-server)
     if [ -n "$CODEX_HOME" ]; then
         [ "$2" = -c ] && [ "$3" = 'cli_auth_credentials_store="file"' ] || exit 2
-        email=$(cat "$CODEX_HOME/auth.json") || exit 1
+        email=$(cat "$CODEX_HOME/person") || exit 1
     else email=default@example.test; fi
     echo '{"id":3,"error":{"message":"usage unavailable"}}'
     printf '{"id":2,"result":{"account":{"email":"%s"}}}\n' "$email" ;;
@@ -576,11 +520,12 @@ esac
         agents,
         add,
         SIGN_IN_WAIT,
+        None,
     )
     .await;
     assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
     let row = test.store.accounts().unwrap().pop().unwrap();
-    assert_eq!(row.provider_id.as_deref(), Some("work@example.test"));
+    assert_eq!(row.provider_id.as_deref(), Some("person-work@example.test"));
     std::fs::write(test.dir.join("browser"), "other@example.test").unwrap();
     let reconnect = ClientMessage::SignInAccount {
         in_app: true,
@@ -596,6 +541,7 @@ esac
         agents,
         reconnect,
         SIGN_IN_WAIT,
+        None,
     )
     .await;
     assert!(
@@ -606,83 +552,13 @@ esac
         .unwrap()
         .unwrap();
     assert_eq!(
-        std::fs::read_to_string(home.folder().join("auth.json")).unwrap(),
+        std::fs::read_to_string(home.folder().join("person"))
+            .unwrap()
+            .trim(),
         "work@example.test"
     );
     assert_eq!(test.store.accounts().unwrap(), [row]);
     std::fs::remove_dir_all(home.folder()).unwrap();
-}
-
-#[tokio::test]
-async fn an_interactive_add_ends_when_the_person_cancels_in_terminal() {
-    let _env = crate::ProcessEnvRead::take();
-    let test = Login::new();
-    let omp = test.dir.join("stand-in-omp");
-    std::fs::write(
-        &omp,
-        "#!/bin/sh\n[ \"$1\" = login ] && exit 1\necho '{\"accounts\":[]}'\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&omp, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let programs = [(protocol::acp::AcpProvider::Omp, omp)];
-    let agents = Agents {
-        acp: &programs,
-        ..Agents::default()
-    };
-    let add = ClientMessage::AddAccount {
-        in_app: true,
-        method: None,
-        request_id: "t".into(),
-        agent: AgentKind::from_str_lossy("omp"),
-        label: String::new(),
-        token: None,
-    };
-    let (reply, folder) = tokio::join!(
-        staged_login(
-            &test.store,
-            &test.signs,
-            &test.env,
-            agents,
-            add,
-            Duration::from_secs(12)
-        ),
-        async {
-            let folder = tokio::time::timeout(Duration::from_secs(5), async {
-                loop {
-                    if let Some((agent, slot, _)) = test.store.slots_to_clean().unwrap().first() {
-                        let folder = protocol::root_dir().join("accounts").join(agent).join(slot);
-                        if folder.join(".sign-in-allowed").exists()
-                            && folder
-                                .join("sign-in.command")
-                                .metadata()
-                                .is_ok_and(|s| s.len() > 0)
-                        {
-                            break folder;
-                        }
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .unwrap();
-            let mut script = tokio::process::Command::new("/bin/sh");
-            script
-                .arg(folder.join("sign-in.command"))
-                .env_clear()
-                .envs(&test.env);
-            assert!(!crate::spawn::output(&mut script)
-                .await
-                .unwrap()
-                .status
-                .success());
-            folder
-        }
-    );
-    assert!(
-        matches!(reply,ServerMessage::AccountsRefused{message,..} if message.contains("ended before"))
-    );
-    assert!(test.store.accounts().unwrap().is_empty());
-    assert!(!folder.exists());
 }
 
 #[tokio::test]
@@ -1226,4 +1102,132 @@ fn antigravity_history_never_copies_a_linked_credential() {
         std::fs::read_to_string(other.join("old.db")).unwrap(),
         "untouched"
     );
+}
+
+#[tokio::test]
+async fn antigravity_waits_for_the_browser_even_when_models_are_available() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let agy = test.dir.join("agy");
+    std::fs::write(&agy, r#"#!/bin/sh
+if [ "$1 $2" = "acp --login" ]; then
+    [ "$4" = "$GEMINI_HOME" ] && [ "$AGY_ACP_FORCE_FILE_STORAGE" = 1 ] && [ -n "$SSH_CONNECTION" ] || exit 1
+    echo 'https://accounts.google.com/o/oauth2/auth?response_type=code&state=test&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback'
+    read -r answer || exit 1
+    exit 0
+fi
+echo '{"models":[{"id":"available"}]}'
+"#).unwrap();
+    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (replies, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let (mut input, flow) = LoginInput::new("a".into(), replies);
+    let login = staged_login(
+        &test.store,
+        &test.signs,
+        &test.env,
+        Agents {
+            agy: Some(&agy),
+            ..Agents::default()
+        },
+        ClientMessage::AddAccount {
+            request_id: "a".into(),
+            agent: AgentKind::ANTIGRAVITY,
+            label: String::new(),
+            token: None,
+            method: None,
+            in_app: true,
+        },
+        Duration::from_secs(8),
+        Some(flow),
+    );
+    let answer = async {
+        let frame = events.recv().await.expect("browser prompt");
+        assert!(matches!(
+            frame,
+            ServerMessage::AccountLoginStarted {
+                needs_code: true,
+                ..
+            }
+        ));
+        assert!(test.store.accounts().unwrap().is_empty());
+        input.submit("fixture-code".into());
+        // Retain the connection until the login ends.
+    };
+    let (result, ()) = tokio::join!(login, answer);
+    assert!(
+        matches!(result, ServerMessage::AccountsRefused { message, .. } if message.contains("did not save"))
+    );
+    assert!(test.store.accounts().unwrap().is_empty());
+    assert!(test.store.slots_to_clean().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_minor_83_codex_binding_reconnects_in_place_and_blocks_a_duplicate_add() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let codex = super::tests::stand_in_codex(&test.dir);
+    let agents = Agents {
+        codex: Some(&codex),
+        ..Agents::default()
+    };
+    let original = test.store.add_account("codex", "Personal").unwrap();
+    let email = "same@example.test";
+    test.store.bind_account(&original, email, email).unwrap();
+    let home = AccountEnv::for_account(&protocol::root_dir(), &original)
+        .unwrap()
+        .unwrap();
+    std::fs::write(home.folder().join("auth.json"), "{}").unwrap();
+    std::fs::write(test.dir.join("same"), "").unwrap();
+    let add = ClientMessage::AddAccount {
+        request_id: "add".into(),
+        agent: AgentKind::Codex,
+        label: String::new(),
+        token: None,
+        method: None,
+        in_app: true,
+    };
+    let refused = staged_login(
+        &test.store,
+        &test.signs,
+        &test.env,
+        agents,
+        add,
+        SIGN_IN_WAIT,
+        None,
+    )
+    .await;
+    assert!(matches!(refused, ServerMessage::AccountsRefused { .. }));
+    assert!(home.folder().join("auth.json").is_file());
+    assert_eq!(test.store.accounts().unwrap().len(), 1);
+    let reconnect = ClientMessage::SignInAccount {
+        request_id: "reconnect".into(),
+        account_id: original.id.clone(),
+        token: None,
+        method: None,
+        in_app: true,
+    };
+    let reply = staged_login(
+        &test.store,
+        &test.signs,
+        &test.env,
+        agents,
+        reconnect,
+        SIGN_IN_WAIT,
+        None,
+    )
+    .await;
+    assert!(
+        matches!(reply, ServerMessage::Accounts { signed_in_account_id: Some(ref id), .. } if id == &original.id),
+        "{reply:?}"
+    );
+    let current = test.store.accounts().unwrap().pop().unwrap();
+    assert_eq!(current.email.as_deref(), Some(email));
+    assert_eq!(current.provider_id.as_deref(), Some("subject-same"));
+    assert_ne!(current.slot_id, original.slot_id);
+    for row in [&original, &current] {
+        let dir = AccountEnv::for_account(&protocol::root_dir(), row)
+            .unwrap()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir.folder());
+    }
 }

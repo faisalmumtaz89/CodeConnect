@@ -37,7 +37,6 @@ pub const SPEC: AcpSpec = AcpSpec {
         "subscription_credentials.json",
         ".env",
     ],
-    account_login_in_terminal: true,
     account_status: AccountStatus::File("subscription_credentials.json", signed_in),
     capabilities: AcpCapabilities {
         keeps_every_session: true,

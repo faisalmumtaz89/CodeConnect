@@ -71,6 +71,33 @@ pub fn spawn_in_terminal(
     spawn(&mut command)
 }
 
+/// Start a login with one output pipe for the provider and its browser helper, plus a pipe for its reply.
+#[allow(clippy::disallowed_methods)]
+pub fn spawn_login(
+    mut command: tokio::process::Command,
+) -> io::Result<(
+    std::os::fd::OwnedFd,
+    std::os::fd::OwnedFd,
+    tokio::process::Child,
+)> {
+    use tokio::net::unix::pipe;
+    one_at_a_time(|| {
+        let (child_output, output) = pipe::pipe()?;
+        let (input, child_input) = pipe::pipe()?;
+        let (child_output, child_input) = (
+            child_output.into_blocking_fd()?,
+            child_input.into_blocking_fd()?,
+        );
+        let (output, input) = (output.into_nonblocking_fd()?, input.into_nonblocking_fd()?);
+        command
+            .stdin(child_input)
+            .stderr(child_output.try_clone()?)
+            .stdout(child_output)
+            .process_group(0);
+        Ok((output, input, command.spawn()?))
+    })
+}
+
 /// [`std::process::Command::spawn`], one start at a time.
 #[allow(clippy::disallowed_methods)]
 pub fn spawn_std(command: &mut std::process::Command) -> io::Result<std::process::Child> {
