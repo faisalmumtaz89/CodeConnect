@@ -899,6 +899,11 @@ fn only_the_requested_conversation_follows_an_account_switch() {
         (true, "sessions/2026/12/06", "rollout-stamp-thread.jsonl"),
         (false, "projects/project", "thread.jsonl"),
     ] {
+        let agent = if codex {
+            AgentKind::Codex
+        } else {
+            AgentKind::Claude
+        };
         let from = t.dir.join(if codex { "cx-a" } else { "cl-a" });
         let to = t.dir.join(if codex { "cx-b" } else { "cl-b" });
         let source = from.join(dir);
@@ -906,26 +911,143 @@ fn only_the_requested_conversation_follows_an_account_switch() {
         std::fs::create_dir_all(&to).unwrap();
         std::fs::write(source.join(name), b"first message").unwrap();
         std::fs::write(source.join("other.jsonl"), b"other conversation").unwrap();
-        copy_transcript(&from, &to, codex, "thread").unwrap();
+        history::copy_transcript(&from, &to, &agent, "thread", &Path::new(dir).join(name)).unwrap();
         assert_eq!(
             std::fs::read(to.join(dir).join(name)).unwrap(),
             b"first message"
         );
         assert!(!to.join(dir).join("other.jsonl").exists());
         std::fs::write(source.join(name), b"latest message").unwrap();
-        copy_transcript(&from, &to, codex, "thread").unwrap();
+        history::copy_transcript(&from, &to, &agent, "thread", &Path::new(dir).join(name)).unwrap();
         assert_eq!(
             std::fs::read(to.join(dir).join(name)).unwrap(),
             b"latest message"
         );
         std::fs::remove_file(source.join(name)).unwrap();
         std::os::unix::fs::symlink(source.join("other.jsonl"), source.join(name)).unwrap();
-        assert!(copy_transcript(&from, &to, codex, "thread").is_err());
+        assert!(
+            history::copy_transcript(&from, &to, &agent, "thread", &Path::new(dir).join(name))
+                .is_err()
+        );
         assert_eq!(
             std::fs::read(to.join(dir).join(name)).unwrap(),
             b"latest message"
         );
     }
+}
+
+#[tokio::test]
+async fn upgraded_runs_find_their_own_conversation_after_the_history_link_is_gone() {
+    let t = Login::new();
+    let mut missing = Vec::new();
+    for (agent, home, folder, file) in [
+        (
+            "codex",
+            ".codex",
+            "sessions",
+            "2026/12/01/rollout-stamp-old.jsonl",
+        ),
+        ("claude", ".claude", "projects", "work/old.jsonl"),
+        (
+            "antigravity",
+            ".gemini",
+            "antigravity-cli",
+            "conversations/old.db",
+        ),
+        ("grok", ".grok", "sessions", "work/old/chat_history.jsonl"),
+        (
+            "omp",
+            ".omp/agent",
+            "sessions",
+            "work/2026-12-01T01-00-00_legacy.jsonl",
+        ),
+        ("qwen-code", ".qwen", "projects", "work/chats/old.jsonl"),
+    ] {
+        let sid = if agent == "omp" { "legacy" } else { "old" };
+        let source = t.dir.join(home).join(folder);
+        let transcript = source.join(file);
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "first message").unwrap();
+        std::fs::write(source.join("auth.json"), "untouched").unwrap();
+        for linked in [true, false] {
+            let row = t
+                .store
+                .add_account(agent, if linked { "A" } else { "B" })
+                .unwrap();
+            let slot = AccountEnv::for_account(&t.dir, &row).unwrap().unwrap();
+            let key = protocol::uid::new().unwrap();
+            let kind = AgentKind::from_str_lossy(agent);
+            let run = crate::store::SessionRow {
+                session_uid: key.clone(),
+                session_id: key.clone(),
+                cwd: t.dir.display().to_string(),
+                claude_session_id: Some(sid.into()),
+                transcript_path: None,
+                lifecycle: protocol::event::Lifecycle::Starting,
+                created_at: "then".into(),
+                updated_at: "then".into(),
+                agent: kind.clone(),
+                codex_thread_id: None,
+            };
+            t.store
+                .begin_run(
+                    &run,
+                    &key,
+                    None,
+                    linked.then_some((&*row.id, &*row.slot_id)),
+                )
+                .unwrap();
+            if linked {
+                std::os::unix::fs::symlink(&source, slot.folder().join(folder)).unwrap();
+            }
+            let next = AccountEnv::for_account(&t.dir, &row).unwrap().unwrap();
+            let previous = AccountEnv::for_session(&t.store, &t.dir, &kind, &key).unwrap();
+            carry_transcript(
+                previous.as_ref(),
+                Some(&next),
+                Transcript {
+                    agent: &kind,
+                    id: sid,
+                    program: &t.claude,
+                },
+                &t.env,
+            )
+            .await
+            .unwrap();
+            let dst = next.folder().join(folder).join(file);
+            if std::fs::read_to_string(&dst).as_deref().ok() != Some("first message") {
+                missing.push(format!(
+                    "{agent}/{}",
+                    if linked { "linked" } else { "unassigned" }
+                ));
+                continue;
+            }
+            std::fs::write(&dst, "later turn").unwrap();
+            carry_transcript(
+                previous.as_ref(),
+                Some(&next),
+                Transcript {
+                    agent: &kind,
+                    id: sid,
+                    program: &t.claude,
+                },
+                &t.env,
+            )
+            .await
+            .unwrap();
+            assert_eq!(std::fs::read_to_string(dst).unwrap(), "later turn");
+            assert!(!next.folder().join(folder).join("auth.json").exists());
+            assert_eq!(
+                std::fs::read_to_string(&transcript).unwrap(),
+                "first message"
+            );
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "missing transcripts: {}",
+        missing.join(", ")
+    );
 }
 
 #[tokio::test]
@@ -970,5 +1092,112 @@ async fn remove_without_the_agent_clears_only_that_slots_credentials() {
         refused.is_empty(),
         "removal refused: {}",
         refused.join(", ")
+    );
+}
+
+#[tokio::test]
+async fn an_opencode_relaunch_imports_only_the_requested_database_session() {
+    let t = Login::new();
+    let agent = AgentKind::from_str_lossy("opencode");
+    let id = "ses_old";
+    let row = t.store.add_account("opencode", "Work").unwrap();
+    let next = AccountEnv::for_account(&t.dir, &row).unwrap().unwrap();
+    let external = t.dir.join(".local/share/opencode");
+    std::fs::create_dir_all(&external).unwrap();
+    let db = rusqlite::Connection::open(external.join("opencode.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE session(id TEXT); INSERT INTO session VALUES ('ses_old'),('ses_other');",
+    )
+    .unwrap();
+    let fixture = t.dir.join("selected.db");
+    rusqlite::Connection::open(&fixture)
+        .unwrap()
+        .execute_batch("CREATE TABLE session(id TEXT); INSERT INTO session VALUES ('ses_old');")
+        .unwrap();
+    let program = t.dir.join("opencode");
+    std::fs::write(
+        &program,
+        r#"#!/bin/sh
+set -eu
+case "$1" in
+ export) test "$2" = ses_old && test "$OPENCODE_DB" = "$HOME/.local/share/opencode/opencode.db"
+         printf '%s\n' '{"info":{"id":"ses_old"},"messages":[]}' ;;
+ import) /usr/bin/grep -Fq '{"info":{"id":"ses_old"},"messages":[]}' "$2"
+         mkdir -p "$XDG_DATA_HOME/opencode"
+         cp "$HOME/selected.db" "$XDG_DATA_HOME/opencode/opencode.db" ;;
+ *) exit 2 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    carry_transcript(
+        None,
+        Some(&next),
+        Transcript {
+            agent: &agent,
+            id,
+            program: &program,
+        },
+        &t.env,
+    )
+    .await
+    .unwrap();
+    let target = next.folder().join("opencode/opencode.db");
+    assert!(
+        target.is_file(),
+        "selected OpenCode session missing from target"
+    );
+    let target = rusqlite::Connection::open(target).unwrap();
+    assert_eq!(
+        target
+            .query_row("SELECT id FROM session", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        id
+    );
+    assert_eq!(
+        target
+            .query_row("SELECT count(*) FROM session", [], |r| r.get::<_, i32>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM session", [], |r| r.get::<_, i32>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn antigravity_history_never_copies_a_linked_credential() {
+    let t = Login::new();
+    let source = t.dir.join("source");
+    let target = t.dir.join("target");
+    let conversations = source.join("antigravity-cli/conversations");
+    let brain = source.join("antigravity-cli/brain");
+    let other = t.dir.join("external");
+    for p in [&conversations, &brain, &other, &target] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    std::fs::write(conversations.join("old.db"), "conversation").unwrap();
+    let secret = t.dir.join("auth.json");
+    std::fs::write(&secret, "private").unwrap();
+    std::fs::hard_link(&secret, brain.join("old.pbtxt")).unwrap();
+    let _ = carry_agy_session(&source, &target, "old");
+    assert!(
+        !target.join("antigravity-cli/brain/old.pbtxt").exists(),
+        "linked credential was copied"
+    );
+    std::fs::remove_file(brain.join("old.pbtxt")).unwrap();
+    std::fs::write(other.join("old.db"), "untouched").unwrap();
+    let conversations = target.join("antigravity-cli/conversations");
+    if conversations.exists() {
+        std::fs::remove_dir_all(&conversations).unwrap();
+    }
+    std::os::unix::fs::symlink(&other, target.join("antigravity-cli/conversations")).unwrap();
+    assert!(carry_agy_session(&source, &target, "old").is_err());
+    assert_eq!(
+        std::fs::read_to_string(other.join("old.db")).unwrap(),
+        "untouched"
     );
 }
