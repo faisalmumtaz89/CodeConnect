@@ -1,4 +1,4 @@
-//! A provider owns its OAuth exchange. The paired connection sees the browser action and can answer it once.
+//! A provider owns its OAuth exchange. Only the paired connection that started it can answer the browser prompt.
 use super::{Account, AccountEnv};
 use anyhow::{ensure, Context, Result};
 use protocol::secret::Redacted;
@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot};
 pub(crate) struct LoginInput {
     pub request: String,
     cancel: oneshot::Sender<()>,
-    code: Option<oneshot::Sender<Redacted>>,
+    code: mpsc::Sender<Redacted>,
     accepting: Arc<AtomicBool>,
 }
 
@@ -28,7 +28,7 @@ pub(crate) struct LoginFlow {
 
 pub(crate) struct Prompt {
     replies: mpsc::UnboundedSender<ServerMessage>,
-    code: oneshot::Receiver<Redacted>,
+    code: mpsc::Receiver<Redacted>,
     accepting: Arc<AtomicBool>,
 }
 
@@ -38,13 +38,13 @@ impl LoginInput {
         replies: mpsc::UnboundedSender<ServerMessage>,
     ) -> (Self, LoginFlow) {
         let (cancel, cancelled) = oneshot::channel();
-        let (send, code) = oneshot::channel();
+        let (send, code) = mpsc::channel(1);
         let accepting = Arc::new(AtomicBool::new(false));
         (
             Self {
                 request,
                 cancel,
-                code: Some(send),
+                code: send,
                 accepting: accepting.clone(),
             },
             LoginFlow {
@@ -64,10 +64,30 @@ impl LoginInput {
 
     pub fn submit(&mut self, value: Redacted) {
         if self.accepting.swap(false, Ordering::AcqRel) {
-            if let Some(code) = self.code.take() {
-                let _ = code.send(value);
-            }
+            let _ = self.code.try_send(value);
         }
+    }
+}
+
+impl Prompt {
+    fn show(
+        &self,
+        request: &str,
+        link: &str,
+        needs_code: bool,
+        hint: &str,
+        user_code: Option<String>,
+    ) -> Result<()> {
+        self.accepting.store(needs_code, Ordering::Release);
+        self.replies
+            .send(ServerMessage::AccountLoginStarted {
+                request_id: request.into(),
+                link: link.into(),
+                needs_code,
+                hint: hint.into(),
+                user_code: user_code.map(Into::into),
+            })
+            .map_err(|_| anyhow::anyhow!("Sign-in cancelled."))
     }
 }
 
@@ -164,7 +184,7 @@ impl BrowserLogin {
         &self,
         request: &str,
         mut prompt: Option<Prompt>,
-        announced: &mut bool,
+        child: &mut tokio::process::Child,
     ) -> Result<()> {
         let mut buf = [0; 4096];
         let mut output = Vec::new();
@@ -172,25 +192,42 @@ impl BrowserLogin {
         let mut selected = false;
         let mut quit_typed = false;
         let mut quit_sent = false;
-        loop {
+        let needs_link = prompt.is_some();
+        let mut exited = false;
+        let mut eof = false;
+        while !(exited && eof) {
             tokio::select! {
-                read = self.output.async_io(Interest::READABLE, |mut fd| fd.read(&mut buf)) => {
+                status = child.wait(), if !exited => {
+                    ensure!(status.is_ok_and(|s| s.success()), "Sign-in ended before it finished. Try again.");
+                    exited = true;
+                }
+                read = async {
+                    if exited {
+                        // The child has finished writing. A descendant may still own the pipe.
+                        match self.output.get_ref().read(&mut buf) {
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(0),
+                            result => result,
+                        }
+                    } else {
+                        self.output.async_io(Interest::READABLE, |mut fd| fd.read(&mut buf)).await
+                    }
+                }, if !eof => {
                     let n = match read {
-                        Err(e) if e.raw_os_error() == Some(libc::EIO) && self.agent == "qwen-code" => return Ok(()),
+                        Err(e) if e.raw_os_error() == Some(libc::EIO) && self.agent == "qwen-code" => 0,
                         other => other?,
                     };
-                    if n == 0 { return Ok(()); }
+                    if n == 0 { eof = true; continue; }
                     output.extend_from_slice(&buf[..n]);
                     if output.len() > 32768 { output.drain(..output.len()-24576); }
                     let text = plain(&output);
                     if self.agent == "qwen-code" && link.is_some() && text.contains("Qwen OAuth Authentication Error") {
                         anyhow::bail!("Qwen declined the sign-in. Try again.");
                     }
-                    if self.agent == "qwen-code" && !selected && text.contains("Qwen Account with Subscription") {
+                    if !exited && self.agent == "qwen-code" && !selected && text.contains("Qwen Account with Subscription") {
                         self.write(b"\r").await?;
                         selected = true;
                     }
-                    if self.agent == "qwen-code" && link.is_some() {
+                    if !exited && self.agent == "qwen-code" && link.is_some() {
                         // After exchanging the grant Qwen opens its chat editor. Sending /quit while
                         // the OAuth dialog is still mounted loses the keystrokes.
                         if !quit_typed && text.contains("Signed in successfully") && text.contains("for shortcuts") {
@@ -205,30 +242,34 @@ impl BrowserLogin {
                     if link.is_none() {
                         if let Some((url, user_code, paste)) = handoff(&self.agent, &text) {
                             if let Some(p) = &prompt {
-                                p.accepting.store(paste, Ordering::Release);
                                 let hint = if self.agent == "claude" { "Paste the code from Claude here." } else if paste { "After signing in, paste the code or final page URL here." }
                                     else if user_code.is_some() { "Enter this code on the provider’s website." }
                                     else { "Finish signing in on the provider’s website." };
-                                p.replies.send(ServerMessage::AccountLoginStarted {
-                                    request_id: request.into(), link: url.clone().into(), needs_code: paste,
-                                    hint: hint.into(), user_code: user_code.map(Into::into),
-                                }).map_err(|_| anyhow::anyhow!("Sign-in cancelled."))?;
+                                p.show(request, &url, paste, hint, user_code)?;
                             }
-                            *announced = true;
                             link = Some(url);
                         }
                     }
                 }
-                value = async { (&mut prompt.as_mut().expect("guarded prompt").code).await }, if prompt.is_some() && link.is_some() => {
+                value = async { prompt.as_mut().expect("guarded prompt").code.recv().await }, if !exited && prompt.is_some() && link.is_some() => {
                     let value = value.context("Sign-in cancelled.")?;
                     let value = value.expose();
-                    validate_response(&self.agent, link.as_deref().unwrap_or_default(), value)?;
+                    let url = link.as_deref().expect("guarded link");
+                    if let Err(problem) = validate_response(&self.agent, url, value) {
+                        prompt.as_ref().expect("guarded prompt").show(request, url, true, &problem.to_string(), None)?;
+                        continue;
+                    }
                     self.write(format!("{value}\n").as_bytes()).await?;
                     prompt = None;
                 }
 
             }
         }
+        ensure!(
+            !needs_link || link.is_some(),
+            "The agent did not provide a sign-in link."
+        );
+        Ok(())
     }
 }
 
@@ -337,7 +378,9 @@ fn validate_response(agent: &str, link: &str, value: &str) -> Result<()> {
         "Paste one sign-in code or the final page URL."
     );
     if value.contains("://") {
-        let url: http::Uri = value.parse()?;
+        let url: http::Uri = value
+            .parse()
+            .context("Paste one sign-in code or the final page URL.")?;
         let source: http::Uri = link.parse()?;
         let redirect = param(&source, "redirect_uri").context("This sign-in needs the code.")?;
         ensure!(

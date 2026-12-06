@@ -1141,32 +1141,14 @@ async fn login_in_slot(
     let sign_ins = Arc::clone(sign_ins);
     Ok(tokio::spawn(async move {
         let mut told = None;
-        let needs_link = prompt.is_some();
-        let mut announced = false;
-        let outcome = {
-            let interaction = browser.interact(&request_id, prompt, &mut announced);
-            tokio::pin!(interaction);
-            let mut reading = true;
-            let timeout = tokio::time::sleep(wait);
-            tokio::pin!(timeout);
-            loop {
-                tokio::select! {
-                    biased;
-                    ending = &mut ended => {
-                        told = ending.ok();
-                        break Err(anyhow::anyhow!("Sign-in cancelled."));
-                    }
-                    _ = &mut timeout => break Err(anyhow::anyhow!("Sign-in timed out. Try again.")),
-                    result = &mut interaction, if reading => match result {
-                        Ok(()) => reading = false,
-                        Err(e) => break Err(e),
-                    },
-                    status = child.wait() => break match status {
-                        Ok(s) if s.success() => Ok(()),
-                        _ => Err(anyhow::anyhow!("Sign-in ended before it finished. Try again.")),
-                    },
-                }
+        let outcome = tokio::select! {
+            biased;
+            ending = &mut ended => {
+                told = ending.ok();
+                Err(anyhow::anyhow!("Sign-in cancelled."))
             }
+            _ = tokio::time::sleep(wait) => Err(anyhow::anyhow!("Sign-in timed out. Try again.")),
+            result = browser.interact(&request_id, prompt, &mut child) => result,
         };
         // Close our pipe ends or PTY master before reaping. A terminal application can still
         // be flushing its final screen when it receives the termination signal.
@@ -1176,12 +1158,7 @@ async fn login_in_slot(
         if let Some(told) = told {
             let _ = told.send(());
         }
-        outcome?;
-        anyhow::ensure!(
-            !needs_link || announced,
-            "The agent did not provide a sign-in link."
-        );
-        Ok(())
+        outcome
     }))
 }
 
