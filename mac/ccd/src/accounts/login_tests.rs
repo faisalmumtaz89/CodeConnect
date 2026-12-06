@@ -225,15 +225,23 @@ async fn cached_claude_identity_alone_cannot_bind_an_old_row() {
         r#"{"oauthAccount":{"emailAddress":"one@example.test","accountUuid":"one"}}"#,
     )
     .unwrap();
-    test.browser("one", "one@example.test");
-    let reply = test.login(Some(&original.id), SIGN_IN_WAIT).await;
-    assert!(
-        test.slots().is_empty(),
-        "the original identity is unverified"
-    );
-    assert!(matches!(reply, ServerMessage::AccountsRefused { .. }));
-    assert_eq!(test.store.accounts().unwrap(), [original]);
-    std::fs::remove_dir_all(home.folder()).unwrap();
+    test.browser("two", "two@example.test");
+    std::fs::write(test.dir.join("cancel"), "").unwrap();
+    assert!(matches!(
+        test.login(Some(&original.id), SIGN_IN_WAIT).await,
+        ServerMessage::AccountsRefused { .. }
+    ));
+    assert_eq!(test.store.accounts().unwrap(), [original.clone()]);
+    std::fs::remove_file(test.dir.join("cancel")).unwrap();
+    assert!(matches!(
+        test.login(Some(&original.id), SIGN_IN_WAIT).await,
+        ServerMessage::Accounts { .. }
+    ));
+    let row = test.store.accounts().unwrap().pop().unwrap();
+    assert_eq!(row.id, original.id);
+    assert_ne!(row.slot_id, original.slot_id);
+    assert_eq!(row.provider_id.as_deref(), Some("two"));
+    assert_eq!(row.email.as_deref(), Some("two@example.test"));
 }
 
 #[tokio::test]

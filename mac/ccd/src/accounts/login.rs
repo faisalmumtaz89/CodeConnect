@@ -253,11 +253,6 @@ async fn verify_login(
                 .context("That account is no longer on this computer.")
         })
         .transpose()?;
-    if named && target.is_some() && old.is_some_and(|old| old.provider_id.is_none()) {
-        return Err(anyhow!(
-            "This account's previous sign-in could not be verified. Use Add Account to sign in."
-        ));
-    }
     store.stage_slot(agent, &row.slot_id)?;
     let home = AccountEnv::for_account(&root, &row)?
         .context("This agent has no accounts on this computer.")?;
