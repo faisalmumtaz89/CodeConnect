@@ -79,7 +79,7 @@ esac
             Some(id) => ClientMessage::SignInAccount {
                 request_id: "r".into(),
                 account_id: id.into(),
-                wait: false,
+                token: None,
             },
             None => ClientMessage::AddAccount {
                 request_id: "r".into(),
@@ -362,7 +362,7 @@ async fn a_label_bound_account_keeps_its_history_and_signs_in_in_a_new_home() {
     let reconnect = ClientMessage::SignInAccount {
         account_id: old.id.clone(),
         request_id: "b".into(),
-        wait: true,
+        token: None,
     };
     let reply = staged_login(
         &test.store,
@@ -538,7 +538,7 @@ esac
     let reconnect = ClientMessage::SignInAccount {
         request_id: "r".into(),
         account_id: row.id.clone(),
-        wait: true,
+        token: None,
     };
     let reply = staged_login(
         &test.store,

@@ -14,10 +14,6 @@ const ENTRIES: &[&str] = &[
     "skills",
     "output-styles",
     "plugins",
-    "hooks",
-    "projects",
-    "history.jsonl",
-    "file-history",
 ];
 const PROJECT: &[&str] = &[
     "mcpServers",

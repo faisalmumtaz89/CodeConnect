@@ -656,8 +656,8 @@ pub enum ClientMessage {
     SignInAccount {
         request_id: String,
         account_id: String,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        wait: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<crate::secret::Redacted>,
     },
     /// **Removes `account_id`**: its agent's own logout in its home, then the account is gone from the list; an agent
     /// whose active account it was goes back to its Default. A thread started on it still resumes on another account.
@@ -4568,7 +4568,7 @@ mod tests {
             ClientMessage::SignInAccount {
                 request_id: "a7".into(),
                 account_id: "01M80QGTWR9RCHBSJWR169GXCN".into(),
-                wait: false,
+                token: None,
             },
             serde_json::json!({"type": "sign_in_account", "request_id": "a7",
                 "account_id": "01M80QGTWR9RCHBSJWR169GXCN"}),

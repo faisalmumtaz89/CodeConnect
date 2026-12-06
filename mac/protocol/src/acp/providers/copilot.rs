@@ -22,7 +22,10 @@ pub const SPEC: AcpSpec = AcpSpec {
     static_env: &[],
     // An inherited allow-all would approve everything behind the chat's permission mode.
     scrub_env: &["COPILOT_ALLOW_ALL"],
+    account_env_var: Some("COPILOT_HOME"),
+    account_outranking: &["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"],
     capabilities: AcpCapabilities {
+        supports_accounts: true,
         keeps_every_session: true,
         ..AcpCapabilities::DEFAULT
     },

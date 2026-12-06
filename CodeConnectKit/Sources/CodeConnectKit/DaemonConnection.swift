@@ -1183,8 +1183,8 @@ public final class DaemonConnection {
 
     /// Starts `accountID`'s sign-in with its agent's own login in a browser on the computer; every account, that one
     /// signing in. Its end comes in a pushed listing.
-    public func signInAccount(accountID: String) async throws -> AccountBook {
-        try await accountLogin { .signInAccount(requestID: $0, accountID: accountID) }
+    public func signInAccount(accountID: String, token: String? = nil) async throws -> AccountBook {
+        try await accountLogin { .signInAccount(requestID: $0, accountID: accountID, token: token) }
     }
 
     func updateAccountSettings(agent: StartAgent, id: String?, enabled: Bool?, position: Int?, spread: Bool?) async throws -> AccountBook {

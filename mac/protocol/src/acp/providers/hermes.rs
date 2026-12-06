@@ -27,9 +27,6 @@ pub const SPEC: AcpSpec = AcpSpec {
     home_install_dirs: &[".local/bin", ".hermes/bin"],
     static_env: &[],
     scrub_env: &[],
-    // An account's own HERMES_HOME (measured on hermes v0.23.6, 12-04): its keys and logins (auth.json, .env) and its
-    // gateway service; `installs` (the runtime), `sessions/`, memories and skills are the person's, linked, so the
-    // home needs no runtime of its own. Its sign-in asks which AI company, so it runs in the person's Terminal.
     account_env_var: Some("HERMES_HOME"),
     account_outranking: &[
         "ANTHROPIC_API_KEY",
@@ -38,9 +35,7 @@ pub const SPEC: AcpSpec = AcpSpec {
         "OPENROUTER_API_KEY",
         "XAI_API_KEY",
     ],
-    account_home_default: ".hermes",
     account_credentials: &["auth.json", ".env"],
-    account_own: &["auth.lock", "gateway", "gateway.lock", "gateway_state.json"],
     account_login: &["auth", "add"],
     account_login_in_terminal: true,
     account_status: AccountStatus::Command(&["auth", "list"], signed_in),

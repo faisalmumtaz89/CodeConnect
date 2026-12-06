@@ -135,18 +135,18 @@ pub(crate) async fn staged_login(
     message: ClientMessage,
     wait: std::time::Duration,
 ) -> ServerMessage {
-    let (request, agent, target) = match message {
+    let (request, agent, target, token) = match message {
         ClientMessage::AddAccount {
             request_id,
             agent,
             label,
-            ..
-        } => (request_id, Some((agent, label)), None),
+            token,
+        } => (request_id, Some((agent, label)), None, token),
         ClientMessage::SignInAccount {
             request_id,
             account_id,
-            ..
-        } => (request_id, None, Some(account_id)),
+            token,
+        } => (request_id, None, Some(account_id), token),
         _ => unreachable!(),
     };
     let Ok(_guard) = signs.slots.try_lock() else {
@@ -155,7 +155,16 @@ pub(crate) async fn staged_login(
             "A sign-in is already in progress on this computer.".into(),
         );
     };
-    let result = verify_login(store, signs, env, agents, (agent, target), &request, wait).await;
+    let result = verify_login(
+        store,
+        signs,
+        env,
+        agents,
+        (agent, target, token),
+        &request,
+        wait,
+    )
+    .await;
     if let Err(err) = clear(store, env, agents).await {
         crate::log_error!("could not finish account cleanup: {err}");
     }
@@ -183,11 +192,15 @@ async fn verify_login(
     signs: &Arc<SignIns>,
     env: &HashMap<OsString, OsString>,
     agents: Agents<'_>,
-    target: (Option<(AgentKind, String)>, Option<String>),
+    target: (
+        Option<(AgentKind, String)>,
+        Option<String>,
+        Option<protocol::secret::Redacted>,
+    ),
     request: &str,
     wait: std::time::Duration,
 ) -> Result<()> {
-    let (agent, target) = target;
+    let (agent, target, token) = target;
     let rows = store.accounts()?;
     let old = rows.iter().find(|r| Some(&r.id) == target.as_ref());
     let mut row = if let Some(old) = old {
@@ -206,12 +219,13 @@ async fn verify_login(
         return Err(anyhow!("That account is no longer on this computer."));
     };
     let agent = &row.agent;
-    let program = if agent == "antigravity" {
-        agents.agy
-    } else {
-        agents.path(agent)
-    }
-    .ok_or_else(|| anyhow!("{} isn't installed on this computer.", product(agent)))?;
+    ensure!(
+        token.is_none() || agent == "copilot",
+        "Only Copilot accepts a sign-in token."
+    );
+    let program = agents
+        .path(agent)
+        .ok_or_else(|| anyhow!("{} isn't installed on this computer.", product(agent)))?;
     let named = matches!(agent.as_str(), "claude" | "codex");
     let root = protocol::root_dir();
     // Older rows acquire a binding only from an authenticated status in their original folder.
@@ -243,6 +257,21 @@ async fn verify_login(
     store.stage_slot(agent, &row.slot_id)?;
     let home = AccountEnv::for_account(&root, &row)?
         .context("This agent has no accounts on this computer.")?;
+    if agent == "copilot" {
+        let token = token.context("Enter a GitHub token with Copilot access.")?;
+        let name = copilot_login(&token).await?;
+        if let Some(previous) = old.and_then(|r| r.provider_id.as_deref()) {
+            ensure!(
+                name.eq_ignore_ascii_case(previous),
+                "This token belongs to another GitHub account."
+            );
+        }
+        protocol::copilot::store(&row.slot_id, &token)
+            .context("CodeConnect could not save the Copilot token.")?;
+        row.provider_id = Some(name.to_ascii_lowercase());
+        row.email = Some(name);
+        return store.accept_slot(&row, old);
+    }
     let (send, done) = tokio::sync::oneshot::channel();
     let (reply, child) = login_in_slot(
         store,
@@ -318,4 +347,54 @@ async fn verify_login(
         );
     }
     store.accept_slot(&row, old)
+}
+
+/// Copilot's authenticated user response includes the GitHub login. The header travels over stdin.
+async fn copilot_login(token: &protocol::secret::Redacted) -> Result<String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    let value = token.expose();
+    ensure!(
+        !value.is_empty() && value.len() <= 4096 && value.bytes().all(|b| b.is_ascii_graphic()),
+        "Enter a GitHub token with Copilot access."
+    );
+    let mut child = tokio::process::Command::new("/usr/bin/curl")
+        .env_clear()
+        .args([
+            "--disable",
+            "--silent",
+            "--fail",
+            "--max-time",
+            "10",
+            "--proto",
+            "=https",
+            "--header",
+            "@-",
+            "https://api.github.com/copilot_internal/user",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut input = child
+        .stdin
+        .take()
+        .context("Could not check the Copilot token.")?;
+    input.write_all(b"Authorization: Bearer ").await?;
+    input.write_all(value.as_bytes()).await?;
+    input.write_all(b"\n").await?;
+    drop(input);
+    let output = child.wait_with_output().await?;
+    ensure!(
+        output.status.success(),
+        "GitHub could not verify this token's Copilot access."
+    );
+    let user: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    user["login"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .context("GitHub did not return a Copilot account.")
 }

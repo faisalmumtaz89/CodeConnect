@@ -29,13 +29,14 @@ pub const SPEC: AcpSpec = AcpSpec {
     home_install_dirs: &[".local/bin"],
     static_env: &[],
     scrub_env: &[],
-    // An account's own QWEN_HOME: its sign-in (settings.json, oauth_creds.json, .env); everything else is the
-    // person's, linked. Qwen has no login command: it signs in by its own /auth, so it is started in the person's
-    // Terminal, and its settings, once written, say it is signed in.
     account_env_var: Some("QWEN_HOME"),
     account_outranking: &["OPENAI_API_KEY", "DASHSCOPE_API_KEY", "ANTHROPIC_API_KEY"],
-    account_home_default: ".qwen",
-    account_credentials: &["settings.json", "oauth_creds.json", ".env"],
+    account_credentials: &[
+        "settings.json",
+        "oauth_creds.json",
+        "subscription_credentials.json",
+        ".env",
+    ],
     account_login_in_terminal: true,
     account_status: AccountStatus::File("settings.json"),
     capabilities: AcpCapabilities {

@@ -101,36 +101,6 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
             Err(err) => crate::accounts::refused(request_id, err.to_string()),
         };
     }
-    if let ClientMessage::SignInAccount {
-        request_id,
-        account_id,
-        wait: false,
-    } = message
-    {
-        // Older clients wait only twenty seconds. Send their acknowledgement now.
-        let mut reply = crate::accounts::listing(&daemon.store, Some(request_id.clone()));
-        if let ServerMessage::Accounts { accounts, .. } = &mut reply {
-            if let Some(row) = accounts.iter_mut().find(|row| row.id == account_id) {
-                row.signing_in = true;
-            }
-        }
-        let daemon = Arc::clone(daemon);
-        tokio::spawn(async move {
-            let reply = account_change(
-                &daemon,
-                ClientMessage::SignInAccount {
-                    request_id,
-                    account_id,
-                    wait: true,
-                },
-            )
-            .await;
-            if let ServerMessage::AccountsRefused { .. } = reply {
-                push_accounts(&daemon).await;
-            }
-        });
-        return reply;
-    }
     account_change(daemon, message).await
 }
 
@@ -393,7 +363,7 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                     let mut facts = offer.as_ref().and_then(agy_account_facts);
                     if let (Some(facts), Some(agy)) = (facts.as_mut(), agy) {
                         if let Ok(dir) = crate::accounts::agy_print_home(home.folder()) {
-                            facts.windows = agy_usage(environment, agy, Some(&dir)).await;
+                            facts.windows = agy_usage(environment, agy, &dir, &home).await;
                         }
                         record_usage(&facts.windows);
                     }
@@ -2846,22 +2816,19 @@ const AGY_USAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 pub(crate) async fn agy_usage(
     environment: &HashMap<OsString, OsString>,
     agy: &Path,
-    home: Option<&Path>,
+    home: &Path,
+    account: &crate::accounts::AccountEnv,
 ) -> Vec<protocol::ws::UsageWindow> {
-    let usage = [agy.as_os_str(), OsStr::new("-p"), OsStr::new("/usage")];
-    let as_home = home.map(|home| {
-        let mut variable = OsString::from("HOME=");
-        variable.push(home);
-        variable
-    });
-    let args: Vec<&OsStr> = match &as_home {
-        Some(variable) => [OsStr::new("/usr/bin/env"), variable.as_os_str()]
-            .into_iter()
-            .chain(usage)
-            .collect(),
-        None => usage.to_vec(),
-    };
-    let mut command = agent_command(environment, None, &args);
+    let mut variable = OsString::from("HOME=");
+    variable.push(home);
+    let args = [
+        OsStr::new("/usr/bin/env"),
+        variable.as_os_str(),
+        agy.as_os_str(),
+        OsStr::new("-p"),
+        OsStr::new("/usage"),
+    ];
+    let mut command = agent_command(environment, Some(account), &args);
     command
         .current_dir(home_in(environment))
         .stdin(Stdio::null())
@@ -2907,20 +2874,18 @@ pub(crate) struct Agy {
 }
 
 impl Agy {
-    pub(crate) fn pid(&self) -> Option<u32> {
-        self.child.id()
-    }
-
     pub(crate) fn start(
         environment: &HashMap<OsString, OsString>,
         agy: &Path,
-        home: Option<&Path>,
+        home: &crate::accounts::AccountEnv,
     ) -> Option<Agy> {
-        let mut args = vec![agy.as_os_str(), OsStr::new("acp")];
-        if let Some(home) = home {
-            args.extend([OsStr::new("--gemini-dir"), home.as_os_str()]);
-        }
-        let mut command = agent_command(environment, None, &args);
+        let args = [
+            agy.as_os_str(),
+            OsStr::new("acp"),
+            OsStr::new("--gemini-dir"),
+            home.folder().as_os_str(),
+        ];
+        let mut command = agent_command(environment, Some(home), &args);
         command
             .current_dir(home_in(environment))
             .stdin(Stdio::piped())
@@ -2988,7 +2953,7 @@ pub(crate) async fn agy_offer(
         return Some(kept);
     }
     let home = home_in(environment);
-    let mut asking = Agy::start(environment, agy, account.map(|account| account.folder()))?;
+    let mut asking = Agy::start(environment, agy, account?)?;
     let asked = async {
         asking
             .call(

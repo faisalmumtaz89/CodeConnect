@@ -3000,7 +3000,7 @@ public enum ClientMessage: Sendable {
     case activateAccount(requestID: String, agent: String, accountID: String)
     /// Signs `accountID` in with its agent's own login in a browser on the computer. Answered at once with `accounts`,
     /// that account `signing_in`; its end (finished, replaced, or after ten minutes) comes in a pushed `accounts`.
-    case signInAccount(requestID: String, accountID: String)
+    case signInAccount(requestID: String, accountID: String, token: String? = nil)
     /// Removes `accountID` after its agent's own sign-out. Answered `accounts`, or `accounts_refused`
     /// (`accounts_in_use` while a session runs on it, `accounts_unavailable` when it could not be signed out).
     case removeAccount(requestID: String, accountID: String)
@@ -3062,7 +3062,6 @@ extension ClientMessage: Encodable {
         case submit
         case turnID = "turn_id"
         case trust
-        case wait
         case accountID = "account_id"
         case attachments
         case uploadID = "upload_id"
@@ -3339,8 +3338,8 @@ extension ClientMessage: Encodable {
             try c.encode(requestID, forKey: .requestID)
             try c.encode(agent, forKey: .agent)
             try c.encode(accountID, forKey: .accountID)
-        case .signInAccount(let requestID, let accountID):
-            try c.encode(true, forKey: .wait)
+        case .signInAccount(let requestID, let accountID, let token):
+            try c.encodeIfPresent(token, forKey: .token)
             try c.encode("sign_in_account", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(accountID, forKey: .accountID)

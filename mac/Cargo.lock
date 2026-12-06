@@ -855,6 +855,7 @@ version = "0.19.55"
 dependencies = [
  "base64",
  "libc",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2",

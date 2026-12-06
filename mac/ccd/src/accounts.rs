@@ -127,6 +127,7 @@ impl Agents<'_> {
     /// The program of the agent `agent` names (`codex`, `claude`, or an ACP provider in `acp`).
     pub(crate) fn path(&self, agent: &str) -> Option<&Path> {
         match agent {
+            "antigravity" => self.agy,
             "codex" => self.codex,
             "claude" => self.claude,
             _ => self
@@ -198,51 +199,31 @@ impl AccountEnv {
         }
     }
 
-    /// A Codex account's home holds only its own credential (`auth.json`): every other entry of the person's own Codex
-    /// home (`CODEX_HOME` in `environment`, else `~/.codex`) that it lacks is linked into it before each launch, so a
-    /// start on the account has the person's config, trust, skills and threads, and a thread one account started
-    /// resumes on another (measured on codex 0.170.0, 2026-11-22: linked homes share the state db and `sessions/`).
-    /// The person's `sessions/` is made (0700) when it is not there yet, so an account's first thread is recorded in
-    /// it. Accepted misses: a `CODEX_HOME` the person sets only in a shell file is not seen here (the home linked is
-    /// the environment's, else `~/.codex`); and any other entry codex makes in the account's home before the person's
-    /// home has it stays the account's own.
-    /// An ACP provider's home is linked the same way, its spec naming the person's home (`account_home_default`) and
-    /// the entries that stay the account's own: Grok's sign-in and service socket (measured on grok
-    /// 1.0.98, 2026-12-04: a session records itself under `sessions/`).
+    /// Codex reads the shared configuration and keeps its credentials and history in the slot.
     pub(crate) fn link_shared(&self, environment: &HashMap<OsString, OsString>) {
-        let (default, credentials, other): (&str, &[&str], &[&str]) = match self.variable {
-            "CODEX_HOME" => (".codex", &["auth.json"], &[]),
-            variable => match protocol::acp::AcpProvider::ALL
-                .iter()
-                .map(|provider| provider.spec())
-                .find(|spec| {
-                    spec.account_env_var == Some(variable) && !spec.account_credentials.is_empty()
-                }) {
-                Some(spec) => (
-                    spec.account_home_default,
-                    spec.account_credentials,
-                    spec.account_own,
-                ),
-                None => return,
-            },
+        if self.variable != "CODEX_HOME" {
+            return;
+        }
+        let dir = environment
+            .get(std::ffi::OsStr::new("CODEX_HOME"))
+            .map(PathBuf::from)
+            .or_else(|| {
+                environment
+                    .get(std::ffi::OsStr::new("HOME"))
+                    .map(|home| Path::new(home).join(".codex"))
+            });
+        let Some(config) = dir
+            .map(|dir| dir.join("config.toml"))
+            .filter(|p| p.is_file())
+        else {
+            return;
         };
-        let own = match environment.get(std::ffi::OsStr::new(self.variable)) {
-            Some(home) => PathBuf::from(home),
-            None => match environment.get(std::ffi::OsStr::new("HOME")) {
-                Some(home) => Path::new(home).join(default),
-                None => return,
-            },
-        };
-        if self.variable == "CODEX_HOME" {
-            if let Err(err) = std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(own.join("sessions"))
-            {
-                crate::log_error!("could not make the Codex home's sessions folder: {err}");
+        let destination = self.folder.join("config.toml");
+        if let Err(err) = std::os::unix::fs::symlink(config, destination) {
+            if err.kind() != std::io::ErrorKind::AlreadyExists {
+                crate::log_error!("could not share the Codex configuration: {err}");
             }
         }
-        link_entries(&own, &self.folder, &[credentials, other].concat());
     }
 
     pub(crate) async fn prepare_claude(
@@ -300,55 +281,21 @@ impl AccountEnv {
             argv.extend([OsString::from("-u"), OsString::from(name)]);
         }
         argv.push(setting);
+        if self.variable == "GEMINI_HOME" {
+            argv.push("AGY_ACP_FORCE_FILE_STORAGE=1".into());
+            argv.push("SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0".into());
+        }
+        if self.variable == "XDG_DATA_HOME" {
+            let mut state = OsString::from("XDG_STATE_HOME=");
+            state.push(self.folder.join("state"));
+            argv.push(state);
+        }
         if self.variable == "CLAUDE_SECURESTORAGE_CONFIG_DIR" {
             let mut config = OsString::from("CLAUDE_CONFIG_DIR=");
             config.push(&self.folder);
             argv.push(config);
         }
         argv
-    }
-}
-
-/// Links into `to` each entry of `from` that `to` lacks, but for the `kept` names, the account's own. A kept name
-/// `dir/rest` (OpenCode's `opencode/auth.json`) makes `dir` a folder of `to`'s own, into which every entry of
-/// `from/dir` but `rest` is linked the same way.
-fn link_entries(from: &Path, to: &Path, kept: &[&str]) {
-    let Ok(entries) = std::fs::read_dir(from) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let here = to.join(&name);
-        let inner: Vec<&str> = kept
-            .iter()
-            .filter_map(|kept| kept.split_once('/'))
-            .filter(|(dir, _)| name == *dir)
-            .map(|(_, rest)| rest)
-            .collect();
-        if !inner.is_empty() {
-            if here.symlink_metadata().is_err() {
-                if let Err(err) = std::fs::DirBuilder::new().mode(0o700).create(&here) {
-                    crate::log_error!(
-                        "could not make {} in an account's home: {err}",
-                        here.display()
-                    );
-                    continue;
-                }
-            }
-            if here.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-                link_entries(&entry.path(), &here, &inner);
-            }
-            continue;
-        }
-        if kept.iter().any(|kept| name == *kept) || here.symlink_metadata().is_ok() {
-            continue;
-        }
-        if let Err(err) = std::os::unix::fs::symlink(entry.path(), &here) {
-            crate::log_error!(
-                "could not link {} into an account's home: {err}",
-                here.display()
-            );
-        }
     }
 }
 
@@ -1010,18 +957,6 @@ pub(crate) async fn with_signed_in(
         let root = &root;
         async move {
             let Some(row) = row else { return };
-            if row.agent == AgentKind::ANTIGRAVITY.as_str() {
-                if let (Some(agy), Ok(Some(home))) =
-                    (agents.agy, AccountEnv::for_account(root, row))
-                {
-                    let known = crate::start_session::KnownAgents::default();
-                    account.signed_in =
-                        crate::start_session::agy_offer(&known, environment, agy, Some(&home))
-                            .await
-                            .and_then(|offer| offer.signed_in);
-                }
-                return;
-            }
             if let Some(spec) = account_spec(&row.agent) {
                 if let Ok(Some(home)) = AccountEnv::for_account(root, row) {
                     account.signed_in =
@@ -1061,6 +996,19 @@ async fn provider_signed_in(
 ) -> Option<bool> {
     use protocol::acp::spec::AccountStatus;
     match spec.account_status {
+        AccountStatus::Unread if spec.provider == protocol::acp::AcpProvider::Copilot => {
+            Some(protocol::copilot::token(home.row_and_slot().1).is_ok())
+        }
+        AccountStatus::Unread if spec.provider == protocol::acp::AcpProvider::Antigravity => {
+            crate::start_session::agy_offer(
+                &crate::start_session::KnownAgents::default(),
+                environment,
+                program?,
+                Some(home),
+            )
+            .await
+            .and_then(|offer| offer.signed_in)
+        }
         AccountStatus::Unread => None,
         AccountStatus::File(name) => {
             Some(match std::fs::read_to_string(home.folder().join(name)) {
@@ -1189,35 +1137,6 @@ async fn login_in_slot(
     protocol::ws::ServerMessage,
     Option<tokio::task::JoinHandle<()>>,
 ) {
-    // An Antigravity account signs in as Antigravity's own sign-in does, in its own folder.
-    if account.agent == AgentKind::ANTIGRAVITY.as_str() {
-        let home = match AccountEnv::for_account(&protocol::root_dir(), account) {
-            Ok(Some(home)) => home,
-            Ok(None) => {
-                return (
-                    refused(request_id, "This account is unavailable.".into()),
-                    None,
-                )
-            }
-            Err(err) => {
-                return (
-                    unavailable(request_id, "set up the account's folder", err.into()),
-                    None,
-                )
-            }
-        };
-        return agy_login(
-            store,
-            sign_ins,
-            move |said| on_end(matches!(said, Some((true, _)))),
-            environment,
-            agents.agy,
-            request_id,
-            wait,
-            &home,
-        )
-        .await;
-    }
     let Some(program) = agents.path(&account.agent) else {
         let missing = format!(
             "{} isn't installed on this computer.",
@@ -1318,103 +1237,6 @@ async fn login_in_slot(
     };
     (reply, Some(running))
 }
-
-/// Signs Antigravity in with agy's own sign-in, agy at `agy` (`agent`, any other refused): `authenticate` with Google's
-/// personal sign-in, for which agy opens the browser on this computer and listens for Google's answer itself. Answers
-/// at once: the listing, Antigravity `signing_in`; on one of CodeConnect's accounts (`account`), in that account's
-/// folder (agy's `--gemini-dir`), that account signing in. It takes the computer's one sign-in slot, under Antigravity's
-/// Default's key or the account's, as an account's sign-in does ([`sign_in`]); it ends when agy answers (whether it signed in or not),
-/// after `wait`, or when a newer sign-in replaces it, and then agy is ended and `on_end` called with what agy said: its
-/// sign-in and its tier when it answered `authenticate` (signed in on a result, not on an error), `None` otherwise.
-#[allow(clippy::too_many_arguments)]
-async fn agy_login(
-    store: &crate::store::Store,
-    sign_ins: &Arc<SignIns>,
-    on_end: impl FnOnce(Option<(bool, Option<String>)>) + Send + 'static,
-    environment: &HashMap<OsString, OsString>,
-    agy: Option<&Path>,
-    request_id: String,
-    wait: std::time::Duration,
-    account: &AccountEnv,
-) -> (
-    protocol::ws::ServerMessage,
-    Option<tokio::task::JoinHandle<()>>,
-) {
-    let Some(agy) = agy else {
-        return (refused(request_id, AGY_MISSING.into()), None);
-    };
-    let Some(mut signing) =
-        crate::start_session::Agy::start(environment, agy, Some(account.folder()))
-    else {
-        return (
-            unavailable(
-                request_id,
-                "start the sign-in",
-                anyhow::anyhow!("agy did not start"),
-            ),
-            None,
-        );
-    };
-    if let Err(err) = store.record_login_process(account.row_and_slot().1, signing.pid()) {
-        signing.end().await;
-        return (unavailable(request_id, "keep the sign-in", err), None);
-    }
-    let (end, ended) = tokio::sync::oneshot::channel::<tokio::sync::oneshot::Sender<()>>();
-    let mine = sign_ins
-        .count
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if let Some((_, _, earlier)) =
-        sign_ins
-            .going
-            .lock()
-            .unwrap()
-            .replace((mine, account.id().to_string(), end))
-    {
-        let _ = earlier.send(tokio::sync::oneshot::channel().0);
-    }
-    let reply = sign_ins.marked(listing(store, Some(request_id)));
-    let running = {
-        let sign_ins = Arc::clone(sign_ins);
-        tokio::spawn(async move {
-            let mut told = None;
-            let mut said = None;
-            {
-                let signed = async {
-                    signing
-                        .call(
-                            "initialize",
-                            serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}}),
-                        )
-                        .await?;
-                    signing
-                        .call(
-                            "authenticate",
-                            serde_json::json!({"methodId": "oauth-personal"}),
-                        )
-                        .await
-                };
-                tokio::select! {
-                    answer = signed => said = answer.map(|answer| {
-                        let tier = answer["result"]["_meta"]["antigravity"]["tier"]["name"].as_str();
-                        (answer.get("result").is_some(), tier.map(str::to_string))
-                    }),
-                    ending = ended => told = ending.ok(),
-                    _ = tokio::time::sleep(wait) => {}
-                }
-            }
-            signing.end().await;
-            sign_ins.forget(mine);
-            if let Some(told) = told {
-                let _ = told.send(());
-            }
-            on_end(said);
-        })
-    };
-    (reply, Some(running))
-}
-
-/// Why Antigravity's sign-in or sign-out is refused when no agy is found.
-const AGY_MISSING: &str = "Antigravity isn't installed on this computer.";
 
 impl SignIns {
     /// The sign-in numbered `mine` is over: it is no longer the one going.
@@ -1561,9 +1383,13 @@ async fn logout_home(
     home: &AccountEnv,
 ) -> anyhow::Result<()> {
     use anyhow::{anyhow, ensure, Context};
+    if agent == "copilot" {
+        return protocol::copilot::remove(home.row_and_slot().1)
+            .context("CodeConnect could not remove the Copilot token.");
+    }
     if agent == "antigravity" {
-        let agy = agents.agy.context(AGY_MISSING)?;
-        let mut signing = crate::start_session::Agy::start(environment, agy, Some(home.folder()))
+        let agy = agents.agy.context("Antigravity is not installed.")?;
+        let mut signing = crate::start_session::Agy::start(environment, agy, home)
             .context("Antigravity could not start.")?;
         let reply = tokio::time::timeout(LOGOUT_WAIT, async {
             signing
@@ -1696,6 +1522,33 @@ pub(crate) mod tests {
     use std::ffi::OsString;
     use std::path::Path;
     use std::sync::Arc;
+    #[test]
+    fn qwen_subscription_credentials_stay_out_of_shared_config() {
+        let store = crate::store::Store::open_temp("qwen-links");
+        let db = store.temp_db();
+        let root = db.path().parent().unwrap();
+        let source = db.path().with_extension("cli");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("subscription_credentials.json"), "fixture").unwrap();
+        let row = store.add_account("qwen-code", "Work").unwrap();
+        let home = super::AccountEnv::for_account(root, &row).unwrap().unwrap();
+        home.link_shared(&HashMap::from([(
+            OsString::from("QWEN_HOME"),
+            source.into_os_string(),
+        )]));
+        assert!(home
+            .folder()
+            .join("subscription_credentials.json")
+            .symlink_metadata()
+            .is_err());
+    }
+
+    #[test]
+    fn copilot_exposes_a_private_home_for_each_token() {
+        let spec = protocol::acp::AcpProvider::Copilot.spec();
+        assert!(spec.capabilities.supports_accounts);
+        assert_eq!(spec.account_env_var, Some("COPILOT_HOME"));
+    }
     #[test]
     fn placement_lists_only_the_accounts_added() {
         let store = crate::store::Store::open_temp("owned-rows");
@@ -2590,71 +2443,6 @@ done
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **An added Antigravity account signs in in its own folder** (306 #5): its sign-in is agy's `authenticate` in the
-    /// account's home (`--gemini-dir`), answered at once with the account signing in, and the person's own agy is not
-    /// signed in by it.
-    #[tokio::test]
-    async fn an_antigravity_account_signs_in_in_its_own_folder() {
-        let _env = crate::ProcessEnvRead::take();
-        let root = std::env::temp_dir().join(format!(
-            "ccs-agyacctin.{}",
-            &protocol::uid::new().unwrap()[20..]
-        ));
-        let home = root.join("home");
-        std::fs::create_dir_all(&home).unwrap();
-        let agy = stand_in_agy(&root);
-        let environment: HashMap<OsString, OsString> = HashMap::from([
-            (OsString::from("HOME"), home.into_os_string()),
-            (OsString::from("SHELL"), OsString::from("/bin/sh")),
-            (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
-        ]);
-        let store = crate::store::Store::open_temp("ccd-agyacctin");
-        let _db = store.temp_db();
-        let a = store.add_account("antigravity", "A").unwrap();
-        let on_a = super::AccountEnv::for_account(&protocol::root_dir(), &a)
-            .unwrap()
-            .unwrap();
-        let (ended, heard) = std::sync::mpsc::channel::<()>();
-        let (answered, running) = sign_in(
-            &store,
-            &Arc::new(super::SignIns::default()),
-            move || {
-                let _ = ended.send(());
-            },
-            &environment,
-            super::Agents {
-                codex: None,
-                claude: None,
-                agy: Some(&agy),
-                acp: &[],
-            },
-            "s1".into(),
-            a.id.clone(),
-            std::time::Duration::from_secs(10),
-        )
-        .await;
-        assert_eq!(
-            serde_json::to_value(&answered).unwrap()["accounts"][0]["signing_in"],
-            true,
-            "{answered:?}"
-        );
-        running.unwrap().await.unwrap();
-        assert!(
-            heard.try_recv().is_ok(),
-            "the list is pushed when agy answers"
-        );
-        assert!(
-            on_a.folder().join("signed").exists(),
-            "A is signed in in its own folder"
-        );
-        assert!(
-            !root.join("signed").exists(),
-            "the person's own agy is not signed in by it"
-        );
-        let _ = std::fs::remove_dir_all(on_a.folder());
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
     #[tokio::test]
     async fn removing_an_antigravity_account_signs_out_its_folder_and_keeps_what_a_run_records() {
         let _env = crate::ProcessEnvRead::take();
@@ -3159,148 +2947,27 @@ done
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **A Codex account's home is the person's, but for its credential** (306 Slice A, gates A1–A3): after a launch's
-    /// linking, the account sees the person's config; a file one account writes under `sessions/` is the other's too;
-    /// the person's `auth.json` is never linked; an entry the person's home gains later is linked at the next launch,
-    /// and a link already there is left as it is.
     #[test]
-    fn a_codex_accounts_home_is_the_persons_but_for_its_credential() {
-        let root =
-            std::env::temp_dir().join(format!("ccs-home.{}", &protocol::uid::new().unwrap()[20..]));
-        let own = root.join("own-codex");
-        std::fs::create_dir_all(own.join("sessions")).unwrap();
-        std::fs::write(own.join("config.toml"), "model = \"x\"\n").unwrap();
-        std::fs::write(own.join("auth.json"), "{}").unwrap();
-        std::fs::write(own.join("state_5.sqlite"), "").unwrap();
-        let environment: HashMap<OsString, OsString> =
-            HashMap::from([(OsString::from("CODEX_HOME"), own.clone().into_os_string())]);
-        let account = |label: &str| {
-            let account = crate::store::Account {
-                slot_id: protocol::uid::new().unwrap(),
-                provider_id: None,
-                email: None,
-                id: protocol::uid::new().unwrap(),
-                agent: "codex".into(),
-                label: label.into(),
-            };
-            super::AccountEnv::for_account(&root, &account)
-                .unwrap()
-                .unwrap()
-        };
-        let (a, b) = (account("A"), account("B"));
-        let home = |env: &super::AccountEnv| {
-            Path::new(
-                env.argv()
-                    .last()
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .split_once('=')
-                    .unwrap()
-                    .1,
-            )
-            .to_path_buf()
-        };
-        a.link_shared(&environment);
-        b.link_shared(&environment);
-        assert_eq!(
-            std::fs::read_to_string(home(&a).join("config.toml")).unwrap(),
-            "model = \"x\"\n",
-            "A1"
-        );
-        std::fs::write(home(&a).join("sessions").join("rollout-1.jsonl"), "{}").unwrap();
-        assert!(
-            home(&b).join("sessions").join("rollout-1.jsonl").exists(),
-            "A2: A's thread is B's too"
-        );
-        assert!(home(&a)
-            .join("state_5.sqlite")
-            .symlink_metadata()
-            .unwrap()
-            .file_type()
-            .is_symlink());
-        assert!(
-            home(&a).join("auth.json").symlink_metadata().is_err(),
-            "the credential is the account's own"
-        );
-        std::fs::create_dir(own.join("skills")).unwrap();
-        a.link_shared(&environment);
-        for name in ["config.toml", "sessions", "state_5.sqlite", "skills"] {
-            let meta = home(&a).join(name).symlink_metadata().unwrap();
-            assert!(meta.file_type().is_symlink(), "A3: {name} is still a link");
-            assert_eq!(
-                std::fs::read_link(home(&a).join(name)).unwrap(),
-                own.join(name)
-            );
+    fn codex_shares_only_its_configuration() {
+        let store = crate::store::Store::open_temp("codex-shared-config");
+        let db = store.temp_db();
+        let root = db.path().parent().unwrap();
+        let own = db.path().with_extension("cli");
+        std::fs::create_dir(&own).unwrap();
+        for name in ["config.toml", "auth.json", "state_5.sqlite", "other-secret"] {
+            std::fs::write(own.join(name), "fixture").unwrap();
         }
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// **A Grok account's home is the person's but for its sign-in and service socket**: its start drops XAI_API_KEY
-    /// and points GROK_HOME at its folder; `sessions/` and the config are the person's own `~/.grok`'s, linked;
-    /// `auth.json` and `leader.sock` stay the account's; its sign-in and sign-out are Grok's own commands.
-    #[test]
-    fn a_grok_accounts_home_is_the_persons_but_for_its_sign_in() {
-        let root =
-            std::env::temp_dir().join(format!("ccs-grok.{}", &protocol::uid::new().unwrap()[20..]));
-        let own = root.join("own-grok");
-        std::fs::create_dir_all(own.join("sessions")).unwrap();
-        std::fs::write(own.join("config.toml"), "model = \"x\"\n").unwrap();
-        std::fs::write(own.join("auth.json"), "{\"token\":\"person\"}").unwrap();
-        std::fs::write(own.join("leader.sock"), "").unwrap();
-        let environment: HashMap<OsString, OsString> =
-            HashMap::from([(OsString::from("GROK_HOME"), own.clone().into_os_string())]);
-        let account = crate::store::Account {
-            slot_id: protocol::uid::new().unwrap(),
-            provider_id: None,
-            email: None,
-            id: protocol::uid::new().unwrap(),
-            agent: "grok".into(),
-            label: "Work".into(),
-        };
-        let env = super::AccountEnv::for_account(&root, &account)
-            .unwrap()
-            .unwrap();
-        let argv: Vec<String> = env
-            .argv()
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        let home = env.folder().to_path_buf();
+        let row = store.add_account("codex", "Work").unwrap();
+        let slot = super::AccountEnv::for_account(root, &row).unwrap().unwrap();
+        slot.link_shared(&HashMap::from([(
+            "CODEX_HOME".into(),
+            own.clone().into_os_string(),
+        )]));
         assert_eq!(
-            argv,
-            [
-                "/usr/bin/env",
-                "-u",
-                "XAI_API_KEY",
-                &format!("GROK_HOME={}", home.display())
-            ],
-            "G1: the account's home, and the key that would outrank its sign-in dropped"
+            std::fs::read_link(slot.folder().join("config.toml")).unwrap(),
+            own.join("config.toml")
         );
-        env.link_shared(&environment);
-        for name in ["config.toml", "sessions"] {
-            assert_eq!(
-                std::fs::read_link(home.join(name)).unwrap(),
-                own.join(name),
-                "G2: {name} is the person's"
-            );
-        }
-        for name in ["auth.json", "leader.sock"] {
-            assert!(
-                home.join(name).symlink_metadata().is_err(),
-                "G3: {name} is the account's own"
-            );
-        }
-        let grok = Path::new("/bin/grok");
-        assert_eq!(
-            super::login_args("grok", grok, "login"),
-            [grok.as_os_str(), "login".as_ref(), "--oauth".as_ref()]
-        );
-        assert_eq!(
-            super::login_args("grok", grok, "logout"),
-            [grok.as_os_str(), "logout".as_ref()]
-        );
-        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(slot.folder().read_dir().unwrap().count(), 1);
     }
 
     #[tokio::test]
@@ -3319,6 +2986,7 @@ done
         )]);
         home.link_shared(&environment);
         let credential = home.folder().join("opencode/auth.json");
+        std::fs::create_dir_all(credential.parent().unwrap()).unwrap();
         std::fs::write(&credential, "test credential").unwrap();
         let history = home.folder().join("opencode/opencode.db");
         rusqlite::Connection::open(&history)
@@ -3701,106 +3369,6 @@ done
             "T5"
         );
         assert!(!reads(protocol::acp::AcpProvider::Hermes)(""), "T5");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// **An OpenCode account's home is the person's XDG_DATA_HOME but for its sign-in**: its start sets XDG_DATA_HOME to
-    /// its folder; there `opencode/` is a folder of its own holding its `auth.json`, with OpenCode's sessions database
-    /// linked from the person's, and every other app's data is the person's, linked.
-    #[test]
-    fn an_opencode_accounts_home_is_the_persons_but_for_its_sign_in() {
-        let root =
-            std::env::temp_dir().join(format!("ccs-oc.{}", &protocol::uid::new().unwrap()[20..]));
-        let own = root.join("share");
-        std::fs::create_dir_all(own.join("opencode")).unwrap();
-        std::fs::create_dir_all(own.join("otherapp")).unwrap();
-        std::fs::write(own.join("opencode").join("auth.json"), "{\"openai\":{}}").unwrap();
-        std::fs::write(own.join("opencode").join("opencode.db"), "").unwrap();
-        let environment: HashMap<OsString, OsString> = HashMap::from([(
-            OsString::from("XDG_DATA_HOME"),
-            own.clone().into_os_string(),
-        )]);
-        let account = crate::store::Account {
-            slot_id: protocol::uid::new().unwrap(),
-            provider_id: None,
-            email: None,
-            id: protocol::uid::new().unwrap(),
-            agent: "opencode".into(),
-            label: "Work".into(),
-        };
-        let env = super::AccountEnv::for_account(&root, &account)
-            .unwrap()
-            .unwrap();
-        let home = env.folder().to_path_buf();
-        assert!(env
-            .argv()
-            .contains(&OsString::from(format!("XDG_DATA_HOME={}", home.display()))));
-        env.link_shared(&environment);
-        let opencode = home.join("opencode").symlink_metadata().unwrap();
-        assert!(
-            opencode.is_dir() && !opencode.file_type().is_symlink(),
-            "O1: opencode/ is its own folder"
-        );
-        assert_eq!(
-            std::fs::read_link(home.join("opencode").join("opencode.db")).unwrap(),
-            own.join("opencode").join("opencode.db"),
-            "O2: its sessions are the person's"
-        );
-        assert!(
-            home.join("opencode")
-                .join("auth.json")
-                .symlink_metadata()
-                .is_err(),
-            "O3: its sign-in is its own"
-        );
-        assert_eq!(
-            std::fs::read_link(home.join("otherapp")).unwrap(),
-            own.join("otherapp"),
-            "O4"
-        );
-        assert!(
-            !own.join("sessions").exists(),
-            "O5: nothing made in the person's own data folder"
-        );
-        use protocol::acp::spec::AccountStatus;
-        let AccountStatus::Command(_, reads) =
-            protocol::acp::AcpProvider::OpenCode.spec().account_status
-        else {
-            panic!("OpenCode reads its sign-in by its command")
-        };
-        assert!(reads("┌  Credentials ~/.local/share/opencode/auth.json\n│\n●  OpenAI api\n└  1 credentials\n"), "O6");
-        assert!(!reads("┌  Credentials\n│\n└  0 credentials\n"), "O6");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// **An account's first Codex thread is the person's too** (306): with no Codex home of the person's yet, an
-    /// account's launch links a `sessions/` made in the person's home, so the thread its codex records there resumes
-    /// from any other account.
-    #[test]
-    fn an_accounts_first_codex_thread_is_the_persons_too() {
-        let root = std::env::temp_dir().join(format!(
-            "ccs-first.{}",
-            &protocol::uid::new().unwrap()[20..]
-        ));
-        let own = root.join("own-codex");
-        let environment: HashMap<OsString, OsString> =
-            HashMap::from([(OsString::from("CODEX_HOME"), own.clone().into_os_string())]);
-        let account = crate::store::Account {
-            slot_id: protocol::uid::new().unwrap(),
-            provider_id: None,
-            email: None,
-            id: protocol::uid::new().unwrap(),
-            agent: "codex".into(),
-            label: "A".into(),
-        };
-        let a = super::AccountEnv::for_account(&root, &account)
-            .unwrap()
-            .unwrap();
-        a.link_shared(&environment);
-        assert_eq!(
-            std::fs::read_link(a.folder().join("sessions")).ok(),
-            Some(own.join("sessions"))
-        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

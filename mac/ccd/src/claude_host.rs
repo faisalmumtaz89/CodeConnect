@@ -4950,7 +4950,7 @@ mod tests {
 
     /// **A run started on an Antigravity account runs agy in that account's folder, and records the account** (306
     /// G2): the account's folder is ccd's (`accounts/antigravity/<id>`), given to the host as
-    /// `CODECONNECT_GEMINI_DIR`, which the host gives agy as its `--gemini-dir`.
+    /// `GEMINI_HOME`, which the host gives agy as its `--gemini-dir`.
     #[tokio::test]
     async fn a_run_on_an_antigravity_account_runs_in_its_folder_and_records_it() {
         let _env = crate::ProcessEnvRead::take();
@@ -4959,7 +4959,7 @@ mod tests {
         std::fs::write(
             &host,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"${{CODECONNECT_GEMINI_DIR-unset}}\" > \"$1/folder\"\n\
+                "#!/bin/sh\nprintf '%s\\n' \"${{GEMINI_HOME-unset}}\" > \"$1/folder\"\n\
                  echo $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
                  \"$$\" > \"$1/host.json\"\nexec sleep 20\n"
             ),
@@ -16173,7 +16173,7 @@ mod tests {
         std::fs::write(
             &host,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"${{CODECONNECT_GEMINI_DIR-unset}}\" >> \"$1/account\"\n\
+                "#!/bin/sh\nprintf '%s\\n' \"${{GEMINI_HOME-unset}}\" >> \"$1/account\"\n\
                  echo $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
                  \"$$\" > \"$1/host.json\"\nexec sleep 20\n"
             ),
@@ -16381,7 +16381,7 @@ mod tests {
         std::fs::write(
             &host,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"${{CODECONNECT_GEMINI_DIR-unset}}\" >> \"$1/account\"\n\
+                "#!/bin/sh\nprintf '%s\\n' \"${{GEMINI_HOME-unset}}\" >> \"$1/account\"\n\
                  echo $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
                  \"$$\" > \"$1/host.json\"\nexec sleep 20\n"
             ),

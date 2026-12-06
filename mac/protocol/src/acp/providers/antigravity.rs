@@ -29,8 +29,10 @@ pub const SPEC: AcpSpec = AcpSpec {
     home_install_dirs: &[".local/bin"],
     static_env: &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
     scrub_env: &[],
-    account_env_var: Some("CODECONNECT_GEMINI_DIR"),
+    account_env_var: Some("GEMINI_HOME"),
     account_home_flag: Some("--gemini-dir"),
+    account_login: &["--login"],
+    account_login_in_terminal: true,
     client_info: None,
     capabilities: AcpCapabilities {
         // Antigravity handles forms via `interaction_*` permission requests; keep `elicitation`

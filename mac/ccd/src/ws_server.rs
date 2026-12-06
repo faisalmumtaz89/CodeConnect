@@ -7916,7 +7916,7 @@ mod tests {
             .send(send(ClientMessage::SignInAccount {
                 request_id: "p2".into(),
                 account_id: b.clone(),
-                wait: false,
+                token: None,
             }))
             .await
             .unwrap();
@@ -7969,7 +7969,7 @@ mod tests {
             .send(send(ClientMessage::SignInAccount {
                 request_id: "p4-sign".into(),
                 account_id: x.clone(),
-                wait: true,
+                token: None,
             }))
             .await
             .unwrap();
@@ -8106,7 +8106,7 @@ mod tests {
                 .send(send(ClientMessage::SignInAccount {
                     request_id: request.clone(),
                     account_id: id.clone(),
-                    wait: true,
+                    token: None,
                 }))
                 .await
                 .unwrap();

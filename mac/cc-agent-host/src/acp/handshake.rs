@@ -67,6 +67,13 @@ pub(super) fn build_spawn_plan(
         if let Some(home) =
             env_lookup(var).filter(|home| std::path::Path::new(home).starts_with(&accounts))
         {
+            env_set.push((
+                "XDG_STATE_HOME".into(),
+                std::path::Path::new(&home)
+                    .join("state")
+                    .to_string_lossy()
+                    .into_owned(),
+            ));
             env_set.push((var.to_string(), home));
         }
     }
@@ -145,6 +152,20 @@ pub(super) fn build_spawn_command(
     }
     for (k, v) in &plan.env_set {
         cmd.env(k, v);
+    }
+    if spec.provider == protocol::acp::AcpProvider::Copilot {
+        let dir = std::env::var_os("COPILOT_HOME")
+            .map(std::path::PathBuf::from)
+            .ok_or("Choose a Copilot account before starting.")?;
+        let root = protocol::root_dir().join("accounts/copilot");
+        let slot = dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| dir.parent() == Some(root.as_path()) && protocol::uid::is_well_formed(s))
+            .ok_or("Invalid Copilot account directory.")?;
+        let token =
+            protocol::copilot::token(slot).map_err(|_| "Sign in to this Copilot account again.")?;
+        cmd.env("COPILOT_GITHUB_TOKEN", token.expose());
     }
     Ok(cmd)
 }

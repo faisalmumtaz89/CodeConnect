@@ -49,12 +49,8 @@ pub struct AcpSpec {
     /// Environment credentials that outrank the provider's stored login (Grok's `XAI_API_KEY`): unset for a start on
     /// a named account, so the account's own sign-in is what pays.
     pub account_outranking: &'static [&'static str],
-    /// The person's own home of the provider, under `$HOME`, when `account_env_var` is not set (Grok's `.grok`).
-    pub account_home_default: &'static str,
     /// Credential files kept in the account's home and cleared for providers without a logout command.
     pub account_credentials: &'static [&'static str],
-    /// Other entries that stay in the account's home when linking the person's shared files.
-    pub account_own: &'static [&'static str],
     /// The provider's own sign-in, run in an account's home with no terminal (empty: none from Settings).
     pub account_login: &'static [&'static str],
     /// The provider's own sign-out, run in an account's home before it is removed (empty: none).
@@ -112,9 +108,7 @@ impl AcpSpec {
             account_env_var: None,
             account_home_flag: None,
             account_outranking: &[],
-            account_home_default: "",
             account_credentials: &[],
-            account_own: &[],
             account_login: &[],
             account_logout: &[],
             account_login_in_terminal: false,
