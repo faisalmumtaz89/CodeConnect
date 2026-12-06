@@ -7,7 +7,7 @@ User-facing changes, newest first. Mac releases are cut per
 
 - On the Mac, each tool call has its own row in the conversation. The grouped tool disclosure and the
   conversation’s custom keyboard focus ring are gone. The sidebar lines up with the conversation. Settings
-  marks this Mac as “Active” and shows the current appearance choices. In Start, recent folders with the same
+  shows the current appearance choices and marks this Mac as “Active” in the computer list. In Start, recent folders with the same
   name show their parent paths. Changes shows old and new line numbers, plus the lines around a conflict and
   the resulting commit for a merged pull request when those details are available.
 - In a live Claude session started by CodeConnect, Rewind lets you edit an eligible earlier message and
@@ -28,9 +28,20 @@ User-facing changes, newest first. Mac releases are cut per
   someone else, the original account and its sessions stay in place. If CodeConnect cannot verify an older
   account’s previous sign-in, it asks you to use Add Account.
 - AI session titles now name the subject of your first message and usually keep issue numbers and technical names.
-- On iPhone Duo, Home fills the outer screen and the session header shows the title, project and computer.
+- On iPhone Duo, the session header shows the title, project and computer.
   Swipe actions stay tucked away until you swipe. If a Home row shows a sub-session’s approval request, swiping
   acts on that request.
+- A stopped turn now says so once, on the Mac and on iPhone, and the messages it kept from sending appear
+  once, ready to send again.
+- Quoted reports, briefs and message previews show formatting instead of Markdown symbols, and code in
+  tables is highlighted the same way as code in replies.
+- In the Mac sidebar, agent icons line up in one column, sub-sessions sit directly under their parent, and a
+  project’s sessions stay together in one group.
+- Changes keeps the last diff on screen when the computer goes offline.
+- Settings › Accounts marks the account in use with “✓ Active”.
+- On iPhone, message approvals say in plain words whether the agent wants to read or send a message, and
+  show the recipient and the message. Sessions and pairing use the full width of the Duo display, and at the
+  largest text sizes no button or text is hidden.
 
 ## CodeConnect 0.19.53, with the iPhone app 1.1.53
 
