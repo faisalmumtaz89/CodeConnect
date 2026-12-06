@@ -38,7 +38,7 @@ pub const SPEC: AcpSpec = AcpSpec {
         ".env",
     ],
     account_login_in_terminal: true,
-    account_status: AccountStatus::File("settings.json"),
+    account_status: AccountStatus::File("subscription_credentials.json", signed_in),
     capabilities: AcpCapabilities {
         keeps_every_session: true,
         supports_accounts: true,
@@ -376,6 +376,20 @@ fn encode_custom_answers(answers: &[QuestionAnswer], metadata: &Value) -> Result
         "outcome": { "outcome": "selected", "optionId": proceed_option_id },
         "answers": Value::Object(map),
     }))
+}
+
+fn signed_in(value: &Value) -> bool {
+    let tokens = &value["tokens"];
+    value["baseUrl"] == "https://auth.qwen.ai"
+        && value["clientId"] == "qwen-code-cli"
+        && value["revision"].as_str().is_some_and(|s| !s.is_empty())
+        && tokens["token_type"] == "Bearer"
+        && ["access_token", "refresh_token"]
+            .iter()
+            .all(|name| tokens[name].as_str().is_some_and(|s| !s.trim().is_empty()))
+        && tokens["scope"].is_string()
+        && tokens["expires_in"].as_f64().is_some_and(|n| n > 0.0)
+        && tokens["expiresAt"].is_number()
 }
 
 #[cfg(test)]

@@ -871,14 +871,13 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     [`ws::ServerMessage::Accounts`] naming its request, or [`ws::ServerMessage::AccountsRefused`]; the same
 ///     listing pushed, with no request id, whenever it changes. To paired devices only, behind
 ///     [`ws::Capabilities::accounts`]. An account is a folder of the computer's own that a start on it is given, its
-///     agent's credential its own and the rest of the person's home shared; an agent's Default is the agent as it is.
+///     agent's credential in the chosen account.
 ///     Choosing one moves the agent's running sessions to it (from minor 52, at each one's next message): its end
 ///     typed [`event::SWITCHED_TO`], and the message starts it on the account active then; it reads live meanwhile,
 ///     [`event::SessionSummary::switching`] saying where its move stands, and a start that did not go through files
 ///     [`event::notice::SWITCH_FAILED`]; one on a plan without its model runs on the plan's default, filing
 ///     [`event::notice::MODEL_UNAVAILABLE`], its menu then the plan's. Each run CodeConnect started names the account its process runs on
-///     ([`event::SessionSummary::account`]; Default is `id` null). A listing carries what each Codex account and the
-///     Default say of themselves ([`ws::AccountFacts`]: email, plan, usage windows, read on demand and held in the
+///     ([`event::SessionSummary::account`]). A listing carries what each Codex account reports ([`ws::AccountFacts`]: email, plan, usage windows, read on demand and held in the
 ///     computer's memory only). A daemon below 48 advertises no
 ///     `accounts`.
 ///   * `49` — **A Claude turn's usage names the context it ended with.**
@@ -950,7 +949,7 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     The accounts calls take Antigravity as they take Claude Code and Codex: [`ws::ClientMessage::AddAccount`],
 ///     `sign_in_account`, `activate_account` and `remove_account`, and the listing carries its accounts. Each account is a
 ///     home of agy's of its own (its `--gemini-dir`, ccd's folder), signed in and out there by agy's own ACP calls; its
-///     facts carry its sign-in and plan from that home, and its Gemini week as the Default's is (agy's print mode,
+///     facts carry its sign-in and plan from that home, and its Gemini week (agy's print mode,
 ///     run with HOME a folder whose `.gemini` is that home; a daemon of 57 sent an added account none). A run on an
 ///     account runs agy in that home; a run moving to another account at its next message takes its
 ///     conversation's files there. Removing an account a run records keeps its folder, signed out, for that run. A
@@ -1096,7 +1095,7 @@ pub const PROTOCOL_MISMATCH: &str =
 ///
 ///   * `82` — [`ws::ClientMessage::AddAccount`] without a label signs in before adding the account.
 ///     Reconnecting checks the previous identity in a fresh home. Both reply with the outcome.
-///     Per-agent settings set the order of enabled accounts (including Default) and whether to spread usage.
+///     Per-agent settings set the order of enabled accounts and whether to spread usage.
 ///   * `83` — Accounts are owned by CodeConnect. Adding a Copilot account accepts a private token.
 pub const PROTOCOL_MINOR: u32 = 83;
 

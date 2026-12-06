@@ -660,7 +660,7 @@ pub enum ClientMessage {
         token: Option<crate::secret::Redacted>,
     },
     /// **Removes `account_id`**: its agent's own logout in its home, then the account is gone from the list; an agent
-    /// whose active account it was goes back to its Default. A thread started on it still resumes on another account.
+    /// whose active account it was selects another added account if one exists. A thread started on it still resumes on another account.
     /// Answered with one [`ServerMessage::Accounts`], or [`ServerMessage::AccountsRefused`] when the agent could not
     /// sign it out (nothing is removed then). Codex runs `codex logout`, Claude Code `claude auth logout`, each in the
     /// account's own folder.
@@ -1291,7 +1291,7 @@ pub struct AccountSettings {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountPlacement {
-    pub account_id: Option<String>,
+    pub account_id: String,
     pub enabled: bool,
 }
 
@@ -4478,19 +4478,6 @@ mod tests {
         }
     }
 
-    /// **The accounts wire, pinned as the apps will match it** (minor 48). Each frame encodes to exactly this JSON
-    /// and decodes back to it; Default is an explicit null; an older daemon's capabilities decode `accounts` false.
-    #[test]
-    fn accounts_emit_only_saved_identities() {
-        let frame = serde_json::json!({"type":"accounts","accounts":[],"active":[],
-            "defaults":[{"agent":"codex","facts":{"read_at":"today"}}]});
-        let listed: ServerMessage = serde_json::from_value(frame).unwrap();
-        assert_eq!(
-            serde_json::to_value(listed).unwrap(),
-            serde_json::json!({"type":"accounts","accounts":[],"active":[]})
-        );
-    }
-
     #[test]
     fn copilot_add_transports_the_token_privately() {
         let frame = serde_json::json!({"type":"add_account","request_id":"r","agent":"copilot","label":"Work","token":"synthetic-token"});
@@ -4598,7 +4585,7 @@ mod tests {
             "a listing without it reads not known"
         );
         assert!(!older.signing_in, "nor signing in");
-        // What the agent says of an account, and of its Default, made-up values in the agent's shapes: each window
+        // What the agent says of an account, using made-up values in the agent's shapes: each window
         // the agent names, an unnamed one absent.
         let facts = AccountFacts {
             provider_id: None,

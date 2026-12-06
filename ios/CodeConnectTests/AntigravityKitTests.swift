@@ -223,7 +223,7 @@ final class AntigravityKitTests: XCTestCase {
     func testAntigravitysLimitsAreGeminisWeekAlone() throws {
         let now = Date(timeIntervalSince1970: 1_795_660_000)
         let facts = try JSONDecoder().decode(AccountFacts.self, from: Data(
-            #"{"plan":"Google AI Ultra","read_at":"2026-11-25T12:00:00.000Z","windows":[{"resets_at":1796258851,"used_percent":20,"window_minutes":10080}]}"#.utf8))
+            #"{"read_at":"2026-11-25T12:00:00.000Z","windows":[{"resets_at":1796258851,"used_percent":20,"window_minutes":10080}]}"#.utf8))
         let limits = ReplyBar.limits(facts, now: now)
         XCTAssertEqual(limits.map(\.caption), ["Weekly"])
         XCTAssertEqual(limits.map(\.usedPercent), [20])

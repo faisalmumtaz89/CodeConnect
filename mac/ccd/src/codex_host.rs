@@ -107,7 +107,7 @@ pub(crate) struct Run<'a> {
     /// The start's environment, the one its codex check read: codex gets it as it is,
     /// with only `CODECONNECT_SESSION_UID` added.
     pub environment: &'a HashMap<OsString, OsString>,
-    /// The account the run starts on, which it records; None is Codex's Default.
+    /// The account the run starts on, recorded with the run.
     pub account: Option<&'a crate::accounts::AccountEnv>,
     /// The person's folder answer, as the start resolved it: the trust list's level.
     pub trust: Trust,
@@ -2856,7 +2856,7 @@ pub(crate) async fn relaunch(
         return false;
     };
     // The account Codex's starts use now (306 Slice E): a run relaunched, by a message or by a switch, goes on the
-    // active one, and records it. Every account's home shares the person's threads (Slice A).
+    // active one, and records it. The run's own transcript follows it between account folders.
     let account =
         match crate::accounts::spread::spread_home(daemon, root, &AgentKind::Codex, uid, async {
             let settings = daemon.db.newest_codex_settings(uid.to_owned()).await?;
@@ -3007,7 +3007,13 @@ fn model_unavailable(
     to: (&str, &str),
     account: Option<&crate::store::Account>,
 ) -> PendingEvent {
-    let label = account.map_or("Default", |account| account.label.as_str());
+    let message = match account {
+        Some(account) => format!(
+            "Now on {}: {} isn’t in {}’s plan.",
+            to.1, from.1, account.label
+        ),
+        None => format!("Now on {}: {} is unavailable.", to.1, from.1),
+    };
     PendingEvent::new(
         &SessionKey::new(uid, uid),
         EventKind::Notification,
@@ -3017,8 +3023,8 @@ fn model_unavailable(
             "from_label": from.1,
             "to_model": to.0,
             "to_label": to.1,
-            "account": {"id": account.map(|account| account.id.clone()), "label": label},
-            "message": format!("Now on {}: {} isn’t in {label}’s plan.", to.1, from.1),
+            "account": account.map(|row| json!({"id": row.id, "label": row.label})),
+            "message": message,
         }),
         Source::Daemon,
     )
@@ -3056,6 +3062,16 @@ async fn launch_again(
             return Err(format!("its app-server's group {old} still has a member"));
         }
     }
+    crate::accounts::carry_transcript(
+        &daemon.store,
+        root,
+        &AgentKind::Codex,
+        uid,
+        account,
+        &run.thread,
+    )
+    .await
+    .map_err(|e| format!("its conversation could not be moved: {e}"))?;
     let dir = crate::claude_host::run_dir(root, uid);
     for name in ["as.pid", "as.sock"] {
         match std::fs::remove_file(dir.join(name)) {
@@ -3851,6 +3867,7 @@ mod tests {
     /// A state folder of its own, short and under `/tmp` so `runs/<uid>/as.sock` fits
     /// `sun_path`, with a daemon on a store in it. Removed when dropped.
     struct Rig {
+        account: crate::accounts::AccountEnv,
         root: PathBuf,
         daemon: Arc<Daemon>,
         /// The folder the rig's runs start in.
@@ -3881,9 +3898,11 @@ mod tests {
             (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
         ]);
         let daemon = daemon_sending(&root, "/usr/bin/false", push);
-        let row = daemon.store.add_account("codex", "Test").unwrap();
-        daemon.store.activate_account("codex", &row.id).unwrap();
+        let row = daemon.store.fixture_account("codex");
         Rig {
+            account: crate::accounts::AccountEnv::for_account(&root, &row)
+                .unwrap()
+                .unwrap(),
             daemon,
             project: root.join("project").display().to_string(),
             root,
@@ -3935,6 +3954,7 @@ mod tests {
             &path,
             format!(
                 "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'codex-cli 0.167.0'; exit 0; }}\n\
+                 case \"$*\" in 'login status'*|app-server|'app-server -c '*) exit 1 ;; esac\n\
                  printf '%s\\0' \"$@\" > argv\necho launch >> '{}'\n{script}\n",
                 rig.root.join("launches").display()
             ),
@@ -3958,7 +3978,7 @@ mod tests {
             codeconnect: Path::new(CODECONNECT),
             git_bin: None,
             environment: &rig.environment,
-            account: None,
+            account: Some(&rig.account),
             trust: Trust::NotTrusted,
             attachments: crate::uploads::Pending::default(),
             starts: true,
@@ -4277,6 +4297,8 @@ mod tests {
                 "app-server".into(),
                 "--listen".into(),
                 format!("unix://{}", dir.join("as.sock").display()),
+                "-c".into(),
+                r#"cli_auth_credentials_store="file""#.into(),
             ]
         );
 
@@ -8608,8 +8630,13 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let daemon = daemon_with(&root, codex.to_str().unwrap());
+        let account = daemon.store.fixture_account("codex");
         let rig = Rig {
-            daemon: daemon_with(&root, codex.to_str().unwrap()),
+            account: crate::accounts::AccountEnv::for_account(&root, &account)
+                .unwrap()
+                .unwrap(),
+            daemon,
             project: root.join("project").display().to_string(),
             environment: HashMap::from([
                 (OsString::from("HOME"), root.join("home").into_os_string()),
@@ -9306,6 +9333,8 @@ mod tests {
                 "app-server".into(),
                 "--listen".into(),
                 format!("unix://{}", dir.join("as.sock").display()),
+                "-c".into(),
+                r#"cli_auth_credentials_store="file""#.into(),
             ]
         );
         assert_eq!(resumed["params"]["threadId"], thread);
@@ -9363,7 +9392,7 @@ mod tests {
 
     /// **A run relaunched goes on the active account** (306 Slice E). A Codex run starts on account A, B is made
     /// active, ccd is opened again, and a message relaunches the run: codex is launched with B's home, resumes the
-    /// same thread (every account's home shares the person's threads), and the run records B.
+    /// same thread, and the run records B.
     #[tokio::test]
     async fn a_relaunched_run_goes_on_the_active_account() {
         codex_account_relaunch(false).await;
@@ -10257,7 +10286,7 @@ mod tests {
             "req-continue",
             "thr-keep",
             "turn-1",
-            r#"echo "${CODEX_HOME:-Default}" >> "$0.homes"; exec sleep 30"#,
+            r#"echo "${CODEX_HOME:-unset}" >> "$0.homes"; exec sleep 30"#,
         )
         .await;
         let mut report = settings_report(
@@ -10487,7 +10516,10 @@ mod tests {
                 .as_deref(),
             Some("thr-keep")
         );
-        assert_eq!(store.run_account_id(&uid).unwrap(), None);
+        assert_eq!(
+            store.run_account_id(&uid).unwrap().as_deref(),
+            Some(rig.account.id())
+        );
         assert!(store
             .run_limits()
             .unwrap()
@@ -12427,7 +12459,13 @@ mod tests {
         let exhausted = |at| {
             rig.daemon
                 .store
-                .exhausted(&AgentKind::Codex, None, None, at, &rig.daemon.account_facts)
+                .exhausted(
+                    &AgentKind::Codex,
+                    Some(rig.account.id()),
+                    None,
+                    at,
+                    &rig.daemon.account_facts,
+                )
                 .unwrap()
         };
         let deadline = Instant::now() + Duration::from_secs(5);

@@ -20,7 +20,7 @@ fn rows(conn: &Connection, prefs: &mut AccountSettings) -> Result<()> {
         conn.prepare("SELECT id FROM accounts WHERE agent=?1 ORDER BY created_at,id")?;
     let mut ids = Vec::new();
     for id in query.query_map([prefs.agent.as_str()], |r| r.get::<_, String>(0))? {
-        ids.push(Some(id?));
+        ids.push(id?);
     }
     prefs.rows.retain(|row| ids.contains(&row.account_id));
     for account_id in ids {
@@ -111,7 +111,7 @@ impl Store {
             let index = prefs
                 .rows
                 .iter()
-                .position(|r| r.account_id.is_some() && r.account_id.as_deref() == id)
+                .position(|r| Some(r.account_id.as_str()) == id)
                 .context("That account is no longer here.")?;
             if let Some(on) = enabled {
                 prefs.rows[index].enabled = on;
@@ -422,7 +422,8 @@ pub(crate) async fn choose(
     let mut choices = Vec::new();
     let mut people = std::collections::HashSet::new();
     for row in &prefs.rows {
-        let id = row.account_id.as_deref();
+        let key = row.account_id.as_str();
+        let id = Some(key);
         if !row.enabled && !(id == reference && native_menu) {
             continue;
         }
@@ -447,7 +448,6 @@ pub(crate) async fn choose(
         if id == reference {
             reference_route = Some(route.clone());
         }
-        let Some(key) = id else { continue };
         if *agent == AgentKind::Claude && row.enabled {
             let Some(person) = daemon.account_facts.get(key).and_then(|f| f.provider_id) else {
                 continue;
@@ -548,7 +548,7 @@ impl Store {
                 && prefs
                     .rows
                     .iter()
-                    .find(|r| r.account_id.as_deref() == id)
+                    .find(|r| Some(r.account_id.as_str()) == id)
                     .is_none_or(|r| r.enabled),
             "This account is no longer enabled."
         );
@@ -577,10 +577,10 @@ impl Store {
                 && prefs
                     .rows
                     .iter()
-                    .any(|r| r.account_id.as_deref() == id && r.enabled),
+                    .any(|r| Some(r.account_id.as_str()) == id && r.enabled),
             "This account is no longer enabled."
         );
-        let changed=self.write().execute("UPDATE spread_destination SET approved=1, delivery=?3 WHERE approved=0 AND session_uid=?1 AND account_id IS ?2 AND offered_at=(SELECT limit_at FROM run_hosts WHERE session_uid=?1) AND (account_id IS NULL OR EXISTS(SELECT 1 FROM accounts a WHERE a.id=spread_destination.account_id AND a.slot_id=spread_destination.slot_id))",(uid,id,delivery))?;
+        let changed=self.write().execute("UPDATE spread_destination SET approved=1, delivery=?3 WHERE approved=0 AND session_uid=?1 AND account_id IS ?2 AND offered_at=(SELECT limit_at FROM run_hosts WHERE session_uid=?1) AND EXISTS(SELECT 1 FROM accounts a WHERE a.id=spread_destination.account_id AND a.slot_id=spread_destination.slot_id)",(uid,id,delivery))?;
         ensure!(
             changed == 1,
             "This account is no longer available for this session."
@@ -1037,9 +1037,8 @@ mod tests {
                 .next_account
                 .as_ref()
                 .unwrap()
-                .id
-                .as_deref(),
-            Some(other.id.as_str())
+                .id,
+            other.id
         );
         assert!(store.approve_spread(&uid, None, "wrong").is_err());
         store

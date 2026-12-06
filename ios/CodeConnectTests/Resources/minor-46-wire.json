@@ -1,8 +1,8 @@
 {
   "session_hosted_ended": {
     "account": {
-      "id": null,
-      "label": "Default"
+      "id": "fixture-claude",
+      "label": "Personal"
     },
     "agent": "claude",
     "blocked_on": [],
@@ -30,8 +30,8 @@
   },
   "session_hosted_live": {
     "account": {
-      "id": null,
-      "label": "Default"
+      "id": "fixture-claude",
+      "label": "Personal"
     },
     "agent": "claude",
     "blocked_on": [],

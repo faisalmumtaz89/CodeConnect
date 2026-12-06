@@ -104,7 +104,11 @@ async fn clear(store: &Store, env: &HashMap<OsString, OsString>, agents: Agents<
                 }
             }
         }
-        if logout_home(env, agents, &agent, &home).await.is_ok() {
+        // File-backed credentials disappear with an abandoned slot, even if its CLI
+        // exited before creating a grant or was uninstalled during sign-in.
+        if (discard && agent != "claude" && agent != "copilot")
+            || logout_home(env, agents, &agent, &home).await.is_ok()
+        {
             if discard {
                 std::fs::remove_dir_all(home.folder())?;
             }
@@ -249,17 +253,17 @@ async fn verify_login(
                 .context("That account is no longer on this computer.")
         })
         .transpose()?;
-    if named && target.is_some() && old.is_some_and(|old| old.provider_id.is_none()) {
-        return Err(anyhow!(
-            "This account's previous sign-in could not be verified. Use Add Account to sign in."
-        ));
-    }
     store.stage_slot(agent, &row.slot_id)?;
     let home = AccountEnv::for_account(&root, &row)?
         .context("This agent has no accounts on this computer.")?;
     if agent == "copilot" {
         let token = token.context("Enter a GitHub token with Copilot access.")?;
-        let name = copilot_login(&token).await?;
+        let user = bearer_user("https://api.github.com/copilot_internal/user", &token)
+            .await
+            .context("GitHub could not verify this token's Copilot access.")?;
+        let name = field(&user, "login")
+            .context("GitHub did not return a Copilot account.")?
+            .to_owned();
         if let Some(previous) = old.and_then(|r| r.provider_id.as_deref()) {
             ensure!(
                 name.eq_ignore_ascii_case(previous),
@@ -298,10 +302,13 @@ async fn verify_login(
     } else if let Some(spec) = account_spec(agent).filter(|s| s.account_login_in_terminal) {
         tokio::time::timeout(wait, async {
             while provider_signed_in(env, &home, Some(program), spec).await != Some(true) {
-                ensure!(
-                    home.folder().join(".sign-in-allowed").is_file(),
-                    "Sign-in ended before it finished. Try again."
-                );
+                if !home.folder().join(".sign-in-allowed").is_file() {
+                    ensure!(
+                        provider_signed_in(env, &home, Some(program), spec).await == Some(true),
+                        "Sign-in ended before it finished. Try again."
+                    );
+                    break;
+                }
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
             Ok::<_, anyhow::Error>(())
@@ -311,13 +318,14 @@ async fn verify_login(
     } else {
         return Err(anyhow!("Sign-in did not start."));
     }
+    let mut command_identity = None;
     if named {
         let status = facts(agent, &home, program, env)
             .await
             .context("The agent could not verify this sign-in.")?;
         let (id, email) = identity(agent, &home, &status)
             .context("The agent could not verify this account's identity.")?;
-        if let Some(old) = old {
+        if let Some(old) = old.filter(|r| r.provider_id.is_some()) {
             ensure!(old.provider_id.as_ref() == Some(&id), "Your browser signed in as {email}, not {}. Switch accounts in your browser and try again.", old.email.as_deref().unwrap_or(&old.label));
         }
         if agent == "claude" {
@@ -340,25 +348,105 @@ async fn verify_login(
         }
         row.provider_id = Some(id);
         row.email = Some(email);
-    } else if let Some(spec) = account_spec(agent).filter(|_| agent != "antigravity") {
+    } else if agent == "omp" {
+        use protocol::acp::providers::omp;
+        let status = status_output(env, &home, program, omp::ACCOUNTS)
+            .await
+            .filter(|output| omp::signed_in(output))
+            .context("The agent could not verify this sign-in.")?;
+        command_identity = omp::account_identity(&status);
+    } else if let Some(spec) = account_spec(agent) {
         ensure!(
             provider_signed_in(env, &home, Some(program), spec).await == Some(true),
             "The agent could not verify this sign-in."
         );
     }
+    let person = match agent.as_str() {
+        "antigravity" => {
+            let credentials = private_json(
+                &home
+                    .folder()
+                    .join("antigravity-cli/antigravity-oauth-token"),
+            )
+            .context("Antigravity did not save this account's sign-in.")?;
+            let token = field(&credentials["token"], "access_token")
+                .context("Antigravity did not save this account's sign-in.")?;
+            let user = bearer_user(
+                "https://www.googleapis.com/oauth2/v2/userinfo",
+                &token.into(),
+            )
+            .await
+            .ok();
+            user.and_then(|v| Some((field(&v, "id")?.to_owned(), field(&v, "email")?.to_owned())))
+        }
+        "qwen-code" => qwen_identity(&home).await,
+        "grok" => {
+            let value = private_json(&home.folder().join("auth.json"))?;
+            let mut records = protocol::acp::providers::grok::credential_records(&value);
+            records
+                .next()
+                .filter(|_| records.next().is_none())
+                .and_then(|record| {
+                    Some((
+                        field(record, "user_id")?.to_owned(),
+                        field(record, "email")?.to_owned(),
+                    ))
+                })
+        }
+        _ => command_identity,
+    };
+    if let Some((id, email)) = person {
+        if let Some(previous) = old.and_then(|r| r.provider_id.as_ref()) {
+            ensure!(previous == &id, "This sign-in belongs to another account.");
+        }
+        row.provider_id = Some(id);
+        row.email = Some(email);
+    } else if matches!(agent.as_str(), "antigravity" | "qwen-code" | "grok" | "omp")
+        && old.is_some_and(|r| r.provider_id.is_some())
+    {
+        return Err(anyhow!(
+            "The agent could not verify this account's identity."
+        ));
+    }
     store.accept_slot(&row, old)
 }
 
-/// Copilot's authenticated user response includes the GitHub login. The header travels over stdin.
-async fn copilot_login(token: &protocol::secret::Redacted) -> Result<String> {
+fn field<'a>(value: &'a serde_json::Value, name: &str) -> Option<&'a str> {
+    value
+        .get(name)?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+async fn qwen_identity(home: &AccountEnv) -> Option<(String, String)> {
+    let value = private_json(&home.folder().join("subscription_credentials.json")).ok()?;
+    let token = field(&value["tokens"], "access_token")?.into();
+    let user = bearer_user("https://auth.qwen.ai/api/oauth/userinfo", &token)
+        .await
+        .ok()?;
+    Some((
+        field(&user, "sub")?.to_owned(),
+        field(&user, "email")
+            .or_else(|| field(&user, "name"))?
+            .to_owned(),
+    ))
+}
+
+/// Send a token only to the provider's fixed HTTPS endpoint, through stdin.
+async fn bearer_user(
+    url: &'static str,
+    token: &protocol::secret::Redacted,
+) -> Result<serde_json::Value> {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
     let value = token.expose();
     ensure!(
-        !value.is_empty() && value.len() <= 4096 && value.bytes().all(|b| b.is_ascii_graphic()),
-        "Enter a GitHub token with Copilot access."
+        !value.is_empty() && value.len() <= 16384 && value.bytes().all(|b| b.is_ascii_graphic()),
+        "Invalid sign-in token."
     );
-    let mut child = tokio::process::Command::new("/usr/bin/curl")
+    let mut command = tokio::process::Command::new("/usr/bin/curl");
+    command
         .env_clear()
         .args([
             "--disable",
@@ -370,17 +458,17 @@ async fn copilot_login(token: &protocol::secret::Redacted) -> Result<String> {
             "=https",
             "--header",
             "@-",
-            "https://api.github.com/copilot_internal/user",
+            url,
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
+        .kill_on_drop(true);
+    let mut child = crate::spawn::spawn(&mut command)?;
     let mut input = child
         .stdin
         .take()
-        .context("Could not check the Copilot token.")?;
+        .context("Could not check the sign-in token.")?;
     input.write_all(b"Authorization: Bearer ").await?;
     input.write_all(value.as_bytes()).await?;
     input.write_all(b"\n").await?;
@@ -388,13 +476,7 @@ async fn copilot_login(token: &protocol::secret::Redacted) -> Result<String> {
     let output = child.wait_with_output().await?;
     ensure!(
         output.status.success(),
-        "GitHub could not verify this token's Copilot access."
+        "The provider declined the sign-in."
     );
-    let user: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-    user["login"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .context("GitHub did not return a Copilot account.")
+    Ok(serde_json::from_slice(&output.stdout)?)
 }

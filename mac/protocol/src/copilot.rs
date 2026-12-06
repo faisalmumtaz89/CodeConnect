@@ -26,7 +26,10 @@ mod keyring {
     }
 
     pub(super) fn remove(slot: &str) -> io::Result<()> {
-        passwords::delete_generic_password(SERVICE, slot).map_err(error)
+        match passwords::delete_generic_password(SERVICE, slot).map_err(error) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
     }
 }
 
@@ -75,10 +78,8 @@ mod keyring {
     }
 
     pub(super) fn remove(slot: &str) -> io::Result<()> {
-        if command("clear", slot)
-            .stdout(Stdio::null())
-            .status()?
-            .success()
+        let output = command("clear", slot).stderr(Stdio::piped()).output()?;
+        if output.status.success() || (output.status.code() == Some(1) && output.stderr.is_empty())
         {
             Ok(())
         } else {
@@ -98,8 +99,5 @@ pub fn store(slot: &str, token: &Redacted) -> io::Result<()> {
 }
 
 pub fn remove(slot: &str) -> io::Result<()> {
-    match keyring::remove(slot) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        result => result,
-    }
+    keyring::remove(slot)
 }

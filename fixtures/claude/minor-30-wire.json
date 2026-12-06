@@ -86,7 +86,6 @@
           "plan"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
       {
@@ -101,7 +100,6 @@
           "plan"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
       {
@@ -117,7 +115,6 @@
           "plan"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": true,
         "supports_mcp_bridge": true
       },
       {
@@ -132,7 +129,6 @@
           "plan"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
       {
@@ -147,7 +143,6 @@
           "workspace_session"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
       {
@@ -166,7 +161,6 @@
           "normal"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
       {
@@ -185,7 +179,6 @@
           "normal"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
       {
@@ -202,8 +195,7 @@
           "read-only",
           "accept-edits"
         ],
-        "supports_accounts": false,
-        "supports_agent_sign_in": false,
+        "supports_accounts": true,
         "supports_mcp_bridge": true
       },
       {
@@ -217,7 +209,6 @@
           "default"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       }
     ],

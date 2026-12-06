@@ -2,17 +2,16 @@ import XCTest
 
 @testable import CodeConnectKit
 
-/// `-CC_FIXTURE_USAGE YES|limits` on a fixture's frames (`Fixtures.withUsage`): every run names its agent's Default
-/// account, and with YES reports its context once; the limits and the email are `-CC_ACCOUNTS_WIRE`'s. Nothing else in
+/// `-CC_FIXTURE_USAGE YES|limits` on a fixture's frames (`Fixtures.withUsage`): a session can use its provider’s added account, and with YES reports its context once; the limits and the email are `-CC_ACCOUNTS_WIRE`'s. Nothing else in
 /// the frames changes, so a fixture launched without the flag is the fixture it was.
 final class FixtureUsageTests: XCTestCase {
 
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-    /// An accounts reply as a scenario passes it: Claude's Default at 23% of five hours and 61% of the week.
+    /// An accounts reply as a scenario passes it: a Claude account at 23% of five hours and 61% of the week.
     private func book() throws -> AccountBook {
         let frame = """
-            {"type":"accounts","accounts":[],"active":[],"defaults":[{"agent":"claude","facts":{"email":"you@example.com",
+            {"type":"accounts","active":[{"agent":"claude","account_id":"work"}],"accounts":[{"agent":"claude","id":"work","label":"Work","facts":{"email":"you@example.com",
             "plan":"max","read_at":"2027-01-15T08:00:00Z","windows":[
             {"used_percent":23,"window_minutes":300,"resets_at":1800007800},
             {"used_percent":61,"window_minutes":10080,"resets_at":1800259200}]}}]}
@@ -39,8 +38,8 @@ final class FixtureUsageTests: XCTestCase {
         return ReplyBar.of(events: events(frames, of: key), summary: run, book: book, now: now)
     }
 
-    func testYesGivesEveryRunItsContextAndItsDefaultAccountsLimits() throws {
-        let frames = Fixtures.withUsage(Fixtures.frames(now: now, variant: .timeline), context: true, now: now)
+    func testYesGivesEachSessionItsContextAndItsSelectedAccountsLimits() throws {
+        let frames = Fixtures.withUsage(Fixtures.frames(now: now, variant: .timeline), book: try book(), context: true, now: now)
         let bar = try bar(frames, "fx-7", book: try book())
         XCTAssertEqual(bar.context, .init(used: "390k", window: "1M"))
         XCTAssertEqual(bar.limits, [
@@ -49,7 +48,7 @@ final class FixtureUsageTests: XCTestCase {
         ])
         XCTAssertEqual(bar.account, "you@example.com · Max")
         for run in runs(frames) {
-            XCTAssertNotNil(run.account, run.sessionKey)
+            XCTAssertEqual(run.account?.id, run.agent == .claude ? "work" : nil, run.sessionKey)
             let usage = try XCTUnwrap(events(frames, of: run.sessionKey).last, run.sessionKey)
             XCTAssertEqual(usage.kind, .usage, run.sessionKey)
             XCTAssertEqual(usage.seq, run.lastSeq, "\(run.sessionKey): the listing names the usage as its last")
@@ -58,7 +57,7 @@ final class FixtureUsageTests: XCTestCase {
     }
 
     func testLimitsGivesTheAccountWithoutContext() throws {
-        let frames = Fixtures.withUsage(Fixtures.frames(now: now, variant: .timeline), context: false, now: now)
+        let frames = Fixtures.withUsage(Fixtures.frames(now: now, variant: .timeline), book: try book(), context: false, now: now)
         let bar = try bar(frames, "fx-7", book: try book())
         XCTAssertNil(bar.context)
         XCTAssertEqual(bar.limits.map(\.usedPercent), [23, 61])
@@ -76,7 +75,7 @@ final class FixtureUsageTests: XCTestCase {
                 XCTAssertEqual(back, run, "\(variant) \(run.sessionKey) survives the round trip")
             }
             for context in [true, false] {
-                let used = Fixtures.withUsage(plain, context: context, now: now)
+                let used = Fixtures.withUsage(plain, book: nil, context: context, now: now)
                 XCTAssertEqual(used.count, plain.count + (context ? Set(runs(plain).map(\.sessionKey)).count : 0))
                 for (before, after) in zip(plain, used) {
                     switch (before, after) {

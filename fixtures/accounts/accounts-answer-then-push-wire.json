@@ -3,22 +3,36 @@
     "accounts": [
       {
         "agent": "codex",
-        "id": "01M82X1ASRPJJMQVFAMGH8RY9A",
-        "label": "B"
+        "email": "01M95Z3Y55CDGQ38R9JYHS897R@example.test",
+        "id": "01M95Z3Y55CDGQ38R9JYHS897R",
+        "label": "B",
+        "provider_id": "01m95z3y55cdgq38r9jyhs897r@example.test"
       }
     ],
-    "active": [],
+    "active": [
+      {
+        "account_id": "01M95Z3Y55CDGQ38R9JYHS897R",
+        "agent": "codex"
+      }
+    ],
     "type": "accounts"
   },
   {
     "accounts": [
       {
         "agent": "codex",
-        "id": "01M82X1ASRPJJMQVFAMGH8RY9A",
-        "label": "B"
+        "email": "01M95Z3Y55CDGQ38R9JYHS897R@example.test",
+        "id": "01M95Z3Y55CDGQ38R9JYHS897R",
+        "label": "B",
+        "provider_id": "01m95z3y55cdgq38r9jyhs897r@example.test"
       }
     ],
-    "active": [],
+    "active": [
+      {
+        "account_id": "01M95Z3Y55CDGQ38R9JYHS897R",
+        "agent": "codex"
+      }
+    ],
     "request_id": "add-0",
     "type": "accounts"
   },
@@ -26,32 +40,88 @@
     "accounts": [
       {
         "agent": "codex",
-        "id": "01M82X1ASRPJJMQVFAMGH8RY9A",
-        "label": "B"
-      },
-      {
-        "agent": "claude",
-        "id": "01M82X1ASVJAY2NCBF4WDAB0KC",
-        "label": "C"
+        "email": "01M95Z3Y55CDGQ38R9JYHS897R@example.test",
+        "facts": {
+          "email": "01M95Z3Y55CDGQ38R9JYHS897R@example.test",
+          "plan": "plus",
+          "read_at": "2026-12-06T15:21:19.145Z",
+          "windows": [
+            {
+              "resets_at": 1800000000,
+              "used_percent": 42,
+              "window_minutes": 300
+            }
+          ]
+        },
+        "id": "01M95Z3Y55CDGQ38R9JYHS897R",
+        "label": "B",
+        "provider_id": "01m95z3y55cdgq38r9jyhs897r@example.test"
       }
     ],
-    "active": [],
+    "active": [
+      {
+        "account_id": "01M95Z3Y55CDGQ38R9JYHS897R",
+        "agent": "codex"
+      }
+    ],
     "type": "accounts"
   },
   {
     "accounts": [
       {
         "agent": "codex",
-        "id": "01M82X1ASRPJJMQVFAMGH8RY9A",
-        "label": "B"
+        "email": "01M95Z3Y55CDGQ38R9JYHS897R@example.test",
+        "id": "01M95Z3Y55CDGQ38R9JYHS897R",
+        "label": "B",
+        "provider_id": "01m95z3y55cdgq38r9jyhs897r@example.test"
       },
       {
         "agent": "claude",
-        "id": "01M82X1ASVJAY2NCBF4WDAB0KC",
-        "label": "C"
+        "email": "01M95Z3YG25ADR4ZBB4BN22CNX@example.test",
+        "id": "01M95Z3YG25ADR4ZBB4BN22CNX",
+        "label": "C",
+        "provider_id": "01M95Z3YG25ADR4ZBB4BN22CNX"
       }
     ],
-    "active": [],
+    "active": [
+      {
+        "account_id": "01M95Z3YG25ADR4ZBB4BN22CNX",
+        "agent": "claude"
+      },
+      {
+        "account_id": "01M95Z3Y55CDGQ38R9JYHS897R",
+        "agent": "codex"
+      }
+    ],
+    "type": "accounts"
+  },
+  {
+    "accounts": [
+      {
+        "agent": "codex",
+        "email": "01M95Z3Y55CDGQ38R9JYHS897R@example.test",
+        "id": "01M95Z3Y55CDGQ38R9JYHS897R",
+        "label": "B",
+        "provider_id": "01m95z3y55cdgq38r9jyhs897r@example.test"
+      },
+      {
+        "agent": "claude",
+        "email": "01M95Z3YG25ADR4ZBB4BN22CNX@example.test",
+        "id": "01M95Z3YG25ADR4ZBB4BN22CNX",
+        "label": "C",
+        "provider_id": "01M95Z3YG25ADR4ZBB4BN22CNX"
+      }
+    ],
+    "active": [
+      {
+        "account_id": "01M95Z3YG25ADR4ZBB4BN22CNX",
+        "agent": "claude"
+      },
+      {
+        "account_id": "01M95Z3Y55CDGQ38R9JYHS897R",
+        "agent": "codex"
+      }
+    ],
     "request_id": "add-1",
     "type": "accounts"
   },
@@ -59,42 +129,72 @@
     "accounts": [
       {
         "agent": "codex",
-        "id": "01M82X1ASRPJJMQVFAMGH8RY9A",
-        "label": "B"
+        "email": "01M95Z3Y55CDGQ38R9JYHS897R@example.test",
+        "id": "01M95Z3Y55CDGQ38R9JYHS897R",
+        "label": "B",
+        "provider_id": "01m95z3y55cdgq38r9jyhs897r@example.test"
       },
       {
         "agent": "claude",
-        "id": "01M82X1ASVJAY2NCBF4WDAB0KC",
-        "label": "C"
+        "email": "01M95Z3YG25ADR4ZBB4BN22CNX@example.test",
+        "id": "01M95Z3YG25ADR4ZBB4BN22CNX",
+        "label": "C",
+        "provider_id": "01M95Z3YG25ADR4ZBB4BN22CNX"
       },
       {
         "agent": "claude",
-        "id": "01M82X1ASWYFFX2YHDYEJ02WXG",
-        "label": "D"
+        "email": "01M95Z3YSJESGXE9SKP9FG4WWG@example.test",
+        "id": "01M95Z3YSJESGXE9SKP9FG4WWG",
+        "label": "D",
+        "provider_id": "01M95Z3YSJESGXE9SKP9FG4WWG"
       }
     ],
-    "active": [],
+    "active": [
+      {
+        "account_id": "01M95Z3YG25ADR4ZBB4BN22CNX",
+        "agent": "claude"
+      },
+      {
+        "account_id": "01M95Z3Y55CDGQ38R9JYHS897R",
+        "agent": "codex"
+      }
+    ],
     "type": "accounts"
   },
   {
     "accounts": [
       {
         "agent": "codex",
-        "id": "01M82X1ASRPJJMQVFAMGH8RY9A",
-        "label": "B"
+        "email": "01M95Z3Y55CDGQ38R9JYHS897R@example.test",
+        "id": "01M95Z3Y55CDGQ38R9JYHS897R",
+        "label": "B",
+        "provider_id": "01m95z3y55cdgq38r9jyhs897r@example.test"
       },
       {
         "agent": "claude",
-        "id": "01M82X1ASVJAY2NCBF4WDAB0KC",
-        "label": "C"
+        "email": "01M95Z3YG25ADR4ZBB4BN22CNX@example.test",
+        "id": "01M95Z3YG25ADR4ZBB4BN22CNX",
+        "label": "C",
+        "provider_id": "01M95Z3YG25ADR4ZBB4BN22CNX"
       },
       {
         "agent": "claude",
-        "id": "01M82X1ASWYFFX2YHDYEJ02WXG",
-        "label": "D"
+        "email": "01M95Z3YSJESGXE9SKP9FG4WWG@example.test",
+        "id": "01M95Z3YSJESGXE9SKP9FG4WWG",
+        "label": "D",
+        "provider_id": "01M95Z3YSJESGXE9SKP9FG4WWG"
       }
     ],
-    "active": [],
+    "active": [
+      {
+        "account_id": "01M95Z3YG25ADR4ZBB4BN22CNX",
+        "agent": "claude"
+      },
+      {
+        "account_id": "01M95Z3Y55CDGQ38R9JYHS897R",
+        "agent": "codex"
+      }
+    ],
     "request_id": "add-2",
     "type": "accounts"
   },
@@ -102,84 +202,34 @@
     "accounts": [
       {
         "agent": "codex",
-        "id": "01M82X1ASRPJJMQVFAMGH8RY9A",
+        "email": "01M95Z3Y55CDGQ38R9JYHS897R@example.test",
+        "id": "01M95Z3Y55CDGQ38R9JYHS897R",
         "label": "B",
-        "signing_in": true
+        "provider_id": "01m95z3y55cdgq38r9jyhs897r@example.test"
       },
       {
         "agent": "claude",
-        "id": "01M82X1ASVJAY2NCBF4WDAB0KC",
-        "label": "C"
-      },
-      {
-        "agent": "claude",
-        "id": "01M82X1ASWYFFX2YHDYEJ02WXG",
-        "label": "D"
-      }
-    ],
-    "active": [],
-    "type": "accounts"
-  },
-  {
-    "accounts": [
-      {
-        "agent": "codex",
-        "id": "01M82X1ASRPJJMQVFAMGH8RY9A",
-        "label": "B",
-        "signing_in": true
-      },
-      {
-        "agent": "claude",
-        "id": "01M82X1ASVJAY2NCBF4WDAB0KC",
-        "label": "C"
-      },
-      {
-        "agent": "claude",
-        "id": "01M82X1ASWYFFX2YHDYEJ02WXG",
-        "label": "D"
-      }
-    ],
-    "active": [],
-    "request_id": "sign-in-0",
-    "type": "accounts"
-  },
-  {
-    "accounts": [
-      {
-        "agent": "codex",
-        "id": "01M82X1ASRPJJMQVFAMGH8RY9A",
-        "label": "B",
-        "signed_in": true
-      },
-      {
-        "agent": "claude",
-        "id": "01M82X1ASVJAY2NCBF4WDAB0KC",
+        "email": "01M95Z3YG25ADR4ZBB4BN22CNX@example.test",
+        "id": "01M95Z3YG25ADR4ZBB4BN22CNX",
         "label": "C",
-        "signed_in": false
+        "provider_id": "01M95Z3YG25ADR4ZBB4BN22CNX"
       },
       {
         "agent": "claude",
-        "id": "01M82X1ASWYFFX2YHDYEJ02WXG",
+        "email": "01M95Z3YSJESGXE9SKP9FG4WWG@example.test",
+        "id": "01M95Z3YSJESGXE9SKP9FG4WWG",
         "label": "D",
-        "signed_in": false
+        "provider_id": "01M95Z3YSJESGXE9SKP9FG4WWG"
       }
     ],
-    "active": [],
-    "defaults": [
+    "active": [
       {
-        "agent": "codex",
-        "facts": {
-          "email": "default@example.test",
-          "plan": "plus",
-          "read_at": "2026-11-23T00:31:31.412Z",
-          "windows": [
-            {
-              "resets_at": 1800000000,
-              "used_percent": 42,
-              "window_minutes": 300
-            }
-          ]
-        }
+        "account_id": "01M95Z3YG25ADR4ZBB4BN22CNX",
+        "agent": "claude"
+      },
+      {
+        "account_id": "01M95Z3Y55CDGQ38R9JYHS897R",
+        "agent": "codex"
       }
     ],
     "type": "accounts"
@@ -188,95 +238,11 @@
     "accounts": [
       {
         "agent": "codex",
-        "id": "01M82X1ASRPJJMQVFAMGH8RY9A",
-        "label": "B",
-        "signed_in": true
-      },
-      {
-        "agent": "claude",
-        "id": "01M82X1ASVJAY2NCBF4WDAB0KC",
-        "label": "C",
-        "signed_in": false,
-        "signing_in": true
-      },
-      {
-        "agent": "claude",
-        "id": "01M82X1ASWYFFX2YHDYEJ02WXG",
-        "label": "D",
-        "signed_in": false
-      }
-    ],
-    "active": [],
-    "defaults": [
-      {
-        "agent": "codex",
+        "email": "01M95Z3Y55CDGQ38R9JYHS897R@example.test",
         "facts": {
-          "email": "default@example.test",
+          "email": "01M95Z3Y55CDGQ38R9JYHS897R@example.test",
           "plan": "plus",
-          "read_at": "2026-11-23T00:31:31.412Z",
-          "windows": [
-            {
-              "resets_at": 1800000000,
-              "used_percent": 42,
-              "window_minutes": 300
-            }
-          ]
-        }
-      }
-    ],
-    "type": "accounts"
-  },
-  {
-    "accounts": [
-      {
-        "agent": "codex",
-        "id": "01M82X1ASRPJJMQVFAMGH8RY9A",
-        "label": "B",
-        "signed_in": true
-      },
-      {
-        "agent": "claude",
-        "id": "01M82X1ASVJAY2NCBF4WDAB0KC",
-        "label": "C",
-        "signed_in": false,
-        "signing_in": true
-      },
-      {
-        "agent": "claude",
-        "id": "01M82X1ASWYFFX2YHDYEJ02WXG",
-        "label": "D",
-        "signed_in": false
-      }
-    ],
-    "active": [],
-    "defaults": [
-      {
-        "agent": "codex",
-        "facts": {
-          "email": "default@example.test",
-          "plan": "plus",
-          "read_at": "2026-11-23T00:31:31.412Z",
-          "windows": [
-            {
-              "resets_at": 1800000000,
-              "used_percent": 42,
-              "window_minutes": 300
-            }
-          ]
-        }
-      }
-    ],
-    "request_id": "sign-in-1",
-    "type": "accounts"
-  },
-  {
-    "accounts": [
-      {
-        "agent": "codex",
-        "facts": {
-          "email": "01M82X1ASRPJJMQVFAMGH8RY9A@example.test",
-          "plan": "plus",
-          "read_at": "2026-11-23T00:31:31.562Z",
+          "read_at": "2026-12-06T15:21:19.817Z",
           "windows": [
             {
               "resets_at": 1800000000,
@@ -285,250 +251,35 @@
             }
           ]
         },
-        "id": "01M82X1ASRPJJMQVFAMGH8RY9A",
+        "id": "01M95Z3Y55CDGQ38R9JYHS897R",
         "label": "B",
+        "provider_id": "01m95z3y55cdgq38r9jyhs897r@example.test",
         "signed_in": true
       },
       {
         "agent": "claude",
-        "id": "01M82X1ASVJAY2NCBF4WDAB0KC",
-        "label": "C",
-        "signed_in": true
-      },
-      {
-        "agent": "claude",
-        "id": "01M82X1ASWYFFX2YHDYEJ02WXG",
-        "label": "D",
-        "signed_in": false
-      }
-    ],
-    "active": [],
-    "defaults": [
-      {
-        "agent": "codex",
+        "email": "01M95Z3YG25ADR4ZBB4BN22CNX@example.test",
         "facts": {
-          "email": "default@example.test",
-          "plan": "plus",
-          "read_at": "2026-11-23T00:31:31.412Z",
-          "windows": [
-            {
-              "resets_at": 1800000000,
-              "used_percent": 42,
-              "window_minutes": 300
-            }
-          ]
-        }
-      }
-    ],
-    "type": "accounts"
-  },
-  {
-    "accounts": [
-      {
-        "agent": "codex",
-        "facts": {
-          "email": "01M82X1ASRPJJMQVFAMGH8RY9A@example.test",
-          "plan": "plus",
-          "read_at": "2026-11-23T00:31:31.562Z",
-          "windows": [
-            {
-              "resets_at": 1800000000,
-              "used_percent": 42,
-              "window_minutes": 300
-            }
-          ]
-        },
-        "id": "01M82X1ASRPJJMQVFAMGH8RY9A",
-        "label": "B",
-        "signed_in": true
-      },
-      {
-        "agent": "claude",
-        "id": "01M82X1ASVJAY2NCBF4WDAB0KC",
-        "label": "C",
-        "signed_in": true
-      },
-      {
-        "agent": "claude",
-        "id": "01M82X1ASWYFFX2YHDYEJ02WXG",
-        "label": "D",
-        "signed_in": false,
-        "signing_in": true
-      }
-    ],
-    "active": [],
-    "defaults": [
-      {
-        "agent": "codex",
-        "facts": {
-          "email": "default@example.test",
-          "plan": "plus",
-          "read_at": "2026-11-23T00:31:31.412Z",
-          "windows": [
-            {
-              "resets_at": 1800000000,
-              "used_percent": 42,
-              "window_minutes": 300
-            }
-          ]
-        }
-      }
-    ],
-    "type": "accounts"
-  },
-  {
-    "accounts": [
-      {
-        "agent": "codex",
-        "facts": {
-          "email": "01M82X1ASRPJJMQVFAMGH8RY9A@example.test",
-          "plan": "plus",
-          "read_at": "2026-11-23T00:31:31.562Z",
-          "windows": [
-            {
-              "resets_at": 1800000000,
-              "used_percent": 42,
-              "window_minutes": 300
-            }
-          ]
-        },
-        "id": "01M82X1ASRPJJMQVFAMGH8RY9A",
-        "label": "B",
-        "signed_in": true
-      },
-      {
-        "agent": "claude",
-        "id": "01M82X1ASVJAY2NCBF4WDAB0KC",
-        "label": "C",
-        "signed_in": true
-      },
-      {
-        "agent": "claude",
-        "id": "01M82X1ASWYFFX2YHDYEJ02WXG",
-        "label": "D",
-        "signed_in": false,
-        "signing_in": true
-      }
-    ],
-    "active": [],
-    "defaults": [
-      {
-        "agent": "codex",
-        "facts": {
-          "email": "default@example.test",
-          "plan": "plus",
-          "read_at": "2026-11-23T00:31:31.412Z",
-          "windows": [
-            {
-              "resets_at": 1800000000,
-              "used_percent": 42,
-              "window_minutes": 300
-            }
-          ]
-        }
-      }
-    ],
-    "request_id": "sign-in-2",
-    "type": "accounts"
-  },
-  {
-    "accounts": [
-      {
-        "agent": "codex",
-        "facts": {
-          "email": "01M82X1ASRPJJMQVFAMGH8RY9A@example.test",
-          "plan": "plus",
-          "read_at": "2026-11-23T00:31:31.562Z",
-          "windows": [
-            {
-              "resets_at": 1800000000,
-              "used_percent": 42,
-              "window_minutes": 300
-            }
-          ]
-        },
-        "id": "01M82X1ASRPJJMQVFAMGH8RY9A",
-        "label": "B",
-        "signed_in": true
-      },
-      {
-        "agent": "claude",
-        "facts": {
-          "email": "01M82X1ASVJAY2NCBF4WDAB0KC@example.test",
+          "email": "01M95Z3YG25ADR4ZBB4BN22CNX@example.test",
           "limits_available": false,
           "plan": "max",
-          "read_at": "2026-11-23T00:31:31.922Z"
+          "provider_id": "01M95Z3YG25ADR4ZBB4BN22CNX",
+          "read_at": "2026-12-06T15:21:19.820Z"
         },
-        "id": "01M82X1ASVJAY2NCBF4WDAB0KC",
+        "id": "01M95Z3YG25ADR4ZBB4BN22CNX",
         "label": "C",
+        "provider_id": "01M95Z3YG25ADR4ZBB4BN22CNX",
         "signed_in": true
       },
       {
         "agent": "claude",
-        "id": "01M82X1ASWYFFX2YHDYEJ02WXG",
-        "label": "D",
-        "signed_in": true
-      }
-    ],
-    "active": [],
-    "defaults": [
-      {
-        "agent": "codex",
+        "email": "01M95Z3YSJESGXE9SKP9FG4WWG@example.test",
         "facts": {
-          "email": "default@example.test",
-          "plan": "plus",
-          "read_at": "2026-11-23T00:31:31.412Z",
-          "windows": [
-            {
-              "resets_at": 1800000000,
-              "used_percent": 42,
-              "window_minutes": 300
-            }
-          ]
-        }
-      }
-    ],
-    "type": "accounts"
-  },
-  {
-    "accounts": [
-      {
-        "agent": "codex",
-        "facts": {
-          "email": "01M82X1ASRPJJMQVFAMGH8RY9A@example.test",
-          "plan": "plus",
-          "read_at": "2026-11-23T00:31:31.562Z",
-          "windows": [
-            {
-              "resets_at": 1800000000,
-              "used_percent": 42,
-              "window_minutes": 300
-            }
-          ]
-        },
-        "id": "01M82X1ASRPJJMQVFAMGH8RY9A",
-        "label": "B",
-        "signed_in": true
-      },
-      {
-        "agent": "claude",
-        "facts": {
-          "email": "01M82X1ASVJAY2NCBF4WDAB0KC@example.test",
-          "limits_available": false,
-          "plan": "max",
-          "read_at": "2026-11-23T00:31:31.922Z"
-        },
-        "id": "01M82X1ASVJAY2NCBF4WDAB0KC",
-        "label": "C",
-        "signed_in": true
-      },
-      {
-        "agent": "claude",
-        "facts": {
-          "email": "01M82X1ASWYFFX2YHDYEJ02WXG@example.test",
+          "email": "01M95Z3YSJESGXE9SKP9FG4WWG@example.test",
           "limits_available": true,
           "plan": "max",
-          "read_at": "2026-11-23T00:31:32.049Z",
+          "provider_id": "01M95Z3YSJESGXE9SKP9FG4WWG",
+          "read_at": "2026-12-06T15:21:19.823Z",
           "windows": [
             {
               "resets_at": 1795900000,
@@ -542,27 +293,20 @@
             }
           ]
         },
-        "id": "01M82X1ASWYFFX2YHDYEJ02WXG",
+        "id": "01M95Z3YSJESGXE9SKP9FG4WWG",
         "label": "D",
+        "provider_id": "01M95Z3YSJESGXE9SKP9FG4WWG",
         "signed_in": true
       }
     ],
-    "active": [],
-    "defaults": [
+    "active": [
       {
-        "agent": "codex",
-        "facts": {
-          "email": "default@example.test",
-          "plan": "plus",
-          "read_at": "2026-11-23T00:31:31.412Z",
-          "windows": [
-            {
-              "resets_at": 1800000000,
-              "used_percent": 42,
-              "window_minutes": 300
-            }
-          ]
-        }
+        "account_id": "01M95Z3YG25ADR4ZBB4BN22CNX",
+        "agent": "claude"
+      },
+      {
+        "account_id": "01M95Z3Y55CDGQ38R9JYHS897R",
+        "agent": "codex"
       }
     ],
     "type": "accounts"

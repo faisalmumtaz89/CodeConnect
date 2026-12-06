@@ -47,7 +47,6 @@
           "plan"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
       {
@@ -62,7 +61,6 @@
           "plan"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
       {
@@ -78,7 +76,6 @@
           "plan"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": true,
         "supports_mcp_bridge": true
       },
       {
@@ -93,7 +90,6 @@
           "plan"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
       {
@@ -108,7 +104,6 @@
           "workspace_session"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
       {
@@ -127,7 +122,6 @@
           "normal"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
       {
@@ -146,7 +140,6 @@
           "normal"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
       {
@@ -163,8 +156,7 @@
           "read-only",
           "accept-edits"
         ],
-        "supports_accounts": false,
-        "supports_agent_sign_in": false,
+        "supports_accounts": true,
         "supports_mcp_bridge": true
       },
       {
@@ -178,7 +170,6 @@
           "default"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       }
     ],
@@ -251,8 +242,8 @@
   },
   "session_hosted_live": {
     "account": {
-      "id": null,
-      "label": "Default"
+      "id": "fixture-claude",
+      "label": "Personal"
     },
     "agent": "claude",
     "blocked_on": [],
@@ -336,8 +327,8 @@
   },
   "session_hosted_live_init": {
     "account": {
-      "id": null,
-      "label": "Default"
+      "id": "fixture-claude",
+      "label": "Personal"
     },
     "agent": "claude",
     "blocked_on": [],
@@ -421,8 +412,8 @@
   },
   "session_hosted_live_minor_38": {
     "account": {
-      "id": null,
-      "label": "Default"
+      "id": "fixture-claude",
+      "label": "Personal"
     },
     "agent": "claude",
     "blocked_on": [],
@@ -452,8 +443,8 @@
   },
   "session_hosted_starting": {
     "account": {
-      "id": null,
-      "label": "Default"
+      "id": "fixture-claude",
+      "label": "Personal"
     },
     "agent": "claude",
     "blocked_on": [],

@@ -144,6 +144,31 @@ fn product(agent: &str) -> String {
     AgentKind::from_str_lossy(agent).product_name().to_string()
 }
 
+/// Older releases linked the external CLI home's entries into the slot.
+fn detach_legacy_links(folder: &Path, agent: &str) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            let shared = match agent {
+                "claude" => name.to_str().is_some_and(|s| profile::ENTRIES.contains(&s)),
+                "codex" => name == "config.toml",
+                _ => false,
+            };
+            if !shared {
+                match std::fs::remove_file(entry.path()) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    other => other?,
+                }
+            }
+        } else if agent == "opencode" && name == "opencode" && kind.is_dir() {
+            detach_legacy_links(&entry.path(), "")?;
+        }
+    }
+    Ok(())
+}
+
 impl AccountEnv {
     /// `account`'s folder under `root`, made (0700) when it is not there yet. None for an agent with no such variable.
     pub(crate) fn for_account(
@@ -165,8 +190,13 @@ impl AccountEnv {
         if !protocol::uid::is_well_formed(slot) {
             return Err(std::io::Error::other("an account id ccd did not make"));
         }
-        let folder = root.join("accounts").join(agent).join(slot);
-        protocol::fsperm::private_dir(&folder)?;
+        let accounts = root.join("accounts");
+        let provider = accounts.join(agent);
+        let folder = provider.join(slot);
+        for dir in [&accounts, &provider, &folder] {
+            protocol::fsperm::private_dir(dir)?;
+        }
+        detach_legacy_links(&folder, agent)?;
         Ok(Some(Self {
             id: id.into(),
             variable,
@@ -316,10 +346,132 @@ pub(crate) fn agy_print_home(folder: &Path) -> std::io::Result<PathBuf> {
     let home = folder.join(".home");
     protocol::fsperm::private_dir(&home)?;
     let gemini = home.join(".gemini");
-    if gemini.symlink_metadata().is_err() {
-        std::os::unix::fs::symlink("..", &gemini)?;
+    match std::os::unix::fs::symlink("..", &gemini) {
+        Ok(()) => {}
+        Err(e)
+            if e.kind() == std::io::ErrorKind::AlreadyExists
+                && std::fs::read_link(&gemini)? == Path::new("..") => {}
+        Err(e) => return Err(e),
     }
     Ok(home)
+}
+
+/// Carry only the named conversation between CodeConnect account folders on relaunch.
+pub(crate) async fn carry_transcript(
+    store: &crate::store::Store,
+    root: &Path,
+    agent: &AgentKind,
+    uid: &str,
+    next: Option<&AccountEnv>,
+    session: &str,
+) -> anyhow::Result<()> {
+    let Some(next) = next else {
+        return Ok(());
+    };
+    let Some(previous) = AccountEnv::for_session(store, root, agent, uid)? else {
+        return Ok(());
+    };
+    if previous.folder() == next.folder() {
+        return Ok(());
+    }
+    let from = previous.folder;
+    let to = next.folder.clone();
+    let codex = *agent == AgentKind::Codex;
+    let session = session.to_owned();
+    tokio::task::spawn_blocking(move || copy_transcript(&from, &to, codex, &session)).await??;
+    Ok(())
+}
+
+fn copy_transcript(from: &Path, to: &Path, codex: bool, id: &str) -> std::io::Result<()> {
+    use std::io::{self, ErrorKind};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let root = if codex { "sessions" } else { "projects" };
+    let start = from.join(root);
+    match start.symlink_metadata() {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return Err(ErrorKind::InvalidData.into()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    // Claude uses projects/<project>/<id>.jsonl. Codex uses sessions/YYYY/MM/DD/rollout-…-<id>.jsonl.
+    let mut dirs = vec![start];
+    for width in if codex { &[4, 2, 2][..] } else { &[0][..] } {
+        let mut children = Vec::new();
+        for dir in dirs {
+            for entry in std::fs::read_dir(dir)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir()
+                    && (*width == 0
+                        || entry.file_name().to_str().is_some_and(|name| {
+                            name.len() == *width && name.bytes().all(|b| b.is_ascii_digit())
+                        }))
+                {
+                    children.push(entry.path());
+                }
+            }
+        }
+        dirs = children;
+    }
+    let name = format!("{id}.jsonl");
+    let suffix = format!("-{name}");
+    for dir in dirs {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let matches = if codex {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(&suffix))
+            } else {
+                entry.file_name() == name.as_str()
+            };
+            if !matches {
+                continue;
+            }
+            let mut input = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(entry.path())?;
+            let meta = input.metadata()?;
+            if !meta.is_file() || meta.nlink() != 1 {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            let mut dest = to.to_owned();
+            for component in dir
+                .strip_prefix(from)
+                .map_err(io::Error::other)?
+                .components()
+            {
+                dest.push(component);
+                protocol::fsperm::private_dir(&dest)?;
+            }
+            let temp = dest.join(format!(
+                ".{}.tmp",
+                protocol::uid::new().map_err(io::Error::other)?
+            ));
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&temp)?;
+            let copied = io::copy(&mut input, &mut file)
+                .and_then(|_| std::fs::rename(&temp, dest.join(entry.file_name())));
+            if copied.is_err() {
+                let _ = std::fs::remove_file(&temp);
+            }
+            return copied;
+        }
+    }
+    // An empty, newly started thread may not have a transcript yet.
+    Ok(())
 }
 
 /// Moves agy's session `id` from the home `from` into the home `to`: `to`'s files of that session are removed, then
@@ -733,29 +885,25 @@ async fn claude_login(
     claude: &Path,
 ) -> Option<Option<protocol::ws::AccountFacts>> {
     let probe = profile::Probe::new().ok()?;
-    let mut command = probe.command(
-        environment,
-        account,
-        &[
-            claude.as_os_str(),
-            std::ffi::OsStr::new("auth"),
-            std::ffi::OsStr::new("status"),
-        ],
-    );
-    command
-        .current_dir(protocol::home_dir())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
-    let output = crate::start_session::agent_output(command, FACTS_WAIT).await?;
-    let status = crate::start_session::auth_status_object(&output.stdout)?;
-    if output.status.code() == Some(1) && status["loggedIn"] == false {
+    let (exit, status) = probe
+        .status(environment, account, claude, FACTS_WAIT)
+        .await?;
+    if exit.code() == Some(1) && status["loggedIn"] == false {
         return Some(None);
     }
-    if !output.status.success() || status["loggedIn"] != true {
+    if !exit.success() || status["loggedIn"] != true {
         return None;
     }
-    let (provider_id, email) = probe.person(&status).unzip();
+    let expected = status["email"].as_str().filter(|s| !s.trim().is_empty());
+    let person = match expected.and_then(|email| probe.person(Some(email))) {
+        Some(person) => Some(person),
+        None => {
+            probe
+                .wait_for_person(environment, account, claude, expected)
+                .await
+        }
+    };
+    let (provider_id, email) = person.unzip();
     Some(Some(protocol::ws::AccountFacts {
         provider_id,
         limits_available: None,
@@ -766,8 +914,7 @@ async fn claude_login(
     }))
 }
 
-/// What Claude Code at `claude` says of its plan's limits for the account whose folder `account` gives (its Default for
-/// none), asked through the agent host's short `--usage` launch (cc-agent-host/src/usage.rs) with the account's variables:
+/// What Claude Code at `claude` says of its plan's limits for the account in the folder `account` supplies, asked through the agent host's short `--usage` launch (cc-agent-host/src/usage.rs) with the account's variables:
 /// whether plan limits apply, its plan, and each plan-wide window it names (five hours, seven days). None when the
 /// host did not answer within [`FACTS_WAIT`].
 pub(crate) async fn read_claude_usage(
@@ -822,7 +969,7 @@ pub(crate) async fn read_claude_usage(
     ))
 }
 
-/// What the codex at `codex` says of the account whose home `account` gives (its Default for none): its email and
+/// What the codex at `codex` says of the account whose home `account` supplies: its email and
 /// plan (`account/read`) and its usage windows (`account/rateLimits/read`), asked of an app-server started in that
 /// home and ended once it has answered. None when it could not be asked or did not answer within [`FACTS_WAIT`].
 pub(crate) async fn read_facts(
@@ -985,6 +1132,22 @@ pub(crate) async fn with_signed_in(
     reply
 }
 
+/// Read the file the provider wrote in this slot. Opening the descriptor without following
+/// links also covers a credential replaced during sign-in.
+fn private_json(path: &Path) -> std::io::Result<serde_json::Value> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    serde_json::from_reader(file)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 /// What a registry provider's account says of its sign-in, as its spec reads it (`account_status`): a file in its home
 /// that holds more than an empty `{}`, or its own command's answer, run in its home with its program at `program`;
 /// None when it is not read, or its command did not answer within [`FACTS_WAIT`].
@@ -1010,29 +1173,45 @@ async fn provider_signed_in(
             .and_then(|offer| offer.signed_in)
         }
         AccountStatus::Unread => None,
-        AccountStatus::File(name) => {
-            Some(match std::fs::read_to_string(home.folder().join(name)) {
-                Ok(kept) => !kept.trim().is_empty() && kept.trim() != "{}",
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-                Err(_) => return None,
-            })
-        }
+        AccountStatus::File(name, valid) => match private_json(&home.folder().join(name)) {
+            Ok(value) => Some(valid(&value)),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+                ) || err.raw_os_error() == Some(libc::ELOOP) =>
+            {
+                Some(false)
+            }
+            Err(_) => None,
+        },
         AccountStatus::Command(args, reads) => {
-            let program = program?;
-            let argv: Vec<&std::ffi::OsStr> = std::iter::once(program.as_os_str())
-                .chain(args.iter().map(std::ffi::OsStr::new))
-                .collect();
-            let mut command =
-                crate::start_session::account_command(environment, Some(home), &argv).await;
-            command
-                .current_dir(protocol::home_dir())
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null());
-            let output = crate::start_session::agent_output(command, FACTS_WAIT).await?;
-            Some(reads(&String::from_utf8_lossy(&output.stdout)))
+            let output = status_output(environment, home, program?, args).await?;
+            Some(reads(&output))
         }
     }
+}
+
+async fn status_output(
+    environment: &HashMap<OsString, OsString>,
+    home: &AccountEnv,
+    program: &Path,
+    args: &[&str],
+) -> Option<String> {
+    let argv: Vec<_> = std::iter::once(program.as_os_str())
+        .chain(args.iter().map(std::ffi::OsStr::new))
+        .collect();
+    let mut command = crate::start_session::account_command(environment, Some(home), &argv).await;
+    command
+        .current_dir(protocol::home_dir())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let output = crate::start_session::agent_output(command, FACTS_WAIT).await?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// `word` as one word of a POSIX shell line, in single quotes.
@@ -1047,15 +1226,15 @@ fn sh_word(word: &std::ffi::OsStr) -> String {
 fn open_in_terminal(home: &AccountEnv, agent: &str, program: &Path) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let words: Vec<OsString> = home
-        .argv()
-        .into_iter()
-        .chain(
-            login_args(agent, program, "login")
-                .into_iter()
-                .map(OsString::from),
-        )
-        .collect();
+    let mut words = home.argv();
+    words.extend(
+        login_args(agent, program, "login")
+            .into_iter()
+            .map(OsString::from),
+    );
+    if let Some(flag) = account_spec(agent).and_then(|spec| spec.account_home_flag) {
+        words.extend([flag.into(), home.folder().as_os_str().to_owned()]);
+    }
     let line: Vec<String> = words.iter().map(|word| sh_word(word)).collect();
     let script = home.folder().join("sign-in.command");
     let mut file = std::fs::OpenOptions::new()
@@ -1549,6 +1728,49 @@ pub(crate) mod tests {
         assert!(spec.capabilities.supports_accounts);
         assert_eq!(spec.account_env_var, Some("COPILOT_HOME"));
     }
+    #[tokio::test]
+    async fn qwen_preferences_are_not_a_login() {
+        let store = crate::store::Store::open_temp("qwen-preferences");
+        let db = store.temp_db();
+        let root = db.path().parent().unwrap();
+        let row = store.add_account("qwen-code", "Work").unwrap();
+        let home = super::AccountEnv::for_account(root, &row).unwrap().unwrap();
+        std::fs::write(
+            home.folder().join("settings.json"),
+            r#"{"ui":{"autoModeAcknowledged":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            super::provider_signed_in(
+                &HashMap::new(),
+                &home,
+                None,
+                super::account_spec("qwen-code").unwrap()
+            )
+            .await,
+            Some(false)
+        );
+    }
+
+    #[tokio::test]
+    async fn grok_requires_its_own_key() {
+        let store = crate::store::Store::open_temp("grok-keys");
+        let db = store.temp_db();
+        let root = db.path().parent().unwrap();
+        let row = store.add_account("grok", "Work").unwrap();
+        let home = super::AccountEnv::for_account(root, &row).unwrap().unwrap();
+        std::fs::write(home.folder().join("auth.json"), r#"{"token":"fixture"}"#).unwrap();
+        assert_eq!(
+            super::provider_signed_in(
+                &HashMap::new(),
+                &home,
+                None,
+                super::account_spec("grok").unwrap()
+            )
+            .await,
+            Some(false)
+        );
+    }
     #[test]
     fn placement_lists_only_the_accounts_added() {
         let store = crate::store::Store::open_temp("owned-rows");
@@ -1640,7 +1862,7 @@ pub(crate) mod tests {
     /// as the npm launcher does: its native login a child (pid in `dir/kid`), passed SIGTERM and nothing else (its own
     /// pid in `dir/pid`); `login status` succeeds once that home has one, after 3 s while `dir/slowstatus` exists.
     /// Each run's first two words go into `dir/runs`. Its app-server names an account's email only once that home
-    /// is signed in (the Default's always).
+    /// is signed in.
     pub(crate) fn stand_in_codex(dir: &Path) -> std::path::PathBuf {
         let path = dir.join("codex");
         std::fs::write(
@@ -1844,7 +2066,7 @@ pub(crate) mod tests {
 
     /// **What a Codex account says of itself is read in its own home, shown, and never stored** (306 Slices C and F):
     /// email and plan from `account/read`, each usage window `account/rateLimits/read` names (an unnamed one absent),
-    /// with when it was read; the Default's too, from the person's own home; two accounts signed in as one email are
+    /// with when it was read; two accounts signed in as one email are
     /// marked; and none of it reaches the store.
     #[tokio::test]
     async fn a_codex_account_reports_its_plan_and_usage() {
@@ -1992,7 +2214,7 @@ pub(crate) mod tests {
     /// **A Claude Code account signs in, is read and is removed in its own folder, never the person's identity**
     /// (306 Slices B, C and D for Claude; measured on claude 2.1.330, 2026-11-22): its `auth login` runs with both the
     /// storage variable and the config directory set to the account's folder, so the person's shared identity is never
-    /// written; its status reads signed in; its email is read from that folder; the Default's is the person's own; and
+    /// written; its status reads signed in; its email is read from that folder; and
     /// its removal signs it out with the same two variables and takes the row.
     #[tokio::test]
     async fn a_claude_account_lives_in_its_own_folder() {
@@ -2058,7 +2280,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(listed["accounts"][0]["signed_in"], true, "{listed}");
-        // Its email, and the Default's, the person's own.
+        // The email of the account that just signed in.
         let on_a = super::AccountEnv::for_account(&protocol::root_dir(), &a)
             .unwrap()
             .unwrap();
@@ -2078,7 +2300,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("kept"), "the person's").unwrap();
         std::os::unix::fs::symlink(&outside, folder.join("link-out")).unwrap();
-        // The Default has no row, so no id reaches a folder outside an added account's.
+        // An unknown account id cannot remove a directory.
         let refused = serde_json::to_value(
             super::remove_with(
                 &store,
@@ -2114,10 +2336,7 @@ pub(crate) mod tests {
             root.join("item-default").exists(),
             "the person's own is untouched"
         );
-        assert_eq!(
-            std::fs::read_link(folder.join("link-out")).unwrap(),
-            outside
-        );
+        assert!(super::missing_file(&folder.join("link-out")));
         assert_eq!(
             std::fs::read_to_string(outside.join("kept")).unwrap(),
             "the person's"
@@ -2334,6 +2553,11 @@ pub(crate) mod tests {
         let script = format!(
             r#"#!/bin/sh
 d='{d}'
+if [ "$1" = acp ] && [ "$2" = --login ] && [ "$3" = --gemini-dir ] && [ "$4" = "$GEMINI_HOME" ]; then
+  mkdir -p "$4/antigravity-cli"
+  echo '{{"token":{{"access_token":"fixture"}},"auth_method":"consumer"}}' > "$4/antigravity-cli/antigravity-oauth-token"
+  : > "$4/signed"; exit 0
+fi
 [ "$2" = --gemini-dir ] && d="$3"
 while read -r line; do
   printf '%s\n' "$line" >> "$d/asks"
@@ -2367,7 +2591,7 @@ done
     }
 
     /// **The listing names Antigravity's account in use, as it names Claude Code's and Codex's** (306): an app marks
-    /// that account's row, not the Default's.
+    /// the selected account's row.
     #[test]
     fn the_listing_names_antigravitys_account_in_use() {
         let store = crate::store::Store::open_temp("ccd-agy-active");
@@ -2726,12 +2950,8 @@ done
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **Removing an account signs it out and keeps its home as links** (306 Slice D, D1, D2): the stand-in's logout runs
-    /// with the account's home and takes its credential; the row and the agent's choice of it go (Default again); the
-    /// home stays, its links still the person's, so a thread recorded through it still resolves. A logout that leaves
-    /// the credential is refused and nothing is removed.
     #[tokio::test]
-    async fn removing_an_account_signs_it_out_and_keeps_its_home_as_links() {
+    async fn removing_a_codex_account_preserves_each_homes_own_history() {
         let _env = crate::ProcessEnvRead::take();
         let root = std::env::temp_dir().join(format!(
             "ccs-remove.{}",
@@ -2846,19 +3066,8 @@ done
             folder.join("auth.json").symlink_metadata().is_err(),
             "the credential is gone"
         );
-        let sessions = folder.join("sessions");
-        assert!(
-            sessions
-                .symlink_metadata()
-                .unwrap()
-                .file_type()
-                .is_symlink(),
-            "D2: the home stays as links"
-        );
-        assert!(
-            sessions.join("rollout-a.jsonl").exists(),
-            "a thread recorded through it still resolves"
-        );
+        assert!(super::missing_file(&folder.join("sessions")));
+        assert!(home.join(".codex/sessions/rollout-a.jsonl").is_file());
         let _ = std::fs::remove_dir_all(&folder);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -3089,10 +3298,7 @@ done
                     "{}"
                 );
             }
-            assert_eq!(
-                std::fs::read_link(home.folder().join("shared")).unwrap(),
-                shared.path()
-            );
+            assert!(super::missing_file(&home.folder().join("shared")));
             assert!(shared.path().is_file());
             assert!(store.accounts().unwrap().is_empty());
             std::fs::remove_dir_all(home.folder()).unwrap();
@@ -3115,7 +3321,7 @@ done
         std::fs::write(
             &grok,
             "#!/bin/sh\nhere=$(dirname \"$0\")\necho \"$* $GROK_HOME\" >> \"$here/runs\"\n\
-             if [ \"$1\" = login ]; then echo '{\"token\":\"t\"}' > \"$GROK_HOME/auth.json\"; fi\n\
+             if [ \"$1\" = login ]; then echo '{\"https://issuer.example.test::cli\":{\"key\":\"fixture\"}}' > \"$GROK_HOME/auth.json\"; fi\n\
              if [ \"$1\" = logout ] && [ ! -e \"$here/keep\" ]; then echo '{}' > \"$GROK_HOME/auth.json\"; fi\n",
         )
         .unwrap();
@@ -3158,7 +3364,7 @@ done
         assert!(
             std::fs::read_to_string(folder.join("auth.json"))
                 .unwrap()
-                .contains("token"),
+                .contains("\"key\""),
             "S1: the token is in the account's own home"
         );
         let runs = std::fs::read_to_string(root.join("runs")).unwrap();
@@ -3168,13 +3374,8 @@ done
             "S2"
         );
         assert!(
-            folder
-                .join("sessions")
-                .symlink_metadata()
-                .unwrap()
-                .file_type()
-                .is_symlink(),
-            "S3"
+            super::missing_file(&folder.join("sessions")),
+            "session history stays private"
         );
 
         std::fs::write(root.join("keep"), "").unwrap();
@@ -3228,7 +3429,7 @@ done
         std::fs::write(
             &omp,
             "#!/bin/sh\nhere=$(dirname \"$0\")\n\
-             if [ \"$1\" = login ]; then echo \"login $PI_CODING_AGENT_DIR key=${OPENAI_API_KEY:-none} pwd=$(pwd)\" >> \"$here/runs\"; echo x > \"$PI_CODING_AGENT_DIR/agent.db\"; fi\n\
+             if [ \"$1\" = login ]; then echo \"login $PI_CODING_AGENT_DIR key=${OPENAI_API_KEY:-none} pwd=$(pwd -P)\" >> \"$here/runs\"; echo x > \"$PI_CODING_AGENT_DIR/agent.db\"; fi\n\
              if [ \"$1\" = usage ]; then if [ -f \"$PI_CODING_AGENT_DIR/agent.db\" ]; then echo '{\"accounts\":[{\"id\":\"a\"}]}'; else echo '{\"accounts\":[]}'; fi; fi\n",
         )
         .unwrap();
@@ -3282,13 +3483,8 @@ done
             "T2"
         );
         assert!(
-            folder
-                .join("sessions")
-                .symlink_metadata()
-                .unwrap()
-                .file_type()
-                .is_symlink(),
-            "T2: linked"
+            super::missing_file(&folder.join("sessions")),
+            "session history stays private"
         );
         let facts = super::Facts::default();
         let before = super::with_signed_in(

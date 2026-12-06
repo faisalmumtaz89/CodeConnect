@@ -196,8 +196,8 @@ impl AcpCapabilities {
 pub enum AccountStatus {
     /// Not read: its row says nothing of its sign-in.
     Unread,
-    /// Signed in while this file in the account's home holds more than an empty `{}`.
-    File(&'static str),
+    /// The provider credential and its validation rule.
+    File(&'static str, fn(&serde_json::Value) -> bool),
     /// Signed in when the provider's command, run in the account's home, prints what this reads as a sign-in.
     Command(&'static [&'static str], fn(&str) -> bool),
 }

@@ -320,6 +320,7 @@ pub(super) async fn open_acp_session(
     }
 
     // Optional provider-selected `authenticate` handshake using scrubbed child env.
+    let mut email = None;
     if let Some(select_auth) = spec.hooks.select_auth_method {
         let methods = extract_auth_method_ids(init_result);
         let lookup = |k: &str| child_env_lookup(spec, options, k);
@@ -342,6 +343,14 @@ pub(super) async fn open_acp_session(
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("{binary} authentication failed"));
                 return Err(msg);
+            }
+            if spec.provider == protocol::acp::AcpProvider::Grok {
+                email = auth_reply
+                    .pointer("/result/_meta/email")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
             }
         }
     }
@@ -487,6 +496,7 @@ pub(super) async fn open_acp_session(
 
     let extract = spec.hooks.extract_menus.unwrap_or(default_extract_menus);
     let mut init_menus = extract(init_result, open_result);
+    init_menus.account.authenticated_email = email;
     filter_withheld_commands(&mut init_menus.commands, spec.withheld_commands);
     let already_on_model = options.resume.is_none()
         && options

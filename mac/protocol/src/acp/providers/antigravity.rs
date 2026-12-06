@@ -31,7 +31,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     scrub_env: &[],
     account_env_var: Some("GEMINI_HOME"),
     account_home_flag: Some("--gemini-dir"),
-    account_login: &["--login"],
+    account_login: &["acp", "--login"],
     account_login_in_terminal: true,
     client_info: None,
     capabilities: AcpCapabilities {
@@ -145,7 +145,10 @@ fn extract_family_effort_menus(_init: &Value, opening: &Value) -> InitializeAnsw
     InitializeAnswer {
         commands: Vec::new(),
         models,
-        account: Account { api_provider: None },
+        account: Account {
+            api_provider: None,
+            authenticated_email: None,
+        },
         claude_code_version: None,
         modes,
     }

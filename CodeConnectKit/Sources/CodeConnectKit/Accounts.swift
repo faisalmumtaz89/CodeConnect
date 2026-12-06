@@ -234,30 +234,6 @@ public enum AccountSwitchWords {
 
     /// In a row's figures' place: its agent says the plan has no limits.
     public static let noPlanLimits = "No plan limits"
-    /// In a row's figures' place: its agent hasn't said yet.
-    public static let notReported = "Not reported yet"
-    /// A row's second line while its sign-in waits on the browser; the computer ends it after ten minutes.
-    public static let signingIn = "Finish signing in in your browser. This stops by itself after 10 minutes."
-
-}
-
-/// What an account's row on Settings › Accounts offers in its "…": Sign In Again where the account is signed out, and
-/// Remove for every account added here.
-public enum AccountRowAct: Sendable, Hashable {
-    case signInAgain, remove
-
-    public var title: String {
-        switch self {
-        case .signInAgain: "Sign In Again"
-        case .remove: "Remove"
-        }
-    }
-
-    /// `account`'s acts, in the menu's order; none for the Default (nil).
-    public static func acts(for account: AgentAccount?) -> [AccountRowAct] {
-        guard let account else { return [] }
-        return account.signedOut ? [.signInAgain, .remove] : [.remove]
-    }
 }
 
 /// A switch in progress for one agent's sessions on a computer: the account the due and moving ones go to (its email

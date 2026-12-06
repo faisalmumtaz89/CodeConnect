@@ -1086,7 +1086,7 @@ public final class AppModel {
             // `-CC_FIXTURE_USAGE YES|limits`: each run's account, and with YES its context (`Fixtures.withUsage`); the
             // account's limits are `-CC_ACCOUNTS_WIRE`'s, loaded here so the reply bar has them from the start.
             if let usage = UserDefaults.standard.string(forKey: "CC_FIXTURE_USAGE") {
-                frames = Fixtures.withUsage(frames, context: usage != "limits")
+                frames = Fixtures.withUsage(frames, book: fixtureAccountBook, context: usage != "limits")
             }
             // Read from the arguments as given: defaults would take its JSON for a property list.
             let arguments = ProcessInfo.processInfo.arguments
@@ -1326,8 +1326,7 @@ public final class AppModel {
         summary(for: key).flatMap { LimitFoot.of(summary: $0, book: accountBook, now: now) }
     }
 
-    /// An account's email as this computer's account book knows it, for a switch's rows on run `key`: by its id (nil:
-    /// the agent's Default), under the run's agent. Nil while the book is not in, or for an account it no longer lists.
+    /// The verified email for a switch row, when the run's account book includes it.
     private func accountEmail(run key: String, id: String?) -> String? {
         guard let agent = summary(for: key).flatMap({ StartAgent(rawValue: $0.agent.rawValue) }) else { return nil }
         return accountBook?.facts(for: agent, accountID: id)?.email

@@ -205,8 +205,7 @@ pub enum EventKind {
     /// [`EventKind::TurnComplete`]. Conflating them is what made the phone
     /// render "session ended" after every single reply.
     ///
-    /// One whose payload carries [`SWITCHED_TO`] (`{"account_id": <id, or null for
-    /// Default>, "label": <the account's name>}`, minor 48) is a switch of account, not an
+    /// One whose payload carries [`SWITCHED_TO`] (`{"account_id": <id>, "label": <the account's name>}`, minor 48) is a switch of account, not an
     /// end: the process ended between turns and is started again at once on that account,
     /// the run reading live throughout; the next [`EventKind::SessionStart`] is that
     /// restart.
@@ -735,9 +734,7 @@ pub enum LimitKind {
 /// The account a run runs on ([`SessionSummary::account`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunAccount {
-    /// The account's id; null for its agent's Default, the one mark of Default (a label can be anything).
-    pub id: Option<String>,
-    /// The account's name, or "Default".
+    pub id: String,
     pub label: String,
 }
 
@@ -842,20 +839,18 @@ pub struct MenuMode {
 
 #[cfg(test)]
 mod tests {
-    /// **A run's account, pinned as the apps read it** (minor 48): Default is `id` null, the one mark of it; an
-    /// account carries its id and name.
+    #[test]
+    fn a_run_account_requires_an_id() {
+        assert!(serde_json::from_value::<RunAccount>(
+            serde_json::json!({"id": null, "label":"Personal"})
+        )
+        .is_err());
+    }
+
     #[test]
     fn a_runs_account_is_pinned() {
-        let default = RunAccount {
-            id: None,
-            label: "Default".into(),
-        };
-        assert_eq!(
-            serde_json::to_value(&default).unwrap(),
-            serde_json::json!({"id": null, "label": "Default"})
-        );
         let work = RunAccount {
-            id: Some("01M80QGTWR9RCHBSJWR169GXCN".into()),
+            id: "01M80QGTWR9RCHBSJWR169GXCN".into(),
             label: "Work".into(),
         };
         assert_eq!(

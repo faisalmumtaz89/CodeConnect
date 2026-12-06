@@ -170,10 +170,6 @@
   },
   "sessions_with_started_by": [
     {
-      "account": {
-        "id": null,
-        "label": "Default"
-      },
       "agent": "claude",
       "blocked_on": [],
       "codex_link": "none",
@@ -200,10 +196,6 @@
       "updated_at": "2026-11-28T12:00:00.000Z"
     },
     {
-      "account": {
-        "id": null,
-        "label": "Default"
-      },
       "agent": "claude",
       "blocked_on": [],
       "codex_link": "none",

@@ -225,15 +225,26 @@ async fn cached_claude_identity_alone_cannot_bind_an_old_row() {
         r#"{"oauthAccount":{"emailAddress":"one@example.test","accountUuid":"one"}}"#,
     )
     .unwrap();
-    test.browser("one", "one@example.test");
-    let reply = test.login(Some(&original.id), SIGN_IN_WAIT).await;
-    assert!(
-        test.slots().is_empty(),
-        "the original identity is unverified"
+    test.browser("two", "two@example.test");
+    std::fs::write(test.dir.join("cancel"), "").unwrap();
+    assert!(matches!(
+        test.login(Some(&original.id), SIGN_IN_WAIT).await,
+        ServerMessage::AccountsRefused { .. }
+    ));
+    assert_eq!(
+        test.store.accounts().unwrap(),
+        std::slice::from_ref(&original)
     );
-    assert!(matches!(reply, ServerMessage::AccountsRefused { .. }));
-    assert_eq!(test.store.accounts().unwrap(), [original]);
-    std::fs::remove_dir_all(home.folder()).unwrap();
+    std::fs::remove_file(test.dir.join("cancel")).unwrap();
+    assert!(matches!(
+        test.login(Some(&original.id), SIGN_IN_WAIT).await,
+        ServerMessage::Accounts { .. }
+    ));
+    let row = test.store.accounts().unwrap().pop().unwrap();
+    assert_eq!(row.id, original.id);
+    assert_ne!(row.slot_id, original.slot_id);
+    assert_eq!(row.provider_id.as_deref(), Some("two"));
+    assert_eq!(row.email.as_deref(), Some("two@example.test"));
 }
 
 #[tokio::test]
@@ -344,15 +355,49 @@ async fn a_label_bound_account_keeps_its_history_and_signs_in_in_a_new_home() {
         label: String::new(),
         token: None,
     };
-    let reply = staged_login(
-        &test.store,
-        &test.signs,
-        &test.env,
-        agents,
-        add,
-        SIGN_IN_WAIT,
-    )
-    .await;
+    async fn in_terminal(
+        test: &Login,
+        agents: Agents<'_>,
+        message: ClientMessage,
+    ) -> ServerMessage {
+        let login = staged_login(
+            &test.store,
+            &test.signs,
+            &test.env,
+            agents,
+            message,
+            Duration::from_secs(8),
+        );
+        let run_script = async {
+            let script = tokio::time::timeout(Duration::from_secs(4), async {
+                loop {
+                    for (agent, slot, discard) in test.store.slots_to_clean().unwrap() {
+                        if discard {
+                            let script = protocol::root_dir()
+                                .join("accounts")
+                                .join(agent)
+                                .join(slot)
+                                .join("sign-in.command");
+                            if script.is_file() {
+                                return script;
+                            }
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(tokio::process::Command::new("/bin/sh")
+                .arg(script)
+                .status()
+                .await
+                .unwrap()
+                .success());
+        };
+        tokio::join!(login, run_script).0
+    }
+    let reply = in_terminal(&test, agents, add).await;
     assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
     let old = test.store.accounts().unwrap().pop().unwrap();
     let home = AccountEnv::for_account(&protocol::root_dir(), &old)
@@ -364,15 +409,7 @@ async fn a_label_bound_account_keeps_its_history_and_signs_in_in_a_new_home() {
         request_id: "b".into(),
         token: None,
     };
-    let reply = staged_login(
-        &test.store,
-        &test.signs,
-        &test.env,
-        agents,
-        reconnect,
-        SIGN_IN_WAIT,
-    )
-    .await;
+    let reply = in_terminal(&test, agents, reconnect).await;
     assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
     let new = test.store.accounts().unwrap().pop().unwrap();
     assert_eq!(old.id, new.id);
@@ -727,20 +764,19 @@ async fn named_claude_shares_only_portable_settings_and_project_decisions() {
         "settings.json",
         "settings.local.json",
         "CLAUDE.md",
-        "history.jsonl",
         "agents",
         "commands",
         "skills",
         "output-styles",
         "plugins",
-        "hooks",
-        "projects",
-        "file-history",
     ] {
         assert_eq!(
             std::fs::read_link(home.folder().join(name)).unwrap(),
             own.join(name)
         );
+    }
+    for name in ["history.jsonl", "hooks", "projects", "file-history"] {
+        assert!(missing_file(&home.folder().join(name)));
     }
     assert!(!home.folder().join(".credentials.json").exists());
     let read =
@@ -798,4 +834,96 @@ fn existing_claude_duplicates_stay_visible_and_legacy_rows_do_not_bind_twice() {
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn claude_waits_for_the_identity_written_during_initialize() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let row = test.store.add_account("claude", "Personal").unwrap();
+    let home = AccountEnv::for_account(&test.dir, &row).unwrap().unwrap();
+    std::fs::write(&test.claude, r#"#!/bin/sh
+if [ "$1" = auth ]; then
+    if [ -f "$CLAUDE_CONFIG_DIR/.claude.json" ]; then echo '{"loggedIn":true,"email":"late@example.test"}'; else echo '{"loggedIn":true}'; fi
+    exit
+fi
+read -r request || exit 1
+sleep 0.05
+echo '{"oauthAccount":{"accountUuid":"fixture","emailAddress":"late@example.test"}}' > "$CLAUDE_CONFIG_DIR/.claude.json"
+exec sleep 8
+"#).unwrap();
+    let facts = read_claude_facts(&test.env, &home, &test.claude)
+        .await
+        .unwrap();
+    assert_eq!(facts.provider_id.as_deref(), Some("fixture"));
+    assert_eq!(facts.email.as_deref(), Some("late@example.test"));
+}
+
+#[test]
+fn reopening_a_legacy_slot_detaches_its_external_links_at_the_slot() {
+    let t = Login::new();
+    let external = t.dir.join("outside");
+    std::fs::write(&external, "untouched").unwrap();
+    for (agent, credential) in [
+        ("qwen-code", "subscription_credentials.json"),
+        ("opencode", "opencode/auth.json"),
+        ("claude", ".claude.json"),
+        ("codex", "auth.json"),
+        ("grok", "auth.json"),
+    ] {
+        let row = t.store.add_account(agent, "Personal").unwrap();
+        let home = AccountEnv::for_account(&t.dir, &row).unwrap().unwrap();
+        let path = home.folder().join(credential);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&external, &path).unwrap();
+        AccountEnv::for_account(&t.dir, &row).unwrap().unwrap();
+        assert!(missing_file(&path), "{agent}");
+        assert_eq!(std::fs::read_to_string(&external).unwrap(), "untouched");
+    }
+}
+
+#[test]
+fn agy_usage_refuses_a_home_pointing_outside_the_slot() {
+    let t = Login::new();
+    let folder = t.dir.join("slot");
+    let home = folder.join(".home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::os::unix::fs::symlink(&t.dir, home.join(".gemini")).unwrap();
+    assert!(agy_print_home(&folder).is_err());
+}
+
+#[test]
+fn only_the_requested_conversation_follows_an_account_switch() {
+    let t = Login::new();
+    for (codex, dir, name) in [
+        (true, "sessions/2026/12/06", "rollout-stamp-thread.jsonl"),
+        (false, "projects/project", "thread.jsonl"),
+    ] {
+        let from = t.dir.join(if codex { "cx-a" } else { "cl-a" });
+        let to = t.dir.join(if codex { "cx-b" } else { "cl-b" });
+        let source = from.join(dir);
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(source.join(name), b"first message").unwrap();
+        std::fs::write(source.join("other.jsonl"), b"other conversation").unwrap();
+        copy_transcript(&from, &to, codex, "thread").unwrap();
+        assert_eq!(
+            std::fs::read(to.join(dir).join(name)).unwrap(),
+            b"first message"
+        );
+        assert!(!to.join(dir).join("other.jsonl").exists());
+        std::fs::write(source.join(name), b"latest message").unwrap();
+        copy_transcript(&from, &to, codex, "thread").unwrap();
+        assert_eq!(
+            std::fs::read(to.join(dir).join(name)).unwrap(),
+            b"latest message"
+        );
+        std::fs::remove_file(source.join(name)).unwrap();
+        std::os::unix::fs::symlink(source.join("other.jsonl"), source.join(name)).unwrap();
+        assert!(copy_transcript(&from, &to, codex, "thread").is_err());
+        assert_eq!(
+            std::fs::read(to.join(dir).join(name)).unwrap(),
+            b"latest message"
+        );
+    }
 }

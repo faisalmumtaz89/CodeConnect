@@ -618,7 +618,7 @@ pub struct HostedLink {
     pub start: Option<String>,
     /// The uuid of the run's last SDK init, which its turn's later events carry.
     pub turn: Option<String>,
-    /// The account its newest relaunch was launched on (inside, `None` for Default); `None` when not recorded.
+    /// The account recorded for its newest relaunch, if any.
     pub launched: Option<Option<String>>,
 }
 
@@ -1439,7 +1439,7 @@ pub enum MutationClaim {
     NoSession,
 }
 
-/// The account a run records ([`Store::run_accounts`]): `None` for its agent's Default, else its id and its label
+/// The account a run records ([`Store::run_accounts`]): its id and label
 /// (`None` once the account is removed).
 pub type RecordedAccount = Option<(String, Option<String>)>;
 
@@ -1630,6 +1630,20 @@ impl Store {
             add_missing_columns(&tx)?;
         }
         tx.execute("UPDATE accounts SET slot_id = id WHERE slot_id IS NULL", [])?;
+        // Keep each real selection. Older versions represented the external login with an absent selection.
+        tx.execute_batch(
+            "DELETE FROM account_selection WHERE NOT EXISTS
+               (SELECT 1 FROM accounts a WHERE a.agent=account_selection.agent AND a.id=account_selection.account_id);
+             INSERT OR IGNORE INTO account_selection(agent,account_id)
+               SELECT agent,id FROM accounts ORDER BY created_at,id;
+             DELETE FROM spread_destination WHERE account_id IS NULL;
+             DELETE FROM exhausted_accounts WHERE account_id='';
+             UPDATE account_placement SET settings=json_set(settings, '$.rows',
+               (SELECT json_group_array(json(r.value)) FROM json_each(settings, '$.rows') r
+                JOIN accounts a ON a.id=json_extract(r.value, '$.account_id') AND a.agent=account_placement.agent))
+               WHERE EXISTS (SELECT 1 FROM json_each(settings, '$.rows') r WHERE NOT EXISTS
+                 (SELECT 1 FROM accounts a WHERE a.id=json_extract(r.value, '$.account_id') AND a.agent=account_placement.agent));"
+        )?;
         // An earlier daemon could leave a failed or abandoned move approved across restart.
         tx.execute(
             "DELETE FROM spread_destination WHERE approved=1 AND EXISTS
@@ -2895,6 +2909,16 @@ impl Store {
         }
         let mut filed = Vec::new();
         if moved == 1 && lifecycle == Lifecycle::Live {
+            if let Some(initialize) = initialize {
+                tx.execute(
+                    "UPDATE accounts SET email = json_extract(?2, '$.account.authenticated_email')
+                     WHERE agent = 'grok' AND length(trim(json_extract(?2, '$.account.authenticated_email'))) > 0
+                       AND (id, slot_id) = (SELECT CASE WHEN launch_account IS NULL THEN account_id ELSE json_extract(launch_account, '$') END,
+                                                   CASE WHEN launch_account IS NULL THEN coalesce(slot_id, account_id) ELSE launch_slot END
+                                            FROM run_hosts WHERE session_uid = ?1)",
+                    (session_uid, initialize),
+                )?;
+            }
             for event in events {
                 filed.extend(append_in_tx(&tx, event)?);
             }
@@ -4174,6 +4198,24 @@ impl Store {
         Ok(account)
     }
 
+    #[cfg(test)]
+    pub fn fixture_account(&self, agent: &str) -> Account {
+        if let Some(row) = self.active_account(agent).unwrap() {
+            return row;
+        }
+        let row = Account {
+            id: format!("fixture-{agent}"),
+            agent: agent.into(),
+            label: "Personal".into(),
+            slot_id: protocol::uid::new().unwrap(),
+            provider_id: None,
+            email: None,
+        };
+        self.stage_slot(agent, &row.slot_id).unwrap();
+        self.accept_slot(&row, None).unwrap();
+        row
+    }
+
     pub fn bind_account(&self, row: &Account, provider_id: &str, email: &str) -> Result<()> {
         self.write().execute(
             "UPDATE accounts SET provider_id = ?3, email = ?4
@@ -4237,9 +4279,16 @@ impl Store {
         if let Some(old) = old {
             anyhow::ensure!(
                 tx.execute(
-                    "UPDATE accounts SET slot_id = ?3, email = ?4
-                WHERE id = ?1 AND slot_id = ?2 AND provider_id IS ?5",
-                    params![row.id, old.slot_id, row.slot_id, row.email, row.provider_id]
+                    "UPDATE accounts SET slot_id = ?3, email = ?4, provider_id = ?5
+                WHERE id = ?1 AND slot_id = ?2 AND provider_id IS ?6",
+                    params![
+                        row.id,
+                        old.slot_id,
+                        row.slot_id,
+                        row.email,
+                        row.provider_id,
+                        old.provider_id
+                    ]
                 )? == 1,
                 "The account changed during sign-in. Try again."
             );
@@ -4491,7 +4540,9 @@ impl Store {
                     protocol::event::RunLimit {
                         which,
                         at,
-                        next_account: label.map(|label| protocol::event::RunAccount { id, label }),
+                        next_account: id
+                            .zip(label)
+                            .map(|(id, label)| protocol::event::RunAccount { id, label }),
                     },
                 )
             })
@@ -4512,7 +4563,7 @@ impl Store {
             .is_some())
     }
 
-    /// Every run CodeConnect started, with the account it records: `None` for its agent's Default, `Some(id, label)`
+    /// Every run CodeConnect started, with the account it records: `Some(id, label)`
     /// for an account, and a label of `None` for an account since removed.
     pub fn run_accounts(&self) -> Result<Vec<(String, RecordedAccount)>> {
         let conn = self.read();
@@ -4530,7 +4581,7 @@ impl Store {
         Ok(rows)
     }
 
-    /// The run `session_uid` is live on `account` (`None`: its agent's Default), recorded once its relaunch went live,
+    /// The run `session_uid` is live on `account`, recorded once its relaunch went live,
     /// so a relaunch that did not leaves the account its process ran on.
     pub fn set_run_account(&self, session_uid: &str, account: Option<&str>) -> Result<()> {
         let mut conn = self.write();
@@ -4571,7 +4622,7 @@ impl Store {
     }
 
     /// The id of the account the run `session_uid` records, whether that account is still here or removed since; `None`
-    /// for its agent's Default. What decides where a run is and where it goes reads this, never the account's row, which
+    /// when none was recorded. What decides where a run is and where it goes reads this, never the account's row, which
     /// a removed account no longer has.
     pub fn run_account_id(&self, session_uid: &str) -> Result<Option<String>> {
         Ok(self
@@ -8075,9 +8126,8 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
 
         -- An agent's accounts on this computer: each a folder of ccd's own,
         -- `<root>/accounts/<agent>/<id>/`, which a start on it is given (Claude
-        -- Code's sign-in store, Codex's whole home). An agent's Default, its
-        -- own setup as it is, has no row. `account_selection` holds the one
-        -- account each agent's starts use now; no row is its Default.
+        -- Code's sign-in store, Codex's whole home). The selection names the
+        -- added account to use for new sessions.
         CREATE TABLE IF NOT EXISTS accounts(
             id         TEXT PRIMARY KEY,
             slot_id    TEXT,
@@ -8351,7 +8401,7 @@ const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
     ),
     // A Codex question card's answer, kept whole (X7b).
     ("mutation_ledger", "question_decision", "TEXT"),
-    // The account a run started on (minor 48); null is its agent's Default, and every run recorded before accounts.
+    // The account a run started on (minor 48); null for a run without an assigned account.
     ("run_hosts", "account_id", "TEXT"),
     ("run_hosts", "slot_id", "TEXT"),
     ("run_hosts", "switching", "INTEGER"),
@@ -10446,7 +10496,7 @@ mod tests {
                 (Some("accounts_refused"), Some("accounts_in_use"), Some(words)),
                 "{refused}"
             );
-            assert_eq!(store.accounts().unwrap().len(), 1, "nothing removed");
+            assert_eq!(store.accounts().unwrap().len(), 2, "nothing removed");
         }
         store.set_lifecycle(&run.uid, Lifecycle::Exited).unwrap();
         assert!(
@@ -10538,6 +10588,115 @@ mod tests {
     }
 
     #[test]
+    fn grok_authentication_updates_only_the_slot_that_started_the_session() {
+        let (store, _path) = temp_store();
+        let current = store.add_account("grok", "Work").unwrap();
+        let other = store.add_account("grok", "Personal").unwrap();
+        let opened = |key: &SessionKey| {
+            let uid = key.uid.as_str();
+            let mut run = session_row(key);
+            run.lifecycle = Lifecycle::Starting;
+            run.agent = AgentKind::from_str_lossy("grok");
+            store
+                .begin_run(&run, uid, None, Some((&current.id, &current.slot_id)))
+                .unwrap();
+            store.record_host(uid, &HOST, None).unwrap();
+        };
+        let authenticate = |uid: &str, email: &str| {
+            let init = serde_json::json!({"account":{"authenticated_email":email}});
+            store
+                .commit_outcome(
+                    uid,
+                    &HOST,
+                    1,
+                    Lifecycle::Live,
+                    Some(&init.to_string()),
+                    &[],
+                    None,
+                )
+                .unwrap();
+        };
+        let first = key("AA", "first");
+        let later = key("BB", "later");
+        opened(&first);
+        opened(&later);
+        authenticate(&first.uid, "work@example.test");
+        let rows = store.accounts().unwrap();
+        assert_eq!(
+            rows.iter()
+                .find(|a| a.id == current.id)
+                .unwrap()
+                .email
+                .as_deref(),
+            Some("work@example.test")
+        );
+        assert!(rows
+            .iter()
+            .find(|a| a.id == other.id)
+            .unwrap()
+            .email
+            .is_none());
+        let mut replacement = current.clone();
+        replacement.slot_id = protocol::uid::new().unwrap();
+        replacement.email = Some("renewed@example.test".into());
+        store.stage_slot("grok", &replacement.slot_id).unwrap();
+        store.accept_slot(&replacement, Some(&current)).unwrap();
+        authenticate(&later.uid, "stale@example.test");
+        assert_eq!(
+            store
+                .accounts()
+                .unwrap()
+                .into_iter()
+                .find(|a| a.id == current.id)
+                .unwrap()
+                .email,
+            replacement.email
+        );
+    }
+
+    #[test]
+    fn reopening_preserves_the_selected_slot_and_drops_external_placements() {
+        let (store, path) = temp_store();
+        let personal = store.add_account("codex", "Personal").unwrap();
+        let work = store.add_account("codex", "Work").unwrap();
+        store.activate_account("codex", &work.id).unwrap();
+        let lone = store.add_account("claude", "Work").unwrap();
+        {
+            let conn = store.write();
+            conn.execute("DELETE FROM account_selection WHERE agent='claude'", [])
+                .unwrap();
+            let rows = serde_json::json!({"agent":"codex","rows":[{"account_id":null,"enabled":true},
+                {"account_id":work.id,"enabled":false},{"account_id":personal.id,"enabled":true}]});
+            conn.execute(
+                "INSERT INTO account_placement VALUES ('codex',?1)",
+                [rows.to_string()],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO spread_destination(session_uid,label,approved,move_id) VALUES('legacy','old',1,'move')", []).unwrap();
+        }
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.active_account("codex").unwrap().unwrap().slot_id,
+            work.slot_id
+        );
+        assert_eq!(store.active_account("claude").unwrap().unwrap().id, lone.id);
+        assert!(store.destination("legacy").unwrap().is_none());
+        let settings: String = store
+            .read()
+            .query_row(
+                "SELECT settings FROM account_placement WHERE agent='codex'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&settings).unwrap()["rows"],
+            serde_json::json!([{"account_id":work.id,"enabled":false},{"account_id":personal.id,"enabled":true}])
+        );
+    }
+
+    #[test]
     fn existing_accounts_keep_their_home_until_a_verified_sign_in() {
         let (store, path) = temp_store();
         drop(store);
@@ -10563,8 +10722,7 @@ mod tests {
 
     /// **A database from before accounts takes them on, and keeps them** (N4 G2). Built as the last release left it
     /// (no `accounts`, no `account_selection`, no `run_hosts.account_id`) with a run in it, then opened by this
-    /// build: accounts are added and chosen, and survive two more opens; the run from before resolves to its
-    /// agent's Default; a run recorded on an account keeps it.
+    /// build: accounts are added and chosen, and survive two more opens; the old run has no assigned account.
     #[test]
     fn a_database_from_before_accounts_takes_them_on_and_keeps_them() {
         let (store, path) = temp_store();
@@ -10587,7 +10745,7 @@ mod tests {
         assert_eq!(
             store.run_account(&legacy.uid).unwrap(),
             None,
-            "a run from before is on its Default"
+            "an older run has no assigned account"
         );
         let work = store.add_account("codex", "Work").unwrap();
         let home = store.add_account("claude", "Home").unwrap();

@@ -6138,6 +6138,7 @@ mod tests {
             ..Default::default()
         })
         .await;
+        server.store.fixture_account("claude");
         let repo = root.join("app");
         std::fs::create_dir_all(&repo).unwrap();
         let init = std::process::Command::new("git")
@@ -6235,6 +6236,7 @@ mod tests {
             ..Default::default()
         })
         .await;
+        let row_account = server.store.fixture_account("claude");
         let _ = server
             .daemon
             .relaunch_from
@@ -6270,7 +6272,15 @@ mod tests {
             agent: protocol::agent::AgentKind::Claude,
             codex_thread_id: None,
         };
-        server.store.begin_run(&row, &uid, None, None).unwrap();
+        server
+            .store
+            .begin_run(
+                &row,
+                &uid,
+                None,
+                Some((&row_account.id, &row_account.slot_id)),
+            )
+            .unwrap();
         let mut first = protocol::event::PendingEvent::new(
             &session,
             EventKind::UserMessage,
@@ -7358,6 +7368,7 @@ mod tests {
             PlaintextTrust::OperatorAllowed,
         )
         .await;
+        server.store.fixture_account("claude");
         let list = Message::Text(r#"{"type":"list_projects"}"#.into());
 
         let (mut bootstrap, ack) = server.hello(protocol::PROTOCOL_VERSION, None).await;
@@ -7445,6 +7456,7 @@ mod tests {
             ..Default::default()
         })
         .await;
+        server.store.fixture_account("claude");
         let rig = (root, claude, server);
         say_signed_in(&rig.1, false);
         rig
@@ -7701,6 +7713,7 @@ mod tests {
     async fn a_start_without_a_first_message_goes_on_to_the_ordinary_checks() {
         let _env = crate::ProcessEnvRead::take();
         let (server, _) = live_server(protocol::config::Config::default()).await;
+        server.store.fixture_account("claude");
         let (mut phone, _) = server
             .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
             .await;
@@ -7886,8 +7899,7 @@ mod tests {
         }
         let runs = || std::fs::read_to_string(agents.join("runs")).unwrap_or_default();
 
-        // Added: answered at once, though its agent takes 3 s to say whether it is signed in; that follows by push.
-        let started = std::time::Instant::now();
+        // Adding completes the provider's login before returning a row. Facts follow by push.
         phone
             .send(send(ClientMessage::AddAccount {
                 request_id: "p1".into(),
@@ -7898,30 +7910,8 @@ mod tests {
             .await
             .unwrap();
         let added = until(&mut phone, Some("p1"), |_| true).await;
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "answered in {:?}",
-            started.elapsed()
-        );
-        assert_eq!(
-            added["accounts"][0].get("signed_in"),
-            None,
-            "not read yet: {added}"
-        );
-        let b = added["accounts"][0]["id"].as_str().unwrap().to_string();
-        assert!(server.store.accounts().unwrap().is_empty());
-
-        // Signed in: answered at once; at the login's end its sign-in and its own facts are pushed, with no list.
-        phone
-            .send(send(ClientMessage::SignInAccount {
-                request_id: "p2".into(),
-                account_id: b.clone(),
-                token: None,
-            }))
-            .await
-            .unwrap();
-        let signing = until(&mut phone, Some("p2"), |_| true).await;
-        assert_eq!(signing["request_id"], "p2");
+        let b = added["accounts"][0]["id"].as_str().unwrap();
+        assert_eq!(server.store.accounts().unwrap()[0].id, b);
         let read = until(&mut phone, None, |frame| {
             frame["accounts"][0]["signed_in"] == true
                 && frame["accounts"][0]["facts"]["email"].is_string()
@@ -7929,8 +7919,7 @@ mod tests {
         .await;
         assert_eq!(
             read["accounts"][0]["facts"]["email"],
-            format!("{b}@example.test"),
-            "{read}"
+            format!("{b}@example.test")
         );
 
         // Listed right after: answered from what is held, and no agent started.
@@ -7965,15 +7954,6 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        phone
-            .send(send(ClientMessage::SignInAccount {
-                request_id: "p4-sign".into(),
-                account_id: x.clone(),
-                token: None,
-            }))
-            .await
-            .unwrap();
-        until(&mut phone, Some("p4-sign"), |_| true).await;
         let started = std::time::Instant::now();
         phone
             .send(send(ClientMessage::RemoveAccount {
@@ -8101,19 +8081,6 @@ mod tests {
             if n == 1 {
                 std::fs::write(agents.join(format!("nolimits-{id}")), "").unwrap();
             }
-            let request = format!("sign-in-{n}");
-            phone
-                .send(send(ClientMessage::SignInAccount {
-                    request_id: request.clone(),
-                    account_id: id.clone(),
-                    token: None,
-                }))
-                .await
-                .unwrap();
-            read_until(&mut phone, &mut frames, |frame| {
-                frame["request_id"] == request.as_str()
-            })
-            .await;
             ids.push(id);
         }
         let whole = |frame: &serde_json::Value| {
@@ -8798,44 +8765,27 @@ mod tests {
         let unchanged = ask(&mut phone, list("a5"), "a5").await;
         assert_eq!(unchanged["active"], chosen["active"], "{unchanged}");
 
-        // One label per agent: the same label again is refused, never the account already there, and nothing changes;
-        // a name is 1 to 64 characters.
+        // A second, different verified person can share a requested label. Both rows stay addressable.
         let again = ask(&mut phone, add("a7", AgentKind::Codex, "  Work "), "a7").await;
-        assert_eq!(
-            (again["type"].as_str(), again["code"].as_str()),
-            (Some("accounts_refused"), Some("bad_request")),
-            "{again}"
-        );
-        let after = ask(&mut phone, list("a7b"), "a7b").await;
-        assert_eq!(after["accounts"].as_array().unwrap().len(), 1, "{after}");
-        assert_eq!(
-            after["accounts"][0]["id"], added["accounts"][0]["id"],
-            "{after}"
-        );
-        for label in ["   ", &"x".repeat(65)] {
-            let refused = ask(&mut phone, add("a8", AgentKind::Codex, label), "a8").await;
-            assert_eq!(
-                (refused["type"].as_str(), refused["code"].as_str()),
-                (Some("accounts_refused"), Some("bad_request")),
-                "{refused}"
-            );
-        }
-        // An agent with no accounts here is refused, Default included.
-        let other = AgentKind::from_str_lossy("gemini");
-        let refused = ask(&mut phone, activate("a9", other, None), "a9").await;
-        assert_eq!(
-            (refused["type"].as_str(), refused["code"].as_str()),
-            (Some("accounts_refused"), Some("bad_request")),
-            "{refused}"
-        );
-
-        let default = ask(&mut phone, activate("a6", AgentKind::Codex, None), "a6").await;
-        assert_eq!(default["active"], serde_json::json!([]), "{default}");
-        assert_eq!(
-            default["accounts"].as_array().unwrap().len(),
-            1,
-            "Default keeps the account: {default}"
-        );
+        assert_eq!(again["accounts"].as_array().unwrap().len(), 2);
+        assert_eq!(again["accounts"][0]["id"], work);
+        assert_ne!(again["accounts"][1]["id"], work);
+        let refused = ask(
+            &mut phone,
+            add("a8", AgentKind::Codex, &"x".repeat(65)),
+            "a8",
+        )
+        .await;
+        assert_eq!(refused["type"], "accounts_refused");
+        let invalid = ask(
+            &mut phone,
+            activate("a9", AgentKind::Codex, Some("missing")),
+            "a9",
+        )
+        .await;
+        assert_eq!(invalid["type"], "accounts_refused");
+        let listed = ask(&mut phone, list("a10"), "a10").await;
+        assert_eq!(listed["active"], chosen["active"]);
     }
 
     #[tokio::test]

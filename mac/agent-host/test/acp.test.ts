@@ -78,7 +78,7 @@ test('a run on an account of CodeConnect\'s runs agy with that account\'s folder
   mkdirSync(work);
   mkdirSync(folder);
   const agy = writeAgy(dir, {});
-  startHost(dir, { CODECONNECT_GEMINI_DIR: folder });
+  startHost(dir, { GEMINI_HOME: folder });
   const ccd = await open(dir);
   await ccd.attach(0, 1);
   ccd.send({ ...antigravityStart, options: { ...antigravityStart.options, cwd: work, claude_path: agy } });
