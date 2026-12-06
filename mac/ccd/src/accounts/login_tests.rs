@@ -877,3 +877,39 @@ fn agy_usage_refuses_a_home_pointing_outside_the_slot() {
     std::os::unix::fs::symlink(&t.dir, home.join(".gemini")).unwrap();
     assert!(agy_print_home(&folder).is_err());
 }
+
+#[test]
+fn only_the_requested_conversation_follows_an_account_switch() {
+    let t = Login::new();
+    for (codex, dir, name) in [
+        (true, "sessions/2026/12/06", "rollout-stamp-thread.jsonl"),
+        (false, "projects/project", "thread.jsonl"),
+    ] {
+        let from = t.dir.join(if codex { "cx-a" } else { "cl-a" });
+        let to = t.dir.join(if codex { "cx-b" } else { "cl-b" });
+        let source = from.join(dir);
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(source.join(name), b"first message").unwrap();
+        std::fs::write(source.join("other.jsonl"), b"other conversation").unwrap();
+        copy_transcript(&from, &to, codex, "thread").unwrap();
+        assert_eq!(
+            std::fs::read(to.join(dir).join(name)).unwrap(),
+            b"first message"
+        );
+        assert!(!to.join(dir).join("other.jsonl").exists());
+        std::fs::write(source.join(name), b"latest message").unwrap();
+        copy_transcript(&from, &to, codex, "thread").unwrap();
+        assert_eq!(
+            std::fs::read(to.join(dir).join(name)).unwrap(),
+            b"latest message"
+        );
+        std::fs::remove_file(source.join(name)).unwrap();
+        std::os::unix::fs::symlink(source.join("other.jsonl"), source.join(name)).unwrap();
+        assert!(copy_transcript(&from, &to, codex, "thread").is_err());
+        assert_eq!(
+            std::fs::read(to.join(dir).join(name)).unwrap(),
+            b"latest message"
+        );
+    }
+}

@@ -356,6 +356,124 @@ pub(crate) fn agy_print_home(folder: &Path) -> std::io::Result<PathBuf> {
     Ok(home)
 }
 
+/// Carry only the named conversation between CodeConnect account folders on relaunch.
+pub(crate) async fn carry_transcript(
+    store: &crate::store::Store,
+    root: &Path,
+    agent: &AgentKind,
+    uid: &str,
+    next: Option<&AccountEnv>,
+    session: &str,
+) -> anyhow::Result<()> {
+    let Some(next) = next else {
+        return Ok(());
+    };
+    let Some(previous) = AccountEnv::for_session(store, root, agent, uid)? else {
+        return Ok(());
+    };
+    if previous.folder() == next.folder() {
+        return Ok(());
+    }
+    let from = previous.folder;
+    let to = next.folder.clone();
+    let codex = *agent == AgentKind::Codex;
+    let session = session.to_owned();
+    tokio::task::spawn_blocking(move || copy_transcript(&from, &to, codex, &session)).await??;
+    Ok(())
+}
+
+fn copy_transcript(from: &Path, to: &Path, codex: bool, id: &str) -> std::io::Result<()> {
+    use std::io::{self, ErrorKind};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let root = if codex { "sessions" } else { "projects" };
+    let start = from.join(root);
+    match start.symlink_metadata() {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return Err(ErrorKind::InvalidData.into()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    // Claude uses projects/<project>/<id>.jsonl. Codex uses sessions/YYYY/MM/DD/rollout-…-<id>.jsonl.
+    let mut dirs = vec![start];
+    for width in if codex { &[4, 2, 2][..] } else { &[0][..] } {
+        let mut children = Vec::new();
+        for dir in dirs {
+            for entry in std::fs::read_dir(dir)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir()
+                    && (*width == 0
+                        || entry.file_name().to_str().is_some_and(|name| {
+                            name.len() == *width && name.bytes().all(|b| b.is_ascii_digit())
+                        }))
+                {
+                    children.push(entry.path());
+                }
+            }
+        }
+        dirs = children;
+    }
+    let name = format!("{id}.jsonl");
+    let suffix = format!("-{name}");
+    for dir in dirs {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let matches = if codex {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(&suffix))
+            } else {
+                entry.file_name() == name.as_str()
+            };
+            if !matches {
+                continue;
+            }
+            let mut input = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(entry.path())?;
+            let meta = input.metadata()?;
+            if !meta.is_file() || meta.nlink() != 1 {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            let mut dest = to.to_owned();
+            for component in dir
+                .strip_prefix(from)
+                .map_err(io::Error::other)?
+                .components()
+            {
+                dest.push(component);
+                protocol::fsperm::private_dir(&dest)?;
+            }
+            let temp = dest.join(format!(
+                ".{}.tmp",
+                protocol::uid::new().map_err(io::Error::other)?
+            ));
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&temp)?;
+            let copied = io::copy(&mut input, &mut file)
+                .and_then(|_| std::fs::rename(&temp, dest.join(entry.file_name())));
+            if copied.is_err() {
+                let _ = std::fs::remove_file(&temp);
+            }
+            return copied;
+        }
+    }
+    // An empty, newly started thread may not have a transcript yet.
+    Ok(())
+}
+
 /// Moves agy's session `id` from the home `from` into the home `to`: `to`'s files of that session are removed, then
 /// `from`'s copied in, so the session resumed in `to` is the one it left in `from`. Nothing else in either home is
 /// touched, and `from` keeps its copy. A link is neither followed nor copied. An id that is not one plain name, or a

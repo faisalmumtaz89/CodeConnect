@@ -2856,7 +2856,7 @@ pub(crate) async fn relaunch(
         return false;
     };
     // The account Codex's starts use now (306 Slice E): a run relaunched, by a message or by a switch, goes on the
-    // active one, and records it. Every account's home shares the person's threads (Slice A).
+    // active one, and records it. The run's own transcript follows it between account folders.
     let account =
         match crate::accounts::spread::spread_home(daemon, root, &AgentKind::Codex, uid, async {
             let settings = daemon.db.newest_codex_settings(uid.to_owned()).await?;
@@ -3056,6 +3056,16 @@ async fn launch_again(
             return Err(format!("its app-server's group {old} still has a member"));
         }
     }
+    crate::accounts::carry_transcript(
+        &daemon.store,
+        root,
+        &AgentKind::Codex,
+        uid,
+        account,
+        &run.thread,
+    )
+    .await
+    .map_err(|e| format!("its conversation could not be moved: {e}"))?;
     let dir = crate::claude_host::run_dir(root, uid);
     for name in ["as.pid", "as.sock"] {
         match std::fs::remove_file(dir.join(name)) {
@@ -9363,7 +9373,7 @@ mod tests {
 
     /// **A run relaunched goes on the active account** (306 Slice E). A Codex run starts on account A, B is made
     /// active, ccd is opened again, and a message relaunches the run: codex is launched with B's home, resumes the
-    /// same thread (every account's home shares the person's threads), and the run records B.
+    /// same thread, and the run records B.
     #[tokio::test]
     async fn a_relaunched_run_goes_on_the_active_account() {
         codex_account_relaunch(false).await;

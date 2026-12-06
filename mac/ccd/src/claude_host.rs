@@ -3104,10 +3104,24 @@ async fn relaunch(
             return refuse_relaunch(daemon, uid, request_id, not_running).await;
         }
     }
-    // A moving Antigravity run takes its session to its new home (306): its claim keeps any other message from starting
-    // it meanwhile, and a copy that fails puts it back as it was, nothing launched.
-    if let (Some((from, to)), Some(sid)) = (&moving, ended.claude_session_id.as_deref()) {
-        if let Err(err) = crate::accounts::carry_agy_session(from, to, sid) {
+    // The relaunch claim holds while the run's transcript moves to its destination.
+    if let Some(sid) = ended.claude_session_id.as_deref() {
+        let moved = if let Some((from, to)) = &moving {
+            crate::accounts::carry_agy_session(from, to, sid).map_err(anyhow::Error::from)
+        } else if kept.agent == AgentKind::Claude {
+            crate::accounts::carry_transcript(
+                &daemon.store,
+                root,
+                &kept.agent,
+                uid,
+                account.as_ref(),
+                sid,
+            )
+            .await
+        } else {
+            Ok(())
+        };
+        if let Err(err) = moved {
             let why = format!("its conversation could not be moved: {err}");
             if let Err(err) = daemon.db.undo_relaunch(uid.to_string(), old, None).await {
                 crate::log_error!("{uid}: could not put the run back to exited: {err:#}");
