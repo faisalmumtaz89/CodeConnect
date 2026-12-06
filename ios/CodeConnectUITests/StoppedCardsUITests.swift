@@ -25,6 +25,12 @@ final class StoppedCardsUITests: XCTestCase {
         let second = app.staticTexts["session.stopped.words.fx-stop-2"]
         XCTAssertEqual(first.label, "and update the changelog")
         XCTAssertEqual(second.label, "then bump the version")
+        let timeline = app.collectionViews["session-timeline"]
+        let repeats = timeline.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", first.label, second.label))
+        XCTAssertEqual(repeats.count, 0, "the two unsent messages belong only in the strip")
+        XCTAssertEqual(timeline.descendants(matching: .any).matching(
+            NSPredicate(format: "label ==[c] 'Stopped'")).count, 1)
         XCTAssertLessThan(first.frame.minY, second.frame.minY, "in the order they were sent")
         XCTAssertLessThan(
             strip.frame.maxY, app.buttons["session.composer.send"].firstMatch.frame.minY + 1,

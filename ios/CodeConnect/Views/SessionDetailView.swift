@@ -1744,6 +1744,14 @@ private struct SessionTimeline: View {
     }
 
     private func scrollBody(proxy: ScrollViewProxy) -> some View {
+            // The list and its scroll anchors must omit the same messages the stopped-card strip owns.
+            let draw: ([TimelineItem]) -> [TimelineItem] = { [weak model, key] items in
+                let cards = Set(model?.stoppedCards(for: key).map(\.requestID) ?? [])
+                let visible = cards.isEmpty ? items : items.filter { item in
+                    item.stoppedRequestID.map { !cards.contains($0) } ?? true
+                }
+                return PhoneRows.drawn(visible, agent: model?.shownSummary(for: key)?.agent)
+            }
             // A `List`, drawn to look like a plain stack, **not** a
             // `ScrollView` over a `LazyVStack`. The lazy stack estimated its
             // content height from the rows it had realized, and a row taller
@@ -1760,7 +1768,7 @@ private struct SessionTimeline: View {
             // 0.57–0.61s against 0.53–0.62s — and a new event 77–82ms against
             // 85–105ms; that holds only with one list row per entry, below. An
             // eager `VStack` also cured the freeze but took ~3s to open 3000.
-            List {
+            return List {
                 Group {
                     SessionBanner(key: key) { showLinkDetail = true }
 
@@ -1784,7 +1792,7 @@ private struct SessionTimeline: View {
                     // its "Turn complete" row is left out (`TimelineBuilder.drawn`).
                     // Each run of calls is one row, its calls under it while open; every row is
                     // kept by its place, which a page bringing a call doesn't change.
-                    let drawn = PhoneRows.drawn(state.timeline, agent: model.shownSummary(for: key)?.agent)
+                    let drawn = draw(state.timeline)
                     let folded = { _ = foldChoices; return PhoneRows.folded(
                         drawn, gap: state.gap, turnRunning: working != nil, folding: &phoneFolding.folding,
                         openCalls: phoneFolding.openCalls) }()
@@ -1930,7 +1938,7 @@ private struct SessionTimeline: View {
                 // the pill said "Latest" over rows never seen.
                 guard tailWatch.isAway else { return }
                 tailWatch.newSinceLeaving += TimelineEnd.rowsAfter(
-                    old, in: PhoneRows.drawn(state.timeline, agent: model.shownSummary(for: key)?.agent))
+                    old, in: draw(state.timeline))
             }
             .onChange(of: model.isReadyToPage(key)) { _, ready in
                 if ready { pageAnchor.wake() }
@@ -1968,11 +1976,9 @@ private struct SessionTimeline: View {
                 proxy.scrollTo(Self.tailAnchor, anchor: .bottom)
                 // The anchor maps list rows to items, so it is handed the rows the
                 // list draws (`TimelineBuilder.drawn`, folded: `PhoneRows.listed`), never the items behind them.
-                // A session's agent never changes, so the rows below are drawn for the one it has now.
-                let agent = model.shownSummary(for: key)?.agent
                 // Folded on a copy of the list's folding, so reading the rows changes nothing the list keeps.
                 func listed(_ items: [TimelineItem], gap: GapNotice?, running: Bool) -> [TimelineItem] {
-                    let drawn = PhoneRows.drawn(items, agent: agent)
+                    let drawn = draw(items)
                     var folding = phoneFolding.folding
                     return PhoneRows.listed(
                         PhoneRows.folded(
@@ -1994,10 +2000,10 @@ private struct SessionTimeline: View {
                         change: change)
                 }
                 model.onCatchUpLanding(of: key) { [weak anchor = pageAnchor] shown, next in
-                    let landing = PhoneRows.drawn(next.timeline, agent: agent)
+                    let landing = draw(next.timeline)
                     let folding = phoneFolding.folding
                     anchor?.catchUpWillLand(
-                        shown: PhoneRows.drawn(shown.timeline, agent: agent),
+                        shown: draw(shown.timeline),
                         next: landing,
                         endMoves: TimelineEnd(shown.timeline, drawnThrough: shown.drawnThrough)
                             != TimelineEnd(next.timeline, drawnThrough: next.drawnThrough),

@@ -83,10 +83,8 @@ final class ConversationLayoutUITests: XCTestCase {
 
         let long = open("fx-7")
         XCTAssertTrue(
-            long.descendants(matching: .any)
-                .matching(NSPredicate(format: "label BEGINSWITH %@", "You said: and update the changelog")).firstMatch
-                .waitForExistence(timeout: 10),
-            "the last row, the follow-up a Stop cancelled")
+            long.staticTexts["session.stopped.words.fx-stop-1"].waitForExistence(timeout: 10),
+            "the strip holds the follow-up a Stop cancelled")
         XCTAssertEqual(
             long.staticTexts.matching(turnComplete).count, 1,
             "the turn that ended on `npm run lint` must keep its line")

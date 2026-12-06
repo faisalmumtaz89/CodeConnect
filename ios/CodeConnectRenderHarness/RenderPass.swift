@@ -86,7 +86,7 @@ final class RenderPass: XCTestCase {
         try render(at: .large, RenderCatalog.all.filter { $0.name == "fleet-refused-version" })
     }
 
-    /// The "Not sent: stopped" row, on its own, for a quick look at a Stop-cancelled send.
+    /// A follow-up in the unsent-message strip after a Stop.
     func testRendersNotSentStoppedAtLarge() throws {
         try render(at: .large, RenderCatalog.all.filter { $0.name == "session-not-sent-stopped" })
     }
