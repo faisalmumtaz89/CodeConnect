@@ -415,14 +415,13 @@ struct FleetList: View {
         _ entry: SessionList.Entry, context: MenuContext, selectable: [String], highlight: String? = nil,
         computerFirst: Bool = false
     ) -> some View {
-        let reserveMark = entry.open && (RowMark.shows(entry.row) || entry.children.contains(where: RowMark.shows))
-        runRow(entry.row, entry: entry, computerFirst: computerFirst, reserveMark: reserveMark, context: context,
+        runRow(entry.row, entry: entry, computerFirst: computerFirst, context: context,
                choosable: selectable.contains(entry.row.id), highlight: highlight)
         if entry.open {
             ForEach(Array(entry.children.enumerated()), id: \.element.id) { index, child in
                 runRow(
                     child, guide: .init(first: index == 0, more: index + 1 < entry.children.count),
-                    reserveMark: reserveMark, context: context,
+                    context: context,
                     choosable: selectable.contains(child.id), highlight: highlight)
             }
         }
@@ -579,7 +578,7 @@ struct FleetList: View {
     /// left gutter that unfolds them; a sub-session sits on its parent's `guide` line.
     private func runRow(
         _ row: FleetRow, entry: SessionList.Entry? = nil, guide: FleetLine.Guide? = nil,
-        computerFirst: Bool = false, reserveMark: Bool = false, context: MenuContext,
+        computerFirst: Bool = false, context: MenuContext,
         choosable: Bool, highlight: String? = nil
     ) -> some View {
         let selected = opened == row.id
@@ -610,7 +609,7 @@ struct FleetList: View {
             FleetLine(
                 row: row, project: SessionList.projectName(row),
                 computerFirst: computerFirst, selected: selected,
-                bright: entry?.needsYou ?? SessionList.needsYou(row), mark: entry?.markOf ?? row, reserveMark: reserveMark,
+                bright: entry?.needsYou ?? SessionList.needsYou(row), mark: entry?.markOf ?? row,
                 subSessions: parent.flatMap { $0.open ? nil : $0.children.count }, roomForMore: more && !selecting,
                 os: model?.machineOS, offline: offline,
                 chosen: selecting && choosable ? chosen.contains(row.id) : nil,
@@ -1416,8 +1415,6 @@ struct FleetLine: View {
     var bright = false
     /// The session whose state mark it shows: itself, or folded, its most urgent sub-session.
     let mark: FleetRow
-    /// Keep the agent icons aligned when another row in the expanded family has a mark.
-    var reserveMark = false
     /// Folded, how many sub-sessions it has: its second line says so after its agent.
     var subSessions: Int? = nil
     /// The session's "…" stands in its age's place on hover.
@@ -1537,7 +1534,7 @@ struct FleetLine: View {
                 }
                 Spacer(minLength: 0)
                 // A row with no mark keeps it, with no width, for VoiceOver, which reads it as the session's state.
-                let marked = reserveMark || RowMark.shows(mark)
+                let marked = RowMark.shows(mark)
                 HStack(spacing: 0) {
                     Group {
                         if let chosen {

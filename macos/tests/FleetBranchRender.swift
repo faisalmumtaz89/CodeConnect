@@ -68,14 +68,15 @@ struct FleetBranchRender {
                 if ink(8, 330) == ink(8, 410) {
                     failures.append("The lower outer gutter is outside the disclosure button")
                 }
-                func agentColumns(_ top: Int) -> [Int] {
-                    (390..<450).filter { x in
-                        (top + 52..<top + 80).contains { y in ink(x, y) != ink(x, top + 48) }
+                func agentColumns(_ top: Int, offset: Int = 0) -> [Int] {
+                    (390..<450).filter { column in
+                        let x = column + offset
+                        return (top + 52..<top + 80).contains { y in ink(x, y) != ink(x, top + 48) }
                     }
                 }
                 let parent = agentColumns(256)
-                if parent.isEmpty || parent != agentColumns(352) || parent != agentColumns(448) {
-                    failures.append("Agent icons do not share a column (dark=\(dark), selected=\(selected))")
+                if parent.isEmpty || parent != agentColumns(352, offset: 32) || parent != agentColumns(448) {
+                    failures.append("A session reserves the wrong space for its status (dark=\(dark), selected=\(selected))")
                 }
                 withExtendedLifetime(window) {}
             }
