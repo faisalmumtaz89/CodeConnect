@@ -43,7 +43,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     account_credentials: &["agent.db", "agent.db-shm", "agent.db-wal"],
     account_login: &["login"],
     account_login_in_terminal: true,
-    account_status: AccountStatus::Command(&["usage", "accounts", "--json"], signed_in),
+    account_status: AccountStatus::Command(ACCOUNTS, signed_in),
     capabilities: AcpCapabilities {
         advertise_elicitation_form: true,
         keeps_every_session: true,
@@ -70,7 +70,23 @@ pub const SPEC: AcpSpec = AcpSpec {
 };
 
 /// `omp usage accounts --json` names at least one signed-in account (`{"accounts":[…]}`).
-fn signed_in(output: &str) -> bool {
+pub const ACCOUNTS: &[&str] = &["usage", "accounts", "--json"];
+
+pub fn account_identity(output: &str) -> Option<(String, String)> {
+    let reply: Value = serde_json::from_str(output).ok()?;
+    let [account] = reply["accounts"].as_array()?.as_slice() else {
+        return None;
+    };
+    let provider = account["provider"].as_str()?;
+    let key = account["identityKey"].as_str()?;
+    let email = key
+        .split('|')
+        .find_map(|part| part.strip_prefix("email:"))?
+        .trim();
+    (!email.is_empty()).then(|| (format!("{provider}:{key}"), email.to_owned()))
+}
+
+pub fn signed_in(output: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(output.trim())
         .ok()
         .and_then(|reply| {
@@ -313,6 +329,28 @@ fn normalize_tool_update(update: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_oauth_account_reports_its_own_email() {
+        let record =
+            json!({"provider":"anthropic","identityKey":"email:omp@example.test|org:fixture-org"});
+        let list = |accounts: Vec<Value>| json!({"accounts":accounts}).to_string();
+        assert_eq!(
+            account_identity(&list(vec![record.clone()])),
+            Some((
+                "anthropic:email:omp@example.test|org:fixture-org".into(),
+                "omp@example.test".into()
+            ))
+        );
+        assert_eq!(account_identity(&list(vec![record.clone(), record])), None);
+        assert_eq!(
+            account_identity(&list(vec![
+                json!({"provider":"anthropic","identityKey":null})
+            ])),
+            None
+        );
+    }
+
     use crate::agent::AgentKind;
     use crate::host::{McpCommand, Trust};
     use serde_json::json;

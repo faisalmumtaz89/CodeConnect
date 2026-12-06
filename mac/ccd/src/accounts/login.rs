@@ -323,13 +323,14 @@ async fn verify_login(
     } else {
         return Err(anyhow!("Sign-in did not start."));
     }
+    let mut command_identity = None;
     if named {
         let status = facts(agent, &home, program, env)
             .await
             .context("The agent could not verify this sign-in.")?;
         let (id, email) = identity(agent, &home, &status)
             .context("The agent could not verify this account's identity.")?;
-        if let Some(old) = old {
+        if let Some(old) = old.filter(|r| r.provider_id.is_some()) {
             ensure!(old.provider_id.as_ref() == Some(&id), "Your browser signed in as {email}, not {}. Switch accounts in your browser and try again.", old.email.as_deref().unwrap_or(&old.label));
         }
         if agent == "claude" {
@@ -352,6 +353,13 @@ async fn verify_login(
         }
         row.provider_id = Some(id);
         row.email = Some(email);
+    } else if agent == "omp" {
+        use protocol::acp::providers::omp;
+        let status = status_output(env, &home, program, omp::ACCOUNTS)
+            .await
+            .filter(|output| omp::signed_in(output))
+            .context("The agent could not verify this sign-in.")?;
+        command_identity = omp::account_identity(&status);
     } else if let Some(spec) = account_spec(agent) {
         ensure!(
             provider_signed_in(env, &home, Some(program), spec).await == Some(true),
@@ -359,6 +367,23 @@ async fn verify_login(
         );
     }
     let person = match agent.as_str() {
+        "antigravity" => {
+            let credentials = private_json(
+                &home
+                    .folder()
+                    .join("antigravity-cli/antigravity-oauth-token"),
+            )
+            .context("Antigravity did not save this account's sign-in.")?;
+            let token = field(&credentials["token"], "access_token")
+                .context("Antigravity did not save this account's sign-in.")?;
+            let user = bearer_user(
+                "https://www.googleapis.com/oauth2/v2/userinfo",
+                &token.into(),
+            )
+            .await
+            .ok();
+            user.and_then(|v| Some((field(&v, "id")?.to_owned(), field(&v, "email")?.to_owned())))
+        }
         "qwen-code" => qwen_identity(&home).await,
         "grok" => {
             let value = private_json(&home.folder().join("auth.json"))?;
@@ -373,7 +398,7 @@ async fn verify_login(
                     ))
                 })
         }
-        _ => None,
+        _ => command_identity,
     };
     if let Some((id, email)) = person {
         if let Some(previous) = old.and_then(|r| r.provider_id.as_ref()) {
@@ -381,7 +406,7 @@ async fn verify_login(
         }
         row.provider_id = Some(id);
         row.email = Some(email);
-    } else if matches!(agent.as_str(), "qwen-code" | "grok")
+    } else if matches!(agent.as_str(), "antigravity" | "qwen-code" | "grok" | "omp")
         && old.is_some_and(|r| r.provider_id.is_some())
     {
         return Err(anyhow!(

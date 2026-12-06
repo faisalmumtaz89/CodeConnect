@@ -31,7 +31,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     scrub_env: &[],
     account_env_var: Some("GEMINI_HOME"),
     account_home_flag: Some("--gemini-dir"),
-    account_login: &["--login"],
+    account_login: &["acp", "--login"],
     account_login_in_terminal: true,
     client_info: None,
     capabilities: AcpCapabilities {

@@ -1084,21 +1084,32 @@ async fn provider_signed_in(
             Err(_) => None,
         },
         AccountStatus::Command(args, reads) => {
-            let program = program?;
-            let argv: Vec<&std::ffi::OsStr> = std::iter::once(program.as_os_str())
-                .chain(args.iter().map(std::ffi::OsStr::new))
-                .collect();
-            let mut command =
-                crate::start_session::account_command(environment, Some(home), &argv).await;
-            command
-                .current_dir(protocol::home_dir())
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null());
-            let output = crate::start_session::agent_output(command, FACTS_WAIT).await?;
-            Some(reads(&String::from_utf8_lossy(&output.stdout)))
+            let output = status_output(environment, home, program?, args).await?;
+            Some(reads(&output))
         }
     }
+}
+
+async fn status_output(
+    environment: &HashMap<OsString, OsString>,
+    home: &AccountEnv,
+    program: &Path,
+    args: &[&str],
+) -> Option<String> {
+    let argv: Vec<_> = std::iter::once(program.as_os_str())
+        .chain(args.iter().map(std::ffi::OsStr::new))
+        .collect();
+    let mut command = crate::start_session::account_command(environment, Some(home), &argv).await;
+    command
+        .current_dir(protocol::home_dir())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let output = crate::start_session::agent_output(command, FACTS_WAIT).await?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// `word` as one word of a POSIX shell line, in single quotes.
@@ -1113,15 +1124,15 @@ fn sh_word(word: &std::ffi::OsStr) -> String {
 fn open_in_terminal(home: &AccountEnv, agent: &str, program: &Path) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let words: Vec<OsString> = home
-        .argv()
-        .into_iter()
-        .chain(
-            login_args(agent, program, "login")
-                .into_iter()
-                .map(OsString::from),
-        )
-        .collect();
+    let mut words = home.argv();
+    words.extend(
+        login_args(agent, program, "login")
+            .into_iter()
+            .map(OsString::from),
+    );
+    if let Some(flag) = account_spec(agent).and_then(|spec| spec.account_home_flag) {
+        words.extend([flag.into(), home.folder().as_os_str().to_owned()]);
+    }
     let line: Vec<String> = words.iter().map(|word| sh_word(word)).collect();
     let script = home.folder().join("sign-in.command");
     let mut file = std::fs::OpenOptions::new()
@@ -2443,7 +2454,11 @@ pub(crate) mod tests {
         let script = format!(
             r#"#!/bin/sh
 d='{d}'
-if [ "$1" = --login ]; then : > "$GEMINI_HOME/signed"; exit 0; fi
+if [ "$1" = acp ] && [ "$2" = --login ] && [ "$3" = --gemini-dir ] && [ "$4" = "$GEMINI_HOME" ]; then
+  mkdir -p "$4/antigravity-cli"
+  echo '{{"token":{{"access_token":"fixture"}},"auth_method":"consumer"}}' > "$4/antigravity-cli/antigravity-oauth-token"
+  : > "$4/signed"; exit 0
+fi
 [ "$2" = --gemini-dir ] && d="$3"
 while read -r line; do
   printf '%s\n' "$line" >> "$d/asks"
