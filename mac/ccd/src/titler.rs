@@ -332,7 +332,7 @@ async fn ask(
     input: Option<&str>,
 ) -> Option<String> {
     let mut command =
-        crate::start_session::agent_command(environment, account, &after_startup(args));
+        crate::start_session::account_command(environment, account, &after_startup(args)).await;
     command
         .current_dir(folder)
         .stdin(if input.is_some() {
@@ -431,7 +431,7 @@ async fn opencode_title(
         OsStr::new(prompt),
     ];
     let mut command =
-        crate::start_session::agent_command(environment, account, &after_startup(&args));
+        crate::start_session::account_command(environment, account, &after_startup(&args)).await;
     command
         .current_dir(folder)
         .stdin(Stdio::null())

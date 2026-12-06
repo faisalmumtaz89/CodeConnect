@@ -29,6 +29,7 @@ use protocol::agent::AgentKind;
 use crate::store::Account;
 
 mod login;
+mod profile;
 pub(crate) mod spread;
 pub(crate) use login::{bind_verified, clean_slots, legacy_add, staged_login};
 
@@ -243,6 +244,30 @@ impl AccountEnv {
             }
         }
         link_entries(&own, &self.folder, &[credentials, other].concat());
+    }
+
+    pub(crate) async fn prepare_claude(
+        &self,
+        environment: &HashMap<OsString, OsString>,
+    ) -> std::io::Result<()> {
+        if self.variable != "CLAUDE_SECURESTORAGE_CONFIG_DIR" {
+            return Ok(());
+        }
+        let (home, config) = crate::start_session::claude_directories(environment).await?;
+        let dir = config.clone().unwrap_or_else(|| home.join(".claude"));
+        let profile = config.unwrap_or(home).join(".claude.json");
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match profile::share(&self.folder, &dir, &profile) {
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::AlreadyExists
+                        && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                result => return result,
+            }
+        }
     }
 
     /// The account's home, as its agent is given it.
@@ -817,7 +842,7 @@ pub(crate) async fn read_claude_facts(
     account: Option<&AccountEnv>,
     claude: &Path,
 ) -> Option<protocol::ws::AccountFacts> {
-    let mut command = crate::start_session::agent_command(
+    let mut command = crate::start_session::account_command(
         environment,
         account,
         &[
@@ -825,7 +850,8 @@ pub(crate) async fn read_claude_facts(
             std::ffi::OsStr::new("auth"),
             std::ffi::OsStr::new("status"),
         ],
-    );
+    )
+    .await;
     command
         .current_dir(protocol::home_dir())
         .stdin(std::process::Stdio::null())
@@ -855,7 +881,7 @@ pub(crate) async fn read_claude_usage(
     claude: &Path,
     host: &Path,
 ) -> Option<(bool, Option<String>, Vec<protocol::ws::UsageWindow>)> {
-    let mut command = crate::start_session::agent_command(
+    let mut command = crate::start_session::account_command(
         environment,
         account,
         &[
@@ -863,7 +889,8 @@ pub(crate) async fn read_claude_usage(
             std::ffi::OsStr::new("--usage"),
             claude.as_os_str(),
         ],
-    );
+    )
+    .await;
     command
         .current_dir(protocol::home_dir())
         .stdin(std::process::Stdio::null())
@@ -925,7 +952,7 @@ pub(crate) async fn read_facts(
     );
     let mut args = vec![codex.as_os_str(), std::ffi::OsStr::new("app-server")];
     args.extend(codex_store(account));
-    let mut command = crate::start_session::agent_command(environment, account, &args);
+    let mut command = crate::start_session::account_command(environment, account, &args).await;
     command
         .current_dir(protocol::home_dir())
         .stdin(std::process::Stdio::piped())
@@ -1102,7 +1129,8 @@ async fn provider_signed_in(
             let argv: Vec<&std::ffi::OsStr> = std::iter::once(program.as_os_str())
                 .chain(args.iter().map(std::ffi::OsStr::new))
                 .collect();
-            let mut command = crate::start_session::agent_command(environment, Some(home), &argv);
+            let mut command =
+                crate::start_session::account_command(environment, Some(home), &argv).await;
             command
                 .current_dir(protocol::home_dir())
                 .stdin(std::process::Stdio::null())
@@ -1278,11 +1306,12 @@ async fn login_in_slot(
         };
     }
     // In a group of its own, so ending it ends what it started ([`crate::start_session::agent_command`]).
-    let mut login = crate::start_session::agent_command(
+    let mut login = crate::start_session::account_command(
         environment,
         Some(&home),
         &login_args(&account.agent, program, "login"),
-    );
+    )
+    .await;
     login
         .current_dir(protocol::home_dir())
         .stdin(std::process::Stdio::null())
@@ -1709,11 +1738,12 @@ async fn logout_home(
     let program = agents
         .path(agent)
         .ok_or_else(|| anyhow!("{} isn't installed on this computer.", product(agent)))?;
-    let mut logout = crate::start_session::agent_command(
+    let mut logout = crate::start_session::account_command(
         environment,
         Some(home),
         &login_args(agent, program, "logout"),
-    );
+    )
+    .await;
     logout
         .current_dir(protocol::home_dir())
         .stdin(std::process::Stdio::null())

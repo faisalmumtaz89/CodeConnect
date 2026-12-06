@@ -623,3 +623,130 @@ async fn an_interactive_add_ends_when_the_person_cancels_in_terminal() {
     assert!(test.store.accounts().unwrap().is_empty());
     assert!(!folder.exists());
 }
+
+#[tokio::test]
+async fn a_new_default_config_cannot_leave_a_slot_using_the_previous_settings() {
+    let mut t = Login::new();
+    let row = t.store.add_account("claude", "Work").unwrap();
+    let home = AccountEnv::for_account(&t.dir, &row).unwrap().unwrap();
+    for name in ["first", "second"] {
+        let source = t.dir.join(name);
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("settings.json"), name).unwrap();
+        t.env
+            .insert("CLAUDE_CONFIG_DIR".into(), source.into_os_string());
+        home.prepare_claude(&t.env).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.folder().join("settings.json")).unwrap(),
+            name
+        );
+    }
+    let source = t.dir.join("second/.claude.json");
+    std::fs::write(&source, "{}").unwrap();
+    std::os::unix::fs::symlink(&source, home.folder().join(".claude.json")).unwrap();
+    assert!(home.prepare_claude(&t.env).await.is_err());
+    assert_eq!(std::fs::read_to_string(source).unwrap(), "{}");
+}
+
+#[tokio::test]
+async fn settings_created_in_a_slot_before_default_are_kept_when_sharing_starts() {
+    let t = Login::new();
+    let row = t.store.add_account("claude", "Work").unwrap();
+    let home = AccountEnv::for_account(&t.dir, &row).unwrap().unwrap();
+    let entry = home.folder().join("settings.json");
+    std::fs::write(&entry, "earlier slot settings").unwrap();
+    home.prepare_claude(&t.env).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&entry).unwrap(),
+        "earlier slot settings"
+    );
+    let dir = t.dir.join(".claude");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("settings.json"), "shared settings").unwrap();
+    home.prepare_claude(&t.env).await.unwrap();
+    assert_eq!(
+        std::fs::read_link(&entry).unwrap(),
+        dir.join("settings.json")
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.folder().join(".codeconnect-local/settings.json")).unwrap(),
+        "earlier slot settings"
+    );
+}
+
+#[tokio::test]
+async fn named_claude_shares_only_portable_settings_and_project_decisions() {
+    let t = Login::new();
+    let root = &t.dir;
+    let own = root.join(".claude");
+    std::fs::create_dir(&own).unwrap();
+    for file in [
+        "settings.json",
+        "settings.local.json",
+        "CLAUDE.md",
+        "history.jsonl",
+        ".credentials.json",
+    ] {
+        std::fs::write(own.join(file), "fixture").unwrap();
+    }
+    for name in [
+        "agents",
+        "commands",
+        "skills",
+        "plugins",
+        "hooks",
+        "projects",
+        "file-history",
+    ] {
+        std::fs::create_dir(own.join(name)).unwrap();
+    }
+    let row = t.store.add_account("claude", "Work").unwrap();
+    let home = AccountEnv::for_account(root, &row).unwrap().unwrap();
+    let target = home.folder().join(".claude.json");
+    let source = root.join(".claude.json");
+    let settings = serde_json::json!({"oauthAccount":{"accountUuid":"D"},"mcpServers":{"global":{}},"projects":{"/work":{"hasTrustDialogAccepted":true,"mcpServers":{"local":{}},"disabledMcpjsonServers":["x"],"unrelated":42}}});
+    std::fs::write(&source, settings.to_string()).unwrap();
+    std::fs::write(
+        &target,
+        r#"{"oauthAccount":{"accountUuid":"X"},"projects":{"/work":{"visits":7}}}"#,
+    )
+    .unwrap();
+    home.prepare_claude(&t.env).await.unwrap();
+    for name in [
+        "settings.json",
+        "settings.local.json",
+        "CLAUDE.md",
+        "history.jsonl",
+        "agents",
+        "commands",
+        "skills",
+        "plugins",
+        "hooks",
+        "projects",
+        "file-history",
+    ] {
+        assert_eq!(
+            std::fs::read_link(home.folder().join(name)).unwrap(),
+            own.join(name)
+        );
+    }
+    assert!(!home.folder().join(".credentials.json").exists());
+    let read =
+        || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&target).unwrap()).unwrap();
+    let v = read();
+    assert_eq!(v["oauthAccount"]["accountUuid"], "X");
+    assert_eq!(v["mcpServers"], settings["mcpServers"]);
+    assert_eq!(
+        v["projects"]["/work"],
+        serde_json::json!({"visits":7,"mcpServers":{"local":{}},"hasTrustDialogAccepted":true,"disabledMcpjsonServers":["x"]})
+    );
+    let stat = || std::fs::metadata(&target).unwrap();
+    assert_eq!(stat().permissions().mode() & 0o777, 0o600);
+    let modified = stat().modified().unwrap();
+    home.prepare_claude(&t.env).await.unwrap();
+    assert_eq!(stat().modified().unwrap(), modified);
+    std::fs::write(source, "{}").unwrap();
+    home.prepare_claude(&t.env).await.unwrap();
+    assert!(read().get("mcpServers").is_none());
+    assert_eq!(read()["projects"]["/work"], serde_json::json!({"visits":7}));
+}

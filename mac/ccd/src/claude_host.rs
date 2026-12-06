@@ -330,6 +330,12 @@ async fn bring_up(
     };
     // What the log held before this launch, so a failure reads only this launch's words.
     let since = log.metadata().map(|meta| meta.len()).unwrap_or(0);
+    if let Some(account) = run.account {
+        account
+            .prepare_claude(run.environment)
+            .await
+            .map_err(|err| format!("could not prepare the Claude account: {err}"))?;
+    }
     let mut child = crate::start_session::spawn_detached(
         run.environment,
         run.account,

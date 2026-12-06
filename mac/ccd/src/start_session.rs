@@ -2729,7 +2729,7 @@ async fn probe_output(
     account: Option<&crate::accounts::AccountEnv>,
     args: &[&OsStr],
 ) -> Option<std::process::Output> {
-    let mut command = agent_command(environment, account, args);
+    let mut command = account_command(environment, account, args).await;
     command
         .current_dir(home_in(environment))
         .stdin(Stdio::null())
@@ -2916,7 +2916,7 @@ async fn ask(
     if *agent == AgentKind::Codex {
         args.extend(crate::accounts::codex_store(account));
     }
-    let mut command = agent_command(environment, account, &args);
+    let mut command = account_command(environment, account, &args).await;
     command
         .current_dir(home_in(environment))
         .stdin(Stdio::piped())
@@ -3342,6 +3342,56 @@ pub(crate) fn login_shell_command(
         .args(account.map(|account| account.argv()).into_iter().flatten())
         .args(args);
     command
+}
+
+/// Read the same paths a terminal Claude process sees, including startup-file exports.
+pub(crate) async fn claude_directories(
+    env: &HashMap<OsString, OsString>,
+) -> std::io::Result<(PathBuf, Option<PathBuf>)> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut command = agent_command(
+        env,
+        None,
+        &[
+            OsStr::new("/bin/sh"),
+            OsStr::new("-c"),
+            OsStr::new(r#"printf '\0%s\0%s\0' "$HOME" "$CLAUDE_CONFIG_DIR""#),
+        ],
+    );
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let output = agent_output(command, PROBE_TIMEOUT)
+        .await
+        .filter(|v| v.status.success())
+        .ok_or_else(|| std::io::Error::other("could not read the terminal Claude configuration"))?;
+    let mut values = output.stdout.rsplit(|b| *b == 0).skip(1);
+    let mut path = || values.next().map(|v| PathBuf::from(OsStr::from_bytes(v)));
+    let config = path().filter(|p| !p.as_os_str().is_empty());
+    let home = path()
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| std::io::Error::other("missing terminal home"))?;
+    if config.as_ref().is_some_and(|dir| !dir.is_absolute()) {
+        return Err(std::io::Error::other(
+            "Claude config directory must be absolute",
+        ));
+    }
+    Ok((home, config))
+}
+
+pub(crate) async fn account_command(
+    env: &HashMap<OsString, OsString>,
+    account: Option<&crate::accounts::AccountEnv>,
+    args: &[&OsStr],
+) -> tokio::process::Command {
+    if let Some(account) = account {
+        if let Err(err) = account.prepare_claude(env).await {
+            crate::log_error!("could not prepare the Claude account: {err}");
+            return tokio::process::Command::new("/usr/bin/false");
+        }
+    }
+    agent_command(env, account, args)
 }
 
 /// The login shell [`login_shell_command`] runs, and its flags.
