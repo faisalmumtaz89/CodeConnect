@@ -366,7 +366,7 @@ async fn verify_login(
             let credentials = private_json(
                 &home
                     .folder()
-                    .join("antigravity-cli/antigravity-oauth-token"),
+                    .join(protocol::acp::providers::antigravity::OAUTH_TOKEN_FILE),
             )
             .context("Antigravity did not save this account's sign-in.")?;
             let token = field(&credentials["token"], "access_token")

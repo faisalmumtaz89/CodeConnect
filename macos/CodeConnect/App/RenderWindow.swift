@@ -108,7 +108,7 @@
         static var openComputerMenu: String? { UserDefaults.standard.string(forKey: "CC_COMPUTER_ROW_MENU") }
         /// `-CC_LIST_END YES`: the run list opens scrolled to its end.
         static var listAtEnd: Bool { UserDefaults.standard.bool(forKey: "CC_LIST_END") }
-        /// `-CC_CONFIRM endRun|endNote|remove|removeNote|clear|mode|computer|device|batch|batchRun|signOut`: that ask or notice is up at launch,
+        /// `-CC_CONFIRM endRun|endNote|remove|removeNote|clear|mode|computer|device|batch|batchRun`: that ask or notice is up at launch,
         /// about the first run listed, the open run (`-CC_OPEN`), the last computer, or the first device Settings lists.
         static var confirmComputer: String? { UserDefaults.standard.string(forKey: "CC_CONFIRM_COMPUTER") }
         static var confirm: String? { UserDefaults.standard.string(forKey: "CC_CONFIRM") }

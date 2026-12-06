@@ -2851,7 +2851,6 @@ async fn relaunch(
         let reason = format!("This session could not start again ({why}); nothing was sent.");
         return refuse_relaunch(daemon, uid, request_id, &reason).await;
     };
-    let antigravity = kept.agent == AgentKind::ANTIGRAVITY;
     let environment = crate::start_session::phone_environment();
     // The account its agent's starts use now (306 Slice E): a run relaunched, by a message or by a switch, goes on the
     // active one, and records it.
@@ -2871,22 +2870,22 @@ async fn relaunch(
                 return refuse_relaunch(daemon, uid, request_id, not_running).await;
             }
         };
-    // An Antigravity run going on in another home of agy's than its last: its session's files are copied there below.
-    let moving = if antigravity {
-        match agy_homes(daemon, uid, root, account.as_ref()) {
-            Ok(moving) => moving,
-            Err(why) => {
+    let previous =
+        match crate::accounts::AccountEnv::for_session(&daemon.store, root, &kept.agent, uid) {
+            Ok(home) => home,
+            Err(e) => {
+                let why = format!("its account's folder could not be read: {e}");
                 if switching {
                     crate::switch::relaunch_failed(daemon, uid, why.clone()).await;
                 }
-                let reason =
-                    format!("This session could not start again ({why}); nothing was sent.");
-                return refuse_relaunch(daemon, uid, request_id, &reason).await;
+                return refuse_relaunch(daemon, uid, request_id, &why).await;
             }
-        }
-    } else {
-        None
-    };
+        };
+    let moving = account.as_ref().is_some_and(|next| {
+        previous
+            .as_ref()
+            .is_none_or(|old| old.folder() != next.folder())
+    });
     // A move waits for what the old process left in its group, which may still write what the move carries; a run going
     // on where it was starts beside it.
     if let Some(old) = &old {
@@ -2896,7 +2895,7 @@ async fn relaunch(
         );
         if !earlier_boot
             && (liveness(&old.host) != Liveness::Gone
-                || (switching || moving.is_some()) && group_has_members(old.host.pid))
+                || (switching || moving) && group_has_members(old.host.pid))
         {
             return refuse_relaunch(daemon, uid, request_id, STILL_ENDING).await;
         }
@@ -3105,22 +3104,22 @@ async fn relaunch(
         }
     }
     // The relaunch claim holds while the run's transcript moves to its destination.
-    if let Some(sid) = ended.claude_session_id.as_deref() {
-        let moved = if let Some((from, to)) = &moving {
-            crate::accounts::carry_agy_session(from, to, sid).map_err(anyhow::Error::from)
-        } else if kept.agent == AgentKind::Claude {
-            crate::accounts::carry_transcript(
-                &daemon.store,
-                root,
-                &kept.agent,
-                uid,
-                account.as_ref(),
-                sid,
-            )
-            .await
-        } else {
-            Ok(())
-        };
+    if let Some(sid) = ended
+        .claude_session_id
+        .as_deref()
+        .or(kept.resume.as_deref())
+    {
+        let moved = crate::accounts::carry_transcript(
+            previous.as_ref(),
+            account.as_ref(),
+            crate::accounts::Transcript {
+                agent: &kept.agent,
+                id: sid,
+                program: &claude,
+            },
+            &environment,
+        )
+        .await;
         if let Err(err) = moved {
             let why = format!("its conversation could not be moved: {err}");
             if let Err(err) = daemon.db.undo_relaunch(uid.to_string(), old, None).await {
@@ -3461,26 +3460,6 @@ pub(crate) async fn relaunch_for_rewind(
             prior_start,
         }),
     }
-}
-
-/// agy's home on the account the Antigravity run `uid` records and its home on `account`, the one it goes on now, when
-/// the two differ: where its session's files are copied from and to ([`crate::accounts::carry_agy_session`]). The
-/// account it records may have been removed since: its folder, kept for the run, is still its home.
-fn agy_homes(
-    daemon: &Daemon,
-    uid: &str,
-    root: &Path,
-    account: Option<&crate::accounts::AccountEnv>,
-) -> Result<Option<(PathBuf, PathBuf)>, String> {
-    let was =
-        crate::accounts::AccountEnv::for_session(&daemon.store, root, &AgentKind::ANTIGRAVITY, uid)
-            .map_err(|err| format!("its account's folder could not be read: {err:#}"))?;
-    let from = was.as_ref().map(|a| a.folder().to_path_buf());
-    let to = account.map(|a| a.folder().to_path_buf());
-    Ok(match (from, to) {
-        (Some(from), Some(to)) if from != to => Some((from, to)),
-        _ => None,
-    })
 }
 
 /// A relaunch refused before anything was sent: its claim dropped, so a retry is a fresh
@@ -21577,10 +21556,20 @@ mod tests {
             .unwrap();
         store.activate_account(agent.as_str(), &b.id).unwrap();
         let path = home.folder().join(file);
-        let moving = agy_homes(&daemon, uid, &root, Some(&home)).unwrap();
-        if let Some((from, to)) = &moving {
-            crate::accounts::carry_agy_session(from, to, "transcript").unwrap();
-        }
+        let previous =
+            crate::accounts::AccountEnv::for_session(&store, &root, &agent, uid).unwrap();
+        crate::accounts::carry_transcript(
+            previous.as_ref(),
+            Some(&home),
+            crate::accounts::Transcript {
+                agent: &agent,
+                id: "transcript",
+                program: Path::new("agy"),
+            },
+            &HashMap::new(),
+        )
+        .await
+        .unwrap();
         // The released daemon knows the row id alone. This is its set_run_account statement.
         store
             .write()
@@ -21593,10 +21582,20 @@ mod tests {
         drop(daemon);
         drop(store);
         let (store, daemon) = open();
-        let moving = agy_homes(&daemon, uid, &root, Some(&home)).unwrap();
-        if let Some((from, to)) = &moving {
-            crate::accounts::carry_agy_session(from, to, "transcript").unwrap();
-        }
+        let previous =
+            crate::accounts::AccountEnv::for_session(&store, &root, &agent, uid).unwrap();
+        crate::accounts::carry_transcript(
+            previous.as_ref(),
+            Some(&home),
+            crate::accounts::Transcript {
+                agent: &agent,
+                id: "transcript",
+                program: Path::new("agy"),
+            },
+            &HashMap::new(),
+        )
+        .await
+        .unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "turn 1 + turn 2");
         store
             .write()

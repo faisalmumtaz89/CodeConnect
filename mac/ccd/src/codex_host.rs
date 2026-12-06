@@ -3062,13 +3062,22 @@ async fn launch_again(
             return Err(format!("its app-server's group {old} still has a member"));
         }
     }
+    let environment = crate::start_session::phone_environment();
+    let codex = crate::start_session::codex_probe(&environment, daemon.config.codex_bin.as_deref())
+        .await
+        .map_err(|(_, why)| why)?;
+    let previous =
+        crate::accounts::AccountEnv::for_session(&daemon.store, root, &AgentKind::Codex, uid)
+            .map_err(|e| format!("its account could not be read: {e}"))?;
     crate::accounts::carry_transcript(
-        &daemon.store,
-        root,
-        &AgentKind::Codex,
-        uid,
+        previous.as_ref(),
         account,
-        &run.thread,
+        crate::accounts::Transcript {
+            agent: &AgentKind::Codex,
+            id: &run.thread,
+            program: &codex.path,
+        },
+        &environment,
     )
     .await
     .map_err(|e| format!("its conversation could not be moved: {e}"))?;
@@ -3080,10 +3089,6 @@ async fn launch_again(
             Err(err) => return Err(format!("could not remove its {name}: {err}")),
         }
     }
-    let environment = crate::start_session::phone_environment();
-    let codex = crate::start_session::codex_probe(&environment, daemon.config.codex_bin.as_deref())
-        .await
-        .map_err(|(_, why)| why)?;
     let codeconnect = launcher.clone()?;
     let git_bin = daemon.config.git_bin.as_deref();
     let folders = folders(&run.cwd, git_bin).await?;

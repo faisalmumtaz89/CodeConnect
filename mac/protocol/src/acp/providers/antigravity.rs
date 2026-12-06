@@ -15,6 +15,8 @@ use crate::acp::spec::{
 use crate::acp::AcpProvider;
 use crate::host::{Account, InitializeAnswer};
 
+pub const OAUTH_TOKEN_FILE: &str = "antigravity-cli/antigravity-oauth-token";
+
 pub const SPEC: AcpSpec = AcpSpec {
     wire_name: "antigravity",
     display_name: "Antigravity",
@@ -32,6 +34,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     account_env_var: Some("GEMINI_HOME"),
     account_home_flag: Some("--gemini-dir"),
     account_login: &["acp", "--login"],
+    account_credentials: &[OAUTH_TOKEN_FILE],
     account_login_in_terminal: true,
     client_info: None,
     capabilities: AcpCapabilities {

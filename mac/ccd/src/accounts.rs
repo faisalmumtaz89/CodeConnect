@@ -27,9 +27,11 @@ use protocol::agent::AgentKind;
 
 use crate::store::Account;
 
+mod history;
 mod login;
 mod profile;
 pub(crate) mod spread;
+pub(crate) use history::{carry_transcript, Transcript};
 pub(crate) use login::{bind_verified, clean_slots, staged_login};
 
 /// `agent`'s ACP provider when it keeps accounts (`supports_accounts`), its account facts read from its spec.
@@ -332,10 +334,11 @@ impl AccountEnv {
 /// agy's folders that hold a session's own files, under its home: each file or folder there named for the session's id,
 /// alone or before a `.` (`<id>.db`, `<id>.db-wal`, `<id>/`, `<id>.pbtxt`), measured on agy 1.5.15 (2026-11-26): with
 /// them copied into another signed-in home, the session resumes there with its conversation.
+const AGY_CONVERSATIONS: &str = "antigravity-cli/conversations";
 const AGY_SESSION_FOLDERS: [&str; 3] = [
-    "antigravity-cli/conversations",
     "antigravity-cli/brain",
     "antigravity-cli/annotations",
+    AGY_CONVERSATIONS,
 ];
 
 /// The HOME agy's print mode reads an account's folder from: `<folder>/.home`, whose `.gemini` is a link to the folder
@@ -356,124 +359,6 @@ pub(crate) fn agy_print_home(folder: &Path) -> std::io::Result<PathBuf> {
     Ok(home)
 }
 
-/// Carry only the named conversation between CodeConnect account folders on relaunch.
-pub(crate) async fn carry_transcript(
-    store: &crate::store::Store,
-    root: &Path,
-    agent: &AgentKind,
-    uid: &str,
-    next: Option<&AccountEnv>,
-    session: &str,
-) -> anyhow::Result<()> {
-    let Some(next) = next else {
-        return Ok(());
-    };
-    let Some(previous) = AccountEnv::for_session(store, root, agent, uid)? else {
-        return Ok(());
-    };
-    if previous.folder() == next.folder() {
-        return Ok(());
-    }
-    let from = previous.folder;
-    let to = next.folder.clone();
-    let codex = *agent == AgentKind::Codex;
-    let session = session.to_owned();
-    tokio::task::spawn_blocking(move || copy_transcript(&from, &to, codex, &session)).await??;
-    Ok(())
-}
-
-fn copy_transcript(from: &Path, to: &Path, codex: bool, id: &str) -> std::io::Result<()> {
-    use std::io::{self, ErrorKind};
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    if id.is_empty()
-        || id.len() > 128
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
-        return Err(ErrorKind::InvalidInput.into());
-    }
-    let root = if codex { "sessions" } else { "projects" };
-    let start = from.join(root);
-    match start.symlink_metadata() {
-        Ok(m) if m.is_dir() => {}
-        Ok(_) => return Err(ErrorKind::InvalidData.into()),
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    }
-    // Claude uses projects/<project>/<id>.jsonl. Codex uses sessions/YYYY/MM/DD/rollout-…-<id>.jsonl.
-    let mut dirs = vec![start];
-    for width in if codex { &[4, 2, 2][..] } else { &[0][..] } {
-        let mut children = Vec::new();
-        for dir in dirs {
-            for entry in std::fs::read_dir(dir)? {
-                let entry = entry?;
-                if entry.file_type()?.is_dir()
-                    && (*width == 0
-                        || entry.file_name().to_str().is_some_and(|name| {
-                            name.len() == *width && name.bytes().all(|b| b.is_ascii_digit())
-                        }))
-                {
-                    children.push(entry.path());
-                }
-            }
-        }
-        dirs = children;
-    }
-    let name = format!("{id}.jsonl");
-    let suffix = format!("-{name}");
-    for dir in dirs {
-        for entry in std::fs::read_dir(&dir)? {
-            let entry = entry?;
-            let matches = if codex {
-                entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(&suffix))
-            } else {
-                entry.file_name() == name.as_str()
-            };
-            if !matches {
-                continue;
-            }
-            let mut input = std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(entry.path())?;
-            let meta = input.metadata()?;
-            if !meta.is_file() || meta.nlink() != 1 {
-                return Err(ErrorKind::InvalidData.into());
-            }
-            let mut dest = to.to_owned();
-            for component in dir
-                .strip_prefix(from)
-                .map_err(io::Error::other)?
-                .components()
-            {
-                dest.push(component);
-                protocol::fsperm::private_dir(&dest)?;
-            }
-            let temp = dest.join(format!(
-                ".{}.tmp",
-                protocol::uid::new().map_err(io::Error::other)?
-            ));
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&temp)?;
-            let copied = io::copy(&mut input, &mut file)
-                .and_then(|_| std::fs::rename(&temp, dest.join(entry.file_name())));
-            if copied.is_err() {
-                let _ = std::fs::remove_file(&temp);
-            }
-            return copied;
-        }
-    }
-    // An empty, newly started thread may not have a transcript yet.
-    Ok(())
-}
-
 /// Moves agy's session `id` from the home `from` into the home `to`: `to`'s files of that session are removed, then
 /// `from`'s copied in, so the session resumed in `to` is the one it left in `from`. Nothing else in either home is
 /// touched, and `from` keeps its copy. A link is neither followed nor copied. An id that is not one plain name, or a
@@ -485,10 +370,13 @@ pub(crate) fn carry_agy_session(from: &Path, to: &Path, id: &str) -> std::io::Re
             "agy named its session with more than a name",
         ));
     }
-    if !from
-        .join(AGY_SESSION_FOLDERS[0])
-        .join(format!("{id}.db"))
-        .is_file()
+    if !history::real_directory(&from.join("antigravity-cli"))?
+        || !history::real_directory(&from.join(AGY_CONVERSATIONS))?
+        || !from
+            .join(AGY_CONVERSATIONS)
+            .join(format!("{id}.db"))
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
     {
         return Err(std::io::Error::other(
             "agy has no conversation file for it on the account it is on; choose that account again to carry on",
@@ -500,8 +388,11 @@ pub(crate) fn carry_agy_session(from: &Path, to: &Path, id: &str) -> std::io::Re
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
         })
     };
+    protocol::fsperm::private_dir(&to.join("antigravity-cli"))?;
     for folder in AGY_SESSION_FOLDERS {
         let (source, target) = (from.join(folder), to.join(folder));
+        history::real_directory(&source)?;
+        history::real_directory(&target)?;
         if let Ok(entries) = std::fs::read_dir(&target) {
             for entry in entries.flatten().filter(|entry| named(&entry.file_name())) {
                 if entry.file_type()?.is_dir() {
@@ -519,22 +410,23 @@ pub(crate) fn carry_agy_session(from: &Path, to: &Path, id: &str) -> std::io::Re
                 .recursive(true)
                 .mode(0o700)
                 .create(&target)?;
-            copy_tree(&entry.path(), &target.join(entry.file_name()))?;
+            copy_tree(from, to, &Path::new(folder).join(entry.file_name()))?;
         }
     }
     Ok(())
 }
 
 /// `from`, a file or a folder with everything in it, copied to `to`; a link is left out.
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-    let kind = std::fs::symlink_metadata(from)?.file_type();
+fn copy_tree(from: &Path, to: &Path, path: &Path) -> std::io::Result<()> {
+    let source = from.join(path);
+    let kind = std::fs::symlink_metadata(&source)?.file_type();
     if kind.is_dir() {
-        std::fs::DirBuilder::new().mode(0o700).create(to)?;
-        for entry in std::fs::read_dir(from)?.flatten() {
-            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        protocol::fsperm::private_dir(&to.join(path))?;
+        for entry in std::fs::read_dir(source)? {
+            copy_tree(from, to, &path.join(entry?.file_name()))?;
         }
     } else if kind.is_file() {
-        std::fs::copy(from, to)?;
+        history::copy_transcript_file(from, to, path)?;
     }
     Ok(())
 }
@@ -1566,6 +1458,33 @@ async fn logout_home(
         return protocol::copilot::remove(home.row_and_slot().1)
             .context("CodeConnect could not remove the Copilot token.");
     }
+    let program = agents.path(agent).filter(|path| path.is_file());
+    let files = match agent {
+        "codex" if program.is_none() => Some(&["auth.json"][..]),
+        "antigravity" if program.is_some() => None,
+        _ => account_spec(agent)
+            .filter(|spec| program.is_none() || spec.account_logout.is_empty())
+            .map(|spec| spec.account_credentials),
+    };
+    if let Some(files) = files {
+        for name in files {
+            match remove_credential(&protocol::root_dir(), agent, home.row_and_slot().1, name) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(e)
+                        .context("CodeConnect couldn't clear the account's files. Try again.")
+                }
+            }
+        }
+        ensure!(
+            files
+                .iter()
+                .all(|name| missing_file(&home.folder().join(name))),
+            "CodeConnect couldn't clear the account's files. Try again."
+        );
+        return Ok(());
+    }
     if agent == "antigravity" {
         let agy = agents.agy.context("Antigravity is not installed.")?;
         let mut signing = crate::start_session::Agy::start(environment, agy, home)
@@ -1595,31 +1514,11 @@ async fn logout_home(
         );
         return Ok(());
     }
-    if let Some(spec) = account_spec(agent).filter(|s| s.account_logout.is_empty()) {
-        for name in spec.account_credentials {
-            if let Err(err) =
-                remove_credential(&protocol::root_dir(), agent, home.row_and_slot().1, name)
-            {
-                if err.kind() != std::io::ErrorKind::NotFound {
-                    return Err(err)
-                        .context("CodeConnect couldn't clear the account's files. Try again.");
-                }
-            }
-        }
-        ensure!(
-            spec.account_credentials
-                .iter()
-                .all(|name| missing_file(&home.folder().join(name))),
-            "CodeConnect couldn't clear the account's files. Try again."
-        );
-        return Ok(());
-    }
     if agent == "codex" && missing_file(&home.folder().join("auth.json")) {
         return Ok(());
     }
-    let program = agents
-        .path(agent)
-        .ok_or_else(|| anyhow!("{} isn't installed on this computer.", product(agent)))?;
+    let program =
+        program.ok_or_else(|| anyhow!("{} isn't installed on this computer.", product(agent)))?;
     let mut logout = crate::start_session::account_command(
         environment,
         Some(home),
