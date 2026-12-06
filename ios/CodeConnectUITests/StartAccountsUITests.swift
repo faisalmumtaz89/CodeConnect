@@ -33,9 +33,14 @@ final class StartAccountsUITests: XCTestCase {
         XCTAssertTrue(claude.label.contains("Add Account"))
         capture("iphone-zero")
         tap(claude)
-        XCTAssertTrue(app.descendants(matching: .any)["accounts.add.name"].firstMatch.waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons["accounts.add.submit"].isEnabled)
+        XCTAssertTrue(app.buttons["accounts.add.cancel"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.textFields["accounts.add.name"].exists)
+        let problem = app.staticTexts["accounts.login.problem"]
+        XCTAssertTrue(problem.waitForExistence(timeout: 10))
+        XCTAssertEqual(problem.label, "Update CodeConnect to add accounts.")
         XCTAssertFalse(app.buttons["start-go"].exists)
+        tap(app.buttons["accounts.add.cancel"])
+        XCTAssertTrue(claude.waitForExistence(timeout: 10))
     }
 
     func testCopilotAsksForItsTokenBeforeAddingAnAccount() {
@@ -45,6 +50,15 @@ final class StartAccountsUITests: XCTestCase {
         XCTAssertTrue(app.secureTextFields.firstMatch.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["accounts.add.submit"].isEnabled)
         capture("iphone-copilot-add")
+        let token = app.secureTextFields["accounts.add.token"]
+        token.tap()
+        token.typeText("example")
+        tap(app.buttons["accounts.add.submit"])
+        let problem = app.staticTexts["accounts.login.problem"]
+        XCTAssertTrue(problem.waitForExistence(timeout: 10))
+        XCTAssertEqual(problem.label, "Update CodeConnect to add accounts.")
+        XCTAssertTrue(token.exists)
+        XCTAssertFalse(app.buttons["accounts.add.submit"].isEnabled)
     }
 
     func testCopilotReconnectKeepsItsNameAndAsksForAFreshToken() {
@@ -66,6 +80,9 @@ final class StartAccountsUITests: XCTestCase {
         XCTAssertFalse(row.label.contains("Active account"))
         XCTAssertFalse(app.buttons["start-go"].exists)
         capture("iphone-reconnect")
+        tap(row)
+        tap(app.buttons["accounts.add.cancel"])
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.press(forDuration: 0.8)
         tap(app.buttons["Remove account"])
         let message = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'This removes Personal'")).firstMatch

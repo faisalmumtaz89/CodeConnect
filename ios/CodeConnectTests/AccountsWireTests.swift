@@ -127,8 +127,8 @@ final class AccountsWireTests: XCTestCase {
 
     private func requestID(_ message: ClientMessage?) -> String? {
         switch message {
-        case .listAccounts(let id)?, .addAccount(let id, _, _, _)?, .activateAccount(let id, _, _)?,
-            .signInAccount(let id, _, _)?, .removeAccount(let id, _)?:
+        case .listAccounts(let id)?, .addAccount(let id, _, _, _, _, _)?, .activateAccount(let id, _, _)?,
+            .signInAccount(let id, _, _, _, _)?, .removeAccount(let id, _)?:
             id
         default: nil
         }
@@ -533,7 +533,7 @@ final class AccountsWireTests: XCTestCase {
         let (model, sent) = try model()
         async let added = model.addAccount(agent: .codex, label: "Work")
         await waitUntil({ sent.sent.count == 1 }, "the add to be sent")
-        guard case .addAccount(let id, "codex", "Work", nil)? = sent.sent.last else { return XCTFail("missing Add Account") }
+        guard case .addAccount(let id, "codex", "Work", nil, false, nil)? = sent.sent.last else { return XCTFail("missing Add Account") }
         XCTAssertEqual(try encoded(try XCTUnwrap(sent.sent.last)).objectValue?["label"], .string("Work"))
         model.connection.injectForTesting(.accounts(requestID: id, book: try book("add_codex_work")))
         let accepted = await added

@@ -140,12 +140,12 @@ import Vision
         page.reflectScrolledClipView(page.contentView)
         host.layoutSubtreeIfNeeded()
         model.connection.simulateCapabilitiesForTesting(Capabilities(canApproveReliably: true, sendText: true),
-                                                        minor: Wire.accountSettingsMinor)
+                                                        minor: Wire.accountLoginMinor)
         var removed: String?
         var reconnected: String?
         model.connection.sendStub = { message in
             if case .removeAccount(_, let id) = message { removed = id }
-            if case .signInAccount(_, let id, nil) = message { reconnected = id }
+            if case .signInAccount(_, let id, nil, true, nil) = message { reconnected = id }
             throw ConnectionError.notConnected
         }
         let changed = "settings.accounts.claude.changed"
@@ -153,6 +153,10 @@ import Vision
                      "A changed sign-in must offer Sign in again on its row.")
         try? await Task.sleep(for: .milliseconds(100))
         host.layoutSubtreeIfNeeded()
+        if let sheet = window.attachedSheet {
+            precondition(press(sheet, "accounts.add.cancel"), "The sign-in sheet must offer Cancel.")
+            try await Task.sleep(for: .milliseconds(200))
+        }
         precondition(press(host, changed + ".more") || press(window, changed + ".more"),
                      "Reconnecting must select the changed account.")
         precondition(reconnected == "changed", "Sign in again must reconnect the row that was pressed.")
@@ -173,9 +177,51 @@ import Vision
         precondition(press(host, "settings.accounts.remove.confirm") || press(window, "settings.accounts.remove.confirm"))
         try await Task.sleep(for: .milliseconds(100))
         precondition(removed == "work-codex")
+        let pageURL = URL(string: "https://example.test/sign-in")!
+        var opened = [URL]()
+        var loginID: String?
+        var submitted: String?
+        var committed: AgentAccount?
+        model.connection.sendStub = { message in
+            switch message {
+            case .addAccount(let id, "qwen-code", "", nil, true, nil): loginID = id
+            case .submitAccountLoginCode(let id, let code) where id == loginID: submitted = code
+            default: break
+            }
+        }
+        let sheetHost = NSHostingView(rootView: AddAccountSheet(model: model, agent: .qwenCode) { committed = $0 }
+            .environment(\.openURL, OpenURLAction { url in opened.append(url); return .handled }))
+        window.contentView = sheetHost
+        try await Task.sleep(for: .milliseconds(100))
+        guard let loginID else { fatalError("A browser add must start when the sheet appears.") }
+        model.connection.injectForTesting(.accountLoginStarted(requestID: loginID, link: pageURL, needsCode: true,
+                                                             hint: "Paste the code.", userCode: nil))
+        try await Task.sleep(for: .milliseconds(100))
+        sheetHost.layoutSubtreeIfNeeded()
+        precondition(opened.isEmpty && press(sheetHost, "accounts.login.open"))
+        precondition(opened == [pageURL], "The user's button must open the supplied page on this Mac.")
+        let fields = descendants(sheetHost).compactMap { $0 as? NSTextField }.filter(\.isEditable)
+        precondition(fields.count == 1)
+        let field = fields[0]
+        field.stringValue = "example"
+        field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(press(sheetHost, "accounts.add.submit"))
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(submitted == "example" && committed == nil)
+        let row = try JSONDecoder().decode(AgentAccount.self, from: Data(
+            #"{"id":"verified","agent":"qwen-code","label":"","email":"person@example.test","signed_in":true}"#.utf8))
+        let reply = AccountBook(accounts: [row], active: [], signedInAccountID: row.id)
+        model.connection.injectForTesting(.accounts(requestID: nil, book: reply))
+        try await Task.sleep(for: .milliseconds(50))
+        precondition(committed == nil)
+        model.connection.injectForTesting(.accounts(requestID: loginID, book: reply))
+        try await Task.sleep(for: .milliseconds(50))
+        precondition(committed == row && !window.isVisible)
+        print("The browser button, paste field and correlated email completed in the hidden window.")
         print("Removing the last Codex account required confirmation and sent only its ID.")
         precondition(!window.isVisible)
-        print("The inline button sent SignInAccount for the changed row.")
+        print("The sign-in sheet requested the changed account.")
         print("Work's secondary click and inspector menu both expose Move up, Move down (disabled), and Remove account.")
     }
 }

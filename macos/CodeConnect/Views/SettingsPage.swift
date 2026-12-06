@@ -900,7 +900,7 @@ struct AccountInspectorPage: View {
     let model: AppModel
     let book: AccountBook
     @State private var selection: String?
-    @State private var renewingToken: AgentAccount?
+    @State private var reconnecting: AgentAccount?
 
     private var agents: [StartAgent] {
         [.claude, .codex, .antigravity, .grok, .hermes, .omp, .opencode, .qwenCode, .copilot]
@@ -970,8 +970,10 @@ struct AccountInspectorPage: View {
             }
         }
         .padding(.vertical, 1)
-        .sheet(item: $renewingToken) { row in
-            AddAccountSheet(model: model, agent: .copilot, reconnecting: row)
+        .sheet(item: $reconnecting) { row in
+            if let agent = StartAgent(rawValue: row.agent) {
+                AddAccountSheet(model: model, agent: agent, reconnecting: row)
+            }
         }
     }
 
@@ -1012,8 +1014,7 @@ struct AccountInspectorPage: View {
                     if row.needsSignIn {
                         Button {
                             select(row)
-                            if agent == .copilot { renewingToken = row }
-                            else { Task { await model.signInAccount(accountID: row.id) } }
+                            reconnecting = row
                         } label: { Text("Sign in again").accountAction() }
                         .buttonStyle(.hover(radius: Theme.size(7), id: row.settingsID + ".reconnect"))
                         .disabled(model.accountsBusy || row.signingIn)

@@ -283,12 +283,12 @@ extension RenderCatalog {
             try driver.requireExists(driver.text(containing: "Codex isn’t installed on", in: app), "the computer's reason")
         },
         RenderScenario(
-            name: "start2-c3-add-account", purpose: "steps: add an account for an empty provider",
+            name: "start2-c3-add-account", purpose: "steps: the sign-in sheet on an older computer",
             arguments: args(book: #"{"type":"accounts","accounts":[],"active":[]}"#)
         ) { app, driver in
             try toAgents(app, driver)
             try tap(app, "start-agent-claude", driver)
-            try driver.requireExists(driver.text(containing: "Account name", in: app), "the account name field")
+            try driver.requireExists(app.staticTexts["accounts.login.problem"], "the computer update message")
         },
         RenderScenario(
             name: "start2-c4-hermes", purpose: "steps: the agent, Hermes warned as running commands unasked",

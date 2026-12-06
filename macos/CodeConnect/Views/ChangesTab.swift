@@ -470,8 +470,7 @@ private struct PullRequestRow: View {
                         .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
                         .overlay(alignment: .trailing) { CopyButton(text: "gh auth login", id: "changes.createPR.copy") }
                     HStack(spacing: Theme.size(4)) {
-                        Text(TerminalFoot.shown(row: row, model: model)
-                            ? "Sign in using the Terminal below, then" : "After signing in on the session’s computer,")
+                        Text("After signing in on the session’s computer,")
                             .foregroundStyle(Theme.text3)
                         Button { model.loadRunGit(key: row.id) } label: {
                             Text(ChangesWords.checkAgain.titleStyle).underline().foregroundStyle(Theme.text2)

@@ -47,11 +47,9 @@ struct StartAccounts: View {
         let reconnect = row.signedOut || row.reconnectRequired
         return HStack(spacing: 0) {
             Button {
-                if reconnect, agent == .copilot { signIn(row); return }
+                if reconnect { signIn(row); return }
                 Task {
-                    if reconnect {
-                        await model.signInAccount(accountID: row.id)
-                    } else if active {
+                    if active {
                         selected()
                     } else if await model.activateAccount(agent: agent, accountID: row.id) {
                         selected()
@@ -92,76 +90,5 @@ struct StartAccounts: View {
             Button(role: .destructive) { removing = row } label: { Label("Remove account", systemImage: "trash") }
         }
         .disabled(model.accountsBusy)
-    }
-}
-
-struct AccountSignInForm: View {
-    let model: AppModel
-    let agent: StartAgent
-    let row: AgentAccount?
-    let added: () -> Void
-    @State private var label = ""
-    @State private var token = ""
-    @State private var waiting = false
-    @State private var problem: String?
-
-    private var name: String { label.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var ready: Bool {
-        (row != nil || (!name.isEmpty && name.unicodeScalars.count <= 64)) && (agent != .copilot || !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-    }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: CC.space.md) {
-                if row == nil {
-                    CCField(label: "Account name", text: $label, placeholder: "Account name")
-                        .accessibilityIdentifier("accounts.add.name")
-                }
-                if agent == .copilot {
-                    CCField(label: "GitHub token with Copilot access", text: $token, placeholder: "GitHub token",
-                            isSecure: true, autocapitalization: .never, disableAutocorrection: true)
-                        .accessibilityIdentifier("accounts.add.token")
-                }
-                if waiting {
-                    HStack {
-                        ProgressView()
-                        if agent == .qwenCode {
-                            Text("Type `/auth` in the Qwen session that just opened.")
-                        } else {
-                            Text("Signing in")
-                        }
-                    }.ccType(CC.type.footnote)
-                }
-                if let problem { Text(problem).ccType(CC.type.footnote).foregroundStyle(CC.color.danger) }
-            }
-            .padding(CC.space.md).disabled(waiting)
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            CCActionBar {
-                CCButton(row == nil ? "Add Account" : "Sign in again", size: .lg, fullWidth: true) {
-                    let credential = agent == .copilot ? token.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-                    token = ""
-                    waiting = true
-                    problem = nil
-                    Task {
-                        let ok: Bool
-                        if let row {
-                            ok = await model.signInAccount(accountID: row.id, token: credential)
-                        } else {
-                            ok = await model.addAccount(agent: agent, label: name, token: credential)
-                        }
-                        waiting = false
-                        if ok {
-                            model.listProjects()
-                            added()
-                        } else {
-                            problem = model.accountsProblem
-                        }
-                    }
-                }
-                .disabled(!ready || waiting || model.accountsBusy)
-                .accessibilityIdentifier("accounts.add.submit")
-            }
-        }
     }
 }

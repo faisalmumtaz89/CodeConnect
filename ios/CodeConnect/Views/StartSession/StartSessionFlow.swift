@@ -36,13 +36,20 @@ struct StartStepsSheet: View {
     /// back retraces the way in; nil is the home folder, which the computer
     /// names.
     enum Screen: Hashable {
-        case computer, folder, browse(String?), agent, account, signIn(AgentAccount?), branch, newWorktree, start, model, trust
+        case computer, folder, browse(String?), agent, account, branch, newWorktree, start, model, trust
     }
 
     @State private var trail: [Screen] = [.computer]
     @State private var query = ""
     @State private var project: StartProject?
     @State private var agent: StartAgent?
+    private struct SignInTarget: Identifiable {
+        let agent: StartAgent
+        let row: AgentAccount?
+        var id: String { row?.id ?? agent.rawValue }
+    }
+
+    @State private var signInTarget: SignInTarget?
     /// The model chosen on the Model step, as the start names it; nil until
     /// one is chosen, which is the agent's Default (`pick`).
     @State private var modelValue: String?
@@ -144,6 +151,13 @@ struct StartStepsSheet: View {
                 CCSheetChrome(title, subtitle: subtitle, onClose: onClose) { content.id(screen) }
             }
         }
+        .sheet(item: $signInTarget) { target in
+            if let computer {
+                AddAccountSheet(model: computer, agent: target.agent, reconnecting: target.row) { _ in
+                    if screen == .agent { go(.account) }
+                }
+            }
+        }
         .onAppear { for context in contexts { context.load() } }
         .task(id: chosen?.id) { await computer?.loadAccounts() }
     }
@@ -158,7 +172,6 @@ struct StartStepsSheet: View {
             return shown == "/" ? "/" : String(shown.split(separator: "/").last ?? "")
         case .agent: return "Which agent?"
         case .account: return "Account for new sessions"
-        case .signIn(let row): return row == nil ? "Add Account" : "Sign in again"
         case .branch: return StartWords.whichBranch
         case .newWorktree: return StartWords.newWorktree
         case .start: return "Ready to start"
@@ -174,7 +187,6 @@ struct StartStepsSheet: View {
         case .computer, .start: return nil
         case .folder, .browse, .trust: return chosen?.machineName
         case .account: return agent?.displayName
-        case .signIn(let row): return row?.displayName ?? agent?.displayName
         case .agent, .branch, .newWorktree, .model: return project?.name
         }
     }
@@ -189,16 +201,8 @@ struct StartStepsSheet: View {
         case .agent: agentStep
         case .account:
             if let computer, let agent {
-                StartAccounts(model: computer, agent: agent, signIn: { go(.signIn($0)) }) {
+                StartAccounts(model: computer, agent: agent, signIn: { signInTarget = SignInTarget(agent: agent, row: $0) }) {
                     if trail.contains(.start) { revisit(.start) } else { go(branchAhead ? .branch : .start) }
-                }
-            }
-        case .signIn(let row):
-            if let computer, let agent {
-                AccountSignInForm(model: computer, agent: agent, row: row) {
-                    guard screen == .signIn(row) else { return }
-                    withAnimation(CC.motion.medium) { _ = trail.popLast() }
-                    if screen == .agent { go(.account) }
                 }
             }
         case .branch: branchStep
@@ -469,7 +473,7 @@ struct StartStepsSheet: View {
                         Button {
                             if agent != candidate { modelValue = nil }
                             agent = candidate
-                            if empty { go(.signIn(nil)) }
+                            if empty { signInTarget = SignInTarget(agent: candidate, row: nil) }
                             else if canStart(candidate) { go(branchAhead ? .branch : .start) }
                             else { go(.account) }
                         } label: {
