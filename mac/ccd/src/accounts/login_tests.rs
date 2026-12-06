@@ -892,8 +892,8 @@ fn agy_usage_refuses_a_home_pointing_outside_the_slot() {
     assert!(agy_print_home(&folder).is_err());
 }
 
-#[test]
-fn only_the_requested_conversation_follows_an_account_switch() {
+#[tokio::test]
+async fn only_the_requested_conversation_follows_an_account_switch() {
     let t = Login::new();
     for (codex, dir, name) in [
         (true, "sessions/2026/12/06", "rollout-stamp-thread.jsonl"),
@@ -904,33 +904,45 @@ fn only_the_requested_conversation_follows_an_account_switch() {
         } else {
             AgentKind::Claude
         };
-        let from = t.dir.join(if codex { "cx-a" } else { "cl-a" });
-        let to = t.dir.join(if codex { "cx-b" } else { "cl-b" });
-        let source = from.join(dir);
+        let slot = |name| {
+            let row = t.store.add_account(agent.as_str(), name).unwrap();
+            AccountEnv::for_account(&t.dir, &row).unwrap().unwrap()
+        };
+        let from = slot("A");
+        let to = slot("B");
+        let transfer = || {
+            carry_transcript(
+                Some(&from),
+                Some(&to),
+                Transcript {
+                    agent: &agent,
+                    id: "thread",
+                    program: &t.claude,
+                },
+                &t.env,
+            )
+        };
+        let source = from.folder().join(dir);
         std::fs::create_dir_all(&source).unwrap();
-        std::fs::create_dir_all(&to).unwrap();
         std::fs::write(source.join(name), b"first message").unwrap();
         std::fs::write(source.join("other.jsonl"), b"other conversation").unwrap();
-        history::copy_transcript(&from, &to, &agent, "thread", &Path::new(dir).join(name)).unwrap();
+        transfer().await.unwrap();
         assert_eq!(
-            std::fs::read(to.join(dir).join(name)).unwrap(),
+            std::fs::read(to.folder().join(dir).join(name)).unwrap(),
             b"first message"
         );
-        assert!(!to.join(dir).join("other.jsonl").exists());
+        assert!(!to.folder().join(dir).join("other.jsonl").exists());
         std::fs::write(source.join(name), b"latest message").unwrap();
-        history::copy_transcript(&from, &to, &agent, "thread", &Path::new(dir).join(name)).unwrap();
+        transfer().await.unwrap();
         assert_eq!(
-            std::fs::read(to.join(dir).join(name)).unwrap(),
+            std::fs::read(to.folder().join(dir).join(name)).unwrap(),
             b"latest message"
         );
         std::fs::remove_file(source.join(name)).unwrap();
         std::os::unix::fs::symlink(source.join("other.jsonl"), source.join(name)).unwrap();
-        assert!(
-            history::copy_transcript(&from, &to, &agent, "thread", &Path::new(dir).join(name))
-                .is_err()
-        );
+        assert!(transfer().await.is_err());
         assert_eq!(
-            std::fs::read(to.join(dir).join(name)).unwrap(),
+            std::fs::read(to.folder().join(dir).join(name)).unwrap(),
             b"latest message"
         );
     }

@@ -144,10 +144,6 @@ fn transcript_path(home: &Path, agent: &AgentKind, id: &str) -> std::io::Result<
         if !real_directory(&home.join("opencode"))? || missing_file(&home.join(&file)) {
             return Ok(None);
         }
-        let meta = home.join(&file).symlink_metadata()?;
-        if !meta.is_file() {
-            return Err(ErrorKind::InvalidData.into());
-        }
         let db = Connection::open_with_flags(
             home.canonicalize()?.join(&file),
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -239,7 +235,7 @@ pub(super) fn real_directory(path: &Path) -> std::io::Result<bool> {
     }
 }
 
-pub(super) fn copy_transcript(
+fn copy_transcript(
     from: &Path,
     to: &Path,
     agent: &AgentKind,
@@ -271,7 +267,7 @@ pub(super) fn copy_transcript(
 }
 
 pub(super) fn copy_transcript_file(from: &Path, to: &Path, path: &Path) -> std::io::Result<()> {
-    use std::io::{self, ErrorKind};
+    use std::io::ErrorKind;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let mut input = std::fs::OpenOptions::new()
         .read(true)
