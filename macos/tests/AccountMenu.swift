@@ -24,7 +24,7 @@ import Vision
         let window = NSWindow(contentRect: narrow, styleMask: .borderless, backing: .buffered, defer: true)
         func view(in rect: NSRect) -> some View {
             AccountInspectorPage(model: model, book: book)
-                .confirmationHost().environment(menu).frame(width: rect.width, height: rect.height)
+                .mainCard().confirmationHost().environment(menu).frame(width: rect.width, height: rect.height)
         }
         let host = NSHostingView(rootView: view(in: narrow))
         window.contentView = host
@@ -100,8 +100,8 @@ import Vision
         let scrolls = descendants(host).compactMap { $0 as? NSScrollView }
         guard scrolls.count == 1, let page = scrolls.first, let document = page.documentView,
               let bar = page.verticalScroller, bar.bounds.width > 0,
-              bar.convert(bar.bounds, to: host).maxX == host.bounds.maxX else {
-            print("Expected one Accounts scroller at the right edge, found \(scrolls.count) scroll views")
+              bar.convert(bar.bounds, to: host).maxX == host.bounds.maxX - Theme.mainCardInset else {
+            print("Expected one Accounts scroller at the card’s right edge, found \(scrolls.count) scroll views")
             exit(EXIT_FAILURE)
         }
         let bottom = document.bounds.height - page.contentView.bounds.height
@@ -114,7 +114,7 @@ import Vision
             try? await Task.sleep(for: .milliseconds(100))
             host.layoutSubtreeIfNeeded()
             precondition(press(host, key + ".more") || press(window, key + ".more"), "Work inspector menu must open")
-            let expected = max(anchor.midY - page.contentView.bounds.minY, visibleTop + Theme.size(36))
+            let expected = max(anchor.midY - page.contentView.bounds.minY, visibleTop + Theme.size(10 + 36))
             if let shown = menu.shown, abs(shown.rect.midY - expected) > 0.5 {
                 failures.append("Menu center at \(shown.rect.midY), expected \(expected) after scrolling \(offset) pt")
             }

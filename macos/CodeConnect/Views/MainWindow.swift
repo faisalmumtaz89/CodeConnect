@@ -140,6 +140,7 @@ struct MainWindow: View {
                             }
                         }
                     )
+                    .mainCard()
                 }
                 .background(Theme.window)
             }

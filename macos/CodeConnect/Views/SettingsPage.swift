@@ -164,7 +164,6 @@ struct SettingsPage: View {
                 onNavigate: onNavigate
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .mainCard()
         } else if section == .accounts {
             AccountSettings()
         } else {
@@ -177,7 +176,6 @@ struct SettingsPage: View {
                 case .accounts: EmptyView()
                 }
             }
-            .mainCard()
         }
     }
 }
@@ -819,7 +817,7 @@ private struct AccountSettings: View {
             if let model, keeps, model.supportsAccountSettings, let book = model.accountBook {
                 AccountInspectorPage(model: model, book: book)
             } else {
-                ScrollView { legacy }.mainCard()
+                ScrollView { legacy }
             }
         }
         // Asked again when the link comes back, so a refusal from before is gone once it asks.
@@ -1414,13 +1412,12 @@ struct AccountInspectorPage: View {
 
     var body: some View {
         GeometryReader { size in
-            let pageWidth = size.size.width - 2 * Theme.mainCardInset
-            let narrow = pageWidth < Theme.size(690)
-            let width = min(pageWidth - Theme.size(64), Theme.size(900))
+            let narrow = size.size.width < Theme.size(690)
+            let width = min(size.size.width - Theme.size(64), Theme.size(900))
             let gap = Theme.size(22)
             let layout = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.size(16))) :
                 AnyLayout(HStackLayout(alignment: .top, spacing: gap))
-            let bottom = Theme.size(10)
+            let inset = Theme.size(10)
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.size(26)) {
                     VStack(alignment: .leading, spacing: Theme.size(7)) {
@@ -1447,19 +1444,18 @@ struct AccountInspectorPage: View {
                                 .visualEffect { inspector, proxy in
                                     let visible = proxy.bounds(of: .scrollView) ?? .zero
                                     // A tall inspector travels with the list until its last control fits.
-                                    let top = visible.minY + min(0, visible.height - proxy.size.height - bottom)
+                                    let top = visible.minY + min(inset, visible.height - proxy.size.height - inset)
                                     return inspector.offset(y: narrow ? 0 : max(0, top))
                                 }
                         }
                     }
                 }
                 .foregroundStyle(Theme.text).frame(maxWidth: Theme.size(900), alignment: .leading)
-                .padding(.horizontal, Theme.size(32) + Theme.mainCardInset).padding(.top, Theme.size(64)).padding(.bottom, bottom)
+                .padding(.horizontal, Theme.size(32)).padding(.top, Theme.size(64)).padding(.bottom, inset)
                 .frame(maxWidth: .infinity)
             }
         }
-        .padding(.vertical, Theme.mainCardInset)
-        .background { Color.clear.mainCard() }
+        .padding(.vertical, 1)
     }
 
     private func group(_ agent: StartAgent) -> some View {
