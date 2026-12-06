@@ -269,7 +269,7 @@ extension Event {
     var switchedToLabel: String? { payload["switched_to"]?["label"]?.stringValue }
     /// A run's end the person asked for (End Session, Archive): the daemon says so (`ended_by`, minor 69).
     var endedByPerson: Bool { kind == .sessionEnd && payload["ended_by"]?.stringValue == "person" }
-    /// The id of that account (nil: the agent's Default), for the name this app's account book knows it by.
+    /// The destination account ID on a switch event.
     var switchedToID: String? { payload["switched_to"]?["account_id"]?.stringValue }
     var lastAssistantMessage: String? { payload["last_assistant_message"]?.stringValue }
 

@@ -6,7 +6,7 @@
         "facts": {
           "email": "same@example.test",
           "plan": "plus",
-          "read_at": "2026-11-22T20:43:28.243Z",
+          "read_at": "2026-12-06T15:21:19.035Z",
           "windows": [
             {
               "resets_at": 1800000000,
@@ -15,16 +15,15 @@
             }
           ]
         },
-        "id": "01M82FZRDH6Y8FMF274QGZ64CJ",
-        "label": "A",
-        "same_as_another": true
+        "id": "01M95Z3Y45WCGPZDBM9DBRVDTA",
+        "label": "A"
       },
       {
         "agent": "codex",
         "facts": {
           "email": "same@example.test",
           "plan": "plus",
-          "read_at": "2026-11-22T20:43:28.260Z",
+          "read_at": "2026-12-06T15:21:19.054Z",
           "windows": [
             {
               "resets_at": 1800000000,
@@ -33,29 +32,11 @@
             }
           ]
         },
-        "id": "01M82FZRK3J7NV6QFE5Z7K31MM",
-        "label": "B",
-        "same_as_another": true
+        "id": "01M95Z3YD9CXZ7X2G2WMAWTXA0",
+        "label": "B"
       }
     ],
     "active": [],
-    "defaults": [
-      {
-        "agent": "codex",
-        "facts": {
-          "email": "default@example.test",
-          "plan": "plus",
-          "read_at": "2026-11-22T20:43:28.226Z",
-          "windows": [
-            {
-              "resets_at": 1800000000,
-              "used_percent": 42,
-              "window_minutes": 300
-            }
-          ]
-        }
-      }
-    ],
     "type": "accounts"
   }
 ]

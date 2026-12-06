@@ -1607,10 +1607,6 @@ enum Fixtures {
             }
         }
 
-        /// `-CC_FIXTURE_USAGE YES|limits`, on whichever fixture is active: every run names its own agent's Default
-        /// account, so the limits `-CC_ACCOUNTS_WIRE`'s `defaults` give that agent are its; with `YES` each run also
-        /// reports its context once, after its last event ("390k / 1M"), its listing's `last_seq` raised to match.
-        /// `-CC_FIXTURE_LIMIT <which>` (a `LimitKind`'s wire name): the run `-CC_OPEN` names stopped at that limit.
         /// `-CC_FIXTURE_FAILED <failed>`: the run `-CC_OPEN` names ends a last turn that failed (run state 04): after
         /// its events, a `turn_complete` carrying `<failed>` as ccd files it (`{"status":529,"message":"…"}`), its
         /// listing's `last_seq` raised to match.
@@ -1646,7 +1642,8 @@ enum Fixtures {
             return end.map { raised + [$0] } ?? frames
         }
 
-        static func withUsage(_ frames: [ServerMessage], context: Bool, now: Date = Fixtures.now) -> [ServerMessage] {
+        /// Fixture sessions take the selected account for their provider from the supplied account book.
+        static func withUsage(_ frames: [ServerMessage], book: AccountBook?, context: Bool, now: Date = Fixtures.now) -> [ServerMessage] {
             var next: [String: UInt64] = [:]
             for frame in frames {
                 switch frame {
@@ -1662,7 +1659,12 @@ enum Fixtures {
                 return .sessions(runs.map { run in
                     var object = (try? JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(run)))?
                         .objectValue ?? [:]
-                    object["account"] = .object(["id": .null, "label": .string("Default")])
+                    if let book, let agent = StartAgent(rawValue: run.agent.rawValue),
+                       let id = book.activeID(for: agent), let row = book.accounts(for: agent).first(where: { $0.id == id }) {
+                        object["account"] = .object(["id": .string(row.id), "label": .string(row.label)])
+                    } else {
+                        object.removeValue(forKey: "account")
+                    }
                     if let which = UserDefaults.standard.string(forKey: "CC_FIXTURE_LIMIT"),
                         run.sessionKey == UserDefaults.standard.string(forKey: "CC_OPEN")
                     {

@@ -4320,14 +4320,9 @@ impl Daemon {
                 fact.value = id.clone();
             }
             session.model_label = model_labels.remove(&session.session_uid);
-            // The account its process runs on: Default, or an account still kept; one since removed is not known.
             session.account = match accounts.get(&session.session_uid) {
-                Some(None) => Some(protocol::event::RunAccount {
-                    id: None,
-                    label: "Default".to_string(),
-                }),
                 Some(Some((id, Some(label)))) => Some(protocol::event::RunAccount {
-                    id: Some(id.clone()),
+                    id: id.clone(),
                     label: label.clone(),
                 }),
                 _ => None,

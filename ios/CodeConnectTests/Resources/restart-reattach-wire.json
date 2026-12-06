@@ -79,10 +79,6 @@
     ],
     "sessions": [
       {
-        "account": {
-          "id": null,
-          "label": "Default"
-        },
         "agent": "codex",
         "blocked_on": [],
         "codex_link": "subscribed",
@@ -290,10 +286,6 @@
         "updated_at": "2026-11-24T17:50:57.204Z"
       },
       {
-        "account": {
-          "id": null,
-          "label": "Default"
-        },
         "agent": "codex",
         "blocked_on": [],
         "codex_link": "subscribed",
@@ -745,10 +737,6 @@
     ],
     "sessions": [
       {
-        "account": {
-          "id": null,
-          "label": "Default"
-        },
         "agent": "codex",
         "blocked_on": [],
         "codex_link": "subscribed",
@@ -956,10 +944,6 @@
         "updated_at": "2026-11-24T17:50:57.204Z"
       },
       {
-        "account": {
-          "id": null,
-          "label": "Default"
-        },
         "agent": "codex",
         "blocked_on": [],
         "codex_link": "subscribed",
@@ -1229,10 +1213,6 @@
     ],
     "sessions": [
       {
-        "account": {
-          "id": null,
-          "label": "Default"
-        },
         "agent": "codex",
         "blocked_on": [],
         "codex_link": "subscribed",
@@ -1440,10 +1420,6 @@
         "updated_at": "2026-11-24T17:50:57.204Z"
       },
       {
-        "account": {
-          "id": null,
-          "label": "Default"
-        },
         "agent": "codex",
         "blocked_on": [],
         "codex_link": "subscribed",

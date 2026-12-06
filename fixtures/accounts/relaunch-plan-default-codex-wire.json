@@ -6,16 +6,16 @@
         "exit_code": null,
         "reason": "Switched to B",
         "switched_to": {
-          "account_id": "01M89T5ZA147BT7A8BN59AYCNR",
+          "account_id": "01M95Z3YJ2VMNM8151WWGR3MHH",
           "label": "B"
         }
       },
       "seq": 7,
-      "session_id": "01M89T5Z51SXVEP19X4QRKVKFK",
-      "session_uid": "01M89T5Z51SXVEP19X4QRKVKFK",
+      "session_id": "01M95Z3Y4VFWV8TP03VJAH25FA",
+      "session_uid": "01M95Z3Y4VFWV8TP03VJAH25FA",
       "source": "daemon",
-      "source_event_id": "exit:01M89T5Z51SXVEP19X4QRKVKFK:15884",
-      "ts": "2026-11-25T16:56:18.524Z"
+      "source_event_id": "exit:01M95Z3Y4VFWV8TP03VJAH25FA:85705",
+      "ts": "2026-12-06T15:21:19.199Z"
     },
     "type": "event"
   },
@@ -23,15 +23,15 @@
     "sessions": [
       {
         "account": {
-          "id": null,
-          "label": "Default"
+          "id": "fixture-codex",
+          "label": "Personal"
         },
         "agent": "codex",
         "blocked_on": [],
         "codex_link": "subscribed",
         "codex_thread_id": "thr-x6",
-        "created_at": "2026-11-25T16:56:18.337Z",
-        "cwd": "/tmp/ccx3.3J9739PW4Z/project",
+        "created_at": "2026-12-06T15:21:18.747Z",
+        "cwd": "/tmp/ccx3.QYCKKP6C7K/project",
         "effort": {
           "seq": 3,
           "value": "high"
@@ -194,10 +194,14 @@
           "value": "auto"
         },
         "project_label": "project",
-        "session_id": "01M89T5Z51SXVEP19X4QRKVKFK",
-        "session_uid": "01M89T5Z51SXVEP19X4QRKVKFK",
+        "rewind": {
+          "available": false
+        },
+        "session_id": "01M95Z3Y4VFWV8TP03VJAH25FA",
+        "session_uid": "01M95Z3Y4VFWV8TP03VJAH25FA",
         "switching": "moved",
-        "updated_at": "2026-11-25T16:56:18.524Z"
+        "title": "hello",
+        "updated_at": "2026-12-06T15:21:19.199Z"
       }
     ],
     "type": "sessions"
@@ -210,14 +214,15 @@
         "collaboration_mode": "default",
         "effort": null,
         "model": "gpt-6-luna",
+        "model_provider": "openai",
         "sandbox": "readOnly"
       },
       "seq": 8,
-      "session_id": "01M89T5Z51SXVEP19X4QRKVKFK",
-      "session_uid": "01M89T5Z51SXVEP19X4QRKVKFK",
+      "session_id": "01M95Z3Y4VFWV8TP03VJAH25FA",
+      "session_uid": "01M95Z3Y4VFWV8TP03VJAH25FA",
       "source": "codex",
-      "source_event_id": "thr-x6:settings:21f5dafe-58cc-497e-820d-dcb52ce8e4cb",
-      "ts": "2026-11-25T16:56:18.620Z"
+      "source_event_id": "thr-x6:settings:cb800872-f508-44ba-873b-5641f3e975d8",
+      "ts": "2026-12-06T15:21:19.328Z"
     },
     "type": "event"
   },
@@ -225,282 +230,15 @@
     "sessions": [
       {
         "account": {
-          "id": null,
-          "label": "Default"
-        },
-        "agent": "codex",
-        "blocked_on": [],
-        "codex_link": "subscribed",
-        "codex_thread_id": "thr-x6",
-        "created_at": "2026-11-25T16:56:18.337Z",
-        "cwd": "/tmp/ccx3.3J9739PW4Z/project",
-        "effort": {
-          "seq": 3,
-          "value": "high"
-        },
-        "last_seq": 9,
-        "lifecycle": "live",
-        "link": "attached",
-        "menus": {
-          "models": [
-            {
-              "efforts": [],
-              "label": "GPT-6 Luna",
-              "value": "gpt-6-luna"
-            },
-            {
-              "efforts": [],
-              "label": "GPT-5.6 Terra",
-              "value": "gpt-5.6-terra"
-            }
-          ],
-          "modes": [
-            {
-              "label": "Default",
-              "value": "auto"
-            },
-            {
-              "label": "Read Only",
-              "value": "read-only"
-            },
-            {
-              "label": "Plan",
-              "value": "plan"
-            },
-            {
-              "confirm": true,
-              "label": "Full Access",
-              "value": "full-access"
-            }
-          ],
-          "selected_model": "gpt-6-luna"
-        },
-        "model": {
-          "seq": 8,
-          "value": "gpt-6-luna"
-        },
-        "permission_mode": {
-          "seq": 8,
-          "value": "read-only"
-        },
-        "project_label": "project",
-        "session_id": "01M89T5Z51SXVEP19X4QRKVKFK",
-        "session_uid": "01M89T5Z51SXVEP19X4QRKVKFK",
-        "switching": "moved",
-        "updated_at": "2026-11-25T16:56:18.552Z"
-      }
-    ],
-    "type": "sessions"
-  },
-  {
-    "event": {
-      "kind": "notification",
-      "payload": {
-        "account": {
-          "id": "01M89T5ZA147BT7A8BN59AYCNR",
-          "label": "B"
-        },
-        "from_label": "GPT-6.1-Sol",
-        "from_model": "gpt-6.1-sol",
-        "message": "Now on GPT-6 Luna: GPT-6.1-Sol isn’t in B’s plan.",
-        "notification_type": "model_unavailable",
-        "to_label": "GPT-6 Luna",
-        "to_model": "gpt-6-luna"
-      },
-      "seq": 9,
-      "session_id": "01M89T5Z51SXVEP19X4QRKVKFK",
-      "session_uid": "01M89T5Z51SXVEP19X4QRKVKFK",
-      "source": "daemon",
-      "ts": "2026-11-25T16:56:18.620Z"
-    },
-    "type": "event"
-  },
-  {
-    "sessions": [
-      {
-        "account": {
-          "id": "01M89T5ZA147BT7A8BN59AYCNR",
+          "id": "01M95Z3YJ2VMNM8151WWGR3MHH",
           "label": "B"
         },
         "agent": "codex",
         "blocked_on": [],
         "codex_link": "subscribed",
         "codex_thread_id": "thr-x6",
-        "created_at": "2026-11-25T16:56:18.337Z",
-        "cwd": "/tmp/ccx3.3J9739PW4Z/project",
-        "effort": {
-          "seq": 3,
-          "value": "high"
-        },
-        "last_seq": 10,
-        "lifecycle": "live",
-        "link": "attached",
-        "menus": {
-          "models": [
-            {
-              "efforts": [],
-              "label": "GPT-6 Luna",
-              "value": "gpt-6-luna"
-            },
-            {
-              "efforts": [],
-              "label": "GPT-5.6 Terra",
-              "value": "gpt-5.6-terra"
-            }
-          ],
-          "modes": [
-            {
-              "label": "Default",
-              "value": "auto"
-            },
-            {
-              "label": "Read Only",
-              "value": "read-only"
-            },
-            {
-              "label": "Plan",
-              "value": "plan"
-            },
-            {
-              "confirm": true,
-              "label": "Full Access",
-              "value": "full-access"
-            }
-          ],
-          "selected_model": "gpt-6-luna"
-        },
-        "model": {
-          "seq": 8,
-          "value": "gpt-6-luna"
-        },
-        "permission_mode": {
-          "seq": 8,
-          "value": "read-only"
-        },
-        "project_label": "project",
-        "session_id": "01M89T5Z51SXVEP19X4QRKVKFK",
-        "session_uid": "01M89T5Z51SXVEP19X4QRKVKFK",
-        "switching": "moved",
-        "updated_at": "2026-11-25T16:56:18.620Z"
-      }
-    ],
-    "type": "sessions"
-  },
-  {
-    "event": {
-      "kind": "link_state",
-      "payload": {
-        "link": "attached",
-        "reason": "agent host linked"
-      },
-      "seq": 10,
-      "session_id": "01M89T5Z51SXVEP19X4QRKVKFK",
-      "session_uid": "01M89T5Z51SXVEP19X4QRKVKFK",
-      "source": "daemon",
-      "ts": "2026-11-25T16:56:18.620Z"
-    },
-    "type": "event"
-  },
-  {
-    "sessions": [
-      {
-        "account": {
-          "id": "01M89T5ZA147BT7A8BN59AYCNR",
-          "label": "B"
-        },
-        "agent": "codex",
-        "blocked_on": [],
-        "codex_link": "subscribed",
-        "codex_thread_id": "thr-x6",
-        "created_at": "2026-11-25T16:56:18.337Z",
-        "cwd": "/tmp/ccx3.3J9739PW4Z/project",
-        "effort": {
-          "seq": 3,
-          "value": "high"
-        },
-        "last_seq": 10,
-        "lifecycle": "live",
-        "link": "attached",
-        "menus": {
-          "models": [
-            {
-              "efforts": [],
-              "label": "GPT-6 Luna",
-              "value": "gpt-6-luna"
-            },
-            {
-              "efforts": [],
-              "label": "GPT-5.6 Terra",
-              "value": "gpt-5.6-terra"
-            }
-          ],
-          "modes": [
-            {
-              "label": "Default",
-              "value": "auto"
-            },
-            {
-              "label": "Read Only",
-              "value": "read-only"
-            },
-            {
-              "label": "Plan",
-              "value": "plan"
-            },
-            {
-              "confirm": true,
-              "label": "Full Access",
-              "value": "full-access"
-            }
-          ],
-          "selected_model": "gpt-6-luna"
-        },
-        "model": {
-          "seq": 8,
-          "value": "gpt-6-luna"
-        },
-        "permission_mode": {
-          "seq": 8,
-          "value": "read-only"
-        },
-        "project_label": "project",
-        "session_id": "01M89T5Z51SXVEP19X4QRKVKFK",
-        "session_uid": "01M89T5Z51SXVEP19X4QRKVKFK",
-        "updated_at": "2026-11-25T16:56:18.620Z"
-      }
-    ],
-    "type": "sessions"
-  },
-  {
-    "event": {
-      "kind": "user_message",
-      "payload": {
-        "request_id": "say-plan",
-        "text": "go on"
-      },
-      "seq": 11,
-      "session_id": "01M89T5Z51SXVEP19X4QRKVKFK",
-      "session_uid": "01M89T5Z51SXVEP19X4QRKVKFK",
-      "source": "daemon",
-      "source_event_id": "say:faaddfcf-439c-82c0-8c43-28dd8eebeb8b",
-      "ts": "2026-11-25T16:56:18.623Z",
-      "turn_id": "turn-2"
-    },
-    "type": "event"
-  },
-  {
-    "sessions": [
-      {
-        "account": {
-          "id": "01M89T5ZA147BT7A8BN59AYCNR",
-          "label": "B"
-        },
-        "agent": "codex",
-        "blocked_on": [],
-        "codex_link": "subscribed",
-        "codex_thread_id": "thr-x6",
-        "created_at": "2026-11-25T16:56:18.337Z",
-        "cwd": "/tmp/ccx3.3J9739PW4Z/project",
+        "created_at": "2026-12-06T15:21:18.747Z",
+        "cwd": "/tmp/ccx3.QYCKKP6C7K/project",
         "effort": {
           "seq": 3,
           "value": "high"
@@ -551,9 +289,290 @@
           "value": "read-only"
         },
         "project_label": "project",
-        "session_id": "01M89T5Z51SXVEP19X4QRKVKFK",
-        "session_uid": "01M89T5Z51SXVEP19X4QRKVKFK",
-        "updated_at": "2026-11-25T16:56:18.620Z"
+        "rewind": {
+          "available": false
+        },
+        "session_id": "01M95Z3Y4VFWV8TP03VJAH25FA",
+        "session_uid": "01M95Z3Y4VFWV8TP03VJAH25FA",
+        "title": "hello",
+        "updated_at": "2026-12-06T15:21:19.329Z"
+      }
+    ],
+    "type": "sessions"
+  },
+  {
+    "event": {
+      "kind": "notification",
+      "payload": {
+        "account": {
+          "id": "01M95Z3YJ2VMNM8151WWGR3MHH",
+          "label": "B"
+        },
+        "from_label": "GPT-6.1-Sol",
+        "from_model": "gpt-6.1-sol",
+        "message": "Now on GPT-6 Luna: GPT-6.1-Sol isn’t in B’s plan.",
+        "notification_type": "model_unavailable",
+        "to_label": "GPT-6 Luna",
+        "to_model": "gpt-6-luna"
+      },
+      "seq": 9,
+      "session_id": "01M95Z3Y4VFWV8TP03VJAH25FA",
+      "session_uid": "01M95Z3Y4VFWV8TP03VJAH25FA",
+      "source": "daemon",
+      "ts": "2026-12-06T15:21:19.329Z"
+    },
+    "type": "event"
+  },
+  {
+    "sessions": [
+      {
+        "account": {
+          "id": "01M95Z3YJ2VMNM8151WWGR3MHH",
+          "label": "B"
+        },
+        "agent": "codex",
+        "blocked_on": [],
+        "codex_link": "subscribed",
+        "codex_thread_id": "thr-x6",
+        "created_at": "2026-12-06T15:21:18.747Z",
+        "cwd": "/tmp/ccx3.QYCKKP6C7K/project",
+        "effort": {
+          "seq": 3,
+          "value": "high"
+        },
+        "last_seq": 11,
+        "lifecycle": "live",
+        "link": "attached",
+        "menus": {
+          "models": [
+            {
+              "efforts": [],
+              "label": "GPT-6 Luna",
+              "value": "gpt-6-luna"
+            },
+            {
+              "efforts": [],
+              "label": "GPT-5.6 Terra",
+              "value": "gpt-5.6-terra"
+            }
+          ],
+          "modes": [
+            {
+              "label": "Default",
+              "value": "auto"
+            },
+            {
+              "label": "Read Only",
+              "value": "read-only"
+            },
+            {
+              "label": "Plan",
+              "value": "plan"
+            },
+            {
+              "confirm": true,
+              "label": "Full Access",
+              "value": "full-access"
+            }
+          ],
+          "selected_model": "gpt-6-luna"
+        },
+        "model": {
+          "seq": 8,
+          "value": "gpt-6-luna"
+        },
+        "permission_mode": {
+          "seq": 8,
+          "value": "read-only"
+        },
+        "project_label": "project",
+        "rewind": {
+          "available": false
+        },
+        "session_id": "01M95Z3Y4VFWV8TP03VJAH25FA",
+        "session_uid": "01M95Z3Y4VFWV8TP03VJAH25FA",
+        "title": "hello",
+        "updated_at": "2026-12-06T15:21:19.329Z"
+      }
+    ],
+    "type": "sessions"
+  },
+  {
+    "event": {
+      "kind": "link_state",
+      "payload": {
+        "link": "attached",
+        "reason": "agent host linked"
+      },
+      "seq": 10,
+      "session_id": "01M95Z3Y4VFWV8TP03VJAH25FA",
+      "session_uid": "01M95Z3Y4VFWV8TP03VJAH25FA",
+      "source": "daemon",
+      "ts": "2026-12-06T15:21:19.329Z"
+    },
+    "type": "event"
+  },
+  {
+    "sessions": [
+      {
+        "account": {
+          "id": "01M95Z3YJ2VMNM8151WWGR3MHH",
+          "label": "B"
+        },
+        "agent": "codex",
+        "blocked_on": [],
+        "codex_link": "subscribed",
+        "codex_thread_id": "thr-x6",
+        "created_at": "2026-12-06T15:21:18.747Z",
+        "cwd": "/tmp/ccx3.QYCKKP6C7K/project",
+        "effort": {
+          "seq": 3,
+          "value": "high"
+        },
+        "last_seq": 11,
+        "lifecycle": "live",
+        "link": "attached",
+        "menus": {
+          "models": [
+            {
+              "efforts": [],
+              "label": "GPT-6 Luna",
+              "value": "gpt-6-luna"
+            },
+            {
+              "efforts": [],
+              "label": "GPT-5.6 Terra",
+              "value": "gpt-5.6-terra"
+            }
+          ],
+          "modes": [
+            {
+              "label": "Default",
+              "value": "auto"
+            },
+            {
+              "label": "Read Only",
+              "value": "read-only"
+            },
+            {
+              "label": "Plan",
+              "value": "plan"
+            },
+            {
+              "confirm": true,
+              "label": "Full Access",
+              "value": "full-access"
+            }
+          ],
+          "selected_model": "gpt-6-luna"
+        },
+        "model": {
+          "seq": 8,
+          "value": "gpt-6-luna"
+        },
+        "permission_mode": {
+          "seq": 8,
+          "value": "read-only"
+        },
+        "project_label": "project",
+        "rewind": {
+          "available": false
+        },
+        "session_id": "01M95Z3Y4VFWV8TP03VJAH25FA",
+        "session_uid": "01M95Z3Y4VFWV8TP03VJAH25FA",
+        "title": "hello",
+        "updated_at": "2026-12-06T15:21:19.329Z"
+      }
+    ],
+    "type": "sessions"
+  },
+  {
+    "event": {
+      "kind": "user_message",
+      "payload": {
+        "request_id": "say-plan",
+        "text": "go on"
+      },
+      "seq": 11,
+      "session_id": "01M95Z3Y4VFWV8TP03VJAH25FA",
+      "session_uid": "01M95Z3Y4VFWV8TP03VJAH25FA",
+      "source": "daemon",
+      "source_event_id": "say:6e85f443-41e9-8cc2-aaf4-e60970a174dd",
+      "ts": "2026-12-06T15:21:19.331Z",
+      "turn_id": "turn-2"
+    },
+    "type": "event"
+  },
+  {
+    "sessions": [
+      {
+        "account": {
+          "id": "01M95Z3YJ2VMNM8151WWGR3MHH",
+          "label": "B"
+        },
+        "agent": "codex",
+        "blocked_on": [],
+        "codex_link": "subscribed",
+        "codex_thread_id": "thr-x6",
+        "created_at": "2026-12-06T15:21:18.747Z",
+        "cwd": "/tmp/ccx3.QYCKKP6C7K/project",
+        "effort": {
+          "seq": 3,
+          "value": "high"
+        },
+        "last_seq": 11,
+        "lifecycle": "live",
+        "link": "attached",
+        "menus": {
+          "models": [
+            {
+              "efforts": [],
+              "label": "GPT-6 Luna",
+              "value": "gpt-6-luna"
+            },
+            {
+              "efforts": [],
+              "label": "GPT-5.6 Terra",
+              "value": "gpt-5.6-terra"
+            }
+          ],
+          "modes": [
+            {
+              "label": "Default",
+              "value": "auto"
+            },
+            {
+              "label": "Read Only",
+              "value": "read-only"
+            },
+            {
+              "label": "Plan",
+              "value": "plan"
+            },
+            {
+              "confirm": true,
+              "label": "Full Access",
+              "value": "full-access"
+            }
+          ],
+          "selected_model": "gpt-6-luna"
+        },
+        "model": {
+          "seq": 8,
+          "value": "gpt-6-luna"
+        },
+        "permission_mode": {
+          "seq": 8,
+          "value": "read-only"
+        },
+        "project_label": "project",
+        "rewind": {
+          "available": false
+        },
+        "session_id": "01M95Z3Y4VFWV8TP03VJAH25FA",
+        "session_uid": "01M95Z3Y4VFWV8TP03VJAH25FA",
+        "title": "hello",
+        "updated_at": "2026-12-06T15:21:19.329Z"
       }
     ],
     "type": "sessions"

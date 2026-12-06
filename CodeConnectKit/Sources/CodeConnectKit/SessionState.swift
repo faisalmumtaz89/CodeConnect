@@ -496,7 +496,7 @@ public final class SessionState {
     /// The turns a Codex mutation reported begun and ended, which
     /// `runningTurn` reads beside the events. `AppModel` supplies them.
     @ObservationIgnored var codexTurns: () -> (observed: [String], retired: Set<String>) = { ([], []) }
-    /// An account's name as this app's account book knows it, by its id (nil: the Default), for a switch's rows.
+    /// An account's name as this app's account book knows it, by its id, for a switch's rows.
     @ObservationIgnored var accountName: (String?) -> String? = { _ in nil }
     /// The run works in a worktree of its own that stays (`SessionSummary.inWorktree`), for its end's notice.
     @ObservationIgnored var keepsWorktree: () -> Bool = { false }

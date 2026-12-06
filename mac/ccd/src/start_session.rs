@@ -263,10 +263,8 @@ pub(crate) async fn refresh_facts(daemon: &Arc<Daemon>) {
     refresh_once(daemon).await;
 }
 
-/// One round of [`refresh_facts`]: when the sign-ins are old, every account's read again at once; each account, and
-/// each agent's Default, whose facts are old or missing and not being read, read again (one read at a time per
-/// account, all at once); then the listing pushed. Nothing old, nothing is started and nothing pushed. Every read is
-/// bounded, so one agent that does not answer holds no other account's.
+/// Refresh stale sign-ins and missing or stale facts for added accounts. Each account has at most one
+/// read in flight. A completed read pushes the updated listing.
 async fn refresh_once(daemon: &Arc<Daemon>) {
     let Ok(accounts) = daemon.store.accounts() else {
         return;
@@ -651,7 +649,7 @@ pub struct KnownAgents {
     versions: Mutex<HashMap<String, (String, crate::acp_probe::ParsedVersion)>>,
 }
 
-/// Each agent's account a check was made on, in [`all_agents`]' order; None is its Default.
+/// Each agent's account a check was made on, in [`all_agents`]' order; None when no account has been added.
 type Selections = Vec<Option<String>>;
 
 impl KnownAgents {
@@ -701,7 +699,7 @@ impl KnownAgents {
         (offer.upstream.clone(), resolved)
     }
 
-    /// What `agent` offered on `account` (an account's id; `None`, its Default) is forgotten, so the next list asks it
+    /// What `agent` offered on `account` (the selected account's id) is forgotten, so the next list asks it
     /// again: its sign-in has changed.
     pub(crate) fn forget(&self, agent: &AgentKind, account: Option<&str>) {
         let mut offers = self.offers.lock().unwrap_or_else(|p| p.into_inner());
@@ -752,7 +750,7 @@ fn offer_key(agent: &AgentKind, account: Option<&crate::accounts::AccountEnv>) -
     account_key(agent, account.map(crate::accounts::AccountEnv::id))
 }
 
-/// The key of `agent`'s offer on the account whose id is `account` (`None`, its Default).
+/// The key of `agent`'s offer on the account whose id is `account`.
 fn account_key(agent: &AgentKind, account: Option<&str>) -> String {
     match account {
         Some(id) => format!("{}/{}", agent.as_str(), id),
@@ -900,7 +898,7 @@ impl AgentCheck<'_> {
         let mut known_signed = false;
         let now = protocol::time::now_unix_ms() / 1000;
         for row in settings.rows.iter().filter(|r| r.enabled) {
-            let id = row.account_id.as_deref();
+            let id = Some(row.account_id.as_str());
             let Some(home) = crate::accounts::spread::row_home(
                 daemon,
                 &protocol::root_dir(),
@@ -2793,7 +2791,7 @@ async fn ask(
     offer
 }
 
-/// What Antigravity's Default says of itself, from what agy offers a start: signed in, its plan is agy's tier's name
+/// What an Antigravity account reports, from what agy offers a start: signed in, its plan is agy's tier's name
 /// exactly as agy gives it (none when agy names none); signed out or not known, nothing.
 pub(crate) fn agy_account_facts(offer: &Offer) -> Option<protocol::ws::AccountFacts> {
     (offer.signed_in == Some(true)).then(|| protocol::ws::AccountFacts {
@@ -2932,7 +2930,7 @@ impl Agy {
     }
 }
 
-/// What the agy at `agy` offers a start on `account` (its folder agy's home; agy's own on the Default): the model
+/// What the agy at `agy` offers a start on `account` (its folder is agy's home): the model
 /// families its settings name, and whether it is signed in. agy has
 /// no list of its own over ACP, so it is asked by opening one session with no prompt (`session/new`, which a signed-out
 /// agy refuses with "Authentication required") and closing it at once (`session/close`): agy 1.5.15 lists such a
@@ -3648,6 +3646,9 @@ pub(crate) fn test_account_offer(
     model: &str,
 ) {
     let facts = &daemon.account_facts;
+    for row in daemon.store.accounts().unwrap() {
+        facts.read(&row.id, None);
+    }
     facts.read(
         &account.id,
         (*agent == AgentKind::Claude).then(|| test_claude_identity(&account.id)),
@@ -4267,8 +4268,7 @@ mod tests {
                 None
             )
             .await
-            .unwrap()
-            .is_none());
+            .is_err());
         }
     }
 
@@ -4760,7 +4760,7 @@ mod tests {
                 .told(crate::accounts::listing(&rig.daemon.store, None)),
         )
         .unwrap();
-        let windows = told["defaults"]
+        let windows = told["accounts"]
             .as_array()
             .unwrap()
             .iter()
@@ -6173,7 +6173,7 @@ mod tests {
             &codex,
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.asks\"\ncase \"$*\" in\n\
              --version) echo 'codex-cli 0.167.0' ;;\n\"login status\") exit 0 ;;\n\
-             app-server) cat \"$0.codex\"; exec sleep 60 ;;\n*) exit 1 ;;\nesac\n",
+             app-server*) cat \"$0.codex\"; exec sleep 60 ;;\n*) exit 1 ;;\nesac\n",
         )
         .unwrap();
         let models_only: String = CODEX_API_KEY
@@ -6890,12 +6890,6 @@ mod tests {
             None,
             "B is asked itself"
         );
-        assert_eq!(
-            known.offered(&AgentKind::Codex, None, "0.167.0"),
-            None,
-            "and so is Default"
-        );
-
         let made_on_a = selections(&[None, Some(a.clone())]);
         known.set(made_on_a.clone(), Vec::new());
         assert_eq!(known.get(&made_on_a), Some(Vec::new()));
@@ -6907,11 +6901,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **An account's folder is what a launch sees, whatever the login shell exports** (N4 G3). The person's own
-    /// start-up file exports a conflicting `CODEX_HOME` and `CLAUDE_SECURESTORAGE_CONFIG_DIR`: a launch on an account
-    /// sees the account's folder; a launch on Default sees the file's own value, untouched. The red half: the same
-    /// variable set in the environment handed to the shell, as a naive launch would, is overwritten by that file. The
-    /// file also exports an API key, which outranks a stored login: a Claude Code account never sees it, Default does.
     #[tokio::test]
     async fn an_accounts_folder_wins_over_the_login_shells_own_export() {
         let root = std::env::temp_dir().join(format!(
@@ -7189,8 +7178,8 @@ mod tests {
     /// `<codex>.asks`, and its folder into `<codex>.cwd`.
     const ANSWERING: &str = r#"printf '%s\n' "$*" >> "$0.asks"; pwd -P > "$0.cwd"
 case "$*" in
-"login status") exit "$(cat "$0.login")" ;;
-"app-server") [ -f "$0.codex" ] || exit 1; cat "$0.codex"; cat > /dev/null ;;
+"login status"*) exit "$(cat "$0.login")" ;;
+app-server*) [ -f "$0.codex" ] || exit 1; cat "$0.codex"; cat > /dev/null ;;
 esac"#;
 
     fn answer(rig: &Rig, agent: &str, recorded: &str) {
@@ -7705,7 +7694,10 @@ esac"#;
                 signed_in: Some(true),
             }
         );
-        assert_eq!(codex_runs(&codex), "--version\nlogin status\napp-server\n");
+        assert_eq!(
+            codex_runs(&codex),
+            "--version\nlogin status\napp-server -c cli_auth_credentials_store=\"file\"\n"
+        );
         assert!(
             !rig.launcher.with_extension("asks").exists(),
             "the launcher ran"
@@ -7872,8 +7864,18 @@ esac"#;
         let known = KnownAgents::default();
         let listed = codex_listed(&rig, &known).await;
         assert_eq!(listed.signed_in, Some(true));
-        let kept = format!("{:?}", known.offered(&AgentKind::Codex, None, "0.167.0"));
-        assert!(kept.starts_with("Some"), "the ask was kept: {kept}");
+        let kept = format!(
+            "{:?}",
+            known.offered(
+                &AgentKind::Codex,
+                Some(&rig.account(&AgentKind::Codex)),
+                "0.167.0"
+            )
+        );
+        assert!(
+            kept.starts_with("Some"),
+            "the account offer was kept: {kept}"
+        );
         let frame = serde_json::to_string(&ServerMessage::Projects {
             projects: Vec::new(),
             agents: vec![listed],
@@ -7897,7 +7899,7 @@ esac"#;
             &codex,
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.asks\"\ncase \"$*\" in\n\
              --version) cat \"$0.version\" ;;\n\"login status\") exit 0 ;;\n\
-             app-server) cat \"$0.codex\"; exec sleep 60 ;;\nesac\n",
+             app-server*) cat \"$0.codex\"; exec sleep 60 ;;\nesac\n",
         )
         .unwrap();
         let models_only: String = CODEX_API_KEY
@@ -7928,7 +7930,7 @@ esac"#;
         codex_listed(&rig, &known).await;
         assert_eq!(
             codex_runs(&codex),
-            "--version\nlogin status\napp-server\n--version\n",
+            "--version\nlogin status\napp-server -c cli_auth_credentials_store=\"file\"\n--version\n",
             "the second list asks nothing"
         );
     }
@@ -8214,12 +8216,16 @@ esac"#;
             .await;
             let kept = format!(
                 "{:?}",
-                known.offered(&AgentKind::Claude, None, &ready.version)
+                known.offered(
+                    &AgentKind::Claude,
+                    Some(&rig.account(&AgentKind::Claude)),
+                    &ready.version
+                )
             );
             assert!(clean(&kept), "{kept}");
             assert!(
                 kept.contains("B18-CONTROL-MODEL"),
-                "the ask was kept: {kept}"
+                "the account offer was kept: {kept}"
             );
             let frame = serde_json::to_string(&ServerMessage::Projects {
                 projects: Vec::new(),
@@ -8318,8 +8324,6 @@ esac"#;
         assert_eq!(auth_checks(&rig), 1);
     }
 
-    /// **Each account's sign-in is its own check**: checks asked at once on two accounts and on the Default run one
-    /// `auth status` each, never one answer for all three.
     #[tokio::test]
     async fn sign_in_checks_on_different_accounts_are_not_shared() {
         let rig = recording("auth-accounts");

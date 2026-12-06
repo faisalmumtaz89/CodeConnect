@@ -5,8 +5,8 @@
       "step": "started",
       "summary": {
         "account": {
-          "id": null,
-          "label": "Default"
+          "id": "fixture-codex",
+          "label": "Personal"
         },
         "agent": "codex",
         "blocked_on": [],
@@ -44,8 +44,8 @@
       "step": "first message taken",
       "summary": {
         "account": {
-          "id": null,
-          "label": "Default"
+          "id": "fixture-codex",
+          "label": "Personal"
         },
         "agent": "codex",
         "blocked_on": [],
@@ -99,8 +99,8 @@
       "step": "ccd restarted, before its reconnect",
       "summary": {
         "account": {
-          "id": null,
-          "label": "Default"
+          "id": "fixture-codex",
+          "label": "Personal"
         },
         "agent": "codex",
         "blocked_on": [],
@@ -215,8 +215,8 @@
       "step": "reconnected",
       "summary": {
         "account": {
-          "id": null,
-          "label": "Default"
+          "id": "fixture-codex",
+          "label": "Personal"
         },
         "agent": "codex",
         "blocked_on": [],
@@ -278,8 +278,8 @@
       "step": "End run",
       "summary": {
         "account": {
-          "id": null,
-          "label": "Default"
+          "id": "fixture-codex",
+          "label": "Personal"
         },
         "agent": "codex",
         "blocked_on": [],
@@ -320,8 +320,8 @@
       "step": "ended",
       "summary": {
         "account": {
-          "id": null,
-          "label": "Default"
+          "id": "fixture-codex",
+          "label": "Personal"
         },
         "agent": "codex",
         "blocked_on": [],
@@ -367,7 +367,6 @@
           "plan"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
       {
@@ -382,7 +381,6 @@
           "plan"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
       {
@@ -398,7 +396,6 @@
           "plan"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": true,
         "supports_mcp_bridge": true
       },
       {
@@ -413,7 +410,6 @@
           "plan"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
       {
@@ -428,7 +424,6 @@
           "workspace_session"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
       {
@@ -447,7 +442,6 @@
           "normal"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
       {
@@ -466,7 +460,6 @@
           "normal"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
       {
@@ -483,8 +476,7 @@
           "read-only",
           "accept-edits"
         ],
-        "supports_accounts": false,
-        "supports_agent_sign_in": false,
+        "supports_accounts": true,
         "supports_mcp_bridge": true
       },
       {
@@ -498,7 +490,6 @@
           "default"
         ],
         "supports_accounts": true,
-        "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       }
     ],
@@ -554,8 +545,8 @@
   },
   "session_summary": {
     "account": {
-      "id": null,
-      "label": "Default"
+      "id": "fixture-codex",
+      "label": "Personal"
     },
     "agent": "codex",
     "blocked_on": [],
@@ -605,8 +596,8 @@
   },
   "session_summary_ended_by_end_run": {
     "account": {
-      "id": null,
-      "label": "Default"
+      "id": "fixture-codex",
+      "label": "Personal"
     },
     "agent": "codex",
     "blocked_on": [],
@@ -628,8 +619,8 @@
   },
   "session_summary_relaunchable": {
     "account": {
-      "id": null,
-      "label": "Default"
+      "id": "fixture-codex",
+      "label": "Personal"
     },
     "agent": "codex",
     "blocked_on": [],
@@ -651,8 +642,8 @@
   },
   "session_summary_stopping": {
     "account": {
-      "id": null,
-      "label": "Default"
+      "id": "fixture-codex",
+      "label": "Personal"
     },
     "agent": "codex",
     "blocked_on": [],

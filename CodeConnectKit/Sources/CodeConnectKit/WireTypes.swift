@@ -855,7 +855,7 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     public let modelLabel: String?
     /// The account the run's process runs on (minor 48), as recorded at its start or newest relaunch: a run due to move
     /// names the old one until a message starts it on the new one. `nil` for a run CodeConnect did not start, for an
-    /// account since removed, and from an older daemon: not known, never Default.
+    /// account since removed, and from an older daemon.
     public let account: RunAccount?
     /// A move to another account under way (minor 48): its agent's active account changed and this run has not yet
     /// started on it. `nil` when none is pending, from an older daemon, and for a value this build does not know.
@@ -1170,13 +1170,8 @@ public enum LimitKind: String, Codable, Sendable, Hashable {
 
 /// An account a run runs on, as the daemon names it (`SessionSummary.account`, minor 48).
 public struct RunAccount: Codable, Sendable, Hashable {
-    /// The computer's id for it; `nil` for Default, the agent as it is on the computer.
-    public let id: String?
-    /// Its name as the person gave it, or "Default".
+    public let id: String
     public let label: String
-
-    /// Default is told by its id alone: a person may name an account "Default".
-    public var isDefault: Bool { id == nil }
 }
 
 /// One model of a run's menu: the agent's own `value` (what a `set_model` carries), its label and its

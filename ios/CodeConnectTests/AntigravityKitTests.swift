@@ -177,53 +177,6 @@ final class AntigravityKitTests: XCTestCase {
             RunSettings.of(summary: ended), .hostedReadOnly(model: RunModelName(text: "Gemini 4 Neon", reported: false)))
     }
 
-    /// Antigravity's sign-in as a computer lists it (`fixtures/accounts/antigravity-sign-in-wire.json`, what ccd's
-    /// `antigravity_sign_in_frames` emits), read from the source file.
-    private func signInBook(_ key: String) throws -> AccountBook {
-        let repoRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let data = try Data(contentsOf: repoRoot.appendingPathComponent("fixtures/accounts/antigravity-sign-in-wire.json"))
-        let frame = try XCTUnwrap(try JSONDecoder().decode(JSONValue.self, from: data)[key], key)
-        guard case .accounts(_, let book) = try JSONDecoder().decode(
-            ServerMessage.self, from: Data(frame.canonicalJSONString.utf8))
-        else { throw XCTSkip("\(key) is not an accounts frame") }
-        return book
-    }
-
-    /// Antigravity's one row says its plan alone, exactly as agy names it ("Google AI Pro" here), as Claude Code's says
-    /// "Max"; "Signed in" when agy names none, and nothing of its own while it is signed out or signing in (the row says those); its "…" offers Sign Out
-    /// signed in, Sign In signed out, and nothing while a sign-in is going.
-    func testAntigravitysRowSaysItsSignInAndItsPlanAsAgyNamesIt() throws {
-        let line: (AccountBook) -> String? = { book in
-            book.agentSignIn(for: .antigravity)?.line(plan: book.defaultFacts(for: .antigravity)?.plan)
-        }
-        let pro = try signInBook("signed_in_pro")
-        XCTAssertEqual(line(pro), "Google AI Pro")
-        XCTAssertEqual(pro.agentSignIn(for: .antigravity)?.acts, [.signOut])
-        XCTAssertEqual(line(try signInBook("signed_in_no_tier")), "Signed in")
-        let out = try signInBook("signed_out")
-        XCTAssertNil(line(out))
-        XCTAssertEqual(out.agentSignIn(for: .antigravity)?.signedOut, true)
-        XCTAssertEqual(out.agentSignIn(for: .antigravity)?.acts, [.signIn])
-        let going = try signInBook("signing_in")
-        XCTAssertNil(line(going))
-        XCTAssertEqual(going.agentSignIn(for: .antigravity)?.signingIn, true)
-        XCTAssertEqual(going.agentSignIn(for: .antigravity)?.acts, [])
-        XCTAssertEqual(AccountRowAct.signIn.title, "Sign In")
-        XCTAssertEqual(AccountRowAct.signOut.title, "Sign Out")
-    }
-
-    /// **A signed-out Default is never chosen** (306, round 1 C6): a click on Antigravity's Default chooses it only while
-    /// its own sign-in reads signed in (or is not known); signed out, or signing in, the click signs it in instead, so no
-    /// session moves onto a Default that can't start.
-    func testASignedOutDefaultIsNotChoosable() throws {
-        XCTAssertEqual(try signInBook("signed_in_pro").agentSignIn(for: .antigravity)?.choosable, true)
-        XCTAssertEqual(try signInBook("signed_out").agentSignIn(for: .antigravity)?.choosable, false)
-        XCTAssertEqual(try signInBook("signing_in").agentSignIn(for: .antigravity)?.choosable, false)
-    }
-
-    /// An answer to an Antigravity card, confirmed through its host, says it was handed to Antigravity, not to Claude;
-    /// a Claude card's still says Claude.
     func testAnAnsweredAntigravityCardSaysItWentToAntigravity() {
         let applied = AnswerOutcome(
             requestID: "r", sessionID: "cc-1", decision: .allow, resolvedBy: .phone, appliedVia: .hookReturn,
@@ -262,12 +215,13 @@ final class AntigravityKitTests: XCTestCase {
     }
 
     /// **Antigravity's plan limits are one window, Gemini's week, read as Claude Code's are** (minor 55; the owner's
-    /// ruling, 2026-11-26): ccd's own frame gives Antigravity's Default one window, captioned "Weekly" with its reset, and
+    /// ruling, 2026-11-26): ccd's own frame gives an Antigravity account one window, captioned "Weekly" with its reset, and
     /// the bar's figures are that window alone; none of the "Claude and GPT models" windows reaches the app. A daemon of
     /// 54 sends its windows by group in `grouped_windows`, which this app reads as none.
     func testAntigravitysLimitsAreGeminisWeekAlone() throws {
         let now = Date(timeIntervalSince1970: 1_795_660_000)
-        let facts = try XCTUnwrap(try signInBook("signed_in_usage").defaultFacts(for: .antigravity))
+        let facts = try JSONDecoder().decode(AccountFacts.self, from: Data(
+            #"{"read_at":"2026-11-25T12:00:00.000Z","windows":[{"resets_at":1796258851,"used_percent":20,"window_minutes":10080}]}"#.utf8))
         let limits = ReplyBar.limits(facts, now: now)
         XCTAssertEqual(limits.map(\.caption), ["Weekly"])
         XCTAssertEqual(limits.map(\.usedPercent), [20])

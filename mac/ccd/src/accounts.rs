@@ -914,8 +914,7 @@ async fn claude_login(
     }))
 }
 
-/// What Claude Code at `claude` says of its plan's limits for the account whose folder `account` gives (its Default for
-/// none), asked through the agent host's short `--usage` launch (cc-agent-host/src/usage.rs) with the account's variables:
+/// What Claude Code at `claude` says of its plan's limits for the account in the folder `account` supplies, asked through the agent host's short `--usage` launch (cc-agent-host/src/usage.rs) with the account's variables:
 /// whether plan limits apply, its plan, and each plan-wide window it names (five hours, seven days). None when the
 /// host did not answer within [`FACTS_WAIT`].
 pub(crate) async fn read_claude_usage(
@@ -970,7 +969,7 @@ pub(crate) async fn read_claude_usage(
     ))
 }
 
-/// What the codex at `codex` says of the account whose home `account` gives (its Default for none): its email and
+/// What the codex at `codex` says of the account whose home `account` supplies: its email and
 /// plan (`account/read`) and its usage windows (`account/rateLimits/read`), asked of an app-server started in that
 /// home and ended once it has answered. None when it could not be asked or did not answer within [`FACTS_WAIT`].
 pub(crate) async fn read_facts(
@@ -1863,7 +1862,7 @@ pub(crate) mod tests {
     /// as the npm launcher does: its native login a child (pid in `dir/kid`), passed SIGTERM and nothing else (its own
     /// pid in `dir/pid`); `login status` succeeds once that home has one, after 3 s while `dir/slowstatus` exists.
     /// Each run's first two words go into `dir/runs`. Its app-server names an account's email only once that home
-    /// is signed in (the Default's always).
+    /// is signed in.
     pub(crate) fn stand_in_codex(dir: &Path) -> std::path::PathBuf {
         let path = dir.join("codex");
         std::fs::write(
@@ -2067,7 +2066,7 @@ pub(crate) mod tests {
 
     /// **What a Codex account says of itself is read in its own home, shown, and never stored** (306 Slices C and F):
     /// email and plan from `account/read`, each usage window `account/rateLimits/read` names (an unnamed one absent),
-    /// with when it was read; the Default's too, from the person's own home; two accounts signed in as one email are
+    /// with when it was read; two accounts signed in as one email are
     /// marked; and none of it reaches the store.
     #[tokio::test]
     async fn a_codex_account_reports_its_plan_and_usage() {
@@ -2215,7 +2214,7 @@ pub(crate) mod tests {
     /// **A Claude Code account signs in, is read and is removed in its own folder, never the person's identity**
     /// (306 Slices B, C and D for Claude; measured on claude 2.1.330, 2026-11-22): its `auth login` runs with both the
     /// storage variable and the config directory set to the account's folder, so the person's shared identity is never
-    /// written; its status reads signed in; its email is read from that folder; the Default's is the person's own; and
+    /// written; its status reads signed in; its email is read from that folder; and
     /// its removal signs it out with the same two variables and takes the row.
     #[tokio::test]
     async fn a_claude_account_lives_in_its_own_folder() {
@@ -2281,7 +2280,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(listed["accounts"][0]["signed_in"], true, "{listed}");
-        // Its email, and the Default's, the person's own.
+        // The email of the account that just signed in.
         let on_a = super::AccountEnv::for_account(&protocol::root_dir(), &a)
             .unwrap()
             .unwrap();
@@ -2301,7 +2300,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("kept"), "the person's").unwrap();
         std::os::unix::fs::symlink(&outside, folder.join("link-out")).unwrap();
-        // The Default has no row, so no id reaches a folder outside an added account's.
+        // An unknown account id cannot remove a directory.
         let refused = serde_json::to_value(
             super::remove_with(
                 &store,
@@ -2337,10 +2336,7 @@ pub(crate) mod tests {
             root.join("item-default").exists(),
             "the person's own is untouched"
         );
-        assert_eq!(
-            std::fs::read_link(folder.join("link-out")).unwrap(),
-            outside
-        );
+        assert!(super::missing_file(&folder.join("link-out")));
         assert_eq!(
             std::fs::read_to_string(outside.join("kept")).unwrap(),
             "the person's"
@@ -2595,7 +2591,7 @@ done
     }
 
     /// **The listing names Antigravity's account in use, as it names Claude Code's and Codex's** (306): an app marks
-    /// that account's row, not the Default's.
+    /// the selected account's row.
     #[test]
     fn the_listing_names_antigravitys_account_in_use() {
         let store = crate::store::Store::open_temp("ccd-agy-active");
@@ -2954,12 +2950,8 @@ done
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **Removing an account signs it out and keeps its home as links** (306 Slice D, D1, D2): the stand-in's logout runs
-    /// with the account's home and takes its credential; the row and the agent's choice of it go (Default again); the
-    /// home stays, its links still the person's, so a thread recorded through it still resolves. A logout that leaves
-    /// the credential is refused and nothing is removed.
     #[tokio::test]
-    async fn removing_an_account_signs_it_out_and_keeps_its_home_as_links() {
+    async fn removing_a_codex_account_preserves_each_homes_own_history() {
         let _env = crate::ProcessEnvRead::take();
         let root = std::env::temp_dir().join(format!(
             "ccs-remove.{}",
@@ -3074,19 +3066,8 @@ done
             folder.join("auth.json").symlink_metadata().is_err(),
             "the credential is gone"
         );
-        let sessions = folder.join("sessions");
-        assert!(
-            sessions
-                .symlink_metadata()
-                .unwrap()
-                .file_type()
-                .is_symlink(),
-            "D2: the home stays as links"
-        );
-        assert!(
-            sessions.join("rollout-a.jsonl").exists(),
-            "a thread recorded through it still resolves"
-        );
+        assert!(super::missing_file(&folder.join("sessions")));
+        assert!(home.join(".codex/sessions/rollout-a.jsonl").is_file());
         let _ = std::fs::remove_dir_all(&folder);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -3317,10 +3298,7 @@ done
                     "{}"
                 );
             }
-            assert_eq!(
-                std::fs::read_link(home.folder().join("shared")).unwrap(),
-                shared.path()
-            );
+            assert!(super::missing_file(&home.folder().join("shared")));
             assert!(shared.path().is_file());
             assert!(store.accounts().unwrap().is_empty());
             std::fs::remove_dir_all(home.folder()).unwrap();

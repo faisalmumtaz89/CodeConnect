@@ -38,8 +38,8 @@
   },
   "session_hosted_started_in_bypass": {
     "account": {
-      "id": null,
-      "label": "Default"
+      "id": "fixture-claude",
+      "label": "Personal"
     },
     "agent": "claude",
     "blocked_on": [],

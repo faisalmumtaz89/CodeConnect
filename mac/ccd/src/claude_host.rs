@@ -134,7 +134,7 @@ pub(crate) struct Run<'a> {
     /// The start's environment, the one its claude check read: the host and claude
     /// get it as it is, with only `CODECONNECT_SESSION_UID` added.
     pub environment: &'a HashMap<OsString, OsString>,
-    /// The account the run starts on, which it records; None is Claude Code's Default.
+    /// The account recorded when the run starts.
     pub account: Option<&'a crate::accounts::AccountEnv>,
     /// Uploads sent for the start, moved into the run's folder once it is named, before its
     /// first message: their paths are that message's last lines.
@@ -1024,7 +1024,7 @@ struct Linked {
     resumed: bool,
     /// The effort the start gives claude (a relaunch's), filed as the run's once claude has taken the start.
     effort: Option<String>,
-    /// The account this ccd launched the host on (`Some`; inside, `None` for Default), recorded as the run's once its
+    /// The account recorded for this host launch, applied to the run once its
     /// start goes live, whenever that is; `None` for a host attached again, whose account is recorded already.
     account: Option<Option<String>>,
     /// The run's folder and its `host.log`'s length when this ccd launched the host, so a refused start reads only
@@ -1322,7 +1322,7 @@ async fn link(
                     sent_command(&start_prompt, &answer.commands).map(str::to_string)
                 });
                 // agy refusing a start as signed out (signed out outside CodeConnect, or Google ended it): what is kept
-                // of the sign-in it was launched on, the Default's or an account's, is old, and is read again, the
+                // of the sign-in it was launched on is old, and is read again, the
                 // accounts listing then pushed.
                 if said
                     .as_ref()
@@ -4336,7 +4336,7 @@ mod tests {
         daemon: Arc<Daemon>,
         /// What a start gives its host: a home of the rig's own and the system shell.
         environment: HashMap<OsString, OsString>,
-        /// The account a start is on; None for Default.
+        /// The account for a test start.
         account: Option<crate::accounts::AccountEnv>,
     }
 
@@ -4357,17 +4357,9 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         std::fs::create_dir(root.join("home")).unwrap();
         let daemon = daemon_sending(&root, Config::default(), push);
-        let account = daemon.store.add_account("claude", "Test").unwrap();
-        daemon
-            .store
-            .activate_account("claude", &account.id)
-            .unwrap();
-        let account = crate::accounts::AccountEnv::for_account(&root, &account).unwrap();
-        let agy = daemon.store.add_account("antigravity", "Test").unwrap();
-        daemon
-            .store
-            .activate_account("antigravity", &agy.id)
-            .unwrap();
+        let row = daemon.store.fixture_account("claude");
+        let account = crate::accounts::AccountEnv::for_account(&root, &row).unwrap();
+        daemon.store.fixture_account("antigravity");
         let environment = HashMap::from([
             (OsString::from("HOME"), root.join("home").into_os_string()),
             (OsString::from("SHELL"), OsString::from("/bin/sh")),
@@ -4944,11 +4936,18 @@ mod tests {
         let host = stub_host(rig, HOST_PROTOCOL_VERSION, None);
         let cwd = rig.root.to_str().unwrap().to_string();
         let daemon = Arc::clone(&rig.daemon);
+        let agy = crate::accounts::AccountEnv::active(
+            &rig.daemon.store,
+            &rig.root,
+            &AgentKind::ANTIGRAVITY,
+        )
+        .unwrap();
         let (result, played) = tokio::join!(
             start(
                 &daemon,
                 Run {
                     agent: AgentKind::ANTIGRAVITY,
+                    account: agy.as_ref(),
                     claude_path: "/nonexistent/agy",
                     ..run(rig, "req-agy", &cwd, &host)
                 }
@@ -5026,9 +5025,6 @@ mod tests {
         stop(&played.dir);
     }
 
-    /// **An Antigravity run its switch ended names Antigravity's account, not Claude Code's** (306): with a Claude
-    /// Code account active and Antigravity on its Default, the end of an Antigravity run its move stopped says it goes
-    /// on Antigravity's Default.
     #[tokio::test]
     async fn an_antigravity_runs_switched_end_names_its_own_agents_account() {
         let _env = crate::ProcessEnvRead::take();
@@ -5053,7 +5049,7 @@ mod tests {
         assert_eq!(ends.len(), 1, "{ends:?}");
         assert_eq!(
             ends[0]["switched_to"],
-            serde_json::json!({"account_id": null, "label": "Default"}),
+            serde_json::json!({"account_id": "fixture-antigravity", "label": "Personal"}),
             "{ends:?}"
         );
         stop(&played.dir);
@@ -5376,9 +5372,6 @@ mod tests {
         stop(&dir);
     }
 
-    /// **An added account's start refused as signed out forgets that account's, not the Default's** (306, round 1 C5):
-    /// a start on Antigravity account B that agy refuses ("Authentication required") drops what is held of B, to be read
-    /// again, and leaves the person's own agy's kept sign-in as it was.
     #[tokio::test]
     async fn an_antigravity_accounts_start_refused_as_signed_out_forgets_that_account() {
         let _env = crate::ProcessEnvRead::take();
@@ -5742,14 +5735,23 @@ mod tests {
         let seen = std::fs::read_to_string(dir.join("env.txt")).unwrap();
         let lines: Vec<&str> = seen.lines().collect();
         assert!(
-            lines.contains(&"ANTHROPIC_API_KEY=sk-test-marker"),
+            !lines.contains(&"ANTHROPIC_API_KEY=sk-test-marker"),
             "{seen}"
         );
         assert!(
             lines.contains(&format!("CODECONNECT_SESSION_UID={uid}").as_str()),
             "{seen}"
         );
-        assert!(!seen.contains("CLAUDE_CONFIG_DIR"), "{seen}");
+        assert!(
+            lines.contains(
+                &format!(
+                    "CLAUDE_CONFIG_DIR={}",
+                    rig.account.as_ref().unwrap().folder().display()
+                )
+                .as_str()
+            ),
+            "{seen}"
+        );
         let home = format!("HOME={}", rig.root.join("home").display());
         assert!(lines.contains(&home.as_str()), "{seen}");
     }
@@ -10416,7 +10418,7 @@ mod tests {
         std::fs::write(
             &claude,
             "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/calls\"\n\
-             if [ \"$1\" = auth ] && [ \"$2\" = status ]; then printf '{\\n  \"loggedIn\": true,\\n  \"email\": \"default@example.test\",\\n  \"subscriptionType\": \"max\"\\n}\\n'; fi\n",
+             if [ \"$1\" = auth ] && [ \"$2\" = status ]; then echo '{\"oauthAccount\":{\"accountUuid\":\"fixture\",\"emailAddress\":\"default@example.test\"}}' > \"$CLAUDE_CONFIG_DIR/.claude.json\"; printf '{\\n  \"loggedIn\": true,\\n  \"email\": \"default@example.test\",\\n  \"subscriptionType\": \"max\"\\n}\\n'; fi\n",
         )
         .unwrap();
         let usage = rig.root.join("usage-host");
@@ -10441,7 +10443,11 @@ mod tests {
                 ..Default::default()
             },
         );
-        let named = rig.daemon.store.add_account("claude", "Work").unwrap();
+        let named = rig.daemon.store.fixture_account("claude");
+        rig.daemon.account_facts.keep_signed(
+            &crate::accounts::listing(&rig.daemon.store, None),
+            rig.daemon.account_facts.signed_stale().unwrap(),
+        );
         rig.account = crate::accounts::AccountEnv::for_account(&rig.root, &named).unwrap();
         let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
         let mut one = live_run_as(&rig, &host, "req-one").await;
@@ -11568,6 +11574,7 @@ mod tests {
     /// lines and no Stop).
     #[tokio::test]
     async fn an_acp_runs_message_names_the_turn_it_starts() {
+        let _env = crate::ProcessEnvRead::take();
         let rig = rig();
         let (uid, mut played) = antigravity_run(&rig).await;
         let row_of = |text: &str| {
@@ -16040,7 +16047,10 @@ mod tests {
         assert_eq!(next(&mut lines).await, Some(ToHost::Ack { seq: 3 }));
         sending.abort();
         stop(&dir);
-        assert_eq!(restarted.store.run_account(&uid).unwrap(), None);
+        assert_eq!(
+            restarted.store.run_account(&uid).unwrap(),
+            restarted.store.active_account("antigravity").unwrap()
+        );
         let live = serde_json::to_value(summary(&restarted, &uid).await).unwrap();
         assert_eq!(live.get("switching"), None, "not due to move: {live}");
     }
@@ -16139,9 +16149,6 @@ mod tests {
         assert_eq!(kinds, ["turn_complete"]);
     }
 
-    /// **A run on a removed account is still due to move** (306, round 2): an Antigravity run live on account A, the
-    /// Default chosen, then A removed (its row gone, its folder kept for the run); the run's account is still A, not the
-    /// Default it would read through a removed row, so it stays due and moves at its next message.
     #[tokio::test]
     async fn a_run_on_a_removed_account_is_still_due_to_move() {
         let _env = crate::ProcessEnvRead::take();
@@ -16173,7 +16180,7 @@ mod tests {
         assert_eq!(
             rig.daemon.store.switch_state(&uid).unwrap(),
             Some(Store::SWITCH_WAITING),
-            "a run on removed A, the Default in use, is due to move"
+            "a run on removed A is due to move"
         );
     }
 
@@ -16595,7 +16602,7 @@ mod tests {
         stop(&relaunched.dir);
     }
 
-    /// An Antigravity run on `on` (its Default when `None`) whose agy ended on its own, its host gone but a child the
+    /// An Antigravity run on `on` whose agy ended on its own, its host gone but a child the
     /// host started still in its group (ignoring TERM): the run's uid, its folder and that child's pid. Each host the
     /// test's ccd launches records its pid in the folder's `hosts`, for [`end_hosts`].
     async fn antigravity_ended_beside_a_child(
@@ -16630,9 +16637,10 @@ mod tests {
             .relaunch_from
             .set((rig.root.clone(), Ok(rig.root.join("codeconnect"))))
             .unwrap();
-        if let Some(on) = on {
-            rig.account = crate::accounts::AccountEnv::for_account(&rig.root, on).unwrap();
-        }
+        let row = on
+            .cloned()
+            .unwrap_or_else(|| rig.daemon.store.fixture_account("antigravity"));
+        rig.account = crate::accounts::AccountEnv::for_account(&rig.root, &row).unwrap();
         let cwd = rig.root.to_str().unwrap().to_string();
         let daemon = Arc::clone(&rig.daemon);
         let (result, mut played) = tokio::join!(
@@ -17501,7 +17509,14 @@ mod tests {
             .account_facts
             .told(crate::accounts::listing(&rig.daemon.store, None));
         let listing = serde_json::to_value(listing).unwrap();
-        assert_eq!(listing["accounts"][1]["id"], b.id.as_str(), "{listing}");
+        assert!(
+            listing["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == b.id),
+            "{listing}"
+        );
         frames.push(listing);
         crate::switch::window::keep(&frames, "switch-with-listing-claude-wire.json");
         stop(&relaunched.dir);

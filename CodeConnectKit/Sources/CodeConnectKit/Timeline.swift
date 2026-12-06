@@ -386,7 +386,7 @@ public enum TimelineBuilder {
         }
     }
 
-    /// `accountName` names an account by its id (nil: the agent's Default) as this app's account book knows it, or nil
+    /// `accountName` names an account by its id as this app's account book knows it, or nil
     /// when it does not; a failed switch's row reads it, else the label its event carries. `keepsWorktree`: the run
     /// works in a worktree of its own that stays (`SessionSummary.inWorktree`), which the end the person asked for
     /// says.

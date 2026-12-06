@@ -620,7 +620,12 @@ mod tests {
             agent: agent.clone(),
             codex_thread_id: None,
         };
-        store.begin_run(&row, &uid, None, None).unwrap();
+        let own = store.fixture_account(agent.as_str());
+        store.fixture_account("claude");
+        store.fixture_account("codex");
+        store
+            .begin_run(&row, &uid, None, Some((&own.id, &own.slot_id)))
+            .unwrap();
         let mut first = protocol::event::PendingEvent::new(
             &session,
             protocol::event::EventKind::UserMessage,
@@ -683,7 +688,11 @@ mod tests {
                 ..Default::default()
             };
             let agents = &self.writers.as_ref().unwrap().agents;
-            agents.keep(&AgentKind::Codex, None, "0.170.0", offer);
+            let writers = self.writers.as_ref().unwrap();
+            let home =
+                crate::accounts::AccountEnv::active(&self.store, &writers.root, &AgentKind::Codex)
+                    .unwrap();
+            agents.keep(&AgentKind::Codex, home.as_ref(), "0.170.0", offer);
         }
         async fn title(&mut self, agent: AgentKind) -> String {
             title(
@@ -818,7 +827,7 @@ mod tests {
         assert!(
             rig.asked("codex").contains(
                 &"exec --ephemeral --skip-git-repo-check -s read-only -c mcp_servers={} -c \
-                  model_reasoning_effort=\"low\" -"
+                  model_reasoning_effort=\"low\" -c cli_auth_credentials_store=\"file\" -"
                     .to_string()
             ),
             "{:?}",
@@ -842,7 +851,8 @@ mod tests {
         assert!(
             rig.asked("codex")
                 .iter()
-                .any(|line| line.starts_with("exec") && line.ends_with("-m gpt-6-luna -")),
+                .any(|line| line.starts_with("exec")
+                    && line.ends_with("-m gpt-6-luna -c cli_auth_credentials_store=\"file\" -")),
             "named when offered: {:?}",
             rig.asked("codex")
         );

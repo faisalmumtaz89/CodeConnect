@@ -618,7 +618,7 @@ pub struct HostedLink {
     pub start: Option<String>,
     /// The uuid of the run's last SDK init, which its turn's later events carry.
     pub turn: Option<String>,
-    /// The account its newest relaunch was launched on (inside, `None` for Default); `None` when not recorded.
+    /// The account recorded for its newest relaunch, if any.
     pub launched: Option<Option<String>>,
 }
 
@@ -1439,7 +1439,7 @@ pub enum MutationClaim {
     NoSession,
 }
 
-/// The account a run records ([`Store::run_accounts`]): `None` for its agent's Default, else its id and its label
+/// The account a run records ([`Store::run_accounts`]): its id and label
 /// (`None` once the account is removed).
 pub type RecordedAccount = Option<(String, Option<String>)>;
 
@@ -4198,6 +4198,24 @@ impl Store {
         Ok(account)
     }
 
+    #[cfg(test)]
+    pub fn fixture_account(&self, agent: &str) -> Account {
+        if let Some(row) = self.active_account(agent).unwrap() {
+            return row;
+        }
+        let row = Account {
+            id: format!("fixture-{agent}"),
+            agent: agent.into(),
+            label: "Personal".into(),
+            slot_id: protocol::uid::new().unwrap(),
+            provider_id: None,
+            email: None,
+        };
+        self.stage_slot(agent, &row.slot_id).unwrap();
+        self.accept_slot(&row, None).unwrap();
+        row
+    }
+
     pub fn bind_account(&self, row: &Account, provider_id: &str, email: &str) -> Result<()> {
         self.write().execute(
             "UPDATE accounts SET provider_id = ?3, email = ?4
@@ -4522,7 +4540,9 @@ impl Store {
                     protocol::event::RunLimit {
                         which,
                         at,
-                        next_account: label.map(|label| protocol::event::RunAccount { id, label }),
+                        next_account: id
+                            .zip(label)
+                            .map(|(id, label)| protocol::event::RunAccount { id, label }),
                     },
                 )
             })
@@ -4543,7 +4563,7 @@ impl Store {
             .is_some())
     }
 
-    /// Every run CodeConnect started, with the account it records: `None` for its agent's Default, `Some(id, label)`
+    /// Every run CodeConnect started, with the account it records: `Some(id, label)`
     /// for an account, and a label of `None` for an account since removed.
     pub fn run_accounts(&self) -> Result<Vec<(String, RecordedAccount)>> {
         let conn = self.read();
@@ -4561,7 +4581,7 @@ impl Store {
         Ok(rows)
     }
 
-    /// The run `session_uid` is live on `account` (`None`: its agent's Default), recorded once its relaunch went live,
+    /// The run `session_uid` is live on `account`, recorded once its relaunch went live,
     /// so a relaunch that did not leaves the account its process ran on.
     pub fn set_run_account(&self, session_uid: &str, account: Option<&str>) -> Result<()> {
         let mut conn = self.write();
@@ -4602,7 +4622,7 @@ impl Store {
     }
 
     /// The id of the account the run `session_uid` records, whether that account is still here or removed since; `None`
-    /// for its agent's Default. What decides where a run is and where it goes reads this, never the account's row, which
+    /// when none was recorded. What decides where a run is and where it goes reads this, never the account's row, which
     /// a removed account no longer has.
     pub fn run_account_id(&self, session_uid: &str) -> Result<Option<String>> {
         Ok(self
@@ -8106,9 +8126,8 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
 
         -- An agent's accounts on this computer: each a folder of ccd's own,
         -- `<root>/accounts/<agent>/<id>/`, which a start on it is given (Claude
-        -- Code's sign-in store, Codex's whole home). An agent's Default, its
-        -- own setup as it is, has no row. `account_selection` holds the one
-        -- account each agent's starts use now; no row is its Default.
+        -- Code's sign-in store, Codex's whole home). The selection names the
+        -- added account to use for new sessions.
         CREATE TABLE IF NOT EXISTS accounts(
             id         TEXT PRIMARY KEY,
             slot_id    TEXT,
@@ -8382,7 +8401,7 @@ const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
     ),
     // A Codex question card's answer, kept whole (X7b).
     ("mutation_ledger", "question_decision", "TEXT"),
-    // The account a run started on (minor 48); null is its agent's Default, and every run recorded before accounts.
+    // The account a run started on (minor 48); null for a run without an assigned account.
     ("run_hosts", "account_id", "TEXT"),
     ("run_hosts", "slot_id", "TEXT"),
     ("run_hosts", "switching", "INTEGER"),
@@ -10477,7 +10496,7 @@ mod tests {
                 (Some("accounts_refused"), Some("accounts_in_use"), Some(words)),
                 "{refused}"
             );
-            assert_eq!(store.accounts().unwrap().len(), 1, "nothing removed");
+            assert_eq!(store.accounts().unwrap().len(), 2, "nothing removed");
         }
         store.set_lifecycle(&run.uid, Lifecycle::Exited).unwrap();
         assert!(
@@ -10703,8 +10722,7 @@ mod tests {
 
     /// **A database from before accounts takes them on, and keeps them** (N4 G2). Built as the last release left it
     /// (no `accounts`, no `account_selection`, no `run_hosts.account_id`) with a run in it, then opened by this
-    /// build: accounts are added and chosen, and survive two more opens; the run from before resolves to its
-    /// agent's Default; a run recorded on an account keeps it.
+    /// build: accounts are added and chosen, and survive two more opens; the old run has no assigned account.
     #[test]
     fn a_database_from_before_accounts_takes_them_on_and_keeps_them() {
         let (store, path) = temp_store();
@@ -10727,7 +10745,7 @@ mod tests {
         assert_eq!(
             store.run_account(&legacy.uid).unwrap(),
             None,
-            "a run from before is on its Default"
+            "an older run has no assigned account"
         );
         let work = store.add_account("codex", "Work").unwrap();
         let home = store.add_account("claude", "Home").unwrap();

@@ -46,8 +46,8 @@
   },
   "session_codex_full_access": {
     "account": {
-      "id": null,
-      "label": "Default"
+      "id": "fixture-codex",
+      "label": "Personal"
     },
     "agent": "codex",
     "blocked_on": [],
@@ -226,8 +226,8 @@
   },
   "session_codex_live": {
     "account": {
-      "id": null,
-      "label": "Default"
+      "id": "fixture-codex",
+      "label": "Personal"
     },
     "agent": "codex",
     "blocked_on": [],
@@ -402,8 +402,8 @@
   },
   "session_codex_unlisted_default": {
     "account": {
-      "id": null,
-      "label": "Default"
+      "id": "fixture-codex",
+      "label": "Personal"
     },
     "agent": "codex",
     "blocked_on": [],

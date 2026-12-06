@@ -1037,9 +1037,8 @@ mod tests {
                 .next_account
                 .as_ref()
                 .unwrap()
-                .id
-                .as_deref(),
-            Some(other.id.as_str())
+                .id,
+            other.id
         );
         assert!(store.approve_spread(&uid, None, "wrong").is_err());
         store

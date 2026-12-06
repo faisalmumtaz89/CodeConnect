@@ -56,7 +56,7 @@ User-facing changes, newest first. Mac releases are cut per
   GitHub Copilot, Grok, Antigravity and Hermes sessions keep the first line. Sub-sessions keep the title shown when
   you approved their start.
 - Settings › Accounts lists the supported agents installed on your Mac. You can now add and switch accounts for
-  Grok, Hermes, Oh My Pi, OpenCode and Qwen Code. For GitHub Copilot, the Default row shows how to sign in.
+  Grok, Hermes, Oh My Pi, OpenCode and Qwen Code.
 - A hex nut marks Settings at the foot of the Mac sidebar. In the Theme Editor preview, “Reply to Claude” fades
   when space is tight so Deny and Allow stay readable.
 - On the iPhone, the home screen groups sessions under Needs you, Running and Done. Tap a session to open it,

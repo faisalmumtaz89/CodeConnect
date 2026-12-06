@@ -111,7 +111,7 @@ pub(crate) async fn settle(daemon: &Daemon, uid: &str, doubt: bool) {
         return;
     };
     if let Ok(Some(dest)) = daemon.store.destination(uid) {
-        if daemon.store.run_account_id(uid).ok().flatten() == dest.id {
+        if daemon.store.run_account_id(uid).ok().flatten().as_ref() == Some(&dest.id) {
             let event = protocol::event::PendingEvent::new(
                 &protocol::event::SessionKey::new(uid, uid),
                 protocol::event::EventKind::Notification,
@@ -266,12 +266,14 @@ pub(crate) async fn relaunch_failed(daemon: &Arc<Daemon>, uid: &str, why: String
         .destination(uid)
         .ok()
         .flatten()
-        .unwrap_or_else(|| {
-            let active = daemon.store.active_account(agent.as_str()).ok().flatten();
-            protocol::event::RunAccount {
-                id: active.as_ref().map(|a| a.id.clone()),
-                label: active.map_or_else(|| "Default".into(), |a| a.label),
-            }
+        .map(|a| (a.id, a.label))
+        .or_else(|| {
+            daemon
+                .store
+                .active_account(agent.as_str())
+                .ok()
+                .flatten()
+                .map(|a| (a.id, a.label))
         });
     set(daemon, uid, Some(Store::SWITCH_FAILED)).await;
     let notice = protocol::event::PendingEvent::new(
@@ -287,7 +289,7 @@ pub(crate) async fn relaunch_failed(daemon: &Arc<Daemon>, uid: &str, why: String
             } else {
                 "The session could not be started on the new account. Try again, or choose the account it ran on."
             },
-            protocol::event::SWITCHED_TO: { "account_id":dest.id, "label":dest.label },
+            protocol::event::SWITCHED_TO: dest.map(|(id,label)|serde_json::json!({"account_id":id,"label":label})),
         }),
         protocol::event::Source::Daemon,
     );
@@ -296,25 +298,18 @@ pub(crate) async fn relaunch_failed(daemon: &Arc<Daemon>, uid: &str, why: String
     }
 }
 
-/// A switched run's end: the account it goes on, its agent's active one (Default for none), typed
+/// A switched run's end: the account it goes on, its agent's active one, typed
 /// ([`protocol::event::SWITCHED_TO`]) and in words.
 pub(crate) fn switched_end(daemon: &Daemon, agent: &AgentKind, uid: &str) -> serde_json::Value {
     if let Ok(Some(next)) = daemon.store.destination(uid) {
         return serde_json::json!({"exit_code":null,"reason":switched_reason(&next.label),
             protocol::event::SWITCHED_TO:{"account_id":next.id,"label":next.label}});
     }
-    let active = daemon.store.active_account(agent.as_str()).ok().flatten();
-    let label = active
-        .as_ref()
-        .map_or("Default", |account| account.label.as_str());
-    serde_json::json!({
-        "exit_code": null,
-        "reason": switched_reason(label),
-        protocol::event::SWITCHED_TO: {
-            "account_id": active.as_ref().map(|account| account.id.clone()),
-            "label": label,
-        },
-    })
+    let Some(active) = daemon.store.active_account(agent.as_str()).ok().flatten() else {
+        return serde_json::json!({"exit_code":null,"reason":"The selected account was removed."});
+    };
+    serde_json::json!({"exit_code":null,"reason":switched_reason(&active.label),
+        protocol::event::SWITCHED_TO:{"account_id":active.id,"label":active.label}})
 }
 
 /// What a connected device is sent across a switch, for the tests that pin it.

@@ -231,7 +231,10 @@ async fn cached_claude_identity_alone_cannot_bind_an_old_row() {
         test.login(Some(&original.id), SIGN_IN_WAIT).await,
         ServerMessage::AccountsRefused { .. }
     ));
-    assert_eq!(test.store.accounts().unwrap(), [original.clone()]);
+    assert_eq!(
+        test.store.accounts().unwrap(),
+        std::slice::from_ref(&original)
+    );
     std::fs::remove_file(test.dir.join("cancel")).unwrap();
     assert!(matches!(
         test.login(Some(&original.id), SIGN_IN_WAIT).await,
