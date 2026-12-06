@@ -3,18 +3,14 @@ use crate::store::Store;
 use anyhow::{anyhow, ensure, Context, Result};
 use protocol::ws::{AccountFacts, ClientMessage, ServerMessage};
 
-fn identity(
-    agent: &str,
-    home: Option<&AccountEnv>,
-    facts: &AccountFacts,
-) -> Option<(String, String)> {
+fn identity(agent: &str, home: &AccountEnv, facts: &AccountFacts) -> Option<(String, String)> {
     let email = facts.email.as_deref()?.trim();
     if email.is_empty() {
         return None;
     }
     let id = match agent {
         "codex" => {
-            if home.is_some_and(|h| !h.folder().join("auth.json").is_file()) {
+            if !home.folder().join("auth.json").is_file() {
                 return None;
             }
             email.to_ascii_lowercase()
@@ -26,7 +22,7 @@ fn identity(
 }
 
 pub(crate) fn bind_verified(store: &Store, row: &Account, home: &AccountEnv, facts: &AccountFacts) {
-    if let Some((id, email)) = identity(&row.agent, Some(home), facts) {
+    if let Some((id, email)) = identity(&row.agent, home, facts) {
         if let Err(err) = store.bind_account(row, &id, &email) {
             crate::log_error!("could not keep the account identity: {err}");
         }
@@ -35,7 +31,7 @@ pub(crate) fn bind_verified(store: &Store, row: &Account, home: &AccountEnv, fac
 
 async fn facts(
     agent: &str,
-    home: Option<&AccountEnv>,
+    home: &AccountEnv,
     program: &Path,
     env: &HashMap<OsString, OsString>,
 ) -> Option<AccountFacts> {
@@ -56,63 +52,6 @@ fn fresh(agent: String, label: String) -> Result<Account> {
         provider_id: None,
         email: None,
     })
-}
-
-// Before minor 82 the app obtains an id and immediately asks to sign it in. Only
-// that reply carries the provisional row. A list or a restart cannot publish it.
-pub(crate) fn legacy_add(
-    store: &Store,
-    signs: &SignIns,
-    agent: AgentKind,
-    label: String,
-    request: String,
-) -> ServerMessage {
-    let label = label.trim();
-    if variable(agent.as_str()).is_none() {
-        return refused(
-            request,
-            "This agent has no accounts on this computer.".into(),
-        );
-    }
-    if label.is_empty() || label.chars().count() > LABEL_MAX {
-        return refused(
-            request,
-            format!("An account's name is 1 to {LABEL_MAX} characters."),
-        );
-    }
-    let mut reply = listing(store, Some(request.clone()));
-    if let ServerMessage::Accounts { accounts, .. } = &mut reply {
-        if accounts
-            .iter()
-            .any(|a| a.agent == agent && a.label == label)
-        {
-            return refused(
-                request,
-                format!(
-                    "{} already has an account named {label} on this computer.",
-                    product(agent.as_str())
-                ),
-            );
-        }
-        let row = match fresh(agent.as_str().to_string(), label.into()) {
-            Ok(row) => row,
-            Err(e) => return unavailable(request, "start the sign-in", e),
-        };
-        accounts.push(protocol::ws::AgentAccount {
-            provider_id: None,
-            same_as: None,
-            id: row.id.clone(),
-            agent,
-            label: row.label.clone(),
-            signed_in: None,
-            signing_in: false,
-            not_separate: false,
-            facts: None,
-            email: None,
-        });
-        *signs.legacy.lock().unwrap() = Some(row);
-    }
-    reply
 }
 
 async fn close_terminal(folder: &Path) -> std::io::Result<bool> {
@@ -196,15 +135,18 @@ pub(crate) async fn staged_login(
     message: ClientMessage,
     wait: std::time::Duration,
 ) -> ServerMessage {
-    let (request, agent, target) = match message {
+    let (request, agent, target, token) = match message {
         ClientMessage::AddAccount {
-            request_id, agent, ..
-        } => (request_id, Some(agent), None),
+            request_id,
+            agent,
+            label,
+            token,
+        } => (request_id, Some((agent, label)), None, token),
         ClientMessage::SignInAccount {
             request_id,
             account_id,
-            ..
-        } => (request_id, None, Some(account_id)),
+            token,
+        } => (request_id, None, Some(account_id), token),
         _ => unreachable!(),
     };
     let Ok(_guard) = signs.slots.try_lock() else {
@@ -213,7 +155,16 @@ pub(crate) async fn staged_login(
             "A sign-in is already in progress on this computer.".into(),
         );
     };
-    let result = verify_login(store, signs, env, agents, (agent, target), &request, wait).await;
+    let result = verify_login(
+        store,
+        signs,
+        env,
+        agents,
+        (agent, target, token),
+        &request,
+        wait,
+    )
+    .await;
     if let Err(err) = clear(store, env, agents).await {
         crate::log_error!("could not finish account cleanup: {err}");
     }
@@ -225,19 +176,10 @@ pub(crate) async fn staged_login(
 
 async fn verified_claude_id(
     env: &HashMap<OsString, OsString>,
-    home: Option<&AccountEnv>,
+    home: &AccountEnv,
     claude: &Path,
 ) -> Result<Option<String>> {
-    let error = || {
-        anyhow!(
-            "The agent could not verify the {} account. Try again.",
-            if home.is_none() {
-                "Default"
-            } else {
-                "existing"
-            }
-        )
-    };
+    let error = || anyhow!("The agent could not verify the existing account. Try again.");
     claude_login(env, home, claude)
         .await
         .ok_or_else(error)?
@@ -250,11 +192,15 @@ async fn verify_login(
     signs: &Arc<SignIns>,
     env: &HashMap<OsString, OsString>,
     agents: Agents<'_>,
-    target: (Option<AgentKind>, Option<String>),
+    target: (
+        Option<(AgentKind, String)>,
+        Option<String>,
+        Option<protocol::secret::Redacted>,
+    ),
     request: &str,
     wait: std::time::Duration,
 ) -> Result<()> {
-    let (agent, target) = target;
+    let (agent, target, token) = target;
     let rows = store.accounts()?;
     let old = rows.iter().find(|r| Some(&r.id) == target.as_ref());
     let mut row = if let Some(old) = old {
@@ -262,48 +208,36 @@ async fn verify_login(
             slot_id: protocol::uid::new()?,
             ..old.clone()
         }
-    } else if let Some(agent) = agent {
-        fresh(agent.as_str().into(), String::new())?
-    } else {
-        let mut pending = signs.legacy.lock().unwrap();
+    } else if let Some((agent, label)) = agent {
+        let label = label.trim();
         ensure!(
-            pending
-                .as_ref()
-                .is_some_and(|r| Some(&r.id) == target.as_ref()),
-            "That account is no longer on this computer."
+            label.chars().count() <= LABEL_MAX,
+            "The account name is too long."
         );
-        pending.take().unwrap()
+        fresh(agent.as_str().into(), label.into())?
+    } else {
+        return Err(anyhow!("That account is no longer on this computer."));
     };
     let agent = &row.agent;
-    let program = if agent == "antigravity" {
-        agents.agy
-    } else {
-        agents.path(agent)
-    }
-    .ok_or_else(|| anyhow!("{} isn't installed on this computer.", product(agent)))?;
+    ensure!(
+        token.is_none() || agent == "copilot",
+        "Only Copilot accepts a sign-in token."
+    );
+    let program = agents
+        .path(agent)
+        .ok_or_else(|| anyhow!("{} isn't installed on this computer.", product(agent)))?;
     let named = matches!(agent.as_str(), "claude" | "codex");
     let root = protocol::root_dir();
     // Older rows acquire a binding only from an authenticated status in their original folder.
     if named {
-        let default = if agent == "claude"
-            && rows
-                .iter()
-                .any(|r| r.agent == *agent && r.provider_id.is_none())
-        {
-            verified_claude_id(env, None, program).await?
-        } else {
-            None
-        };
         for existing in rows
             .iter()
             .filter(|r| r.agent == *agent && r.provider_id.is_none())
         {
             let home =
                 AccountEnv::for_account(&root, existing)?.context("unknown account agent")?;
-            if let Some(status) = facts(agent, Some(&home), program, env).await {
-                if default.is_none() || default != status.provider_id {
-                    bind_verified(store, existing, &home, &status);
-                }
+            if let Some(status) = facts(agent, &home, program, env).await {
+                bind_verified(store, existing, &home, &status);
             }
         }
     }
@@ -323,6 +257,21 @@ async fn verify_login(
     store.stage_slot(agent, &row.slot_id)?;
     let home = AccountEnv::for_account(&root, &row)?
         .context("This agent has no accounts on this computer.")?;
+    if agent == "copilot" {
+        let token = token.context("Enter a GitHub token with Copilot access.")?;
+        let name = copilot_login(&token).await?;
+        if let Some(previous) = old.and_then(|r| r.provider_id.as_deref()) {
+            ensure!(
+                name.eq_ignore_ascii_case(previous),
+                "This token belongs to another GitHub account."
+            );
+        }
+        protocol::copilot::store(&row.slot_id, &token)
+            .context("CodeConnect could not save the Copilot token.")?;
+        row.provider_id = Some(name.to_ascii_lowercase());
+        row.email = Some(name);
+        return store.accept_slot(&row, old);
+    }
     let (send, done) = tokio::sync::oneshot::channel();
     let (reply, child) = login_in_slot(
         store,
@@ -363,10 +312,10 @@ async fn verify_login(
         return Err(anyhow!("Sign-in did not start."));
     }
     if named {
-        let status = facts(agent, Some(&home), program, env)
+        let status = facts(agent, &home, program, env)
             .await
             .context("The agent could not verify this sign-in.")?;
-        let (id, email) = identity(agent, Some(&home), &status)
+        let (id, email) = identity(agent, &home, &status)
             .context("The agent could not verify this account's identity.")?;
         if let Some(old) = old {
             ensure!(old.provider_id.as_ref() == Some(&id), "Your browser signed in as {email}, not {}. Switch accounts in your browser and try again.", old.email.as_deref().unwrap_or(&old.label));
@@ -377,13 +326,10 @@ async fn verify_login(
                     "{email} is already here. Switch accounts in your browser, then Add Account."
                 )
             };
-            if verified_claude_id(env, None, program).await?.as_ref() == Some(&id) {
-                return Err(already());
-            }
             for other in rows.iter().filter(|r| r.agent == *agent && r.id != row.id) {
                 let other_home =
                     AccountEnv::for_account(&root, other)?.context("unknown account agent")?;
-                if verified_claude_id(env, Some(&other_home), program)
+                if verified_claude_id(env, &other_home, program)
                     .await?
                     .as_ref()
                     == Some(&id)
@@ -391,14 +337,6 @@ async fn verify_login(
                     return Err(already());
                 }
             }
-        } else if old.is_none() {
-            let default = facts(agent, None, program, env)
-                .await
-                .context("The agent could not verify the Default account. Try again.")?;
-            ensure!(
-                identity(agent, None, &default).is_none_or(|(other, _)| id != other),
-                "{email} is already here. Switch accounts in your browser, then Add Account."
-            );
         }
         row.provider_id = Some(id);
         row.email = Some(email);
@@ -409,4 +347,54 @@ async fn verify_login(
         );
     }
     store.accept_slot(&row, old)
+}
+
+/// Copilot's authenticated user response includes the GitHub login. The header travels over stdin.
+async fn copilot_login(token: &protocol::secret::Redacted) -> Result<String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    let value = token.expose();
+    ensure!(
+        !value.is_empty() && value.len() <= 4096 && value.bytes().all(|b| b.is_ascii_graphic()),
+        "Enter a GitHub token with Copilot access."
+    );
+    let mut child = tokio::process::Command::new("/usr/bin/curl")
+        .env_clear()
+        .args([
+            "--disable",
+            "--silent",
+            "--fail",
+            "--max-time",
+            "10",
+            "--proto",
+            "=https",
+            "--header",
+            "@-",
+            "https://api.github.com/copilot_internal/user",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut input = child
+        .stdin
+        .take()
+        .context("Could not check the Copilot token.")?;
+    input.write_all(b"Authorization: Bearer ").await?;
+    input.write_all(value.as_bytes()).await?;
+    input.write_all(b"\n").await?;
+    drop(input);
+    let output = child.wait_with_output().await?;
+    ensure!(
+        output.status.success(),
+        "GitHub could not verify this token's Copilot access."
+    );
+    let user: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    user["login"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .context("GitHub did not return a Copilot account.")
 }

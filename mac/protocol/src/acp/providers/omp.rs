@@ -32,8 +32,6 @@ pub const SPEC: AcpSpec = AcpSpec {
     // TUI overlay ACP cannot render and fail; headless OMP sets `PI_NO_PTY=1` too.
     static_env: &[("PI_NO_PTY", "1")],
     scrub_env: &[],
-    // An account's own agent dir (measured on omp 19.4.1, 12-04): its sign-ins in agent.db; models, skills and
-    // `sessions/` are the person's, linked. Its login asks which AI company, so it runs in the person's Terminal.
     account_env_var: Some("PI_CODING_AGENT_DIR"),
     account_outranking: &[
         "ANTHROPIC_API_KEY",
@@ -42,7 +40,6 @@ pub const SPEC: AcpSpec = AcpSpec {
         "OPENROUTER_API_KEY",
         "XAI_API_KEY",
     ],
-    account_home_default: ".omp/agent",
     account_credentials: &["agent.db", "agent.db-shm", "agent.db-wal"],
     account_login: &["login"],
     account_login_in_terminal: true,

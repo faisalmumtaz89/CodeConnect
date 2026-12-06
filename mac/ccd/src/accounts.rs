@@ -2,8 +2,7 @@
 //!
 //! An account is a row in the store ([`crate::store::Account`]) and a folder of ccd's own, `<root>/accounts/<agent>/<id>/`
 //! (0700), named only by the id ccd made. A start on it is given the folder in the one variable its agent reads for
-//! that: Claude Code's config and sign-in store (`CLAUDE_CONFIG_DIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR`) and Codex's whole home (`CODEX_HOME`). An agent's
-//! Default is the agent as it is on this computer: nothing is added to its environment and nothing taken out.
+//! that provider.
 //!
 //! The variable is set at exec, after the login shell's start-up files ([`AccountEnv::argv`]), so nothing those files
 //! export can move a start off its account; `/usr/bin/env` execs the agent in its place, so the process ccd spawned
@@ -31,7 +30,7 @@ use crate::store::Account;
 mod login;
 mod profile;
 pub(crate) mod spread;
-pub(crate) use login::{bind_verified, clean_slots, legacy_add, staged_login};
+pub(crate) use login::{bind_verified, clean_slots, staged_login};
 
 /// `agent`'s ACP provider when it keeps accounts (`supports_accounts`), its account facts read from its spec.
 fn account_spec(agent: &str) -> Option<&'static protocol::acp::spec::AcpSpec> {
@@ -128,6 +127,7 @@ impl Agents<'_> {
     /// The program of the agent `agent` names (`codex`, `claude`, or an ACP provider in `acp`).
     pub(crate) fn path(&self, agent: &str) -> Option<&Path> {
         match agent {
+            "antigravity" => self.agy,
             "codex" => self.codex,
             "claude" => self.claude,
             _ => self
@@ -187,7 +187,7 @@ impl AccountEnv {
         }
     }
 
-    /// The account `agent`'s starts use now, read once per start; None for its Default.
+    /// The account `agent`'s starts use now, read once per start; None when no account is selected.
     pub(crate) fn active(
         store: &crate::store::Store,
         root: &Path,
@@ -199,51 +199,31 @@ impl AccountEnv {
         }
     }
 
-    /// A Codex account's home holds only its own credential (`auth.json`): every other entry of the person's own Codex
-    /// home (`CODEX_HOME` in `environment`, else `~/.codex`) that it lacks is linked into it before each launch, so a
-    /// start on the account has the person's config, trust, skills and threads, and a thread one account started
-    /// resumes on another (measured on codex 0.170.0, 2026-11-22: linked homes share the state db and `sessions/`).
-    /// The person's `sessions/` is made (0700) when it is not there yet, so an account's first thread is recorded in
-    /// it. Accepted misses: a `CODEX_HOME` the person sets only in a shell file is not seen here (the home linked is
-    /// the environment's, else `~/.codex`); and any other entry codex makes in the account's home before the person's
-    /// home has it stays the account's own.
-    /// An ACP provider's home is linked the same way, its spec naming the person's home (`account_home_default`) and
-    /// the entries that stay the account's own: Grok's sign-in and service socket (measured on grok
-    /// 1.0.98, 2026-12-04: a session records itself under `sessions/`).
+    /// Codex reads the shared configuration and keeps its credentials and history in the slot.
     pub(crate) fn link_shared(&self, environment: &HashMap<OsString, OsString>) {
-        let (default, credentials, other): (&str, &[&str], &[&str]) = match self.variable {
-            "CODEX_HOME" => (".codex", &["auth.json"], &[]),
-            variable => match protocol::acp::AcpProvider::ALL
-                .iter()
-                .map(|provider| provider.spec())
-                .find(|spec| {
-                    spec.account_env_var == Some(variable) && !spec.account_credentials.is_empty()
-                }) {
-                Some(spec) => (
-                    spec.account_home_default,
-                    spec.account_credentials,
-                    spec.account_own,
-                ),
-                None => return,
-            },
+        if self.variable != "CODEX_HOME" {
+            return;
+        }
+        let dir = environment
+            .get(std::ffi::OsStr::new("CODEX_HOME"))
+            .map(PathBuf::from)
+            .or_else(|| {
+                environment
+                    .get(std::ffi::OsStr::new("HOME"))
+                    .map(|home| Path::new(home).join(".codex"))
+            });
+        let Some(config) = dir
+            .map(|dir| dir.join("config.toml"))
+            .filter(|p| p.is_file())
+        else {
+            return;
         };
-        let own = match environment.get(std::ffi::OsStr::new(self.variable)) {
-            Some(home) => PathBuf::from(home),
-            None => match environment.get(std::ffi::OsStr::new("HOME")) {
-                Some(home) => Path::new(home).join(default),
-                None => return,
-            },
-        };
-        if self.variable == "CODEX_HOME" {
-            if let Err(err) = std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(own.join("sessions"))
-            {
-                crate::log_error!("could not make the Codex home's sessions folder: {err}");
+        let destination = self.folder.join("config.toml");
+        if let Err(err) = std::os::unix::fs::symlink(config, destination) {
+            if err.kind() != std::io::ErrorKind::AlreadyExists {
+                crate::log_error!("could not share the Codex configuration: {err}");
             }
         }
-        link_entries(&own, &self.folder, &[credentials, other].concat());
     }
 
     pub(crate) async fn prepare_claude(
@@ -301,55 +281,21 @@ impl AccountEnv {
             argv.extend([OsString::from("-u"), OsString::from(name)]);
         }
         argv.push(setting);
+        if self.variable == "GEMINI_HOME" {
+            argv.push("AGY_ACP_FORCE_FILE_STORAGE=1".into());
+            argv.push("SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0".into());
+        }
+        if self.variable == "XDG_DATA_HOME" {
+            let mut state = OsString::from("XDG_STATE_HOME=");
+            state.push(self.folder.join("state"));
+            argv.push(state);
+        }
         if self.variable == "CLAUDE_SECURESTORAGE_CONFIG_DIR" {
             let mut config = OsString::from("CLAUDE_CONFIG_DIR=");
             config.push(&self.folder);
             argv.push(config);
         }
         argv
-    }
-}
-
-/// Links into `to` each entry of `from` that `to` lacks, but for the `kept` names, the account's own. A kept name
-/// `dir/rest` (OpenCode's `opencode/auth.json`) makes `dir` a folder of `to`'s own, into which every entry of
-/// `from/dir` but `rest` is linked the same way.
-fn link_entries(from: &Path, to: &Path, kept: &[&str]) {
-    let Ok(entries) = std::fs::read_dir(from) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let here = to.join(&name);
-        let inner: Vec<&str> = kept
-            .iter()
-            .filter_map(|kept| kept.split_once('/'))
-            .filter(|(dir, _)| name == *dir)
-            .map(|(_, rest)| rest)
-            .collect();
-        if !inner.is_empty() {
-            if here.symlink_metadata().is_err() {
-                if let Err(err) = std::fs::DirBuilder::new().mode(0o700).create(&here) {
-                    crate::log_error!(
-                        "could not make {} in an account's home: {err}",
-                        here.display()
-                    );
-                    continue;
-                }
-            }
-            if here.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-                link_entries(&entry.path(), &here, &inner);
-            }
-            continue;
-        }
-        if kept.iter().any(|kept| name == *kept) || here.symlink_metadata().is_ok() {
-            continue;
-        }
-        if let Err(err) = std::os::unix::fs::symlink(entry.path(), &here) {
-            crate::log_error!(
-                "could not link {} into an account's home: {err}",
-                here.display()
-            );
-        }
     }
 }
 
@@ -361,19 +307,6 @@ const AGY_SESSION_FOLDERS: [&str; 3] = [
     "antigravity-cli/brain",
     "antigravity-cli/annotations",
 ];
-
-/// agy's home on `account`, its folder, or on its Default agy's own (`~/.gemini`, `HOME` in `environment`).
-pub(crate) fn agy_home(
-    account: Option<&AccountEnv>,
-    environment: &HashMap<OsString, OsString>,
-) -> Option<PathBuf> {
-    match account {
-        Some(account) => Some(account.folder.clone()),
-        None => environment
-            .get(std::ffi::OsStr::new("HOME"))
-            .map(|home| Path::new(home).join(".gemini")),
-    }
-}
 
 /// The HOME agy's print mode reads an account's folder from: `<folder>/.home`, whose `.gemini` is a link to the folder
 /// itself (`..`), as agy's print mode takes no folder but `HOME/.gemini` (U7, 2026-11-26). So agy reads the account's
@@ -490,7 +423,7 @@ pub(crate) fn answer(
         }
         ClientMessage::ActivateAccount {
             agent, account_id, ..
-        } => match store.activate_account(agent.as_str(), account_id.as_deref()) {
+        } => match store.activate_account(agent.as_str(), &account_id) {
             Ok(true) => {}
             Ok(false) => {
                 return refused(
@@ -516,9 +449,7 @@ pub(crate) fn request_id(message: &protocol::ws::ClientMessage) -> String {
         | ClientMessage::ContinueAccount { request_id, .. }
         | ClientMessage::UpdateAccountSettings { request_id, .. }
         | ClientMessage::AddAccount { request_id, .. }
-        | ClientMessage::ActivateAccount { request_id, .. }
-        | ClientMessage::SignInAgent { request_id, .. }
-        | ClientMessage::SignOutAgent { request_id, .. } => request_id.clone(),
+        | ClientMessage::ActivateAccount { request_id, .. } => request_id.clone(),
         _ => unreachable!("only the account frames are answered here"),
     }
 }
@@ -581,29 +512,25 @@ pub(crate) fn listing(
                 label: account.label,
                 signed_in: None,
                 signing_in: false,
-                not_separate: false,
+
                 facts: None,
                 email: account.email,
             })
             .collect(),
         active,
-        defaults: Vec::new(),
+
         settings,
-        agent_sign_ins: Vec::new(),
     }
 }
 
-/// What each account (and each agent's Default, keyed [`default_key`]) says of itself, and each account's sign-in, read
-/// behind the accounts calls and kept in memory only: never stored, never logged. A read, found or not, is held for
-/// [`FACTS_FRESH`]; the sign-ins are read again once that long has passed, or when a call may have changed one.
-/// One refresh runs at a time; a call during one asks it to go round once more.
+/// Cached readings keyed by account ID.
 #[derive(Default)]
 pub(crate) struct Facts {
     known:
         std::sync::Mutex<HashMap<String, (Option<protocol::ws::AccountFacts>, std::time::Instant)>>,
-    /// Each account's `signed_in` and `not_separate` as its agent last said ([`with_signed_in`]), read behind every
+    /// Each account's last sign-in status ([`with_signed_in`]), read behind every
     /// accounts call; an account not read yet has none, so its row says nothing of its sign-in.
-    signed: std::sync::Mutex<HashMap<String, (Option<bool>, bool)>>,
+    signed: std::sync::Mutex<HashMap<String, Option<bool>>>,
     /// When the sign-ins were last read (none when a call may have changed one since), and how many times a call has
     /// so asked: a read begun before such a call is kept but not taken for fresh.
     signed_at: std::sync::Mutex<(Option<std::time::Instant>, u64)>,
@@ -612,11 +539,6 @@ pub(crate) struct Facts {
     reading: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Keys forgotten while being read: that read found the old sign-in's facts, so it is not kept.
     dropped: std::sync::Mutex<std::collections::HashSet<String>>,
-}
-
-/// The key of `agent`'s Default among [`Facts`].
-pub(crate) fn default_key(agent: &AgentKind) -> String {
-    format!("default:{}", agent.as_str())
 }
 
 /// How long what an account says of itself is shown without reading it again.
@@ -683,6 +605,7 @@ impl Facts {
     }
 
     /// What is held for `key` is as old as [`FACTS_FRESH`], so the next refresh reads it again.
+    #[cfg(test)]
     pub(crate) fn age(&self, key: &str) {
         if let Some((_, at)) = self.known.lock().unwrap().get_mut(key) {
             *at = at.checked_sub(FACTS_FRESH).unwrap();
@@ -712,13 +635,12 @@ impl Facts {
         true
     }
 
-    /// Whether the agent whose Default is `key` (Antigravity's: it keeps one sign-in and no accounts of ours) is
-    /// signed in, as it just said: the listing's [`protocol::ws::AgentSignIn`] for it.
-    pub(crate) fn keep_agent_signed(&self, key: &str, signed_in: Option<bool>) {
+    #[cfg(test)]
+    pub(crate) fn set_signed(&self, id: &str, value: bool) {
         self.signed
             .lock()
             .unwrap()
-            .insert(key.to_string(), (signed_in, false));
+            .insert(id.to_owned(), Some(value));
     }
 
     /// What is held for `key`, its facts and its sign-in, goes (its sign-in changed, or it was removed).
@@ -741,10 +663,7 @@ impl Facts {
             }
             let mut signed = self.signed.lock().unwrap();
             for account in accounts {
-                signed.insert(
-                    account.id.clone(),
-                    (account.signed_in, account.not_separate),
-                );
+                signed.insert(account.id.clone(), account.signed_in);
             }
             // An account whose sign-in runs in Terminal and is still signed out is read again on the next call: the
             // person comes back from Terminal to the app, and that call is the one that should find it signed in.
@@ -758,45 +677,23 @@ impl Facts {
     }
 
     /// `reply`, an accounts listing, with what is held: each account's sign-in as last read, each account's facts,
-    /// each agent's Default's, and an account marked `same_as_another` when another account of its agent, or its
-    /// Default, has its email.
+    /// with duplicate identities marked among accounts for the same provider.
     pub(crate) fn told(
         &self,
         mut reply: protocol::ws::ServerMessage,
     ) -> protocol::ws::ServerMessage {
-        let protocol::ws::ServerMessage::Accounts {
-            accounts,
-            defaults,
-            agent_sign_ins,
-            ..
-        } = &mut reply
-        else {
+        let protocol::ws::ServerMessage::Accounts { accounts, .. } = &mut reply else {
             return reply;
         };
         let signed = self.signed.lock().unwrap();
         let known = self.known.lock().unwrap();
         for account in accounts.iter_mut() {
-            if let Some(&(signed_in, not_separate)) = signed.get(&account.id) {
-                (account.signed_in, account.not_separate) = (signed_in, not_separate);
+            if let Some(&signed_in) = signed.get(&account.id) {
+                account.signed_in = signed_in;
             }
             account.facts = known.get(&account.id).and_then(|(facts, _)| facts.clone());
         }
-        for agent in [AgentKind::Codex, AgentKind::Claude, AgentKind::ANTIGRAVITY] {
-            let default = known
-                .get(&default_key(&agent))
-                .and_then(|(facts, _)| facts.clone());
-            if let Some(facts) = default {
-                defaults.push(protocol::ws::DefaultAccount { agent, facts });
-            }
-        }
-        let mut people = HashMap::new();
-        if let Some(id) = defaults
-            .iter()
-            .find(|d| d.agent == AgentKind::Claude)
-            .and_then(|d| d.facts.provider_id.as_ref())
-        {
-            people.insert(id.clone(), "Default".to_owned());
-        }
+        let mut people: HashMap<String, String> = HashMap::new();
         for row in accounts.iter_mut().filter(|r| r.agent == AgentKind::Claude) {
             if let Some(facts) = &row.facts {
                 if let Some(id) = &facts.provider_id {
@@ -817,64 +714,13 @@ impl Facts {
                 }
             }
         }
-        // Antigravity's one sign-in, as last read, beside the one a sign-in going marked.
-        let key = default_key(&AgentKind::ANTIGRAVITY);
-        if let Some(&(signed_in, _)) = signed.get(&key) {
-            sign_in_of(agent_sign_ins, AgentKind::ANTIGRAVITY).signed_in = signed_in;
-        }
         reply
     }
 }
 
-/// Antigravity's own sign-in as agy has just said it (`Some((signed_in, plan))`: its `authenticate`'s answer, with its
-/// tier, or its `logout`'s), kept so the listing carries it at once; `None`, not known (a sign-in that ended without
-/// agy's answer), read again by the refresh.
-pub(crate) fn keep_antigravity(facts: &Facts, said: Option<(bool, Option<String>)>) {
-    let key = default_key(&AgentKind::ANTIGRAVITY);
-    let Some((signed_in, plan)) = said else {
-        facts.forget(&key);
-        return;
-    };
-    facts.keep_agent_signed(&key, Some(signed_in));
-    facts.read(
-        &key,
-        signed_in.then(|| protocol::ws::AccountFacts {
-            provider_id: None,
-            email: None,
-            plan,
-            windows: Vec::new(),
-            limits_available: None,
-            read_at: protocol::time::now_rfc3339(),
-        }),
-    );
-}
-
-/// `agent`'s entry among `sign_ins`, added when it has none.
-fn sign_in_of(
-    sign_ins: &mut Vec<protocol::ws::AgentSignIn>,
-    agent: AgentKind,
-) -> &mut protocol::ws::AgentSignIn {
-    let at = match sign_ins.iter().position(|entry| entry.agent == agent) {
-        Some(at) => at,
-        None => {
-            sign_ins.push(protocol::ws::AgentSignIn {
-                agent,
-                signed_in: None,
-                signing_in: false,
-            });
-            sign_ins.len() - 1
-        }
-    };
-    &mut sign_ins[at]
-}
-
-/// What Claude Code at `claude` says of the account whose folder `account` gives (its Default, the person's own,
-/// for none): its email, and its plan when it names one, from `auth status` with the folder as its config directory
-/// (an account's sign-in keeps its identity there). None when it is not signed in, or did not answer within
-/// [`FACTS_WAIT`]. Its usage is not read here.
 pub(crate) async fn read_claude_facts(
     environment: &HashMap<OsString, OsString>,
-    account: Option<&AccountEnv>,
+    account: &AccountEnv,
     claude: &Path,
 ) -> Option<protocol::ws::AccountFacts> {
     claude_login(environment, account, claude).await.flatten()
@@ -883,7 +729,7 @@ pub(crate) async fn read_claude_facts(
 /// An authenticated reading, an explicit sign-out, or no trustworthy answer.
 async fn claude_login(
     environment: &HashMap<OsString, OsString>,
-    account: Option<&AccountEnv>,
+    account: &AccountEnv,
     claude: &Path,
 ) -> Option<Option<protocol::ws::AccountFacts>> {
     let probe = profile::Probe::new().ok()?;
@@ -926,7 +772,7 @@ async fn claude_login(
 /// host did not answer within [`FACTS_WAIT`].
 pub(crate) async fn read_claude_usage(
     environment: &HashMap<OsString, OsString>,
-    account: Option<&AccountEnv>,
+    account: &AccountEnv,
     claude: &Path,
     host: &Path,
 ) -> Option<(bool, Option<String>, Vec<protocol::ws::UsageWindow>)> {
@@ -935,15 +781,8 @@ pub(crate) async fn read_claude_usage(
         std::ffi::OsStr::new("--usage"),
         claude.as_os_str(),
     ];
-    let probe = if account.is_none() {
-        Some(profile::Probe::new().ok()?)
-    } else {
-        None
-    };
-    let mut command = match &probe {
-        Some(probe) => probe.command(environment, None, &args),
-        None => crate::start_session::account_command(environment, account, &args).await,
-    };
+    let mut command =
+        crate::start_session::account_command(environment, Some(account), &args).await;
     command
         .current_dir(protocol::home_dir())
         .stdin(std::process::Stdio::null())
@@ -988,7 +827,7 @@ pub(crate) async fn read_claude_usage(
 /// home and ended once it has answered. None when it could not be asked or did not answer within [`FACTS_WAIT`].
 pub(crate) async fn read_facts(
     environment: &HashMap<OsString, OsString>,
-    account: Option<&AccountEnv>,
+    account: &AccountEnv,
     codex: &Path,
     usage: Option<&crate::store::Store>,
 ) -> Option<protocol::ws::AccountFacts> {
@@ -1004,8 +843,9 @@ pub(crate) async fn read_facts(
         "\n",
     );
     let mut args = vec![codex.as_os_str(), std::ffi::OsStr::new("app-server")];
-    args.extend(codex_store(account));
-    let mut command = crate::start_session::account_command(environment, account, &args).await;
+    args.extend(codex_store(Some(account)));
+    let mut command =
+        crate::start_session::account_command(environment, Some(account), &args).await;
     command
         .current_dir(protocol::home_dir())
         .stdin(std::process::Stdio::piped())
@@ -1042,7 +882,7 @@ pub(crate) async fn read_facts(
         let windows = codex_windows(&limits["rateLimits"]);
         if let Some(store) = usage {
             if let Err(err) =
-                store.codex_limit_read(account.map(AccountEnv::id), &limits["rateLimits"], &windows)
+                store.codex_limit_read(Some(account.id()), &limits["rateLimits"], &windows)
             {
                 crate::log_error!("could not record Codex account exhaustion: {err:#}");
             }
@@ -1089,7 +929,6 @@ type Ending = tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>;
 #[derive(Default)]
 pub(crate) struct SignIns {
     slots: tokio::sync::Mutex<()>,
-    legacy: std::sync::Mutex<Option<Account>>,
     /// The one going: its number, its account, and how to end it.
     going: std::sync::Mutex<Option<(u64, String, Ending)>>,
     count: std::sync::atomic::AtomicU64,
@@ -1099,7 +938,7 @@ pub(crate) struct SignIns {
 pub(crate) const SIGN_IN_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// `reply`, an accounts listing, with each account's `signed_in` as its agent says with its home: Codex's
-/// `login status`, and `not_separate` when that sign-in is not in the home; Claude Code's `auth status`, its config
+/// `login status`, requiring a credential in the account directory; Claude Code's `auth status`, its config
 /// directory the account's folder; Antigravity's agy, asked as a start asks it, in the account's folder. Not known
 /// for an agent not on this computer.
 pub(crate) async fn with_signed_in(
@@ -1118,18 +957,6 @@ pub(crate) async fn with_signed_in(
         let root = &root;
         async move {
             let Some(row) = row else { return };
-            if row.agent == AgentKind::ANTIGRAVITY.as_str() {
-                if let (Some(agy), Ok(Some(home))) =
-                    (agents.agy, AccountEnv::for_account(root, row))
-                {
-                    let known = crate::start_session::KnownAgents::default();
-                    account.signed_in =
-                        crate::start_session::agy_offer(&known, environment, agy, Some(&home))
-                            .await
-                            .and_then(|offer| offer.signed_in);
-                }
-                return;
-            }
             if let Some(spec) = account_spec(&row.agent) {
                 if let Ok(Some(home)) = AccountEnv::for_account(root, row) {
                     account.signed_in =
@@ -1151,8 +978,7 @@ pub(crate) async fn with_signed_in(
                 crate::start_session::codex_signed_in(environment, Some(&home), program).await;
             // Signed in with no credential in the account's own home: Codex keeps it in the computer's
             // credential store, shared, so this account is not separate.
-            account.not_separate = signed_in && !home.folder().join("auth.json").exists();
-            account.signed_in = Some(signed_in && !account.not_separate);
+            account.signed_in = Some(signed_in && home.folder().join("auth.json").is_file());
         }
     });
     futures_util::future::join_all(asked).await;
@@ -1170,6 +996,19 @@ async fn provider_signed_in(
 ) -> Option<bool> {
     use protocol::acp::spec::AccountStatus;
     match spec.account_status {
+        AccountStatus::Unread if spec.provider == protocol::acp::AcpProvider::Copilot => {
+            Some(protocol::copilot::token(home.row_and_slot().1).is_ok())
+        }
+        AccountStatus::Unread if spec.provider == protocol::acp::AcpProvider::Antigravity => {
+            crate::start_session::agy_offer(
+                &crate::start_session::KnownAgents::default(),
+                environment,
+                program?,
+                Some(home),
+            )
+            .await
+            .and_then(|offer| offer.signed_in)
+        }
         AccountStatus::Unread => None,
         AccountStatus::File(name) => {
             Some(match std::fs::read_to_string(home.folder().join(name)) {
@@ -1298,30 +1137,6 @@ async fn login_in_slot(
     protocol::ws::ServerMessage,
     Option<tokio::task::JoinHandle<()>>,
 ) {
-    // An Antigravity account signs in as Antigravity's own sign-in does, in its own folder.
-    if account.agent == AgentKind::ANTIGRAVITY.as_str() {
-        let home = match AccountEnv::for_account(&protocol::root_dir(), account) {
-            Ok(home) => home,
-            Err(err) => {
-                return (
-                    unavailable(request_id, "set up the account's folder", err.into()),
-                    None,
-                )
-            }
-        };
-        return sign_in_agent(
-            store,
-            sign_ins,
-            move |said| on_end(matches!(said, Some((true, _)))),
-            environment,
-            AgentKind::ANTIGRAVITY,
-            agents.agy,
-            request_id,
-            wait,
-            home.as_ref(),
-        )
-        .await;
-    }
     let Some(program) = agents.path(&account.agent) else {
         let missing = format!(
             "{} isn't installed on this computer.",
@@ -1423,167 +1238,6 @@ async fn login_in_slot(
     (reply, Some(running))
 }
 
-/// Signs Antigravity in with agy's own sign-in, agy at `agy` (`agent`, any other refused): `authenticate` with Google's
-/// personal sign-in, for which agy opens the browser on this computer and listens for Google's answer itself. Answers
-/// at once: the listing, Antigravity `signing_in`; on one of CodeConnect's accounts (`account`), in that account's
-/// folder (agy's `--gemini-dir`), that account signing in. It takes the computer's one sign-in slot, under Antigravity's
-/// Default's key or the account's, as an account's sign-in does ([`sign_in`]); it ends when agy answers (whether it signed in or not),
-/// after `wait`, or when a newer sign-in replaces it, and then agy is ended and `on_end` called with what agy said: its
-/// sign-in and its tier when it answered `authenticate` (signed in on a result, not on an error), `None` otherwise.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn sign_in_agent(
-    store: &crate::store::Store,
-    sign_ins: &Arc<SignIns>,
-    on_end: impl FnOnce(Option<(bool, Option<String>)>) + Send + 'static,
-    environment: &HashMap<OsString, OsString>,
-    agent: AgentKind,
-    agy: Option<&Path>,
-    request_id: String,
-    wait: std::time::Duration,
-    account: Option<&AccountEnv>,
-) -> (
-    protocol::ws::ServerMessage,
-    Option<tokio::task::JoinHandle<()>>,
-) {
-    if agent != AgentKind::ANTIGRAVITY {
-        return (refused(request_id, NO_SIGN_IN_OF_ITS_OWN.into()), None);
-    }
-    let Some(agy) = agy else {
-        return (refused(request_id, AGY_MISSING.into()), None);
-    };
-    let Some(mut signing) =
-        crate::start_session::Agy::start(environment, agy, account.map(AccountEnv::folder))
-    else {
-        return (
-            unavailable(
-                request_id,
-                "start the sign-in",
-                anyhow::anyhow!("agy did not start"),
-            ),
-            None,
-        );
-    };
-    if let Some(home) = account {
-        if let Err(err) = store.record_login_process(home.row_and_slot().1, signing.pid()) {
-            signing.end().await;
-            return (unavailable(request_id, "keep the sign-in", err), None);
-        }
-    }
-    let (end, ended) = tokio::sync::oneshot::channel::<tokio::sync::oneshot::Sender<()>>();
-    let mine = sign_ins
-        .count
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if let Some((_, _, earlier)) = sign_ins.going.lock().unwrap().replace((
-        mine,
-        account.map_or_else(|| default_key(&agent), |account| account.id().to_string()),
-        end,
-    )) {
-        let _ = earlier.send(tokio::sync::oneshot::channel().0);
-    }
-    let reply = sign_ins.marked(listing(store, Some(request_id)));
-    let running = {
-        let sign_ins = Arc::clone(sign_ins);
-        tokio::spawn(async move {
-            let mut told = None;
-            let mut said = None;
-            {
-                let signed = async {
-                    signing
-                        .call(
-                            "initialize",
-                            serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}}),
-                        )
-                        .await?;
-                    signing
-                        .call(
-                            "authenticate",
-                            serde_json::json!({"methodId": "oauth-personal"}),
-                        )
-                        .await
-                };
-                tokio::select! {
-                    answer = signed => said = answer.map(|answer| {
-                        let tier = answer["result"]["_meta"]["antigravity"]["tier"]["name"].as_str();
-                        (answer.get("result").is_some(), tier.map(str::to_string))
-                    }),
-                    ending = ended => told = ending.ok(),
-                    _ = tokio::time::sleep(wait) => {}
-                }
-            }
-            signing.end().await;
-            sign_ins.forget(mine);
-            if let Some(told) = told {
-                let _ = told.send(());
-            }
-            on_end(said);
-        })
-    };
-    (reply, Some(running))
-}
-
-/// Signs Antigravity out of this computer, agy at `agy` (`agent`, any other refused): agy's own `logout`. The listing,
-/// Antigravity signed out in `facts` once agy has answered; or refused `accounts_unavailable` with agy's words when it
-/// could not, or when it did not answer within [`LOGOUT_WAIT`].
-pub(crate) async fn sign_out_agent(
-    store: &crate::store::Store,
-    facts: &Facts,
-    environment: &HashMap<OsString, OsString>,
-    agent: AgentKind,
-    agy: Option<&Path>,
-    request_id: String,
-) -> protocol::ws::ServerMessage {
-    if agent != AgentKind::ANTIGRAVITY {
-        return refused(request_id, NO_SIGN_IN_OF_ITS_OWN.into());
-    }
-    let Some(agy) = agy else {
-        return refused(request_id, AGY_MISSING.into());
-    };
-    let Some(mut signing) = crate::start_session::Agy::start(environment, agy, None) else {
-        return unavailable(
-            request_id,
-            "sign Antigravity out",
-            anyhow::anyhow!("agy did not start"),
-        );
-    };
-    let said = tokio::time::timeout(LOGOUT_WAIT, async {
-        signing
-            .call(
-                "initialize",
-                serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}}),
-            )
-            .await?;
-        signing.call("logout", serde_json::json!({})).await
-    })
-    .await;
-    signing.end().await;
-    match said {
-        Ok(Some(reply)) if reply.get("error").is_none() => {
-            keep_antigravity(facts, Some((false, None)));
-            listing(store, Some(request_id))
-        }
-        Ok(Some(reply)) => refused_as(
-            request_id,
-            "accounts_unavailable",
-            format!(
-                "Antigravity couldn't sign out: {}",
-                reply["error"]["message"].as_str().unwrap_or("agy refused")
-            ),
-        ),
-        _ => refused_as(
-            request_id,
-            "accounts_unavailable",
-            "Antigravity didn't answer, so it may still be signed in.".into(),
-        ),
-    }
-}
-
-/// Why a sign-in or sign-out of an agent's own is refused for an agent that keeps accounts of CodeConnect's instead.
-const NO_SIGN_IN_OF_ITS_OWN: &str =
-    "This agent signs in through its accounts on this computer, not on its own.";
-
-/// Why Antigravity's sign-in or sign-out is refused when no agy is found.
-const AGY_MISSING: &str = "Antigravity isn't installed on this computer.";
-
 impl SignIns {
     /// The sign-in numbered `mine` is over: it is no longer the one going.
     fn forget(&self, mine: u64) {
@@ -1604,20 +1258,11 @@ impl SignIns {
             .unwrap()
             .as_ref()
             .map(|(_, account, _)| account.clone());
-        if let (
-            protocol::ws::ServerMessage::Accounts {
-                accounts,
-                agent_sign_ins,
-                ..
-            },
-            Some(going),
-        ) = (&mut reply, going)
+        if let (protocol::ws::ServerMessage::Accounts { accounts, .. }, Some(going)) =
+            (&mut reply, going)
         {
             for account in accounts.iter_mut().filter(|account| account.id == going) {
                 account.signing_in = true;
-            }
-            if going == default_key(&AgentKind::ANTIGRAVITY) {
-                sign_in_of(agent_sign_ins, AgentKind::ANTIGRAVITY).signing_in = true;
             }
         }
         reply
@@ -1738,9 +1383,13 @@ async fn logout_home(
     home: &AccountEnv,
 ) -> anyhow::Result<()> {
     use anyhow::{anyhow, ensure, Context};
+    if agent == "copilot" {
+        return protocol::copilot::remove(home.row_and_slot().1)
+            .context("CodeConnect could not remove the Copilot token.");
+    }
     if agent == "antigravity" {
-        let agy = agents.agy.context(AGY_MISSING)?;
-        let mut signing = crate::start_session::Agy::start(environment, agy, Some(home.folder()))
+        let agy = agents.agy.context("Antigravity is not installed.")?;
+        let mut signing = crate::start_session::Agy::start(environment, agy, home)
             .context("Antigravity could not start.")?;
         let reply = tokio::time::timeout(LOGOUT_WAIT, async {
             signing
@@ -1868,19 +1517,61 @@ pub(crate) fn unavailable(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use protocol::agent::AgentKind;
     use std::collections::HashMap;
     use std::ffi::OsString;
     use std::path::Path;
     use std::sync::Arc;
+    #[test]
+    fn qwen_subscription_credentials_stay_out_of_shared_config() {
+        let store = crate::store::Store::open_temp("qwen-links");
+        let db = store.temp_db();
+        let root = db.path().parent().unwrap();
+        let source = db.path().with_extension("cli");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("subscription_credentials.json"), "fixture").unwrap();
+        let row = store.add_account("qwen-code", "Work").unwrap();
+        let home = super::AccountEnv::for_account(root, &row).unwrap().unwrap();
+        home.link_shared(&HashMap::from([(
+            OsString::from("QWEN_HOME"),
+            source.into_os_string(),
+        )]));
+        assert!(home
+            .folder()
+            .join("subscription_credentials.json")
+            .symlink_metadata()
+            .is_err());
+    }
 
     #[test]
-    fn spread_settings_round_trip_including_default_and_survive_reopen() {
+    fn copilot_exposes_a_private_home_for_each_token() {
+        let spec = protocol::acp::AcpProvider::Copilot.spec();
+        assert!(spec.capabilities.supports_accounts);
+        assert_eq!(spec.account_env_var, Some("COPILOT_HOME"));
+    }
+    #[test]
+    fn placement_lists_only_the_accounts_added() {
+        let store = crate::store::Store::open_temp("owned-rows");
+        let _db = store.temp_db();
+        store
+            .update_placement(&AgentKind::Claude, None, None, None, Some(true))
+            .unwrap();
+        assert!(store
+            .placement(&AgentKind::Claude)
+            .unwrap()
+            .unwrap()
+            .rows
+            .is_empty());
+    }
+
+    #[test]
+    fn placement_changes_survive_reopen() {
         let store = crate::store::Store::open_temp("ccd-spread");
         let db = store.temp_db();
         let work = store.add_account("claude", "Work").unwrap();
         for change in [
             serde_json::json!({"spread":true}),
-            serde_json::json!({"enabled":false}),
+            serde_json::json!({"account_id":work.id,"enabled":false}),
             serde_json::json!({"account_id":work.id,"position":0}),
         ] {
             let mut frame = serde_json::json!({"type":"update_account_settings","agent":"claude","request_id":"prefs"});
@@ -1897,8 +1588,8 @@ pub(crate) mod tests {
         let prefs = &book["settings"][0];
         assert_eq!(prefs["spread"], true);
         assert_eq!(prefs["rows"][0]["account_id"], work.id);
-        assert_eq!(prefs["rows"][1]["enabled"], false);
-        assert!(prefs["rows"][1]["account_id"].is_null());
+        assert_eq!(prefs["rows"][0]["enabled"], false);
+        assert_eq!(prefs["rows"].as_array().unwrap().len(), 1);
     }
 
     #[test]
@@ -2180,10 +1871,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(on_a.folder()).unwrap();
         std::fs::write(on_a.folder().join("auth.json"), "{}").unwrap();
         let facts = super::Facts::default();
-        let mut keys = vec![
-            a.id.clone(),
-            super::default_key(&protocol::agent::AgentKind::Codex),
-        ];
+        let mut keys = vec![a.id.clone()];
         assert_eq!(facts.claim_stale(&keys), keys, "nothing held: both read");
         assert_eq!(
             facts.claim_stale(&keys),
@@ -2192,14 +1880,9 @@ pub(crate) mod tests {
         );
         // Both read first, then kept one after the other: what is fresh is judged from when each was kept, and a
         // slow read between the two would age the first.
-        let (of_a, of_default) = tokio::join!(
-            super::read_facts(&environment, Some(&on_a), &codex, Some(&store)),
-            super::read_facts(&environment, None, &codex, Some(&store))
-        );
-        facts.read(&a.id, of_a);
         facts.read(
-            &super::default_key(&protocol::agent::AgentKind::Codex),
-            of_default,
+            &a.id,
+            super::read_facts(&environment, &on_a, &codex, Some(&store)).await,
         );
         assert_eq!(
             facts.claim_stale(&keys),
@@ -2221,10 +1904,6 @@ pub(crate) mod tests {
         );
         assert!(row["facts"]["read_at"].is_string());
         assert_eq!(row.get("same_as_another"), None);
-        assert_eq!(
-            told["defaults"][0]["facts"]["email"], "default@example.test",
-            "{told}"
-        );
         // Two accounts signed in as one email are marked.
         std::fs::write(root.join("same"), "").unwrap();
         let b = store.add_account("codex", "B").unwrap();
@@ -2237,11 +1916,7 @@ pub(crate) mod tests {
         facts.forget(&a.id);
         keys.push(b.id.clone());
         for key in facts.claim_stale(&keys) {
-            let home = if key == a.id {
-                Some(&on_a)
-            } else {
-                Some(&on_b)
-            };
+            let home = if key == a.id { &on_a } else { &on_b };
             facts.read(
                 &key,
                 super::read_facts(&environment, home, &codex, Some(&store)).await,
@@ -2283,7 +1958,18 @@ pub(crate) mod tests {
         ]);
         let store = crate::store::Store::open_temp("codex-usage-timeout");
         assert_eq!(
-            super::read_facts(&environment, None, &codex, Some(&store)).await,
+            super::read_facts(
+                &environment,
+                &super::AccountEnv::for_account(
+                    &root,
+                    &store.add_account("codex", "Test").unwrap()
+                )
+                .unwrap()
+                .unwrap(),
+                &codex,
+                Some(&store)
+            )
+            .await,
             None,
             "no answer, no facts"
         );
@@ -2376,7 +2062,7 @@ pub(crate) mod tests {
         let on_a = super::AccountEnv::for_account(&protocol::root_dir(), &a)
             .unwrap()
             .unwrap();
-        let facts = super::read_claude_facts(&environment, Some(&on_a), &claude)
+        let facts = super::read_claude_facts(&environment, &on_a, &claude)
             .await
             .unwrap();
         // Only the email and the plan are kept: the organisation, its tier and the rest never leave the read.
@@ -2386,13 +2072,8 @@ pub(crate) mod tests {
             kept,
             serde_json::json!({"provider_id": a.id, "email": format!("{}@example.test", a.id), "plan": "max"})
         );
-        std::fs::write(root.join("item-default"), "").unwrap();
-        let default = super::read_claude_facts(&environment, None, &claude).await;
-        assert_eq!(
-            default.and_then(|facts| facts.email).as_deref(),
-            Some("default@example.test")
-        );
         // A link inside the folder to a place outside it, which its removal must not follow.
+        std::fs::write(root.join("item-default"), "external").unwrap();
         let outside = root.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("kept"), "the person's").unwrap();
@@ -2405,7 +2086,7 @@ pub(crate) mod tests {
                 &environment,
                 agents,
                 "r0".into(),
-                super::default_key(&protocol::agent::AgentKind::Claude),
+                "missing-account".to_owned(),
             )
             .await,
         )
@@ -2481,13 +2162,9 @@ pub(crate) mod tests {
         let on_a = super::AccountEnv::for_account(&protocol::root_dir(), &a)
             .unwrap()
             .unwrap();
-        let read = super::read_claude_usage(
-            &environment,
-            Some(&on_a),
-            Path::new("/stand-in/claude"),
-            &host,
-        )
-        .await;
+        let read =
+            super::read_claude_usage(&environment, &on_a, Path::new("/stand-in/claude"), &host)
+                .await;
         assert_eq!(
             read,
             Some((
@@ -2578,9 +2255,9 @@ pub(crate) mod tests {
 
     /// **A sign-in Codex keeps in the computer's credential store is not separate** (306): with Codex storing its
     /// credential outside the account's home (the keyring), a sign-in that ends signed in leaves no auth.json in
-    /// the home: the listing says `not_separate`, and not signed in.
+    /// the home: the listing reports a missing credential.
     #[tokio::test]
-    async fn a_sign_in_kept_outside_the_accounts_home_is_not_separate() {
+    async fn a_codex_account_without_a_slot_credential_is_signed_out() {
         let _env = crate::ProcessEnvRead::take();
         let root = std::env::temp_dir().join(format!(
             "ccs-keyring.{}",
@@ -2632,11 +2309,8 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(
-            (
-                reply["accounts"][0]["signed_in"].as_bool(),
-                reply["accounts"][0]["not_separate"].as_bool()
-            ),
-            (Some(false), Some(true)),
+            reply["accounts"][0]["signed_in"].as_bool(),
+            Some(false),
             "{reply}"
         );
         let _ = std::fs::remove_dir_all(
@@ -2699,7 +2373,7 @@ done
         let store = crate::store::Store::open_temp("ccd-agy-active");
         let _db = store.temp_db();
         let b = store.add_account("antigravity", "B").unwrap();
-        assert!(store.activate_account("antigravity", Some(&b.id)).unwrap());
+        assert!(store.activate_account("antigravity", &b.id).unwrap());
         let listed = serde_json::to_value(super::listing(&store, None)).unwrap();
         assert_eq!(
             listed["active"],
@@ -2766,71 +2440,6 @@ done
         assert_eq!(signed(&b.id), Some(serde_json::json!(false)), "{listed}");
         let _ = std::fs::remove_dir_all(folder(&a));
         let _ = std::fs::remove_dir_all(folder(&b));
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// **An added Antigravity account signs in in its own folder** (306 #5): its sign-in is agy's `authenticate` in the
-    /// account's home (`--gemini-dir`), answered at once with the account signing in, and the person's own agy is not
-    /// signed in by it.
-    #[tokio::test]
-    async fn an_antigravity_account_signs_in_in_its_own_folder() {
-        let _env = crate::ProcessEnvRead::take();
-        let root = std::env::temp_dir().join(format!(
-            "ccs-agyacctin.{}",
-            &protocol::uid::new().unwrap()[20..]
-        ));
-        let home = root.join("home");
-        std::fs::create_dir_all(&home).unwrap();
-        let agy = stand_in_agy(&root);
-        let environment: HashMap<OsString, OsString> = HashMap::from([
-            (OsString::from("HOME"), home.into_os_string()),
-            (OsString::from("SHELL"), OsString::from("/bin/sh")),
-            (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
-        ]);
-        let store = crate::store::Store::open_temp("ccd-agyacctin");
-        let _db = store.temp_db();
-        let a = store.add_account("antigravity", "A").unwrap();
-        let on_a = super::AccountEnv::for_account(&protocol::root_dir(), &a)
-            .unwrap()
-            .unwrap();
-        let (ended, heard) = std::sync::mpsc::channel::<()>();
-        let (answered, running) = sign_in(
-            &store,
-            &Arc::new(super::SignIns::default()),
-            move || {
-                let _ = ended.send(());
-            },
-            &environment,
-            super::Agents {
-                codex: None,
-                claude: None,
-                agy: Some(&agy),
-                acp: &[],
-            },
-            "s1".into(),
-            a.id.clone(),
-            std::time::Duration::from_secs(10),
-        )
-        .await;
-        assert_eq!(
-            serde_json::to_value(&answered).unwrap()["accounts"][0]["signing_in"],
-            true,
-            "{answered:?}"
-        );
-        running.unwrap().await.unwrap();
-        assert!(
-            heard.try_recv().is_ok(),
-            "the list is pushed when agy answers"
-        );
-        assert!(
-            on_a.folder().join("signed").exists(),
-            "A is signed in in its own folder"
-        );
-        assert!(
-            !root.join("signed").exists(),
-            "the person's own agy is not signed in by it"
-        );
-        let _ = std::fs::remove_dir_all(on_a.folder());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2942,312 +2551,6 @@ done
         let _ = std::fs::remove_dir_all(&on_a);
         let _ = std::fs::remove_dir_all(&on_b);
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// **Antigravity signs in and out with agy's own sign-in, and its plan is agy's tier, as agy names it** (S2):
-    /// signed out, a sign-in runs agy's `authenticate` with Google's personal sign-in, answered at once with the
-    /// listing marking it signing in, and pushes the list when agy answers; agy then offers a start signed in, its
-    /// plan the tier agy names ("Google AI Pro" here, never a name of ours), or none when agy names none. A
-    /// sign-out runs agy's `logout`, after which it is signed out. A sign-in agy never finishes ends at its bound,
-    /// signed out. Either is refused for an agent with accounts of its own, and with no agy found.
-    #[tokio::test]
-    async fn antigravity_signs_in_and_out_and_its_plan_is_agys_tier() {
-        let _env = crate::ProcessEnvRead::take();
-        let root = std::env::temp_dir().join(format!(
-            "ccs-agysign.{}",
-            &protocol::uid::new().unwrap()[20..]
-        ));
-        let home = root.join("home");
-        std::fs::create_dir_all(&home).unwrap();
-        let agy = stand_in_agy(&root);
-        let environment: HashMap<OsString, OsString> = HashMap::from([
-            (OsString::from("HOME"), home.clone().into_os_string()),
-            (OsString::from("SHELL"), OsString::from("/bin/sh")),
-            (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
-        ]);
-        let store = crate::store::Store::open_temp("ccd-agysign");
-        let _db = store.temp_db();
-        let sign_ins = Arc::new(super::SignIns::default());
-        let known = crate::start_session::KnownAgents::default();
-        let offered = || async {
-            known.forget(&protocol::agent::AgentKind::ANTIGRAVITY, None);
-            crate::start_session::agy_offer(&known, &environment, &agy, None)
-                .await
-                .expect("agy answered")
-        };
-        assert_eq!(offered().await.signed_in, Some(false));
-        std::fs::write(root.join("tier"), "Google AI Pro").unwrap();
-
-        // What the daemon keeps of agy's answers, as each list carries it: at once, never "not known" till a refresh.
-        let facts = Arc::new(super::Facts::default());
-        let carried = |reply: protocol::ws::ServerMessage| {
-            let told = serde_json::to_value(facts.told(reply)).unwrap();
-            (
-                told["agent_sign_ins"].clone(),
-                told["defaults"][0]["facts"]["plan"].clone(),
-            )
-        };
-        let (changed, heard) = std::sync::mpsc::channel::<()>();
-        let kept = Arc::clone(&facts);
-        let (reply, running) = super::sign_in_agent(
-            &store,
-            &sign_ins,
-            move |said| {
-                super::keep_antigravity(&kept, said);
-                let _ = changed.send(());
-            },
-            &environment,
-            protocol::agent::AgentKind::ANTIGRAVITY,
-            Some(&agy),
-            "g1".into(),
-            std::time::Duration::from_secs(10),
-            None,
-        )
-        .await;
-        assert_eq!(
-            serde_json::to_value(&reply).unwrap()["agent_sign_ins"],
-            serde_json::json!([{"agent": "antigravity", "signing_in": true}])
-        );
-        running.unwrap().await.unwrap();
-        assert!(
-            heard.try_recv().is_ok(),
-            "the list is pushed when agy answers"
-        );
-        assert_eq!(
-            carried(super::listing(&store, None)),
-            (
-                serde_json::json!([{"agent": "antigravity", "signed_in": true}]),
-                serde_json::json!("Google AI Pro")
-            ),
-            "the list that ends the sign-in says signed in, with agy's tier"
-        );
-        let asks = std::fs::read_to_string(root.join("asks")).unwrap();
-        assert!(
-            asks.contains(r#""method":"authenticate","params":{"methodId":"oauth-personal"}"#),
-            "{asks}"
-        );
-        std::fs::remove_file(root.join("tier")).unwrap();
-        let signed = offered().await;
-        assert_eq!(
-            (signed.signed_in, signed.tier.as_deref()),
-            (Some(true), None)
-        );
-        assert_eq!(
-            crate::start_session::agy_default_facts(&signed).map(|facts| facts.plan),
-            Some(None),
-            "no tier named: signed in, no plan"
-        );
-        std::fs::write(root.join("tier"), "Google AI Pro").unwrap();
-        let pro = offered().await;
-        assert_eq!(
-            crate::start_session::agy_default_facts(&pro).and_then(|facts| facts.plan),
-            Some("Google AI Pro".to_string())
-        );
-        // As the listing carries it.
-        let held = super::Facts::default();
-        let key = super::default_key(&protocol::agent::AgentKind::ANTIGRAVITY);
-        held.keep_agent_signed(&key, pro.signed_in);
-        held.read(&key, crate::start_session::agy_default_facts(&pro));
-        let told = serde_json::to_value(held.told(super::listing(&store, None))).unwrap();
-        assert_eq!(
-            (
-                &told["defaults"][0]["agent"],
-                &told["defaults"][0]["facts"]["plan"]
-            ),
-            (
-                &serde_json::json!("antigravity"),
-                &serde_json::json!("Google AI Pro")
-            )
-        );
-        assert_eq!(
-            told["agent_sign_ins"],
-            serde_json::json!([{"agent": "antigravity", "signed_in": true}])
-        );
-
-        let out = super::sign_out_agent(
-            &store,
-            &facts,
-            &environment,
-            protocol::agent::AgentKind::ANTIGRAVITY,
-            Some(&agy),
-            "g2".into(),
-        )
-        .await;
-        assert!(
-            matches!(out, protocol::ws::ServerMessage::Accounts { .. }),
-            "{out:?}"
-        );
-        assert_eq!(
-            carried(out),
-            (
-                serde_json::json!([{"agent": "antigravity", "signed_in": false}]),
-                serde_json::Value::Null
-            ),
-            "the sign-out's own answer says signed out"
-        );
-        assert_eq!(
-            offered().await.signed_in,
-            Some(false),
-            "signed out by agy's logout"
-        );
-
-        std::fs::write(root.join("hang"), "").unwrap();
-        let (_, late) = super::sign_in_agent(
-            &store,
-            &sign_ins,
-            |_| {},
-            &environment,
-            protocol::agent::AgentKind::ANTIGRAVITY,
-            Some(&agy),
-            "g3".into(),
-            std::time::Duration::from_millis(500),
-            None,
-        )
-        .await;
-        late.unwrap().await.unwrap();
-        assert_eq!(
-            offered().await.signed_in,
-            Some(false),
-            "a sign-in agy never finished ends at its bound, signed out"
-        );
-
-        let refusal = |reply: protocol::ws::ServerMessage| match reply {
-            protocol::ws::ServerMessage::AccountsRefused { code, message, .. } => (code, message),
-            other => panic!("not refused: {other:?}"),
-        };
-        let claude = super::sign_in_agent(
-            &store,
-            &sign_ins,
-            |_| {},
-            &environment,
-            protocol::agent::AgentKind::Claude,
-            Some(&agy),
-            "g4".into(),
-            std::time::Duration::from_secs(1),
-            None,
-        )
-        .await
-        .0;
-        assert_eq!(refusal(claude).0, "bad_request");
-        let missing = super::sign_out_agent(
-            &store,
-            &facts,
-            &environment,
-            protocol::agent::AgentKind::ANTIGRAVITY,
-            None,
-            "g5".into(),
-        )
-        .await;
-        assert_eq!(
-            refusal(missing),
-            (
-                "bad_request".to_string(),
-                "Antigravity isn't installed on this computer.".to_string()
-            )
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// Antigravity's sign-in as each listing carries it (S2), built as ccd builds one (its sign-in slot's mark, then
-    /// what is held): signed in with agy's tier "Google AI Pro", signed in with no tier named, signed out, and signing
-    /// in; and signed in with its plan's limits, read by agy's own /usage as ccd reads them (records shaped as agy 1.5.15
-    /// prints them; of them, its Gemini week, partly used); and, beside that Default, an added account (minor 57), signed
-    /// in in its own folder with its own plan and no windows, the one in use. Its read time is fixed, and the added
-    /// account's id written as one fixed id, so the frames are the same at every build.
-    fn antigravity_sign_in_frames() -> serde_json::Value {
-        let store = crate::store::Store::open_temp("ccd-agy-frames");
-        let _db = store.temp_db();
-        let key = super::default_key(&protocol::agent::AgentKind::ANTIGRAVITY);
-        let usage = crate::start_session::agy_usage_windows(
-            "Gemini Models\tWeekly Limit Remaining\t80%\t2026-12-03T00:47:31Z\n\
-             Gemini Models\tFive Hour Limit Remaining\t45%\t2026-11-26T05:47:31Z\n\
-             Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\n\
-             Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n",
-        );
-        let frame = |signed_in: Option<bool>, plan: Option<&str>, going: bool| {
-            let facts = super::Facts::default();
-            facts.keep_agent_signed(&key, signed_in);
-            facts.read(
-                &key,
-                (signed_in == Some(true)).then(|| protocol::ws::AccountFacts {
-                    provider_id: None,
-                    email: None,
-                    plan: plan.map(str::to_string),
-                    windows: if plan == Some("Google AI Ultra") {
-                        usage.clone()
-                    } else {
-                        Vec::new()
-                    },
-                    limits_available: None,
-                    read_at: "2026-11-25T12:00:00.000Z".into(),
-                }),
-            );
-            let sign_ins = super::SignIns::default();
-            if going {
-                *sign_ins.going.lock().unwrap() =
-                    Some((0, key.clone(), tokio::sync::oneshot::channel().0));
-            }
-            serde_json::to_value(facts.told(sign_ins.marked(super::listing(&store, None)))).unwrap()
-        };
-        let with_accounts = {
-            let store = crate::store::Store::open_temp("ccd-agy-accounts-frame");
-            let _db = store.temp_db();
-            let added = store.add_account("antigravity", "Antigravity 2").unwrap();
-            assert!(store
-                .activate_account("antigravity", Some(&added.id))
-                .unwrap());
-            let facts = super::Facts::default();
-            let read = |plan: &str, windows| protocol::ws::AccountFacts {
-                provider_id: None,
-                email: None,
-                plan: Some(plan.into()),
-                windows,
-                limits_available: None,
-                read_at: "2026-11-25T12:00:00.000Z".into(),
-            };
-            facts.keep_agent_signed(&key, Some(true));
-            facts.read(&key, Some(read("Google AI Ultra", usage.clone())));
-            facts.keep_agent_signed(&added.id, Some(true));
-            facts.read(&added.id, Some(read("Google AI Pro", Vec::new())));
-            let told = serde_json::to_string(&facts.told(super::listing(&store, None)))
-                .unwrap()
-                .replace(&added.id, "01K1B3XQ8ZC0DE5FGH7AGYACC2");
-            serde_json::from_str::<serde_json::Value>(&told).unwrap()
-        };
-        serde_json::json!({
-            "with_accounts": with_accounts,
-            "signed_in_pro": frame(Some(true), Some("Google AI Pro"), false),
-            "signed_in_no_tier": frame(Some(true), None, false),
-            "signed_out": frame(Some(false), None, false),
-            "signing_in": frame(Some(false), None, true),
-            "signed_in_usage": frame(Some(true), Some("Google AI Ultra"), false),
-        })
-    }
-
-    /// **The Antigravity sign-in frames the apps are tested and rendered with are what this build emits**
-    /// (`fixtures/accounts/antigravity-sign-in-wire.json`).
-    #[test]
-    fn the_antigravity_sign_in_wire_fixture_is_what_this_build_emits() {
-        let recorded: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../fixtures/accounts/antigravity-sign-in-wire.json"
-        ))
-        .unwrap();
-        assert_eq!(recorded, antigravity_sign_in_frames());
-    }
-
-    /// Rewrite `fixtures/accounts/antigravity-sign-in-wire.json` with what this build emits.
-    #[test]
-    #[ignore = "generator, not a gate"]
-    fn regenerate_the_antigravity_sign_in_wire_fixture() {
-        let wire = serde_json::to_string_pretty(&antigravity_sign_in_frames()).unwrap();
-        std::fs::write(
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../fixtures/accounts/antigravity-sign-in-wire.json"
-            ),
-            wire + "\n",
-        )
-        .unwrap();
     }
 
     /// **A sign-in not finished ends, and a new one replaces the one going** (306 Slice B, B3): a login that waits past
@@ -3450,7 +2753,7 @@ done
         let store = crate::store::Store::open_temp("ccd-remove");
         let _db = store.temp_db();
         let a = store.add_account("codex", "A").unwrap();
-        assert!(store.activate_account("codex", Some(&a.id)).unwrap());
+        assert!(store.activate_account("codex", &a.id).unwrap());
         let folder = protocol::root_dir()
             .join("accounts")
             .join("codex")
@@ -3644,148 +2947,27 @@ done
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **A Codex account's home is the person's, but for its credential** (306 Slice A, gates A1–A3): after a launch's
-    /// linking, the account sees the person's config; a file one account writes under `sessions/` is the other's too;
-    /// the person's `auth.json` is never linked; an entry the person's home gains later is linked at the next launch,
-    /// and a link already there is left as it is.
     #[test]
-    fn a_codex_accounts_home_is_the_persons_but_for_its_credential() {
-        let root =
-            std::env::temp_dir().join(format!("ccs-home.{}", &protocol::uid::new().unwrap()[20..]));
-        let own = root.join("own-codex");
-        std::fs::create_dir_all(own.join("sessions")).unwrap();
-        std::fs::write(own.join("config.toml"), "model = \"x\"\n").unwrap();
-        std::fs::write(own.join("auth.json"), "{}").unwrap();
-        std::fs::write(own.join("state_5.sqlite"), "").unwrap();
-        let environment: HashMap<OsString, OsString> =
-            HashMap::from([(OsString::from("CODEX_HOME"), own.clone().into_os_string())]);
-        let account = |label: &str| {
-            let account = crate::store::Account {
-                slot_id: protocol::uid::new().unwrap(),
-                provider_id: None,
-                email: None,
-                id: protocol::uid::new().unwrap(),
-                agent: "codex".into(),
-                label: label.into(),
-            };
-            super::AccountEnv::for_account(&root, &account)
-                .unwrap()
-                .unwrap()
-        };
-        let (a, b) = (account("A"), account("B"));
-        let home = |env: &super::AccountEnv| {
-            Path::new(
-                env.argv()
-                    .last()
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .split_once('=')
-                    .unwrap()
-                    .1,
-            )
-            .to_path_buf()
-        };
-        a.link_shared(&environment);
-        b.link_shared(&environment);
-        assert_eq!(
-            std::fs::read_to_string(home(&a).join("config.toml")).unwrap(),
-            "model = \"x\"\n",
-            "A1"
-        );
-        std::fs::write(home(&a).join("sessions").join("rollout-1.jsonl"), "{}").unwrap();
-        assert!(
-            home(&b).join("sessions").join("rollout-1.jsonl").exists(),
-            "A2: A's thread is B's too"
-        );
-        assert!(home(&a)
-            .join("state_5.sqlite")
-            .symlink_metadata()
-            .unwrap()
-            .file_type()
-            .is_symlink());
-        assert!(
-            home(&a).join("auth.json").symlink_metadata().is_err(),
-            "the credential is the account's own"
-        );
-        std::fs::create_dir(own.join("skills")).unwrap();
-        a.link_shared(&environment);
-        for name in ["config.toml", "sessions", "state_5.sqlite", "skills"] {
-            let meta = home(&a).join(name).symlink_metadata().unwrap();
-            assert!(meta.file_type().is_symlink(), "A3: {name} is still a link");
-            assert_eq!(
-                std::fs::read_link(home(&a).join(name)).unwrap(),
-                own.join(name)
-            );
+    fn codex_shares_only_its_configuration() {
+        let store = crate::store::Store::open_temp("codex-shared-config");
+        let db = store.temp_db();
+        let root = db.path().parent().unwrap();
+        let own = db.path().with_extension("cli");
+        std::fs::create_dir(&own).unwrap();
+        for name in ["config.toml", "auth.json", "state_5.sqlite", "other-secret"] {
+            std::fs::write(own.join(name), "fixture").unwrap();
         }
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// **A Grok account's home is the person's but for its sign-in and service socket**: its start drops XAI_API_KEY
-    /// and points GROK_HOME at its folder; `sessions/` and the config are the person's own `~/.grok`'s, linked;
-    /// `auth.json` and `leader.sock` stay the account's; its sign-in and sign-out are Grok's own commands.
-    #[test]
-    fn a_grok_accounts_home_is_the_persons_but_for_its_sign_in() {
-        let root =
-            std::env::temp_dir().join(format!("ccs-grok.{}", &protocol::uid::new().unwrap()[20..]));
-        let own = root.join("own-grok");
-        std::fs::create_dir_all(own.join("sessions")).unwrap();
-        std::fs::write(own.join("config.toml"), "model = \"x\"\n").unwrap();
-        std::fs::write(own.join("auth.json"), "{\"token\":\"person\"}").unwrap();
-        std::fs::write(own.join("leader.sock"), "").unwrap();
-        let environment: HashMap<OsString, OsString> =
-            HashMap::from([(OsString::from("GROK_HOME"), own.clone().into_os_string())]);
-        let account = crate::store::Account {
-            slot_id: protocol::uid::new().unwrap(),
-            provider_id: None,
-            email: None,
-            id: protocol::uid::new().unwrap(),
-            agent: "grok".into(),
-            label: "Work".into(),
-        };
-        let env = super::AccountEnv::for_account(&root, &account)
-            .unwrap()
-            .unwrap();
-        let argv: Vec<String> = env
-            .argv()
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        let home = env.folder().to_path_buf();
+        let row = store.add_account("codex", "Work").unwrap();
+        let slot = super::AccountEnv::for_account(root, &row).unwrap().unwrap();
+        slot.link_shared(&HashMap::from([(
+            "CODEX_HOME".into(),
+            own.clone().into_os_string(),
+        )]));
         assert_eq!(
-            argv,
-            [
-                "/usr/bin/env",
-                "-u",
-                "XAI_API_KEY",
-                &format!("GROK_HOME={}", home.display())
-            ],
-            "G1: the account's home, and the key that would outrank its sign-in dropped"
+            std::fs::read_link(slot.folder().join("config.toml")).unwrap(),
+            own.join("config.toml")
         );
-        env.link_shared(&environment);
-        for name in ["config.toml", "sessions"] {
-            assert_eq!(
-                std::fs::read_link(home.join(name)).unwrap(),
-                own.join(name),
-                "G2: {name} is the person's"
-            );
-        }
-        for name in ["auth.json", "leader.sock"] {
-            assert!(
-                home.join(name).symlink_metadata().is_err(),
-                "G3: {name} is the account's own"
-            );
-        }
-        let grok = Path::new("/bin/grok");
-        assert_eq!(
-            super::login_args("grok", grok, "login"),
-            [grok.as_os_str(), "login".as_ref(), "--oauth".as_ref()]
-        );
-        assert_eq!(
-            super::login_args("grok", grok, "logout"),
-            [grok.as_os_str(), "logout".as_ref()]
-        );
-        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(slot.folder().read_dir().unwrap().count(), 1);
     }
 
     #[tokio::test]
@@ -3804,6 +2986,7 @@ done
         )]);
         home.link_shared(&environment);
         let credential = home.folder().join("opencode/auth.json");
+        std::fs::create_dir_all(credential.parent().unwrap()).unwrap();
         std::fs::write(&credential, "test credential").unwrap();
         let history = home.folder().join("opencode/opencode.db");
         rusqlite::Connection::open(&history)
@@ -4186,106 +3369,6 @@ done
             "T5"
         );
         assert!(!reads(protocol::acp::AcpProvider::Hermes)(""), "T5");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// **An OpenCode account's home is the person's XDG_DATA_HOME but for its sign-in**: its start sets XDG_DATA_HOME to
-    /// its folder; there `opencode/` is a folder of its own holding its `auth.json`, with OpenCode's sessions database
-    /// linked from the person's, and every other app's data is the person's, linked.
-    #[test]
-    fn an_opencode_accounts_home_is_the_persons_but_for_its_sign_in() {
-        let root =
-            std::env::temp_dir().join(format!("ccs-oc.{}", &protocol::uid::new().unwrap()[20..]));
-        let own = root.join("share");
-        std::fs::create_dir_all(own.join("opencode")).unwrap();
-        std::fs::create_dir_all(own.join("otherapp")).unwrap();
-        std::fs::write(own.join("opencode").join("auth.json"), "{\"openai\":{}}").unwrap();
-        std::fs::write(own.join("opencode").join("opencode.db"), "").unwrap();
-        let environment: HashMap<OsString, OsString> = HashMap::from([(
-            OsString::from("XDG_DATA_HOME"),
-            own.clone().into_os_string(),
-        )]);
-        let account = crate::store::Account {
-            slot_id: protocol::uid::new().unwrap(),
-            provider_id: None,
-            email: None,
-            id: protocol::uid::new().unwrap(),
-            agent: "opencode".into(),
-            label: "Work".into(),
-        };
-        let env = super::AccountEnv::for_account(&root, &account)
-            .unwrap()
-            .unwrap();
-        let home = env.folder().to_path_buf();
-        assert!(env
-            .argv()
-            .contains(&OsString::from(format!("XDG_DATA_HOME={}", home.display()))));
-        env.link_shared(&environment);
-        let opencode = home.join("opencode").symlink_metadata().unwrap();
-        assert!(
-            opencode.is_dir() && !opencode.file_type().is_symlink(),
-            "O1: opencode/ is its own folder"
-        );
-        assert_eq!(
-            std::fs::read_link(home.join("opencode").join("opencode.db")).unwrap(),
-            own.join("opencode").join("opencode.db"),
-            "O2: its sessions are the person's"
-        );
-        assert!(
-            home.join("opencode")
-                .join("auth.json")
-                .symlink_metadata()
-                .is_err(),
-            "O3: its sign-in is its own"
-        );
-        assert_eq!(
-            std::fs::read_link(home.join("otherapp")).unwrap(),
-            own.join("otherapp"),
-            "O4"
-        );
-        assert!(
-            !own.join("sessions").exists(),
-            "O5: nothing made in the person's own data folder"
-        );
-        use protocol::acp::spec::AccountStatus;
-        let AccountStatus::Command(_, reads) =
-            protocol::acp::AcpProvider::OpenCode.spec().account_status
-        else {
-            panic!("OpenCode reads its sign-in by its command")
-        };
-        assert!(reads("┌  Credentials ~/.local/share/opencode/auth.json\n│\n●  OpenAI api\n└  1 credentials\n"), "O6");
-        assert!(!reads("┌  Credentials\n│\n└  0 credentials\n"), "O6");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// **An account's first Codex thread is the person's too** (306): with no Codex home of the person's yet, an
-    /// account's launch links a `sessions/` made in the person's home, so the thread its codex records there resumes
-    /// from any other account.
-    #[test]
-    fn an_accounts_first_codex_thread_is_the_persons_too() {
-        let root = std::env::temp_dir().join(format!(
-            "ccs-first.{}",
-            &protocol::uid::new().unwrap()[20..]
-        ));
-        let own = root.join("own-codex");
-        let environment: HashMap<OsString, OsString> =
-            HashMap::from([(OsString::from("CODEX_HOME"), own.clone().into_os_string())]);
-        let account = crate::store::Account {
-            slot_id: protocol::uid::new().unwrap(),
-            provider_id: None,
-            email: None,
-            id: protocol::uid::new().unwrap(),
-            agent: "codex".into(),
-            label: "A".into(),
-        };
-        let a = super::AccountEnv::for_account(&root, &account)
-            .unwrap()
-            .unwrap();
-        a.link_shared(&environment);
-        assert_eq!(
-            std::fs::read_link(a.folder().join("sessions")).ok(),
-            Some(own.join("sessions"))
-        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

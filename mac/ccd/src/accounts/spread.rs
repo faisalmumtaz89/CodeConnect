@@ -18,7 +18,7 @@ const RECORD_LIMIT: &str = "INSERT INTO exhausted_accounts(agent,account_id,minu
 fn rows(conn: &Connection, prefs: &mut AccountSettings) -> Result<()> {
     let mut query =
         conn.prepare("SELECT id FROM accounts WHERE agent=?1 ORDER BY created_at,id")?;
-    let mut ids = vec![None];
+    let mut ids = Vec::new();
     for id in query.query_map([prefs.agent.as_str()], |r| r.get::<_, String>(0))? {
         ids.push(Some(id?));
     }
@@ -63,7 +63,9 @@ pub(crate) async fn spread_home(
         .resume_home(root.to_owned(), agent.clone(), uid.to_owned())
         .await?
     {
-        ResumeHome::Use(home) => Ok(home),
+        ResumeHome::Use(home) => Ok(Some(
+            home.context("Add an account before resuming this session.")?,
+        )),
         ResumeHome::Choose => {
             let environment = crate::start_session::phone_environment();
             choose(
@@ -105,18 +107,20 @@ impl Store {
             rows: vec![],
         });
         rows(&tx, &mut prefs)?;
-        let index = prefs
-            .rows
-            .iter()
-            .position(|r| r.account_id.as_deref() == id)
-            .context("That account is no longer here.")?;
-        if let Some(on) = enabled {
-            prefs.rows[index].enabled = on;
-        }
-        if let Some(to) = position {
-            ensure!(to < prefs.rows.len(), "That position is no longer here.");
-            let row = prefs.rows.remove(index);
-            prefs.rows.insert(to, row);
+        if enabled.is_some() || position.is_some() {
+            let index = prefs
+                .rows
+                .iter()
+                .position(|r| r.account_id.is_some() && r.account_id.as_deref() == id)
+                .context("That account is no longer here.")?;
+            if let Some(on) = enabled {
+                prefs.rows[index].enabled = on;
+            }
+            if let Some(to) = position {
+                ensure!(to < prefs.rows.len(), "That position is no longer here.");
+                let row = prefs.rows.remove(index);
+                prefs.rows.insert(to, row);
+            }
         }
         if let Some(on) = spread {
             prefs.spread = on;
@@ -157,12 +161,12 @@ impl Store {
                     &slot,
                 )?))
             }
-            Some(_) => Ok(ResumeHome::Use(None)),
+            Some(_) => Ok(ResumeHome::Choose),
             None if !self.spread_enabled(uid) => {
                 Ok(ResumeHome::Use(AccountEnv::active(self, root, agent)?))
             }
             None => match self.run_account_id(uid)? {
-                None => Ok(ResumeHome::Use(None)),
+                None => Ok(ResumeHome::Choose),
                 Some(_) => match self.run_account(uid)? {
                     Some(account) => Ok(ResumeHome::Use(AccountEnv::for_account(root, &account)?)),
                     None => Ok(ResumeHome::Choose),
@@ -284,14 +288,12 @@ impl Store {
         now: i64,
         facts: &Facts,
     ) -> Result<bool> {
-        let key = id
-            .map(str::to_owned)
-            .unwrap_or_else(|| super::default_key(agent));
+        let Some(key) = id else { return Ok(true) };
         let reading = facts
             .known
             .lock()
             .unwrap()
-            .get(&key)
+            .get(key)
             .filter(|(_, at)| at.elapsed() < super::FACTS_FRESH)
             .and_then(|(f, _)| f.clone());
         let mut conn = self.write();
@@ -346,11 +348,11 @@ impl Facts {
 }
 
 struct Candidate {
-    home: Option<AccountEnv>,
+    home: AccountEnv,
     room: Option<u32>,
 }
 
-fn pick(mut candidates: Vec<Candidate>, current: Option<Option<&str>>) -> Option<Candidate> {
+fn pick(mut candidates: Vec<Candidate>, current: Option<&str>) -> Option<Candidate> {
     candidates.retain(|candidate| candidate.room != Some(0));
     let best = candidates.iter().filter_map(|c| c.room).max();
     let first = candidates.iter().position(|c| c.room == best)?;
@@ -358,7 +360,7 @@ fn pick(mut candidates: Vec<Candidate>, current: Option<Option<&str>>) -> Option
     let selected = current
         .and_then(|id| {
             candidates.iter().position(|c| {
-                c.home.as_ref().map(AccountEnv::id) == id
+                c.home.id() == id
                     && match (c.room, best) {
                         (Some(room), Some(best)) => best.saturating_sub(room) <= 1,
                         (None, None) => true,
@@ -370,38 +372,24 @@ fn pick(mut candidates: Vec<Candidate>, current: Option<Option<&str>>) -> Option
     candidates.into_iter().nth(selected)
 }
 
-/// An eligible row's home. Default is represented by an empty home.
+/// An enabled, added account's home.
 pub(crate) fn row_home(
     daemon: &Daemon,
     root: &Path,
     agent: &AgentKind,
     id: Option<&str>,
     accounts: &[crate::store::Account],
-) -> Result<Option<Option<AccountEnv>>> {
-    if id.is_some_and(|id| {
-        daemon
-            .account_facts
-            .signed
-            .lock()
-            .unwrap()
-            .get(id)
-            .is_some_and(|(signed, shared)| *signed == Some(false) || *shared)
-    }) {
+) -> Result<Option<AccountEnv>> {
+    let Some(account) = accounts
+        .iter()
+        .find(|a| Some(a.id.as_str()) == id && a.agent == agent.as_str())
+    else {
+        return Ok(None);
+    };
+    if daemon.account_facts.signed.lock().unwrap().get(&account.id) == Some(&Some(false)) {
         return Ok(None);
     }
-    let home = match id {
-        Some(id) => {
-            let Some(account) = accounts
-                .iter()
-                .find(|a| a.id == id && a.agent == agent.as_str())
-            else {
-                return Ok(None);
-            };
-            AccountEnv::for_account(root, account)?
-        }
-        None => None,
-    };
-    Ok(Some(home))
+    Ok(AccountEnv::for_account(root, account)?)
 }
 
 pub(crate) async fn choose(
@@ -410,10 +398,13 @@ pub(crate) async fn choose(
     agent: &AgentKind,
     model: Option<&str>,
     env: &HashMap<OsString, OsString>,
-    current: Option<Option<&str>>,
+    current: Option<&str>,
 ) -> Result<Option<AccountEnv>> {
     let Some(prefs) = daemon.store.placement(agent)?.filter(|p| p.spread) else {
-        return AccountEnv::active(&daemon.store, root, agent);
+        return Ok(Some(
+            AccountEnv::active(&daemon.store, root, agent)?
+                .context("Add an account before starting a session.")?,
+        ));
     };
     crate::start_session::refresh_facts(daemon).await;
     let accounts = daemon.store.accounts()?;
@@ -422,7 +413,7 @@ pub(crate) async fn choose(
     let now = protocol::time::now_unix_ms() / 1000;
     let selected = model.filter(|m| !m.is_empty() && *m != "default");
     let active = daemon.store.active_account(agent.as_str())?.map(|a| a.id);
-    let reference = current.unwrap_or(active.as_deref());
+    let reference = current.or(active.as_deref());
     let native_menu = matches!(
         *agent,
         AgentKind::Claude | AgentKind::Codex | AgentKind::ANTIGRAVITY
@@ -446,21 +437,19 @@ pub(crate) async fn choose(
             agent,
             &daemon.agents,
             env,
-            home.as_ref(),
+            Some(&home),
             configured,
             login_path.as_deref(),
             launcher.as_deref(),
         )
         .await;
-        let route = daemon.agents.routing(agent, home.as_ref(), selected);
+        let route = daemon.agents.routing(agent, Some(&home), selected);
         if id == reference {
             reference_route = Some(route.clone());
         }
-        let key = id
-            .map(str::to_owned)
-            .unwrap_or_else(|| super::default_key(agent));
+        let Some(key) = id else { continue };
         if *agent == AgentKind::Claude && row.enabled {
-            let Some(person) = daemon.account_facts.get(&key).and_then(|f| f.provider_id) else {
+            let Some(person) = daemon.account_facts.get(key).and_then(|f| f.provider_id) else {
                 continue;
             };
             let bound = accounts
@@ -491,7 +480,7 @@ pub(crate) async fn choose(
                 && (native_menu
                     || !daemon
                         .store
-                        .observed_models(agent, home.as_ref())?
+                        .observed_models(agent, Some(&home))?
                         .iter()
                         .any(|m| m.value == model))
             {
@@ -500,7 +489,7 @@ pub(crate) async fn choose(
         }
         let room = daemon
             .account_facts
-            .room(&key, agent, selected.or(route.1.as_deref()), now);
+            .room(key, agent, selected.or(route.1.as_deref()), now);
         choices.push((Candidate { home, room }, route));
     }
     if current.is_none() && reference_route.as_ref().is_none_or(|(_, m)| m.is_none()) {
@@ -511,14 +500,16 @@ pub(crate) async fn choose(
     let choices = choices
         .into_iter()
         .filter(|(candidate, route)| {
-            candidate.home.as_ref().map(AccountEnv::id) == reference
+            Some(candidate.home.id()) == reference
                 || same_route(agent, selected, reference_route.as_ref(), route)
         })
         .map(|(c, _)| c)
         .collect();
-    Ok(pick(choices, current)
-        .context("No enabled account can start this model right now.")?
-        .home)
+    Ok(Some(
+        pick(choices, current)
+            .context("No enabled account can start this model right now.")?
+            .home,
+    ))
 }
 
 pub(crate) fn same_route(
@@ -561,11 +552,12 @@ impl Store {
                     .is_none_or(|r| r.enabled),
             "This account is no longer enabled."
         );
-        let label = if let Some(id) = id {
-            tx.query_row("SELECT coalesce(email,label) FROM accounts WHERE id=?1 AND slot_id=?2 AND agent=?3",(id,slot,agent.as_str()),|r|r.get::<_,String>(0))?
-        } else {
-            "Default".into()
-        };
+        let id = id.context("Choose an account to continue.")?;
+        let label: String = tx.query_row(
+            "SELECT coalesce(email,label) FROM accounts WHERE id=?1 AND slot_id=?2 AND agent=?3",
+            (id, slot, agent.as_str()),
+            |r| r.get(0),
+        )?;
         let saved = tx.execute("INSERT OR REPLACE INTO spread_destination(session_uid,account_id,slot_id,label,approved,offered_at,move_id)
             SELECT session_uid,?2,?3,?4,?5 IS NULL,?5,?6 FROM run_hosts WHERE session_uid=?1 AND account_id IS NOT ?2 AND (?5 IS NULL OR limit_at=?5)
             AND NOT EXISTS (SELECT 1 FROM spread_destination WHERE session_uid=?1 AND approved=1)",
@@ -711,7 +703,7 @@ pub(crate) async fn cold_destination(
         agent,
         Some(&model),
         &crate::start_session::phone_environment(),
-        Some(current.as_deref()),
+        current.as_deref(),
     )
     .await?;
     if current.as_deref() == home.as_ref().map(AccountEnv::id) {
@@ -742,11 +734,7 @@ pub(crate) async fn gemini_reset(
         return None;
     }
     let model = session_model(daemon, uid, &AgentKind::ANTIGRAVITY).await?;
-    let key = daemon
-        .store
-        .run_account_id(uid)
-        .ok()?
-        .unwrap_or_else(|| super::default_key(&AgentKind::ANTIGRAVITY));
+    let key = daemon.store.run_account_id(uid).ok()??;
     let now = protocol::time::now_unix_ms() / 1000;
     if daemon
         .account_facts
@@ -782,9 +770,9 @@ pub(crate) async fn limit(
     let Some(row) = daemon.store.get_session(uid)? else {
         return Ok(());
     };
-    let key = current
-        .clone()
-        .unwrap_or_else(|| super::default_key(&row.agent));
+    let Some(key) = current.clone() else {
+        return Ok(());
+    };
     let now = protocol::time::now_unix_ms() / 1000;
     let end = reset.or_else(|| {
         if !group.is_empty() {
@@ -846,7 +834,7 @@ pub(crate) async fn limit(
         &row.agent,
         Some(&model),
         &crate::start_session::phone_environment(),
-        Some(current.as_deref()),
+        current.as_deref(),
     )
     .await?;
     daemon
@@ -883,18 +871,10 @@ pub(crate) async fn continue_on(
                 && !daemon.replaying(uid).await,
             "This session is still working."
         );
-        let key = id
-            .map(str::to_owned)
-            .unwrap_or_else(|| super::default_key(&row.agent));
+        let key = id.context("Choose an account to continue.")?;
         let model = session_model(daemon, uid, &row.agent).await;
         ensure!(
-            !daemon
-                .account_facts
-                .signed
-                .lock()
-                .unwrap()
-                .get(&key)
-                .is_some_and(|(signed, shared)| *signed == Some(false) || *shared)
+            daemon.account_facts.signed.lock().unwrap().get(key) != Some(&Some(false))
                 && !daemon.store.exhausted(
                     &row.agent,
                     id,
@@ -1018,13 +998,13 @@ mod tests {
         store.begin_run(&row, "first", None, None).unwrap();
         let other = store.add_account("claude", "Work").unwrap();
         let home = AccountEnv::for_account(root, &other).unwrap().unwrap();
-        store.activate_account("claude", Some(&other.id)).unwrap();
+        store.activate_account("claude", &other.id).unwrap();
         store
             .update_placement(&agent, None, None, None, Some(true))
             .unwrap();
         assert!(matches!(
             store.resume_home(root, &agent, &uid).unwrap(),
-            ResumeHome::Use(None)
+            ResumeHome::Choose
         ));
         assert!(!store.cold(&uid, now).unwrap());
         let mut event = PendingEvent::new(

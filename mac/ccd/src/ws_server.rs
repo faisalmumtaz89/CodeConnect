@@ -898,8 +898,6 @@ where
                         | ClientMessage::AddAccount { .. }
                         | ClientMessage::ActivateAccount { .. }
                         | ClientMessage::SignInAccount { .. }
-                        | ClientMessage::SignInAgent { .. }
-                        | ClientMessage::SignOutAgent { .. }
                         | ClientMessage::RemoveAccount { .. }
                 ) {
                     if device_id.is_none() {
@@ -915,8 +913,6 @@ where
                             | ClientMessage::AddAccount { .. }
                             | ClientMessage::ActivateAccount { .. }
                             | ClientMessage::SignInAccount { .. }
-                            | ClientMessage::SignInAgent { .. }
-                            | ClientMessage::SignOutAgent { .. }
                             | ClientMessage::RemoveAccount { .. }
                     ) {
                         accounts_pushed = Some(daemon.accounts_tx.subscribe());
@@ -1345,8 +1341,6 @@ where
         | ClientMessage::AddAccount { .. }
         | ClientMessage::ActivateAccount { .. }
         | ClientMessage::SignInAccount { .. }
-        | ClientMessage::SignInAgent { .. }
-        | ClientMessage::SignOutAgent { .. }
         | ClientMessage::RemoveAccount { .. }
         | ClientMessage::GetMachineStats => {}
         ClientMessage::RegisterPush {
@@ -7899,6 +7893,7 @@ mod tests {
                 request_id: "p1".into(),
                 agent: AgentKind::Codex,
                 label: "B".into(),
+                token: None,
             }))
             .await
             .unwrap();
@@ -7921,7 +7916,7 @@ mod tests {
             .send(send(ClientMessage::SignInAccount {
                 request_id: "p2".into(),
                 account_id: b.clone(),
-                wait: false,
+                token: None,
             }))
             .await
             .unwrap();
@@ -7961,6 +7956,7 @@ mod tests {
                 request_id: "p4".into(),
                 agent: AgentKind::Codex,
                 label: "X".into(),
+                token: None,
             }))
             .await
             .unwrap();
@@ -7973,7 +7969,7 @@ mod tests {
             .send(send(ClientMessage::SignInAccount {
                 request_id: "p4-sign".into(),
                 account_id: x.clone(),
-                wait: true,
+                token: None,
             }))
             .await
             .unwrap();
@@ -8081,6 +8077,7 @@ mod tests {
                     request_id: request.clone(),
                     agent,
                     label: label.into(),
+                    token: None,
                 }))
                 .await
                 .unwrap();
@@ -8109,7 +8106,7 @@ mod tests {
                 .send(send(ClientMessage::SignInAccount {
                     request_id: request.clone(),
                     account_id: id.clone(),
-                    wait: true,
+                    token: None,
                 }))
                 .await
                 .unwrap();
@@ -8676,13 +8673,14 @@ mod tests {
                 request_id: id.into(),
                 agent,
                 label: label.into(),
+                token: None,
             })
         };
         let activate = |id: &str, agent: AgentKind, account: Option<&str>| {
             frame(ClientMessage::ActivateAccount {
                 request_id: id.into(),
                 agent,
-                account_id: account.map(str::to_string),
+                account_id: account.unwrap_or("missing-account").to_owned(),
             })
         };
 
@@ -8742,18 +8740,7 @@ mod tests {
         assert_eq!(empty["active"], serde_json::json!([]), "{empty}");
 
         let added = ask(&mut phone, add("a2", AgentKind::Codex, "Work"), "a2").await;
-        assert!(server.store.accounts().unwrap().is_empty());
-        let work = added["accounts"][0]["id"].as_str().unwrap().to_string();
-        ask(
-            &mut phone,
-            frame(ClientMessage::SignInAccount {
-                request_id: "sign".into(),
-                account_id: work,
-                wait: true,
-            }),
-            "sign",
-        )
-        .await;
+        assert_eq!(server.store.accounts().unwrap().len(), 1);
         let pushed = loop {
             let frame =
                 tokio::time::timeout(std::time::Duration::from_secs(10), next_json(&mut watcher))
@@ -8780,8 +8767,8 @@ mod tests {
         assert_eq!(added["accounts"][0]["agent"], "codex");
         assert_eq!(
             added["active"],
-            serde_json::json!([]),
-            "adding does not choose it: {added}"
+            serde_json::json!([{"agent":"codex","account_id":work}]),
+            "the first account is active: {added}"
         );
 
         let chosen = ask(

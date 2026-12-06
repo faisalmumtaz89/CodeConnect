@@ -39,18 +39,16 @@ pub const SPEC: AcpSpec = AcpSpec {
         "OPENCODE_DB",
         "OPENCODE_AUTH_CONTENT",
     ],
-    // An account's own XDG_DATA_HOME (OpenCode's only home variable): its sign-in, `opencode/auth.json`, is its own;
-    // its sessions (`opencode/opencode.db`) and every other app's data are the person's, linked (measured on opencode
-    // 1.19.6, 12-04). Its login asks which AI company, so it runs in the person's Terminal.
     account_env_var: Some("XDG_DATA_HOME"),
     account_outranking: &[
+        "OPENCODE_DB",
+        "OPENCODE_AUTH_CONTENT",
         "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",
         "GEMINI_API_KEY",
         "OPENROUTER_API_KEY",
         "XAI_API_KEY",
     ],
-    account_home_default: ".local/share",
     account_credentials: &["opencode/auth.json"],
     account_login: &["auth", "login"],
     account_login_in_terminal: true,
