@@ -343,143 +343,132 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
             let (environment, root, codex, claude, agy) =
                 (&environment, &root, &codex, &claude, &agy);
             async move {
-                async {
-                    let record_usage = |windows: &[protocol::ws::UsageWindow]| {
-                        if let Err(err) = daemon.store.record_full_window(
-                            agent,
-                            Some(&account.id),
-                            windows,
-                            protocol::time::now_unix_ms() / 1000,
-                        ) {
-                            crate::log_error!("could not record account exhaustion: {err:#}");
-                        }
+                let record_usage = |windows: &[protocol::ws::UsageWindow]| {
+                    if let Err(err) = daemon.store.record_full_window(
+                        agent,
+                        Some(&account.id),
+                        windows,
+                        protocol::time::now_unix_ms() / 1000,
+                    ) {
+                        crate::log_error!("could not record account exhaustion: {err:#}");
+                    }
+                };
+                let Ok(Some(home)) = crate::accounts::AccountEnv::for_account(root, account) else {
+                    crate::accounts::log_usage_failure(agent.as_str(), key, "account-home");
+                    daemon.account_facts.failed_read(key, None);
+                    return;
+                };
+                if *agent == AgentKind::ANTIGRAVITY {
+                    let offer = match agy {
+                        Some(agy) => agy_offer(&daemon.agents, environment, agy, Some(&home)).await,
+                        None => None,
                     };
-                    let Ok(Some(home)) = crate::accounts::AccountEnv::for_account(root, account)
-                    else {
-                        crate::accounts::log_usage_failure(agent.as_str(), key, "account-home");
-                        daemon.account_facts.failed_read(key, None);
-                        return;
-                    };
-                    if *agent == AgentKind::ANTIGRAVITY {
-                        let offer = match agy {
-                            Some(agy) => {
-                                agy_offer(&daemon.agents, environment, agy, Some(&home)).await
-                            }
-                            None => None,
-                        };
-                        if offer.is_none() {
-                            let reason = if agy.is_none() {
-                                "provider-unavailable"
-                            } else {
-                                "auth-status"
-                            };
-                            crate::accounts::log_usage_failure("antigravity", key, reason);
-                        }
-                        let mut facts = offer.as_ref().and_then(agy_account_facts);
-                        if let (Some(facts), Some(agy)) = (facts.as_mut(), agy) {
-                            match crate::accounts::agy_print_home(home.folder()) {
-                                Ok(dir) => {
-                                    facts.windows = agy_usage(environment, agy, &dir, &home).await
-                                }
-                                Err(_) => crate::accounts::log_usage_failure(
-                                    "antigravity",
-                                    key,
-                                    "account-home",
-                                ),
-                            }
-                            record_usage(&facts.windows);
-                        }
-                        if offer.as_ref().is_some_and(|o| o.signed_in == Some(false))
-                            || facts.as_ref().is_some_and(|f| !f.windows.is_empty())
-                        {
-                            daemon.account_facts.read(key, facts);
+                    if offer.is_none() {
+                        let reason = if agy.is_none() {
+                            "provider-unavailable"
                         } else {
-                            daemon.account_facts.failed_read(key, facts);
-                        }
-                        return;
+                            "auth-status"
+                        };
+                        crate::accounts::log_usage_failure("antigravity", key, reason);
                     }
-                    let facts = match (agent, codex, claude) {
-                        (AgentKind::Codex, Some(codex), _) => {
-                            crate::accounts::read_facts(
-                                environment,
-                                &home,
-                                codex,
-                                Some(&daemon.store),
-                            )
-                            .await
-                        }
-                        (AgentKind::Claude, _, Some(claude)) => {
-                            let facts =
-                                crate::accounts::claude_login(environment, &home, claude).await;
-                            if facts.is_none() {
-                                crate::accounts::log_usage_failure("claude", key, "auth-status");
+                    let mut facts = offer.as_ref().and_then(agy_account_facts);
+                    if let (Some(facts), Some(agy)) = (facts.as_mut(), agy) {
+                        match crate::accounts::agy_print_home(home.folder()) {
+                            Ok(dir) => {
+                                facts.windows = agy_usage(environment, agy, &dir, &home).await
                             }
-                            if matches!(facts, Some(None)) {
-                                daemon.account_facts.read(key, None);
-                                return;
-                            }
-                            let facts = facts.flatten();
-                            // Its plan's limits, through the host, for a signed-in account only.
-                            match (facts, crate::claude_host::host_binary(&daemon.config)) {
-                                (Some(mut facts), Ok(host)) => {
-                                    if let Some((available, plan, windows)) =
-                                        crate::accounts::read_claude_usage(
-                                            environment,
-                                            &home,
-                                            claude,
-                                            &host,
-                                        )
-                                        .await
-                                    {
-                                        facts.limits_available = Some(available);
-                                        facts.plan = facts.plan.or(plan);
-                                        record_usage(&windows);
-                                        facts.windows = windows;
-                                    }
-                                    Some(facts)
-                                }
-                                (Some(facts), Err(_)) => {
-                                    crate::accounts::log_usage_failure(
-                                        "claude",
-                                        key,
-                                        "host-unavailable",
-                                    );
-                                    Some(facts)
-                                }
-                                (None, _) => None,
-                            }
-                        }
-                        _ => {
-                            crate::accounts::log_usage_failure(
-                                agent.as_str(),
+                            Err(_) => crate::accounts::log_usage_failure(
+                                "antigravity",
                                 key,
-                                "provider-unavailable",
-                            );
-                            None
+                                "account-home",
+                            ),
                         }
-                    };
-                    if let Some(facts) = &facts {
-                        crate::accounts::bind_verified(&daemon.store, account, &home, facts);
+                        record_usage(&facts.windows);
                     }
-                    if facts.is_none()
-                        || *agent == AgentKind::Claude
-                            && facts.as_ref().is_some_and(|f| {
-                                f.windows.is_empty() && f.limits_available != Some(false)
-                            })
+                    if offer.as_ref().is_some_and(|o| o.signed_in == Some(false))
+                        || facts.as_ref().is_some_and(|f| !f.windows.is_empty())
                     {
-                        daemon.account_facts.failed_read(key, facts);
-                    } else {
                         daemon.account_facts.read(key, facts);
+                    } else {
+                        daemon.account_facts.failed_read(key, facts);
                     }
+                    return;
                 }
-                .await;
-                push_accounts(daemon).await;
+                let facts = match (agent, codex, claude) {
+                    (AgentKind::Codex, Some(codex), _) => {
+                        crate::accounts::read_facts(environment, &home, codex, Some(&daemon.store))
+                            .await
+                    }
+                    (AgentKind::Claude, _, Some(claude)) => {
+                        let facts = crate::accounts::claude_login(environment, &home, claude).await;
+                        if facts.is_none() {
+                            crate::accounts::log_usage_failure("claude", key, "auth-status");
+                        }
+                        if matches!(facts, Some(None)) {
+                            daemon.account_facts.read(key, None);
+                            return;
+                        }
+                        let facts = facts.flatten();
+                        // Its plan's limits, through the host, for a signed-in account only.
+                        match (facts, crate::claude_host::host_binary(&daemon.config)) {
+                            (Some(mut facts), Ok(host)) => {
+                                if let Some((available, plan, windows)) =
+                                    crate::accounts::read_claude_usage(
+                                        environment,
+                                        &home,
+                                        claude,
+                                        &host,
+                                    )
+                                    .await
+                                {
+                                    facts.limits_available = Some(available);
+                                    facts.plan = facts.plan.or(plan);
+                                    record_usage(&windows);
+                                    facts.windows = windows;
+                                }
+                                Some(facts)
+                            }
+                            (Some(facts), Err(_)) => {
+                                crate::accounts::log_usage_failure(
+                                    "claude",
+                                    key,
+                                    "host-unavailable",
+                                );
+                                Some(facts)
+                            }
+                            (None, _) => None,
+                        }
+                    }
+                    _ => {
+                        crate::accounts::log_usage_failure(
+                            agent.as_str(),
+                            key,
+                            "provider-unavailable",
+                        );
+                        None
+                    }
+                };
+                if let Some(facts) = &facts {
+                    crate::accounts::bind_verified(&daemon.store, account, &home, facts);
+                }
+                if facts.is_none()
+                    || *agent == AgentKind::Claude
+                        && facts.as_ref().is_some_and(|f| {
+                            f.windows.is_empty() && f.limits_available != Some(false)
+                        })
+                {
+                    daemon.account_facts.failed_read(key, facts);
+                } else {
+                    daemon.account_facts.read(key, facts);
+                }
             }
         });
-    if claimed.is_empty() && signed.is_none() {
+    let mut reads: futures_util::stream::FuturesUnordered<_> = reads.collect();
+    if reads.is_empty() && signed.is_none() {
         push_accounts(daemon).await;
-    } else {
-        futures_util::future::join_all(reads).await;
+    }
+    while reads.next().await.is_some() {
+        push_accounts(daemon).await;
     }
 }
 
