@@ -797,6 +797,7 @@ private struct SettingsComputerRow<Control: View>: View {
 private struct AccountSettings: View {
     @Environment(Machines.self) private var machines
     @Environment(Setup.self) private var setup
+    @State private var refreshing = false
 
     /// This Mac's own computer, by the id its service has, whether or not its link is up now; in a render, the
     /// fixtures' first, which stands for it.
@@ -812,7 +813,7 @@ private struct AccountSettings: View {
         let waitingForAgents = model?.connection.capabilities?.startsSessions == true
             && model?.starter.projects == nil && model?.projectsProblem == nil
         let ready = model?.keepsAccounts == true && book != nil && !waitingForAgents
-            && model?.accountsBusy == false && model?.linkHealth.notice == nil
+            && (model?.accountsBusy == false || refreshing) && model?.linkHealth.notice == nil
         ZStack {
             if let model, let book {
                 // Keep selection, scroll position and presented sheets across a request.
@@ -851,7 +852,18 @@ private struct AccountSettings: View {
             model?.listProjects()
             await model?.loadAccounts()
         }
-
+        // ccd caches each completed facts read for 60 seconds, including an empty result.
+        // Start the next wait from the updated book so the request lands after that expiry.
+        .task(id: book) {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                guard !Task.isCancelled else { return }
+                guard let model, model.connection.phase.isConnected, model.keepsAccounts, !model.accountsBusy else { continue }
+                refreshing = true
+                await model.loadAccounts()
+                refreshing = false
+            }
+        }
     }
 }
 
