@@ -252,6 +252,33 @@ async fn read_control_response(
     }
 }
 
+const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+async fn end_claude(
+    child: &mut tokio::process::Child,
+    stdin: tokio::process::ChildStdin,
+    reader: &mut BufReader<tokio::process::ChildStdout>,
+    wait: std::time::Duration,
+) {
+    drop(stdin);
+    let drain = async {
+        let _ = tokio::io::copy(reader, &mut tokio::io::sink()).await;
+        std::future::pending::<()>().await
+    };
+    if tokio::time::timeout(wait, async {
+        tokio::select! {
+            _ = child.wait() => {}
+            _ = drain => {}
+        }
+    })
+    .await
+    .is_err()
+    {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+    }
+}
+
 pub async fn print_usage(claude_path: &str) -> Result<(), String> {
     let mut cmd = Command::new(claude_path);
     cmd.args([
@@ -320,9 +347,7 @@ pub async fn print_usage(claude_path: &str) -> Result<(), String> {
         writeln!(stdout, "{out}").map_err(|err| format!("writing usage: {err}"))?;
     }
 
-    drop(stdin);
-    let _ = child.kill().await;
-    let _ = child.wait().await;
+    end_claude(&mut child, stdin, &mut reader, EXIT_WAIT).await;
     Ok(())
 }
 
@@ -371,5 +396,60 @@ mod tests {
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0]["name"], "five_hour");
         assert_eq!(windows[0]["utilization"], 42.5);
+    }
+
+    #[tokio::test]
+    async fn print_usage_waits_for_claude_to_finish_after_closing_stdin() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "cc-usage-exit-{}-{}",
+            std::process::id(),
+            protocol::uid::new().unwrap()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join(".claude.json.lock");
+        let script = dir.join("fake-claude");
+        let body = format!(
+            "#!/bin/sh\n\
+             IFS= read -r _init || exit 1\n\
+             printf '%s\\n' '{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\"request_id\":\"req_1\",\"response\":{{}}}}}}'\n\
+             IFS= read -r _usage || exit 1\n\
+             mkdir \"{lock}\"\n\
+             printf '%s\\n' '{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\"request_id\":\"req_2\",\"response\":{{\"rate_limits_available\":true,\"subscription_type\":\"max\",\"rate_limits\":{{\"seven_day\":{{\"utilization\":12,\"resets_at\":\"2026-12-14T00:00:00Z\"}}}}}}}}}}'\n\
+             cat >/dev/null\n\
+             sleep 0.05\n\
+             rmdir \"{lock}\"\n",
+            lock = lock.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        print_usage(script.to_str().unwrap()).await.unwrap();
+        let lock_left = lock.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            !lock_left,
+            "print_usage killed claude before it released .claude.json.lock on stdin EOF"
+        );
+    }
+
+    #[tokio::test]
+    async fn end_claude_kills_after_wait_expires() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "sleep 30"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        end_claude(
+            &mut child,
+            stdin,
+            &mut reader,
+            std::time::Duration::from_millis(100),
+        )
+        .await;
+        assert!(child.try_wait().unwrap().is_some());
     }
 }
