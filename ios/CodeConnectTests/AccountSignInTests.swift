@@ -185,8 +185,8 @@ final class AccountSignInTests: XCTestCase {
         XCTAssertTrue(form.canSubmit)
         form.submitCode()
         form.submitCode()
-        XCTAssertEqual(form.input, "")
-        XCTAssertEqual(form.phase, .verifying)
+        XCTAssertEqual(form.input, "https://example.test/complete?code=test")
+        XCTAssertTrue(form.submitted)
         try await wait { host.sent.count == 2 }
         guard case .submitAccountLoginCode(id, "https://example.test/complete?code=test") = host.sent.last else {
             return XCTFail("Expected one response for the originating request")
@@ -214,9 +214,9 @@ final class AccountSignInTests: XCTestCase {
         host.receive(.accountLoginStarted(requestID: id, link: page, needsCode: false, hint: "", userCode: nil))
         host.receive(.accountLoginStarted(requestID: "other", link: page, needsCode: true, hint: message, userCode: nil))
         host.receive(.accountLoginStarted(requestID: id, link: page, needsCode: true, hint: message, userCode: nil))
-        try await wait { form.phase != .verifying }
+        try await wait { form.fieldError != nil }
         XCTAssertEqual(form.phase, .browser(link: page, needsCode: true, hint: message, userCode: nil))
-        XCTAssertEqual(form.input, "")
+        XCTAssertEqual(form.input, "wrong-code")
         XCTAssertFalse(form.canSubmit)
         XCTAssertFalse(host.finished)
 
@@ -225,7 +225,7 @@ final class AccountSignInTests: XCTestCase {
         XCTAssertNil(form.fieldError)
         XCTAssertTrue(form.canSubmit)
         form.submitCode()
-        XCTAssertEqual(form.phase, .verifying)
+        XCTAssertTrue(form.submitted)
         try await wait { host.sent.count == 3 }
         guard case .submitAccountLoginCode(id, "corrected-code") = host.sent.last else {
             return XCTFail("Expected the correction on the original request")
@@ -247,13 +247,11 @@ final class AccountSignInTests: XCTestCase {
         form.cancel()
     }
 
-    func testOpenCodeChoosesChatGPTAndCanRetryAnExpiredRequest() async throws {
+    func testOpenCodeStartsWithItsOnlyMethodAndCanRetryAnExpiredRequest() async throws {
         let host = Host()
         let form = AccountSignIn(model: host.model, agent: .opencode, row: nil)
-        host.begin(form)
-        XCTAssertNil(host.id)
+        XCTAssertEqual(form.phase, .starting)
         XCTAssertEqual(form.choices, [.openCode])
-        form.choose(.openCode)
         host.begin(form)
         guard case .addAccount(let id, "opencode", "", true, "openai-codex") = host.sent.last else {
             return XCTFail("Expected OpenCode's ChatGPT method")

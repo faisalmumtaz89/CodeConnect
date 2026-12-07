@@ -52,14 +52,16 @@ struct AccountSignInContent: View {
 
     private var title: String { signIn.row == nil ? "Add account" : "Sign in again" }
     private var context: String {
-        let provider = signIn.agent.displayName
-        guard let account = signIn.row?.displayName, !account.isEmpty, account != provider else { return provider }
-        return "\(provider) · \(account)"
+        var parts = [signIn.agent.displayName]
+        if signIn.choices.count == 1, let choice = signIn.choices.first { parts.append(choice.title) }
+        if let account = signIn.row?.displayName, !account.isEmpty, account != signIn.agent.displayName { parts.append(account) }
+        return parts.joined(separator: " · ")
     }
     private var showsSubmit: Bool {
         if case .browser(_, true, _, _) = signIn.phase { return true }
-        return signIn.phase == .verifying && signIn.submitted
+        return false
     }
+
 
     private var refusal: String? {
         if case .refused(let reason) = signIn.phase { return reason }
@@ -77,19 +79,17 @@ struct AccountSignInContent: View {
     }
 
     @ViewBuilder private func notice(_ reason: String) -> some View {
-        let heading = "\(signIn.agent.displayName) sign-in failed"
-        let name = signIn.row?.displayName ?? ""
-        let message = name.isEmpty ? reason : "\(name)\n\(reason)"
+        let heading = signIn.row.map { "Couldn’t sign in as “\($0.displayName)”" } ?? "\(signIn.agent.displayName) sign-in failed"
         #if os(macOS)
-        ConfirmationCard(confirmation: Confirmation(title: heading, message: message, answers: signIn.canRetry
+        ConfirmationCard(confirmation: Confirmation(title: heading, message: reason, answers: signIn.canRetry
             ? [.init(title: "Cancel", kind: .cancel, id: "accounts.add.cancel", perform: cancel),
-               .init(title: "Try Again", kind: .plain, id: "accounts.login.retry", perform: retry)]
+               .init(title: "Try Again", kind: .ok, id: "accounts.login.retry", perform: retry)]
             : [.init(title: "OK", kind: .ok, id: "accounts.login.ok", perform: cancel)]),
                          typed: .constant(""), answer: { $0.perform() })
         #else
-        CCConfirmationScreen(confirmation: CCConfirmation(title: heading, message: message, answers: signIn.canRetry
+        CCConfirmationScreen(confirmation: CCConfirmation(title: heading, message: reason, answers: signIn.canRetry
             ? [.init(title: "Cancel", kind: .cancel, id: "accounts.add.cancel", perform: cancel),
-               .init(title: "Try Again", kind: .plain, id: "accounts.login.retry", perform: retry)]
+               .init(title: "Try again", kind: .ok, id: "accounts.login.retry", perform: retry)]
             : [.init(title: "OK", kind: .ok, id: "accounts.login.ok", perform: cancel)]),
                              typed: .constant(""), answer: { $0.perform() })
         #endif
@@ -99,31 +99,36 @@ struct AccountSignInContent: View {
         #if os(macOS)
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: Theme.size(14)) {
-                Text(title).font(Theme.ui(15, .semibold)).accessibilityAddTraits(.isHeader)
-                supporting(context)
+                VStack(alignment: .leading, spacing: Theme.size(4)) {
+                    Text(title).font(Theme.ui(15, .semibold)).accessibilityAddTraits(.isHeader)
+                    Text(context).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
+                }
                 content
             }
             .padding(Theme.size(20))
-            SheetBar(action: showsSubmit ? "Verify" : nil, actionID: "accounts.add.submit",
+            SheetBar(action: showsSubmit ? (signIn.submitted ? "Verifying" : "Verify") : nil, actionID: "accounts.add.submit",
                      blocked: !signIn.canSubmit, perform: signIn.submitCode, cancel: cancel,
                      cancelID: "accounts.add.cancel", returnAlone: true) { EmptyView() }
         }
         .frame(width: Theme.size(400), alignment: .leading)
         .foregroundStyle(Theme.text).background(Theme.sheet)
         #else
+        let pinsSubmit = showsSubmit && !typeSize.isAccessibilitySize && signIn.pageOpened != false
         CCSheetChrome(title, subtitle: context, onClose: cancel, closeLabel: "Cancel sign-in") {
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: CC.space.md) {
                         content
-                        if showsSubmit && typeSize.isAccessibilitySize { submit }
+                        if showsSubmit && !pinsSubmit { submit }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(CC.space.md)
+                    .padding(.vertical, CC.space.md)
+                    .padding(.horizontal, signIn.phase == .provider ? 0 : CC.space.md)
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                if showsSubmit && !typeSize.isAccessibilitySize { CCActionBar { submit } }
+                if pinsSubmit { CCActionBar { submit } }
             }
+            .ccActionBarSafeAreaFill(pinsSubmit)
         }
         #endif
     }
@@ -131,7 +136,9 @@ struct AccountSignInContent: View {
     @ViewBuilder private var content: some View {
         switch signIn.phase {
         case .provider:
+            #if os(macOS)
             supporting("Choose a provider")
+            #endif
             VStack(spacing: 0) {
                 ForEach(signIn.choices, id: \.self) { method in
                     let id = "accounts." + signIn.agent.rawValue + "." + method.rawValue
@@ -140,7 +147,7 @@ struct AccountSignInContent: View {
                         begin()
                     } label: {
                         #if os(macOS)
-                        MenuRow { Text(method.title).font(Theme.ui(13)) } trailing: {
+                        MenuRow { Text(method.title).font(Theme.ui(12.5)) } trailing: {
                             PanelGlyph("chevron.right", size: 10)
                         }
                         #else
@@ -153,33 +160,19 @@ struct AccountSignInContent: View {
                     .buttonStyle(StartRowStyle())
                     #endif
                     .accessibilityIdentifier(id)
+                    #if os(iOS)
+                    CCHairline().padding(.leading, CC.space.md)
+                    #endif
                 }
             }
+            #if os(macOS)
+            .background(Theme.boxFill, in: RoundedRectangle(cornerRadius: Theme.size(7)))
+            .overlay(RoundedRectangle(cornerRadius: Theme.size(7)).strokeBorder(Theme.hairline))
+            #endif
         case .starting: progress("Starting sign-in")
-        case .verifying:
-            #if os(macOS)
-            progress("Verifying")
-            #else
-            if !signIn.submitted { progress("Verifying") }
-            #endif
+        case .verifying: progress("Verifying")
         case .browser(let link, let paste, let hint, let code):
-            let primary = signIn.pageOpened != true && !signIn.correctingPaste && !signIn.canSubmit
-            let open = { openURL(link) { signIn.recordOpen($0, link: link) } }
-            #if os(macOS)
-            ActionButton(title: "Open sign-in page", key: nil, prominent: primary, id: "accounts.login.open", action: open)
-            #else
-            CCButton("Open sign-in page", variant: primary ? .primary : .secondary, size: .lg, fullWidth: true, action: open)
-                .accessibilityIdentifier("accounts.login.open")
-            #endif
-            if signIn.pageOpened == false {
-                #if os(macOS)
-                problem("The sign-in page could not open.")
-                #else
-                CCBanner("The sign-in page could not open.", tone: .danger)
-                #endif
-            }
-            if paste { pasteField(hint) }
-            else {
+            if !paste {
                 #if os(macOS)
                 VStack(alignment: .leading, spacing: Theme.size(6)) {
                     if !hint.isEmpty { supporting(hint) }
@@ -188,11 +181,32 @@ struct AccountSignInContent: View {
                 #else
                 VStack(alignment: .leading, spacing: CC.space.xs) {
                     if !hint.isEmpty { supporting(hint) }
-                    if let code { CCMonoBlock(code).accessibilityIdentifier("accounts.login.deviceCode") }
+                    if let code { CCMonoBlock(code).onContainerEdge().accessibilityIdentifier("accounts.login.deviceCode") }
                 }
                 #endif
-                if signIn.pageOpened == true { progress("Waiting for sign-in") }
             }
+            let primary = signIn.pageOpened != true && !signIn.correctingPaste
+                && signIn.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let open = { openURL(link) { signIn.recordOpen($0, link: link) } }
+            #if os(macOS)
+            ActionButton(title: "Open sign-in page", key: primary && !paste ? "↩" : nil,
+                         prominent: primary, id: "accounts.login.open", action: open)
+                .keyboardShortcut(primary && !paste ? .defaultAction : nil)
+                .disabled(signIn.submitted)
+            #else
+            CCButton("Open sign-in page", variant: primary ? .primary : .secondary, size: .lg, fullWidth: true, action: open)
+                .disabled(signIn.submitted)
+                .accessibilityIdentifier("accounts.login.open")
+            #endif
+            if signIn.pageOpened == false {
+                #if os(macOS)
+                problem("The sign-in page could not open.")
+                #else
+                CCBanner("Could not open sign-in page", message: "Try opening the page again.", tone: .danger)
+                #endif
+            }
+            if paste { pasteField(hint).disabled(signIn.submitted) }
+            else if signIn.pageOpened == true { progress("Waiting for sign-in") }
         case .refused: EmptyView()
         }
     }
@@ -208,21 +222,23 @@ struct AccountSignInContent: View {
         #if os(macOS)
         VStack(alignment: .leading, spacing: Theme.size(6)) {
             Text(label).font(Theme.ui(11, .medium)).foregroundStyle(Theme.text3)
-            SecureField("", text: $signIn.input, prompt: Text("Sign-in response").foregroundStyle(Theme.text3))
-                .textFieldStyle(.plain).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
+            TextField("", text: $signIn.input, prompt: Text("Sign-in response").foregroundStyle(Theme.text3))
+                .textFieldStyle(.plain).font(Theme.mono(12.5)).foregroundStyle(Theme.text)
                 .autocorrectionDisabled()
                 .padding(.horizontal, Theme.size(10)).frame(height: Theme.size(30))
                 .background(Theme.palette.isDark ? Color.black.opacity(0.25) : Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(7)))
                 .overlay(RoundedRectangle(cornerRadius: Theme.size(7)).strokeBorder(Theme.hairline))
                 .accessibilityLabel(label).accessibilityIdentifier("accounts.login.code")
-            if let error = signIn.fieldError { problem(error) }
+            if let error = signIn.fieldError ?? (signIn.input.isEmpty ? nil : signIn.submitProblem) { problem(error) }
             else if let detail { supporting(detail) }
         }
         #else
-        CCField(label: label, text: $signIn.input, placeholder: "Sign-in response", hint: detail,
-                error: signIn.fieldError, isSecure: true, submitLabel: .go, autocapitalization: .never,
-                disableAutocorrection: true, isMono: true, labelOnContentColumn: false, onSubmit: signIn.submitCode)
-            .accessibilityIdentifier("accounts.login.code")
+        CCCard(contentColumn: false) {
+            CCField(label: label, text: $signIn.input, placeholder: "Sign-in response", hint: detail,
+                    error: signIn.fieldError, submitLabel: .go, autocapitalization: .never,
+                    disableAutocorrection: true, isMono: true, labelOnContentColumn: false, onSubmit: signIn.submitCode)
+                .accessibilityIdentifier("accounts.login.code")
+        }
         #endif
     }
 
@@ -241,9 +257,10 @@ struct AccountSignInContent: View {
     }
     #else
     private var submit: some View {
-        CCButton(signIn.submitted ? "Verifying" : "Verify", size: .lg, fullWidth: true,
-                 isLoading: signIn.submitted, disabledReason: signIn.submitted ? nil : signIn.submitProblem.map { CCDisabledReason($0) },
+        CCButton("Verify", size: .lg, fullWidth: true,
+                 isLoading: signIn.submitted, disabledReason: signIn.submitted || signIn.fieldError != nil ? nil : signIn.submitProblem.map { CCDisabledReason($0) },
                  action: signIn.submitCode)
+            .disabled(signIn.fieldError != nil)
             .accessibilityIdentifier("accounts.add.submit")
     }
     #endif

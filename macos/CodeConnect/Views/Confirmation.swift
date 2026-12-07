@@ -228,8 +228,8 @@ struct ConfirmationCard: View {
         }
         // A notice's OK is its safe answer too.
         .onKeyPress(.escape) {
-            guard let ok = confirmation.answers.first(where: { $0.kind == .ok }) else { return .ignored }
-            answer(ok)
+            guard let safe = confirmation.answers.first(where: { $0.kind == .cancel || $0.kind == .ok }) else { return .ignored }
+            answer(safe)
             return .handled
         }
         .accessibilityElement(children: .contain)

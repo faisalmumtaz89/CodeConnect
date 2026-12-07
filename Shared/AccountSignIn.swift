@@ -24,7 +24,13 @@ final class AccountSignIn {
     }
 
     private var method: Method?
-    var choices: [Method] { agent == .omp ? [.codexDevice, .anthropic] : [.openCode] }
+    var choices: [Method] {
+        switch agent {
+        case .omp where model.connection.profile.protocolMinor >= 84: [.codexDevice, .anthropic]
+        case .opencode: [.openCode]
+        default: []
+        }
+    }
     let agent: StartAgent
     let row: AgentAccount?
     private let model: AppModel
@@ -48,10 +54,9 @@ final class AccountSignIn {
         self.agent = agent
         self.row = row
         phase = .starting
-        if agent == .opencode {
-            if row == nil { phase = .provider } else { method = .openCode }
-        }
-        if agent == .omp, model.connection.profile.protocolMinor >= 84 {
+        if choices.count == 1 {
+            method = choices.first
+        } else if choices.count > 1 {
             switch row?.providerID?.split(separator: ":", maxSplits: 1).first {
             case "openai-codex": method = .codexDevice
             case "anthropic": method = .anthropic
@@ -75,7 +80,7 @@ final class AccountSignIn {
 
     var canSubmit: Bool {
         guard case .browser(_, true, _, _) = phase else { return false }
-        return submitProblem == nil
+        return !submitted && fieldError == nil && submitProblem == nil
     }
 
     var localBrowserLink: URL? {
@@ -106,14 +111,15 @@ final class AccountSignIn {
                     guard requestID == login.requestID else { return }
                     switch event {
                     case .started(let link, let needsCode, let hint, let userCode):
-                        guard phase == .starting || (phase == .verifying && needsCode) else { continue }
-                        if phase == .verifying {
+                        guard phase == .starting || (submitted && needsCode) else { continue }
+                        if submitted {
                             correctingPaste = true
                             fieldError = hint
                         }
                         submitted = false
                         phase = .browser(link: link, needsCode: needsCode, hint: hint, userCode: userCode)
                     case .finished(let id, let book):
+                        submitted = false
                         input = ""
                         requestID = nil
                         guard let account = book.accounts(for: agent).first(where: { $0.id == id }),
@@ -153,8 +159,6 @@ final class AccountSignIn {
         let code = input
         submitted = true
         fieldError = nil
-        input = ""
-        phase = .verifying
         Task {
             guard self.requestID == requestID else { return }
             do {

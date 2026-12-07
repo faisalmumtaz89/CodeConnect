@@ -26,7 +26,7 @@ final class AccountSignInRenderTests: XCTestCase {
                     #if os(macOS)
                     AppearanceStore.shared.setInterfaceScale(large ? 1.25 : 1)
                     #endif
-                    for state in ["omp-provider", "opencode-provider", "starting", "callback", "callback-waiting",
+                    for state in ["omp-provider", "opencode-starting", "starting", "callback", "callback-waiting",
                                   "device", "device-waiting", "chatgpt-handoff", "paste", "paste-filled", "paste-retry",
                                   "paste-edited", "paste-multiline", "paste-too-long", "claude-paste",
                                   "browser-unavailable", "verifying", "reconciling", "reconnect",
@@ -44,7 +44,7 @@ final class AccountSignInRenderTests: XCTestCase {
     private func render(_ state: String, narrow: Bool, dark: Bool) async throws {
         let agent: StartAgent = switch state {
         case "omp-provider": .omp
-        case "opencode-provider", "chatgpt-handoff": .opencode
+        case "opencode-starting", "chatgpt-handoff": .opencode
         case "device", "device-waiting": .copilot
         case "callback", "callback-waiting": .codex
         case "reconnect", "reconnect-refused", "claude-paste": .claude
@@ -72,7 +72,6 @@ final class AccountSignInRenderTests: XCTestCase {
             if let listing { model.connection.injectForTesting(.accounts(requestID: listing, book: AccountBook(accounts: [], active: []))) }
         }
         if !state.hasSuffix("-provider") {
-            if state == "chatgpt-handoff" { form.choose(.openCode) }
             form.begin { _ in XCTFail("Unexpected finish while rendering") }
             let id = try XCTUnwrap(request)
             let page = URL(string: "https://example.test/sign-in")!
@@ -109,7 +108,7 @@ final class AccountSignInRenderTests: XCTestCase {
                                                                   message: "The provider did not return a verified email address."))
             default: break
             }
-            if state != "starting" {
+            if state != "starting" && state != "opencode-starting" {
                 let initial = AccountSignIn.Phase.starting
                 for _ in 0..<100 where form.phase == initial { try await Task.sleep(for: .milliseconds(5)) }
                 XCTAssertNotEqual(form.phase, initial)
@@ -126,14 +125,14 @@ final class AccountSignInRenderTests: XCTestCase {
             if ["verifying", "paste-retry", "paste-edited"].contains(state) {
                 form.input = "example"
                 form.submitCode()
-                XCTAssertEqual(form.phase, .verifying)
+                XCTAssertTrue(form.submitted)
                 if state != "verifying" {
                     let message = "This URL belongs to another sign-in."
                     model.connection.injectForTesting(.accountLoginStarted(requestID: id, link: page, needsCode: true,
                                                                           hint: message, userCode: nil))
-                    for _ in 0..<100 where form.phase == .verifying { try await Task.sleep(for: .milliseconds(5)) }
+                    for _ in 0..<100 where form.submitted { try await Task.sleep(for: .milliseconds(5)) }
                     XCTAssertEqual(form.phase, .browser(link: page, needsCode: true, hint: message, userCode: nil))
-                    XCTAssertEqual(form.input, "")
+                    XCTAssertEqual(form.input, "example")
                     XCTAssertFalse(form.canSubmit)
                     if state == "paste-edited" { form.input = "updated" }
                 }

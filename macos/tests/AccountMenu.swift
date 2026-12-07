@@ -203,6 +203,7 @@ import Vision
         let fields = descendants(sheetHost).compactMap { $0 as? NSTextField }.filter(\.isEditable)
         precondition(fields.count == 1)
         let field = fields[0]
+        precondition(!(field is NSSecureTextField))
         field.stringValue = "example"
         field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
         try await Task.sleep(for: .milliseconds(100))
@@ -237,14 +238,13 @@ import Vision
             .environment(\.openURL, OpenURLAction { url in opened.append(url); return .handled }))
         window.contentView = openCode
         try await Task.sleep(for: .milliseconds(100))
-        precondition(openCodeID == nil && press(openCode, "accounts.opencode.openai-codex"))
         guard let openCodeID else { fatalError("OpenCode must start the selected ChatGPT method.") }
         model.connection.injectForTesting(.accountLoginStarted(requestID: openCodeID, link: pageURL, needsCode: false,
                                                               hint: "Finish signing in on the website.", userCode: nil))
         try await Task.sleep(for: .milliseconds(150))
         precondition(opened == [pageURL, pageURL], "The local ChatGPT handoff must open once automatically.")
         precondition(!window.isVisible)
-        print("The local OpenCode handoff opened the URL automatically after the upstream choice.")
+        print("OpenCode started its only method and opened the local ChatGPT handoff automatically.")
         print("Choosing the OMP device method sent the matching provider route.")
         print("The browser button, paste field and correlated email completed in the hidden window.")
         print("Removing the last Codex account required confirmation and sent only its ID.")

@@ -51,14 +51,13 @@ final class StartAccountsUITests: XCTestCase {
         tap(app.buttons["accounts.login.ok"])
     }
 
-    func testOpenCodeOffersChatGPTBeforeStarting() {
+    func testOpenCodeStartsWithoutAnExtraChoice() {
         let app = agents(#"{"type":"accounts","accounts":[],"active":[]}"#,
                          installed: #"[{"agent":"opencode","available":true,"models":[]}]"#)
         tap(app.buttons["start-agent-opencode"])
         let choice = app.buttons["accounts.opencode.openai-codex"]
-        XCTAssertTrue(choice.waitForExistence(timeout: 10))
-        XCTAssertTrue(choice.label.contains("ChatGPT Plus/Pro"))
-        tap(choice)
+        XCTAssertTrue(app.staticTexts["OpenCode sign-in failed"].waitForExistence(timeout: 10))
+        XCTAssertFalse(choice.exists)
         tap(app.buttons["accounts.login.ok"])
     }
 
