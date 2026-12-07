@@ -61,56 +61,71 @@ struct AccountSignInContent: View {
         return signIn.phase == .verifying && signIn.submitted
     }
 
+    private var refusal: String? {
+        if case .refused(let reason) = signIn.phase { return reason }
+        return nil
+    }
+
     var body: some View {
-        if case .refused(let reason) = signIn.phase {
-            let heading = "\(signIn.agent.displayName) sign-in failed"
-            let name = signIn.row?.displayName ?? ""
-            let message = name.isEmpty ? reason : "\(name)\n\(reason)"
-            #if os(macOS)
-            ConfirmationCard(confirmation: Confirmation(title: heading, message: message, answers: signIn.canRetry
-                ? [.init(title: "Cancel", kind: .cancel, id: "accounts.add.cancel", perform: cancel),
-                   .init(title: "Try Again", kind: .plain, id: "accounts.login.retry", perform: retry)]
-                : [.init(title: "OK", kind: .ok, id: "accounts.login.ok", perform: cancel)]),
+        #if os(macOS)
+        if let refusal { notice(refusal) } else { form }
+        #else
+        form
+            .accessibilityHidden(refusal != nil)
+            .overlay { if let refusal { notice(refusal) } }
+        #endif
+    }
+
+    @ViewBuilder private func notice(_ reason: String) -> some View {
+        let heading = "\(signIn.agent.displayName) sign-in failed"
+        let name = signIn.row?.displayName ?? ""
+        let message = name.isEmpty ? reason : "\(name)\n\(reason)"
+        #if os(macOS)
+        ConfirmationCard(confirmation: Confirmation(title: heading, message: message, answers: signIn.canRetry
+            ? [.init(title: "Cancel", kind: .cancel, id: "accounts.add.cancel", perform: cancel),
+               .init(title: "Try Again", kind: .plain, id: "accounts.login.retry", perform: retry)]
+            : [.init(title: "OK", kind: .ok, id: "accounts.login.ok", perform: cancel)]),
+                         typed: .constant(""), answer: { $0.perform() })
+        #else
+        CCConfirmationScreen(confirmation: CCConfirmation(title: heading, message: message, answers: signIn.canRetry
+            ? [.init(title: "Cancel", kind: .cancel, id: "accounts.add.cancel", perform: cancel),
+               .init(title: "Try Again", kind: .plain, id: "accounts.login.retry", perform: retry)]
+            : [.init(title: "OK", kind: .ok, id: "accounts.login.ok", perform: cancel)]),
                              typed: .constant(""), answer: { $0.perform() })
-            #else
-            CCConfirmationScreen(confirmation: CCConfirmation(title: heading, message: message, answers: signIn.canRetry
-                ? [.init(title: "Cancel", kind: .cancel, id: "accounts.add.cancel", perform: cancel),
-                   .init(title: "Try Again", kind: .plain, id: "accounts.login.retry", perform: retry)]
-                : [.init(title: "OK", kind: .ok, id: "accounts.login.ok", perform: cancel)]),
-                                 typed: .constant(""), answer: { $0.perform() })
-            #endif
-        } else {
-            #if os(macOS)
-            VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: Theme.size(14)) {
-                    Text(title).font(Theme.ui(15, .semibold)).accessibilityAddTraits(.isHeader)
-                    supporting(context)
-                    content
-                }
-                .padding(Theme.size(20))
-                SheetBar(action: showsSubmit ? "Verify" : nil, actionID: "accounts.add.submit",
-                         blocked: !signIn.canSubmit, perform: signIn.submitCode, cancel: cancel,
-                         cancelID: "accounts.add.cancel", returnAlone: true) { EmptyView() }
+        #endif
+    }
+
+    @ViewBuilder private var form: some View {
+        #if os(macOS)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: Theme.size(14)) {
+                Text(title).font(Theme.ui(15, .semibold)).accessibilityAddTraits(.isHeader)
+                supporting(context)
+                content
             }
-            .frame(width: Theme.size(400), alignment: .leading)
-            .foregroundStyle(Theme.text).background(Theme.sheet)
-            #else
-            CCSheetChrome(title, subtitle: context, onClose: cancel, closeLabel: "Cancel sign-in") {
-                VStack(spacing: 0) {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: CC.space.md) {
-                            content
-                            if showsSubmit && typeSize.isAccessibilitySize { submit }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(CC.space.md)
-                    }
-                    .scrollBounceBehavior(.basedOnSize)
-                    if showsSubmit && !typeSize.isAccessibilitySize { CCActionBar { submit } }
-                }
-            }
-            #endif
+            .padding(Theme.size(20))
+            SheetBar(action: showsSubmit ? "Verify" : nil, actionID: "accounts.add.submit",
+                     blocked: !signIn.canSubmit, perform: signIn.submitCode, cancel: cancel,
+                     cancelID: "accounts.add.cancel", returnAlone: true) { EmptyView() }
         }
+        .frame(width: Theme.size(400), alignment: .leading)
+        .foregroundStyle(Theme.text).background(Theme.sheet)
+        #else
+        CCSheetChrome(title, subtitle: context, onClose: cancel, closeLabel: "Cancel sign-in") {
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: CC.space.md) {
+                        content
+                        if showsSubmit && typeSize.isAccessibilitySize { submit }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(CC.space.md)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                if showsSubmit && !typeSize.isAccessibilitySize { CCActionBar { submit } }
+            }
+        }
+        #endif
     }
 
     @ViewBuilder private var content: some View {
