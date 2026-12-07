@@ -809,7 +809,8 @@ private struct AccountSettings: View {
 
     var body: some View {
         let book = model?.accountBook
-        let waitingForAgents = model?.connection.capabilities?.startsSessions == true
+        let waitingForAgents = book?.accounts.isEmpty == true
+            && model?.connection.capabilities?.startsSessions == true
             && model?.starter.projects == nil && model?.projectsProblem == nil
         let ready = model?.keepsAccounts == true && book != nil && !waitingForAgents
             && model?.linkHealth.notice == nil
