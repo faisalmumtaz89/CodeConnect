@@ -216,17 +216,33 @@ final class AccountsWireTests: XCTestCase {
         XCTAssertNil(model.accountBook)
     }
 
-    /// One accounts request at a time: a second, while the first is in flight, is not sent.
+    /// Reads skip a busy link. A confirmed activation is sent after the outstanding list answers.
     func testOneRequestAtATime() async throws {
         let (model, sent) = try model()
-        async let first: Void = model.loadAccounts()
-        await waitUntil({ sent.sent.count == 1 }, "the first to be sent")
-        let second = await model.activateAccount(agent: .codex, accountID: Self.pinnedAccountID)
-        XCTAssertFalse(second, "refused while the first is in flight")
-        XCTAssertEqual(sent.sent.count, 1)
-        model.connection.injectForTesting(
-            .accounts(requestID: try XCTUnwrap(requestID(sent.sent.first)), book: try book("list_empty")))
-        await first
+        let initial = try book("add_codex_work")
+        let work = try account("Work", in: initial)
+        async let listed: Void = model.loadAccounts()
+        await waitUntil({ !sent.sent.isEmpty }, "the list request")
+        guard case .listAccounts(let listID)? = sent.sent.first else { return XCTFail("Expected listAccounts") }
+
+        async let activation = model.activateAccount(agent: .codex, accountID: work.id)
+        await model.loadAccounts()
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertEqual(sent.sent.count, 1, "While the list is in flight, the read skips and the activation waits")
+
+        model.connection.injectForTesting(.accounts(requestID: listID, book: initial))
+        await listed
+        await waitUntil({ sent.sent.count >= 2 }, "the queued activation")
+        guard case .activateAccount(let changeID, let agent, let accountID)? = sent.sent.dropFirst().first else {
+            return XCTFail("Expected activateAccount immediately after listAccounts")
+        }
+        XCTAssertEqual(agent, "codex")
+        XCTAssertEqual(accountID, work.id)
+        XCTAssertEqual(sent.sent.count, 2, "The busy read must not be replayed")
+        model.connection.injectForTesting(.accounts(requestID: changeID, book: try book("activate_codex_work")))
+        let activated = await activation
+        XCTAssertTrue(activated)
+        XCTAssertEqual(model.accountBook?.activeID(for: .codex), work.id)
     }
 
     /// A refusal answers the request it names, in the computer's own words, and the book stays as it was; one naming
