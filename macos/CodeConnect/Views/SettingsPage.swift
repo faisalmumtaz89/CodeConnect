@@ -1097,6 +1097,7 @@ struct AccountInspector: View {
     let agent: StartAgent
     let row: AgentAccount
 
+    private var usageHeading: String { agent == .antigravity ? "Usage this period · Gemini" : "Usage this period" }
     private var prefs: AgentAccountSettings { book.placement(for: agent) }
     private var divider: some View { Rectangle().fill(Theme.hairline).frame(height: 1) }
 
@@ -1119,7 +1120,7 @@ struct AccountInspector: View {
                 if !row.needsSignIn, let windows = row.facts?.windows, !windows.isEmpty {
                     divider
                     VStack(alignment: .leading, spacing: Theme.size(14)) {
-                        heading(agent == .antigravity ? "Usage this period · Gemini" : "Usage this period")
+                        heading(usageHeading)
                         TimelineView(.everyMinute) { time in
                             VStack(spacing: Theme.size(16)) {
                                 ForEach(windows, id: \.windowMinutes) { window in meter(window, now: time.date) }
@@ -1132,7 +1133,7 @@ struct AccountInspector: View {
                 } else if row.factsPending && !row.needsSignIn {
                     divider
                     HStack {
-                        heading("Usage this period")
+                        heading(usageHeading)
                         Spacer()
                         ProgressView().controlSize(.small).accessibilityLabel("Loading usage")
                     }.padding(Theme.size(18))
