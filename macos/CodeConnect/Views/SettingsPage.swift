@@ -1184,7 +1184,6 @@ struct AccountInspector: View {
 
     private func meter(_ window: UsageWindow, now: Date) -> some View {
         let color = usageColor(window.usedPercent)
-        let remaining = window.resetsAt - Int(now.timeIntervalSince1970)
         return VStack(alignment: .leading, spacing: Theme.size(6)) {
             Text(window.usedLimit).foregroundStyle(color)
                 .frame(maxWidth: .infinity, minHeight: Theme.size(16), alignment: .leading)
@@ -1194,13 +1193,7 @@ struct AccountInspector: View {
                     Capsule().fill(color).frame(width: size.size.width * CGFloat(max(0, min(100, window.usedPercent))) / 100)
                 }
             }.frame(height: Theme.size(5))
-            if remaining > 0, window.windowMinutes >= 10080 {
-                Text("Resets \(Date(timeIntervalSince1970: Double(window.resetsAt)).formatted(.dateTime.weekday(.abbreviated)))")
-                    .font(Theme.ui(11.5)).frame(height: Theme.size(16))
-            } else if (3600..<86400).contains(remaining) {
-                let minutes = remaining / 60
-                Text("Resets in \(minutes / 60)h \(String(format: "%02d", minutes % 60))m").font(Theme.ui(11.5)).frame(height: Theme.size(16))
-            } else if remaining > 0, let reset = AccountSwitchWords.resets(window, now: now) {
+            if let reset = AccountSwitchWords.resets(window, now: now) {
                 Text(reset.prefix(1).uppercased() + reset.dropFirst()).font(Theme.ui(11.5)).frame(height: Theme.size(16))
             }
         }.foregroundStyle(Theme.text3)
