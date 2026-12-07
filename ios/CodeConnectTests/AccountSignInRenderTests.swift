@@ -28,7 +28,8 @@ final class AccountSignInRenderTests: XCTestCase {
                     #endif
                     for state in ["omp-provider", "opencode-provider", "starting", "callback", "callback-waiting",
                                   "device", "device-waiting", "chatgpt-handoff", "paste", "paste-filled", "paste-retry",
-                                  "paste-edited", "claude-paste", "browser-unavailable", "verifying", "reconnect",
+                                  "paste-edited", "paste-multiline", "paste-too-long", "claude-paste",
+                                  "browser-unavailable", "verifying", "reconciling", "reconnect",
                                   "refused", "reconnect-refused", "expired"] {
                         try await render(state, narrow: narrow, dark: dark)
                     }
@@ -52,9 +53,11 @@ final class AccountSignInRenderTests: XCTestCase {
         let model = AppModel()
         model.connection.simulateCapabilitiesForTesting(Capabilities(), minor: 84)
         var request: String?
+        var listing: String?
         model.connection.sendStub = { message in
             switch message {
             case .addAccount(let id, _, _, true, _), .signInAccount(let id, _, true, _): request = id
+            case .listAccounts(let id): listing = id
             default: break
             }
         }
@@ -64,13 +67,23 @@ final class AccountSignInRenderTests: XCTestCase {
                 #"{"id":"existing","agent":"claude","label":"","email":"person@example.test","signed_in":false}"#.utf8))
         }
         let form = AccountSignIn(model: model, agent: agent, row: row)
-        defer { form.cancel() }
+        defer {
+            form.cancel()
+            if let listing { model.connection.injectForTesting(.accounts(requestID: listing, book: AccountBook(accounts: [], active: []))) }
+        }
         if !state.hasSuffix("-provider") {
             if state == "chatgpt-handoff" { form.choose(.openCode) }
             form.begin { _ in XCTFail("Unexpected finish while rendering") }
             let id = try XCTUnwrap(request)
             let page = URL(string: "https://example.test/sign-in")!
             switch state {
+            case "reconciling":
+                model.connection.simulateConnectedForTesting()
+                model.connection.simulateCapabilitiesForTesting(Capabilities(extra: ["accounts": .bool(true)]), minor: 84)
+                let account = try JSONDecoder().decode(AgentAccount.self, from: Data(
+                    #"{"id":"new","agent":"antigravity","label":"","provider_id":"subject","email":"person@example.test","signed_in":true}"#.utf8))
+                let book = AccountBook(accounts: [account], active: [], signedInAccountID: account.id)
+                model.connection.injectForTesting(.accounts(requestID: id, book: book))
             case "chatgpt-handoff":
                 #if os(macOS)
                 model.connection.injectForTesting(.accountLoginStarted(requestID: id, link: page, needsCode: false,
@@ -85,7 +98,7 @@ final class AccountSignInRenderTests: XCTestCase {
             case "device", "device-waiting":
                 model.connection.injectForTesting(.accountLoginStarted(requestID: id, link: page, needsCode: false,
                                                                       hint: "Enter this code on the website.", userCode: "ABCD-EFGH"))
-            case "paste", "paste-filled", "paste-retry", "paste-edited", "claude-paste", "reconnect", "browser-unavailable", "verifying":
+            case "paste", "paste-filled", "paste-retry", "paste-edited", "paste-multiline", "paste-too-long", "claude-paste", "reconnect", "browser-unavailable", "verifying":
                 model.connection.injectForTesting(.accountLoginStarted(requestID: id, link: page, needsCode: true,
                                                                       hint: agent == .claude ? "Paste the code from Claude here." : "After signing in, copy the final page address.", userCode: nil))
             case "expired":
@@ -107,6 +120,9 @@ final class AccountSignInRenderTests: XCTestCase {
             #endif
             if state == "browser-unavailable" { form.recordOpen(false, link: page) }
             if state == "paste-filled" { form.input = "example" }
+            if state == "paste-multiline" { form.input = "example\nline" }
+            if state == "paste-too-long" { form.input = String(repeating: "x", count: 8193) }
+            if state == "reconciling" { XCTAssertEqual(form.phase, .verifying) }
             if ["verifying", "paste-retry", "paste-edited"].contains(state) {
                 form.input = "example"
                 form.submitCode()
