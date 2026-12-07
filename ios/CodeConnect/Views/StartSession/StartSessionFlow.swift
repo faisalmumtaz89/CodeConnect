@@ -468,8 +468,9 @@ struct StartStepsSheet: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(context.startAgents) { candidate in
-                        let missing = context.missingReason(candidate)
                         let empty = computer?.accountBook?.accounts(for: candidate).isEmpty == true
+                        let canAdd = computer?.keepsAccounts(for: candidate) == true && computer?.canAddAccount(agent: candidate) == true
+                        let missing = context.missingReason(candidate) ?? (empty && !canAdd ? "Adding accounts is unavailable" : nil)
                         Button {
                             if agent != candidate { modelValue = nil }
                             agent = candidate
