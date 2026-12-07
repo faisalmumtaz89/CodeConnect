@@ -1117,8 +1117,15 @@ async fn login_in_slot(
     prompt: Option<runner::Prompt>,
     method: Option<&str>,
 ) -> anyhow::Result<tokio::task::JoinHandle<anyhow::Result<()>>> {
-    let (browser, mut child) =
-        runner::BrowserLogin::start(environment, account, home, program, method).await?;
+    let (browser, mut child) = runner::BrowserLogin::start(
+        environment,
+        account,
+        home,
+        program,
+        method,
+        prompt.as_ref().is_some_and(|p| p.on_mac),
+    )
+    .await?;
     let (end, mut ended) = tokio::sync::oneshot::channel::<tokio::sync::oneshot::Sender<()>>();
     let mine = sign_ins
         .count

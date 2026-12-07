@@ -938,7 +938,7 @@ where
                                 send(&mut sink, &crate::accounts::refused(request_id.clone(), reason.into())).await?;
                                 continue;
                             }
-                            let (input, flow) = crate::accounts::LoginInput::new(request_id.clone(), replies_tx.clone());
+                            let (input, flow) = crate::accounts::LoginInput::new(request_id.clone(), replies_tx.clone(), answered_on == AnsweredOn::Mac);
                             login_input = Some(input);
                             let daemon = daemon.clone();
                             let replies = replies_tx.clone();

@@ -630,5 +630,7 @@ fn bearer_command(url: &'static str) -> tokio::process::Command {
 fn qwen_subscription_userinfo_requests_json() {
     let command = bearer_command("https://auth.qwen.ai/api/oauth/userinfo");
     let args: Vec<_> = command.as_std().get_args().collect();
-    assert!(args.windows(2).any(|a| a == ["--header", "Accept: application/json"]));
+    assert!(args
+        .windows(2)
+        .any(|a| a == ["--header", "Accept: application/json"]));
 }

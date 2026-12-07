@@ -27,6 +27,7 @@ pub(crate) struct LoginFlow {
 }
 
 pub(crate) struct Prompt {
+    pub(super) on_mac: bool,
     replies: mpsc::UnboundedSender<ServerMessage>,
     code: mpsc::Receiver<Redacted>,
     accepting: Arc<AtomicBool>,
@@ -36,6 +37,7 @@ impl LoginInput {
     pub fn new(
         request: String,
         replies: mpsc::UnboundedSender<ServerMessage>,
+        on_mac: bool,
     ) -> (Self, LoginFlow) {
         let (cancel, cancelled) = oneshot::channel();
         let (send, code) = mpsc::channel(1);
@@ -50,6 +52,7 @@ impl LoginInput {
             LoginFlow {
                 cancelled,
                 prompt: Prompt {
+                    on_mac,
                     replies,
                     code,
                     accepting,
@@ -97,6 +100,42 @@ pub(super) struct BrowserLogin {
     agent: String,
 }
 
+fn login_args(agent: &str, method: Option<&str>, on_mac: bool) -> Result<&'static [&'static str]> {
+    ensure!(
+        method.is_none() || agent == "omp",
+        "This agent does not offer a sign-in method choice."
+    );
+    Ok(match agent {
+        "claude" => &["auth", "login", "--claudeai"],
+        "codex" if on_mac => &["login", "-c", "cli_auth_credentials_store=\"file\""],
+        "codex" => &[
+            "login",
+            "-c",
+            "cli_auth_credentials_store=\"file\"",
+            "--device-auth",
+        ],
+        "omp" => match method.unwrap_or("anthropic") {
+            "anthropic" => &["login", "anthropic"],
+            "openai-codex-device" if on_mac => &["login", "openai-codex"],
+            "openai-codex-device" => &["login", "openai-codex-device"],
+            _ => anyhow::bail!("This Oh My Pi method cannot verify an account."),
+        },
+        "opencode" if on_mac => &[
+            "auth",
+            "login",
+            "--provider",
+            "openai",
+            "--method",
+            "ChatGPT Pro/Plus (browser)",
+        ],
+        _ => {
+            super::account_spec(agent)
+                .context("This agent cannot sign in here.")?
+                .account_login
+        }
+    })
+}
+
 impl BrowserLogin {
     pub async fn start(
         env: &std::collections::HashMap<OsString, OsString>,
@@ -104,31 +143,10 @@ impl BrowserLogin {
         home: &AccountEnv,
         program: &Path,
         method: Option<&str>,
+        on_mac: bool,
     ) -> Result<(Self, tokio::process::Child)> {
         let agent = row.agent.as_str();
-        ensure!(
-            method.is_none() || agent == "omp",
-            "This agent does not offer a sign-in method choice."
-        );
-        let args: &[&str] = match agent {
-            "claude" => &["auth", "login", "--claudeai"],
-            "codex" => &[
-                "login",
-                "-c",
-                "cli_auth_credentials_store=\"file\"",
-                "--device-auth",
-            ],
-            "omp" => match method.unwrap_or("anthropic") {
-                "anthropic" => &["login", "anthropic"],
-                "openai-codex-device" => &["login", "openai-codex-device"],
-                _ => anyhow::bail!("This Oh My Pi method cannot verify an account."),
-            },
-            _ => {
-                super::account_spec(agent)
-                    .context("This agent cannot sign in here.")?
-                    .account_login
-            }
-        };
+        let args = login_args(agent, method, on_mac)?;
         // Set BROWSER after the login shell's environment. echo hands its URL to the same output reader.
         let mut argv = vec![OsStr::new("/usr/bin/env")];
         if agent == "antigravity" {
@@ -330,6 +348,21 @@ fn handoff(agent: &str, text: &str) -> Option<(String, Option<String>, bool)> {
             {
                 false
             }
+            ("codex" | "opencode" | "omp", "auth.openai.com")
+                if path == "/oauth/authorize"
+                    && param(&uri, "state").is_some()
+                    && param(&uri, "code_challenge").is_some()
+                    && param(&uri, "code_challenge_method").as_deref() == Some("S256")
+                    && matches!(
+                        param(&uri, "redirect_uri").as_deref(),
+                        Some(
+                            "http://localhost:1455/auth/callback"
+                                | "http://127.0.0.1:1455/auth/callback"
+                        )
+                    ) =>
+            {
+                return Some((word.to_owned(), None, false))
+            }
             ("codex" | "opencode" | "omp", "auth.openai.com") if path.ends_with("/device") => true,
             ("grok", "auth.x.ai" | "accounts.x.ai")
                 if path.contains("device") || path.contains("activate") =>
@@ -415,11 +448,53 @@ mod tests {
     }
 
     #[test]
+    fn chatgpt_browser_handoff_waits_for_the_local_callback() {
+        assert!(!login_args("codex", None, true)
+            .unwrap()
+            .contains(&"--device-auth"));
+        assert!(login_args("codex", None, false)
+            .unwrap()
+            .contains(&"--device-auth"));
+        for (on_mac, method, label) in [
+            (true, "openai-codex", "ChatGPT Pro/Plus (browser)"),
+            (false, "openai-codex-device", "ChatGPT Pro/Plus (headless)"),
+        ] {
+            assert_eq!(
+                login_args("omp", Some("openai-codex-device"), on_mac).unwrap(),
+                ["login", method]
+            );
+            assert_eq!(
+                login_args("opencode", None, on_mac).unwrap().last(),
+                Some(&label)
+            );
+        }
+        for (agent, host) in [
+            ("codex", "127.0.0.1"),
+            ("omp", "localhost"),
+            ("opencode", "localhost"),
+        ] {
+            let url = format!("https://auth.openai.com/oauth/authorize?response_type=code&redirect_uri=http%3A%2F%2F{host}%3A1455%2Fauth%2Fcallback&state=test&code_challenge=fixture&code_challenge_method=S256");
+            assert_eq!(
+                handoff(agent, &format!("{url}\n")),
+                Some((url.clone(), None, false))
+            );
+            assert!(handoff(agent, &format!("{}\n", url.replace(host, "example.org"))).is_none());
+        }
+    }
+
+    #[test]
     fn nous_subscription_link_carries_the_device_code() {
         let link = "https://portal.nousresearch.com/manage-subscription?user_code=ABCD-EFGH";
         let text = format!("Open {link}\nCode: ABCD-EFGH\n");
-        assert_eq!(handoff("hermes", &text), Some((link.into(), Some("ABCD-EFGH".into()), false)));
-        assert!(handoff("hermes", &text.replace("/manage-subscription", "/manage-subscription/other")).is_none());
+        assert_eq!(
+            handoff("hermes", &text),
+            Some((link.into(), Some("ABCD-EFGH".into()), false))
+        );
+        assert!(handoff(
+            "hermes",
+            &text.replace("/manage-subscription", "/manage-subscription/other")
+        )
+        .is_none());
     }
 
     #[test]

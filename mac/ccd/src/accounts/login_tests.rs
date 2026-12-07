@@ -1120,7 +1120,7 @@ echo '{"models":[{"id":"available"}]}'
 "#).unwrap();
     std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o700)).unwrap();
     let (replies, mut events) = tokio::sync::mpsc::unbounded_channel();
-    let (mut input, flow) = LoginInput::new("a".into(), replies);
+    let (mut input, flow) = LoginInput::new("a".into(), replies, false);
     let login = staged_login(
         &test.store,
         &test.signs,
@@ -1250,7 +1250,7 @@ async fn an_exited_login_delivers_the_link_still_in_its_pipe() {
     std::fs::write(&cli, "#!/bin/sh\necho $$ > child.pid\nprintf 'https://auth.openai.com/codex/device\\nTEST-CODE\\n'\n").unwrap();
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
     let (replies, mut frames) = tokio::sync::mpsc::unbounded_channel();
-    let (_input, flow) = LoginInput::new("fast".into(), replies);
+    let (_input, flow) = LoginInput::new("fast".into(), replies, false);
     let task = login_in_slot(
         &test.store,
         &test.signs,
