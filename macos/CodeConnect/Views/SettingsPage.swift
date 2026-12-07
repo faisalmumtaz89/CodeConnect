@@ -988,41 +988,47 @@ struct AccountInspectorPage: View {
                 AddAccountButton(model: model, agent: agent, added: select)
             }.padding(.horizontal, Theme.size(8)).frame(height: Theme.size(36))
             ForEach(rows) { row in
-                HStack(alignment: .firstTextBaseline, spacing: Theme.size(8)) {
-                    Button { select(row) } label: {
-                        HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
-                            if rows.count > 1 {
-                                Image(systemName: "line.3.horizontal").font(Theme.ui(10)).foregroundStyle(Theme.text3)
-                                    .draggable(row.id).help("Drag to reorder").accessibilityHidden(true)
+                let reconnectLabel = Text("Sign in again").accountAction()
+                Button { select(row) } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
+                        if rows.count > 1 {
+                            Image(systemName: "line.3.horizontal").font(Theme.ui(10)).foregroundStyle(Theme.text3)
+                                .draggable(row.id).help("Drag to reorder").accessibilityHidden(true)
+                        }
+                        VStack(alignment: .leading, spacing: Theme.size(3)) {
+                            SettingsItemName(active: book.showsActive(row, for: agent), account: true) {
+                                Text(row.displayName).font(Theme.ui(13)).fadingLine()
                             }
-                            VStack(alignment: .leading, spacing: Theme.size(3)) {
-                                SettingsItemName(active: book.showsActive(row, for: agent), account: true) {
-                                    Text(row.displayName).font(Theme.ui(13)).fadingLine()
-                                }
-                                if !row.needsSignIn, let plan = row.facts?.plan, !plan.isEmpty {
-                                    Text(plan).font(Theme.ui(12)).foregroundStyle(Theme.text3).fadingLine()
-                                }
+                            if !row.needsSignIn, let plan = row.facts?.plan, !plan.isEmpty {
+                                Text(plan).font(Theme.ui(12)).foregroundStyle(Theme.text3).fadingLine()
                             }
-                            Spacer(minLength: 0)
-                            if !row.needsSignIn, let window = row.facts?.windows.max(by: { $0.usedPercent < $1.usedPercent }) {
-                                Text(window.usedLimit).font(Theme.ui(11.5)).foregroundStyle(usageColor(window.usedPercent)).fadingLine()
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }
+                        Spacer(minLength: 0)
+                        if !row.needsSignIn, let window = row.facts?.windows.max(by: { $0.usedPercent < $1.usedPercent }) {
+                            Text(window.usedLimit).font(Theme.ui(11.5)).foregroundStyle(usageColor(window.usedPercent)).fadingLine()
+                        }
+                        // Reserve the trailing button’s width so a long account name ends before it.
+                        if row.needsSignIn { reconnectLabel.fixedSize().hidden() }
                     }
-                    .buttonStyle(.hover(radius: Theme.size(6), id: row.settingsID))
-                    .accessibilityIdentifier(row.settingsID)
+                    .padding(.horizontal, Theme.size(7))
+                    .frame(maxWidth: .infinity, minHeight: Theme.size(48), alignment: .leading)
+                    .background(selected?.id == row.id ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(6)))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.hover(radius: Theme.size(6), id: row.settingsID))
+                .accessibilityIdentifier(row.settingsID)
+                .overlay(alignment: .trailing) {
                     if row.needsSignIn {
                         Button {
                             select(row)
                             reconnecting = row
-                        } label: { Text("Sign in again").accountAction() }
+                        } label: { reconnectLabel }
                         .buttonStyle(.hover(radius: Theme.size(7), id: row.settingsID + ".reconnect"))
                         .disabled(model.accountsBusy || row.signingIn)
                         .accessibilityIdentifier(row.settingsID + ".reconnect")
+                        .padding(.trailing, Theme.size(7))
                     }
                 }
-                .padding(.horizontal, Theme.size(7)).frame(minHeight: Theme.size(48))
-                .background(selected?.id == row.id ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(6)))
                 .modifier(AccountMenu(model: model, book: book, agent: agent, row: row, inRow: true))
                 .dropDestination(for: String.self) { ids, _ in
                     guard let source = rows.first(where: { $0.id == ids.first }), source.id != row.id,

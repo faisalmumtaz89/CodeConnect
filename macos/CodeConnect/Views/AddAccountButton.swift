@@ -11,7 +11,7 @@ struct AddAccountButton: View {
         Button { showing = true } label: {
             Label("Add Account", systemImage: "plus").font(Theme.ui(12))
         }
-        .buttonStyle(.hover(radius: Theme.size(6), id: "settings.accounts.\(agent.rawValue).add"))
+        .buttonStyle(.hover(bare: true, id: "settings.accounts.\(agent.rawValue).add"))
         .disabled(!model.keepsAccounts(for: agent) || !model.canAddAccount(agent: agent) || !model.starter.availableAgents.contains(agent))
         .accessibilityLabel("Add Account")
         .accessibilityIdentifier("settings.accounts.\(agent.rawValue).add")
@@ -46,7 +46,7 @@ struct StartAddAccount: View {
                     }
                     menu.toggle(anchor, owner: "start.add", items: items)
                 } label: { Label("Add Account", systemImage: "plus").font(Theme.ui(13)) }
-                .buttonStyle(.hover(radius: Theme.size(6), id: "start.add"))
+                .buttonStyle(.hover(bare: true, id: "start.add"))
                 .accessibilityIdentifier("start.add")
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { anchor = $0 }
                 .sheet(item: $adding) { agent in AddAccountSheet(model: model, agent: agent) }
