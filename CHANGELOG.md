@@ -3,6 +3,10 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.57
+
+- In Settings › Accounts, hovering over a selected account shows one highlight, and the Add Account highlight leaves room around its label.
+
 ## CodeConnect 0.19.56, with the iPhone app 1.1.56
 
 - New sessions use only accounts you add in CodeConnect. The built-in Default account is gone. Each account has its own private folder on the computer, and you can remove it from CodeConnect. On iPhone, you can choose, add or reconnect an account while starting a session.
