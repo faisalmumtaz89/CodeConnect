@@ -1421,3 +1421,107 @@ async fn failed_login_logs_the_exit_code_once() {
     .await;
     assert!(matches!(reply, ServerMessage::AccountsRefused { .. }));
 }
+
+#[tokio::test]
+async fn stale_claude_profile_lock_recovers_while_fresh_lock_fails_safe() {
+    const NAME: &str =
+        "accounts::login_tests::stale_claude_profile_lock_recovers_while_fresh_lock_fails_safe";
+    const ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    if std::env::var_os("CC_TEST_STALE_LOCK").is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env("CC_TEST_STALE_LOCK", "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success()
+                && !stderr.contains("could not prepare the Claude account")
+                && !stderr.contains("usage read failed"),
+            "child failed (status={:?}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            out.status.code()
+        );
+        return;
+    }
+
+    let test = Login::new();
+    let home = AccountEnv::for_slot(&test.dir, "claude", ID, ID)
+        .unwrap()
+        .unwrap();
+    let own = test.dir.join(".claude");
+    std::fs::create_dir(&own).unwrap();
+    std::fs::write(own.join("settings.json"), "shared").unwrap();
+    let empty_profile = test.dir.join("empty.claude.json");
+    std::fs::write(&empty_profile, "{}").unwrap();
+    let profile = test.dir.join(".claude.json");
+    std::fs::write(&profile, r#"{"mcpServers":{"first":{}}}"#).unwrap();
+    std::fs::write(
+        &test.claude,
+        "#!/bin/sh\necho '{\"available\":true,\"plan\":\"max\",\"windows\":[{\"name\":\"seven_day\",\"utilization\":12,\"resets_at\":1797134400}]}'\n",
+    )
+    .unwrap();
+
+    let lock = home.folder().join(".claude.json.lock");
+    let age_lock = |age: Duration| {
+        if !lock.exists() {
+            std::fs::create_dir(&lock).unwrap();
+        }
+        std::fs::File::open(&lock)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - age)
+            .unwrap();
+    };
+
+    // Fresh lock (< 10 s) fails safe at both `keep_local` and `share`.
+    std::fs::write(home.folder().join("settings.json"), "local").unwrap();
+    age_lock(Duration::from_secs(1));
+    assert_eq!(
+        profile::share(home.folder(), &own, &empty_profile)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert!(lock.is_dir());
+    std::fs::remove_file(home.folder().join("settings.json")).unwrap();
+    assert_eq!(
+        profile::share(home.folder(), &own, &profile)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert!(lock.is_dir());
+
+    // Stale lock (> 10 s) at `keep_local`, `share`, and end-to-end `read_claude_usage`.
+    let _ = std::fs::remove_file(home.folder().join("settings.json"));
+    std::fs::write(home.folder().join("settings.json"), "local").unwrap();
+    age_lock(Duration::from_secs(11));
+    let keep_res = profile::share(home.folder(), &own, &empty_profile);
+    if keep_res.is_err() {
+        std::fs::remove_file(home.folder().join("settings.json")).unwrap();
+    }
+
+    age_lock(Duration::from_secs(11));
+    let share_res = profile::share(home.folder(), &own, &profile);
+
+    std::fs::write(&profile, r#"{"mcpServers":{"second":{}}}"#).unwrap();
+    age_lock(Duration::from_secs(11));
+    let usage = read_claude_usage(&test.env, &home, &test.claude, &test.claude).await;
+
+    keep_res.expect("stale lock in keep_local should be replaced");
+    share_res.expect("stale lock in share should be replaced");
+    let (available, plan, windows) = usage.expect("stale lock should not fail usage read");
+    assert!(available);
+    assert_eq!(plan.as_deref(), Some("max"));
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0].used_percent, 12);
+    assert!(!lock.exists());
+    assert_eq!(
+        std::fs::read_link(home.folder().join("settings.json")).unwrap(),
+        own.join("settings.json")
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.folder().join(".codeconnect-local/settings.json")).unwrap(),
+        "local"
+    );
+}

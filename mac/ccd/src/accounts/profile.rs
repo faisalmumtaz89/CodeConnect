@@ -3,7 +3,8 @@ use serde_json::{Map, Value};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{symlink, MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 pub(super) const ENTRIES: &[&str] = &[
     "settings.json",
@@ -84,10 +85,39 @@ fn projected(
     Ok(own)
 }
 
+const STALE_LOCK: Duration = Duration::from_secs(10);
+
+fn lock_profile(slot: &Path) -> io::Result<PathBuf> {
+    let lock = slot.join(".claude.json.lock");
+    match fs::create_dir(&lock) {
+        Ok(()) => return Ok(lock),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match fs::symlink_metadata(&lock) {
+            Ok(meta)
+                if meta.is_dir()
+                    && meta
+                        .modified()
+                        .ok()
+                        .and_then(|mtime| SystemTime::now().duration_since(mtime).ok())
+                        .is_some_and(|age| age > STALE_LOCK) =>
+            {
+                match fs::remove_dir(&lock) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            _ => return Err(e),
+        },
+        Err(e) => return Err(e),
+    }
+    fs::create_dir(&lock)?;
+    Ok(lock)
+}
+
 // The slot can acquire a local history or settings file before the shared directory contains it.
 fn keep_local(slot: &Path, name: &str, source: &Path) -> io::Result<()> {
-    let lock = slot.join(".claude.json.lock");
-    fs::create_dir(&lock)?;
+    let lock = lock_profile(slot)?;
     let result = (|| {
         let entry = slot.join(name);
         if fs::symlink_metadata(&entry)?.is_symlink() {
@@ -170,12 +200,11 @@ pub(super) fn share(slot: &Path, dir: &Path, profile: &Path) -> io::Result<()> {
     }
 
     // Claude also takes this directory lock before replacing its global config.
-    let lock = slot.join(".claude.json.lock");
     let temp = slot.join(format!(
         ".profile-{}",
         protocol::uid::new().map_err(io::Error::other)?
     ));
-    fs::create_dir(&lock)?;
+    let lock = lock_profile(slot)?;
     let result = (|| {
         let own = object(&target)?;
         let next = projected(own.clone(), &object(profile)?)?;
