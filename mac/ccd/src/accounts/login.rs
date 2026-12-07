@@ -532,7 +532,11 @@ async fn verify_login(
                 .filter(|v| v["verified_email"] != false && v["email_verified"] != false)
                 .and_then(|v| Some((field(&v, "id")?.to_owned(), field(&v, "email")?.to_owned())))
         }
-        "qwen-code" => Some(qwen_identity(&home).await?),
+        "qwen-code" => Some(
+            qwen::identity(store, env, program, &home)
+                .await
+                .context(IdentityUnavailable)?,
+        ),
         "grok" => {
             let value = private_json(&home.folder().join("auth.json"))?;
             let mut records = protocol::acp::providers::grok::credential_records(&value);
@@ -627,41 +631,27 @@ fn field<'a>(value: &'a serde_json::Value, name: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-async fn qwen_identity(home: &AccountEnv) -> Result<(String, String)> {
-    let value = private_json(&home.folder().join("subscription_credentials.json"))?;
-    // The subscription client matches its fixed issuer and client ID before using a saved grant.
-    if value["baseUrl"] != "https://auth.qwen.ai" || value["clientId"] != "qwen-code-cli" {
-        return Err(IdentityUnavailable.into());
-    }
-    let token = field(&value["tokens"], "access_token")
-        .context(IdentityUnavailable)?
-        .into();
-    let user = bearer_user("https://auth.qwen.ai/api/oauth/userinfo", &token)
-        .await
-        .context(IdentityUnavailable)?;
-    if user["email_verified"] == false {
-        return Err(IdentityUnavailable.into());
-    }
-    Ok((
-        field(&user, "sub").context(IdentityUnavailable)?.to_owned(),
-        field(&user, "email")
-            .context(IdentityUnavailable)?
-            .to_owned(),
-    ))
-}
+#[path = "qwen.rs"]
+mod qwen;
 
 /// Send a token only to the provider's fixed HTTPS endpoint, through stdin.
 async fn bearer_user(
     url: &'static str,
     token: &protocol::secret::Redacted,
 ) -> Result<serde_json::Value> {
+    identity_response(bearer_output(bearer_command(url), token).await?)
+}
+
+async fn bearer_output(
+    mut command: tokio::process::Command,
+    token: &protocol::secret::Redacted,
+) -> Result<std::process::Output> {
     use tokio::io::AsyncWriteExt;
     let value = token.expose();
     ensure!(
         !value.is_empty() && value.len() <= 16384 && value.bytes().all(|b| b.is_ascii_graphic()),
         "Invalid sign-in token."
     );
-    let mut command = bearer_command(url);
     let mut child = crate::spawn::spawn(&mut command)?;
     let mut input = child
         .stdin
@@ -671,8 +661,7 @@ async fn bearer_user(
     input.write_all(value.as_bytes()).await?;
     input.write_all(b"\n").await?;
     drop(input);
-    let output = child.wait_with_output().await?;
-    identity_response(output)
+    Ok(child.wait_with_output().await?)
 }
 
 fn identity_response(output: std::process::Output) -> Result<serde_json::Value> {
@@ -726,8 +715,8 @@ fn bearer_command(url: &'static str) -> tokio::process::Command {
 }
 
 #[test]
-fn qwen_subscription_userinfo_requests_json() {
-    let command = bearer_command("https://auth.qwen.ai/api/oauth/userinfo");
+fn bearer_profile_requests_json() {
+    let command = bearer_command("https://api.github.com/user");
     let args: Vec<_> = command.as_std().get_args().collect();
     assert!(args
         .windows(2)
