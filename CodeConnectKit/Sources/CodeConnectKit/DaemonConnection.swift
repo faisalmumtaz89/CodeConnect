@@ -1168,8 +1168,8 @@ public final class DaemonConnection {
     }
 
     /// Adds an account for `agent` named `label`; every account, once added. Not made the one its starts use.
-    public func addAccount(agent: StartAgent, label: String, token: String? = nil) async throws -> AccountBook {
-        try await accountLogin { .addAccount(requestID: $0, agent: agent.rawValue, label: label, token: token) }
+    public func addAccount(agent: StartAgent, label: String) async throws -> AccountBook {
+        try await accountLogin { .addAccount(requestID: $0, agent: agent.rawValue, label: label) }
     }
 
     /// Makes `accountID` the account `agent`'s next starts use; every account, once made.
@@ -1184,8 +1184,8 @@ public final class DaemonConnection {
 
     /// Starts `accountID`'s sign-in with its agent's own login in a browser on the computer; every account, that one
     /// signing in. Its end comes in a pushed listing.
-    public func signInAccount(accountID: String, token: String? = nil) async throws -> AccountBook {
-        try await accountLogin { .signInAccount(requestID: $0, accountID: accountID, token: token) }
+    public func signInAccount(accountID: String) async throws -> AccountBook {
+        try await accountLogin { .signInAccount(requestID: $0, accountID: accountID) }
     }
 
     func updateAccountSettings(agent: StartAgent, id: String?, enabled: Bool?, position: Int?, spread: Bool?) async throws -> AccountBook {
@@ -1200,12 +1200,12 @@ public final class DaemonConnection {
         return try await accountsRequest { .continueAccount(requestID: $0, sessionUID: sessionUID, accountID: accountID) }
     }
 
-    public func startAccountLogin(agent: StartAgent, label: String, method: String? = nil, token: String? = nil) -> AccountLogin {
-        beginAccountLogin { .addAccount(requestID: $0, agent: agent.rawValue, label: label, token: token, inApp: true, method: method) }
+    public func startAccountLogin(agent: StartAgent, label: String, method: String? = nil) -> AccountLogin {
+        beginAccountLogin { .addAccount(requestID: $0, agent: agent.rawValue, label: label, inApp: true, method: method) }
     }
 
-    public func reconnectAccountLogin(accountID: String, method: String? = nil, token: String? = nil) -> AccountLogin {
-        beginAccountLogin { .signInAccount(requestID: $0, accountID: accountID, token: token, inApp: true, method: method) }
+    public func reconnectAccountLogin(accountID: String, method: String? = nil) -> AccountLogin {
+        beginAccountLogin { .signInAccount(requestID: $0, accountID: accountID, inApp: true, method: method) }
     }
 
     private func beginAccountLogin(_ message: (String) -> ClientMessage) -> AccountLogin {

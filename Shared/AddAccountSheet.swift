@@ -4,6 +4,7 @@ import SwiftUI
 struct AddAccountSheet: View {
     private let model: AppModel
     private let added: (AgentAccount?) -> Void
+    @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @State private var signIn: AccountSignIn
 
@@ -20,10 +21,14 @@ struct AddAccountSheet: View {
             dismiss()
         })
         .onAppear { if signIn.phase == .starting { begin() } }
+        #if os(macOS)
+        .onChange(of: signIn.localBrowserLink) { _, link in
+            if let link { openURL(link) { opened in signIn.recordOpen(opened, link: link) } }
+        }
+        #endif
         .onDisappear { signIn.cancel() }
         #if os(iOS)
         .ccResizableSheet()
-        .presentationDragIndicator(.visible)
         #endif
     }
 
@@ -41,145 +46,204 @@ struct AccountSignInContent: View {
     let begin: () -> Void
     let cancel: () -> Void
     @Environment(\.openURL) private var openURL
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var typeSize
+    #endif
+
+    private var title: String { signIn.row == nil ? "Add account" : "Sign in again" }
+    private var context: String {
+        let provider = signIn.agent.displayName
+        guard let account = signIn.row?.displayName, !account.isEmpty, account != provider else { return provider }
+        return "\(provider) · \(account)"
+    }
+    private var showsSubmit: Bool {
+        if case .browser(_, true, _, _) = signIn.phase { return true }
+        return signIn.phase == .verifying && signIn.submitted
+    }
 
     var body: some View {
+        if case .refused(let reason) = signIn.phase {
+            let heading = "\(signIn.agent.displayName) sign-in failed"
+            let name = signIn.row?.displayName ?? ""
+            let message = name.isEmpty ? reason : "\(name)\n\(reason)"
+            #if os(macOS)
+            ConfirmationCard(confirmation: Confirmation(title: heading, message: message, answers: signIn.canRetry
+                ? [.init(title: "Cancel", kind: .cancel, id: "accounts.add.cancel", perform: cancel),
+                   .init(title: "Try Again", kind: .plain, id: "accounts.login.retry", perform: retry)]
+                : [.init(title: "OK", kind: .ok, id: "accounts.login.ok", perform: cancel)]),
+                             typed: .constant(""), answer: { $0.perform() })
+            #else
+            CCConfirmationScreen(confirmation: CCConfirmation(title: heading, message: message, answers: signIn.canRetry
+                ? [.init(title: "Cancel", kind: .cancel, id: "accounts.add.cancel", perform: cancel),
+                   .init(title: "Try Again", kind: .plain, id: "accounts.login.retry", perform: retry)]
+                : [.init(title: "OK", kind: .ok, id: "accounts.login.ok", perform: cancel)]),
+                                 typed: .constant(""), answer: { $0.perform() })
+            #endif
+        } else {
+            #if os(macOS)
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: Theme.size(14)) {
+                    Text(title).font(Theme.ui(15, .semibold)).accessibilityAddTraits(.isHeader)
+                    supporting(context)
+                    content
+                }
+                .padding(Theme.size(20))
+                SheetBar(action: showsSubmit ? "Verify" : nil, actionID: "accounts.add.submit",
+                         blocked: !signIn.canSubmit, perform: signIn.submitCode, cancel: cancel,
+                         cancelID: "accounts.add.cancel", returnAlone: true) { EmptyView() }
+            }
+            .frame(width: Theme.size(400), alignment: .leading)
+            .foregroundStyle(Theme.text).background(Theme.sheet)
+            #else
+            CCSheetChrome(title, subtitle: context, onClose: cancel, closeLabel: "Cancel sign-in") {
+                VStack(spacing: 0) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: CC.space.md) {
+                            content
+                            if showsSubmit && typeSize.isAccessibilitySize { submit }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(CC.space.md)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    if showsSubmit && !typeSize.isAccessibilitySize { CCActionBar { submit } }
+                }
+            }
+            #endif
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch signIn.phase {
+        case .provider:
+            supporting("Choose a provider")
+            VStack(spacing: 0) {
+                ForEach(signIn.choices, id: \.self) { method in
+                    let id = "accounts." + signIn.agent.rawValue + "." + method.rawValue
+                    Button {
+                        signIn.choose(method)
+                        begin()
+                    } label: {
+                        #if os(macOS)
+                        MenuRow { Text(method.title).font(Theme.ui(13)) } trailing: {
+                            PanelGlyph("chevron.right", size: 10)
+                        }
+                        #else
+                        StartStepRow(title: method.title)
+                        #endif
+                    }
+                    #if os(macOS)
+                    .buttonStyle(.menuRow(id: id))
+                    #else
+                    .buttonStyle(StartRowStyle())
+                    #endif
+                    .accessibilityIdentifier(id)
+                }
+            }
+        case .starting: progress("Starting sign-in")
+        case .verifying:
+            #if os(macOS)
+            progress("Verifying")
+            #else
+            if !signIn.submitted { progress("Verifying") }
+            #endif
+        case .browser(let link, let paste, let hint, let code):
+            let primary = signIn.pageOpened != true && !signIn.correctingPaste && !signIn.canSubmit
+            let open = { openURL(link) { signIn.recordOpen($0, link: link) } }
+            #if os(macOS)
+            ActionButton(title: "Open sign-in page", key: nil, prominent: primary, id: "accounts.login.open", action: open)
+            #else
+            CCButton("Open sign-in page", variant: primary ? .primary : .secondary, size: .lg, fullWidth: true, action: open)
+                .accessibilityIdentifier("accounts.login.open")
+            #endif
+            if signIn.pageOpened == false {
+                #if os(macOS)
+                problem("The sign-in page could not open.")
+                #else
+                CCBanner("The sign-in page could not open.", tone: .danger)
+                #endif
+            }
+            if paste { pasteField(hint) }
+            else {
+                #if os(macOS)
+                VStack(alignment: .leading, spacing: Theme.size(6)) {
+                    if !hint.isEmpty { supporting(hint) }
+                    if let code { CodeBlock(text: code).accessibilityIdentifier("accounts.login.deviceCode") }
+                }
+                #else
+                VStack(alignment: .leading, spacing: CC.space.xs) {
+                    if !hint.isEmpty { supporting(hint) }
+                    if let code { CCMonoBlock(code).accessibilityIdentifier("accounts.login.deviceCode") }
+                }
+                #endif
+                if signIn.pageOpened == true { progress("Waiting for sign-in") }
+            }
+        case .refused: EmptyView()
+        }
+    }
+
+    private func retry() { signIn.retry(); begin() }
+
+    @ViewBuilder private func pasteField(_ hint: String) -> some View {
+        let label = signIn.agent == .claude ? "Paste the code from Claude" : "Paste the code or the page address"
+        let detail = signIn.correctingPaste || hint.isEmpty || [
+            "Paste the code from Claude here.", "After signing in, copy the final page address.",
+            "After signing in, paste the code or final page URL here."
+        ].contains(hint) ? nil : hint
         #if os(macOS)
-        VStack(alignment: .leading, spacing: 0) {
-            content
-            footer
+        VStack(alignment: .leading, spacing: Theme.size(6)) {
+            Text(label).font(Theme.ui(11, .medium)).foregroundStyle(Theme.text3)
+            SecureField("", text: $signIn.input, prompt: Text("Sign-in response").foregroundStyle(Theme.text3))
+                .textFieldStyle(.plain).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
+                .autocorrectionDisabled()
+                .padding(.horizontal, Theme.size(10)).frame(height: Theme.size(30))
+                .background(Theme.palette.isDark ? Color.black.opacity(0.25) : Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(7)))
+                .overlay(RoundedRectangle(cornerRadius: Theme.size(7)).strokeBorder(Theme.hairline))
+                .accessibilityLabel(label).accessibilityIdentifier("accounts.login.code")
+            if let error = signIn.fieldError { problem(error) }
+            else if let detail { supporting(detail) }
         }
-        .frame(width: Theme.size(400), alignment: .leading)
-        .foregroundStyle(Theme.text).background(Theme.sheet)
         #else
-        VStack(spacing: 0) {
-            ScrollView { content.frame(maxWidth: .infinity, alignment: .leading) }
-                .scrollBounceBehavior(.basedOnSize)
-            footer
-        }
-        .safeAreaPadding(.top, 8)
-        .autocorrectionDisabled().textInputAutocapitalization(.never)
+        CCField(label: label, text: $signIn.input, placeholder: "Sign-in response", hint: detail,
+                error: signIn.fieldError, isSecure: true, submitLabel: .go, autocapitalization: .never,
+                disableAutocorrection: true, isMono: true, labelOnContentColumn: false, onSubmit: signIn.submitCode)
+            .accessibilityIdentifier("accounts.login.code")
         #endif
     }
 
-    private var content: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(signIn.row?.displayName ?? signIn.agent.displayName)
-                    .font(.subheadline).foregroundStyle(.secondary)
-                Text(signIn.row == nil ? "Add Account" : "Sign in again")
-                    .font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-            }
-            switch signIn.phase {
-            case .ompProvider:
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Choose a provider").font(.subheadline)
-                    ForEach(AccountSignIn.OmpMethod.allCases, id: \.self) { method in
-                        let id = "accounts.omp." + method.rawValue
-                        #if os(macOS)
-                        ActionButton(title: method.title, key: nil, prominent: false, usesTitleStyle: false, id: id) {
-                            choose(method)
-                        }
-                        #else
-                        Button(method.title) { choose(method) }
-                            .buttonStyle(.bordered).accessibilityIdentifier(id)
-                        #endif
-                    }
-                }
-            case .starting:
-                progress("Starting sign-in")
-            case .token(let problem):
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("GitHub token with Copilot access").font(.subheadline)
-                    SecureField("GitHub token", text: $signIn.input)
-                        .textFieldStyle(.roundedBorder).accessibilityLabel("GitHub token")
-                        .accessibilityIdentifier("accounts.add.token")
-                        .onSubmit { begin() }
-                    if let problem { refusal(problem) }
-                }
-            case let .browser(link, needsCode, hint, userCode):
-                prominent("Open sign-in page", id: "accounts.login.open") {
-                    openURL(link) { signIn.pageOpened = $0 }
-                }
-                if signIn.pageOpened == false { Text("The sign-in page could not open.").foregroundStyle(.red) }
-                if needsCode {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Paste the code or the page address").font(.subheadline)
-                        SecureField("Code or page address", text: $signIn.input)
-                            .textFieldStyle(.roundedBorder).accessibilityLabel("Paste the code or the page address")
-                            .accessibilityIdentifier("accounts.login.code")
-                            .onSubmit { signIn.submitCode() }
-                        if !hint.isEmpty, hint != "After signing in, copy the final page address.",
-                           hint != "After signing in, paste the code or final page URL here." {
-                            Text(hint).font(.subheadline).fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                } else {
-                    if !hint.isEmpty { Text(hint).font(.subheadline).fixedSize(horizontal: false, vertical: true) }
-                    if let userCode {
-                        Text(userCode).font(.title3.monospaced().weight(.semibold))
-                            .textSelection(.enabled).accessibilityIdentifier("accounts.login.deviceCode")
-                    }
-                    if signIn.pageOpened == true { progress("Verifying") }
-                }
-            case .verifying:
-                progress("Verifying")
-            case .refused(let message):
-                refusal(message)
-            }
-        }
-        .padding(24)
+    private func supporting(_ text: String) -> some View {
+        #if os(macOS)
+        Text(text).font(Theme.ui(13)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+        #else
+        Text(text).ccType(CC.type.body).foregroundStyle(CC.text.secondary).fixedSize(horizontal: false, vertical: true)
+        #endif
     }
 
-    private var footer: some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack {
-                Spacer(minLength: 0)
-                #if os(macOS)
-                ActionButton(title: "Cancel", key: "esc", prominent: false, id: "accounts.add.cancel", action: cancel)
-                    .keyboardShortcut(.cancelAction)
-                #else
-                Button("Cancel", role: .cancel, action: cancel)
-                    .accessibilityIdentifier("accounts.add.cancel")
-                #endif
-                switch signIn.phase {
-                case .token:
-                    submit("Sign in", action: begin)
-                case .browser(_, true, _, _):
-                    submit("Verify", action: signIn.submitCode)
-                default: EmptyView()
-                }
-            }
-            .padding(.horizontal, 24).padding(.vertical, 12)
-        }
+    #if os(macOS)
+    private func problem(_ text: String) -> some View {
+        Text(text).font(Theme.ui(12)).foregroundStyle(Theme.red).lineSpacing(Theme.size(2))
+            .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("accounts.login.problem")
     }
-
-    private func choose(_ method: AccountSignIn.OmpMethod) {
-        signIn.chooseOmpMethod(method)
-        begin()
+    #else
+    private var submit: some View {
+        CCButton(signIn.submitted ? "Verifying" : "Verify", size: .lg, fullWidth: true,
+                 isLoading: signIn.submitted, disabledReason: signIn.submitted ? nil : signIn.submitProblem.map { CCDisabledReason($0) },
+                 action: signIn.submitCode)
+            .accessibilityIdentifier("accounts.add.submit")
     }
-
-    private func refusal(_ message: String) -> some View {
-        Text(message).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("accounts.login.problem")
-    }
+    #endif
 
     private func progress(_ title: String) -> some View {
-        HStack(spacing: 10) {
-            ProgressView().controlSize(.small).accessibilityHidden(true)
-            Text(title)
-        }
-    }
-
-    private func submit(_ title: String, action: @escaping () -> Void) -> some View {
-        prominent(title, id: "accounts.add.submit", action: action).disabled(!signIn.canSubmit)
-    }
-
-    private func prominent(_ title: String, id: String, action: @escaping () -> Void) -> some View {
         #if os(macOS)
-        ActionButton(title: title, key: nil, prominent: true, usesTitleStyle: false, id: id, action: action)
+        HStack(spacing: Theme.size(8)) {
+            ProgressView().controlSize(.small).accessibilityHidden(true)
+            Text(title).font(Theme.ui(12)).foregroundStyle(Theme.text2)
+        }
         #else
-        Button(title, action: action).buttonStyle(.borderedProminent).accessibilityIdentifier(id)
+        HStack(spacing: CC.space.sm) {
+            CCProgressRing().accessibilityHidden(true)
+            supporting(title)
+        }
         #endif
     }
 }

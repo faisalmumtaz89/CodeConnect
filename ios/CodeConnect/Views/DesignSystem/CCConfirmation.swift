@@ -112,7 +112,7 @@ private struct CCConfirmationHost: ViewModifier {
     }
 }
 
-private struct CCConfirmationScreen: View {
+struct CCConfirmationScreen: View {
     let confirmation: CCConfirmation
     /// The field's text, held so a blank one keeps the acting answers off as it is typed.
     @Binding var typed: String

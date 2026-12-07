@@ -33,42 +33,33 @@ final class StartAccountsUITests: XCTestCase {
         XCTAssertTrue(claude.label.contains("Add Account"))
         capture("iphone-zero")
         tap(claude)
-        XCTAssertTrue(app.buttons["accounts.add.cancel"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.textFields["accounts.add.name"].exists)
-        let problem = app.staticTexts["accounts.login.problem"]
+        let problem = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Update CodeConnect'")).firstMatch
         XCTAssertTrue(problem.waitForExistence(timeout: 10))
-        XCTAssertEqual(problem.label, "Update CodeConnect to add accounts.")
+        XCTAssertEqual(problem.label.split(whereSeparator: \.isWhitespace).joined(separator: " "), "Update CodeConnect to add accounts.")
         XCTAssertFalse(app.buttons["start-go"].exists)
-        tap(app.buttons["accounts.add.cancel"])
+        tap(app.buttons["accounts.login.ok"])
         XCTAssertTrue(claude.waitForExistence(timeout: 10))
     }
 
-    func testCopilotAsksForItsTokenBeforeAddingAnAccount() {
+    func testCopilotOnAnOlderComputerExplainsTheUpdate() {
         let app = agents(#"{"type":"accounts","accounts":[],"active":[]}"#,
                          installed: #"[{"agent":"copilot","available":true,"models":[]}]"#)
         tap(app.buttons["start-agent-copilot"])
-        XCTAssertTrue(app.secureTextFields.firstMatch.waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons["accounts.add.submit"].isEnabled)
-        capture("iphone-copilot-add")
-        let token = app.secureTextFields["accounts.add.token"]
-        token.tap()
-        token.typeText("example")
-        tap(app.buttons["accounts.add.submit"])
-        let problem = app.staticTexts["accounts.login.problem"]
-        XCTAssertTrue(problem.waitForExistence(timeout: 10))
-        XCTAssertEqual(problem.label, "Update CodeConnect to add accounts.")
-        XCTAssertTrue(token.exists)
-        XCTAssertFalse(app.buttons["accounts.add.submit"].isEnabled)
+        XCTAssertTrue(app.staticTexts["GitHub Copilot sign-in failed"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.secureTextFields.firstMatch.exists)
+        tap(app.buttons["accounts.login.ok"])
     }
 
-    func testCopilotReconnectKeepsItsNameAndAsksForAFreshToken() {
-        let app = agents(#"{"type":"accounts","accounts":[{"id":"work","agent":"copilot","label":"Work","signed_in":false}],"active":[]}"#,
-                         installed: #"[{"agent":"copilot","available":true,"models":[]}]"#)
-        tap(app.buttons["start-agent-copilot"])
-        tap(app.buttons["start-account-work"])
-        XCTAssertTrue(app.secureTextFields.firstMatch.waitForExistence(timeout: 10))
-        XCTAssertFalse(app.textFields["accounts.add.name"].exists)
-        XCTAssertFalse(app.buttons["accounts.add.submit"].isEnabled)
+    func testOpenCodeOffersChatGPTBeforeStarting() {
+        let app = agents(#"{"type":"accounts","accounts":[],"active":[]}"#,
+                         installed: #"[{"agent":"opencode","available":true,"models":[]}]"#)
+        tap(app.buttons["start-agent-opencode"])
+        let choice = app.buttons["accounts.opencode.openai-codex"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 10))
+        XCTAssertTrue(choice.label.contains("ChatGPT Plus/Pro"))
+        tap(choice)
+        tap(app.buttons["accounts.login.ok"])
     }
 
     func testASingleAccountNeedingSignInKeepsStartClosed() {
@@ -81,7 +72,7 @@ final class StartAccountsUITests: XCTestCase {
         XCTAssertFalse(app.buttons["start-go"].exists)
         capture("iphone-reconnect")
         tap(row)
-        tap(app.buttons["accounts.add.cancel"])
+        tap(app.buttons["accounts.login.ok"])
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.press(forDuration: 0.8)
         tap(app.buttons["Remove account"])

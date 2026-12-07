@@ -5,95 +5,100 @@ import Observation
 @MainActor @Observable
 final class AccountSignIn {
     enum Phase: Equatable {
-        case starting, verifying, ompProvider
-        case token(problem: String?)
+        case starting, verifying, provider
         case browser(link: URL, needsCode: Bool, hint: String, userCode: String?)
         case refused(String)
     }
 
-    enum OmpMethod: String, CaseIterable {
+    enum Method: String {
         case codexDevice = "openai-codex-device"
         case anthropic
+        case openCode = "openai-codex"
 
         var title: String {
             switch self {
-            case .codexDevice: "ChatGPT Plus/Pro (Codex, headless/device)"
-            case .anthropic: "Anthropic (Claude Pro/Max)"
+            case .codexDevice, .openCode: "ChatGPT Plus/Pro"
+            case .anthropic: "Claude Pro/Max"
             }
         }
     }
 
-    private var ompMethod: OmpMethod?
+    private var method: Method?
+    var choices: [Method] { agent == .omp ? [.codexDevice, .anthropic] : [.openCode] }
     let agent: StartAgent
     let row: AgentAccount?
     private let model: AppModel
     private var requestID: String?
     private var waiter: Task<Void, Never>?
     private(set) var phase: Phase
-    var input = ""
-    var pageOpened: Bool?
+    var input = "" { didSet { if input != oldValue { fieldError = nil } } }
+    private(set) var fieldError: String?
+    private(set) var canRetry = false
+    private(set) var submitted = false
+    private(set) var pageOpened: Bool?
+    private(set) var correctingPaste = false
+
+    func recordOpen(_ opened: Bool, link: URL) {
+        guard case .browser(let current, _, _, _) = phase, current == link else { return }
+        pageOpened = opened
+    }
 
     init(model: AppModel, agent: StartAgent, row: AgentAccount?) {
         self.model = model
         self.agent = agent
         self.row = row
-        phase = agent == .copilot ? .token(problem: nil) : .starting
+        phase = .starting
+        if agent == .opencode {
+            if row == nil { phase = .provider } else { method = .openCode }
+        }
         if agent == .omp, model.connection.profile.protocolMinor >= 84 {
             switch row?.providerID?.split(separator: ":", maxSplits: 1).first {
-            case "openai-codex": ompMethod = .codexDevice
-            case "anthropic": ompMethod = .anthropic
-            default: phase = .ompProvider
+            case "openai-codex": method = .codexDevice
+            case "anthropic": method = .anthropic
+            default: phase = .provider
             }
         }
     }
 
-    func chooseOmpMethod(_ method: OmpMethod) {
-        guard phase == .ompProvider else { return }
-        ompMethod = method
+    func choose(_ choice: Method) {
+        guard phase == .provider, choices.contains(choice) else { return }
+        method = choice
         phase = .starting
     }
 
+    var submitProblem: String? {
+        if input.contains(where: \.isNewline) { return "Use a single line." }
+        if input.utf8.count > 8192 { return "The response is too long." }
+        if input.trimmingCharacters(in: .whitespaces).isEmpty { return "Paste the sign-in response first." }
+        return nil
+    }
+
     var canSubmit: Bool {
-        switch phase {
-        case .token, .browser(_, true, _, _):
-            return !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && input.utf8.count <= 8192 && !input.contains(where: \.isNewline)
-        default: return false
-        }
+        guard case .browser(_, true, _, _) = phase else { return false }
+        return submitProblem == nil
+    }
+
+    var localBrowserLink: URL? {
+        guard case .browser(let link, false, _, nil) = phase,
+              agent == .codex || method == .openCode || method == .codexDevice else { return nil }
+        return link
+    }
+
+    func retry() {
+        guard canRetry else { return }
+        canRetry = false
+        correctingPaste = false
+        pageOpened = nil
+        fieldError = nil
+        submitted = false
+        phase = .starting
     }
 
     func begin(finished: @escaping (AgentAccount?) -> Void) {
-        guard requestID == nil, waiter == nil else { return }
-        let token: String?
-        switch phase {
-        case .starting: token = nil
-        case .token where canSubmit:
-            token = input.trimmingCharacters(in: .whitespaces)
-            input = ""
-            phase = .verifying
-        default: return
-        }
-
+        guard phase == .starting, requestID == nil, waiter == nil else { return }
         let connection = model.connection
-        if let token, connection.profile.protocolMinor == 83 {
-            // This daemon's token request replies with the whole book and has no cancel message.
-            waiter = Task {
-                let ok: Bool
-                if let row {
-                    ok = await model.signInAccount(accountID: row.id, token: token)
-                } else {
-                    ok = await model.addAccount(agent: agent, label: "", token: token)
-                }
-                guard !Task.isCancelled else { return }
-                waiter = nil
-                if ok { finished(row) }
-                else { refuse(model.accountsProblem ?? "Sign-in could not finish.") }
-            }
-            return
-        }
-
-        let login = row.map { connection.reconnectAccountLogin(accountID: $0.id, method: ompMethod?.rawValue, token: token) }
-            ?? connection.startAccountLogin(agent: agent, label: "", method: ompMethod?.rawValue, token: token)
+        let login = row.map { connection.reconnectAccountLogin(accountID: $0.id, method: method?.rawValue) }
+            ?? connection.startAccountLogin(agent: agent, label: "", method: method?.rawValue)
         requestID = login.requestID
         waiter = Task {
             do {
@@ -102,6 +107,11 @@ final class AccountSignIn {
                     switch event {
                     case .started(let link, let needsCode, let hint, let userCode):
                         guard phase == .starting || (phase == .verifying && needsCode) else { continue }
+                        if phase == .verifying {
+                            correctingPaste = true
+                            fieldError = hint
+                        }
+                        submitted = false
                         phase = .browser(link: link, needsCode: needsCode, hint: hint, userCode: userCode)
                     case .finished(let id, let book):
                         input = ""
@@ -128,18 +138,21 @@ final class AccountSignIn {
                 requestID = nil
                 waiter = nil
                 input = ""
+                canRetry = (error as? AccountsRefusal)?.code == "login_expired"
                 refuse(error.localizedDescription)
             }
         }
     }
 
     private func refuse(_ message: String) {
-        phase = agent == .copilot ? .token(problem: message) : .refused(message)
+        phase = .refused(message)
     }
 
     func submitCode() {
         guard case .browser(_, true, _, _) = phase, canSubmit, let requestID else { return }
         let code = input
+        submitted = true
+        fieldError = nil
         input = ""
         phase = .verifying
         Task {

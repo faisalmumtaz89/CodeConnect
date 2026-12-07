@@ -142,7 +142,7 @@ private struct ConfirmationHost: ViewModifier {
 }
 
 /// The card: its title, its lines, its quieter line, its answers at the bottom right.
-private struct ConfirmationCard: View {
+struct ConfirmationCard: View {
     let confirmation: Confirmation
     /// The field's text, held so a blank one keeps the acting answers off as it is typed.
     @Binding var typed: String

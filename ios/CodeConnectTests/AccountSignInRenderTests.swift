@@ -21,21 +21,32 @@ final class AccountSignInRenderTests: XCTestCase {
             AppearanceStore.shared.setMode(dark ? .dark : .light)
             #endif
             for narrow in [true, false] {
-                for state in ["omp-provider", "starting", "callback", "callback-waiting", "device", "device-waiting", "paste", "paste-retry",
-                              "browser-unavailable", "verifying", "token", "token-refused", "refused", "reconnect-refused"] {
-                    try await render(state, narrow: narrow, dark: dark)
+                for large in [false, true] {
+                    enlarged = large
+                    #if os(macOS)
+                    AppearanceStore.shared.setInterfaceScale(large ? 1.25 : 1)
+                    #endif
+                    for state in ["omp-provider", "opencode-provider", "starting", "callback", "callback-waiting",
+                                  "device", "device-waiting", "chatgpt-handoff", "paste", "paste-filled", "paste-retry",
+                                  "paste-edited", "claude-paste", "browser-unavailable", "verifying", "reconnect",
+                                  "refused", "reconnect-refused", "expired"] {
+                        try await render(state, narrow: narrow, dark: dark)
+                    }
+                    try await renderFinished(narrow: narrow, dark: dark)
                 }
-                try await renderFinished(narrow: narrow, dark: dark)
             }
         }
     }
 
+    private var enlarged = false
+
     private func render(_ state: String, narrow: Bool, dark: Bool) async throws {
         let agent: StartAgent = switch state {
         case "omp-provider": .omp
-        case "token", "token-refused": .copilot
-        case "device", "device-waiting": .codex
-        case "callback", "callback-waiting", "reconnect-refused": .claude
+        case "opencode-provider", "chatgpt-handoff": .opencode
+        case "device", "device-waiting": .copilot
+        case "callback", "callback-waiting": .codex
+        case "reconnect", "reconnect-refused", "claude-paste": .claude
         default: .antigravity
         }
         let model = AppModel()
@@ -43,52 +54,64 @@ final class AccountSignInRenderTests: XCTestCase {
         var request: String?
         model.connection.sendStub = { message in
             switch message {
-            case .addAccount(let id, _, _, _, true, _), .signInAccount(let id, _, _, true, _): request = id
+            case .addAccount(let id, _, _, true, _), .signInAccount(let id, _, true, _): request = id
             default: break
             }
         }
         var row: AgentAccount?
-        if state == "reconnect-refused" {
+        if state == "reconnect" || state == "reconnect-refused" {
             row = try JSONDecoder().decode(AgentAccount.self, from: Data(
                 #"{"id":"existing","agent":"claude","label":"","email":"person@example.test","signed_in":false}"#.utf8))
         }
         let form = AccountSignIn(model: model, agent: agent, row: row)
         defer { form.cancel() }
-        if state != "token", state != "omp-provider" {
-            if state == "token-refused" { form.input = "example" }
+        if !state.hasSuffix("-provider") {
+            if state == "chatgpt-handoff" { form.choose(.openCode) }
             form.begin { _ in XCTFail("Unexpected finish while rendering") }
             let id = try XCTUnwrap(request)
             let page = URL(string: "https://example.test/sign-in")!
             switch state {
+            case "chatgpt-handoff":
+                #if os(macOS)
+                model.connection.injectForTesting(.accountLoginStarted(requestID: id, link: page, needsCode: false,
+                                                                      hint: "Finish signing in on the website.", userCode: nil))
+                #else
+                model.connection.injectForTesting(.accountLoginStarted(requestID: id, link: page, needsCode: false,
+                                                                      hint: "Enter this code on the website.", userCode: "ABCD-EFGH"))
+                #endif
             case "callback", "callback-waiting":
                 model.connection.injectForTesting(.accountLoginStarted(requestID: id, link: page, needsCode: false,
                                                                       hint: "Finish signing in on the website.", userCode: nil))
             case "device", "device-waiting":
                 model.connection.injectForTesting(.accountLoginStarted(requestID: id, link: page, needsCode: false,
                                                                       hint: "Enter this code on the website.", userCode: "ABCD-EFGH"))
-            case "paste", "paste-retry", "browser-unavailable", "verifying":
+            case "paste", "paste-filled", "paste-retry", "paste-edited", "claude-paste", "reconnect", "browser-unavailable", "verifying":
                 model.connection.injectForTesting(.accountLoginStarted(requestID: id, link: page, needsCode: true,
-                                                                      hint: "After signing in, copy the final page address.", userCode: nil))
-            case "token-refused":
-                model.connection.injectForTesting(.accountsRefused(requestID: id, code: "bad_request",
-                                                                  message: "This token does not have Copilot access."))
+                                                                      hint: agent == .claude ? "Paste the code from Claude here." : "After signing in, copy the final page address.", userCode: nil))
+            case "expired":
+                model.connection.injectForTesting(.accountsRefused(requestID: id, code: "login_expired",
+                                                                  message: "Sign-in timed out. Try again."))
             case "refused", "reconnect-refused":
                 model.connection.injectForTesting(.accountsRefused(requestID: id, code: "identity_unavailable",
                                                                   message: "The provider did not return a verified email address."))
             default: break
             }
             if state != "starting" {
-                let initial: AccountSignIn.Phase = state == "token-refused" ? .verifying : .starting
+                let initial = AccountSignIn.Phase.starting
                 for _ in 0..<100 where form.phase == initial { try await Task.sleep(for: .milliseconds(5)) }
                 XCTAssertNotEqual(form.phase, initial)
             }
-            if state.hasSuffix("-waiting") { form.pageOpened = true }
-            if state == "browser-unavailable" { form.pageOpened = false }
-            if state == "verifying" || state == "paste-retry" {
+            if state.hasSuffix("-waiting") { form.recordOpen(true, link: page) }
+            #if os(macOS)
+            if state == "chatgpt-handoff" { form.recordOpen(true, link: page) }
+            #endif
+            if state == "browser-unavailable" { form.recordOpen(false, link: page) }
+            if state == "paste-filled" { form.input = "example" }
+            if ["verifying", "paste-retry", "paste-edited"].contains(state) {
                 form.input = "example"
                 form.submitCode()
                 XCTAssertEqual(form.phase, .verifying)
-                if state == "paste-retry" {
+                if state != "verifying" {
                     let message = "This URL belongs to another sign-in."
                     model.connection.injectForTesting(.accountLoginStarted(requestID: id, link: page, needsCode: true,
                                                                           hint: message, userCode: nil))
@@ -96,6 +119,7 @@ final class AccountSignInRenderTests: XCTestCase {
                     XCTAssertEqual(form.phase, .browser(link: page, needsCode: true, hint: message, userCode: nil))
                     XCTAssertEqual(form.input, "")
                     XCTAssertFalse(form.canSubmit)
+                    if state == "paste-edited" { form.input = "updated" }
                 }
             }
         }
@@ -111,7 +135,7 @@ final class AccountSignInRenderTests: XCTestCase {
             #"{"id":"new","agent":"claude","label":"","email":"person@example.test","provider_id":"subject","signed_in":true}"#.utf8))
         let book = AccountBook(accounts: [row], active: [], signedInAccountID: row.id)
         model.connection.sendStub = { [weak model] message in
-            guard case .addAccount(let id, _, _, _, true, _) = message else { return }
+            guard case .addAccount(let id, _, _, true, _) = message else { return }
             model?.connection.injectForTesting(.accounts(requestID: nil, book: book))
             model?.connection.injectForTesting(.accounts(requestID: id, book: book))
         }
@@ -134,7 +158,7 @@ final class AccountSignInRenderTests: XCTestCase {
 
     private func capture(_ content: some View, state: String, narrow: Bool, dark: Bool) async throws {
         let scheme: ColorScheme = dark ? .dark : .light
-        let name = "\(state)-\(dark ? "dark" : "light")-\(narrow ? "narrow" : "default")"
+        let name = "\(enlarged ? state + "-large" : state)-\(dark ? "dark" : "light")-\(narrow ? "narrow" : "default")"
         #if os(macOS)
         let bounds = CGRect(x: 0, y: 0, width: narrow ? 704 : 1080, height: narrow ? 620 : 700)
         let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: true)
@@ -157,7 +181,9 @@ final class AccountSignInRenderTests: XCTestCase {
         #else
         let size = CGSize(width: narrow ? 375 : 402, height: narrow ? 440 : 460)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let host = Host(content.background(Color(uiColor: .systemBackground))
+        let host = Host(content.background(CC.color.bg)
+            .tint(CC.color.accent)
+            .environment(\.dynamicTypeSize, enlarged ? .accessibility5 : .large)
             .environment(\.colorScheme, scheme), scene: scene, size: size)
         defer { host.dismantle() }
         let window = try XCTUnwrap(host.view.window)

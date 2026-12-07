@@ -145,7 +145,7 @@ import Vision
         var reconnected: String?
         model.connection.sendStub = { message in
             if case .removeAccount(_, let id) = message { removed = id }
-            if case .signInAccount(_, let id, nil, true, nil) = message { reconnected = id }
+            if case .signInAccount(_, let id, true, nil) = message { reconnected = id }
             throw ConnectionError.notConnected
         }
         let changed = "settings.accounts.claude.changed"
@@ -154,7 +154,7 @@ import Vision
         try? await Task.sleep(for: .milliseconds(100))
         host.layoutSubtreeIfNeeded()
         if let sheet = window.attachedSheet {
-            precondition(press(sheet, "accounts.add.cancel"), "The sign-in sheet must offer Cancel.")
+            precondition(press(sheet, "accounts.login.ok"), "The refusal must offer OK.")
             try await Task.sleep(for: .milliseconds(200))
         }
         precondition(press(host, changed + ".more") || press(window, changed + ".more"),
@@ -184,7 +184,7 @@ import Vision
         var committed: AgentAccount?
         model.connection.sendStub = { message in
             switch message {
-            case .addAccount(let id, "qwen-code", "", nil, true, nil): loginID = id
+            case .addAccount(let id, "qwen-code", "", true, nil): loginID = id
             case .submitAccountLoginCode(let id, let code) where id == loginID: submitted = code
             default: break
             }
@@ -220,7 +220,7 @@ import Vision
         precondition(committed == row && !window.isVisible)
         var chosenMethod: String?
         model.connection.sendStub = { message in
-            if case .addAccount(_, "omp", "", nil, true, let method) = message { chosenMethod = method }
+            if case .addAccount(_, "omp", "", true, let method) = message { chosenMethod = method }
         }
         let ompSheet = NSHostingView(rootView: AddAccountSheet(model: model, agent: .omp))
         window.contentView = ompSheet
@@ -229,6 +229,22 @@ import Vision
         precondition(press(ompSheet, "accounts.omp.openai-codex-device"))
         try await Task.sleep(for: .milliseconds(100))
         precondition(chosenMethod == "openai-codex-device" && !window.isVisible)
+        var openCodeID: String?
+        model.connection.sendStub = { message in
+            if case .addAccount(let id, "opencode", "", true, "openai-codex") = message { openCodeID = id }
+        }
+        let openCode = NSHostingView(rootView: AddAccountSheet(model: model, agent: .opencode)
+            .environment(\.openURL, OpenURLAction { url in opened.append(url); return .handled }))
+        window.contentView = openCode
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(openCodeID == nil && press(openCode, "accounts.opencode.openai-codex"))
+        guard let openCodeID else { fatalError("OpenCode must start the selected ChatGPT method.") }
+        model.connection.injectForTesting(.accountLoginStarted(requestID: openCodeID, link: pageURL, needsCode: false,
+                                                              hint: "Finish signing in on the website.", userCode: nil))
+        try await Task.sleep(for: .milliseconds(150))
+        precondition(opened == [pageURL, pageURL], "The local ChatGPT handoff must open once automatically.")
+        precondition(!window.isVisible)
+        print("The local OpenCode handoff opened the URL automatically after the upstream choice.")
         print("Choosing the OMP device method sent the matching provider route.")
         print("The browser button, paste field and correlated email completed in the hidden window.")
         print("Removing the last Codex account required confirmation and sent only its ID.")

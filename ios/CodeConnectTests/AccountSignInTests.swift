@@ -41,7 +41,7 @@ final class AccountSignInTests: XCTestCase {
         var id: String? {
             for message in sent {
                 switch message {
-                case .addAccount(let id, _, _, _, true, _), .signInAccount(let id, _, _, true, _): return id
+                case .addAccount(let id, _, _, true, _), .signInAccount(let id, _, true, _): return id
                 default: continue
                 }
             }
@@ -121,15 +121,15 @@ final class AccountSignInTests: XCTestCase {
     }
 
     func testOmpStartsWithTheChosenProviderAndReconnectsUsingItsVerifiedBinding() async throws {
-        for (method, backend) in [(AccountSignIn.OmpMethod.codexDevice, "openai-codex"), (.anthropic, "anthropic")] {
+        for (method, backend) in [(AccountSignIn.Method.codexDevice, "openai-codex"), (.anthropic, "anthropic")] {
             let host = Host()
             let form = AccountSignIn(model: host.model, agent: .omp, row: nil)
             host.begin(form)
-            XCTAssertEqual(form.phase, .ompProvider)
+            XCTAssertEqual(form.phase, .provider)
             XCTAssertTrue(host.sent.isEmpty)
-            form.chooseOmpMethod(method)
+            form.choose(method)
             host.begin(form)
-            guard case .addAccount(_, "omp", "", nil, true, method.rawValue) = host.sent.first else {
+            guard case .addAccount(_, "omp", "", true, method.rawValue) = host.sent.first else {
                 return XCTFail("Expected the selected OMP method")
             }
             form.cancel()
@@ -140,7 +140,7 @@ final class AccountSignInTests: XCTestCase {
             let renewal = AccountSignIn(model: reconnect.model, agent: .omp, row: row)
             XCTAssertEqual(renewal.phase, .starting)
             reconnect.begin(renewal)
-            guard case .signInAccount(_, "existing", nil, true, method.rawValue) = reconnect.sent.first else {
+            guard case .signInAccount(_, "existing", true, method.rawValue) = reconnect.sent.first else {
                 return XCTFail("Expected the existing provider for reconnect")
             }
             renewal.cancel()
@@ -220,7 +220,9 @@ final class AccountSignInTests: XCTestCase {
         XCTAssertFalse(form.canSubmit)
         XCTAssertFalse(host.finished)
 
+        XCTAssertNotNil(form.fieldError)
         form.input = "corrected-code"
+        XCTAssertNil(form.fieldError)
         XCTAssertTrue(form.canSubmit)
         form.submitCode()
         XCTAssertEqual(form.phase, .verifying)
@@ -234,51 +236,50 @@ final class AccountSignInTests: XCTestCase {
         XCTAssertEqual(host.added, verified.accounts.first)
     }
 
-    func testCopilotWaitsForATokenAndCanFinishWithoutOpeningABrowser() async throws {
+    func testCopilotStartsWithTheBrowserAndDeviceCode() async throws {
         let host = Host()
         let form = AccountSignIn(model: host.model, agent: .copilot, row: nil)
         host.begin(form)
-        XCTAssertEqual(form.phase, .token(problem: nil))
-        XCTAssertTrue(host.sent.isEmpty)
-        let verified = try book(.copilot)
-        host.model.connection.sendStub = { [weak host] message in
-            guard let host else { return }
-            host.sent.append(message)
-            if case .addAccount(let id, _, _, _, true, _) = message {
-                host.receive(.accounts(requestID: id, book: verified))
-            } else if case .listAccounts(let id) = message {
-                host.receive(.accounts(requestID: id, book: verified))
-            }
-        }
-        form.input = "fixture"
-        host.begin(form)
-        XCTAssertEqual(form.phase, .verifying)
-        XCTAssertEqual(form.input, "")
-        guard case .addAccount(_, "copilot", "", "fixture", true, nil) = host.sent.first else {
-            return XCTFail("Expected an in-app token add")
-        }
-        try await wait { host.finished }
+        let id = try XCTUnwrap(host.id)
+        host.receive(.accountLoginStarted(requestID: id, link: page, needsCode: false, hint: "Enter this code.", userCode: "ABCD-EFGH"))
+        try await wait { form.phase == .browser(link: self.page, needsCode: false, hint: "Enter this code.", userCode: "ABCD-EFGH") }
+        XCTAssertFalse(form.canSubmit)
+        form.cancel()
     }
 
-    func testRejectedCopilotTokenCanBeReplacedInTheSameSheet() async throws {
+    func testOpenCodeChoosesChatGPTAndCanRetryAnExpiredRequest() async throws {
         let host = Host()
-        let form = AccountSignIn(model: host.model, agent: .copilot, row: nil)
-        form.input = "first"
+        let form = AccountSignIn(model: host.model, agent: .opencode, row: nil)
         host.begin(form)
-        let first = try XCTUnwrap(host.id)
-        let message = "This token does not have Copilot access."
-        host.receive(.accountsRefused(requestID: first, code: "bad_request", message: message))
-        try await wait { form.phase == .token(problem: message) }
-        XCTAssertEqual(form.input, "")
-        XCTAssertFalse(form.canSubmit)
-        form.input = "replacement"
+        XCTAssertNil(host.id)
+        XCTAssertEqual(form.choices, [.openCode])
+        form.choose(.openCode)
         host.begin(form)
-        guard case .addAccount(let second, "copilot", "", "replacement", true, nil) = host.sent.last else {
-            return XCTFail("Expected the replacement token")
+        guard case .addAccount(let id, "opencode", "", true, "openai-codex") = host.sent.last else {
+            return XCTFail("Expected OpenCode's ChatGPT method")
         }
-        XCTAssertNotEqual(first, second)
-        host.receive(.accounts(requestID: second, book: try book(.copilot)))
-        try await wait { host.finished }
+        host.receive(.accountLoginStarted(requestID: id, link: page, needsCode: false, hint: "", userCode: nil))
+        try await wait { form.localBrowserLink == self.page }
+        form.recordOpen(true, link: page)
+        host.receive(.accountsRefused(requestID: id, code: "login_expired", message: "Sign-in timed out."))
+        try await wait { form.canRetry }
+        form.retry()
+        XCTAssertNil(form.pageOpened)
+        host.begin(form)
+        guard case .addAccount(let next, "opencode", "", true, "openai-codex") = host.sent.last else {
+            return XCTFail("Expected to retry the selected method")
+        }
+        XCTAssertNotEqual(id, next)
+        form.cancel()
+
+        let reconnect = Host()
+        let row = try XCTUnwrap(try book(.opencode).accounts.first)
+        let renewal = AccountSignIn(model: reconnect.model, agent: .opencode, row: row)
+        reconnect.begin(renewal)
+        guard case .signInAccount(_, row.id, true, "openai-codex") = reconnect.sent.last else {
+            return XCTFail("Expected the same upstream on reconnect")
+        }
+        renewal.cancel()
     }
 
     func testCancelBeforeTheLinkSendsOnceAndIgnoresALateFinish() async throws {
@@ -304,7 +305,7 @@ final class AccountSignInTests: XCTestCase {
             host.begin(form)
             let id = try XCTUnwrap(host.id)
             if reconnect {
-                guard case .signInAccount(id, "existing", nil, true, nil) = host.sent.first else {
+                guard case .signInAccount(id, "existing", true, nil) = host.sent.first else {
                     return XCTFail("Expected the original account ID")
                 }
             }
@@ -335,23 +336,6 @@ final class AccountSignInTests: XCTestCase {
             try await wait { form.phase == .refused("The computer could not verify the account.") }
             XCTAssertFalse(host.finished)
         }
-    }
-
-    func testMinor83CopilotStillUsesItsCorrelatedTokenRequest() async throws {
-        let host = Host(minor: 83)
-        let form = AccountSignIn(model: host.model, agent: .copilot, row: nil)
-        form.input = "fixture"
-        host.begin(form)
-        try await wait { !host.sent.isEmpty }
-        guard case .addAccount(let id, "copilot", "", "fixture", false, nil) = host.sent.first else {
-            return XCTFail("Expected the original token request")
-        }
-        let verified = try book(.copilot)
-        host.receive(.accounts(requestID: nil, book: verified))
-        XCTAssertFalse(host.finished)
-        host.receive(.accounts(requestID: id, book: verified))
-        try await wait { host.finished }
-        XCTAssertEqual(host.model.accountBook, verified)
     }
 
     func testDisconnectEndsThePendingSheetWithoutReportingAnAccount() async throws {

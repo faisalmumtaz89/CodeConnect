@@ -1382,8 +1382,8 @@ public final class AppModel {
 
     /// Adds an account for `agent` named `label`; true once the computer has it.
     @discardableResult
-    public func addAccount(agent: StartAgent, label: String, token: String? = nil) async -> Bool {
-        await accountsRequest { try await $0.addAccount(agent: agent, label: label, token: token) }
+    public func addAccount(agent: StartAgent, label: String) async -> Bool {
+        await accountsRequest { try await $0.addAccount(agent: agent, label: label) }
     }
 
     /// Makes `accountID` the account `agent`'s next starts use; true once the computer has made it. Then
@@ -1438,8 +1438,8 @@ public final class AppModel {
 
     /// Reconnect through a fresh home and wait for the verified result.
     @discardableResult
-    public func signInAccount(accountID: String, token: String? = nil) async -> Bool {
-        await accountsRequest { try await $0.signInAccount(accountID: accountID, token: token) }
+    public func signInAccount(accountID: String) async -> Bool {
+        await accountsRequest { try await $0.signInAccount(accountID: accountID) }
     }
 
     public func keepsAccounts(for agent: StartAgent) -> Bool {

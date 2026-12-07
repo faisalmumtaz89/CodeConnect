@@ -127,8 +127,8 @@ final class AccountsWireTests: XCTestCase {
 
     private func requestID(_ message: ClientMessage?) -> String? {
         switch message {
-        case .listAccounts(let id)?, .addAccount(let id, _, _, _, _, _)?, .activateAccount(let id, _, _)?,
-            .signInAccount(let id, _, _, _, _)?, .removeAccount(let id, _)?:
+        case .listAccounts(let id)?, .addAccount(let id, _, _, _, _)?, .activateAccount(let id, _, _)?,
+            .signInAccount(let id, _, _, _)?, .removeAccount(let id, _)?:
             id
         default: nil
         }
@@ -533,7 +533,7 @@ final class AccountsWireTests: XCTestCase {
         let (model, sent) = try model()
         async let added = model.addAccount(agent: .codex, label: "Work")
         await waitUntil({ sent.sent.count == 1 }, "the add to be sent")
-        guard case .addAccount(let id, "codex", "Work", nil, false, nil)? = sent.sent.last else { return XCTFail("missing Add Account") }
+        guard case .addAccount(let id, "codex", "Work", false, nil)? = sent.sent.last else { return XCTFail("missing Add Account") }
         XCTAssertEqual(try encoded(try XCTUnwrap(sent.sent.last)).objectValue?["label"], .string("Work"))
         model.connection.injectForTesting(.accounts(requestID: id, book: try book("add_codex_work")))
         let accepted = await added
@@ -541,16 +541,14 @@ final class AccountsWireTests: XCTestCase {
         XCTAssertEqual(sent.sent.count, 1)
     }
 
-    func testOnlyCopilotCredentialsEnteredOnTheFormAreSent() throws {
-        let token = "test-token"
-        let add = try encoded(.addAccount(requestID: "add", agent: "copilot", label: "Work", token: token))
-        XCTAssertEqual(add["label"], .string("Work"))
-        XCTAssertEqual(add["token"], .string(token))
-        let renew = try encoded(.signInAccount(requestID: "renew", accountID: "work", token: token))
-        XCTAssertEqual(renew["account_id"], .string("work"))
-        XCTAssertEqual(renew["token"], .string(token))
-        let other = try encoded(.addAccount(requestID: "add", agent: "codex", label: "Work", token: nil))
-        XCTAssertNil(other["token"])
+    func testCopilotStartsAndRenewsThroughTheBrowser() throws {
+        let add = try encoded(.addAccount(requestID: "add", agent: "copilot", label: "Work", inApp: true))
+        let renew = try encoded(.signInAccount(requestID: "renew", accountID: "work", inApp: true))
+        for message in [add, renew] {
+            XCTAssertEqual(message["in_app"], .bool(true))
+            XCTAssertNil(message["token"])
+            XCTAssertNil(message["method"])
+        }
     }
 
     func testOlderDaemonKeepsItsAccountsAndExplainsHowToSignIn() async throws {

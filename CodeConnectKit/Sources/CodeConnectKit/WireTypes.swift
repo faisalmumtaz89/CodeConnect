@@ -2988,7 +2988,7 @@ public enum ClientMessage: Sendable {
     case listAccounts(requestID: String)
     /// Adds an account for `agent` named `label` (1 to 64 characters); it is not made the one its starts use.
     /// Answered `accounts` or `accounts_refused`.
-    case addAccount(requestID: String, agent: String, label: String, token: String?, inApp: Bool = false, method: String? = nil)
+    case addAccount(requestID: String, agent: String, label: String, inApp: Bool = false, method: String? = nil)
     case updateAccountSettings(requestID: String, agent: String, accountID: String?, enabled: Bool?, position: Int?, spread: Bool?)
     case continueAccount(requestID: String, sessionUID: String, accountID: String?)
     /// Makes `accountID` the account `agent`'s next starts use. Answered `accounts` or
@@ -2996,7 +2996,7 @@ public enum ClientMessage: Sendable {
     case activateAccount(requestID: String, agent: String, accountID: String)
     /// Signs `accountID` in with its agent's own login in a browser on the computer. Answered at once with `accounts`,
     /// that account `signing_in`; its end (finished, replaced, or after ten minutes) comes in a pushed `accounts`.
-    case signInAccount(requestID: String, accountID: String, token: String? = nil, inApp: Bool = false, method: String? = nil)
+    case signInAccount(requestID: String, accountID: String, inApp: Bool = false, method: String? = nil)
     case submitAccountLoginCode(requestID: String, code: String)
     case cancelAccountLogin(requestID: String)
     /// Removes `accountID` after its agent's own sign-out. Answered `accounts`, or `accounts_refused`
@@ -3327,11 +3327,10 @@ extension ClientMessage: Encodable {
             try c.encode(requestID, forKey: .requestID)
             try c.encode(sessionUID, forKey: .sessionUID)
             try c.encode(accountID, forKey: .accountID)
-        case .addAccount(let requestID, let agent, let label, let token, let inApp, let method):
+        case .addAccount(let requestID, let agent, let label, let inApp, let method):
             if inApp { try c.encode(true, forKey: .inApp) }
             try c.encodeIfPresent(method, forKey: .method)
             try c.encode(label, forKey: .label)
-            try c.encodeIfPresent(token, forKey: .token)
             try c.encode("add_account", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(agent, forKey: .agent)
@@ -3340,10 +3339,9 @@ extension ClientMessage: Encodable {
             try c.encode(requestID, forKey: .requestID)
             try c.encode(agent, forKey: .agent)
             try c.encode(accountID, forKey: .accountID)
-        case .signInAccount(let requestID, let accountID, let token, let inApp, let method):
+        case .signInAccount(let requestID, let accountID, let inApp, let method):
             if inApp { try c.encode(true, forKey: .inApp) }
             try c.encodeIfPresent(method, forKey: .method)
-            try c.encodeIfPresent(token, forKey: .token)
             try c.encode("sign_in_account", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(accountID, forKey: .accountID)
