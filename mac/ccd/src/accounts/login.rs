@@ -12,6 +12,74 @@ impl std::fmt::Display for IdentityUnavailable {
 }
 impl std::error::Error for IdentityUnavailable {}
 
+/// Only fixed categories and numeric process/HTTP status may enter a sign-in log.
+#[derive(Debug)]
+pub(super) enum Failure {
+    Exit(Option<i32>),
+    Http(u16),
+    Missing,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Exit(Some(code)) => write!(f, "exit-{code}"),
+            Self::Exit(None) => f.write_str("signal"),
+            Self::Http(class) => write!(f, "http-{class}xx"),
+            Self::Missing => f.write_str("missing-field"),
+        }
+    }
+}
+impl std::error::Error for Failure {}
+
+pub(crate) fn login_provider(store: &Store, message: &ClientMessage) -> &'static str {
+    let kind = match message {
+        ClientMessage::AddAccount { agent, .. } => agent.clone(),
+        ClientMessage::SignInAccount { account_id, .. } => {
+            let Some(row) = store
+                .accounts()
+                .ok()
+                .and_then(|rows| rows.into_iter().find(|r| &r.id == account_id))
+            else {
+                return "unknown";
+            };
+            AgentKind::from_str_lossy(&row.agent)
+        }
+        _ => return "unknown",
+    };
+    match kind {
+        AgentKind::Claude => "claude",
+        AgentKind::Codex => "codex",
+        AgentKind::Acp(provider) => provider.wire_name(),
+        AgentKind::Unsupported(_) => "unknown",
+    }
+}
+
+pub(crate) fn log_login_failure(provider: &'static str, stage: &'static str, reason: &str) {
+    crate::log_error!("sign-in failed provider={provider} stage={stage} reason={reason}");
+}
+
+fn failure_reason(code: &str, error: &anyhow::Error) -> String {
+    if let Some(failure) = error.downcast_ref::<Failure>() {
+        return failure.to_string();
+    }
+    match code {
+        "login_expired" => "timeout",
+        "login_cancelled" => "cancelled",
+        "identity_unavailable" => "missing-field",
+        _ if error.is::<rusqlite::Error>() => "database",
+        _ if error.is::<serde_json::Error>() => "invalid-json",
+        _ => match error.downcast_ref::<std::io::Error>().map(|e| e.kind()) {
+            Some(std::io::ErrorKind::NotFound) => "missing-file",
+            Some(std::io::ErrorKind::PermissionDenied) => "permission-denied",
+            Some(std::io::ErrorKind::InvalidData) => "invalid-data",
+            Some(_) => "io",
+            None => "rejected",
+        },
+    }
+    .into()
+}
+
 fn identity(agent: &str, home: &AccountEnv, facts: &AccountFacts) -> Option<(String, String)> {
     let email = facts.email.as_deref()?.trim();
     if email.is_empty() {
@@ -126,6 +194,8 @@ pub(crate) async fn staged_login(
     wait: std::time::Duration,
     flow: Option<LoginFlow>,
 ) -> ServerMessage {
+    let provider = login_provider(store, &message);
+    let mut stage = "request";
     let (request, agent, target, method) = match message {
         ClientMessage::AddAccount {
             request_id,
@@ -142,11 +212,13 @@ pub(crate) async fn staged_login(
         } => (request_id, None, Some(account_id), method),
         ClientMessage::AddAccount { request_id, .. }
         | ClientMessage::SignInAccount { request_id, .. } => {
-            return refused(request_id, "Update CodeConnect to add accounts.".into())
+            log_login_failure(provider, stage, "old-client");
+            return refused(request_id, "Update CodeConnect to add accounts.".into());
         }
         _ => unreachable!(),
     };
     let Ok(_guard) = signs.slots.try_lock() else {
+        log_login_failure(provider, stage, "busy");
         return refused(
             request,
             "A sign-in is already in progress on this computer.".into(),
@@ -164,16 +236,17 @@ pub(crate) async fn staged_login(
         wait,
         prompt,
         method.as_deref(),
+        &mut stage,
     );
     let result = tokio::select! {
         biased;
-        _ = async { if let Some(cancelled) = cancelled.as_mut() { let _ = cancelled.await; } }, if cancelled.is_some() => Err(("login_cancelled", "Sign-in cancelled.".into())),
+        _ = async { if let Some(cancelled) = cancelled.as_mut() { let _ = cancelled.await; } }, if cancelled.is_some() => Err(("login_cancelled", anyhow!("Sign-in cancelled."))),
         result = tokio::time::timeout(wait, verify) => match result {
             Ok(result) => result.map_err(|e| {
                 let code = if e.is::<IdentityUnavailable>() { "identity_unavailable" } else { "accounts_unavailable" };
-                (code, e.to_string())
+                (code, e)
             }),
-            Err(_) => Err(("login_expired", "Sign-in timed out. Try again.".into())),
+            Err(_) => Err(("login_expired", anyhow!("Sign-in timed out. Try again."))),
         },
     };
     if result.is_err() {
@@ -194,11 +267,14 @@ pub(crate) async fn staged_login(
             }
             book
         }
-        Err((code, message)) => ServerMessage::AccountsRefused {
-            request_id: request,
-            code: code.into(),
-            message,
-        },
+        Err((code, error)) => {
+            log_login_failure(provider, stage, &failure_reason(code, &error));
+            ServerMessage::AccountsRefused {
+                request_id: request,
+                code: code.into(),
+                message: error.to_string(),
+            }
+        }
     }
 }
 
@@ -226,6 +302,7 @@ async fn verify_login(
     wait: std::time::Duration,
     prompt: Option<runner::Prompt>,
     method: Option<&str>,
+    stage: &mut &'static str,
 ) -> Result<String> {
     let (agent, target) = target;
     let rows = store.accounts()?;
@@ -272,9 +349,11 @@ async fn verify_login(
                 .context("That account is no longer on this computer.")
         })
         .transpose()?;
+    *stage = "prepare";
     store.stage_slot(agent, &row.slot_id)?;
     let home = AccountEnv::for_account(&root, &row)?
         .context("This agent has no accounts on this computer.")?;
+    *stage = "launch";
     let child = login_in_slot(
         store,
         signs,
@@ -288,21 +367,26 @@ async fn verify_login(
         method,
     )
     .await?;
+    *stage = "login";
     child.await.context("Sign-in ended before it finished.")??;
+    *stage = "identity";
     if agent == "copilot" {
         let config = private_json(&home.folder().join("config.json"))?;
         let (login, token) = protocol::acp::providers::copilot::selected_login(&config)
+            .context(Failure::Missing)
             .context("Copilot did not save the account.")?;
         let token = token.into();
         let user = bearer_user("https://api.github.com/copilot_internal/user", &token)
             .await
             .context("GitHub could not verify this account's Copilot access.")?;
         let name = field(&user, "login")
+            .context(Failure::Missing)
             .context("GitHub did not return a Copilot account.")?
             .to_owned();
         let user = bearer_user("https://api.github.com/user", &token).await?;
         let id = user["id"]
             .as_u64()
+            .context(Failure::Missing)
             .context("GitHub did not return the account ID.")?
             .to_string();
         ensure!(
@@ -321,6 +405,7 @@ async fn verify_login(
                 .find(|item| item["primary"] == true && item["verified"] == true)
                 .and_then(|item| field(item, "email"))
                 .filter(|email| valid_email(email))
+                .context(Failure::Missing)
                 .context("GitHub did not return a verified account email.")?
                 .to_string()
         };
@@ -346,6 +431,7 @@ async fn verify_login(
         );
         row.provider_id = Some(id);
         row.email = Some(email);
+        *stage = "save";
         store.accept_slot(&row, old)?;
         return Ok(row.id);
     }
@@ -434,17 +520,19 @@ async fn verify_login(
             )
             .context("Antigravity did not save this account's sign-in.")?;
             let token = field(&credentials["token"], "access_token")
+                .context(Failure::Missing)
                 .context("Antigravity did not save this account's sign-in.")?;
             let user = bearer_user(
                 "https://www.googleapis.com/oauth2/v2/userinfo",
                 &token.into(),
             )
             .await
-            .ok();
-            user.filter(|v| v["verified_email"] != false && v["email_verified"] != false)
+            .context(IdentityUnavailable)?;
+            Some(user)
+                .filter(|v| v["verified_email"] != false && v["email_verified"] != false)
                 .and_then(|v| Some((field(&v, "id")?.to_owned(), field(&v, "email")?.to_owned())))
         }
-        "qwen-code" => qwen_identity(&home).await,
+        "qwen-code" => Some(qwen_identity(&home).await?),
         "grok" => {
             let value = private_json(&home.folder().join("auth.json"))?;
             let mut records = protocol::acp::providers::grok::credential_records(&value);
@@ -478,6 +566,7 @@ async fn verify_login(
                 )
             };
             let token = record
+                .context(Failure::Missing)
                 .context("The provider did not save a credential.")?
                 .into();
             let profile = bearer_user(endpoint, &token).await?;
@@ -519,6 +608,7 @@ async fn verify_login(
                                 .is_some_and(|current| current.eq_ignore_ascii_case(email)))))),
         "This account has already been added."
     );
+    *stage = "save";
     store.accept_slot(&row, old)?;
     Ok(row.id)
 }
@@ -537,22 +627,26 @@ fn field<'a>(value: &'a serde_json::Value, name: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-async fn qwen_identity(home: &AccountEnv) -> Option<(String, String)> {
-    let value = private_json(&home.folder().join("subscription_credentials.json")).ok()?;
+async fn qwen_identity(home: &AccountEnv) -> Result<(String, String)> {
+    let value = private_json(&home.folder().join("subscription_credentials.json"))?;
     // The subscription client matches its fixed issuer and client ID before using a saved grant.
     if value["baseUrl"] != "https://auth.qwen.ai" || value["clientId"] != "qwen-code-cli" {
-        return None;
+        return Err(IdentityUnavailable.into());
     }
-    let token = field(&value["tokens"], "access_token")?.into();
+    let token = field(&value["tokens"], "access_token")
+        .context(IdentityUnavailable)?
+        .into();
     let user = bearer_user("https://auth.qwen.ai/api/oauth/userinfo", &token)
         .await
-        .ok()?;
+        .context(IdentityUnavailable)?;
     if user["email_verified"] == false {
-        return None;
+        return Err(IdentityUnavailable.into());
     }
-    Some((
-        field(&user, "sub")?.to_owned(),
-        field(&user, "email")?.to_owned(),
+    Ok((
+        field(&user, "sub").context(IdentityUnavailable)?.to_owned(),
+        field(&user, "email")
+            .context(IdentityUnavailable)?
+            .to_owned(),
     ))
 }
 
@@ -578,11 +672,29 @@ async fn bearer_user(
     input.write_all(b"\n").await?;
     drop(input);
     let output = child.wait_with_output().await?;
-    ensure!(
-        output.status.success(),
-        "The provider declined the sign-in."
-    );
-    Ok(serde_json::from_slice(&output.stdout)?)
+    identity_response(output)
+}
+
+fn identity_response(output: std::process::Output) -> Result<serde_json::Value> {
+    let split = output.stdout.iter().rposition(|&b| b == b'\n');
+    let status = split.and_then(|i| {
+        std::str::from_utf8(&output.stdout[i + 1..])
+            .ok()?
+            .parse::<u16>()
+            .ok()
+    });
+    if let Some(status) = status.filter(|s| (300..600).contains(s)) {
+        return Err(anyhow::Error::new(Failure::Http(status / 100)))
+            .context("The provider declined the sign-in.");
+    }
+    if !output.status.success() {
+        return Err(anyhow::Error::new(Failure::Exit(output.status.code())))
+            .context("The provider declined the sign-in.");
+    }
+    let end = split
+        .filter(|_| matches!(status, Some(200..=299)))
+        .context("The provider did not return an HTTP success status.")?;
+    Ok(serde_json::from_slice(&output.stdout[..end])?)
 }
 
 fn bearer_command(url: &'static str) -> tokio::process::Command {
@@ -594,6 +706,8 @@ fn bearer_command(url: &'static str) -> tokio::process::Command {
             "--disable",
             "--silent",
             "--fail",
+            "--write-out",
+            "\n%{http_code}",
             "--max-time",
             "10",
             "--proto",
@@ -618,4 +732,32 @@ fn qwen_subscription_userinfo_requests_json() {
     assert!(args
         .windows(2)
         .any(|a| a == ["--header", "Accept: application/json"]));
+}
+
+#[test]
+fn identity_check_records_only_the_http_failure_class() {
+    use std::os::unix::process::ExitStatusExt;
+    let output = |code, body: &[u8]| std::process::Output {
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: body.to_vec(),
+        stderr: Vec::new(),
+    };
+    for (body, expected) in [
+        (b"private-fixture\n401".as_slice(), "http-4xx"),
+        (b"\n503", "http-5xx"),
+        (b"\n000", "exit-22"),
+    ] {
+        let err = identity_response(output(22, body))
+            .unwrap_err()
+            .context(IdentityUnavailable);
+        assert_eq!(failure_reason("identity_unavailable", &err), expected);
+    }
+    assert_eq!(
+        identity_response(output(0, b"{\"sub\":\"example\"}\n200")).unwrap()["sub"],
+        "example"
+    );
+    assert_eq!(
+        failure_reason("identity_unavailable", &IdentityUnavailable.into()),
+        "missing-field"
+    );
 }

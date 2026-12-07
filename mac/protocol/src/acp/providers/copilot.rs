@@ -55,7 +55,7 @@ pub fn selected_login(config: &Value) -> Option<(&str, &str)> {
     }
     let user = selected["login"]
         .as_str()
-        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))?;
+        .filter(|s| !s.is_empty() && !s.contains(':') && !s.chars().any(char::is_control))?;
     let key = format!("https://github.com:{user}");
     let tokens = &config["authTokens"];
     let entry = tokens
@@ -155,13 +155,16 @@ mod tests {
 
     #[test]
     fn copilot_uses_only_the_selected_github_login() {
-        let mut config = json!({"lastLoggedInUser":{"host":"https://github.com","login":"second"},
+        let mut config = json!({"lastLoggedInUser":{"host":"https://github.com","login":"second_org"},
             "authTokens":{"https://github.com:first:github":{"token":"first-grant"},
-            "https://github.com:second:github":{"token":"selected-grant"},"https://github.com:second":{"token":"alias"}}});
-        assert_eq!(selected_login(&config), Some(("second", "selected-grant")));
+            "https://github.com:second_org:github":{"token":"selected-grant"},"https://github.com:second_org":{"token":"alias"}}});
+        assert_eq!(
+            selected_login(&config),
+            Some(("second_org", "selected-grant"))
+        );
         config["lastLoggedInUser"]["login"] = json!("missing");
         assert!(selected_login(&config).is_none());
-        config["lastLoggedInUser"] = json!({"host":"https://example.org","login":"second"});
+        config["lastLoggedInUser"] = json!({"host":"https://example.org","login":"second_org"});
         assert!(selected_login(&config).is_none());
     }
 

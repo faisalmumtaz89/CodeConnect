@@ -35,7 +35,9 @@ mod runner;
 pub(crate) use runner::{LoginFlow, LoginInput};
 pub(crate) mod spread;
 pub(crate) use history::{carry_transcript, Transcript};
-pub(crate) use login::{bind_verified, clean_slots, staged_login};
+pub(crate) use login::{
+    bind_verified, clean_slots, log_login_failure, login_provider, staged_login,
+};
 
 /// `agent`'s ACP provider when it keeps accounts (`supports_accounts`), its account facts read from its spec.
 fn account_spec(agent: &str) -> Option<&'static protocol::acp::spec::AcpSpec> {

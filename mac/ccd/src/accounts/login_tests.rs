@@ -1328,3 +1328,49 @@ exit 0
     assert!(matches!(reply, ServerMessage::AccountsRefused { .. }));
     assert!(test.store.accounts().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn failed_login_logs_the_exit_code_once() {
+    const NAME: &str = "accounts::login_tests::failed_login_logs_the_exit_code_once";
+    if std::env::var_os("CC_TEST_LOGIN_EXIT").is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env("CC_TEST_LOGIN_EXIT", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let lines = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(
+            lines
+                .matches("sign-in failed provider=codex stage=login reason=exit-37")
+                .count(),
+            1
+        );
+        assert!(!lines.contains("private-fixture"));
+        return;
+    }
+    let test = Login::new();
+    let path = test.dir.join("codex");
+    std::fs::write(&path, "#!/bin/sh\necho private-fixture >&2\nexit 37\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let reply = staged_login(
+        &test.store,
+        &test.signs,
+        &test.env,
+        Agents {
+            codex: Some(&path),
+            ..Agents::default()
+        },
+        ClientMessage::AddAccount {
+            agent: AgentKind::Codex,
+            label: "private-fixture".into(),
+            request_id: "private-fixture".into(),
+            in_app: true,
+            method: None,
+        },
+        Duration::from_secs(5),
+        None,
+    )
+    .await;
+    assert!(matches!(reply, ServerMessage::AccountsRefused { .. }));
+}

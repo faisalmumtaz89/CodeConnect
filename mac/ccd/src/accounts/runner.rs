@@ -100,11 +100,7 @@ pub(super) struct BrowserLogin {
     agent: String,
 }
 
-pub(super) fn login_args(
-    agent: &str,
-    method: Option<&str>,
-    on_mac: bool,
-) -> Result<&'static [&'static str]> {
+fn login_args(agent: &str, method: Option<&str>, on_mac: bool) -> Result<&'static [&'static str]> {
     ensure!(
         method.is_none()
             || agent == "omp"
@@ -248,7 +244,11 @@ impl BrowserLogin {
         while !(exited && eof) {
             tokio::select! {
                 status = child.wait(), if !exited => {
-                    ensure!(status.is_ok_and(|s| s.success()), "Sign-in ended before it finished. Try again.");
+                    let status = status?;
+                    if !status.success() {
+                        return Err(anyhow::Error::new(super::login::Failure::Exit(status.code())))
+                            .context("Sign-in ended before it finished. Try again.");
+                    }
                     exited = true;
                 }
                 read = async {

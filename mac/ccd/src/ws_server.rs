@@ -904,6 +904,9 @@ where
                         | ClientMessage::RemoveAccount { .. }
                 ) {
                     if device_id.is_none() {
+                        if matches!(parsed, ClientMessage::AddAccount { .. } | ClientMessage::SignInAccount { .. }) {
+                            crate::accounts::log_login_failure(crate::accounts::login_provider(&daemon.store, &parsed), "request", "unpaired");
+                        }
                         send(&mut sink, &ServerMessage::Error {
                             code: "not_authorised".into(),
                             message: "only a paired device may start sessions".into(),
@@ -934,6 +937,7 @@ where
                         ClientMessage::AddAccount { request_id, in_app, .. } | ClientMessage::SignInAccount { request_id, in_app, .. } => {
                             if login_input.as_ref().is_some_and(|i| i.active() && &i.request == request_id) { continue; }
                             if !in_app || login_input.as_ref().is_some_and(|i| i.active()) {
+                                crate::accounts::log_login_failure(crate::accounts::login_provider(&daemon.store, &parsed), "request", if *in_app { "busy" } else { "old-client" });
                                 let reason = if !in_app { "Update CodeConnect to add accounts." } else { "A sign-in is already in progress on this computer." };
                                 send(&mut sink, &crate::accounts::refused(request_id.clone(), reason.into())).await?;
                                 continue;

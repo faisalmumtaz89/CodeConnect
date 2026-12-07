@@ -21,6 +21,3 @@ sha2 = { workspace = true }
 # base64 crate, so the id is one well-tested alphabet rather than a second
 # hand-rolled one.
 base64 = { workspace = true }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-security-framework = "3.7"
