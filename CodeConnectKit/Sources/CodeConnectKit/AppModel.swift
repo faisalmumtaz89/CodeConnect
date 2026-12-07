@@ -1301,6 +1301,7 @@ public final class AppModel {
 
     /// This computer's projects, and the sessions this phone started on it.
     public let starter = SessionStarter()
+    public private(set) var projectsProblem: String?
 
     // MARK: Accounts (minor 48)
 
@@ -1490,7 +1491,11 @@ public final class AppModel {
             }
         #endif
         guard connection.capabilities?.startsSessions == true else { return }
-        Task { try? await connection.send(.listProjects) }
+        projectsProblem = nil
+        Task {
+            do { try await connection.send(.listProjects) }
+            catch { projectsProblem = error.localizedDescription }
+        }
     }
 
     /// The folders this computer's live sessions run in, so a start can say
@@ -2587,7 +2592,10 @@ public final class AppModel {
             // `forgetFolderTrust`, and the accounts requests (answered or refused), each await
             // their reply by id.
             break
+        case .error("projects_unavailable", let message):
+            projectsProblem = message
         case .projects(let projects, let agents):
+            projectsProblem = nil
             starter.receive(projects: projects, agents: agents)
         case .projectGit(let path, let git):
             starter.receive(git: git, for: path)

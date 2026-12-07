@@ -1337,6 +1337,9 @@ pub struct AgentAccount {
     /// A sign-in for it is going on this computer, waiting on the browser. Omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub signing_in: bool,
+    /// The first usage check for this row has not finished. Omitted after a check, even if it failed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub facts_pending: bool,
     /// What its agent says of the account, read on demand ([`AccountFacts`]); absent until read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facts: Option<AccountFacts>,
@@ -4566,6 +4569,7 @@ mod tests {
                 label: "Work".into(),
                 signed_in: None,
                 signing_in: false,
+                facts_pending: false,
                 facts: None,
                 email: None,
             }],
@@ -4601,6 +4605,7 @@ mod tests {
             label: "Work".into(),
             signed_in: Some(true),
             signing_in: true,
+            facts_pending: false,
             facts: None,
             email: None,
         };
@@ -4643,6 +4648,7 @@ mod tests {
                 label: "Work".into(),
                 signed_in: Some(true),
                 signing_in: false,
+                facts_pending: false,
                 facts: Some(facts.clone()),
                 email: Some("work@example.test".into()),
             }],

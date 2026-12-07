@@ -18,6 +18,7 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
     public let email: String?
     /// What its agent says of it; nil until the computer has read it.
     public let facts: AccountFacts?
+    public let factsPending: Bool
 
     public var reconnectRequired: Bool {
         guard agent == "claude", let providerID, let live = facts?.providerID else { return false }
@@ -38,6 +39,7 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
         case id, agent, label, facts
         case signedIn = "signed_in"
         case signingIn = "signing_in"
+        case factsPending = "facts_pending"
         case email
         case providerID = "provider_id"
         case sameAs = "same_as"
@@ -54,6 +56,7 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
         sameAs = try c.decodeIfPresent(String.self, forKey: .sameAs)
         providerID = try c.decodeIfPresent(String.self, forKey: .providerID)
         email = try c.decodeIfPresent(String.self, forKey: .email)
+        factsPending = try c.decodeIfPresent(Bool.self, forKey: .factsPending) ?? false
         facts = try c.decodeIfPresent(AccountFacts.self, forKey: .facts)
     }
 }

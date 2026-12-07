@@ -567,7 +567,7 @@ pub(crate) fn listing(
                 label: account.label,
                 signed_in: None,
                 signing_in: false,
-
+                facts_pending: false,
                 facts: None,
                 email: account.email,
             })
@@ -576,6 +576,13 @@ pub(crate) fn listing(
 
         settings,
     }
+}
+
+pub(crate) fn checks_usage(agent: &AgentKind) -> bool {
+    matches!(
+        *agent,
+        AgentKind::Claude | AgentKind::Codex | AgentKind::ANTIGRAVITY
+    )
 }
 
 /// Cached readings keyed by account ID.
@@ -738,6 +745,8 @@ impl Facts {
             if let Some(&signed_in) = signed.get(&account.id) {
                 account.signed_in = signed_in;
             }
+            account.facts_pending =
+                checks_usage(&account.agent) && !known.contains_key(&account.id);
             account.facts = known.get(&account.id).and_then(|(facts, _)| facts.clone());
         }
         let mut people: HashMap<String, String> = HashMap::new();
@@ -2240,6 +2249,34 @@ pub(crate) mod tests {
         );
         let _ = std::fs::remove_dir_all(on_a.folder());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_usage_rows_awaiting_their_first_read_report_pending() {
+        let store = crate::store::Store::open_temp("ccd-pending-facts");
+        let _db = store.temp_db();
+        let claude = store.add_account("claude", "Work").unwrap();
+        let grok = store.add_account("grok", "Work").unwrap();
+        let facts = super::Facts::default();
+        let pending = |id: &str| {
+            let reply = serde_json::to_value(facts.told(super::listing(&store, None))).unwrap();
+            reply["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap()
+                .get("facts_pending")
+                .cloned()
+        };
+        assert_eq!(pending(&claude.id), Some(serde_json::json!(true)));
+        assert_eq!(pending(&grok.id), None);
+        facts.read(&claude.id, None);
+        assert_eq!(
+            pending(&claude.id),
+            None,
+            "an unsuccessful read has finished"
+        );
     }
 
     /// **A sign-in read begun before a sign-in ended is never shown** (round 2): the read's answer, older than the

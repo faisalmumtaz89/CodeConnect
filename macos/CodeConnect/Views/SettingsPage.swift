@@ -808,20 +808,36 @@ private struct AccountSettings: View {
     }
 
     var body: some View {
-        Group {
-            if let model, model.linkHealth.notice == nil, let book = model.accountBook {
+        let book = model?.accountBook
+        let waitingForAgents = model?.connection.capabilities?.startsSessions == true
+            && model?.starter.projects == nil && model?.projectsProblem == nil
+        let ready = model?.keepsAccounts == true && book != nil && !waitingForAgents
+            && model?.accountsBusy == false && model?.linkHealth.notice == nil
+        ZStack {
+            if let model, let book {
+                // Keep selection, scroll position and presented sheets across a request.
                 AccountInspectorPage(model: model, book: book)
-            } else {
+                    .opacity(ready ? 1 : 0).disabled(!ready).accessibilityHidden(!ready)
+            }
+            if !ready {
                 ScrollView {
                     SettingsColumn(title: SettingsSection.accounts.title) {
                         if let notice = model?.linkHealth.notice {
-                            SettingsRow(title: notice.title, line: notice.sentence) { EmptyView() }
+                            SettingsRow(title: notice.title, line: notice.sentence) {
+                                if model?.linkHealth.level == .connecting {
+                                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                                }
+                            }
                         } else if let problem = model?.accountsProblem {
                             Text(problem).foregroundStyle(Theme.red)
                         } else if model == nil, setup.settled {
                             SettingsRow(title: "This Mac isn’t set up yet", line: "Set Up in General sets it up.") { EmptyView() }
+                        } else if let model, model.connection.capabilities != nil, !model.keepsAccounts {
+                            SettingsRow(title: "Accounts unavailable on this Mac", line: nil) { EmptyView() }
                         } else {
-                            SettingsRow(title: "Asking this Mac", line: nil) { EmptyView() }
+                            SettingsRow(title: "Loading accounts…", line: nil) {
+                                ProgressView().controlSize(.small).accessibilityHidden(true)
+                            }
                         }
                     }
                 }
@@ -929,12 +945,15 @@ struct AccountInspectorPage: View {
                     VStack(alignment: .leading, spacing: Theme.size(26)) {
                         Text("Accounts").font(Theme.ui(22, .medium)).tracking(Theme.size(-0.22))
                             .accessibilityAddTraits(.isHeader)
-                        if let problem = model.accountsProblem {
+                        if let problem = model.accountsProblem ?? model.projectsProblem {
                             Text(problem).font(Theme.ui(13)).foregroundStyle(Theme.red)
                                 .accessibilityIdentifier("settings.accounts.problem").id("settings.accounts.problem")
                         }
                         layout {
                             VStack(spacing: Theme.size(5)) {
+                                if agents.isEmpty, model.projectsProblem == nil {
+                                    Text("No agents available").font(Theme.ui(13)).padding(Theme.size(8))
+                                }
                                 ForEach(agents) { agent in
                                     if agent != agents.first { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.top, Theme.size(1)) }
                                     group(agent) { choice in
@@ -985,7 +1004,12 @@ struct AccountInspectorPage: View {
                 AgentIcon(AgentKind(agent), size: Theme.size(15)).frame(width: Theme.size(17))
                 Text(agent.displayName).font(Theme.ui(14, .medium)).accessibilityAddTraits(.isHeader)
                 Spacer()
+                let signingIn = book.accounts(for: agent).contains(where: \.signingIn)
                 AddAccountButton(model: model, agent: agent, added: select)
+                    .opacity(signingIn ? 0 : 1).accessibilityHidden(signingIn)
+                    .overlay(alignment: .trailing) {
+                        if signingIn { ProgressView().controlSize(.small).accessibilityLabel("Signing in") }
+                    }
             }.padding(.horizontal, Theme.size(8)).frame(height: Theme.size(36))
             ForEach(rows) { row in
                 let reconnectLabel = Text("Sign in again").accountAction()
@@ -1006,6 +1030,8 @@ struct AccountInspectorPage: View {
                         Spacer(minLength: 0)
                         if !row.needsSignIn, let window = row.facts?.windows.max(by: { $0.usedPercent < $1.usedPercent }) {
                             Text(window.usedLimit).font(Theme.ui(11.5)).foregroundStyle(usageColor(window.usedPercent)).fadingLine()
+                        } else if row.factsPending && !row.needsSignIn {
+                            ProgressView().controlSize(.small).accessibilityLabel("Loading usage")
                         }
                         // Reserve the trailing button’s width so a long account name ends before it.
                         if row.needsSignIn { reconnectLabel.fixedSize().hidden() }
@@ -1018,13 +1044,13 @@ struct AccountInspectorPage: View {
                 .buttonStyle(.hover(radius: Theme.size(6), id: row.settingsID))
                 .accessibilityIdentifier(row.settingsID)
                 .overlay(alignment: .trailing) {
-                    if row.needsSignIn {
+                    if row.needsSignIn && !row.signingIn {
                         Button {
                             select(row)
                             reconnecting = row
                         } label: { reconnectLabel }
                         .buttonStyle(.hover(radius: Theme.size(7), id: row.settingsID + ".reconnect"))
-                        .disabled(model.accountsBusy || row.signingIn)
+                        .disabled(model.accountsBusy)
                         .accessibilityIdentifier(row.settingsID + ".reconnect")
                         .padding(.trailing, Theme.size(7))
                     }
@@ -1095,6 +1121,13 @@ struct AccountInspector: View {
                             }
                         }
                     }.padding(Theme.size(18))
+                } else if row.factsPending && !row.needsSignIn {
+                    divider
+                    HStack {
+                        heading("Usage this period")
+                        Spacer()
+                        ProgressView().controlSize(.small).accessibilityLabel("Loading usage")
+                    }.padding(Theme.size(18))
                 }
                 if let move = model.accountSwitch(for: agent) {
                     if let sentence = move.sentence { Text(sentence).foregroundStyle(Theme.text3).padding(Theme.size(12)) }
@@ -1104,10 +1137,14 @@ struct AccountInspector: View {
                 HStack {
                     Text("Use for new sessions")
                     Spacer()
-                    SettingsSwitch(label: "Use for new sessions", id: row.settingsID + ".enabled", isOn: Binding(
-                        get: { !row.needsSignIn && prefs.rows.first(where: { $0.accountID == row.id })?.enabled == true },
-                        set: { value in Task { await model.updateAccountSettings(agent: agent, id: row.id, enabled: value) } }))
-                        .disabled(row.needsSignIn || row.signingIn || model.accountsBusy)
+                    if row.signingIn {
+                        ProgressView().controlSize(.small).accessibilityLabel("Signing in")
+                    } else {
+                        SettingsSwitch(label: "Use for new sessions", id: row.settingsID + ".enabled", isOn: Binding(
+                            get: { !row.needsSignIn && prefs.rows.first(where: { $0.accountID == row.id })?.enabled == true },
+                            set: { value in Task { await model.updateAccountSettings(agent: agent, id: row.id, enabled: value) } }))
+                            .disabled(row.needsSignIn || model.accountsBusy)
+                    }
                 }.padding(.horizontal, Theme.size(18)).padding(.vertical, Theme.size(13))
             }.accountSurface()
             if book.accounts(for: agent).count > 1 {

@@ -282,11 +282,7 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
         .iter()
         .filter_map(|row| {
             let agent = AgentKind::from_str_lossy(&row.agent);
-            matches!(
-                agent,
-                AgentKind::Claude | AgentKind::Codex | AgentKind::ANTIGRAVITY
-            )
-            .then_some((row.id.clone(), agent, row))
+            crate::accounts::checks_usage(&agent).then_some((row.id.clone(), agent, row))
         })
         .collect();
     let keys: Vec<_> = wanted.iter().map(|(id, _, _)| id.clone()).collect();
