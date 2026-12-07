@@ -158,13 +158,6 @@ pub(crate) async fn account_change(
         acp: &acp,
     };
     let changes = !matches!(message, ClientMessage::ListAccounts { .. });
-    // An account added or removed: the sign-ins are read again behind the answer.
-    if matches!(
-        message,
-        ClientMessage::AddAccount { .. } | ClientMessage::RemoveAccount { .. }
-    ) {
-        daemon.account_facts.forget_signed();
-    }
     let reply = match message {
         message @ (ClientMessage::SignInAccount { .. } | ClientMessage::AddAccount { .. }) => {
             let reply = crate::accounts::staged_login(
@@ -192,16 +185,20 @@ pub(crate) async fn account_change(
             request_id,
             account_id,
         } => {
-            daemon.account_facts.forget(&account_id);
-            crate::accounts::remove_with(
+            let reply = crate::accounts::remove_with(
                 &daemon.store,
                 &daemon.sign_ins,
                 &environment,
                 agents,
                 request_id,
-                account_id,
+                account_id.clone(),
             )
-            .await
+            .await;
+            if matches!(reply, ServerMessage::Accounts { .. }) {
+                daemon.account_facts.forget(&account_id);
+                daemon.account_facts.forget_signed();
+            }
+            reply
         }
         message => {
             let store = daemon.store.clone();

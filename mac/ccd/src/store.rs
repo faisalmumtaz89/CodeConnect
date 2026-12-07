@@ -10447,8 +10447,34 @@ mod tests {
     /// account is no longer in use.
     #[tokio::test]
     async fn an_account_a_live_run_is_on_is_not_removed() {
+        let _env = crate::ProcessEnvRead::take();
         let (store, _path) = temp_store();
+        let store = std::sync::Arc::new(store);
+        let daemon = crate::state::Daemon::new(
+            Default::default(),
+            store.clone(),
+            std::sync::Arc::new(crate::apns::LoggingPushSender::new()),
+            crate::state::Endpoint {
+                host: "localhost".into(),
+                port: 8787,
+                tls: false,
+            },
+        );
         let a = store.add_account("codex", "A").unwrap();
+        let held = protocol::ws::AccountFacts {
+            email: None,
+            provider_id: None,
+            plan: None,
+            limits_available: Some(true),
+            windows: vec![protocol::ws::UsageWindow {
+                used_percent: 40,
+                window_minutes: 300,
+                resets_at: 12345,
+            }],
+            read_at: protocol::time::now_rfc3339(),
+        };
+        daemon.account_facts.read(&a.id, Some(held.clone()));
+        daemon.account_facts.set_signed(&a.id, true);
         let run = key("CC", "cx-9");
         assert_eq!(
             store
@@ -10476,14 +10502,8 @@ mod tests {
         ] {
             assert!(store.activate_account("codex", chosen).unwrap());
             let refused = serde_json::to_value(
-                crate::accounts::remove_with(
-                    &store,
-                    &crate::accounts::SignIns::default(),
-                    &std::collections::HashMap::new(),
-                    crate::accounts::Agents::default(),
-                    "r1".into(),
-                    a.id.clone(),
-                )
+                crate::start_session::account_change(&daemon,
+                    protocol::ws::ClientMessage::RemoveAccount { request_id: "r1".into(), account_id: a.id.clone() }, None)
                 .await,
             )
             .unwrap();
@@ -10496,6 +10516,11 @@ mod tests {
                 (Some("accounts_refused"), Some("accounts_in_use"), Some(words)),
                 "{refused}"
             );
+            let listing = serde_json::to_value(daemon.account_facts.told(crate::accounts::listing(&store, None))).unwrap();
+            let row = listing["accounts"].as_array().unwrap().iter().find(|r| r["id"] == a.id).unwrap();
+            assert_eq!(row["facts"]["windows"][0]["used_percent"], 40, "{row}");
+            assert_eq!(row["signed_in"], true);
+            assert!(row.get("facts_pending").is_none());
             assert_eq!(store.accounts().unwrap().len(), 2, "nothing removed");
         }
         store.set_lifecycle(&run.uid, Lifecycle::Exited).unwrap();
