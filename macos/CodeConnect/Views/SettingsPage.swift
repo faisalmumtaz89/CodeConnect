@@ -1036,6 +1036,7 @@ struct AccountInspectorPage: View {
                     Task { await model.updateAccountSettings(agent: agent, id: source.id, position: index) }
                     return true
                 }
+                .padding(.bottom, Theme.size(2))
             }
             if rows.count > 1 {
                 Text("Drag to reorder").font(Theme.ui(11)).foregroundStyle(Theme.text3)
