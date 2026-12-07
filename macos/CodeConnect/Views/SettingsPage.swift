@@ -1152,7 +1152,7 @@ struct AccountInspector: View {
                     }.padding(.horizontal, Theme.size(18)).padding(.vertical, Theme.size(13))
                 }
             }.accountSurface()
-            if book.accounts(for: agent).count > 1 {
+            if prefs.spread || book.accounts(for: agent).count > 1 {
                 VStack(alignment: .leading, spacing: Theme.size(4)) {
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: Theme.size(4)) {
