@@ -1052,18 +1052,25 @@ async fn provider_signed_in(
             .and_then(|offer| offer.signed_in)
         }
         AccountStatus::Unread => None,
-        AccountStatus::File(name, valid) => match private_json(&home.folder().join(name)) {
-            Ok(value) => Some(valid(&value)),
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
-                ) || err.raw_os_error() == Some(libc::ELOOP) =>
-            {
-                Some(false)
+        AccountStatus::File(name, valid) => {
+            let read = if spec.provider == protocol::acp::AcpProvider::Copilot {
+                protocol::acp::providers::copilot::read_config
+            } else {
+                private_json
+            };
+            match read(&home.folder().join(name)) {
+                Ok(value) => Some(valid(&value)),
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+                    ) || err.raw_os_error() == Some(libc::ELOOP) =>
+                {
+                    Some(false)
+                }
+                Err(_) => None,
             }
-            Err(_) => None,
-        },
+        }
         AccountStatus::Command(args, reads) => {
             let output = status_output(environment, home, program?, args).await?;
             Some(reads(&output))
@@ -1473,6 +1480,41 @@ pub(crate) mod tests {
         assert!(spec.capabilities.supports_accounts);
         assert_eq!(spec.account_env_var, Some("COPILOT_HOME"));
     }
+    #[tokio::test]
+    async fn copilot_recognizes_the_config_written_by_device_login() {
+        let store = crate::store::Store::open_temp("copilot-device");
+        let db = store.temp_db();
+        let row = store.add_account("copilot", "Work").unwrap();
+        let home = super::AccountEnv::for_account(db.path().parent().unwrap(), &row)
+            .unwrap()
+            .unwrap();
+        std::fs::write(
+            home.folder().join("config.json"),
+            r#"// Copilot CLI configuration
+// This file is managed by the CLI.
+{
+  "loggedInUsers": [{"host": "https://github.com", "login": "example", "kind": "github"}],
+  "lastLoggedInUser": {"host": "https://github.com", "login": "example"},
+  "authTokens": {
+    "https://github.com:example:github": {"token": "synthetic-selected"},
+    "https://github.com:example": {"token": "synthetic-alias"}
+  }
+}
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            super::provider_signed_in(
+                &HashMap::new(),
+                &home,
+                None,
+                super::account_spec("copilot").unwrap()
+            )
+            .await,
+            Some(true)
+        );
+    }
+
     #[tokio::test]
     async fn qwen_preferences_are_not_a_login() {
         let store = crate::store::Store::open_temp("qwen-preferences");

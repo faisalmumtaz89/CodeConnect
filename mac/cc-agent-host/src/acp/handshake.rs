@@ -162,7 +162,7 @@ pub(super) fn build_spawn_command(
             .and_then(|s| s.to_str())
             .filter(|s| dir.parent() == Some(root.as_path()) && protocol::uid::is_well_formed(s))
             .ok_or("Invalid Copilot account directory.")?;
-        protocol::fsperm::private_json(&dir.join("config.json"))
+        protocol::acp::providers::copilot::read_config(&dir.join("config.json"))
             .ok()
             .filter(|v| protocol::acp::providers::copilot::selected_login(v).is_some())
             .ok_or("Sign in to this Copilot account again.")?;

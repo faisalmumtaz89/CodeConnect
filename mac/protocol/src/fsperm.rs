@@ -103,7 +103,7 @@ pub fn touch_private(path: &Path) -> io::Result<()> {
 
 /// Read the file the provider wrote in this slot. Opening the descriptor without following
 /// links also covers a credential replaced during sign-in.
-pub fn private_json(path: &Path) -> std::io::Result<serde_json::Value> {
+pub(crate) fn open_private_read(path: &Path) -> std::io::Result<fs::File> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -113,7 +113,12 @@ pub fn private_json(path: &Path) -> std::io::Result<serde_json::Value> {
     if !meta.is_file() || meta.nlink() != 1 {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
-    serde_json::from_reader(file)
+    Ok(file)
+}
+
+/// Read a provider's private JSON file without following links.
+pub fn private_json(path: &Path) -> std::io::Result<serde_json::Value> {
+    serde_json::from_reader(open_private_read(path)?)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 

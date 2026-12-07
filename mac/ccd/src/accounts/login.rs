@@ -371,44 +371,7 @@ async fn verify_login(
     child.await.context("Sign-in ended before it finished.")??;
     *stage = "identity";
     if agent == "copilot" {
-        let config = private_json(&home.folder().join("config.json"))?;
-        let (login, token) = protocol::acp::providers::copilot::selected_login(&config)
-            .context(Failure::Missing)
-            .context("Copilot did not save the account.")?;
-        let token = token.into();
-        let user = bearer_user("https://api.github.com/copilot_internal/user", &token)
-            .await
-            .context("GitHub could not verify this account's Copilot access.")?;
-        let name = field(&user, "login")
-            .context(Failure::Missing)
-            .context("GitHub did not return a Copilot account.")?
-            .to_owned();
-        let user = bearer_user("https://api.github.com/user", &token).await?;
-        let id = user["id"]
-            .as_u64()
-            .context(Failure::Missing)
-            .context("GitHub did not return the account ID.")?
-            .to_string();
-        ensure!(
-            name.eq_ignore_ascii_case(login)
-                && field(&user, "login").is_some_and(|handle| handle.eq_ignore_ascii_case(&name)),
-            "GitHub returned a different account."
-        );
-        let email = if let Some(email) = field(&user, "email").filter(|email| valid_email(email)) {
-            email.to_string()
-        } else {
-            let emails = bearer_user("https://api.github.com/user/emails", &token).await?;
-            emails
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|item| item["primary"] == true && item["verified"] == true)
-                .and_then(|item| field(item, "email"))
-                .filter(|email| valid_email(email))
-                .context(Failure::Missing)
-                .context("GitHub did not return a verified account email.")?
-                .to_string()
-        };
+        let (name, id, email) = copilot_identity(home.folder()).await?;
         if let Some(previous) = old.and_then(|r| r.provider_id.as_deref()) {
             ensure!(
                 id == previous
@@ -615,6 +578,48 @@ async fn verify_login(
     *stage = "save";
     store.accept_slot(&row, old)?;
     Ok(row.id)
+}
+
+async fn copilot_identity(folder: &Path) -> Result<(String, String, String)> {
+    let config = protocol::acp::providers::copilot::read_config(&folder.join("config.json"))?;
+    let (login, token) = protocol::acp::providers::copilot::selected_login(&config)
+        .context(Failure::Missing)
+        .context("Copilot did not save the account.")?;
+    let token = token.into();
+    let user = bearer_user("https://api.github.com/copilot_internal/user", &token)
+        .await
+        .context("GitHub could not verify this account's Copilot access.")?;
+    let name = field(&user, "login")
+        .context(Failure::Missing)
+        .context("GitHub did not return a Copilot account.")?
+        .to_owned();
+    let user = bearer_user("https://api.github.com/user", &token).await?;
+    let id = user["id"]
+        .as_u64()
+        .context(Failure::Missing)
+        .context("GitHub did not return the account ID.")?
+        .to_string();
+    ensure!(
+        name.eq_ignore_ascii_case(login)
+            && field(&user, "login").is_some_and(|handle| handle.eq_ignore_ascii_case(&name)),
+        "GitHub returned a different account."
+    );
+    let email = if let Some(email) = field(&user, "email").filter(|email| valid_email(email)) {
+        email.to_string()
+    } else {
+        let emails = bearer_user("https://api.github.com/user/emails", &token).await?;
+        emails
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|item| item["primary"] == true && item["verified"] == true)
+            .and_then(|item| field(item, "email"))
+            .filter(|email| valid_email(email))
+            .context(Failure::Missing)
+            .context("GitHub did not return a verified account email.")?
+            .to_string()
+    };
+    Ok((name, id, email))
 }
 
 fn valid_email(value: &str) -> bool {

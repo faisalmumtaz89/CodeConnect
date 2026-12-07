@@ -47,6 +47,20 @@ pub const SPEC: AcpSpec = AcpSpec {
     ..AcpSpec::base(AcpProvider::Copilot)
 };
 
+/// Copilot CLI writes a header of `//` comment lines above its JSON configuration.
+pub fn read_config(path: &std::path::Path) -> std::io::Result<Value> {
+    use std::io::Read;
+    let mut contents = String::new();
+    crate::fsperm::open_private_read(path)?.read_to_string(&mut contents)?;
+    let mut json = contents.trim_start();
+    while json.starts_with("//") {
+        json = json
+            .split_once('\n')
+            .map_or("", |(_, rest)| rest.trim_start());
+    }
+    serde_json::from_str(json).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 /// The CLI keys credentials by the host and login selected for its next session.
 pub fn selected_login(config: &Value) -> Option<(&str, &str)> {
     let selected = &config["lastLoggedInUser"];
