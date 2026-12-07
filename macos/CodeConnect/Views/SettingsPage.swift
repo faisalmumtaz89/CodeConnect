@@ -835,9 +835,12 @@ private struct AccountSettings: View {
                         } else if let model, model.connection.capabilities != nil, !model.keepsAccounts {
                             SettingsRow(title: "Accounts unavailable on this Mac", line: nil) { EmptyView() }
                         } else {
-                            SettingsRow(title: "Loading accounts…", line: nil) {
+                            HStack(spacing: Theme.size(8)) {
                                 ProgressView().controlSize(.small).accessibilityHidden(true)
+                                Text("Loading accounts…").font(Theme.ui(13)).foregroundStyle(Theme.text)
                             }
+                            .padding(.horizontal, Theme.size(16))
+                            .frame(minHeight: Theme.size(60))
                         }
                     }
                 }
