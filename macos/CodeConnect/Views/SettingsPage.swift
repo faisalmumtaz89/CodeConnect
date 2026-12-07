@@ -918,7 +918,7 @@ private extension UsageWindow {
 struct AccountInspectorPage: View {
     let model: AppModel
     let book: AccountBook
-    @State private var selection: String?
+    @State private var selection: (id: String, agent: StartAgent)?
     @State private var reconnecting: AgentAccount?
 
     private var agents: [StartAgent] {
@@ -927,8 +927,9 @@ struct AccountInspectorPage: View {
     }
 
     private var selected: AgentAccount? {
-        if let selection, let row = book.accounts.first(where: { $0.id == selection }) { return row }
-        for agent in agents {
+        if let selection, let row = book.accounts.first(where: { $0.id == selection.id }) { return row }
+        let preferred = selection.map { [$0.agent] } ?? []
+        for agent in preferred + agents {
             let rows = book.accounts(for: agent)
             if let row = rows.first(where: { $0.id == book.activeID(for: agent) }) ?? rows.first { return row }
         }
@@ -960,7 +961,7 @@ struct AccountInspectorPage: View {
                                 ForEach(agents) { agent in
                                     if agent != agents.first { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.top, Theme.size(1)) }
                                     group(agent) { choice in
-                                        selection = choice.id
+                                        selection = (choice.id, agent)
                                         if narrow { page.scrollTo("settings.accounts.inspector", anchor: .top) }
                                     }
                                 }
