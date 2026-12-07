@@ -3,6 +3,10 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.59
+
+- In Settings › Accounts, your accounts appear at once with a shimmer bar while each row’s usage loads, and usage figures fill in as each account finishes checking. Claude Code usage figures and Claude Code sessions work again on accounts that had a stuck profile lock.
+
 ## CodeConnect 0.19.58
 
 - In Settings › Accounts, a small gap separates account rows, and loading indicators show when accounts or usage figures are still loading. Accounts keeps the last usage reading and retries every minute while the page is open. Accounts without plan limits show “No plan limits”, and usage reset times use the same wording throughout. With Spread usage off, you can start a session with the active account even when “Use for new sessions” is off. The page stays open while your changes are saved, and each change is applied in order. If you cancel sign-in, you can reopen it immediately.
