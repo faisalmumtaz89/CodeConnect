@@ -1337,6 +1337,7 @@ public final class AppModel {
     public private(set) var accountsProblem: String?
     /// An accounts request is in flight; one at a time.
     public private(set) var accountsBusy = false
+    @ObservationIgnored private var waitingAccountChanges: [CheckedContinuation<Void, Never>] = []
 
     /// This computer keeps accounts per agent: it advertises `accounts`. A computer that does not shows none.
     public var keepsAccounts: Bool {
@@ -1378,6 +1379,7 @@ public final class AppModel {
                 return
             }
         #endif
+        guard !accountsBusy else { return }
         _ = await accountsRequest { try await $0.listAccounts() }
     }
 
@@ -1451,10 +1453,17 @@ public final class AppModel {
     }
 
     private func accountsRequest(_ ask: (DaemonConnection) async throws -> AccountBook) async -> Bool {
-        guard keepsAccounts, !accountsBusy else { return false }
-        accountsProblem = nil
+        guard keepsAccounts else { return false }
+        if accountsBusy {
+            // Reads skip a busy link. A confirmed change gets the next turn, in submission order.
+            await withCheckedContinuation { waitingAccountChanges.append($0) }
+        }
         accountsBusy = true
-        defer { accountsBusy = false }
+        defer {
+            if waitingAccountChanges.isEmpty { accountsBusy = false }
+            else { waitingAccountChanges.removeFirst().resume() }
+        }
+        accountsProblem = nil
         do {
             accountBook = try await ask(connection)
             accountsProblem = nil
