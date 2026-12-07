@@ -396,6 +396,7 @@ where
     // request: an app too old to read the frame never asks, and an iPhone's warns of every frame it can't read.
     // Subscribed at that first request, so nothing older than its answer follows it.
     let mut login_input: Option<crate::accounts::LoginInput> = None;
+    let mut last_login: Option<tokio::task::JoinHandle<()>> = None;
     let mut accounts_pushed: Option<broadcast::Receiver<ServerMessage>> = None;
     let mut reads_titles = false;
     let mut titles_pushed: Option<broadcast::Receiver<ServerMessage>> = None;
@@ -946,10 +947,14 @@ where
                             login_input = Some(input);
                             let daemon = daemon.clone();
                             let replies = replies_tx.clone();
-                            tokio::spawn(async move {
+                            // Cancel drops the input immediately. The next login on this connection
+                            // starts after its predecessor has finished logging the staged slot out.
+                            let previous = last_login.take();
+                            last_login = Some(tokio::spawn(async move {
+                                if let Some(previous) = previous { let _ = previous.await; }
                                 let result = crate::start_session::account_change(&daemon, parsed, Some(flow)).await;
                                 let _ = replies.send(result);
-                            });
+                            }));
                             continue;
                         }
                         _ => {}
@@ -8015,6 +8020,73 @@ mod tests {
             "{removed}"
         );
         let _ = std::fs::remove_dir_all(&agents);
+    }
+
+    #[tokio::test]
+    async fn reopening_a_cancelled_login_waits_for_its_cleanup() {
+        let _env = crate::ProcessEnvRead::take();
+        let dir = std::env::temp_dir().join(protocol::uid::new().unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        let claude = crate::accounts::tests::stand_in_claude(&dir);
+        let script = std::fs::read_to_string(&claude).unwrap()
+            .replace("then echo https://", "then if mkdir \"$here/first\" 2>/dev/null; then echo https://claude.ai/oauth/authorize?fixture; sleep 30; fi; echo https://")
+            .replace("then rm -f", "then touch \"$here/cleaning\"; sleep 0.6; rm -f");
+        std::fs::write(&claude, script).unwrap();
+        let (server, _) = live_server(protocol::config::Config {
+            claude_bin: Some(claude.display().to_string()),
+            ..Default::default()
+        })
+        .await;
+        let (mut socket, _) = server
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        let add = |id: &str| {
+            Message::Text(
+                serde_json::to_string(&ClientMessage::AddAccount {
+                    request_id: id.into(),
+                    agent: protocol::agent::AgentKind::Claude,
+                    label: id.into(),
+                    in_app: true,
+                    method: None,
+                })
+                .unwrap(),
+            )
+        };
+        socket.send(add("first")).await.unwrap();
+        loop {
+            let frame = next_json(&mut socket).await.unwrap();
+            if frame["request_id"] == "first" {
+                assert_eq!(frame["type"], "account_login_started", "{frame}");
+                break;
+            }
+        }
+        socket
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::CancelAccountLogin {
+                    request_id: "first".into(),
+                })
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !dir.join("cleaning").exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the first slot must be logging out when Accounts is reopened");
+        socket.send(add("second")).await.unwrap();
+        loop {
+            let frame = next_json(&mut socket).await.unwrap();
+            if frame["request_id"] == "second" && frame["type"] != "account_login_started" {
+                assert_eq!(frame["type"], "accounts", "{frame}");
+                assert!(frame["signed_in_account_id"].is_string());
+                break;
+            }
+        }
+        assert_eq!(server.daemon.store.accounts().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// **The frames the accounts page reads, in their real order** (recorded for the apps): each add's answer with its
