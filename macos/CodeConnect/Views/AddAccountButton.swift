@@ -32,7 +32,7 @@ struct StartAddAccount: View {
     @State private var adding: StartAgent?
 
     var body: some View {
-        HStack(spacing: Theme.size(8)) {
+        HStack(spacing: Theme.size(16)) {
             if agents.count == 1, let agent = agents.first {
                 Text(agent.displayName).font(Theme.ui(13)).foregroundStyle(Theme.text2)
                 AddAccountButton(model: model, agent: agent)
@@ -46,7 +46,7 @@ struct StartAddAccount: View {
                     }
                     menu.toggle(anchor, owner: "start.add", items: items)
                 } label: { Label("Add Account", systemImage: "plus").font(Theme.ui(13)) }
-                .buttonStyle(.hover(bare: true, id: "start.add"))
+                .buttonStyle(.hover(bare: true, flush: .leading, id: "start.add"))
                 .accessibilityIdentifier("start.add")
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { anchor = $0 }
                 .sheet(item: $adding) { agent in AddAccountSheet(model: model, agent: agent) }
