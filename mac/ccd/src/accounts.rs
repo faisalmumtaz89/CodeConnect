@@ -585,11 +585,16 @@ pub(crate) fn checks_usage(agent: &AgentKind) -> bool {
     )
 }
 
+struct CachedFacts {
+    facts: Option<protocol::ws::AccountFacts>,
+    measured: std::time::Instant,
+    attempted: std::time::Instant,
+}
+
 /// Cached readings keyed by account ID.
 #[derive(Default)]
 pub(crate) struct Facts {
-    known:
-        std::sync::Mutex<HashMap<String, (Option<protocol::ws::AccountFacts>, std::time::Instant)>>,
+    known: std::sync::Mutex<HashMap<String, CachedFacts>>,
     /// Each account's last sign-in status ([`with_signed_in`]), read behind every
     /// accounts call; an account not read yet has none, so its row says nothing of its sign-in.
     signed: std::sync::Mutex<HashMap<String, Option<bool>>>,
@@ -619,7 +624,7 @@ impl Facts {
             .filter(|key| {
                 known
                     .get(*key)
-                    .is_none_or(|(_, at)| at.elapsed() >= FACTS_FRESH)
+                    .is_none_or(|r| r.attempted.elapsed() >= FACTS_FRESH)
             })
             .filter(|key| reading.insert((*key).clone()))
             .cloned()
@@ -628,15 +633,47 @@ impl Facts {
 
     /// The read of `key` is over: what it found, if anything, is kept.
     pub(crate) fn get(&self, key: &str) -> Option<protocol::ws::AccountFacts> {
-        self.known.lock().unwrap().get(key)?.0.clone()
+        self.known.lock().unwrap().get(key)?.facts.clone()
     }
 
     pub(crate) fn read(&self, key: &str, facts: Option<protocol::ws::AccountFacts>) {
-        if !self.dropped.lock().unwrap().remove(key) {
-            self.known
-                .lock()
-                .unwrap()
-                .insert(key.to_string(), (facts, std::time::Instant::now()));
+        self.finish_read(key, facts, false);
+    }
+
+    /// A failed probe is throttled like any other attempt. Its last good sample keeps its original
+    /// age for spread decisions. A verified different identity must never inherit the old sample.
+    pub(crate) fn failed_read(&self, key: &str, identity: Option<protocol::ws::AccountFacts>) {
+        self.finish_read(key, identity, true);
+    }
+
+    fn finish_read(&self, key: &str, facts: Option<protocol::ws::AccountFacts>, failed: bool) {
+        let mut dropped = self.dropped.lock().unwrap();
+        if !dropped.remove(key) {
+            let mut known = self.known.lock().unwrap();
+            let now = std::time::Instant::now();
+            match known.get_mut(key) {
+                Some(held)
+                    if failed
+                        && held.facts.as_ref().is_some_and(|previous| {
+                            facts.as_ref().is_none_or(|new| {
+                                new.provider_id == previous.provider_id
+                                    && new.email == previous.email
+                            })
+                        }) =>
+                {
+                    held.attempted = now
+                }
+                _ => {
+                    known.insert(
+                        key.to_owned(),
+                        CachedFacts {
+                            facts,
+                            measured: now,
+                            attempted: now,
+                        },
+                    );
+                }
+            }
         }
         self.reading.lock().unwrap().remove(key);
     }
@@ -661,7 +698,7 @@ impl Facts {
             .lock()
             .unwrap()
             .get(key)
-            .and_then(|(facts, _)| facts.as_ref())
+            .and_then(|r| r.facts.as_ref())
             .map(|facts| facts.windows.clone())
             .unwrap_or_default()
     }
@@ -669,8 +706,9 @@ impl Facts {
     /// What is held for `key` is as old as [`FACTS_FRESH`], so the next refresh reads it again.
     #[cfg(test)]
     pub(crate) fn age(&self, key: &str) {
-        if let Some((_, at)) = self.known.lock().unwrap().get_mut(key) {
-            *at = at.checked_sub(FACTS_FRESH).unwrap();
+        if let Some(r) = self.known.lock().unwrap().get_mut(key) {
+            r.attempted -= FACTS_FRESH;
+            r.measured -= FACTS_FRESH;
         }
     }
 
@@ -684,7 +722,7 @@ impl Facts {
         windows: Vec<protocol::ws::UsageWindow>,
     ) -> bool {
         let mut known = self.known.lock().unwrap();
-        let Some((Some(facts), _)) = known.get_mut(key) else {
+        let Some(facts) = known.get_mut(key).and_then(|r| r.facts.as_mut()) else {
             return false;
         };
         facts.windows.retain(|held| {
@@ -747,7 +785,7 @@ impl Facts {
             }
             account.facts_pending =
                 checks_usage(&account.agent) && !known.contains_key(&account.id);
-            account.facts = known.get(&account.id).and_then(|(facts, _)| facts.clone());
+            account.facts = known.get(&account.id).and_then(|r| r.facts.clone());
         }
         let mut people: HashMap<String, String> = HashMap::new();
         for row in accounts.iter_mut().filter(|r| r.agent == AgentKind::Claude) {

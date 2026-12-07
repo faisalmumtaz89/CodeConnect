@@ -356,7 +356,7 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                 };
                 let Ok(Some(home)) = crate::accounts::AccountEnv::for_account(root, account) else {
                     crate::accounts::log_usage_failure(agent.as_str(), key, "account-home");
-                    daemon.account_facts.read(key, None);
+                    daemon.account_facts.failed_read(key, None);
                     return;
                 };
                 if *agent == AgentKind::ANTIGRAVITY {
@@ -386,7 +386,13 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                         }
                         record_usage(&facts.windows);
                     }
-                    daemon.account_facts.read(key, facts);
+                    if offer.as_ref().is_some_and(|o| o.signed_in == Some(false))
+                        || facts.as_ref().is_some_and(|f| !f.windows.is_empty())
+                    {
+                        daemon.account_facts.read(key, facts);
+                    } else {
+                        daemon.account_facts.failed_read(key, facts);
+                    }
                     return;
                 }
                 let facts = match (agent, codex, claude) {
@@ -398,6 +404,10 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                         let facts = crate::accounts::claude_login(environment, &home, claude).await;
                         if facts.is_none() {
                             crate::accounts::log_usage_failure("claude", key, "auth-status");
+                        }
+                        if matches!(facts, Some(None)) {
+                            daemon.account_facts.read(key, None);
+                            return;
                         }
                         let facts = facts.flatten();
                         // Its plan's limits, through the host, for a signed-in account only.
@@ -442,7 +452,16 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                 if let Some(facts) = &facts {
                     crate::accounts::bind_verified(&daemon.store, account, &home, facts);
                 }
-                daemon.account_facts.read(key, facts);
+                if facts.is_none()
+                    || *agent == AgentKind::Claude
+                        && facts.as_ref().is_some_and(|f| {
+                            f.windows.is_empty() && f.limits_available != Some(false)
+                        })
+                {
+                    daemon.account_facts.failed_read(key, facts);
+                } else {
+                    daemon.account_facts.read(key, facts);
+                }
             }
         });
     futures_util::future::join_all(reads).await;
@@ -4838,6 +4857,24 @@ mod tests {
             Some(1),
             "{told}"
         );
+        let key = rig
+            .daemon
+            .store
+            .active_account("antigravity")
+            .unwrap()
+            .unwrap()
+            .id;
+        let held = rig.daemon.account_facts.get(&key).unwrap();
+        let script = std::fs::read_to_string(&agy).unwrap();
+        std::fs::write(&agy, script.replace("then echo", "then exit 1; echo")).unwrap();
+        rig.daemon.account_facts.age(&key);
+        refresh_facts(&rig.daemon).await;
+        let after = rig.daemon.account_facts.get(&key).unwrap();
+        assert_eq!(
+            after.windows, held.windows,
+            "a failed usage probe erased the previous figure"
+        );
+        assert_eq!(after.read_at, held.read_at);
         let _ = std::fs::remove_dir_all(&rig.root);
     }
 

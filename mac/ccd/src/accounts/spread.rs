@@ -294,8 +294,8 @@ impl Store {
             .lock()
             .unwrap()
             .get(key)
-            .filter(|(_, at)| at.elapsed() < super::FACTS_FRESH)
-            .and_then(|(f, _)| f.clone());
+            .filter(|r| r.measured.elapsed() < super::FACTS_FRESH)
+            .and_then(|r| r.facts.clone());
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let id = id.unwrap_or("");
@@ -330,11 +330,12 @@ impl Facts {
             return None;
         }
         let known = self.known.lock().unwrap();
-        let (facts, at) = known.get(key)?;
-        if at.elapsed() >= super::FACTS_FRESH {
+        let reading = known.get(key)?;
+        if reading.measured.elapsed() >= super::FACTS_FRESH {
             return None;
         }
-        facts
+        reading
+            .facts
             .as_ref()?
             .windows
             .iter()
@@ -784,8 +785,8 @@ pub(crate) async fn limit(
             .lock()
             .unwrap()
             .get(&key)
-            .filter(|(_, at)| at.elapsed() < super::FACTS_FRESH)?
-            .0
+            .filter(|r| r.measured.elapsed() < super::FACTS_FRESH)?
+            .facts
             .as_ref()?
             .windows
             .iter()
@@ -970,7 +971,7 @@ mod tests {
             );
         }
         assert_eq!(facts.room("home", &AgentKind::Claude, None, 101), None);
-        facts.known.lock().unwrap().get_mut("home").unwrap().1 -= super::super::FACTS_FRESH;
+        facts.age("home");
         assert_eq!(facts.room("home", &AgentKind::Codex, None, 1), None);
     }
 
