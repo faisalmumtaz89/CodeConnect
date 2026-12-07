@@ -337,7 +337,8 @@ fn handoff(agent: &str, text: &str) -> Option<(String, Option<String>, bool)> {
                 true
             }
             ("hermes", "portal.nousresearch.com")
-                if path.contains("device")
+                if path == "/manage-subscription"
+                    || path.contains("device")
                     || path.contains("verify")
                     || path.contains("activate") =>
             {
@@ -411,6 +412,14 @@ mod tests {
         let (_, code, paste) = handoff("codex", &format!("{partial}FGH\n")).unwrap();
         assert_eq!(code.as_deref(), Some("ABCD-EFGH"));
         assert!(!paste);
+    }
+
+    #[test]
+    fn nous_subscription_link_carries_the_device_code() {
+        let link = "https://portal.nousresearch.com/manage-subscription?user_code=ABCD-EFGH";
+        let text = format!("Open {link}\nCode: ABCD-EFGH\n");
+        assert_eq!(handoff("hermes", &text), Some((link.into(), Some("ABCD-EFGH".into()), false)));
+        assert!(handoff("hermes", &text.replace("/manage-subscription", "/manage-subscription/other")).is_none());
     }
 
     #[test]
