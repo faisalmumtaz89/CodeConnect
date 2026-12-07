@@ -1038,7 +1038,11 @@ struct AccountInspectorPage: View {
                         } else if !row.needsSignIn, row.facts?.limitsAvailable == false {
                             Text(AccountSwitchWords.noPlanLimits).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
                         } else if row.factsPending && !row.needsSignIn {
-                            ProgressView().controlSize(.small).accessibilityLabel("Loading usage")
+                            UsageLoadingBar(index: rows.firstIndex(of: row) ?? 0)
+                                .frame(width: Theme.size(104), height: Theme.size(8))
+                                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + Theme.size(4.2) }
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel("Loading usage")
                         }
                         // Reserve the trailing button’s width so a long account name ends before it.
                         if row.needsSignIn { reconnectLabel.fixedSize().hidden() }
@@ -1080,6 +1084,63 @@ struct AccountInspectorPage: View {
 }
 
 @MainActor private func usageColor(_ percent: Int) -> Color { percent >= 100 ? Theme.red : percent >= 90 ? Theme.amber : Theme.text2 }
+
+/// Shimmer skeleton bar for pending account usage; stands still as a plain placeholder when Reduce Motion is on.
+private struct UsageLoadingBar: View {
+    let index: Int
+    var fill: Color = Theme.text3.opacity(0.14)
+    var peak: Double = 0.36
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static var drawnStill: Bool {
+        #if DEBUG
+            RenderWindow.isRendering
+        #else
+            false
+        #endif
+    }
+
+    var body: some View {
+        if reduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            Capsule().fill(fill)
+        } else {
+            TimelineView(.animation(paused: Self.drawnStill)) { context in
+                Capsule()
+                    .fill(fill)
+                    .overlay(alignment: .leading) {
+                        GeometryReader { geo in
+                            let w = geo.size.width
+                            let band = w * 0.55
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0),
+                                    .init(color: Theme.text2.opacity(peak), location: 0.5),
+                                    .init(color: .clear, location: 1),
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .frame(width: band)
+                            .offset(x: sweepOffset(at: context.date, width: w, band: band))
+                        }
+                    }
+                    .clipShape(Capsule())
+            }
+        }
+    }
+
+    private func sweepOffset(at date: Date, width: CGFloat, band: CGFloat) -> CGFloat {
+        if Self.drawnStill {
+            let phase: CGFloat = [0.28, 0.52, 0.74, 0.40][index % 4]
+            return (phase - 0.25) * width
+        }
+        let raw = (date.timeIntervalSinceReferenceDate / 2.0 - Double(index) * 0.12)
+            .truncatingRemainder(dividingBy: 1.0)
+        let progress = raw < 0 ? raw + 1 : raw
+        let eased = CGFloat(0.5 - 0.5 * cos(.pi * progress))
+        return -band + eased * (width + band)
+    }
+}
 
 private extension View {
     func accountAction() -> some View {
@@ -1134,10 +1195,16 @@ struct AccountInspector: View {
                     Text(AccountSwitchWords.noPlanLimits).foregroundStyle(Theme.text3).padding(Theme.size(18))
                 } else if row.factsPending && !row.needsSignIn {
                     divider
-                    HStack {
+                    VStack(alignment: .leading, spacing: Theme.size(14)) {
                         heading(usageHeading)
-                        Spacer()
-                        ProgressView().controlSize(.small).accessibilityLabel("Loading usage")
+                        VStack(alignment: .leading, spacing: Theme.size(8)) {
+                            UsageLoadingBar(index: 0)
+                                .frame(width: Theme.size(104), height: Theme.size(8))
+                            UsageLoadingBar(index: 1, fill: Theme.codeGround, peak: 0.28)
+                                .frame(height: Theme.size(5))
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Loading usage")
                     }.padding(Theme.size(18))
                 }
                 if let move = model.accountSwitch(for: agent) {
