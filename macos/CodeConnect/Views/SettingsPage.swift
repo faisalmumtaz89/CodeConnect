@@ -1033,6 +1033,8 @@ struct AccountInspectorPage: View {
                         Spacer(minLength: 0)
                         if !row.needsSignIn, let window = row.facts?.windows.max(by: { $0.usedPercent < $1.usedPercent }) {
                             Text(window.usedLimit).font(Theme.ui(11.5)).foregroundStyle(usageColor(window.usedPercent)).fadingLine()
+                        } else if !row.needsSignIn, row.facts?.limitsAvailable == false {
+                            Text(AccountSwitchWords.noPlanLimits).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
                         } else if row.factsPending && !row.needsSignIn {
                             ProgressView().controlSize(.small).accessibilityLabel("Loading usage")
                         }
@@ -1124,6 +1126,9 @@ struct AccountInspector: View {
                             }
                         }
                     }.padding(Theme.size(18))
+                } else if !row.needsSignIn, row.facts?.limitsAvailable == false {
+                    divider
+                    Text(AccountSwitchWords.noPlanLimits).foregroundStyle(Theme.text3).padding(Theme.size(18))
                 } else if row.factsPending && !row.needsSignIn {
                     divider
                     HStack {
