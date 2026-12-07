@@ -1378,7 +1378,7 @@ public final class AppModel {
     }
 
     /// Asks this computer for its accounts.
-    public func loadAccounts() async {
+    public func loadAccounts(quietly: Bool = false) async {
         #if DEBUG
             if let fixture = fixtureAccountBook {
                 accountBook = fixture
@@ -1388,7 +1388,7 @@ public final class AppModel {
             }
         #endif
         guard !accountsBusy else { return }
-        _ = await accountsRequest { try await $0.listAccounts() }
+        _ = await accountsRequest(reportProblem: !quietly) { try await $0.listAccounts() }
     }
 
     /// Run from the Accounts page's task. An unsolicited meter update cannot restart the wait.
@@ -1400,7 +1400,7 @@ public final class AppModel {
             // A read completed during the wait. Let its entire cache period elapse.
             if let accountsRefreshDue, accountsRefreshDue > .now { continue }
             guard connection.phase.isConnected, keepsAccounts, !accountsBusy else { continue }
-            await loadAccounts()
+            await loadAccounts(quietly: accountBook != nil)
         }
     }
 
@@ -1473,7 +1473,7 @@ public final class AppModel {
         return supportsAccountSettings && connection.profile.descriptor(for: AgentKind(agent))?.supportsAccounts == true
     }
 
-    private func accountsRequest(_ ask: (DaemonConnection) async throws -> AccountBook) async -> Bool {
+    private func accountsRequest(reportProblem: Bool = true, _ ask: (DaemonConnection) async throws -> AccountBook) async -> Bool {
         guard keepsAccounts else { return false }
         if accountsBusy {
             // Reads skip a busy link. A confirmed change gets the next turn, in submission order.
@@ -1484,13 +1484,12 @@ public final class AppModel {
             if waitingAccountChanges.isEmpty { accountsBusy = false }
             else { waitingAccountChanges.removeFirst().resume() }
         }
-        accountsProblem = nil
+        if reportProblem { accountsProblem = nil }
         do {
             accountBook = try await ask(connection)
-            accountsProblem = nil
             return true
         } catch {
-            accountsProblem = error.localizedDescription
+            if reportProblem { accountsProblem = error.localizedDescription }
             return false
         }
     }
