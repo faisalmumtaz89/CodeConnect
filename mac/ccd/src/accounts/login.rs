@@ -256,10 +256,6 @@ async fn verify_login(
         token.is_none() || agent == "copilot",
         "Only Copilot accepts a sign-in token."
     );
-    ensure!(
-        method.is_none() || agent == "omp",
-        "Only Oh My Pi accepts a sign-in method."
-    );
     let program = agents
         .path(agent)
         .ok_or_else(|| anyhow!("{} isn't installed on this computer.", product(agent)))?;

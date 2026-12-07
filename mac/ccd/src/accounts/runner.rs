@@ -100,9 +100,15 @@ pub(super) struct BrowserLogin {
     agent: String,
 }
 
-fn login_args(agent: &str, method: Option<&str>, on_mac: bool) -> Result<&'static [&'static str]> {
+pub(super) fn login_args(
+    agent: &str,
+    method: Option<&str>,
+    on_mac: bool,
+) -> Result<&'static [&'static str]> {
     ensure!(
-        method.is_none() || agent == "omp",
+        method.is_none()
+            || agent == "omp"
+            || (agent == "opencode" && method == Some("openai-codex")),
         "This agent does not offer a sign-in method choice."
     );
     Ok(match agent {
@@ -445,6 +451,17 @@ mod tests {
         let (_, code, paste) = handoff("codex", &format!("{partial}FGH\n")).unwrap();
         assert_eq!(code.as_deref(), Some("ABCD-EFGH"));
         assert!(!paste);
+    }
+
+    #[test]
+    fn opencode_uses_the_selected_chatgpt_method() {
+        for on_mac in [false, true] {
+            assert_eq!(
+                login_args("opencode", Some("openai-codex"), on_mac).unwrap(),
+                login_args("opencode", None, on_mac).unwrap()
+            );
+            assert!(login_args("opencode", Some("anthropic"), on_mac).is_err());
+        }
     }
 
     #[test]
