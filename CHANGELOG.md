@@ -3,6 +3,15 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.56, with the iPhone app 1.1.56
+
+- New sessions use only accounts you add in CodeConnect. The built-in Default account is gone. Each account has its own private folder on the computer, and you can remove it from CodeConnect. On iPhone, you can choose, add or reconnect an account while starting a session.
+- For every supported agent, start sign-in inside CodeConnect on Mac or iPhone. On the Mac, the sign-in page opens in your browser. ChatGPT sign-ins for Codex, Oh My Pi and OpenCode open automatically and no longer need a device code. On iPhone, CodeConnect shows a code when you need one.
+- GitHub Copilot signs in with GitHub in your browser without asking you to paste a token. OpenCode signs in with ChatGPT Plus/Pro. For Oh My Pi, choose ChatGPT Plus/Pro or Claude Pro/Max.
+- If you mistype a code or paste the wrong page address, you can correct it in the same sign-in window. Choose Cancel to stop. If sign-in fails, CodeConnect tells you why. If it expires, choose Try Again. A new account appears with its email only after CodeConnect verifies the sign-in.
+- When you resume a Codex or OpenCode conversation after an upgrade or an account switch, CodeConnect brings its saved history into the account you're using.
+- On iPhone, you can scroll a long confirmation to reach its buttons.
+
 ## CodeConnect 0.19.55, with the iPhone app 1.1.55
 
 - An added Claude account could appear twice in Settings › Accounts while another address disappeared. On the first launch after this update, CodeConnect checks each sign-in and shows the address it can verify. Existing accounts stay in the list. If two rows use the same sign-in, the extra row says “Same Claude account as Default” or names the matching account. Spread counts that person once. If a row says “Reconnect required,” choose “Sign in again” on that row to reconnect the original account.
