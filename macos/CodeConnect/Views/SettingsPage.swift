@@ -919,7 +919,6 @@ private extension AccountBook {
         let prefs = placement(for: agent)
         return accounts(for: agent).count > 1 && !row.needsSignIn && !row.signingIn
             && !prefs.spread && activeID(for: agent) == row.id
-            && prefs.rows.contains { $0.accountID == row.id && $0.enabled }
     }
 }
 
@@ -1148,19 +1147,21 @@ struct AccountInspector: View {
                     if let sentence = move.sentence { Text(sentence).foregroundStyle(Theme.text3).padding(Theme.size(12)) }
                     if let failure = move.failure { Text(failure).foregroundStyle(Theme.amber).padding(Theme.size(12)) }
                 }
-                divider
-                HStack {
-                    Text("Use for new sessions")
-                    Spacer()
-                    if row.signingIn {
-                        ProgressView().controlSize(.small).accessibilityLabel("Signing in")
-                    } else {
-                        SettingsSwitch(label: "Use for new sessions", id: row.settingsID + ".enabled", isOn: Binding(
-                            get: { !row.needsSignIn && prefs.rows.first(where: { $0.accountID == row.id })?.enabled == true },
-                            set: { value in Task { await model.updateAccountSettings(agent: agent, id: row.id, enabled: value) } }))
-                            .disabled(row.needsSignIn || model.accountsBusy)
-                    }
-                }.padding(.horizontal, Theme.size(18)).padding(.vertical, Theme.size(13))
+                if prefs.spread {
+                    divider
+                    HStack {
+                        Text("Use for new sessions")
+                        Spacer()
+                        if row.signingIn {
+                            ProgressView().controlSize(.small).accessibilityLabel("Signing in")
+                        } else {
+                            SettingsSwitch(label: "Use for new sessions", id: row.settingsID + ".enabled", isOn: Binding(
+                                get: { !row.needsSignIn && prefs.rows.first(where: { $0.accountID == row.id })?.enabled == true },
+                                set: { value in Task { await model.updateAccountSettings(agent: agent, id: row.id, enabled: value) } }))
+                                .disabled(row.needsSignIn || model.accountsBusy)
+                        }
+                    }.padding(.horizontal, Theme.size(18)).padding(.vertical, Theme.size(13))
+                }
             }.accountSurface()
             if book.accounts(for: agent).count > 1 {
                 VStack(alignment: .leading, spacing: Theme.size(4)) {
@@ -1251,7 +1252,7 @@ private struct AccountMenu: ViewModifier {
         }
         let rows = book.accounts(for: agent)
         if let index = prefs.rows.firstIndex(where: { $0.accountID == row.id }) {
-            if !prefs.spread, prefs.rows[index].enabled, book.activeID(for: agent) != row.id {
+            if !prefs.spread, book.activeID(for: agent) != row.id {
                 add("activate", "Use this account", "checkmark", enabled: !row.needsSignIn && !row.signingIn) {
                     Task { await model.activateAccount(agent: agent, accountID: row.id) }
                 }

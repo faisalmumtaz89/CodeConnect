@@ -147,11 +147,7 @@ struct StartForm: View {
         guard let book = computer?.accountBook else { return "Checking accounts." }
         let rows = book.accounts(for: agent)
         guard !rows.isEmpty else { return "Add Account" }
-        let placement = book.placement(for: agent)
-        let eligible = placement.rows.filter { $0.enabled && (placement.spread || $0.accountID == book.activeID(for: agent)) }
-        for entry in eligible {
-            if let row = rows.first(where: { $0.id == entry.accountID }), !row.signedOut, !row.reconnectRequired, !row.signingIn { return nil }
-        }
+        if book.canStart(on: agent) { return nil }
         return rows.allSatisfy { $0.signedOut || $0.reconnectRequired } ? "Sign in again" : "Choose an account in Settings."
     }
 

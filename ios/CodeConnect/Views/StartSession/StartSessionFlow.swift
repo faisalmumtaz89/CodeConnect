@@ -107,13 +107,7 @@ struct StartStepsSheet: View {
     private var computer: AppModel? { chosen.flatMap { context in machines.models.first { $0.starter === context.starter } } }
 
     private func canStart(_ agent: StartAgent) -> Bool {
-        guard let book = computer?.accountBook else { return false }
-        let prefs = book.placement(for: agent)
-        return book.accounts(for: agent).contains { row in
-            !row.signedOut && !row.reconnectRequired && !row.signingIn
-                && prefs.rows.contains { $0.accountID == row.id && $0.enabled }
-                && (prefs.spread || book.activeID(for: agent) == row.id)
-        }
+        computer?.accountBook?.canStart(on: agent) == true
     }
 
     private var screen: Screen { trail.last ?? .computer }

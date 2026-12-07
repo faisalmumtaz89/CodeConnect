@@ -155,6 +155,16 @@ public struct AccountBook: Hashable, Sendable {
         self.settings = settings
     }
 
+    public func canStart(on agent: StartAgent) -> Bool {
+        let prefs = placement(for: agent)
+        let active = activeID(for: agent)
+        return accounts(for: agent).contains { row in
+            guard !row.signedOut, !row.reconnectRequired, !row.signingIn else { return false }
+            if prefs.spread { return prefs.rows.contains { $0.accountID == row.id && $0.enabled } }
+            return row.id == active
+        }
+    }
+
     public func placement(for agent: StartAgent) -> AgentAccountSettings {
         if let saved = settings.first(where: { $0.agent == agent.rawValue }) { return saved }
         return AgentAccountSettings(agent: agent.rawValue, spread: false,

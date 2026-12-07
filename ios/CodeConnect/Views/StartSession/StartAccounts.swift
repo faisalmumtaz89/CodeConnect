@@ -16,8 +16,8 @@ struct StartAccounts: View {
                     let accounts = book.accounts(for: agent)
                     ForEach(prefs.rows, id: \.accountID) { entry in
                         if let row = accounts.first(where: { $0.id == entry.accountID }) {
-                            accountRow(row, active: entry.enabled && !row.signingIn && !prefs.spread && book.activeID(for: agent) == row.id,
-                                       showsMark: accounts.count > 1, selectable: entry.enabled && !prefs.spread)
+                            accountRow(row, active: !row.signingIn && !prefs.spread && book.activeID(for: agent) == row.id,
+                                       showsMark: accounts.count > 1, selectable: !prefs.spread)
                             CCHairline().padding(.leading, CC.space.md)
                         }
                     }
