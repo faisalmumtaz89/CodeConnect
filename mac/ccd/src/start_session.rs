@@ -227,13 +227,14 @@ pub(crate) async fn account_change(
         ServerMessage::Accounts {
             accounts,
             active,
-
+            facts_retry_after_ms,
             settings,
             ..
         },
     ) = (changes, &reply)
     {
         let _ = daemon.accounts_tx.send(ServerMessage::Accounts {
+            facts_retry_after_ms: *facts_retry_after_ms,
             signed_in_account_id: None,
             request_id: None,
             accounts: accounts.clone(),

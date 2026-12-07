@@ -555,6 +555,7 @@ pub(crate) fn listing(
         }
     }
     protocol::ws::ServerMessage::Accounts {
+        facts_retry_after_ms: None,
         signed_in_account_id: None,
         request_id,
         accounts: accounts
@@ -774,11 +775,26 @@ impl Facts {
         &self,
         mut reply: protocol::ws::ServerMessage,
     ) -> protocol::ws::ServerMessage {
-        let protocol::ws::ServerMessage::Accounts { accounts, .. } = &mut reply else {
+        let protocol::ws::ServerMessage::Accounts {
+            accounts,
+            facts_retry_after_ms,
+            ..
+        } = &mut reply
+        else {
             return reply;
         };
         let signed = self.signed.lock().unwrap();
         let known = self.known.lock().unwrap();
+        *facts_retry_after_ms = accounts
+            .iter()
+            .filter_map(|row| known.get(&row.id))
+            .map(|r| {
+                FACTS_FRESH
+                    .saturating_sub(r.attempted.elapsed())
+                    .as_nanos()
+                    .div_ceil(1_000_000) as u64
+            })
+            .max();
         for account in accounts.iter_mut() {
             if let Some(&signed_in) = signed.get(&account.id) {
                 account.signed_in = signed_in;
@@ -2383,6 +2399,15 @@ pub(crate) mod tests {
             None,
             "an unsuccessful read has finished"
         );
+        let retry = || {
+            serde_json::to_value(facts.told(super::listing(&store, None))).unwrap()
+                ["facts_retry_after_ms"]
+                .as_u64()
+                .unwrap()
+        };
+        assert!((1..=60_000).contains(&retry()));
+        facts.age(&claude.id);
+        assert_eq!(retry(), 0);
     }
 
     /// **A sign-in read begun before a sign-in ended is never shown** (round 2): the read's answer, older than the

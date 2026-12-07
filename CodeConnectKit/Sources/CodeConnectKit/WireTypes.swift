@@ -3705,6 +3705,7 @@ extension ServerMessage: Decodable {
         case link, hint
         case userCode = "user_code"
         case needsCode = "needs_code"
+        case factsRetryAfterMS = "facts_retry_after_ms"
         case signedInAccountID = "signed_in_account_id"
         case serverTime = "server_time"
         case capabilities
@@ -3914,7 +3915,8 @@ extension ServerMessage: Decodable {
                     accounts: try c.decode([AgentAccount].self, forKey: .accounts),
                     active: try c.decode([ActiveAccount].self, forKey: .active),
                     settings: try c.decodeIfPresent([AgentAccountSettings].self, forKey: .settings) ?? [],
-                    signedInAccountID: try c.decodeIfPresent(String.self, forKey: .signedInAccountID)))
+                    signedInAccountID: try c.decodeIfPresent(String.self, forKey: .signedInAccountID),
+                    factsRetryAfterMS: try c.decodeIfPresent(Int.self, forKey: .factsRetryAfterMS)))
         case "accounts_refused":
             self = .accountsRefused(
                 requestID: try c.decode(String.self, forKey: .requestID),

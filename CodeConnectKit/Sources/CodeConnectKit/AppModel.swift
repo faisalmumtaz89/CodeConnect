@@ -1305,10 +1305,18 @@ public final class AppModel {
 
     // MARK: Accounts (minor 48)
 
+    @ObservationIgnored private var accountsRefreshDue: ContinuousClock.Instant?
+
     /// This computer's accounts per agent and the one each agent's starts use, once asked; nil before.
     /// Held in memory only: no account's email is written to the cache or the store.
     public private(set) var accountBook: AccountBook? {
         didSet {
+            if let ms = accountBook?.factsRetryAfterMS {
+                accountsRefreshDue = .now + .milliseconds(min(60_000, max(0, ms)))
+            } else if accountBook?.accounts.map(\.facts?.readAt) != oldValue?.accounts.map(\.facts?.readAt) {
+                // Older daemons timestamp successful reads only. A live meter update keeps that timestamp.
+                accountsRefreshDue = .now + .seconds(60)
+            }
             guard accountBook != oldValue else { return }
             for state in states.values { state.accountNamesChanged() }
         }
@@ -1381,6 +1389,19 @@ public final class AppModel {
         #endif
         guard !accountsBusy else { return }
         _ = await accountsRequest { try await $0.listAccounts() }
+    }
+
+    /// Run from the Accounts page's task. An unsolicited meter update cannot restart the wait.
+    public func keepAccountsFresh() async {
+        while !Task.isCancelled {
+            let now = ContinuousClock.now
+            let due = accountsRefreshDue.flatMap { $0 > now ? $0 : nil } ?? now + .seconds(60)
+            do { try await Task.sleep(until: due, clock: .continuous) } catch { return }
+            // A read completed during the wait. Let its entire cache period elapse.
+            if let accountsRefreshDue, accountsRefreshDue > .now { continue }
+            guard connection.phase.isConnected, keepsAccounts, !accountsBusy else { continue }
+            await loadAccounts()
+        }
     }
 
     /// Adds an account for `agent` named `label`; true once the computer has it.

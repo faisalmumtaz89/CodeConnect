@@ -848,18 +848,10 @@ private struct AccountSettings: View {
         }
         // Asked again when the link comes back, so a refusal from before is gone once it asks.
         .task(id: "\(model?.machineID ?? "")\(model?.connection.phase.isConnected == true)") {
-            model?.listProjects()
-            await model?.loadAccounts()
-        }
-        // ccd caches each completed facts read for 60 seconds, including an empty result.
-        // Start the next wait from the updated book so the request lands after that expiry.
-        .task(id: book) {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(60))
-                guard !Task.isCancelled else { return }
-                guard let model, model.connection.phase.isConnected, model.keepsAccounts, !model.accountsBusy else { continue }
-                await model.loadAccounts()
-            }
+            guard let model, model.connection.phase.isConnected else { return }
+            model.listProjects()
+            await model.loadAccounts()
+            await model.keepAccountsFresh()
         }
     }
 }

@@ -1028,6 +1028,9 @@ pub enum ServerMessage {
     /// account added, chosen or removed from any device, a sign-in started or ended). A reader keeps the latest. An
     /// agent missing from `active` has no selected account.
     Accounts {
+        /// Time until all held usage readings can be refreshed together, including failed reads.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        facts_retry_after_ms: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         signed_in_account_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4559,6 +4562,7 @@ mod tests {
         // An id ccd made (a store's `add_account` in a test run), as every account id is.
         assert!(crate::uid::is_well_formed("01M80QGTWR9RCHBSJWR169GXCN"));
         let reply = ServerMessage::Accounts {
+            facts_retry_after_ms: None,
             signed_in_account_id: None,
             request_id: Some("a2".into()),
             accounts: vec![AgentAccount {
@@ -4638,6 +4642,7 @@ mod tests {
             read_at: "2026-11-22T21:00:00.000Z".into(),
         };
         let told = ServerMessage::Accounts {
+            facts_retry_after_ms: None,
             signed_in_account_id: None,
             request_id: None,
             accounts: vec![AgentAccount {
@@ -4666,6 +4671,7 @@ mod tests {
         );
         // Pushed, a listing names no request.
         let pushed = ServerMessage::Accounts {
+            facts_retry_after_ms: None,
             signed_in_account_id: None,
             request_id: None,
             accounts: Vec::new(),

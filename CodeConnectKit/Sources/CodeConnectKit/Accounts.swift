@@ -143,12 +143,14 @@ public struct AgentAccountSettings: Decodable, Hashable, Sendable {
 /// Each agent's accounts on one computer, oldest first, and the one its new starts use (`accounts` reply). An agent
 /// missing from `active` has no selected account.
 public struct AccountBook: Hashable, Sendable {
+    let factsRetryAfterMS: Int?
     public let signedInAccountID: String?
     public let accounts: [AgentAccount]
     public let active: [ActiveAccount]
     public let settings: [AgentAccountSettings]
 
-    public init(accounts: [AgentAccount], active: [ActiveAccount], settings: [AgentAccountSettings] = [], signedInAccountID: String? = nil) {
+    public init(accounts: [AgentAccount], active: [ActiveAccount], settings: [AgentAccountSettings] = [], signedInAccountID: String? = nil, factsRetryAfterMS: Int? = nil) {
+        self.factsRetryAfterMS = factsRetryAfterMS
         self.signedInAccountID = signedInAccountID
         self.accounts = accounts
         self.active = active
