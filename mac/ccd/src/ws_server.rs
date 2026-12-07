@@ -7942,7 +7942,6 @@ mod tests {
                 request_id: "p1".into(),
                 agent: AgentKind::Codex,
                 label: "B".into(),
-                token: None,
             }))
             .await
             .unwrap();
@@ -7984,7 +7983,6 @@ mod tests {
                 request_id: "p4".into(),
                 agent: AgentKind::Codex,
                 label: "X".into(),
-                token: None,
             }))
             .await
             .unwrap();
@@ -8102,7 +8100,6 @@ mod tests {
                     request_id: request.clone(),
                     agent,
                     label: label.into(),
-                    token: None,
                 }))
                 .await
                 .unwrap();
@@ -8688,7 +8685,6 @@ mod tests {
                 request_id: id.into(),
                 agent,
                 label: label.into(),
-                token: None,
             })
         };
         let activate = |id: &str, agent: AgentKind, account: Option<&str>| {

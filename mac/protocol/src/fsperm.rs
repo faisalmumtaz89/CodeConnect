@@ -101,6 +101,22 @@ pub fn touch_private(path: &Path) -> io::Result<()> {
     harden_file(path)
 }
 
+/// Read the file the provider wrote in this slot. Opening the descriptor without following
+/// links also covers a credential replaced during sign-in.
+pub fn private_json(path: &Path) -> std::io::Result<serde_json::Value> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    serde_json::from_reader(file)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 /// Write `contents` to a file that is owner-only for its entire existence.
 pub fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
     use std::io::Write;

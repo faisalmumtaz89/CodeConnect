@@ -641,8 +641,6 @@ pub enum ClientMessage {
         agent: crate::agent::AgentKind,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         label: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        token: Option<crate::secret::Redacted>,
     },
     SubmitAccountLoginCode {
         request_id: String,
@@ -671,8 +669,6 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         method: Option<String>,
         account_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        token: Option<crate::secret::Redacted>,
     },
     /// **Removes `account_id`**: its agent's own logout in its home, then the account is gone from the list; an agent
     /// whose active account it was selects another added account if one exists. A thread started on it still resumes on another account.
@@ -4510,11 +4506,14 @@ mod tests {
     }
 
     #[test]
-    fn copilot_add_transports_the_token_privately() {
+    fn copilot_add_discards_the_obsolete_token_field() {
         let frame = serde_json::json!({"type":"add_account","request_id":"r","agent":"copilot","label":"Work","token":"synthetic-token"});
         let request: ClientMessage = serde_json::from_value(frame.clone()).unwrap();
         assert!(!format!("{request:?}").contains("synthetic-token"));
-        assert_eq!(serde_json::to_value(request).unwrap(), frame);
+        assert!(serde_json::to_value(request)
+            .unwrap()
+            .get("token")
+            .is_none());
     }
 
     #[test]
@@ -4537,7 +4536,6 @@ mod tests {
                 request_id: "a2".into(),
                 agent: crate::agent::AgentKind::Codex,
                 label: "Work".into(),
-                token: None,
             },
             serde_json::json!({"type": "add_account", "request_id": "a2", "agent": "codex", "label": "Work"}),
         );
@@ -4591,7 +4589,6 @@ mod tests {
                 method: None,
                 request_id: "a7".into(),
                 account_id: "01M80QGTWR9RCHBSJWR169GXCN".into(),
-                token: None,
             },
             serde_json::json!({"type": "sign_in_account", "request_id": "a7",
                 "account_id": "01M80QGTWR9RCHBSJWR169GXCN"}),

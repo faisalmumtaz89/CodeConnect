@@ -88,8 +88,8 @@ async fn clear(store: &Store, env: &HashMap<OsString, OsString>, agents: Agents<
         }
         // File-backed credentials disappear with an abandoned slot, even if its CLI
         // exited before creating a grant or was uninstalled during sign-in.
-        let logged_out = (discard && agent != "claude" && agent != "copilot")
-            || logout_home(env, agents, &agent, &home).await.is_ok();
+        let logged_out =
+            (discard && agent != "claude") || logout_home(env, agents, &agent, &home).await.is_ok();
         if discard {
             std::fs::remove_dir_all(home.folder())?;
         }
@@ -126,22 +126,20 @@ pub(crate) async fn staged_login(
     wait: std::time::Duration,
     flow: Option<LoginFlow>,
 ) -> ServerMessage {
-    let (request, agent, target, token, method) = match message {
+    let (request, agent, target, method) = match message {
         ClientMessage::AddAccount {
             request_id,
             agent,
             label,
-            token,
             in_app: true,
             method,
-        } => (request_id, Some((agent, label)), None, token, method),
+        } => (request_id, Some((agent, label)), None, method),
         ClientMessage::SignInAccount {
             request_id,
             account_id,
-            token,
             in_app: true,
             method,
-        } => (request_id, None, Some(account_id), token, method),
+        } => (request_id, None, Some(account_id), method),
         ClientMessage::AddAccount { request_id, .. }
         | ClientMessage::SignInAccount { request_id, .. } => {
             return refused(request_id, "Update CodeConnect to add accounts.".into())
@@ -161,7 +159,7 @@ pub(crate) async fn staged_login(
         signs,
         env,
         agents,
-        (agent, target, token),
+        (agent, target),
         &request,
         wait,
         prompt,
@@ -223,17 +221,13 @@ async fn verify_login(
     signs: &Arc<SignIns>,
     env: &HashMap<OsString, OsString>,
     agents: Agents<'_>,
-    target: (
-        Option<(AgentKind, String)>,
-        Option<String>,
-        Option<protocol::secret::Redacted>,
-    ),
+    target: (Option<(AgentKind, String)>, Option<String>),
     request: &str,
     wait: std::time::Duration,
     prompt: Option<runner::Prompt>,
     method: Option<&str>,
 ) -> Result<String> {
-    let (agent, target, token) = target;
+    let (agent, target) = target;
     let rows = store.accounts()?;
     let old = rows.iter().find(|r| Some(&r.id) == target.as_ref());
     let mut row = if let Some(old) = old {
@@ -252,10 +246,6 @@ async fn verify_login(
         return Err(anyhow!("That account is no longer on this computer."));
     };
     let agent = &row.agent;
-    ensure!(
-        token.is_none() || agent == "copilot",
-        "Only Copilot accepts a sign-in token."
-    );
     let program = agents
         .path(agent)
         .ok_or_else(|| anyhow!("{} isn't installed on this computer.", product(agent)))?;
@@ -282,67 +272,6 @@ async fn verify_login(
                 .context("That account is no longer on this computer.")
         })
         .transpose()?;
-    if agent == "copilot" {
-        let token = token.context("Enter a GitHub token with Copilot access.")?;
-        let user = bearer_user("https://api.github.com/copilot_internal/user", &token)
-            .await
-            .context("GitHub could not verify this token's Copilot access.")?;
-        let name = field(&user, "login")
-            .context("GitHub did not return a Copilot account.")?
-            .to_owned();
-        let user = bearer_user("https://api.github.com/user", &token).await?;
-        let id = user["id"]
-            .as_u64()
-            .context("GitHub did not return the account ID.")?
-            .to_string();
-        ensure!(
-            field(&user, "login").is_some_and(|handle| handle.eq_ignore_ascii_case(&name)),
-            "GitHub returned a different account."
-        );
-        let email = if let Some(email) = field(&user, "email").filter(|email| valid_email(email)) {
-            email.to_string()
-        } else {
-            let emails = bearer_user("https://api.github.com/user/emails", &token).await?;
-            emails
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|item| item["primary"] == true && item["verified"] == true)
-                .and_then(|item| field(item, "email"))
-                .filter(|email| valid_email(email))
-                .context("This GitHub token cannot read the account email.")?
-                .to_string()
-        };
-        if let Some(previous) = old.and_then(|r| r.provider_id.as_deref()) {
-            ensure!(
-                id == previous
-                    || (old
-                        .and_then(|r| r.email.as_deref())
-                        .is_some_and(|s| s.eq_ignore_ascii_case(&name))
-                        && name.eq_ignore_ascii_case(previous)),
-                "This token belongs to another GitHub account."
-            );
-        }
-        ensure!(
-            !rows
-                .iter()
-                .filter(|other| other.agent == *agent && other.id != row.id)
-                .any(|other| other
-                    .provider_id
-                    .as_deref()
-                    .is_some_and(|prior| prior == id || prior.eq_ignore_ascii_case(&name))),
-            "This GitHub account has already been added."
-        );
-        store.stage_slot(agent, &row.slot_id)?;
-        AccountEnv::for_account(&root, &row)?
-            .context("This agent has no accounts on this computer.")?;
-        protocol::copilot::store(&row.slot_id, &token)
-            .context("CodeConnect could not save the Copilot token.")?;
-        row.provider_id = Some(id);
-        row.email = Some(email);
-        store.accept_slot(&row, old)?;
-        return Ok(row.id);
-    }
     store.stage_slot(agent, &row.slot_id)?;
     let home = AccountEnv::for_account(&root, &row)?
         .context("This agent has no accounts on this computer.")?;
@@ -360,6 +289,66 @@ async fn verify_login(
     )
     .await?;
     child.await.context("Sign-in ended before it finished.")??;
+    if agent == "copilot" {
+        let config = private_json(&home.folder().join("config.json"))?;
+        let (login, token) = protocol::acp::providers::copilot::selected_login(&config)
+            .context("Copilot did not save the account.")?;
+        let token = token.into();
+        let user = bearer_user("https://api.github.com/copilot_internal/user", &token)
+            .await
+            .context("GitHub could not verify this account's Copilot access.")?;
+        let name = field(&user, "login")
+            .context("GitHub did not return a Copilot account.")?
+            .to_owned();
+        let user = bearer_user("https://api.github.com/user", &token).await?;
+        let id = user["id"]
+            .as_u64()
+            .context("GitHub did not return the account ID.")?
+            .to_string();
+        ensure!(
+            name.eq_ignore_ascii_case(login)
+                && field(&user, "login").is_some_and(|handle| handle.eq_ignore_ascii_case(&name)),
+            "GitHub returned a different account."
+        );
+        let email = if let Some(email) = field(&user, "email").filter(|email| valid_email(email)) {
+            email.to_string()
+        } else {
+            let emails = bearer_user("https://api.github.com/user/emails", &token).await?;
+            emails
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|item| item["primary"] == true && item["verified"] == true)
+                .and_then(|item| field(item, "email"))
+                .filter(|email| valid_email(email))
+                .context("GitHub did not return a verified account email.")?
+                .to_string()
+        };
+        if let Some(previous) = old.and_then(|r| r.provider_id.as_deref()) {
+            ensure!(
+                id == previous
+                    || (old
+                        .and_then(|r| r.email.as_deref())
+                        .is_some_and(|s| s.eq_ignore_ascii_case(&name))
+                        && name.eq_ignore_ascii_case(previous)),
+                "This sign-in belongs to another GitHub account."
+            );
+        }
+        ensure!(
+            !rows
+                .iter()
+                .filter(|other| other.agent == *agent && other.id != row.id)
+                .any(|other| other
+                    .provider_id
+                    .as_deref()
+                    .is_some_and(|prior| prior == id || prior.eq_ignore_ascii_case(&name))),
+            "This GitHub account has already been added."
+        );
+        row.provider_id = Some(id);
+        row.email = Some(email);
+        store.accept_slot(&row, old)?;
+        return Ok(row.id);
+    }
     let mut command_identity = None;
     if named {
         let status = facts(agent, &home, program, env)

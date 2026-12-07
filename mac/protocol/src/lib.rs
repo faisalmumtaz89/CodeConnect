@@ -22,7 +22,6 @@ pub mod claude_bin;
 pub mod codex_bin;
 pub mod composite_id;
 pub mod config;
-pub mod copilot;
 pub mod event;
 pub mod facts;
 pub mod fdlimit;

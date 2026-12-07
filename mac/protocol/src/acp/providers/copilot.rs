@@ -5,7 +5,9 @@
 use serde_json::{Map, Value};
 
 use crate::acp::common::{parse_strict_i64, retain_content_excluding_text};
-use crate::acp::spec::{AcpCapabilities, AcpHooks, AcpSpec, ModelDiscoverySpec, NotTrustedPolicy};
+use crate::acp::spec::{
+    AccountStatus, AcpCapabilities, AcpHooks, AcpSpec, ModelDiscoverySpec, NotTrustedPolicy,
+};
 use crate::acp::AcpProvider;
 
 pub const SPEC: AcpSpec = AcpSpec {
@@ -24,6 +26,9 @@ pub const SPEC: AcpSpec = AcpSpec {
     scrub_env: &["COPILOT_ALLOW_ALL"],
     account_env_var: Some("COPILOT_HOME"),
     account_outranking: &["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"],
+    account_login: &["login", "--device-code", "--host", "https://github.com"],
+    account_credentials: &["config.json"],
+    account_status: AccountStatus::File("config.json", |v| selected_login(v).is_some()),
     capabilities: AcpCapabilities {
         supports_accounts: true,
         keeps_every_session: true,
@@ -41,6 +46,23 @@ pub const SPEC: AcpSpec = AcpSpec {
     },
     ..AcpSpec::base(AcpProvider::Copilot)
 };
+
+/// The CLI keys credentials by the host and login selected for its next session.
+pub fn selected_login(config: &Value) -> Option<(&str, &str)> {
+    let selected = &config["lastLoggedInUser"];
+    if selected["host"] != "https://github.com" {
+        return None;
+    }
+    let user = selected["login"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))?;
+    let key = format!("https://github.com:{user}");
+    let tokens = &config["authTokens"];
+    let entry = tokens
+        .get(format!("{key}:github"))
+        .or_else(|| tokens.get(key))?;
+    Some((user, entry["token"].as_str().filter(|s| !s.is_empty())?))
+}
 
 const SHELL_ID_PREFIX: &str = "<shellId: ";
 const SHELL_EXIT_INFIX: &str = " completed with exit code ";
@@ -130,6 +152,18 @@ fn normalize_tool_update(update: &mut Value) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn copilot_uses_only_the_selected_github_login() {
+        let mut config = json!({"lastLoggedInUser":{"host":"https://github.com","login":"second"},
+            "authTokens":{"https://github.com:first:github":{"token":"first-grant"},
+            "https://github.com:second:github":{"token":"selected-grant"},"https://github.com:second":{"token":"alias"}}});
+        assert_eq!(selected_login(&config), Some(("second", "selected-grant")));
+        config["lastLoggedInUser"]["login"] = json!("missing");
+        assert!(selected_login(&config).is_none());
+        config["lastLoggedInUser"] = json!({"host":"https://example.org","login":"second"});
+        assert!(selected_login(&config).is_none());
+    }
 
     #[test]
     fn strip_trailer_matches_valid_and_rejects_malformed_trailers() {

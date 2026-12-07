@@ -81,7 +81,6 @@ esac
                 method: None,
                 request_id: "r".into(),
                 account_id: id.into(),
-                token: None,
             },
             None => ClientMessage::AddAccount {
                 in_app: true,
@@ -89,7 +88,6 @@ esac
                 request_id: "r".into(),
                 agent: AgentKind::Claude,
                 label: String::new(),
-                token: None,
             },
         };
         staged_login(
@@ -510,7 +508,6 @@ esac
         request_id: "c".into(),
         agent: AgentKind::Codex,
         label: String::new(),
-        token: None,
     };
     std::fs::write(test.dir.join("browser"), "work@example.test").unwrap();
     let reply = staged_login(
@@ -532,7 +529,6 @@ esac
         method: None,
         request_id: "r".into(),
         account_id: row.id.clone(),
-        token: None,
     };
     let reply = staged_login(
         &test.store,
@@ -1133,7 +1129,6 @@ echo '{"models":[{"id":"available"}]}'
             request_id: "a".into(),
             agent: AgentKind::ANTIGRAVITY,
             label: String::new(),
-            token: None,
             method: None,
             in_app: true,
         },
@@ -1190,7 +1185,6 @@ async fn a_minor_83_codex_binding_reconnects_in_place_and_blocks_a_duplicate_add
         request_id: "add".into(),
         agent: AgentKind::Codex,
         label: String::new(),
-        token: None,
         method: None,
         in_app: true,
     };
@@ -1210,7 +1204,6 @@ async fn a_minor_83_codex_binding_reconnects_in_place_and_blocks_a_duplicate_add
     let reconnect = ClientMessage::SignInAccount {
         request_id: "reconnect".into(),
         account_id: original.id.clone(),
-        token: None,
         method: None,
         in_app: true,
     };
@@ -1283,4 +1276,55 @@ async fn an_exited_login_delivers_the_link_still_in_its_pipe() {
     assert!(
         matches!(frames.try_recv(), Ok(ServerMessage::AccountLoginStarted { request_id, .. }) if request_id == "fast")
     );
+}
+
+#[tokio::test]
+async fn copilot_runs_device_login_on_a_private_terminal() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let path = test.dir.join("copilot");
+    std::fs::write(
+        &path,
+        r#"#!/bin/sh
+[ "$*" = "login --device-code --host https://github.com" ] && [ -t 0 ] && [ -t 2 ] || exit 2
+[ "$COPILOT_DISABLE_KEYTAR" = 1 ] && [ "$GH_CONFIG_DIR" = "$COPILOT_HOME/gh" ] || exit 3
+[ -z "${GH_TOKEN+x}${GITHUB_TOKEN+x}${COPILOT_GITHUB_TOKEN+x}" ] || exit 4
+/usr/bin/grep -q '"storeTokenPlaintext":true' "$COPILOT_HOME/settings.json" || exit 5
+echo 'https://github.com/login/device ABCD-EFGH' >&2
+exit 0
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut env = test.env.clone();
+    for name in ["GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN"] {
+        env.insert(name.into(), "ambient".into());
+    }
+    let programs = [(protocol::acp::AcpProvider::Copilot, path)];
+    let (send, mut recv) = tokio::sync::mpsc::unbounded_channel();
+    let (_input, flow) = LoginInput::new("c".into(), send, true);
+    let reply = staged_login(
+        &test.store,
+        &test.signs,
+        &env,
+        Agents {
+            acp: &programs,
+            ..Agents::default()
+        },
+        ClientMessage::AddAccount {
+            agent: AgentKind::Acp(protocol::acp::AcpProvider::Copilot),
+            request_id: "c".into(),
+            label: String::new(),
+            method: None,
+            in_app: true,
+        },
+        Duration::from_secs(5),
+        Some(flow),
+    )
+    .await;
+    assert!(
+        matches!(recv.try_recv(), Ok(ServerMessage::AccountLoginStarted { user_code:Some(code), needs_code:false,.. }) if code.expose()=="ABCD-EFGH")
+    );
+    assert!(matches!(reply, ServerMessage::AccountsRefused { .. }));
+    assert!(test.store.accounts().unwrap().is_empty());
 }

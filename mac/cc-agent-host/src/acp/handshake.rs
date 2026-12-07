@@ -158,14 +158,19 @@ pub(super) fn build_spawn_command(
             .map(std::path::PathBuf::from)
             .ok_or("Choose a Copilot account before starting.")?;
         let root = protocol::root_dir().join("accounts/copilot");
-        let slot = dir
-            .file_name()
+        dir.file_name()
             .and_then(|s| s.to_str())
             .filter(|s| dir.parent() == Some(root.as_path()) && protocol::uid::is_well_formed(s))
             .ok_or("Invalid Copilot account directory.")?;
-        let token =
-            protocol::copilot::token(slot).map_err(|_| "Sign in to this Copilot account again.")?;
-        cmd.env("COPILOT_GITHUB_TOKEN", token.expose());
+        protocol::fsperm::private_json(&dir.join("config.json"))
+            .ok()
+            .filter(|v| protocol::acp::providers::copilot::selected_login(v).is_some())
+            .ok_or("Sign in to this Copilot account again.")?;
+        for name in spec.account_outranking {
+            cmd.env_remove(name);
+        }
+        cmd.env("COPILOT_DISABLE_KEYTAR", "1")
+            .env("GH_CONFIG_DIR", dir.join("gh"));
     }
     Ok(cmd)
 }

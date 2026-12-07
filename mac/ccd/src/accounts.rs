@@ -17,6 +17,7 @@
 //! the person's. Codex's documentation (learn.chatgpt.com/docs/auth) names no environment credential that outranks its
 //! home's login, so a Codex account drops nothing.
 
+use protocol::fsperm::private_json;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::unix::fs::DirBuilderExt;
@@ -309,6 +310,12 @@ impl AccountEnv {
             argv.extend([OsString::from("-u"), OsString::from(name)]);
         }
         argv.push(setting);
+        if self.variable == "COPILOT_HOME" {
+            argv.push("COPILOT_DISABLE_KEYTAR=1".into());
+            let mut gh = OsString::from("GH_CONFIG_DIR=");
+            gh.push(self.folder.join("gh"));
+            argv.push(gh);
+        }
         if self.variable == "GEMINI_HOME" {
             argv.push("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1".into());
             argv.push("SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0".into());
@@ -1021,22 +1028,6 @@ pub(crate) async fn with_signed_in(
     reply
 }
 
-/// Read the file the provider wrote in this slot. Opening the descriptor without following
-/// links also covers a credential replaced during sign-in.
-fn private_json(path: &Path) -> std::io::Result<serde_json::Value> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.nlink() != 1 {
-        return Err(std::io::ErrorKind::InvalidData.into());
-    }
-    serde_json::from_reader(file)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-}
-
 /// What a registry provider's account says of its sign-in, as its spec reads it (`account_status`): a file in its home
 /// that holds more than an empty `{}`, or its own command's answer, run in its home with its program at `program`;
 /// None when it is not read, or its command did not answer within [`FACTS_WAIT`].
@@ -1048,9 +1039,6 @@ async fn provider_signed_in(
 ) -> Option<bool> {
     use protocol::acp::spec::AccountStatus;
     match spec.account_status {
-        AccountStatus::Unread if spec.provider == protocol::acp::AcpProvider::Copilot => {
-            Some(protocol::copilot::token(home.row_and_slot().1).is_ok())
-        }
         AccountStatus::Unread if spec.provider == protocol::acp::AcpProvider::Antigravity => {
             crate::start_session::agy_offer(
                 &crate::start_session::KnownAgents::default(),
@@ -1314,10 +1302,6 @@ async fn logout_home(
     home: &AccountEnv,
 ) -> anyhow::Result<()> {
     use anyhow::{anyhow, ensure, Context};
-    if agent == "copilot" {
-        return protocol::copilot::remove(home.row_and_slot().1)
-            .context("CodeConnect could not remove the Copilot token.");
-    }
     let program = agents.path(agent).filter(|path| path.is_file());
     let files = match agent {
         "codex" if program.is_none() => Some(&["auth.json"][..]),

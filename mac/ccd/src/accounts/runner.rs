@@ -142,6 +142,29 @@ pub(super) fn login_args(
     })
 }
 
+fn prepare_copilot(slot: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = slot.join("settings.json");
+    let mut settings = match super::private_json(&path) {
+        Ok(v) => v,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(e) => return Err(e.into()),
+    };
+    settings
+        .as_object_mut()
+        .context("Invalid Copilot settings.")?
+        .insert("storeTokenPlaintext".into(), true.into());
+    let temp = slot.join(protocol::uid::new()?);
+    let file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&temp)?;
+    serde_json::to_writer(file, &settings)?;
+    std::fs::rename(temp, path)?;
+    Ok(())
+}
+
 impl BrowserLogin {
     pub async fn start(
         env: &std::collections::HashMap<OsString, OsString>,
@@ -153,6 +176,9 @@ impl BrowserLogin {
     ) -> Result<(Self, tokio::process::Child)> {
         let agent = row.agent.as_str();
         let args = login_args(agent, method, on_mac)?;
+        if agent == "copilot" {
+            prepare_copilot(home.folder())?;
+        }
         // Set BROWSER after the login shell's environment. echo hands its URL to the same output reader.
         let mut argv = vec![OsStr::new("/usr/bin/env")];
         if agent == "antigravity" {
@@ -170,7 +196,7 @@ impl BrowserLogin {
         home.prepare_claude(env).await?;
         let mut command = crate::start_session::login_shell_command(env, Some(home), &argv);
         command.current_dir(home.folder()).kill_on_drop(true);
-        let (output, input, child) = if agent == "qwen-code" {
+        let (output, input, child) = if matches!(agent, "qwen-code" | "copilot") {
             let (master, slave) = crate::terminal::open_terminal(240, 40)?;
             let input = master.try_clone()?;
             command.env("TERM", "xterm-256color");
@@ -237,7 +263,7 @@ impl BrowserLogin {
                     }
                 }, if !eof => {
                     let n = match read {
-                        Err(e) if e.raw_os_error() == Some(libc::EIO) && self.agent == "qwen-code" => 0,
+                        Err(e) if e.raw_os_error() == Some(libc::EIO) && matches!(self.agent.as_str(), "qwen-code" | "copilot") => 0,
                         other => other?,
                     };
                     if n == 0 { eof = true; continue; }
@@ -383,11 +409,19 @@ fn handoff(agent: &str, text: &str) -> Option<(String, Option<String>, bool)> {
             {
                 true
             }
+            ("copilot", "github.com") if path == "/login/device" && uri.query().is_none() => true,
             ("qwen-code", "chat.qwen.ai") if path == "/authorize" => true,
             _ => continue,
         };
         let user_code = if device {
             let valid = |s: &str| {
+                if agent == "copilot" {
+                    return s.len() == 9
+                        && s.as_bytes()[4] == b'-'
+                        && s.bytes()
+                            .enumerate()
+                            .all(|(i, b)| i == 4 || b.is_ascii_uppercase() || b.is_ascii_digit());
+                }
                 (4..=32).contains(&s.len())
                     && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
             };
@@ -451,6 +485,39 @@ mod tests {
         let (_, code, paste) = handoff("codex", &format!("{partial}FGH\n")).unwrap();
         assert_eq!(code.as_deref(), Some("ABCD-EFGH"));
         assert!(!paste);
+    }
+
+    #[test]
+    fn copilot_login_preserves_slot_settings() {
+        let slot = std::env::temp_dir().join(protocol::uid::new().unwrap());
+        std::fs::create_dir(&slot).unwrap();
+        let path = slot.join("settings.json");
+        std::fs::write(&path, r#"{"theme":"dark","storeTokenPlaintext":false}"#).unwrap();
+        prepare_copilot(&slot).unwrap();
+        assert_eq!(
+            super::super::private_json(&path).unwrap(),
+            serde_json::json!({"theme":"dark","storeTokenPlaintext":true})
+        );
+        assert_eq!(protocol::fsperm::mode_of(&path).unwrap(), 0o600);
+        std::fs::remove_dir_all(slot).unwrap();
+    }
+
+    #[test]
+    fn copilot_device_handoff() {
+        let url = "https://github.com/login/device";
+        assert_eq!(
+            handoff(
+                "copilot",
+                &format!("First copy your one-time code: ABCD-EFGH\n{url}\n")
+            ),
+            Some((url.into(), Some("ABCD-EFGH".into()), false))
+        );
+        assert!(handoff("copilot", &format!("{url}\nABCD-EF\n")).is_none());
+        assert!(handoff(
+            "copilot",
+            "https://github.com/login/device/other ABCD-EFGH\n"
+        )
+        .is_none());
     }
 
     #[test]
