@@ -130,9 +130,12 @@ struct CCConfirmationScreen: View {
                     }
                 }
                 .accessibilityHidden(true)
-            card
-                .frame(maxWidth: 420)
-                .padding(.horizontal, CC.space.md)
+            ViewThatFits(in: .vertical) {
+                card.fixedSize(horizontal: false, vertical: true)
+                ScrollView { card.padding(.vertical, CC.space.sm) }
+            }
+            .frame(maxWidth: 420)
+            .padding(.horizontal, CC.space.md)
         }
     }
 

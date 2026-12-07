@@ -207,13 +207,30 @@ final class AccountSignInRenderTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(70))
         window.layoutIfNeeded()
         let bounds = CGRect(origin: .zero, size: size)
-        let image = UIGraphicsImageRenderer(bounds: bounds).image { _ in
-            XCTAssertTrue(host.view.drawHierarchy(in: bounds, afterScreenUpdates: true))
+        func attach(_ name: String) throws {
+            let image = UIGraphicsImageRenderer(bounds: bounds).image { _ in
+                XCTAssertTrue(host.view.drawHierarchy(in: bounds, afterScreenUpdates: true))
+            }
+            let shot = XCTAttachment(data: try XCTUnwrap(image.pngData()), uniformTypeIdentifier: "public.png")
+            shot.name = "iphone-\(name)"
+            shot.lifetime = .keepAlways
+            add(shot)
         }
-        let shot = XCTAttachment(data: try XCTUnwrap(image.pngData()), uniformTypeIdentifier: "public.png")
-        shot.name = "iphone-\(name)"
-        shot.lifetime = .keepAlways
-        add(shot)
+        try attach(name)
+        if enlarged && narrow && state == "reconnect-refused" {
+            func overflowingScroll(in view: UIView) -> UIScrollView? {
+                if let scroll = view as? UIScrollView, scroll.contentSize.height > scroll.bounds.height + 1 {
+                    return scroll
+                }
+                return view.subviews.lazy.compactMap { overflowingScroll(in: $0) }.first
+            }
+            let scroll = try XCTUnwrap(overflowingScroll(in: host.view), "The acknowledgement must remain reachable at AX5.")
+            let bottom = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
+            scroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+            window.layoutIfNeeded()
+            XCTAssertEqual(scroll.contentOffset.y, bottom, accuracy: 1)
+            try attach("scrolled-" + name)
+        }
         #endif
     }
 }
