@@ -554,6 +554,10 @@ fn field<'a>(value: &'a serde_json::Value, name: &str) -> Option<&'a str> {
 
 async fn qwen_identity(home: &AccountEnv) -> Option<(String, String)> {
     let value = private_json(&home.folder().join("subscription_credentials.json")).ok()?;
+    // The subscription client matches its fixed issuer and client ID before using a saved grant.
+    if value["baseUrl"] != "https://auth.qwen.ai" || value["clientId"] != "qwen-code-cli" {
+        return None;
+    }
     let token = field(&value["tokens"], "access_token")?.into();
     let user = bearer_user("https://auth.qwen.ai/api/oauth/userinfo", &token)
         .await
@@ -572,32 +576,13 @@ async fn bearer_user(
     url: &'static str,
     token: &protocol::secret::Redacted,
 ) -> Result<serde_json::Value> {
-    use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
     let value = token.expose();
     ensure!(
         !value.is_empty() && value.len() <= 16384 && value.bytes().all(|b| b.is_ascii_graphic()),
         "Invalid sign-in token."
     );
-    let mut command = tokio::process::Command::new("/usr/bin/curl");
-    command
-        .env_clear()
-        .args([
-            "--disable",
-            "--silent",
-            "--fail",
-            "--max-time",
-            "10",
-            "--proto",
-            "=https",
-            "--header",
-            "@-",
-            url,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+    let mut command = bearer_command(url);
     let mut child = crate::spawn::spawn(&mut command)?;
     let mut input = child
         .stdin
@@ -613,4 +598,37 @@ async fn bearer_user(
         "The provider declined the sign-in."
     );
     Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+fn bearer_command(url: &'static str) -> tokio::process::Command {
+    use std::process::Stdio;
+    let mut command = tokio::process::Command::new("/usr/bin/curl");
+    command
+        .env_clear()
+        .args([
+            "--disable",
+            "--silent",
+            "--fail",
+            "--max-time",
+            "10",
+            "--proto",
+            "=https",
+            "--header",
+            "@-",
+            "--header",
+            "Accept: application/json",
+            url,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    command
+}
+
+#[test]
+fn qwen_subscription_userinfo_requests_json() {
+    let command = bearer_command("https://auth.qwen.ai/api/oauth/userinfo");
+    let args: Vec<_> = command.as_std().get_args().collect();
+    assert!(args.windows(2).any(|a| a == ["--header", "Accept: application/json"]));
 }
