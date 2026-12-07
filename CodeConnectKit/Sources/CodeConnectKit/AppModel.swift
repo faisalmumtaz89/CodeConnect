@@ -1317,7 +1317,7 @@ public final class AppModel {
                 // Older daemons timestamp successful reads only. A live meter update keeps that timestamp.
                 accountsRefreshDue = .now + .seconds(60)
             }
-            guard accountBook != oldValue else { return }
+            guard accountBook?.accounts != oldValue?.accounts else { return }
             for state in states.values { state.accountNamesChanged() }
         }
     }
@@ -1383,7 +1383,7 @@ public final class AppModel {
             if let fixture = fixtureAccountBook {
                 accountBook = fixture
                 // `-CC_ACCOUNTS_PROBLEM <words>`: the page as it stands after the computer refused a change.
-                accountsProblem = UserDefaults.standard.string(forKey: "CC_ACCOUNTS_PROBLEM")
+                if !quietly { accountsProblem = UserDefaults.standard.string(forKey: "CC_ACCOUNTS_PROBLEM") }
                 return
             }
         #endif

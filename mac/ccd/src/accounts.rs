@@ -588,8 +588,20 @@ pub(crate) fn checks_usage(agent: &AgentKind) -> bool {
 
 struct CachedFacts {
     facts: Option<protocol::ws::AccountFacts>,
+    identity_confirmed: bool,
     measured: std::time::Instant,
     attempted: std::time::Instant,
+}
+
+impl CachedFacts {
+    fn reported(&self) -> Option<protocol::ws::AccountFacts> {
+        let mut facts = self.facts.clone()?;
+        if !self.identity_confirmed {
+            facts.provider_id = None;
+            facts.email = None;
+        }
+        Some(facts)
+    }
 }
 
 /// Cached readings keyed by account ID.
@@ -632,9 +644,9 @@ impl Facts {
             .collect()
     }
 
-    /// The read of `key` is over: what it found, if anything, is kept.
+    /// The last reading, with identity only when the latest probe confirmed it.
     pub(crate) fn get(&self, key: &str) -> Option<protocol::ws::AccountFacts> {
-        self.known.lock().unwrap().get(key)?.facts.clone()
+        self.known.lock().unwrap().get(key)?.reported()
     }
 
     pub(crate) fn read(&self, key: &str, facts: Option<protocol::ws::AccountFacts>) {
@@ -662,12 +674,14 @@ impl Facts {
                             })
                         }) =>
                 {
+                    held.identity_confirmed = facts.is_some();
                     held.attempted = now
                 }
                 _ => {
                     known.insert(
                         key.to_owned(),
                         CachedFacts {
+                            identity_confirmed: facts.is_some(),
                             facts,
                             measured: now,
                             attempted: now,
@@ -745,10 +759,11 @@ impl Facts {
 
     /// What is held for `key`, its facts and its sign-in, goes (its sign-in changed, or it was removed).
     pub(crate) fn forget(&self, key: &str) {
+        let mut dropped = self.dropped.lock().unwrap();
         self.known.lock().unwrap().remove(key);
         self.signed.lock().unwrap().remove(key);
         if self.reading.lock().unwrap().contains(key) {
-            self.dropped.lock().unwrap().insert(key.to_string());
+            dropped.insert(key.to_string());
         }
     }
 
@@ -801,7 +816,7 @@ impl Facts {
             }
             account.facts_pending =
                 checks_usage(&account.agent) && !known.contains_key(&account.id);
-            account.facts = known.get(&account.id).and_then(|r| r.facts.clone());
+            account.facts = known.get(&account.id).and_then(CachedFacts::reported);
         }
         let mut people: HashMap<String, String> = HashMap::new();
         for row in accounts.iter_mut().filter(|r| r.agent == AgentKind::Claude) {
@@ -935,7 +950,7 @@ pub(crate) async fn read_claude_usage(
         _ => None,
     };
     check_usage_reply("claude", account.id(), output.status, problem);
-    reading.ok()
+    output.status.success().then(|| reading.ok()).flatten()
 }
 
 fn claude_windows(
@@ -1051,7 +1066,7 @@ pub(crate) async fn read_facts(
         let windows = codex_windows(&limits["rateLimits"]);
         if let Some(store) = usage {
             if !limits["rateLimits"].is_object() {
-                failed("missing-field");
+                return Err("missing-field");
             }
             if let Err(err) =
                 store.codex_limit_read(Some(account.id()), &limits["rateLimits"], &windows)
@@ -2371,6 +2386,37 @@ pub(crate) mod tests {
         );
         let _ = std::fs::remove_dir_all(on_a.folder());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_usage_read_keeps_the_sample_but_cannot_verify_a_person() {
+        let cache = super::Facts::default();
+        let sample =
+            |person: &str, windows: Vec<protocol::ws::UsageWindow>| protocol::ws::AccountFacts {
+                provider_id: Some(person.into()),
+                email: Some(format!("{person}@example.test")),
+                plan: None,
+                limits_available: None,
+                windows,
+                read_at: person.into(),
+            };
+        let window = protocol::ws::UsageWindow {
+            used_percent: 40,
+            window_minutes: 300,
+            resets_at: 300,
+        };
+        cache.read("row", Some(sample("one", vec![window.clone()])));
+        cache.failed_read("row", None);
+        let held = cache.get("row").unwrap();
+        assert_eq!(held.windows.as_slice(), std::slice::from_ref(&window));
+        assert!(held.provider_id.is_none() && held.email.is_none());
+        assert_eq!(held.read_at, "one");
+        cache.failed_read("row", Some(sample("one", vec![])));
+        assert_eq!(cache.get("row").unwrap(), sample("one", vec![window]));
+        cache.failed_read("row", Some(sample("two", vec![])));
+        assert_eq!(cache.get("row").unwrap(), sample("two", vec![]));
+        cache.read("row", None);
+        assert!(cache.get("row").is_none());
     }
 
     #[test]
