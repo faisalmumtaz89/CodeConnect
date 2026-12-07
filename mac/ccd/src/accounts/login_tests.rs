@@ -1330,6 +1330,53 @@ exit 0
 }
 
 #[tokio::test]
+async fn a_failed_usage_read_logs_only_the_suffix_and_reason() {
+    const ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    if std::env::var_os("CC_TEST_USAGE_LOG").is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "accounts::login_tests::a_failed_usage_read_logs_only_the_suffix_and_reason",
+                "--nocapture",
+            ])
+            .env("CC_TEST_USAGE_LOG", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let log = String::from_utf8(out.stderr).unwrap();
+        let messages: Vec<_> = log
+            .lines()
+            .filter_map(|line| {
+                line.split_once("usage read failed ")
+                    .map(|(_, message)| message)
+            })
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                "provider=claude account=5FAV reason=exit-37",
+                "provider=claude account=5FAV reason=invalid-json"
+            ]
+        );
+        assert!(!log.contains(ID) && !log.contains("private-fixture"));
+        return;
+    }
+    let test = Login::new();
+    let home = AccountEnv::for_slot(&test.dir, "claude", ID, ID)
+        .unwrap()
+        .unwrap();
+    for (script, success) in [
+        ("echo private-fixture >&2; exit 37", false),
+        ("echo private-fixture", false),
+        (r#"echo '{"available":false,"windows":[]}'"#, true),
+    ] {
+        std::fs::write(&test.claude, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let read = read_claude_usage(&test.env, &home, &test.claude, &test.claude).await;
+        assert_eq!(read.is_some(), success);
+    }
+}
+
+#[tokio::test]
 async fn failed_login_logs_the_exit_code_once() {
     const NAME: &str = "accounts::login_tests::failed_login_logs_the_exit_code_once";
     if std::env::var_os("CC_TEST_LOGIN_EXIT").is_none() {

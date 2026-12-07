@@ -783,7 +783,7 @@ pub(crate) async fn read_claude_facts(
 }
 
 /// An authenticated reading, an explicit sign-out, or no trustworthy answer.
-async fn claude_login(
+pub(crate) async fn claude_login(
     environment: &HashMap<OsString, OsString>,
     account: &AccountEnv,
     claude: &Path,
@@ -818,6 +818,30 @@ async fn claude_login(
     }))
 }
 
+/// Only ccd's account ID suffix and fixed diagnostic categories belong in this log.
+pub(crate) fn log_usage_failure(provider: &str, id: &str, reason: impl std::fmt::Display) {
+    let suffix = if protocol::uid::is_well_formed(id) {
+        &id[id.len() - 4..]
+    } else {
+        "unknown"
+    };
+    crate::log_error!("usage read failed provider={provider} account={suffix} reason={reason}");
+}
+
+/// Report at most one error for a completed command; keep any figures its stdout supplied.
+pub(crate) fn check_usage_reply(
+    provider: &str,
+    id: &str,
+    status: std::process::ExitStatus,
+    problem: Option<&'static str>,
+) {
+    if !status.success() {
+        log_usage_failure(provider, id, login::Failure::Exit(status.code()));
+    } else if let Some(reason) = problem {
+        log_usage_failure(provider, id, reason);
+    }
+}
+
 /// What Claude Code at `claude` says of its plan's limits for the account in the folder `account` supplies, asked through the agent host's short `--usage` launch (cc-agent-host/src/usage.rs) with the account's variables:
 /// whether plan limits apply, its plan, and each plan-wide window it names (five hours, seven days). None when the
 /// host did not answer within [`FACTS_WAIT`].
@@ -839,10 +863,30 @@ pub(crate) async fn read_claude_usage(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    let output = crate::start_session::agent_output(command, FACTS_WAIT).await?;
-    // The host's one line, after whatever the user's shell printed as it started.
+    let output = crate::start_session::usage_output(command, FACTS_WAIT)
+        .await
+        .inspect_err(|reason| log_usage_failure("claude", account.id(), reason))
+        .ok()?;
+    // Only the last line is the host's; the shell may have written a banner.
     let text = String::from_utf8_lossy(&output.stdout);
-    let said: serde_json::Value = serde_json::from_str(text.lines().last()?).ok()?;
+    let reading = text
+        .lines()
+        .last()
+        .ok_or("empty-reply")
+        .and_then(|line| serde_json::from_str(line).map_err(|_| "invalid-json"))
+        .and_then(|value| claude_windows(&value).ok_or("missing-field"));
+    let problem = match &reading {
+        Err(reason) => Some(*reason),
+        Ok((true, _, windows)) if windows.is_empty() => Some("missing-window"),
+        _ => None,
+    };
+    check_usage_reply("claude", account.id(), output.status, problem);
+    reading.ok()
+}
+
+fn claude_windows(
+    said: &serde_json::Value,
+) -> Option<(bool, Option<String>, Vec<protocol::ws::UsageWindow>)> {
     let windows = said["windows"]
         .as_array()?
         .iter()
@@ -904,14 +948,28 @@ pub(crate) async fn read_facts(
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    let mut child = crate::spawn::spawn(&mut command).ok()?;
+    let failed = |reason: &'static str| {
+        if usage.is_some() {
+            log_usage_failure("codex", account.id(), reason);
+        }
+    };
+    let mut child = crate::spawn::spawn(&mut command)
+        .inspect_err(|_| failed("spawn"))
+        .ok()?;
     let asked = async {
-        let mut stdin = child.stdin.take()?;
-        stdin.write_all(initialize.as_bytes()).await.ok()?;
-        let mut lines = tokio::io::BufReader::new(child.stdout.take()?).lines();
+        let mut stdin = child.stdin.take().ok_or("pipe")?;
+        stdin
+            .write_all(initialize.as_bytes())
+            .await
+            .map_err(|_| "write")?;
+        let mut lines = tokio::io::BufReader::new(child.stdout.take().ok_or("pipe")?).lines();
         let (mut said_account, mut said_limits) = (None, None);
         while said_account.is_none() || (usage.is_some() && said_limits.is_none()) {
-            let line = lines.next_line().await.ok()??;
+            let line = lines
+                .next_line()
+                .await
+                .map_err(|_| "read")?
+                .ok_or("incomplete-reply")?;
             // What the user's shell prints as it starts is not the agent's.
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
                 continue;
@@ -919,29 +977,35 @@ pub(crate) async fn read_facts(
             // An answer is its result; a refusal or a null is no facts.
             if !value["result"].is_object() {
                 if value["id"] == 2 || (usage.is_some() && value["id"] == 3) {
-                    return None;
+                    return Err("provider-refused");
                 }
                 continue;
             }
             match value["id"].as_u64() {
-                Some(1) => stdin.write_all(asking.as_bytes()).await.ok()?,
+                Some(1) => stdin
+                    .write_all(asking.as_bytes())
+                    .await
+                    .map_err(|_| "write")?,
                 Some(2) => said_account = Some(value["result"].clone()),
                 Some(3) => said_limits = Some(value["result"].clone()),
                 _ => {}
             }
         }
         drop(stdin);
-        let account_read = said_account?;
+        let account_read = said_account.ok_or("missing-field")?;
         let limits = said_limits.unwrap_or_default();
         let windows = codex_windows(&limits["rateLimits"]);
         if let Some(store) = usage {
+            if !limits["rateLimits"].is_object() {
+                failed("missing-field");
+            }
             if let Err(err) =
                 store.codex_limit_read(Some(account.id()), &limits["rateLimits"], &windows)
             {
                 crate::log_error!("could not record Codex account exhaustion: {err:#}");
             }
         }
-        Some(protocol::ws::AccountFacts {
+        Ok(protocol::ws::AccountFacts {
             provider_id: None,
             limits_available: None,
             email: account_read["account"]["email"]
@@ -954,7 +1018,11 @@ pub(crate) async fn read_facts(
             read_at: protocol::time::now_rfc3339(),
         })
     };
-    let facts = tokio::time::timeout(FACTS_WAIT, asked).await.ok().flatten();
+    let facts = tokio::time::timeout(FACTS_WAIT, asked)
+        .await
+        .unwrap_or(Err("timeout"))
+        .inspect_err(|reason| failed(reason))
+        .ok();
     // A signed-in app-server keeps running: it is ended, with what it started, answered or not.
     crate::start_session::end_agent(&mut child).await;
     facts

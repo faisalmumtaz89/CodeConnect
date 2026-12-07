@@ -355,6 +355,7 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                     }
                 };
                 let Ok(Some(home)) = crate::accounts::AccountEnv::for_account(root, account) else {
+                    crate::accounts::log_usage_failure(agent.as_str(), key, "account-home");
                     daemon.account_facts.read(key, None);
                     return;
                 };
@@ -363,10 +364,25 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                         Some(agy) => agy_offer(&daemon.agents, environment, agy, Some(&home)).await,
                         None => None,
                     };
+                    if offer.is_none() {
+                        let reason = if agy.is_none() {
+                            "provider-unavailable"
+                        } else {
+                            "auth-status"
+                        };
+                        crate::accounts::log_usage_failure("antigravity", key, reason);
+                    }
                     let mut facts = offer.as_ref().and_then(agy_account_facts);
                     if let (Some(facts), Some(agy)) = (facts.as_mut(), agy) {
-                        if let Ok(dir) = crate::accounts::agy_print_home(home.folder()) {
-                            facts.windows = agy_usage(environment, agy, &dir, &home).await;
+                        match crate::accounts::agy_print_home(home.folder()) {
+                            Ok(dir) => {
+                                facts.windows = agy_usage(environment, agy, &dir, &home).await
+                            }
+                            Err(_) => crate::accounts::log_usage_failure(
+                                "antigravity",
+                                key,
+                                "account-home",
+                            ),
                         }
                         record_usage(&facts.windows);
                     }
@@ -379,8 +395,11 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                             .await
                     }
                     (AgentKind::Claude, _, Some(claude)) => {
-                        let facts =
-                            crate::accounts::read_claude_facts(environment, &home, claude).await;
+                        let facts = crate::accounts::claude_login(environment, &home, claude).await;
+                        if facts.is_none() {
+                            crate::accounts::log_usage_failure("claude", key, "auth-status");
+                        }
+                        let facts = facts.flatten();
                         // Its plan's limits, through the host, for a signed-in account only.
                         match (facts, crate::claude_host::host_binary(&daemon.config)) {
                             (Some(mut facts), Ok(host)) => {
@@ -400,10 +419,25 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                                 }
                                 Some(facts)
                             }
-                            (facts, _) => facts,
+                            (Some(facts), Err(_)) => {
+                                crate::accounts::log_usage_failure(
+                                    "claude",
+                                    key,
+                                    "host-unavailable",
+                                );
+                                Some(facts)
+                            }
+                            (None, _) => None,
                         }
                     }
-                    _ => None,
+                    _ => {
+                        crate::accounts::log_usage_failure(
+                            agent.as_str(),
+                            key,
+                            "provider-unavailable",
+                        );
+                        None
+                    }
                 };
                 if let Some(facts) = &facts {
                     crate::accounts::bind_verified(&daemon.store, account, &home, facts);
@@ -2837,10 +2871,22 @@ pub(crate) async fn agy_usage(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    agent_output(command, AGY_USAGE_WAIT)
+    let output = usage_output(command, AGY_USAGE_WAIT)
         .await
-        .map(|out| agy_usage_windows(&String::from_utf8_lossy(&out.stdout)))
-        .unwrap_or_default()
+        .inspect_err(|reason| {
+            crate::accounts::log_usage_failure("antigravity", account.id(), reason)
+        });
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    let windows = agy_usage_windows(&String::from_utf8_lossy(&output.stdout));
+    crate::accounts::check_usage_reply(
+        "antigravity",
+        account.id(),
+        output.status,
+        windows.is_empty().then_some("missing-window"),
+    );
+    windows
 }
 
 /// `/usage`'s records, one window a line, tab-separated as agy 1.5.15 prints them: its group of models, its window
@@ -3344,9 +3390,25 @@ pub(crate) async fn agent_output(
 /// The agent process `child` ([`agent_command`]) run to its end within `wait`, with what it printed; past `wait`, its
 /// group is ended and there is none.
 pub(crate) async fn child_output(
-    mut child: tokio::process::Child,
+    child: tokio::process::Child,
     wait: std::time::Duration,
 ) -> Option<std::process::Output> {
+    collect_output(child, wait).await.ok()
+}
+
+/// Usage probes need to distinguish a timeout from a provider that exited or could not start.
+pub(crate) async fn usage_output(
+    mut command: tokio::process::Command,
+    wait: std::time::Duration,
+) -> Result<std::process::Output, &'static str> {
+    let child = crate::spawn::spawn(&mut command).map_err(|_| "spawn")?;
+    collect_output(child, wait).await
+}
+
+async fn collect_output(
+    mut child: tokio::process::Child,
+    wait: std::time::Duration,
+) -> Result<std::process::Output, &'static str> {
     async fn all<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>) -> Vec<u8> {
         let mut bytes = Vec::new();
         if let Some(mut pipe) = pipe {
@@ -3357,8 +3419,8 @@ pub(crate) async fn child_output(
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let ran = tokio::time::timeout(wait, async {
         let (stdout, stderr) = tokio::join!(all(stdout), all(stderr));
-        let status = child.wait().await.ok()?;
-        Some(std::process::Output {
+        let status = child.wait().await.map_err(|_| "wait")?;
+        Ok(std::process::Output {
             status,
             stdout,
             stderr,
@@ -3369,7 +3431,7 @@ pub(crate) async fn child_output(
         Ok(output) => output,
         Err(_) => {
             end_agent(&mut child).await;
-            None
+            Err("timeout")
         }
     }
 }
