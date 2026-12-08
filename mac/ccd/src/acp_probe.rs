@@ -394,6 +394,7 @@ async fn discovered_models(
         | ModelDiscoverySpec::AntigravityOffer
         | ModelDiscoverySpec::File { .. } => Vec::new(),
     };
+    let models = crate::accounts::account_models(spec, account, models);
     known.keep_listed(&agent, account, &version, models.clone());
     models
 }
@@ -1323,12 +1324,10 @@ echo "test-acp v1.2.5"
             r#"{"models":[{"selector":"anthropic/claude-fable-5","name":"Claude Fable 5","thinking":["low"]}]}"#,
         );
         let known = KnownAgents::default();
+        // An account offers its own subscription's models alone: a ChatGPT account, OpenAI's, not OpenCode's free ones.
         assert_eq!(
             offered(AcpProvider::OpenCode, &opencode, &env, tmp.path(), &known).await,
-            [
-                ("opencode/big-pickle".into(), "opencode/Big Pickle".into()),
-                ("openai/gpt-5.4".into(), "openai/GPT-5.4".into())
-            ]
+            [("openai/gpt-5.4".into(), "openai/GPT-5.4".into())]
         );
         assert_eq!(
             offered(AcpProvider::Omp, &omp, &env, tmp.path(), &known).await,
@@ -1358,16 +1357,41 @@ echo "test-acp v1.2.5"
             "opencode2",
             "opencode v2.4.6",
             "{}",
-            "opencode/big-pickle\nopenai/gpt-5.4\n",
+            "opencode/big-pickle\nopenai/gpt-5.4\nopencode-go/kimi-k2\n",
         );
         let models = offered(AcpProvider::OpenCode, &opencode2, &env, tmp.path(), &known).await;
         assert_eq!(lines_of(&opencode2, "args"), ["models --standalone"]);
+        assert_eq!(models, [("openai/gpt-5.4".into(), "openai/gpt-5.4".into())]);
+        // An OpenCode account offers OpenCode's models and OpenCode Go's.
+        let id = protocol::uid::new().unwrap();
+        let account = crate::accounts::AccountEnv::for_slot(tmp.path(), "opencode", &id, &id)
+            .unwrap()
+            .unwrap();
+        std::fs::create_dir_all(account.folder().join("opencode")).unwrap();
+        std::fs::write(
+            account.folder().join("opencode/auth.json"),
+            r#"{"opencode":{"type":"oauth","access":"a"}}"#,
+        )
+        .unwrap();
+        let path = opencode2.display().to_string();
+        let offer = probe_availability(
+            AcpProvider::OpenCode,
+            &known,
+            &env,
+            Some(&account),
+            Some(&path),
+            None,
+            None,
+            true,
+        )
+        .await;
         assert_eq!(
-            models,
-            [
-                ("opencode/big-pickle".into(), "opencode/big-pickle".into()),
-                ("openai/gpt-5.4".into(), "openai/gpt-5.4".into())
-            ]
+            offer
+                .models
+                .into_iter()
+                .map(|model| model.value)
+                .collect::<Vec<_>>(),
+            ["opencode/big-pickle", "opencode-go/kimi-k2"]
         );
     }
 
