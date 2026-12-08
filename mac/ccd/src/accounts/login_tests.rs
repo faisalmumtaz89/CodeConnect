@@ -1525,3 +1525,140 @@ async fn stale_claude_profile_lock_recovers_while_fresh_lock_fails_safe() {
         "local"
     );
 }
+
+#[tokio::test]
+async fn qwen_reconnect_finishes_when_the_chat_editor_omits_the_shortcuts_hint() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let original = test.store.add_account("qwen-code", "Personal").unwrap();
+    test.store
+        .bind_account(&original, "qwen-person", "qwen@example.test")
+        .unwrap();
+    let old_home = AccountEnv::for_account(&protocol::root_dir(), &original)
+        .unwrap()
+        .unwrap();
+    std::fs::write(
+        old_home.folder().join("subscription_credentials.json"),
+        r#"{"revision":"expired","baseUrl":"https://auth.qwen.ai","clientId":"qwen-code-cli"}"#,
+    )
+    .unwrap();
+    let qwen = test.dir.join("qwen");
+    std::fs::write(
+        &qwen,
+        r#"#!/bin/sh
+set -eu
+if [ "${1:-}" = serve ]; then
+    exec /usr/bin/python3 - "$@" <<'PY'
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+assert sys.argv[1:] == ['serve', '--hostname', '127.0.0.1', '--port', '0', '--require-auth', '--no-open', '--no-local-control']
+class Profile(BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_POST(self):
+        assert self.path == '/auth/subscription/userinfo'
+        assert self.headers['Authorization'] == 'Bearer ' + os.environ['QWEN_SERVER_TOKEN']
+        assert json.loads(self.rfile.read(int(self.headers['Content-Length']))) == {}
+        body = json.dumps({'sub': 'qwen-person', 'name': 'Test', 'email': 'qwen@example.test', 'member_type': 'plus'}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+server = HTTPServer(('127.0.0.1', 0), Profile)
+print('qwen serve listening on http://127.0.0.1:%d (mode=local)' % server.server_port, flush=True)
+server.serve_forever()
+PY
+fi
+[ $# -eq 0 ] && [ -t 0 ] && [ -t 1 ] || exit 2
+stty -echo
+printf 'Connect a Provider\r\nQwen Account with Subscription\r\n'
+IFS= read -r _
+printf 'https://chat.qwen.ai/authorize?user_code=ABCD-EFGH&client=cli&entry=qwen_code&paywallScene=cli\r\n'
+sleep 0.05
+umask 077
+printf '%s' '{"revision":"rev-1","baseUrl":"https://auth.qwen.ai","clientId":"qwen-code-cli","tokens":{"access_token":"fixture-access","refresh_token":"fixture-refresh","token_type":"Bearer","scope":"model:invoke profile:read","expires_in":3600,"expiresAt":1999999999000}}' > "$QWEN_HOME/subscription_credentials.json"
+stty echo
+printf '✓ Signed in successfully · qwen@example.test\r\n> Type your request, or /usage\r\nAuto mode (shift + tab to cycle)\r\n'
+IFS= read -r cmd
+[ "$(printf '%s' "$cmd" | tr -d '\r')" = "/quit" ]
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&qwen, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let programs = [(protocol::acp::AcpProvider::QwenCode, qwen)];
+    let agents = Agents {
+        acp: &programs,
+        ..Agents::default()
+    };
+    let before = with_signed_in(
+        &test.store.accounts().unwrap(),
+        &test.env,
+        agents,
+        listing(&test.store, None),
+    )
+    .await;
+    assert!(matches!(
+        before,
+        ServerMessage::Accounts { ref accounts, .. }
+            if accounts.iter().any(|a| a.id == original.id && a.signed_in == Some(false))
+    ));
+    let (send, mut recv) = tokio::sync::mpsc::unbounded_channel();
+    let (_input, flow) = LoginInput::new("qwen-reconnect".into(), send, true);
+    let reply = staged_login(
+        &test.store,
+        &test.signs,
+        &test.env,
+        agents,
+        ClientMessage::SignInAccount {
+            request_id: "qwen-reconnect".into(),
+            account_id: original.id.clone(),
+            method: None,
+            in_app: true,
+        },
+        Duration::from_secs(5),
+        Some(flow),
+    )
+    .await;
+    let started = recv.try_recv().expect("browser handoff frame");
+    let current = test.store.accounts().unwrap().pop().unwrap();
+    let after = with_signed_in(
+        std::slice::from_ref(&current),
+        &test.env,
+        agents,
+        listing(&test.store, None),
+    )
+    .await;
+    for row in [&original, &current] {
+        let dir = AccountEnv::for_account(&protocol::root_dir(), row)
+            .unwrap()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir.folder());
+    }
+    assert!(
+        matches!(
+            reply,
+            ServerMessage::Accounts {
+                signed_in_account_id: Some(ref id),
+                ..
+            } if id == &original.id
+        ),
+        "sign-in did not complete: {reply:?}"
+    );
+    assert!(
+        matches!(
+            started,
+            ServerMessage::AccountLoginStarted {
+                ref user_code,
+                needs_code: false,
+                ref hint,
+                ..
+            } if user_code.is_none() && hint == "Finish signing in on the provider’s website."
+        ),
+        "unexpected handoff prompt: {started:?}"
+    );
+    assert!(matches!(
+        after,
+        ServerMessage::Accounts { ref accounts, .. }
+            if accounts.iter().any(|a| a.id == original.id && a.signed_in == Some(true))
+    ));
+}

@@ -280,7 +280,7 @@ impl BrowserLogin {
                     if !exited && self.agent == "qwen-code" && link.is_some() {
                         // After exchanging the grant Qwen opens its chat editor. Sending /quit while
                         // the OAuth dialog is still mounted loses the keystrokes.
-                        if !quit_typed && text.contains("Signed in successfully") && text.contains("for shortcuts") {
+                        if !quit_typed && text.contains("Signed in successfully") {
                             self.write(b"/quit").await?;
                             quit_typed = true;
                             output.clear();
