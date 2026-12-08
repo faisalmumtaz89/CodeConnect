@@ -4,9 +4,7 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::acp::common::{
-    content_text, parse_strict_i64, retain_content_excluding_text, used_percent,
-};
+use crate::acp::common::{content_text, parse_strict_i64, retain_content_excluding_text};
 use crate::acp::elicit::project_permission_question;
 use crate::acp::spec::{
     AccountStatus, AccountUsage, AcpCapabilities, AcpHooks, AcpSpec, ModelDiscoverySpec,
@@ -14,7 +12,6 @@ use crate::acp::spec::{
 };
 use crate::acp::AcpProvider;
 use crate::risk::is_read_only_tool_name;
-use crate::ws::UsageWindow;
 
 pub const SPEC: AcpSpec = AcpSpec {
     wire_name: "hermes",
@@ -90,37 +87,17 @@ fn signed_in(output: &str) -> bool {
         .any(|line| line.trim_end().ends_with("credentials):"))
 }
 
-/// The Nous Portal's account: the plan's tier (`paid_service_access.subscription_tier`, a number) and, on a
-/// usage-window plan, its allowances (`usage_window.gauges`): each that stops every paid model (`scope` `all`) and
-/// names its length (`five_hour`, `day`, `week`) is a window, as basis points used (`used_bp`, of 10,000).
+/// The Nous Portal's account: the plan is its subscription's tier (`paid_service_access.subscription_tier`, a number).
+/// Its usage allowances (`usage_window`) are not read: none has been seen on an account.
 fn plan_usage(reply: &Value) -> Option<PlanUsage> {
-    let access = reply["paid_service_access"].as_object()?;
-    let plan = access
+    let plan = reply["paid_service_access"]
+        .as_object()?
         .get("subscription_tier")
         .and_then(Value::as_u64)
         .map(|tier| format!("Tier {tier}"));
-    let windows = reply["usage_window"]["gauges"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|gauge| {
-            let minutes = match gauge["id"].as_str()? {
-                "five_hour" => 5 * 60,
-                "day" => 24 * 60,
-                "week" => 7 * 24 * 60,
-                _ => return None,
-            };
-            let used_bp = gauge["used_bp"].as_u64().filter(|bp| *bp <= 10_000)?;
-            (gauge["scope"] == "all").then(|| UsageWindow {
-                used_percent: used_percent(used_bp as f64 / 100.0),
-                window_minutes: minutes,
-                resets_at: gauge["resets_at_ms"].as_i64().unwrap_or(0) / 1000,
-            })
-        })
-        .collect();
     Some(PlanUsage {
         plan,
-        windows,
+        windows: Vec::new(),
         limits_available: None,
     })
 }
@@ -404,10 +381,9 @@ mod tests {
     use super::*;
     use crate::host::ASK_USER_QUESTION;
 
-    /// The Portal's account: no tier and no `usage_window` on an unsubscribed account; on a usage-window plan, the
-    /// allowances that stop every paid model and name their length.
+    /// The Portal's account: no tier on an unsubscribed account, and the tier as the plan on a subscribed one.
     #[test]
-    fn usage_is_the_tier_and_the_plans_allowances() {
+    fn usage_is_the_subscription_tier() {
         let free = json!({"paid_service_access": {"subscription_tier": null, "has_active_subscription": false},
             "subscription": null});
         assert_eq!(
@@ -419,30 +395,10 @@ mod tests {
             })
         );
         let paid = json!({"paid_service_access": {"subscription_tier": 2},
-        "usage_window": {"gauges": [
-            {"id": "day", "scope": "all", "label": "Today", "used_bp": 4_250, "resets_at_ms": 1_797_000_000_000u64},
-            {"id": "week", "scope": "all", "used_bp": 10_000, "resets_at_ms": 1_797_500_000_000u64},
-            {"id": "top_tier", "scope": "top_tier", "used_bp": 9_000},
-            {"id": "other", "scope": "all", "used_bp": 100},
-            {"id": "five_hour", "scope": "all", "used_bp": 20_000}
-        ]}});
+            "usage_window": {"gauges": [{"id": "day", "scope": "all", "used_bp": 4_250}]}});
         let usage = plan_usage(&paid).unwrap();
         assert_eq!(usage.plan.as_deref(), Some("Tier 2"));
-        assert_eq!(
-            usage.windows,
-            [
-                UsageWindow {
-                    used_percent: 43,
-                    window_minutes: 1_440,
-                    resets_at: 1_797_000_000
-                },
-                UsageWindow {
-                    used_percent: 100,
-                    window_minutes: 10_080,
-                    resets_at: 1_797_500_000
-                }
-            ]
-        );
+        assert!(usage.windows.is_empty(), "its allowances are not read");
         assert_eq!(plan_usage(&json!({"user": {}})), None);
     }
 

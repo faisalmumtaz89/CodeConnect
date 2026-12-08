@@ -1209,7 +1209,7 @@ struct AccountInspector: View {
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Loading usage")
                     }.padding(Theme.size(18))
-                } else if !row.needsSignIn, let note = AccountSwitchWords.noUsageNote(for: agent, facts: row.facts) {
+                } else if !row.needsSignIn, let note = AccountSwitchWords.noUsageNote(for: agent) {
                     divider
                     Text(note).foregroundStyle(Theme.text3).padding(Theme.size(18))
                 }

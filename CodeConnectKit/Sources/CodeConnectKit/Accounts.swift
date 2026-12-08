@@ -263,12 +263,10 @@ public enum AccountSwitchWords {
     /// In a row's figures' place: its agent says the plan has no limits.
     public static let noPlanLimits = "No plan limits"
 
-    /// Where an account's usage would be: said when its agent reports none for it (a plan alone, or nothing at all).
-    /// Claude Code, Codex and Antigravity always report it, so no figures from them are a read that failed, not a
-    /// report of none.
-    public static func noUsageNote(for agent: StartAgent, facts: AccountFacts?) -> String? {
-        guard ![.claude, .codex, .antigravity].contains(agent) else { return nil }
-        if let facts, !facts.windows.isEmpty || facts.limitsAvailable != nil { return nil }
+    /// Where an account's usage would be: said for an agent that has no usage to report (a plan alone, or nothing).
+    /// For any other, no figures is a read in progress or one that failed, which says nothing.
+    public static func noUsageNote(for agent: StartAgent) -> String? {
+        guard [.opencode, .qwenCode, .grok, .hermes].contains(agent) else { return nil }
         return "Usage isn’t reported by \(agent.displayName)"
     }
 }

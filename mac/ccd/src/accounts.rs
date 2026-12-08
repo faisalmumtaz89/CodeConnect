@@ -682,10 +682,38 @@ pub(crate) struct Facts {
 /// How long what an account says of itself is shown without reading it again.
 pub(crate) const FACTS_FRESH: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// How long what a provider's endpoint said of an account is shown without asking it again.
+const ENDPOINT_FRESH: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// How long what `agent` said of an account's usage is shown without reading it again: a provider's endpoint is asked
+/// every five minutes, its own command and the rest each minute ([`FACTS_FRESH`]).
+pub(crate) fn usage_fresh(agent: &AgentKind) -> std::time::Duration {
+    match agent {
+        AgentKind::Acp(provider)
+            if matches!(
+                provider.spec().account_usage,
+                protocol::acp::spec::AccountUsage::Endpoint { .. }
+            ) =>
+        {
+            ENDPOINT_FRESH
+        }
+        _ => FACTS_FRESH,
+    }
+}
+
 /// How long one read of an account may take: an app-server started, two questions, ended.
 const FACTS_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 impl Facts {
+    /// Whether what is held for `key` was read, or tried, `fresh` ago or longer, or is not held.
+    pub(crate) fn older_than(&self, key: &str, fresh: std::time::Duration) -> bool {
+        self.known
+            .lock()
+            .unwrap()
+            .get(key)
+            .is_none_or(|r| r.attempted.elapsed() >= fresh)
+    }
+
     /// The keys among `keys` held for less than [`FACTS_FRESH`] are left; each other one not being read now is
     /// claimed for a read and returned.
     pub(crate) fn claim_stale(&self, keys: &[String]) -> Vec<String> {
@@ -1717,6 +1745,35 @@ pub(crate) mod tests {
             .await,
             Some(true)
         );
+    }
+
+    /// A provider's endpoint is asked every five minutes; its own command and the three agents read before, each
+    /// minute.
+    #[test]
+    fn a_providers_endpoint_is_asked_less_often_than_its_command() {
+        let minute = std::time::Duration::from_secs(60);
+        for (agent, fresh) in [
+            ("copilot", 5 * minute),
+            ("hermes", 5 * minute),
+            ("omp", minute),
+            ("grok", minute),
+            ("claude", minute),
+            ("codex", minute),
+            ("antigravity", minute),
+        ] {
+            assert_eq!(
+                super::usage_fresh(&AgentKind::from_str_lossy(agent)),
+                fresh,
+                "{agent}"
+            );
+        }
+        let facts = super::Facts::default();
+        assert!(facts.older_than("x", 5 * minute), "nothing held: read");
+        facts.read("x", None);
+        assert!(!facts.older_than("x", minute));
+        facts.age("x");
+        assert!(facts.older_than("x", minute));
+        assert!(!facts.older_than("x", 5 * minute));
     }
 
     #[test]

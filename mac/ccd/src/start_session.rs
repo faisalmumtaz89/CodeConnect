@@ -292,7 +292,15 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
             crate::accounts::checks_usage(&agent).then_some((row.id.clone(), agent, row))
         })
         .collect();
-    let keys: Vec<_> = wanted.iter().map(|(id, _, _)| id.clone()).collect();
+    let keys: Vec<_> = wanted
+        .iter()
+        .filter(|(id, agent, _)| {
+            daemon
+                .account_facts
+                .older_than(id, crate::accounts::usage_fresh(agent))
+        })
+        .map(|(id, _, _)| id.clone())
+        .collect();
     let claimed = daemon.account_facts.claim_stale(&keys);
     let signed = daemon.account_facts.signed_stale();
     if claimed.is_empty() && signed.is_none() && !daemon.store.has_slot_cleanup().unwrap_or(false) {
