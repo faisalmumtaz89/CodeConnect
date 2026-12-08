@@ -538,12 +538,12 @@ async fn verify_login(
                 .into();
             let profile = bearer_user(endpoint, &token).await?;
             if agent == "hermes" {
-                let user = &profile["user"];
-                field(user, "privy_did").zip(field(user, "email"))
+                nous_identity(token.expose(), &profile)
             } else {
-                field(&profile, "id").zip(field(&profile, "email"))
+                field(&profile, "id")
+                    .zip(field(&profile, "email"))
+                    .map(|(id, email)| (id.to_owned(), email.to_owned()))
             }
-            .map(|(id, email)| (id.to_owned(), email.to_owned()))
         }
         _ => command_identity,
     };
@@ -620,6 +620,21 @@ async fn copilot_identity(folder: &Path) -> Result<(String, String, String)> {
             .to_string()
     };
     Ok((name, id, email))
+}
+
+/// Nous names an account by its Privy id where it has one, else by the `sub` of the token that just
+/// passed the profile check. As for every provider, the email stays required.
+fn nous_identity(token: &str, profile: &serde_json::Value) -> Option<(String, String)> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let user = &profile["user"];
+    let id = match field(user, "privy_did") {
+        Some(privy_did) => privy_did.to_owned(),
+        None => {
+            let claims = URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
+            field(&serde_json::from_slice(&claims).ok()?, "sub")?.to_owned()
+        }
+    };
+    Some((id, field(user, "email")?.to_owned()))
 }
 
 fn valid_email(value: &str) -> bool {
@@ -753,5 +768,24 @@ fn identity_check_records_only_the_http_failure_class() {
     assert_eq!(
         failure_reason("identity_unavailable", &IdentityUnavailable.into()),
         "missing-field"
+    );
+}
+
+#[test]
+fn nous_names_an_account_by_its_privy_id_else_by_the_token_subject() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let token = |claims: &str| format!("h.{}.s", URL_SAFE_NO_PAD.encode(claims));
+    let signed = token(r#"{"sub":"nas_user:1"}"#);
+    let profile = |user: &str| serde_json::from_str(&format!(r#"{{"user":{user}}}"#)).unwrap();
+    let pair = |id: &str| Some((id.to_owned(), "a@b.test".to_owned()));
+    let both = profile(r#"{"privy_did":"did:privy:1","email":"a@b.test"}"#);
+    assert_eq!(nous_identity(&signed, &both), pair("did:privy:1"));
+    let native = profile(r#"{"privy_did":null,"email":"a@b.test"}"#);
+    assert_eq!(nous_identity(&signed, &native), pair("nas_user:1"));
+    assert_eq!(nous_identity(&token("{}"), &native), None);
+    assert_eq!(nous_identity("opaque", &native), None);
+    assert_eq!(
+        nous_identity(&signed, &profile(r#"{"privy_did":"did:privy:1"}"#)),
+        None
     );
 }
