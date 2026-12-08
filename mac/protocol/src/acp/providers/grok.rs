@@ -92,6 +92,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     model_discovery: ModelDiscoverySpec::Acp {
         args: &["agent", "--no-leader", "stdio"],
         open_session: false,
+        residue: &[],
     },
     config_ids: ConfigIdSpec {
         default_model_id: "model",

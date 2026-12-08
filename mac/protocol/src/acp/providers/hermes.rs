@@ -52,16 +52,17 @@ pub const SPEC: AcpSpec = AcpSpec {
         parse: plan_usage,
     },
     capabilities: AcpCapabilities {
-        keeps_every_session: true,
         reopen_moves_session: true,
         supports_accounts: true,
         ..AcpCapabilities::DEFAULT
     },
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
-    // Hermes lists no models but in a session; one opened and closed at once is in none of its histories.
+    // Hermes lists no models but in a session. One opened and closed at once leaves a row with no message in its
+    // database, which its own session list does not show (measured on 0.23.6).
     model_discovery: ModelDiscoverySpec::Acp {
         args: &["acp"],
         open_session: true,
+        residue: &[],
     },
     // `session` auto-approves edits for the whole session; exclude so Decision 214 fails closed.
     safe_modes: &["ask", "workspace_session"],

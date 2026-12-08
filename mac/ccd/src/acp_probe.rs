@@ -31,7 +31,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::start_session::{
     agent_command, agy_offer, end_agent, home_in, login_shell_path, missing,
-    not_installed_in_tests, path_hits, startable, this_computer, AcpChild, KnownAgents, Offer,
+    not_installed_in_tests, path_hits, startable, this_computer, AcpChild, KnownAgents,
     PROBE_TIMEOUT,
 };
 
@@ -324,8 +324,9 @@ const MAX_MODELS_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 /// Printed before a provider's model listing, as [`VERSION_SENTINEL`] is before its version.
 const MODELS_SENTINEL: &str = "__CC_ACP_MODELS_BEGIN__";
 
-/// The models `spec` lists on `account` as its [`ModelDiscoverySpec`] says, asked once for the binary and the account
-/// and kept ([`KnownAgents::keep`]) until either changes. An empty answer is not kept: it is asked again.
+/// The models `spec` lists on `account` as its [`ModelDiscoverySpec`] says: asked only of an account the provider says
+/// is signed in, and kept for the binary and the account ([`KnownAgents::listed`]), a list for hours and no list for
+/// a minute.
 async fn discovered_models(
     spec: &AcpSpec,
     known: &KnownAgents,
@@ -338,27 +339,38 @@ async fn discovered_models(
     };
     let agent = AgentKind::Acp(spec.provider);
     let version = binary_fingerprint(path, None);
-    if let Some(kept) = known.offered(&agent, Some(account), &version) {
-        return kept.models;
+    if let Some(kept) = known.listed(&agent, account, &version) {
+        return kept;
     }
+    let signed_in = crate::accounts::provider_signed_in(environment, account, Some(path), spec)
+        .await
+        == Some(true);
     let models = match spec.model_discovery {
+        _ if !signed_in => Vec::new(),
         ModelDiscoverySpec::Cli { args, parse } => {
             cli_models(spec, environment, path, account, args, parse).await
         }
-        ModelDiscoverySpec::Acp { args, open_session } => {
-            acp_models(spec, environment, path, account, args, open_session).await
+        ModelDiscoverySpec::Acp {
+            args,
+            open_session,
+            residue,
+        } => {
+            acp_models(
+                spec,
+                environment,
+                path,
+                account,
+                args,
+                open_session,
+                residue,
+            )
+            .await
         }
         ModelDiscoverySpec::LiveSessionOnly
         | ModelDiscoverySpec::AntigravityOffer
         | ModelDiscoverySpec::File { .. } => Vec::new(),
     };
-    if !models.is_empty() {
-        let offer = Offer {
-            models: models.clone(),
-            ..Offer::default()
-        };
-        known.keep(&agent, Some(account), &version, offer);
-    }
+    known.keep_listed(&agent, account, &version, models.clone());
     models
 }
 
@@ -436,12 +448,14 @@ async fn acp_models(
     account: &crate::accounts::AccountEnv,
     args: &[&str],
     open_session: bool,
+    residue: &[&str],
 ) -> Vec<AgentModel> {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
     let command = scrubbed_agent_command(spec, environment, Some(account), path, &args, None);
     let Some(mut child) = AcpChild::start(command, environment) else {
         return Vec::new();
     };
+    let mut opened_session = None;
     let asked = async {
         let initialized = child
             .call(
@@ -458,6 +472,7 @@ async fn acp_models(
                 )
                 .await?;
             if let Some(session) = reply["result"]["sessionId"].as_str() {
+                opened_session = Some(session.to_owned());
                 child
                     .call("session/close", serde_json::json!({"sessionId": session}))
                     .await?;
@@ -474,7 +489,30 @@ async fn acp_models(
         .ok()
         .flatten();
     child.end().await;
+    if let Some(session) = opened_session {
+        remove_residue(account.folder(), residue, &session);
+    }
     models.unwrap_or_default()
+}
+
+/// Remove what the session `session`, opened to list models, left in the account's home: each of `residue`, a path
+/// under it with `{session}` for the session's id. A session id that is not a plain name removes nothing.
+fn remove_residue(home: &Path, residue: &[&str], session: &str) {
+    if session.is_empty()
+        || !session
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return;
+    }
+    for pattern in residue {
+        let path = home.join(pattern.replace("{session}", session));
+        let _ = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+    }
 }
 
 /// Build an [`agent_command`] for `spec` with `spec.scrub_env` removed both from `environment`
@@ -1024,6 +1062,8 @@ echo "test-acp v1.2.5"
             name,
             &format!(
                 "case \"$*\" in *--version*) echo '{version}'; exit 0;; esac\n\
+                 [ \"$*\" = 'usage accounts --json' ] && {{ echo '{{\"accounts\":[{{}}]}}'; exit 0; }}\n\
+                 [ \"$*\" = 'auth list' ] && {{ echo '1 credentials'; exit 0; }}\n\
                  printf '%s\\n' \"$*\" >> \"$0.args\"\n\
                  printf '%s %s\\n' \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\" >> \"$0.home\"\n\
                  [ \"$1\" = models ] && {{ cat \"$0.listing\"; exit 0; }}\n\
@@ -1042,6 +1082,22 @@ echo "test-acp v1.2.5"
         std::fs::write(format!("{}.py", program.display()), script).unwrap();
         std::fs::write(format!("{}.listing", program.display()), listing).unwrap();
         program
+    }
+
+    /// What each provider's own status reads as a sign-in, in the account's home (Oh My Pi's is a command, which its
+    /// stand-in answers).
+    fn sign_in(account: &crate::accounts::AccountEnv, provider: AcpProvider) {
+        let file = match provider {
+            AcpProvider::Grok => Some(("auth.json", r#"{"https://auth.x.ai::c":{"key":"k"}}"#)),
+            AcpProvider::Copilot => Some((
+                "config.json",
+                r#"{"lastLoggedInUser":{"host":"https://github.com","login":"u"},"authTokens":{"https://github.com:u:github":{"token":"t"}}}"#,
+            )),
+            _ => None,
+        };
+        if let Some((name, text)) = file {
+            std::fs::write(account.folder().join(name), text).unwrap();
+        }
     }
 
     fn lines_of(program: &Path, extension: &str) -> Vec<String> {
@@ -1063,6 +1119,7 @@ echo "test-acp v1.2.5"
         let account = crate::accounts::AccountEnv::for_slot(root, provider.wire_name(), &id, &id)
             .unwrap()
             .unwrap();
+        sign_in(&account, provider);
         let path = program.display().to_string();
         let offer = probe_availability(
             provider,
@@ -1273,5 +1330,98 @@ echo "test-acp v1.2.5"
             ["models --json", "models --json"],
             "a sign-in asks again"
         );
+    }
+
+    /// A provider is asked only for an account it says is signed in, and what it lists is kept for the binary: a
+    /// different binary is asked again. No list is kept too, for a minute, so a provider that lists nothing is not
+    /// run at every list.
+    #[tokio::test]
+    async fn only_a_signed_in_account_is_asked_and_an_empty_answer_is_kept_briefly() {
+        let tmp = TestDir::new("signed-models");
+        let env = test_env(tmp.path());
+        let known = KnownAgents::default();
+        let copilot = provider_stand_in(
+            tmp.path(),
+            "copilot",
+            "Copilot CLI 1.0.121.",
+            "{'session/new': {'sessionId': 's1', 'configOptions': [{'id': 'model', 'category': 'model', 'options': [{'value': 'a', 'name': 'A'}]}]}}",
+            "",
+        );
+        let id = protocol::uid::new().unwrap();
+        let account = crate::accounts::AccountEnv::for_slot(tmp.path(), "copilot", &id, &id)
+            .unwrap()
+            .unwrap();
+        let path = copilot.display().to_string();
+        let ask = || {
+            probe_availability(
+                AcpProvider::Copilot,
+                &known,
+                &env,
+                Some(&account),
+                Some(&path),
+                None,
+                None,
+            )
+        };
+        assert!(ask().await.models.is_empty());
+        assert!(
+            lines_of(&copilot, "args").is_empty(),
+            "a signed-out account was asked"
+        );
+        sign_in(&account, AcpProvider::Copilot);
+        assert!(
+            ask().await.models.is_empty(),
+            "no list is kept for a minute"
+        );
+        known.forget(&AgentKind::Acp(AcpProvider::Copilot), Some(&id));
+        assert_eq!(ask().await.models.len(), 1);
+        assert_eq!(ask().await.models.len(), 1);
+        assert_eq!(lines_of(&copilot, "args").len(), 1, "a list is kept");
+        let mut grown = std::fs::read_to_string(&copilot).unwrap();
+        grown.push_str("# a newer Copilot\n");
+        std::fs::write(&copilot, grown).unwrap();
+        assert_eq!(ask().await.models.len(), 1);
+        assert_eq!(lines_of(&copilot, "args").len(), 2, "a new binary is asked");
+    }
+
+    /// What the session opened to list models left in the account's home is removed, and nothing else.
+    #[tokio::test]
+    async fn the_probes_session_leaves_nothing_behind() {
+        let tmp = TestDir::new("residue-models");
+        let env = test_env(tmp.path());
+        let copilot = provider_stand_in(
+            tmp.path(),
+            "copilot",
+            "Copilot CLI 1.0.121.",
+            "{'session/new': {'sessionId': 's1', 'configOptions': [{'id': 'model', 'category': 'model', 'options': [{'value': 'a', 'name': 'A'}]}]}}",
+            "",
+        );
+        let id = protocol::uid::new().unwrap();
+        let account = crate::accounts::AccountEnv::for_slot(tmp.path(), "copilot", &id, &id)
+            .unwrap()
+            .unwrap();
+        sign_in(&account, AcpProvider::Copilot);
+        let state = account.folder().join("session-state");
+        std::fs::create_dir_all(state.join("s1/checkpoints")).unwrap();
+        std::fs::create_dir_all(state.join("other")).unwrap();
+        std::fs::create_dir_all(state.join(".session-operation-locks")).unwrap();
+        std::fs::write(state.join(".session-operation-locks/s1.lock"), "").unwrap();
+        std::fs::write(state.join(".session-operation-locks/other.lock"), "").unwrap();
+        let path = copilot.display().to_string();
+        let offer = probe_availability(
+            AcpProvider::Copilot,
+            &KnownAgents::default(),
+            &env,
+            Some(&account),
+            Some(&path),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(offer.models.len(), 1);
+        assert!(!state.join("s1").exists());
+        assert!(!state.join(".session-operation-locks/s1.lock").exists());
+        assert!(state.join("other").exists());
+        assert!(state.join(".session-operation-locks/other.lock").exists());
     }
 }

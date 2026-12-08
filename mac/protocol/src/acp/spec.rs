@@ -157,9 +157,6 @@ pub struct AcpCapabilities {
     pub supports_mcp_bridge: bool,
     /// Whether `ccd` should ask the folder-trust question before starting in a new directory.
     pub asks_folder_trust: bool,
-    /// Whether the provider keeps every `session/new` permanently without `session/delete`
-    /// (forbids probing models via `session/new`).
-    pub keeps_every_session: bool,
     /// Whether reopening in another folder moves the session (requires `session/list` lookup first).
     pub reopen_moves_session: bool,
     /// Whether `-32003` (`session_busy`) prompt refusals should be retried with backoff (OMP).
@@ -181,7 +178,6 @@ impl AcpCapabilities {
         supports_additional_directories: false,
         supports_mcp_bridge: true,
         asks_folder_trust: true,
-        keeps_every_session: false,
         reopen_moves_session: false,
         retry_busy_prompts: false,
         has_account_facts: false,
@@ -269,10 +265,13 @@ pub enum ModelDiscoverySpec {
         parse: fn(&serde_json::Value) -> Vec<AgentModel>,
     },
     /// The provider started in ACP mode with `args`: `initialize`, then, when `open_session`, one `session/new`
-    /// closed at once. The models are read from its answers as a live session's are.
+    /// closed at once. The models are read from its answers as a live session's are. The session leaves a trace in
+    /// the account's home that the probe removes: each of `residue`, a path under it with `{session}` for the
+    /// session's id.
     Acp {
         args: &'static [&'static str],
         open_session: bool,
+        residue: &'static [&'static str],
     },
 }
 

@@ -46,6 +46,10 @@ const BRANCH_READS_AT_ONCE: usize = 8;
 /// How long the login shell and the launcher may take to say an agent is there.
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long the models an ACP provider listed at rest are kept, and how long that no model came is.
+const LISTED_FOR: Duration = Duration::from_secs(6 * 60 * 60);
+const NOT_LISTED_FOR: Duration = Duration::from_secs(60);
+
 /// Each ACP provider that keeps accounts by commands of its own (all but Antigravity, which signs in over ACP), with its
 /// program where a start would find it on this computer.
 fn account_programs(
@@ -737,8 +741,17 @@ pub struct KnownAgents {
     /// each agent's starts use.
     last: Mutex<Option<(Selections, Vec<AgentAvailability>)>>,
     offers: Mutex<HashMap<String, (String, Offer)>>,
+    /// The models an ACP provider listed at rest ([`crate::acp_probe`]), by the binary it listed them at and when.
+    listed: Mutex<HashMap<String, Listed>>,
     /// Parsed CLI versions keyed by `agent.as_str()`, validated against the binary `(path, size, mtime)` fingerprint.
     versions: Mutex<HashMap<String, (String, crate::acp_probe::ParsedVersion)>>,
+}
+
+/// What an ACP provider listed at rest: at which binary, when, and the models.
+struct Listed {
+    version: String,
+    when: std::time::Instant,
+    models: Vec<AgentModel>,
 }
 
 /// Each agent's account a check was made on, in [`all_agents`]' order; None when no account has been added.
@@ -794,8 +807,53 @@ impl KnownAgents {
     /// What `agent` offered on `account` (the selected account's id) is forgotten, so the next list asks it
     /// again: its sign-in has changed.
     pub(crate) fn forget(&self, agent: &AgentKind, account: Option<&str>) {
-        let mut offers = self.offers.lock().unwrap_or_else(|p| p.into_inner());
-        offers.remove(&account_key(agent, account));
+        let key = account_key(agent, account);
+        self.offers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&key);
+        self.listed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&key);
+    }
+
+    /// The models `agent` listed on `account` at `version`, while the answer is good: a list is kept
+    /// [`LISTED_FOR`], and none [`NOT_LISTED_FOR`], so a provider that lists nothing is not run at every list.
+    pub(crate) fn listed(
+        &self,
+        agent: &AgentKind,
+        account: &crate::accounts::AccountEnv,
+        version: &str,
+    ) -> Option<Vec<AgentModel>> {
+        let listed = self.listed.lock().unwrap_or_else(|p| p.into_inner());
+        let kept = listed.get(&offer_key(agent, Some(account)))?;
+        let good_for = if kept.models.is_empty() {
+            NOT_LISTED_FOR
+        } else {
+            LISTED_FOR
+        };
+        (kept.version == version && kept.when.elapsed() < good_for).then(|| kept.models.clone())
+    }
+
+    pub(crate) fn keep_listed(
+        &self,
+        agent: &AgentKind,
+        account: &crate::accounts::AccountEnv,
+        version: &str,
+        models: Vec<AgentModel>,
+    ) {
+        self.listed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                offer_key(agent, Some(account)),
+                Listed {
+                    version: version.to_string(),
+                    when: std::time::Instant::now(),
+                    models,
+                },
+            );
     }
 
     pub(crate) fn keep(

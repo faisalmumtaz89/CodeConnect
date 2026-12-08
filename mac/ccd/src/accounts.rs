@@ -1237,7 +1237,7 @@ pub(crate) async fn with_signed_in(
 /// What a registry provider's account says of its sign-in, as its spec reads it (`account_status`): a file in its home
 /// that holds more than an empty `{}`, or its own command's answer, run in its home with its program at `program`;
 /// None when it is not read, or its command did not answer within [`FACTS_WAIT`].
-async fn provider_signed_in(
+pub(crate) async fn provider_signed_in(
     environment: &HashMap<OsString, OsString>,
     home: &AccountEnv,
     program: Option<&Path>,

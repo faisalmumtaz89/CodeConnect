@@ -41,14 +41,18 @@ pub const SPEC: AcpSpec = AcpSpec {
     },
     capabilities: AcpCapabilities {
         supports_accounts: true,
-        keeps_every_session: true,
         ..AcpCapabilities::DEFAULT
     },
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
-    // Copilot lists no models but in a session; one opened and closed at once is in none of its histories.
+    // Copilot lists no models but in a session. One opened and closed at once is in none of its session lists, but
+    // leaves its folder under `session-state`, which the probe removes.
     model_discovery: ModelDiscoverySpec::Acp {
         args: &["--acp"],
         open_session: true,
+        residue: &[
+            "session-state/{session}",
+            "session-state/.session-operation-locks/{session}.lock",
+        ],
     },
     safe_modes: &["default", "ask", "plan", "read-only", "accept-edits"],
     // These slash commands switch Copilot into self-approving behind CodeConnect's permission cards.

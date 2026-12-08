@@ -52,7 +52,6 @@ pub const SPEC: AcpSpec = AcpSpec {
     },
     capabilities: AcpCapabilities {
         advertise_elicitation_form: true,
-        keeps_every_session: true,
         retry_busy_prompts: true,
         launches_with_model: true,
         supports_accounts: true,

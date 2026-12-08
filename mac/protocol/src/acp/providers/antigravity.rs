@@ -46,7 +46,6 @@ pub const SPEC: AcpSpec = AcpSpec {
         supports_additional_directories: true,
         supports_mcp_bridge: true,
         asks_folder_trust: false,
-        keeps_every_session: true,
         reopen_moves_session: false,
         retry_busy_prompts: false,
         has_account_facts: true,
