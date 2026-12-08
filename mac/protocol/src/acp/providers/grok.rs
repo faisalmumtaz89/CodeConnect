@@ -64,6 +64,9 @@ pub const SPEC: AcpSpec = AcpSpec {
     version_args: &["--version"],
     // The first release whose plugin hooks run on a fresh session; an older one would run those commands unasked.
     min_versions: &[(1, 0, 42)],
+    // Grok Build 2 runs Cursor's agent harness, whose hooks are documented to allow or deny, never to ask: the plugin
+    // above is not known to ask there, so its commands could run unasked.
+    newest_line: Some((1, "grok update --legacy-stable")),
     home_install_dirs: &[".grok/bin", ".local/bin"],
     account_env_var: Some("GROK_HOME"),
     // Its docs' order: a session token in auth.json, then XAI_API_KEY as the fallback; a named account drops the key.
