@@ -137,7 +137,7 @@ struct AccountSignInContent: View {
         switch signIn.phase {
         case .provider:
             #if os(macOS)
-            supporting("Choose a provider")
+            supporting(signIn.agent == .opencode ? "Choose a subscription" : "Choose a provider")
             #endif
             VStack(spacing: 0) {
                 ForEach(signIn.choices, id: \.self) { method in
