@@ -355,6 +355,32 @@ async fn verify_login(
                 .context("That account is no longer on this computer.")
         })
         .transpose()?;
+    // OpenCode signs in to the subscription chosen, or, signing in again, to the account's own, by the command of its
+    // major version.
+    let chosen = if agent == "opencode" {
+        let choice = match old {
+            Some(old) => opencode::Choice::of(old.provider_id.as_deref()),
+            None => opencode::Choice::named(method)?,
+        };
+        let version = crate::acp_probe::version_check_cached(
+            protocol::acp::AcpProvider::OpenCode.spec(),
+            None,
+            env,
+            program,
+        )
+        .await
+        .map_err(|(_, detail)| anyhow!(detail))?
+        .context("OpenCode did not report its version.")?;
+        Some((choice, version.number.0))
+    } else {
+        None
+    };
+    let args = runner::login_args(
+        agent,
+        chosen.map_or(method, |(choice, _)| Some(choice.method())),
+        prompt.as_ref().is_some_and(|p| p.on_mac),
+        chosen.map(|(_, major)| major),
+    )?;
     *stage = "prepare";
     store.stage_slot(agent, &row.slot_id)?;
     let home = AccountEnv::for_account(&root, &row)?
@@ -370,7 +396,7 @@ async fn verify_login(
         &home,
         wait,
         prompt,
-        method,
+        &args,
     )
     .await?;
     *stage = "login";
@@ -521,37 +547,33 @@ async fn verify_login(
                     ))
                 })
         }
-        "hermes" | "opencode" => {
-            let (record, endpoint) = if agent == "hermes" {
-                let auth = private_json(&home.folder().join("auth.json"))?;
-                (
-                    auth["providers"]["nous"]["access_token"]
-                        .as_str()
-                        .map(str::to_owned),
-                    "https://portal.nousresearch.com/api/oauth/account",
-                )
-            } else {
-                let auth = private_json(&home.folder().join("opencode/auth.json"))?;
-                (
-                    auth["openai"]["access"]
-                        .as_str()
-                        .filter(|_| auth["openai"]["type"] == "oauth")
-                        .map(str::to_owned),
-                    "https://chatgpt.com/backend-api/me",
-                )
-            };
-            let token = record
+        "hermes" => {
+            let auth = private_json(&home.folder().join("auth.json"))?;
+            let token = auth["providers"]["nous"]["access_token"]
+                .as_str()
+                .map(str::to_owned)
                 .context(Failure::Missing)
                 .context("The provider did not save a credential.")?
                 .into();
-            let profile = bearer_user(endpoint, &token).await?;
-            if agent == "hermes" {
-                nous_identity(token.expose(), &profile)
-            } else {
-                field(&profile, "id")
-                    .zip(field(&profile, "email"))
-                    .map(|(id, email)| (id.to_owned(), Some(email.to_owned())))
+            let profile =
+                bearer_user("https://portal.nousresearch.com/api/oauth/account", &token).await?;
+            nous_identity(token.expose(), &profile)
+        }
+        "opencode" => {
+            let (choice, major) =
+                chosen.expect("an OpenCode sign-in has its subscription and version");
+            let saved = opencode::subscription(home.folder())
+                .filter(|saved| choice.saved(saved, major))
+                .context(Failure::Missing)
+                .context("The provider did not save a credential.")?;
+            let person = opencode_identity(choice, &opencode_reply(choice, &saved).await?);
+            // A GitHub account whose email is private is named by its login.
+            if let Some((_, None, Some(login))) = &person {
+                if row.label.is_empty() {
+                    row.label.clone_from(login);
+                }
             }
+            person.map(|(id, email, _)| (id, email))
         }
         _ => command_identity.map(|(id, email)| (id, Some(email))),
     };
@@ -643,6 +665,58 @@ fn nous_identity(token: &str, profile: &serde_json::Value) -> Option<(String, Op
     };
     let email = field(user, "email").filter(|email| valid_email(email));
     Some((id, email.map(str::to_owned)))
+}
+
+/// What names the person an OpenCode subscription sign-in `saved` belongs to: its provider's answer to the access token
+/// OpenCode saved, never renewed here (Copilot's only once GitHub says the account has Copilot), or, for an OpenCode
+/// account, what OpenCode kept of it.
+async fn opencode_reply(
+    choice: opencode::Choice,
+    saved: &opencode::Subscription,
+) -> Result<serde_json::Value> {
+    use opencode::Choice;
+    let token = saved.access.clone().into();
+    Ok(match choice {
+        Choice::ChatGpt => bearer_user("https://chatgpt.com/backend-api/me", &token).await?,
+        Choice::Copilot => {
+            bearer_user("https://api.github.com/copilot_internal/user", &token)
+                .await
+                .context("GitHub could not verify this account's Copilot access.")?;
+            bearer_user("https://api.github.com/user", &token).await?
+        }
+        Choice::SuperGrok => bearer_user("https://auth.x.ai/oauth2/userinfo", &token).await?,
+        Choice::OpenCode => saved.metadata.clone().unwrap_or_default(),
+    })
+}
+
+/// Who an OpenCode subscription's `reply` ([`opencode_reply`]) names: the account's identity, its provider's id after the
+/// subscription's prefix ([`opencode::Choice::prefix`]); its email, where the reply gives a valid one (ChatGPT's always
+/// gives one); and the login of a GitHub account, which names one whose email is private.
+fn opencode_identity(
+    choice: opencode::Choice,
+    reply: &serde_json::Value,
+) -> Option<(String, Option<String>, Option<String>)> {
+    use opencode::Choice;
+    let email = || {
+        field(reply, "email")
+            .filter(|email| valid_email(email))
+            .map(str::to_owned)
+    };
+    let (id, email, login) = match choice {
+        Choice::ChatGpt => (
+            field(reply, "id")?.to_owned(),
+            Some(field(reply, "email")?.to_owned()),
+            None,
+        ),
+        Choice::Copilot => (
+            reply["id"].as_u64()?.to_string(),
+            email(),
+            Some(field(reply, "login")?.to_owned()),
+        ),
+        Choice::SuperGrok => (field(reply, "sub")?.to_owned(), email(), None),
+        Choice::OpenCode => (field(reply, "accountID")?.to_owned(), email(), None),
+    };
+    Some((format!("{}{id}", choice.prefix()), email, login))
 }
 
 /// A kept account has a stable id from its provider, and an email only if the provider gave a valid one.
@@ -853,4 +927,59 @@ fn an_account_needs_a_stable_id_or_a_valid_email() {
         Some("nas_user:1"),
         Some("not an address")
     )));
+}
+
+/// Each OpenCode subscription's reply, shaped as its provider's, names the account; a GitHub account whose email is
+/// private keeps its login to be named by.
+#[test]
+fn an_opencode_subscription_names_its_account() {
+    use opencode::Choice;
+    use serde_json::json;
+    let email = Some("person@example.test");
+    for (choice, reply, person) in [
+        (
+            Choice::ChatGpt,
+            json!({"id": "user-abc", "email": "person@example.test", "name": "P"}),
+            Some(("user-abc", email, None)),
+        ),
+        (
+            Choice::Copilot,
+            json!({"login": "octo", "id": 123, "email": null, "name": "Octo"}),
+            Some(("github-copilot:123", None, Some("octo"))),
+        ),
+        (
+            Choice::Copilot,
+            json!({"login": "octo", "id": 123, "email": "person@example.test"}),
+            Some(("github-copilot:123", email, Some("octo"))),
+        ),
+        (
+            Choice::SuperGrok,
+            json!({"email": "person@example.test", "email_verified": true, "family_name": "F", "given_name": "G",
+                   "name": "G F", "picture": "https://example.test/p.png", "sub": "s1"}),
+            Some(("xai:s1", email, None)),
+        ),
+        (
+            Choice::OpenCode,
+            json!({"server": "https://opencode.ai", "accountID": "acc1", "email": "person@example.test",
+                   "orgID": "o1", "orgName": "Org"}),
+            Some(("opencode:acc1", email, None)),
+        ),
+        (Choice::ChatGpt, json!({"id": "user-abc"}), None),
+        (Choice::Copilot, json!({"login": "octo", "id": "123"}), None),
+        (
+            Choice::OpenCode,
+            json!({"email": "person@example.test"}),
+            None,
+        ),
+    ] {
+        assert_eq!(
+            opencode_identity(choice, &reply),
+            person.map(|(id, email, login)| (
+                id.to_owned(),
+                email.map(str::to_owned),
+                login.map(str::to_owned)
+            )),
+            "{choice:?} {reply}"
+        );
+    }
 }
