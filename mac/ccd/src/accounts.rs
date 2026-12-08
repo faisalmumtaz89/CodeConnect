@@ -375,11 +375,7 @@ pub(crate) fn agy_print_home(folder: &Path) -> std::io::Result<PathBuf> {
 /// session with no conversation file in `from` (`conversations/<id>.db`), moves nothing and is refused before anything
 /// in `to` is removed.
 pub(crate) fn carry_agy_session(from: &Path, to: &Path, id: &str) -> std::io::Result<()> {
-    if id.is_empty() || id.starts_with('.') || id.contains('/') {
-        return Err(std::io::Error::other(
-            "agy named its session with more than a name",
-        ));
-    }
+    plain_agy_session(id)?;
     if !history::real_directory(&from.join("antigravity-cli"))?
         || !history::real_directory(&from.join(AGY_CONVERSATIONS))?
         || !from
@@ -392,38 +388,71 @@ pub(crate) fn carry_agy_session(from: &Path, to: &Path, id: &str) -> std::io::Re
             "agy has no conversation file for it on the account it is on; choose that account again to carry on",
         ));
     }
-    let named = |name: &std::ffi::OsStr| {
-        name.to_str().is_some_and(|name| {
-            name.strip_prefix(id)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-        })
-    };
-    protocol::fsperm::private_dir(&to.join("antigravity-cli"))?;
     for folder in AGY_SESSION_FOLDERS {
-        let (source, target) = (from.join(folder), to.join(folder));
-        history::real_directory(&source)?;
-        history::real_directory(&target)?;
-        if let Ok(entries) = std::fs::read_dir(&target) {
-            for entry in entries.flatten().filter(|entry| named(&entry.file_name())) {
-                if entry.file_type()?.is_dir() {
-                    std::fs::remove_dir_all(entry.path())?;
-                } else {
-                    std::fs::remove_file(entry.path())?;
-                }
-            }
-        }
-        let Ok(entries) = std::fs::read_dir(&source) else {
+        history::real_directory(&from.join(folder))?;
+    }
+    protocol::fsperm::private_dir(&to.join("antigravity-cli"))?;
+    remove_agy_session(to, id)?;
+    for folder in AGY_SESSION_FOLDERS {
+        let Ok(entries) = std::fs::read_dir(from.join(folder)) else {
             continue;
         };
-        for entry in entries.flatten().filter(|entry| named(&entry.file_name())) {
+        for entry in entries
+            .flatten()
+            .filter(|entry| agy_session_named(&entry.file_name(), id))
+        {
             std::fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
-                .create(&target)?;
+                .create(to.join(folder))?;
             copy_tree(from, to, &Path::new(folder).join(entry.file_name()))?;
         }
     }
     Ok(())
+}
+
+/// Removes agy's session `id` from the home `home`: each file or folder in agy's session folders named for it. A link
+/// is not followed. An id that is not one plain name, or a session folder that is not a folder, removes nothing and is
+/// refused.
+pub(crate) fn remove_agy_session(home: &Path, id: &str) -> std::io::Result<()> {
+    plain_agy_session(id)?;
+    for folder in AGY_SESSION_FOLDERS {
+        history::real_directory(&home.join(folder))?;
+    }
+    for folder in AGY_SESSION_FOLDERS {
+        let Ok(entries) = std::fs::read_dir(home.join(folder)) else {
+            continue;
+        };
+        for entry in entries
+            .flatten()
+            .filter(|entry| agy_session_named(&entry.file_name(), id))
+        {
+            if entry.file_type()?.is_dir() {
+                std::fs::remove_dir_all(entry.path())?;
+            } else {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An error unless agy's session id `id` is one plain name.
+fn plain_agy_session(id: &str) -> std::io::Result<()> {
+    if id.is_empty() || id.starts_with('.') || id.contains('/') {
+        return Err(std::io::Error::other(
+            "agy named its session with more than a name",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `name` is one of session `id`'s files or folders: the id alone or before a `.`.
+fn agy_session_named(name: &std::ffi::OsStr, id: &str) -> bool {
+    name.to_str().is_some_and(|name| {
+        name.strip_prefix(id)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    })
 }
 
 /// `from`, a file or a folder with everything in it, copied to `to`; a link is left out.
