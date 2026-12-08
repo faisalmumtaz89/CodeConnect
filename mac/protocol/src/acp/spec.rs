@@ -241,6 +241,9 @@ pub enum AccountUsage {
         plan: &'static str,
         windows: UsageEndpoint,
     },
+    /// The subscription the account signed in to, as its own sign-in says, read by `ccd` from the account's home and
+    /// asked of that subscription's endpoint (OpenCode's).
+    Subscription,
 }
 
 /// How an ACP provider enforces `Trust::NotTrusted` when launched in an untrusted repository.

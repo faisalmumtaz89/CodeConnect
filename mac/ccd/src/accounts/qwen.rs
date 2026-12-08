@@ -109,7 +109,7 @@ async fn subscription_profile(port: u16, token: &Redacted) -> Result<serde_json:
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let output = bearer_output(command, token).await?;
+        let output = bearer_output(command, token, &[]).await?;
         // The listener announces its port before the subscription runtime has finished starting.
         let starting = output.status.success()
             && output

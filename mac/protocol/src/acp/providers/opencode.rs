@@ -5,7 +5,8 @@
 use serde_json::{json, Value};
 
 use crate::acp::spec::{
-    AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, ModelDiscoverySpec, NotTrustedPolicy,
+    AccountUsage, AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, ModelDiscoverySpec,
+    NotTrustedPolicy,
 };
 use crate::acp::AcpProvider;
 use crate::ws::AgentModel;
@@ -56,6 +57,7 @@ pub const SPEC: AcpSpec = AcpSpec {
         "OPENCODE_API_KEY",
     ],
     account_credentials: &["opencode/auth.json"],
+    account_usage: AccountUsage::Subscription,
     capabilities: AcpCapabilities {
         advertise_elicitation_form: true,
         supports_accounts: true,
