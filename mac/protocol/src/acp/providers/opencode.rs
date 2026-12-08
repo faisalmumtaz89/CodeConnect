@@ -24,9 +24,12 @@ pub const SPEC: AcpSpec = AcpSpec {
     home_install_dirs: &[".opencode/bin", ".local/bin"],
     // 1.x cannot answer ACP questions; 2.x ignores the guard and negotiates form elicitation. OpenCode's own `build`
     // mode runs shell commands and edits without asking (1.19.6, a real run); CodeConnect asks first, as for Claude.
+    // OpenCode's free models, which no account's subscription offers, are neither listed nor offered (2.4.6; 1.x
+    // ignores it).
     static_env: &[
         ("OPENCODE_CLIENT", "acp"),
         ("OPENCODE_ENABLE_QUESTION_TOOL", "false"),
+        ("OPENCODE_DISABLE_FREE_MODELS", "1"),
         (
             "OPENCODE_CONFIG_CONTENT",
             r#"{"permission":{"edit":"ask","bash":"ask"}}"#,

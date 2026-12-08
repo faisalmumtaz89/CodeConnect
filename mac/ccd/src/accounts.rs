@@ -1324,6 +1324,20 @@ pub(crate) async fn with_signed_in(
     reply
 }
 
+/// The models of `listed`, as `spec`'s provider listed them on `home`, that the account can use: an OpenCode account's
+/// subscription's alone ([`opencode::subscription_models`]); every other provider's, all.
+pub(crate) fn account_models(
+    spec: &protocol::acp::spec::AcpSpec,
+    home: &AccountEnv,
+    listed: Vec<protocol::ws::AgentModel>,
+) -> Vec<protocol::ws::AgentModel> {
+    if spec.provider == protocol::acp::AcpProvider::OpenCode {
+        opencode::subscription_models(home.folder(), listed)
+    } else {
+        listed
+    }
+}
+
 /// What a registry provider's account says of its sign-in, as its spec reads it (`account_status`): a file in its home
 /// that holds more than an empty `{}`, or its own command's answer, run in its home with its program at `program`;
 /// None when it is not read, or its command did not answer within [`FACTS_WAIT`]. OpenCode's is its subscription in
