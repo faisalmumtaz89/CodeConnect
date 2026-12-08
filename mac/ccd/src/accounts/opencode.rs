@@ -6,6 +6,9 @@
 //! 2.x has not run yet has only its `auth.json`: the database is read first, then `auth.json`.
 
 use anyhow::Context;
+use protocol::acp::common::used_percent;
+use protocol::acp::spec::PlanUsage;
+use protocol::ws::UsageWindow;
 use std::path::Path;
 
 /// A subscription an OpenCode account signs in to, by a code shown on any device.
@@ -158,16 +161,145 @@ pub(crate) struct Subscription {
     pub(crate) choice: Choice,
     /// The OAuth access token.
     pub(crate) access: String,
-    /// When the access token expires, as OpenCode keeps it (milliseconds since the epoch).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// When the access token expires, as OpenCode keeps it (milliseconds since the epoch; 0 for none known).
     pub(crate) expires: Option<i64>,
     /// 2.x's id of the sign-in method.
     pub(crate) method: Option<String>,
     /// 1.x's id of the account (its record's `accountId`).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) account_id: Option<String>,
     /// What 2.x keeps of the account (its credential's `metadata`).
     pub(crate) metadata: Option<serde_json::Value>,
+}
+
+impl Subscription {
+    /// Whether the access token has not expired at `now` (milliseconds since the epoch); one with no expiry known has
+    /// not.
+    fn current(&self, now: i64) -> bool {
+        self.expires
+            .is_none_or(|expires| expires <= 0 || expires > now)
+    }
+}
+
+/// ChatGPT's usage is asked as a browser asks it.
+const CHATGPT_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)";
+
+/// What the account in `home` says of its subscription's plan and usage, asked of the subscription's own endpoint with
+/// the access token OpenCode saved, never renewed here, and only while it has not expired: ChatGPT's plan and windows,
+/// Copilot's as Copilot reports them, SuperGrok's plan alone with no request (xAI reports no usage for it), and an
+/// OpenCode account's OpenCode Go windows. None when there is none to read.
+pub(crate) async fn usage(home: &Path) -> Option<PlanUsage> {
+    use super::login::bearer_get;
+    let saved = subscription(home)?;
+    let token = saved.access.clone().into();
+    match saved.choice {
+        Choice::SuperGrok => Some(plan_only("SuperGrok")),
+        _ if !saved.current(protocol::time::now_unix_ms()) => None,
+        Choice::ChatGpt => {
+            let account = saved.account_id.as_deref().or_else(|| {
+                saved
+                    .metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata["accountID"].as_str())
+            });
+            let mut headers = vec![("User-Agent", CHATGPT_USER_AGENT)];
+            headers.extend(account.map(|account| ("ChatGPT-Account-Id", account)));
+            let reply = bearer_get(
+                "https://chatgpt.com/backend-api/wham/usage",
+                &token,
+                &headers,
+            )
+            .await;
+            chatgpt_usage(&reply.ok()?)
+        }
+        Choice::Copilot => {
+            let reply =
+                bearer_get("https://api.github.com/copilot_internal/user", &token, &[]).await;
+            protocol::acp::providers::copilot::plan_usage(&reply.ok()?)
+        }
+        Choice::OpenCode => {
+            let metadata = saved.metadata.as_ref()?;
+            let org = metadata["orgID"].as_str().filter(|org| !org.is_empty())?;
+            let url = format!("{}/zen/go/v1/usage", origin(metadata["server"].as_str())?);
+            go_usage(bearer_get(&url, &token, &[("x-opencode-org-id", org)]).await)
+        }
+    }
+}
+
+fn plan_only(plan: &str) -> PlanUsage {
+    PlanUsage {
+        plan: Some(plan.to_owned()),
+        windows: Vec::new(),
+        limits_available: None,
+    }
+}
+
+/// ChatGPT's `wham/usage`: its plan (`plan_type`, named as "ChatGPT Plus") and a window for each of its primary and
+/// secondary limits.
+fn chatgpt_usage(reply: &serde_json::Value) -> Option<PlanUsage> {
+    let mut plan = reply["plan_type"].as_str()?.chars();
+    let first = plan.next()?;
+    let windows = ["primary_window", "secondary_window"]
+        .into_iter()
+        .filter_map(|name| {
+            let window = &reply["rate_limit"][name];
+            Some(UsageWindow {
+                used_percent: used_percent(window["used_percent"].as_f64()?),
+                window_minutes: window["limit_window_seconds"].as_u64()? / 60,
+                resets_at: window["reset_at"].as_i64()?,
+            })
+        })
+        .collect();
+    Some(PlanUsage {
+        plan: Some(format!("ChatGPT {}{}", first.to_uppercase(), plan.as_str())),
+        windows,
+        limits_available: None,
+    })
+}
+
+/// OpenCode Go's usage (`zen/go/v1/usage`, as OpenCode 2.4.6 reads it): its rolling, weekly and monthly windows. An
+/// OpenCode account with no OpenCode Go is refused (403), and its plan is OpenCode's.
+fn go_usage(reply: anyhow::Result<serde_json::Value>) -> Option<PlanUsage> {
+    let reply = match reply {
+        Ok(reply) => reply,
+        Err(err) => {
+            return matches!(
+                err.downcast_ref::<super::login::Failure>(),
+                Some(super::login::Failure::Http(403))
+            )
+            .then(|| plan_only("OpenCode"))
+        }
+    };
+    let usage = reply["usage"].as_object()?;
+    let windows = [
+        ("rolling", 5 * 60),
+        ("weekly", 7 * 24 * 60),
+        ("monthly", 30 * 24 * 60),
+    ]
+    .into_iter()
+    .filter_map(|(name, minutes)| {
+        let window = usage.get(name)?;
+        Some(UsageWindow {
+            used_percent: used_percent(window["percent"].as_f64()?),
+            window_minutes: minutes,
+            resets_at: protocol::time::unix_ms_from_rfc3339(window["resetsAt"].as_str()?)? / 1000,
+        })
+    })
+    .collect();
+    Some(PlanUsage {
+        plan: Some("OpenCode Go".into()),
+        windows,
+        limits_available: None,
+    })
+}
+
+/// The HTTPS origin of the OpenCode console `server` an account signed in to; OpenCode's own when none is kept.
+fn origin(server: Option<&str>) -> Option<String> {
+    let Some(server) = server else {
+        return Some("https://opencode.ai".into());
+    };
+    let uri: http::Uri = server.parse().ok()?;
+    let authority = uri.authority()?;
+    (uri.scheme_str() == Some("https")).then(|| format!("https://{authority}"))
 }
 
 /// The subscription sign-in in the account's folder `home`; none when it holds none, or when its `opencode` folder
@@ -287,6 +419,104 @@ fn oauth(choice: Choice, record: &serde_json::Value) -> Option<Subscription> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn window(used_percent: u32, window_minutes: u64, resets_at: i64) -> UsageWindow {
+        UsageWindow {
+            used_percent,
+            window_minutes,
+            resets_at,
+        }
+    }
+
+    /// ChatGPT's `wham/usage` names the plan "ChatGPT" and its type, and a window for each limit it has.
+    #[test]
+    fn chatgpt_usage_names_its_plan_and_each_limit() {
+        let free = serde_json::json!({"plan_type": "free", "rate_limit": {"allowed": true, "limit_reached": false,
+            "primary_window": {"used_percent": 0, "limit_window_seconds": 2592000, "reset_after_seconds": 2444803,
+                               "reset_at": 1799209525},
+            "secondary_window": null}});
+        assert_eq!(
+            chatgpt_usage(&free),
+            Some(PlanUsage {
+                plan: Some("ChatGPT Free".into()),
+                windows: vec![window(0, 43200, 1799209525)],
+                limits_available: None,
+            })
+        );
+        let plus = serde_json::json!({"plan_type": "plus", "rate_limit": {
+            "primary_window": {"used_percent": 12.5, "limit_window_seconds": 18000, "reset_at": 1799000000},
+            "secondary_window": {"used_percent": 40, "limit_window_seconds": 604800, "reset_at": 1799500000}}});
+        assert_eq!(
+            chatgpt_usage(&plus).map(|usage| (usage.plan, usage.windows)),
+            Some((
+                Some("ChatGPT Plus".into()),
+                vec![window(13, 300, 1799000000), window(40, 10080, 1799500000)]
+            ))
+        );
+        assert_eq!(
+            chatgpt_usage(&serde_json::json!({"plan_type": "pro"})).and_then(|usage| usage.plan),
+            Some("ChatGPT Pro".into())
+        );
+        assert_eq!(chatgpt_usage(&serde_json::json!({})), None);
+    }
+
+    /// OpenCode Go's usage gives its three windows; an OpenCode account with no OpenCode Go (403) is named alone, and
+    /// any other refusal reads as nothing.
+    #[test]
+    fn an_opencode_account_reads_opencode_go_or_names_its_plan() {
+        let go = serde_json::json!({"usage": {
+            "rolling": {"percent": 25, "status": "ok", "resetsAt": "2026-12-09T05:00:00.000Z"},
+            "weekly": {"percent": 60, "status": "ok", "resetsAt": "2026-12-14T00:00:00.000Z"},
+            "monthly": {"percent": 100, "status": "rate-limited", "resetsAt": "2027-01-01T00:00:00.000Z"}}});
+        assert_eq!(
+            go_usage(Ok(go)),
+            Some(PlanUsage {
+                plan: Some("OpenCode Go".into()),
+                windows: vec![
+                    window(25, 300, 1796792400),
+                    window(60, 10080, 1797206400),
+                    window(100, 43200, 1798761600)
+                ],
+                limits_available: None,
+            })
+        );
+        let refused = |status| {
+            Err(
+                anyhow::Error::new(super::super::login::Failure::Http(status))
+                    .context("The provider declined the sign-in."),
+            )
+        };
+        assert_eq!(go_usage(refused(403)), Some(plan_only("OpenCode")));
+        assert_eq!(go_usage(refused(401)), None);
+        assert_eq!(origin(None).as_deref(), Some("https://opencode.ai"));
+        assert_eq!(
+            origin(Some("https://console.example.test/workspace")).as_deref(),
+            Some("https://console.example.test")
+        );
+        assert_eq!(origin(Some("http://console.example.test")), None);
+    }
+
+    /// A token is used only while it has not expired; one with no expiry known has not.
+    #[test]
+    fn an_expired_token_is_not_used() {
+        let saved = |expires| Subscription {
+            choice: Choice::ChatGpt,
+            access: "a".into(),
+            expires,
+            method: None,
+            account_id: None,
+            metadata: None,
+        };
+        for (expires, current) in [
+            (None, true),
+            (Some(0), true),
+            (Some(999), false),
+            (Some(1000), false),
+            (Some(1001), true),
+        ] {
+            assert_eq!(saved(expires).current(1000), current, "{expires:?}");
+        }
+    }
 
     /// A sign-in is the one chosen when it is its provider's and, on 2.x, its method's; an account signs in again to
     /// the subscription its identity names, ChatGPT for one made before the choice.
