@@ -266,7 +266,7 @@ public enum AccountSwitchWords {
     /// Where an account's usage would be: said for an agent that has no usage to report (a plan alone, or nothing).
     /// For any other, no figures is a read in progress or one that failed, which says nothing.
     public static func noUsageNote(for agent: StartAgent) -> String? {
-        guard [.opencode, .qwenCode, .grok, .hermes].contains(agent) else { return nil }
+        guard [.qwenCode, .grok, .hermes].contains(agent) else { return nil }
         return "Usage isn’t reported by \(agent.displayName)"
     }
 }
