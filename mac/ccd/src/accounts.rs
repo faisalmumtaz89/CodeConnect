@@ -654,6 +654,7 @@ pub(crate) async fn read_provider_usage(
             }
             Some(usage)
         }
+        AccountUsage::Subscription => opencode::usage(home.folder()).await,
     }?;
     Some(protocol::ws::AccountFacts {
         provider_id: None,
@@ -717,8 +718,8 @@ pub(crate) const FACTS_FRESH: std::time::Duration = std::time::Duration::from_se
 /// How long what a provider's endpoint said of an account is shown without asking it again.
 const ENDPOINT_FRESH: std::time::Duration = std::time::Duration::from_secs(300);
 
-/// How long what `agent` said of an account's usage is shown without reading it again: a provider's endpoint is asked
-/// every five minutes, its own command and the rest each minute ([`FACTS_FRESH`]).
+/// How long what `agent` said of an account's usage is shown without reading it again: a provider's endpoint, or its
+/// subscription's, is asked every five minutes, its own command and the rest each minute ([`FACTS_FRESH`]).
 pub(crate) fn usage_fresh(agent: &AgentKind) -> std::time::Duration {
     match agent {
         AgentKind::Acp(provider)
@@ -726,6 +727,7 @@ pub(crate) fn usage_fresh(agent: &AgentKind) -> std::time::Duration {
                 provider.spec().account_usage,
                 protocol::acp::spec::AccountUsage::Endpoint(_)
                     | protocol::acp::spec::AccountUsage::Authenticate { .. }
+                    | protocol::acp::spec::AccountUsage::Subscription
             ) =>
         {
             ENDPOINT_FRESH
@@ -1902,6 +1904,7 @@ pub(crate) mod tests {
         for (agent, fresh) in [
             ("copilot", 5 * minute),
             ("hermes", 5 * minute),
+            ("opencode", 5 * minute),
             ("omp", minute),
             ("grok", 5 * minute),
             ("claude", minute),
@@ -1934,7 +1937,7 @@ pub(crate) mod tests {
             ("hermes", true),
             ("grok", true),
             ("qwen-code", false),
-            ("opencode", false),
+            ("opencode", true),
         ] {
             assert_eq!(
                 super::checks_usage(&AgentKind::from_str_lossy(agent)),
@@ -1942,6 +1945,35 @@ pub(crate) mod tests {
                 "{agent}"
             );
         }
+    }
+
+    /// An OpenCode account's plan is its subscription's: SuperGrok's, which reports no usage, is named with no request.
+    #[tokio::test]
+    async fn an_opencode_accounts_plan_is_its_subscriptions() {
+        let root = std::env::temp_dir().join(protocol::uid::new().unwrap());
+        let id = protocol::uid::new().unwrap();
+        let home = super::AccountEnv::for_slot(&root, "opencode", &id, &id)
+            .unwrap()
+            .unwrap();
+        std::fs::create_dir_all(home.folder().join("opencode")).unwrap();
+        std::fs::write(
+            home.folder().join("opencode/auth.json"),
+            r#"{"xai":{"type":"oauth","access":"a","expires":1}}"#,
+        )
+        .unwrap();
+        let facts = super::read_provider_usage(
+            &HashMap::new(),
+            &home,
+            Path::new("/nonexistent/opencode"),
+            super::account_spec("opencode").unwrap(),
+            None,
+        )
+        .await;
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            facts.map(|facts| (facts.plan, facts.windows)),
+            Some((Some("SuperGrok".into()), Vec::new()))
+        );
     }
 
     /// A provider's command prints its report, and Grok names its plan in `authenticate`'s reply: each is read as its
@@ -2844,7 +2876,7 @@ done"#,
         let store = crate::store::Store::open_temp("ccd-pending-facts");
         let _db = store.temp_db();
         let claude = store.add_account("claude", "Work").unwrap();
-        let opencode = store.add_account("opencode", "Work").unwrap();
+        let qwen = store.add_account("qwen-code", "Work").unwrap();
         let facts = super::Facts::default();
         let pending = |id: &str| {
             let reply = serde_json::to_value(facts.told(super::listing(&store, None))).unwrap();
@@ -2858,7 +2890,7 @@ done"#,
                 .cloned()
         };
         assert_eq!(pending(&claude.id), Some(serde_json::json!(true)));
-        assert_eq!(pending(&opencode.id), None);
+        assert_eq!(pending(&qwen.id), None);
         facts.read(&claude.id, None);
         assert_eq!(
             pending(&claude.id),
