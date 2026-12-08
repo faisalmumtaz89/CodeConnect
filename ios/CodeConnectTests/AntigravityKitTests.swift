@@ -426,7 +426,7 @@ final class AntigravityKitTests: XCTestCase {
             (.opencode, "OpenCode", "OpenCode", "/compact"),
             (.hermes, "Hermes", "Hermes", "/compress"),
             (.omp, "OMP", "Oh My Pi", "/compact"),
-            (.grok, "Grok", "Grok", "/compact"),
+            (.grok, "Grok Build", "Grok Build", "/compact"),
             (.copilot, "Copilot", "GitHub Copilot", "/compact"),
             (.qwenCode, "Qwen Code", "Qwen Code", "/compress"),
         ]

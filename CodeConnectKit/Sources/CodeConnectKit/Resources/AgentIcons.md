@@ -26,7 +26,7 @@ Each mark is its owner's trademark, used only to name that owner's agent.
 
 | Files | Source | Licence |
 |---|---|---|
-| claude, codex, antigravity, opencode, hermes (hermesagent), grok, copilot (githubcopilot), qwen-code (qwen) | `@lobehub/icons-static-svg` 1.103.0, https://github.com/lobehub/lobe-icons | MIT, notice below |
+| claude, codex, antigravity, opencode, hermes (hermesagent), grok (cursor: Grok Build's mark), copilot (githubcopilot), qwen-code (qwen) | `@lobehub/icons-static-svg` 1.103.0, https://github.com/lobehub/lobe-icons | MIT, notice below |
 | omp | The mark from https://omp.sh/favicon.svg, the site of oh-my-pi (https://github.com/can1357/oh-my-pi) | MIT, notice below |
 
 ## Licence notices

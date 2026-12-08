@@ -45,8 +45,8 @@ const ASK_PLUGIN: &str = r#"{"name":"codeconnect-ask","hooks":{"PreToolUse":[{"m
 
 pub const SPEC: AcpSpec = AcpSpec {
     wire_name: "grok",
-    display_name: "Grok",
-    product_name: "Grok",
+    display_name: "Grok Build",
+    product_name: "Grok Build",
     binary_name: "grok",
     binary_aliases: &["grok"],
     // Never pass `--always-approve`; every tool approval flows through CodeConnect's card surface. Grok's own safe list
@@ -579,7 +579,7 @@ fn classify_notification(method: &str, params: &Value) -> NotificationAction {
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("Grok ended this turn with an error.");
+                    .unwrap_or("Grok Build ended this turn with an error.");
                 return NotificationAction::FailureNotice {
                     message: msg.to_string(),
                     auth_required: false,
@@ -635,7 +635,7 @@ fn classify_notification(method: &str, params: &Value) -> NotificationAction {
                             .and_then(Value::as_str)
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
-                            .unwrap_or("Grok blocked this turn via hook.");
+                            .unwrap_or("Grok Build blocked this turn via hook.");
                         return NotificationAction::FailureNotice {
                             message: msg.to_string(),
                             auth_required: false,
@@ -648,7 +648,7 @@ fn classify_notification(method: &str, params: &Value) -> NotificationAction {
                                 .and_then(Value::as_str)
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
-                                .unwrap_or("Grok ended this turn with an error.");
+                                .unwrap_or("Grok Build ended this turn with an error.");
                             return NotificationAction::FailureNotice {
                                 message: msg.to_string(),
                                 auth_required: false,
@@ -1271,6 +1271,31 @@ mod tests {
         }}});
         assert_eq!((windows.parse)(&elsewhere), Some(nothing));
         assert_eq!((windows.parse)(&json!({"error": "unauthorized"})), None);
+    }
+
+    /// A failed or hook-blocked turn that gives no reason of its own names the product as the person knows it.
+    #[test]
+    fn a_turn_failure_without_a_reason_names_grok_build() {
+        let notice = |method: &str, params: Value| match classify_notification(method, &params) {
+            NotificationAction::FailureNotice { message, .. } => message,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            notice(
+                "_x.ai/session/prompt_complete",
+                json!({"sessionId": "s1", "stopReason": "error"})
+            ),
+            "Grok Build ended this turn with an error."
+        );
+        assert_eq!(
+            notice(
+                "_x.ai/session/update",
+                json!({"sessionId": "s1", "_meta": {"cancellationCategory": "HookDenied"},
+                    "update": {"sessionUpdate": "turn_completed", "stop_reason": "cancelled"}})
+            ),
+            "Grok Build blocked this turn via hook."
+        );
+        assert_eq!(SPEC.display_name, SPEC.product_name);
     }
 
     /// The billing endpoint takes only xAI's own sign-in; a Grok Build 2 Cursor sign-in (`cursor::session`) is not
