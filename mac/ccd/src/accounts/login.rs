@@ -560,10 +560,8 @@ async fn verify_login(
             nous_identity(token.expose(), &profile)
         }
         "opencode" => {
-            let (choice, major) =
-                chosen.expect("an OpenCode sign-in has its subscription and version");
-            let saved = opencode::subscription(home.folder())
-                .filter(|saved| choice.saved(saved, major))
+            let (choice, _) = chosen.expect("an OpenCode sign-in has its subscription and version");
+            let saved = opencode::chosen_sign_in(home.folder(), choice)
                 .context(Failure::Missing)
                 .context("The provider did not save a credential.")?;
             let person = opencode_identity(choice, &opencode_reply(choice, &saved).await?);
