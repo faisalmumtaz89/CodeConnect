@@ -3,6 +3,10 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.61
+
+- The download opens as a drag-to-install window.
+
 ## CodeConnect 0.19.60
 
 - The New Session menu lists each provider’s own models as soon as the provider is set up: OpenCode, Oh My Pi, Grok, GitHub Copilot, Hermes and Qwen Code no longer show only Default. Projects appear at once, and the models follow within a few seconds.
