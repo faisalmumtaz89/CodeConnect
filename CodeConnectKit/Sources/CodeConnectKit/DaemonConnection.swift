@@ -1866,7 +1866,7 @@ public final class DaemonConnection {
             if let id = requestID, let login = logins.removeValue(forKey: id) {
                 if let accountID = book.signedInAccountID,
                    let row = book.accounts.first(where: { $0.id == accountID }),
-                   row.signedIn == true, row.email?.isEmpty == false, row.providerID?.isEmpty == false {
+                   row.signedIn == true, row.providerID?.isEmpty == false {
                     login.yield(.finished(accountID: accountID, book: book))
                     login.finish()
                 } else {

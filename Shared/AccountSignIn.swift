@@ -123,7 +123,7 @@ final class AccountSignIn {
                         input = ""
                         requestID = nil
                         guard let account = book.accounts(for: agent).first(where: { $0.id == id }),
-                              let email = account.email, !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                              account.providerID?.isEmpty == false,
                               row == nil || row?.id == id else {
                             waiter = nil
                             refuse("The computer could not verify the account.")

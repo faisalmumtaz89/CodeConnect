@@ -4273,7 +4273,7 @@ impl Store {
             anyhow::ensure!(
                 !duplicate,
                 "{} is already here. Switch accounts in your browser, then Add Account.",
-                row.email.as_deref().unwrap_or(identity)
+                row.email.as_deref().unwrap_or(&row.label)
             );
         }
         if let Some(old) = old {
@@ -10676,6 +10676,29 @@ mod tests {
                 .unwrap()
                 .email,
             replacement.email
+        );
+    }
+
+    #[test]
+    fn a_duplicate_without_an_email_is_named_by_its_label_never_its_provider_id() {
+        let (store, _path) = temp_store();
+        let account = |label: &str| Account {
+            id: protocol::uid::new().unwrap(),
+            agent: "hermes".into(),
+            label: label.into(),
+            slot_id: protocol::uid::new().unwrap(),
+            provider_id: Some("nas_user:private".into()),
+            email: None,
+        };
+        let (first, second) = (account("Work"), account("Home"));
+        for row in [&first, &second] {
+            store.stage_slot("hermes", &row.slot_id).unwrap();
+        }
+        store.accept_slot(&first, None).unwrap();
+        let refused = store.accept_slot(&second, None).unwrap_err().to_string();
+        assert_eq!(
+            refused,
+            "Home is already here. Switch accounts in your browser, then Add Account."
         );
     }
 

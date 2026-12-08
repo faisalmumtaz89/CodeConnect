@@ -474,7 +474,7 @@ async fn verify_login(
             "The agent could not verify this sign-in."
         );
     }
-    let person = match agent.as_str() {
+    let person: Option<(String, Option<String>)> = match agent.as_str() {
         "antigravity" => {
             let credentials = private_json(
                 &home
@@ -494,10 +494,12 @@ async fn verify_login(
             Some(user)
                 .filter(|v| v["verified_email"] != false && v["email_verified"] != false)
                 .and_then(|v| Some((field(&v, "id")?.to_owned(), field(&v, "email")?.to_owned())))
+                .map(|(id, email)| (id, Some(email)))
         }
         "qwen-code" => Some(
             qwen::identity(store, env, program, &home)
                 .await
+                .map(|(id, email)| (id, Some(email)))
                 .context(IdentityUnavailable)?,
         ),
         "grok" => {
@@ -509,7 +511,7 @@ async fn verify_login(
                 .and_then(|record| {
                     Some((
                         field(record, "user_id")?.to_owned(),
-                        field(record, "email")?.to_owned(),
+                        Some(field(record, "email")?.to_owned()),
                     ))
                 })
         }
@@ -542,21 +544,21 @@ async fn verify_login(
             } else {
                 field(&profile, "id")
                     .zip(field(&profile, "email"))
-                    .map(|(id, email)| (id.to_owned(), email.to_owned()))
+                    .map(|(id, email)| (id.to_owned(), Some(email.to_owned())))
             }
         }
-        _ => command_identity,
+        _ => command_identity.map(|(id, email)| (id, Some(email))),
     };
     if let Some((id, email)) = person {
         if let Some(previous) = old.and_then(|r| r.provider_id.as_ref()) {
             ensure!(previous == &id, "This sign-in belongs to another account.");
         }
         row.provider_id = Some(id);
-        row.email = Some(email);
+        row.email = email;
     } else if !named {
         return Err(IdentityUnavailable.into());
     }
-    if !row.email.as_deref().is_some_and(valid_email) {
+    if !identified(&row) {
         return Err(IdentityUnavailable.into());
     }
     ensure!(
@@ -623,8 +625,8 @@ async fn copilot_identity(folder: &Path) -> Result<(String, String, String)> {
 }
 
 /// Nous names an account by its Privy id where it has one, else by the `sub` of the token that just
-/// passed the profile check. As for every provider, the email stays required.
-fn nous_identity(token: &str, profile: &serde_json::Value) -> Option<(String, String)> {
+/// passed the profile check. Its email is kept when the profile gives a valid one.
+fn nous_identity(token: &str, profile: &serde_json::Value) -> Option<(String, Option<String>)> {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     let user = &profile["user"];
     let id = match field(user, "privy_did") {
@@ -634,7 +636,16 @@ fn nous_identity(token: &str, profile: &serde_json::Value) -> Option<(String, St
             field(&serde_json::from_slice(&claims).ok()?, "sub")?.to_owned()
         }
     };
-    Some((id, field(user, "email")?.to_owned()))
+    let email = field(user, "email").filter(|email| valid_email(email));
+    Some((id, email.map(str::to_owned)))
+}
+
+/// A kept account has a stable id from its provider, and an email only if the provider gave a valid one.
+fn identified(row: &Account) -> bool {
+    match row.email.as_deref() {
+        Some(email) => valid_email(email),
+        None => row.provider_id.is_some(),
+    }
 }
 
 fn valid_email(value: &str) -> bool {
@@ -777,15 +788,52 @@ fn nous_names_an_account_by_its_privy_id_else_by_the_token_subject() {
     let token = |claims: &str| format!("h.{}.s", URL_SAFE_NO_PAD.encode(claims));
     let signed = token(r#"{"sub":"nas_user:1"}"#);
     let profile = |user: &str| serde_json::from_str(&format!(r#"{{"user":{user}}}"#)).unwrap();
-    let pair = |id: &str| Some((id.to_owned(), "a@b.test".to_owned()));
+    let pair = |id: &str| Some((id.to_owned(), Some("a@b.test".to_owned())));
     let both = profile(r#"{"privy_did":"did:privy:1","email":"a@b.test"}"#);
     assert_eq!(nous_identity(&signed, &both), pair("did:privy:1"));
     let native = profile(r#"{"privy_did":null,"email":"a@b.test"}"#);
     assert_eq!(nous_identity(&signed, &native), pair("nas_user:1"));
     assert_eq!(nous_identity(&token("{}"), &native), None);
     assert_eq!(nous_identity("opaque", &native), None);
+}
+
+#[test]
+fn a_nous_account_without_an_email_is_kept_by_its_stable_id() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let token = |claims: &str| format!("h.{}.s", URL_SAFE_NO_PAD.encode(claims));
+    let signed = token(r#"{"sub":"nas_user:1"}"#);
+    let profile = |user: &str| serde_json::from_str(&format!(r#"{{"user":{user}}}"#)).unwrap();
+    let id = |value: &str| Some((value.to_owned(), None));
     assert_eq!(
         nous_identity(&signed, &profile(r#"{"privy_did":"did:privy:1"}"#)),
+        id("did:privy:1")
+    );
+    assert_eq!(
+        nous_identity(&signed, &profile(r#"{"email":null}"#)),
+        id("nas_user:1")
+    );
+    assert_eq!(
+        nous_identity(&signed, &profile(r#"{"email":"not an address"}"#)),
+        id("nas_user:1")
+    );
+    assert_eq!(
+        nous_identity(&token("{}"), &profile(r#"{"email":"a@b.test"}"#)).map(|p| p.1),
         None
     );
+}
+
+#[test]
+fn an_account_needs_a_stable_id_or_a_valid_email() {
+    let account = |provider_id: Option<&str>, email: Option<&str>| Account {
+        provider_id: provider_id.map(Into::into),
+        email: email.map(Into::into),
+        ..fresh("hermes".into(), "Work".into()).unwrap()
+    };
+    assert!(identified(&account(Some("nas_user:1"), None)));
+    assert!(identified(&account(None, Some("a@b.test"))));
+    assert!(!identified(&account(None, None)));
+    assert!(!identified(&account(
+        Some("nas_user:1"),
+        Some("not an address")
+    )));
 }

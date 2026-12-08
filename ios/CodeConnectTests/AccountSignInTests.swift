@@ -315,7 +315,19 @@ final class AccountSignInTests: XCTestCase {
         }
     }
 
-    func testFinishedBookMustNameTheReconnectedRowAndItsVerifiedEmail() async throws {
+    func testFinishedBookNeedsOnlyAStableIDFromAnAccountWithoutAnEmail() async throws {
+        let host = Host()
+        let form = AccountSignIn(model: host.model, agent: .hermes, row: nil)
+        host.begin(form)
+        let id = try XCTUnwrap(host.id)
+        let row = try JSONDecoder().decode(AgentAccount.self, from: Data(
+            #"{"id":"new","agent":"hermes","label":"Work","provider_id":"subject","signed_in":true}"#.utf8))
+        host.receive(.accounts(requestID: id, book: AccountBook(accounts: [row], active: [], signedInAccountID: "new")))
+        try await wait { host.finished }
+        XCTAssertEqual(host.added?.id, "new")
+    }
+
+    func testFinishedBookMustNameTheReconnectedRowAndItsVerifiedIdentity() async throws {
         for missingEmail in [true, false] {
             let host = Host()
             let original = try book(.codex, id: "old")
