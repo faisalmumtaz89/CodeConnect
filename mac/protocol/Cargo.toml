@@ -11,6 +11,11 @@ description = "Shared CodeConnect types: event log envelope, unix-socket IPC fra
 # environment, so a test install never reaches the real job. Never the default, so the binaries
 # a user runs carry neither the variable nor the code that reads it. See `launchd_label`.
 test-launchd-label = []
+# A test build's guard: the workspace crates turn it on in their dev-dependencies, so every test
+# binary, and every binary built for an integration test, stops before it names a folder under HOME
+# with no `CODECONNECT_HOME` set. Never the default, so the binaries a user runs carry none of it.
+# See `test_home_guard`.
+test-home = []
 
 [dependencies]
 libc = { workspace = true }

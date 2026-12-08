@@ -1286,9 +1286,30 @@ fn is_test_label(label: &str) -> bool {
         })
 }
 
+/// Ends a test build that is about to name a folder under HOME with no `CODECONNECT_HOME` set,
+/// before it can. `mac/.cargo/config.toml` sets it for every process cargo runs from `mac/`; cargo
+/// started anywhere else (the repository root, with `--manifest-path`) does not read that file, and
+/// the tests would then read and write the person's own `~/.codeconnect` and home. Aborting ends the
+/// whole test binary, and cargo's run with it, before any test has a path there to write to. The
+/// line goes to stderr itself, not through `eprintln!`, which the test harness holds back and the
+/// abort would lose.
+#[cfg(any(test, feature = "test-home"))]
+fn test_home_guard() {
+    use std::io::Write;
+    if std::env::var_os("CODECONNECT_HOME").is_none() {
+        let _ = std::io::stderr().write_all(
+            b"this test build runs without CodeConnect's test folder: CODECONNECT_HOME is not set \
+              (mac/.cargo/config.toml sets it for every cargo run started inside mac/). Run cargo \
+              from mac/, or set CODECONNECT_HOME to a folder of your own.\n",
+        );
+        std::process::abort();
+    }
+}
+
 /// Root of all CodeConnect state. `CODECONNECT_HOME` exists so tests never
 /// touch the real `~/.codeconnect`: `mac/.cargo/config.toml` sets it to
-/// `target/test-home` for every process cargo runs, unless it is already set.
+/// `target/test-home` for every process cargo runs, unless it is already set,
+/// and a test build run without it stops here ([`test_home_guard`]).
 ///
 /// **Absolute whenever the cwd can be read**, and that is the whole point
 /// of the wrapper. Both sources here can be relative — `CODECONNECT_HOME` is
@@ -1344,6 +1365,8 @@ fn is_test_label(label: &str) -> bool {
 /// `CODECONNECT_HOME` — and the `$HOME`-derived default whenever `$HOME` is absolute
 /// — can never reach it.
 pub fn root_dir() -> PathBuf {
+    #[cfg(any(test, feature = "test-home"))]
+    test_home_guard();
     let configured = match std::env::var_os("CODECONNECT_HOME") {
         Some(dir) => PathBuf::from(dir),
         None => home_dir().join(".codeconnect"),
@@ -1361,8 +1384,11 @@ pub fn root_dir() -> PathBuf {
 pub const UNAVAILABLE_ROOT: &str = "/dev/null/codeconnect-root-unavailable";
 
 /// `$HOME`, falling back to the current directory so nothing panics in a
-/// launchd context with a stripped environment.
+/// launchd context with a stripped environment. A test build run without
+/// `CODECONNECT_HOME` stops here ([`test_home_guard`]).
 pub fn home_dir() -> PathBuf {
+    #[cfg(any(test, feature = "test-home"))]
+    test_home_guard();
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
@@ -1430,6 +1456,7 @@ mod tests {
     fn root_honours_override() {
         // Serialised implicitly: this is the only test touching the var, and it
         // stays the only one — everything about the override is asserted here.
+        let found = std::env::var_os("CODECONNECT_HOME");
         std::env::set_var("CODECONNECT_HOME", "/tmp/cc-test-home");
         assert_eq!(root_dir(), PathBuf::from("/tmp/cc-test-home"));
         assert_eq!(socket_path(), PathBuf::from("/tmp/cc-test-home/ccd.sock"));
@@ -1454,7 +1481,11 @@ mod tests {
         std::env::set_var("CODECONNECT_HOME", &root);
         assert_eq!(root_dir(), root);
 
-        std::env::remove_var("CODECONNECT_HOME");
+        // The rest of the suite keeps the folder it was given ([`test_home_guard`]).
+        match found {
+            Some(found) => std::env::set_var("CODECONNECT_HOME", found),
+            None => std::env::remove_var("CODECONNECT_HOME"),
+        }
     }
 
     /// The arm reached when a **relative** root cannot be
