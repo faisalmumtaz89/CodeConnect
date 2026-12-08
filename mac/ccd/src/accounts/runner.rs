@@ -143,7 +143,7 @@ fn prepare_copilot(slot: &Path) -> Result<()> {
 }
 
 /// Qwen's sign-in terminal installs Qwen's newest release into its home as it exits (`updates/npm`, 256-266 MB for
-/// 0.29.7, measured on ccvm 12-08), and that home then runs the downloaded copy instead of the installed Qwen.
+/// 0.29.7, measured 2026-12-08), and that home then runs the downloaded copy instead of the installed Qwen.
 /// `general.enableAutoUpdate` is Qwen's only switch for it, and Qwen keeps it when it rewrites its settings.
 fn prepare_qwen(slot: &Path) -> Result<()> {
     set_setting(slot, "Qwen", &["general"], "enableAutoUpdate", false)
