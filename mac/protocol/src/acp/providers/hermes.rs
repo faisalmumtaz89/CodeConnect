@@ -8,7 +8,7 @@ use crate::acp::common::{content_text, parse_strict_i64, retain_content_excludin
 use crate::acp::elicit::project_permission_question;
 use crate::acp::spec::{
     AccountStatus, AccountUsage, AcpCapabilities, AcpHooks, AcpSpec, ModelDiscoverySpec,
-    NotTrustedPolicy, NotificationAction, PlanUsage, ProjectedInteraction, RpcError,
+    NotTrustedPolicy, NotificationAction, PlanUsage, ProjectedInteraction, RpcError, UsageEndpoint,
 };
 use crate::acp::AcpProvider;
 use crate::risk::is_read_only_tool_name;
@@ -38,7 +38,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     account_credentials: &["auth.json", ".env", "shared/nous_auth.json"],
     account_login: &["auth", "add", "nous", "--type", "oauth", "--no-browser"],
     account_status: AccountStatus::Command(&["auth", "list"], signed_in),
-    account_usage: AccountUsage::Endpoint {
+    account_usage: AccountUsage::Endpoint(UsageEndpoint {
         url: "https://portal.nousresearch.com/api/oauth/account",
         token: |folder| {
             let auth = crate::fsperm::private_json(&folder.join("auth.json")).ok()?;
@@ -47,7 +47,7 @@ pub const SPEC: AcpSpec = AcpSpec {
                 .map(str::to_owned)
         },
         parse: plan_usage,
-    },
+    }),
     capabilities: AcpCapabilities {
         reopen_moves_session: true,
         supports_accounts: true,
