@@ -5,8 +5,7 @@
 use serde_json::{json, Value};
 
 use crate::acp::spec::{
-    AccountStatus, AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, ModelDiscoverySpec,
-    NotTrustedPolicy,
+    AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, ModelDiscoverySpec, NotTrustedPolicy,
 };
 use crate::acp::AcpProvider;
 use crate::ws::AgentModel;
@@ -59,7 +58,6 @@ pub const SPEC: AcpSpec = AcpSpec {
         "--method",
         "ChatGPT Pro/Plus (headless)",
     ],
-    account_status: AccountStatus::Command(&["auth", "list"], signed_in),
     capabilities: AcpCapabilities {
         advertise_elicitation_form: true,
         supports_accounts: true,
@@ -105,16 +103,6 @@ fn models_args(major: u32) -> Vec<&'static str> {
     } else {
         vec!["models", "--verbose"]
     }
-}
-
-/// `opencode auth list` counts at least one credential (`└  1 credentials`; `0 credentials` for none).
-fn signed_in(output: &str) -> bool {
-    output.lines().any(|line| {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        words.windows(2).any(|pair| {
-            pair[1] == "credentials" && pair[0].parse::<u32>().is_ok_and(|count| count > 0)
-        })
-    })
 }
 
 /// `opencode models --verbose` (1.x) prints each model as its `provider/model` line, then its record as indented JSON
