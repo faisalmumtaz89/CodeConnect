@@ -138,11 +138,15 @@ fn fresh(agent: String, label: String) -> Result<Account> {
     })
 }
 
-async fn clear(store: &Store, env: &HashMap<OsString, OsString>, agents: Agents<'_>) -> Result<()> {
-    let root = protocol::root_dir();
+pub(super) async fn clear(
+    store: &Store,
+    root: &Path,
+    env: &HashMap<OsString, OsString>,
+    agents: Agents<'_>,
+) -> Result<()> {
     for (agent, slot, discard) in store.slots_to_clean()? {
         let home =
-            AccountEnv::for_slot(&root, &agent, &slot, &slot)?.context("unknown account agent")?;
+            AccountEnv::for_slot(root, &agent, &slot, &slot)?.context("unknown account agent")?;
         if let Some((process, boot)) = store.login_process(&slot)? {
             if protocol::proc_identity::boot_identity() == Some(boot) {
                 let ended = crate::claude_host::stop_group(process, boot).await;
@@ -160,6 +164,8 @@ async fn clear(store: &Store, env: &HashMap<OsString, OsString>, agents: Agents<
             (discard && agent != "claude") || logout_home(env, agents, &agent, &home).await.is_ok();
         if discard {
             std::fs::remove_dir_all(home.folder())?;
+            // The agent's folder goes with its last slot: one that still holds another is not empty, and stays.
+            let _ = std::fs::remove_dir(root.join("accounts").join(&agent));
         }
         // If the secure store was unavailable, keep its slot key for a later logout retry.
         if logged_out {
@@ -179,7 +185,7 @@ pub(crate) async fn clean_slots(
         return;
     }
     if let Ok(_guard) = signs.slots.try_lock() {
-        if let Err(err) = clear(store, env, agents).await {
+        if let Err(err) = clear(store, &protocol::root_dir(), env, agents).await {
             crate::log_error!("could not clean an account folder: {err}");
         }
     }
@@ -252,7 +258,7 @@ pub(crate) async fn staged_login(
     if result.is_err() {
         signs.end(None).await;
     }
-    if let Err(err) = clear(store, env, agents).await {
+    if let Err(err) = clear(store, &protocol::root_dir(), env, agents).await {
         crate::log_error!("could not finish account cleanup: {err}");
     }
     match result {
