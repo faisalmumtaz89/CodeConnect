@@ -100,14 +100,22 @@ pub(super) struct BrowserLogin {
     agent: String,
 }
 
-fn login_args(agent: &str, method: Option<&str>, on_mac: bool) -> Result<&'static [&'static str]> {
+/// `agent`'s arguments that sign it in by `method`; OpenCode's, those of its major version `opencode`.
+pub(super) fn login_args(
+    agent: &str,
+    method: Option<&str>,
+    on_mac: bool,
+    opencode: Option<u32>,
+) -> Result<Vec<&'static str>> {
+    if agent == "opencode" {
+        let major = opencode.context("OpenCode did not report its version.")?;
+        return super::opencode::Choice::named(method)?.login_args(major);
+    }
     ensure!(
-        method.is_none()
-            || agent == "omp"
-            || (agent == "opencode" && method == Some("openai-codex")),
+        method.is_none() || agent == "omp",
         "This agent does not offer a sign-in method choice."
     );
-    Ok(match agent {
+    let args: &'static [&'static str] = match agent {
         "claude" => &["auth", "login", "--claudeai"],
         "codex" if on_mac => &["login", "-c", "cli_auth_credentials_store=\"file\""],
         "codex" => &[
@@ -122,20 +130,13 @@ fn login_args(agent: &str, method: Option<&str>, on_mac: bool) -> Result<&'stati
             "openai-codex-device" => &["login", "openai-codex-device"],
             _ => anyhow::bail!("This Oh My Pi method cannot verify an account."),
         },
-        "opencode" if on_mac => &[
-            "auth",
-            "login",
-            "--provider",
-            "openai",
-            "--method",
-            "ChatGPT Pro/Plus (browser)",
-        ],
         _ => {
             super::account_spec(agent)
                 .context("This agent cannot sign in here.")?
                 .account_login
         }
-    })
+    };
+    Ok(args.to_vec())
 }
 
 fn prepare_copilot(slot: &Path) -> Result<()> {
@@ -167,11 +168,9 @@ impl BrowserLogin {
         row: &Account,
         home: &AccountEnv,
         program: &Path,
-        method: Option<&str>,
-        on_mac: bool,
+        args: &[&str],
     ) -> Result<(Self, tokio::process::Child)> {
         let agent = row.agent.as_str();
-        let args = login_args(agent, method, on_mac)?;
         if agent == "copilot" {
             prepare_copilot(home.folder())?;
         }
@@ -274,6 +273,11 @@ impl BrowserLogin {
                         anyhow::bail!("Qwen declined the sign-in. Try again.");
                     }
                     if !exited && self.agent == "qwen-code" && !selected && text.contains("Qwen Account with Subscription") {
+                        self.write(b"\r").await?;
+                        selected = true;
+                    }
+                    // OpenCode 1's Copilot sign-in asks the GitHub deployment type, GitHub.com chosen already.
+                    if !exited && self.agent == "opencode" && !selected && text.contains("Select GitHub deployment type") {
                         self.write(b"\r").await?;
                         selected = true;
                     }
@@ -380,7 +384,7 @@ fn handoff(agent: &str, text: &str) -> Option<(String, Option<String>, bool)> {
             {
                 false
             }
-            ("codex" | "opencode" | "omp", "auth.openai.com")
+            ("codex" | "omp", "auth.openai.com")
                 if path == "/oauth/authorize"
                     && param(&uri, "state").is_some()
                     && param(&uri, "code_challenge").is_some()
@@ -401,6 +405,8 @@ fn handoff(agent: &str, text: &str) -> Option<(String, Option<String>, bool)> {
             {
                 true
             }
+            ("opencode", "auth.x.ai" | "accounts.x.ai") if path.ends_with("/device") => true,
+            ("opencode", "opencode.ai") if path == "/console/device" => true,
             ("hermes", "portal.nousresearch.com")
                 if path == "/manage-subscription"
                     || path.contains("device")
@@ -409,7 +415,11 @@ fn handoff(agent: &str, text: &str) -> Option<(String, Option<String>, bool)> {
             {
                 true
             }
-            ("copilot", "github.com") if path == "/login/device" && uri.query().is_none() => true,
+            ("copilot" | "opencode", "github.com")
+                if path == "/login/device" && uri.query().is_none() =>
+            {
+                true
+            }
             ("qwen-code", "chat.qwen.ai") if path == "/authorize" => true,
             _ => continue,
         };
@@ -521,43 +531,181 @@ mod tests {
         .is_none());
     }
 
+    /// OpenCode signs in by a code, on the Mac too, to the subscription chosen, by its line's own command; an OpenCode
+    /// account needs 2.x.
     #[test]
-    fn opencode_uses_the_selected_chatgpt_method() {
+    fn opencode_signs_in_by_code_to_each_subscription_on_each_line() {
+        let chatgpt: (&[&str], &[&str]) = (
+            &[
+                "auth",
+                "login",
+                "--provider",
+                "openai",
+                "--method",
+                "ChatGPT Pro/Plus (headless)",
+            ],
+            &[
+                "auth",
+                "login",
+                "openai",
+                "--method",
+                "chatgpt-headless",
+                "--standalone",
+            ],
+        );
         for on_mac in [false, true] {
+            for (method, (one, two)) in [
+                (None, chatgpt),
+                (Some("openai-codex"), chatgpt),
+                (
+                    Some("github-copilot"),
+                    (
+                        &[
+                            "auth",
+                            "login",
+                            "--provider",
+                            "github-copilot",
+                            "--method",
+                            "Login with GitHub Copilot",
+                        ][..],
+                        &[
+                            "auth",
+                            "login",
+                            "github-copilot",
+                            "--method",
+                            "device",
+                            "--answer",
+                            "deploymentType=github.com",
+                            "--standalone",
+                        ][..],
+                    ),
+                ),
+                (
+                    Some("xai"),
+                    (
+                        &[
+                            "auth",
+                            "login",
+                            "--provider",
+                            "xai",
+                            "--method",
+                            "SuperGrok Subscription",
+                        ][..],
+                        &["auth", "login", "xai", "--method", "device", "--standalone"][..],
+                    ),
+                ),
+            ] {
+                assert_eq!(
+                    login_args("opencode", method, on_mac, Some(1)).unwrap(),
+                    one,
+                    "{method:?}"
+                );
+                assert_eq!(
+                    login_args("opencode", method, on_mac, Some(2)).unwrap(),
+                    two,
+                    "{method:?}"
+                );
+            }
             assert_eq!(
-                login_args("opencode", Some("openai-codex"), on_mac).unwrap(),
-                login_args("opencode", None, on_mac).unwrap()
+                login_args("opencode", Some("opencode"), on_mac, Some(2)).unwrap(),
+                [
+                    "auth",
+                    "login",
+                    "opencode",
+                    "--method",
+                    "device",
+                    "--standalone"
+                ]
             );
-            assert!(login_args("opencode", Some("anthropic"), on_mac).is_err());
+            assert_eq!(
+                login_args("opencode", Some("opencode"), on_mac, Some(1))
+                    .unwrap_err()
+                    .to_string(),
+                "OpenCode account needs OpenCode 2. Update OpenCode, then try again."
+            );
+            assert!(login_args("opencode", Some("anthropic"), on_mac, Some(2)).is_err());
+        }
+    }
+
+    /// Each subscription's device page, as each OpenCode line prints it, is handed off with its code when the link does
+    /// not carry it; no other page of those hosts is.
+    #[test]
+    fn opencode_hands_off_each_subscriptions_device_page() {
+        let chatgpt = "https://auth.openai.com/codex/device";
+        let github = "https://github.com/login/device";
+        for (said, link, code) in [
+            (
+                "●  Go to: https://auth.openai.com/codex/device\n│\n●  Enter code: QU34-5CJFY\n",
+                chatgpt,
+                Some("QU34-5CJFY"),
+            ),
+            (
+                "●  Enter code: QU5W-OHMZO\n│\n●  https://auth.openai.com/codex/device\n",
+                chatgpt,
+                Some("QU5W-OHMZO"),
+            ),
+            (
+                "●  Go to: https://github.com/login/device\n│\n●  Enter code: D934-77DC\n",
+                github,
+                Some("D934-77DC"),
+            ),
+            (
+                "●  Enter code: 7318-FBC6\n│\n●  https://github.com/login/device\n",
+                github,
+                Some("7318-FBC6"),
+            ),
+            (
+                "●  Go to: https://accounts.x.ai/oauth2/device?user_code=ZH3B-Y9VM\n│\n●  Open https://accounts.x.ai/oauth2/device on any device and enter code: ZH3B-Y9VM\n",
+                "https://accounts.x.ai/oauth2/device?user_code=ZH3B-Y9VM",
+                None,
+            ),
+            (
+                "●  Open https://accounts.x.ai/oauth2/device on any device and enter code: Q4MS-6TCP\n│\n●  https://accounts.x.ai/oauth2/device?user_code=Q4MS-6TCP\n",
+                "https://accounts.x.ai/oauth2/device",
+                Some("Q4MS-6TCP"),
+            ),
+            (
+                "●  Enter code: GBTB-QTFM\n│\n●  https://opencode.ai/console/device?user_code=GBTB-QTFM&client_id=opencode-cli\n",
+                "https://opencode.ai/console/device?user_code=GBTB-QTFM&client_id=opencode-cli",
+                None,
+            ),
+        ] {
+            assert_eq!(
+                handoff("opencode", said),
+                Some((link.into(), code.map(Into::into), false)),
+                "{said}"
+            );
+        }
+        for page in [
+            "https://github.com/login",
+            "https://github.com/login/device?skip=1",
+            "https://accounts.x.ai/sign-in",
+            "https://opencode.ai/console",
+            "https://auth.openai.com/log-in",
+            "https://auth.openai.com/oauth/authorize?response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=test&code_challenge=fixture&code_challenge_method=S256",
+        ] {
+            assert!(
+                handoff("opencode", &format!("{page} ABCD-EFGH\n")).is_none(),
+                "{page}"
+            );
         }
     }
 
     #[test]
     fn chatgpt_browser_handoff_waits_for_the_local_callback() {
-        assert!(!login_args("codex", None, true)
+        assert!(!login_args("codex", None, true, None)
             .unwrap()
             .contains(&"--device-auth"));
-        assert!(login_args("codex", None, false)
+        assert!(login_args("codex", None, false, None)
             .unwrap()
             .contains(&"--device-auth"));
-        for (on_mac, method, label) in [
-            (true, "openai-codex", "ChatGPT Pro/Plus (browser)"),
-            (false, "openai-codex-device", "ChatGPT Pro/Plus (headless)"),
-        ] {
+        for (on_mac, method) in [(true, "openai-codex"), (false, "openai-codex-device")] {
             assert_eq!(
-                login_args("omp", Some("openai-codex-device"), on_mac).unwrap(),
+                login_args("omp", Some("openai-codex-device"), on_mac, None).unwrap(),
                 ["login", method]
             );
-            assert_eq!(
-                login_args("opencode", None, on_mac).unwrap().last(),
-                Some(&label)
-            );
         }
-        for (agent, host) in [
-            ("codex", "127.0.0.1"),
-            ("omp", "localhost"),
-            ("opencode", "localhost"),
-        ] {
+        for (agent, host) in [("codex", "127.0.0.1"), ("omp", "localhost")] {
             let url = format!("https://auth.openai.com/oauth/authorize?response_type=code&redirect_uri=http%3A%2F%2F{host}%3A1455%2Fauth%2Fcallback&state=test&code_challenge=fixture&code_challenge_method=S256");
             assert_eq!(
                 handoff(agent, &format!("{url}\n")),
