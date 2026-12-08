@@ -3128,8 +3128,9 @@ impl AcpChild {
 /// families its settings name, and whether it is signed in. agy has
 /// no list of its own over ACP, so it is asked by opening one session with no prompt (`session/new`, which a signed-out
 /// agy refuses with "Authentication required") and closing it at once (`session/close`): agy 1.5.15 lists such a
-/// session in no history (measured, `session/list` before and after), though its empty conversation file stays in
-/// agy's folder. Asking starts agy and reaches Google, so a
+/// session in no history (measured, `session/list` before and after). Its files in the account's folder, a conversation
+/// file and a brain folder named for the session (agy 1.5.26, measured on ccvm 12-08), are removed once agy has ended.
+/// Asking starts agy and reaches Google, so a
 /// signed-in answer is kept for that binary and that account (its size and time: agy names no version); a signed-out one is asked
 /// again at each list, as nothing cheaper says when it is signed in. None when agy answered neither way in time.
 pub(crate) async fn agy_offer(
@@ -3145,7 +3146,9 @@ pub(crate) async fn agy_offer(
         return Some(kept);
     }
     let home = home_in(environment);
-    let mut asking = AcpChild::agy(environment, agy, account?)?;
+    let on = account?;
+    let mut asking = AcpChild::agy(environment, agy, on)?;
+    let mut asked_in = None;
     let asked = async {
         asking
             .call(
@@ -3166,6 +3169,7 @@ pub(crate) async fn agy_offer(
             });
         }
         let session = opened["result"]["sessionId"].as_str()?;
+        asked_in = Some(session.to_owned());
         asking
             .call("session/close", serde_json::json!({"sessionId": session}))
             .await?;
@@ -3205,6 +3209,13 @@ pub(crate) async fn agy_offer(
         .ok()
         .flatten();
     asking.end().await;
+    if let Some(id) = asked_in {
+        if let Err(err) = crate::accounts::remove_agy_session(on.folder(), &id) {
+            crate::log_error!(
+                "could not remove agy's session {id} from the account's folder: {err}"
+            );
+        }
+    }
     if offer
         .as_ref()
         .is_some_and(|offer| offer.signed_in == Some(true))
@@ -7934,6 +7945,40 @@ esac"#;
         std::fs::write(path, script).unwrap();
         std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
+    }
+
+    /// **Asking agy what it offers leaves no conversation in the account's folder**: the session it is asked in is a
+    /// conversation file and a brain folder named for that session, removed once agy has ended; the account's other
+    /// conversations stay.
+    #[tokio::test]
+    async fn asking_agy_what_it_offers_leaves_no_conversation_behind() {
+        let rig = Rig::new("agy-offer-trace", ANSWERING);
+        let agy = rig.root.join("agy");
+        let opened = r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-ask","configOptions":[{"category":"model","options":[{"value":"gemini-4-neon","name":"Gemini 4 Neon"}]}]}}"#;
+        std::fs::write(
+            &agy,
+            format!(
+                "#!/bin/sh\nhome=\"$3/antigravity-cli\"\nwhile read -r line; do\n  case \"$line\" in\n    \
+                 *'\"initialize\"'*) echo '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":1}}}}' ;;\n    \
+                 *'\"session/new\"'*) mkdir -p \"$home/conversations\" \"$home/brain/sess-ask/scratch\"; \
+                 : > \"$home/conversations/sess-ask.db\"; echo '{opened}' ;;\n    \
+                 *'\"session/close\"'*) echo '{{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{{}}}}' ;;\n  esac\ndone\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&agy, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let account = rig.account(&AgentKind::ANTIGRAVITY);
+        let home = account.folder().join("antigravity-cli");
+        std::fs::create_dir_all(home.join("conversations")).unwrap();
+        std::fs::create_dir_all(home.join("brain/kept")).unwrap();
+        std::fs::write(home.join("conversations/kept.db"), "").unwrap();
+        let offer = agy_offer(&KnownAgents::default(), &rig.env, &agy, Some(&account)).await;
+        assert_eq!(offer.and_then(|offer| offer.signed_in), Some(true));
+        assert!(home.join("conversations/kept.db").is_file());
+        assert!(home.join("brain/kept").is_dir());
+        assert!(!home.join("conversations/sess-ask.db").exists());
+        assert!(!home.join("brain/sess-ask").exists());
     }
 
     /// **On an Antigravity account, the start box offers what agy offers in that account's folder** (306 #5): agy is
