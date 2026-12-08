@@ -1662,3 +1662,26 @@ IFS= read -r cmd
             if accounts.iter().any(|a| a.id == original.id && a.signed_in == Some(true))
     ));
 }
+
+#[test]
+fn a_reconnect_whose_profile_names_no_address_keeps_the_rows_address() {
+    let bound = |held: Option<&str>, named: Option<&str>| {
+        let (mut id, mut email) = (Some("person".to_owned()), held.map(str::to_owned));
+        login::bind_person(
+            &mut id,
+            &mut email,
+            "person".into(),
+            named.map(str::to_owned),
+        );
+        email
+    };
+    assert_eq!(
+        bound(Some("work@example.test"), None).as_deref(),
+        Some("work@example.test")
+    );
+    assert_eq!(
+        bound(Some("work@example.test"), Some("new@example.test")).as_deref(),
+        Some("new@example.test")
+    );
+    assert_eq!(bound(None, None), None);
+}

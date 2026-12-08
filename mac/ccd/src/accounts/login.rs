@@ -553,8 +553,7 @@ async fn verify_login(
         if let Some(previous) = old.and_then(|r| r.provider_id.as_ref()) {
             ensure!(previous == &id, "This sign-in belongs to another account.");
         }
-        row.provider_id = Some(id);
-        row.email = email;
+        bind_person(&mut row.provider_id, &mut row.email, id, email);
     } else if !named {
         return Err(IdentityUnavailable.into());
     }
@@ -641,6 +640,18 @@ fn nous_identity(token: &str, profile: &serde_json::Value) -> Option<(String, Op
 }
 
 /// A kept account has a stable id from its provider, and an email only if the provider gave a valid one.
+/// A verified sign-in is the row's identity; the address it names is the row's, and one it does not name leaves the
+/// row's own (a reconnect whose profile has no address).
+pub(super) fn bind_person(
+    provider_id: &mut Option<String>,
+    held: &mut Option<String>,
+    id: String,
+    email: Option<String>,
+) {
+    *provider_id = Some(id);
+    *held = email.or(held.take());
+}
+
 fn identified(row: &Account) -> bool {
     match row.email.as_deref() {
         Some(email) => valid_email(email),
