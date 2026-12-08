@@ -197,6 +197,35 @@ async fn cancelled_and_timed_out_adds_leave_no_row_or_home() {
 }
 
 #[tokio::test]
+async fn a_discarded_slot_takes_its_agent_folder_only_when_it_was_the_last() {
+    let root = std::env::temp_dir().join(protocol::uid::new().unwrap());
+    let store = Store::open_temp("ccd-discard");
+    let slot = || {
+        let slot = protocol::uid::new().unwrap();
+        AccountEnv::for_slot(&root, "opencode", &slot, &slot)
+            .unwrap()
+            .unwrap();
+        slot
+    };
+    let (kept, discarded) = (slot(), slot());
+    let agent = root.join("accounts").join("opencode");
+    store.stage_slot("opencode", &discarded).unwrap();
+    login::clear(&store, &root, &HashMap::new(), Agents::default())
+        .await
+        .unwrap();
+    assert!(!agent.join(&discarded).exists());
+    assert!(agent.join(&kept).is_dir());
+
+    store.stage_slot("opencode", &kept).unwrap();
+    login::clear(&store, &root, &HashMap::new(), Agents::default())
+        .await
+        .unwrap();
+    assert!(!agent.exists());
+    assert!(root.join("accounts").is_dir());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test]
 async fn overlapping_adds_cannot_commit_each_others_sign_in() {
     let _env = crate::ProcessEnvRead::take();
     let test = Login::new();
