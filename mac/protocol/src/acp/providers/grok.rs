@@ -28,7 +28,7 @@ use serde_json::{json, Map, Value};
 use crate::acp::common::default_extract_menus;
 use crate::acp::elicit::{project_acp_form, validate_unique_labels, ReplyCodec};
 use crate::acp::spec::{
-    AccountStatus, AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, EnvLookupFn,
+    AccountStatus, AccountUsage, AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, EnvLookupFn,
     ModelDiscoverySpec, NotTrustedPolicy, NotificationAction, ProjectedInteraction, RpcError,
     SettledRequest, UsageSample,
 };
@@ -74,6 +74,12 @@ pub const SPEC: AcpSpec = AcpSpec {
     account_login: &["login", "--device-auth"],
     account_logout: &["logout"],
     account_status: AccountStatus::File("auth.json", signed_in),
+    // `authenticate` names the plan; Grok reports no usage windows outside its own screens.
+    account_usage: AccountUsage::Authenticate {
+        args: &["agent", "--no-leader", "stdio"],
+        method: "cached_token",
+        plan: "/result/_meta/subscription_tier",
+    },
     capabilities: AcpCapabilities {
         advertise_elicitation_form: false,
         supports_mcp_bridge: true,

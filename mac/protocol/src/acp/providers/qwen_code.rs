@@ -9,8 +9,8 @@ use serde_json::{json, Map, Value};
 use crate::acp::common::retain_content_excluding_text;
 use crate::acp::elicit::{fold_spaces, validate_unique_labels, ReplyCodec};
 use crate::acp::spec::{
-    AccountStatus, AcpCapabilities, AcpHooks, AcpSpec, ModelDiscoverySpec, NotTrustedPolicy,
-    ProjectedInteraction, RpcError, SettledRequest,
+    AccountStatus, AccountUsage, AcpCapabilities, AcpHooks, AcpSpec, ModelDiscoverySpec,
+    NotTrustedPolicy, ProjectedInteraction, RpcError, SettledRequest,
 };
 use crate::acp::AcpProvider;
 use crate::host::{PermissionRequest, ASK_USER_QUESTION};
@@ -38,6 +38,10 @@ pub const SPEC: AcpSpec = AcpSpec {
         ".env",
     ],
     account_status: AccountStatus::File("subscription_credentials.json", signed_in),
+    // The subscription profile names the plan (`member_type`); Qwen reports no usage windows.
+    account_usage: AccountUsage::ServedProfile {
+        plan: "/member_type",
+    },
     capabilities: AcpCapabilities {
         keeps_every_session: true,
         supports_accounts: true,

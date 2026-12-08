@@ -637,10 +637,10 @@ fn field<'a>(value: &'a serde_json::Value, name: &str) -> Option<&'a str> {
 }
 
 #[path = "qwen.rs"]
-mod qwen;
+pub(super) mod qwen;
 
 /// Send a token only to the provider's fixed HTTPS endpoint, through stdin.
-async fn bearer_user(
+pub(super) async fn bearer_user(
     url: &'static str,
     token: &protocol::secret::Redacted,
 ) -> Result<serde_json::Value> {

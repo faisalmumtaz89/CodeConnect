@@ -213,6 +213,17 @@ pub fn default_extract_menus(_init: &Value, opening: &Value) -> InitializeAnswer
     }
 }
 
+/// A window's share used, in whole percent: 100 only for a window that is full, so an account is ruled out of
+/// placement only when it truly is.
+pub fn used_percent(used: f64) -> u32 {
+    let used = used.clamp(0.0, 100.0);
+    if used >= 100.0 {
+        100
+    } else {
+        (used.round() as u32).min(99)
+    }
+}
+
 /// The models of a menu as `extract_menus` gives them (`value`, `displayName` or `label` or `name`, `description`),
 /// each value once: Copilot lists `auto` twice.
 pub fn menu_models(menu: &[Value]) -> Vec<AgentModel> {

@@ -345,8 +345,8 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
         .iter()
         .filter(|(key, _, _)| claimed.contains(key))
         .map(|(key, agent, account)| {
-            let (environment, root, codex, claude, agy) =
-                (&environment, &root, &codex, &claude, &agy);
+            let (environment, root, codex, claude, agy, agents) =
+                (&environment, &root, &codex, &claude, &agy, &agents);
             async move {
                 let record_usage = |windows: &[protocol::ws::UsageWindow]| {
                     if let Err(err) = daemon.store.record_full_window(
@@ -443,6 +443,32 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                             }
                             (None, _) => None,
                         }
+                    }
+                    (AgentKind::Acp(provider), _, _) => {
+                        let program = agents.path(agent.as_str());
+                        let facts = match program {
+                            Some(program) => {
+                                crate::accounts::read_provider_usage(
+                                    &daemon.store,
+                                    environment,
+                                    &home,
+                                    program,
+                                    provider.spec(),
+                                    daemon.account_facts.get(key),
+                                )
+                                .await
+                            }
+                            None => None,
+                        };
+                        if facts.is_none() {
+                            let reason = if program.is_some() {
+                                "unreadable"
+                            } else {
+                                "provider-unavailable"
+                            };
+                            crate::accounts::log_usage_failure(agent.as_str(), key, reason);
+                        }
+                        facts
                     }
                     _ => {
                         crate::accounts::log_usage_failure(

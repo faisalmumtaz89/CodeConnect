@@ -4,11 +4,13 @@
 
 use serde_json::{Map, Value};
 
-use crate::acp::common::{parse_strict_i64, retain_content_excluding_text};
+use crate::acp::common::{parse_strict_i64, retain_content_excluding_text, used_percent};
 use crate::acp::spec::{
-    AccountStatus, AcpCapabilities, AcpHooks, AcpSpec, ModelDiscoverySpec, NotTrustedPolicy,
+    AccountStatus, AccountUsage, AcpCapabilities, AcpHooks, AcpSpec, ModelDiscoverySpec,
+    NotTrustedPolicy, PlanUsage,
 };
 use crate::acp::AcpProvider;
+use crate::ws::UsageWindow;
 
 pub const SPEC: AcpSpec = AcpSpec {
     wire_name: "copilot",
@@ -29,6 +31,14 @@ pub const SPEC: AcpSpec = AcpSpec {
     account_login: &["login", "--device-code", "--host", "https://github.com"],
     account_credentials: &["config.json"],
     account_status: AccountStatus::File("config.json", |v| selected_login(v).is_some()),
+    account_usage: AccountUsage::Endpoint {
+        url: "https://api.github.com/copilot_internal/user",
+        token: |folder| {
+            let config = read_config(&folder.join("config.json")).ok()?;
+            selected_login(&config).map(|(_, token)| token.to_owned())
+        },
+        parse: plan_usage,
+    },
     capabilities: AcpCapabilities {
         supports_accounts: true,
         keeps_every_session: true,
@@ -80,6 +90,33 @@ pub fn selected_login(config: &Value) -> Option<(&str, &str)> {
         .get(format!("{key}:github"))
         .or_else(|| tokens.get(key))?;
     Some((user, entry["token"].as_str().filter(|s| !s.is_empty())?))
+}
+
+/// `copilot_internal/user`: the plan (`copilot_plan`) and the month's premium requests (`quota_snapshots`), which
+/// are not limited on some plans (`unlimited`) and otherwise reset on `quota_reset_date_utc`.
+fn plan_usage(reply: &Value) -> Option<PlanUsage> {
+    let plan = reply["copilot_plan"].as_str().filter(|p| !p.is_empty())?;
+    let premium = &reply["quota_snapshots"]["premium_interactions"];
+    let mut usage = PlanUsage {
+        plan: Some(plan.to_owned()),
+        windows: Vec::new(),
+        limits_available: None,
+    };
+    if premium["unlimited"] == true {
+        usage.limits_available = Some(false);
+    } else if let (Some(left), Some(resets_ms)) = (
+        premium["percent_remaining"].as_f64(),
+        reply["quota_reset_date_utc"]
+            .as_str()
+            .and_then(crate::time::unix_ms_from_rfc3339),
+    ) {
+        usage.windows.push(UsageWindow {
+            used_percent: used_percent(100.0 - left),
+            window_minutes: 30 * 24 * 60,
+            resets_at: resets_ms / 1000,
+        });
+    }
+    Some(usage)
 }
 
 const SHELL_ID_PREFIX: &str = "<shellId: ";
@@ -170,6 +207,34 @@ fn normalize_tool_update(update: &mut Value) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// `copilot_internal/user`: an unlimited plan has no limits to show; a capped one has the month's premium window.
+    #[test]
+    fn usage_is_the_plan_and_the_months_premium_window_unless_unlimited() {
+        let unlimited = json!({"copilot_plan": "business", "quota_reset_date_utc": "2027-01-01T00:00:00.000Z",
+            "quota_snapshots": {"premium_interactions": {"unlimited": true, "percent_remaining": 100.0}}});
+        assert_eq!(
+            plan_usage(&unlimited),
+            Some(PlanUsage {
+                plan: Some("business".into()),
+                windows: Vec::new(),
+                limits_available: Some(false),
+            })
+        );
+        let capped = json!({"copilot_plan": "pro", "quota_reset_date_utc": "2027-01-01T00:00:00.000Z",
+            "quota_snapshots": {"premium_interactions": {"unlimited": false, "percent_remaining": 72.4}}});
+        let usage = plan_usage(&capped).unwrap();
+        assert_eq!(
+            usage.windows,
+            [UsageWindow {
+                used_percent: 28,
+                window_minutes: 43_200,
+                resets_at: 1_798_761_600
+            }]
+        );
+        assert_eq!(usage.limits_available, None);
+        assert_eq!(plan_usage(&json!({"quota_snapshots": {}})), None);
+    }
 
     #[test]
     fn copilot_uses_only_the_selected_github_login() {

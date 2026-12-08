@@ -6,14 +6,14 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use crate::acp::common::content_text;
+use crate::acp::common::{content_text, used_percent};
 use crate::acp::spec::{
-    AccountStatus, AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, ModelDiscoverySpec,
-    NotTrustedPolicy,
+    AccountStatus, AccountUsage, AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec,
+    ModelDiscoverySpec, NotTrustedPolicy, PlanUsage,
 };
 use crate::acp::AcpProvider;
 use crate::host::StartOptions;
-use crate::ws::AgentModel;
+use crate::ws::{AgentModel, UsageWindow};
 
 pub const SPEC: AcpSpec = AcpSpec {
     wire_name: "omp",
@@ -46,6 +46,10 @@ pub const SPEC: AcpSpec = AcpSpec {
     account_credentials: &["agent.db", "agent.db-shm", "agent.db-wal"],
     account_login: &["login"],
     account_status: AccountStatus::Command(ACCOUNTS, signed_in),
+    account_usage: AccountUsage::Command {
+        args: &["usage", "--json"],
+        parse: plan_usage,
+    },
     capabilities: AcpCapabilities {
         advertise_elicitation_form: true,
         keeps_every_session: true,
@@ -88,6 +92,40 @@ pub fn account_identity(output: &str, backend: &str) -> Option<(String, String)>
     let email = account["email"].as_str()?.trim();
     (account["provider"] == backend && !id.is_empty() && !email.is_empty())
         .then(|| (format!("{backend}:{id}"), email.to_owned()))
+}
+
+/// `omp usage --json`: the signed-in account's report names its plan (`subscriptionPlan`, or `planType`) and its
+/// limits; only a plan-wide one (`scope.shared`) is a window, one a window length once, the fullest.
+fn plan_usage(reply: &Value) -> Option<PlanUsage> {
+    let report = reply["reports"].as_array()?.first()?;
+    let plan = ["subscriptionPlan", "planType"]
+        .into_iter()
+        .find_map(|key| report["metadata"][key].as_str())
+        .map(str::to_owned);
+    let mut windows: Vec<UsageWindow> = Vec::new();
+    for limit in report["limits"].as_array()? {
+        if limit["scope"]["shared"] != true || limit["amount"]["unit"] != "percent" {
+            continue;
+        }
+        let window = UsageWindow {
+            used_percent: used_percent(limit["amount"]["used"].as_f64()?),
+            window_minutes: limit["window"]["durationMs"].as_u64()? / 60_000,
+            resets_at: limit["window"]["resetsAt"].as_i64()? / 1000,
+        };
+        match windows
+            .iter_mut()
+            .find(|held| held.window_minutes == window.window_minutes)
+        {
+            Some(held) if held.used_percent < window.used_percent => *held = window,
+            Some(_) => {}
+            None => windows.push(window),
+        }
+    }
+    Some(PlanUsage {
+        plan,
+        windows,
+        limits_available: None,
+    })
 }
 
 /// `omp models --json` prints `{"models":[{"selector":…,"name":…},…]}`.
@@ -352,6 +390,43 @@ fn normalize_tool_update(update: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `omp usage --json` as 19.4.6 prints it: a plan-wide window (`shared`) and a model-tier one that is not.
+    #[test]
+    fn usage_is_the_plan_and_its_plan_wide_windows() {
+        let reply = json!({"reports": [{
+            "provider": "anthropic",
+            "limits": [
+                {"scope": {"shared": true}, "window": {"durationMs": 604_800_000u64, "resetsAt": 1_797_134_400_141u64},
+                 "amount": {"used": 13, "unit": "percent"}},
+                {"scope": {"tier": "fable"}, "window": {"durationMs": 604_800_000u64, "resetsAt": 1_797_134_400_000u64},
+                 "amount": {"used": 90, "unit": "percent"}}
+            ],
+            "metadata": {"subscriptionPlan": "Max 20x"}
+        }]});
+        assert_eq!(
+            plan_usage(&reply),
+            Some(PlanUsage {
+                plan: Some("Max 20x".into()),
+                windows: vec![UsageWindow {
+                    used_percent: 13,
+                    window_minutes: 10_080,
+                    resets_at: 1_797_134_400
+                }],
+                limits_available: None,
+            })
+        );
+        let free = json!({"reports": [{
+            "limits": [{"scope": {"shared": true}, "window": {"durationMs": 2_592_000_000u64, "resetsAt": 1_799_209_525_000u64},
+                        "amount": {"used": 0, "unit": "percent"}}],
+            "metadata": {"planType": "free"}
+        }]});
+        let usage = plan_usage(&free).unwrap();
+        assert_eq!(usage.plan.as_deref(), Some("free"));
+        assert_eq!(usage.windows[0].window_minutes, 43_200);
+        assert_eq!(plan_usage(&json!({"reports": []})), None);
+        assert_eq!(plan_usage(&json!({})), None);
+    }
 
     #[test]
     fn an_oauth_account_reports_its_own_email() {

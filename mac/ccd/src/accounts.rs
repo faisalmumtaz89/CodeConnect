@@ -580,10 +580,80 @@ pub(crate) fn listing(
 }
 
 pub(crate) fn checks_usage(agent: &AgentKind) -> bool {
-    matches!(
-        *agent,
-        AgentKind::Claude | AgentKind::Codex | AgentKind::ANTIGRAVITY
-    )
+    match agent {
+        AgentKind::Claude | AgentKind::Codex => true,
+        AgentKind::Acp(provider) => {
+            *agent == AgentKind::ANTIGRAVITY
+                || !matches!(
+                    provider.spec().account_usage,
+                    protocol::acp::spec::AccountUsage::Unread
+                )
+        }
+        AgentKind::Unsupported(_) => false,
+    }
+}
+
+/// What the ACP provider `spec` says of the plan and usage of the account in `home`, as its `account_usage` reads
+/// them, with its program at `program`. None when the provider did not answer, or not as it is read. `held` is what
+/// was read of the account before.
+pub(crate) async fn read_provider_usage(
+    store: &crate::store::Store,
+    environment: &HashMap<OsString, OsString>,
+    home: &AccountEnv,
+    program: &Path,
+    spec: &protocol::acp::spec::AcpSpec,
+    held: Option<protocol::ws::AccountFacts>,
+) -> Option<protocol::ws::AccountFacts> {
+    use protocol::acp::spec::{AccountUsage, PlanUsage};
+    // A plan alone is asked of the provider once, not each minute: asking starts the provider, whose sign-in the
+    // asking renews, and one it refuses is cleared (Qwen Code's).
+    if held.is_some()
+        && matches!(
+            spec.account_usage,
+            AccountUsage::Authenticate { .. } | AccountUsage::ServedProfile { .. }
+        )
+    {
+        return held;
+    }
+    let plan_only = |plan: Option<&serde_json::Value>| {
+        let plan = plan?.as_str()?.trim();
+        (!plan.is_empty()).then(|| PlanUsage {
+            plan: Some(plan.to_owned()),
+            windows: Vec::new(),
+            limits_available: None,
+        })
+    };
+    let usage = match spec.account_usage {
+        AccountUsage::Unread => None,
+        AccountUsage::Command { args, parse } => {
+            let output = status_output(environment, home, program, args).await?;
+            parse(&serde_json::from_str(&output).ok()?)
+        }
+        AccountUsage::Endpoint { url, token, parse } => {
+            let token = token(home.folder())?.into();
+            parse(&login::bearer_user(url, &token).await.ok()?)
+        }
+        AccountUsage::Authenticate { args, method, plan } => {
+            let reply =
+                crate::acp_probe::authenticated(spec, environment, program, home, args, method)
+                    .await?;
+            plan_only(reply.pointer(plan))
+        }
+        AccountUsage::ServedProfile { plan } => {
+            let profile = login::qwen::profile(store, environment, program, home)
+                .await
+                .ok()?;
+            plan_only(profile.pointer(plan))
+        }
+    }?;
+    Some(protocol::ws::AccountFacts {
+        provider_id: None,
+        email: None,
+        plan: usage.plan,
+        windows: usage.windows,
+        limits_available: usage.limits_available,
+        read_at: protocol::time::now_rfc3339(),
+    })
 }
 
 struct CachedFacts {
@@ -1661,6 +1731,149 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn every_provider_that_reports_a_plan_is_read_for_it() {
+        for (agent, read) in [
+            ("claude", true),
+            ("codex", true),
+            ("antigravity", true),
+            ("omp", true),
+            ("copilot", true),
+            ("hermes", true),
+            ("grok", true),
+            ("qwen-code", true),
+            ("opencode", false),
+        ] {
+            assert_eq!(
+                super::checks_usage(&AgentKind::from_str_lossy(agent)),
+                read,
+                "{agent}"
+            );
+        }
+    }
+
+    /// A provider's command prints its report, and Grok names its plan in `authenticate`'s reply: each is read as its
+    /// spec says, in the account's home, and a provider that says nothing reads as nothing.
+    #[tokio::test]
+    async fn a_providers_plan_and_usage_are_read_as_its_spec_says() {
+        use std::os::unix::fs::PermissionsExt;
+        let store = crate::store::Store::open_temp("provider-usage");
+        let db = store.temp_db();
+        let root = db.path().parent().unwrap();
+        let env = HashMap::from([
+            ("HOME".into(), root.as_os_str().into()),
+            ("SHELL".into(), "/bin/sh".into()),
+            ("PATH".into(), "/usr/bin:/bin".into()),
+        ]);
+        let program = |name: &str, body: &str| {
+            let path = root.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        };
+        let home = |agent: &str| {
+            let row = store
+                .add_account(agent, &protocol::uid::new().unwrap())
+                .unwrap();
+            super::AccountEnv::for_account(root, &row).unwrap().unwrap()
+        };
+        let omp = program(
+            "omp",
+            r#"[ "$*" = "usage --json" ] || exit 1
+echo '{"reports":[{"limits":[{"scope":{"shared":true},"window":{"durationMs":604800000,"resetsAt":1797134400000},"amount":{"used":13,"unit":"percent"}}],"metadata":{"subscriptionPlan":"Max 20x"}}]}'"#,
+        );
+        let facts = super::read_provider_usage(
+            &store,
+            &env,
+            &home("omp"),
+            &omp,
+            protocol::acp::AcpProvider::Omp.spec(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(facts.plan.as_deref(), Some("Max 20x"));
+        assert_eq!(facts.windows[0].used_percent, 13);
+        let grok = program(
+            "grok",
+            r#"[ "$*" = "agent --no-leader stdio" ] || exit 1
+while read -r line; do
+  id=${line#*\"id\":}; id=${id%%,*}
+  case "$line" in
+    *'"authenticate"'*) [ -n "$GROK_HOME" ] || exit 1
+      echo '{"jsonrpc":"2.0","id":'$id',"result":{"_meta":{"subscription_tier":"SuperGrok"}}}';;
+    *) echo '{"jsonrpc":"2.0","id":'$id',"result":{"protocolVersion":1}}';;
+  esac
+done"#,
+        );
+        let facts = super::read_provider_usage(
+            &store,
+            &env,
+            &home("grok"),
+            &grok,
+            protocol::acp::AcpProvider::Grok.spec(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(facts.plan.as_deref(), Some("SuperGrok"));
+        assert!(facts.windows.is_empty() && facts.limits_available.is_none());
+        let silent = program("silent", "exit 1");
+        for (agent, provider) in [
+            ("omp", protocol::acp::AcpProvider::Omp),
+            ("grok", protocol::acp::AcpProvider::Grok),
+            ("qwen-code", protocol::acp::AcpProvider::QwenCode),
+        ] {
+            assert!(
+                super::read_provider_usage(
+                    &store,
+                    &env,
+                    &home(agent),
+                    &silent,
+                    provider.spec(),
+                    None
+                )
+                .await
+                .is_none(),
+                "{agent}"
+            );
+        }
+        // A plan alone, once read, is held: the provider is not started again to ask it. Figures are read again.
+        let held = protocol::ws::AccountFacts {
+            provider_id: None,
+            email: None,
+            plan: Some("plus".into()),
+            windows: Vec::new(),
+            limits_available: None,
+            read_at: protocol::time::now_rfc3339(),
+        };
+        for (agent, provider) in [
+            ("qwen-code", protocol::acp::AcpProvider::QwenCode),
+            ("grok", protocol::acp::AcpProvider::Grok),
+        ] {
+            let again = super::read_provider_usage(
+                &store,
+                &env,
+                &home(agent),
+                &silent,
+                provider.spec(),
+                Some(held.clone()),
+            )
+            .await;
+            assert_eq!(again, Some(held.clone()), "{agent}");
+        }
+        assert!(super::read_provider_usage(
+            &store,
+            &env,
+            &home("omp"),
+            &silent,
+            protocol::acp::AcpProvider::Omp.spec(),
+            Some(held)
+        )
+        .await
+        .is_none());
+    }
+
     #[tokio::test]
     async fn qwen_preferences_are_not_a_login() {
         let store = crate::store::Store::open_temp("qwen-preferences");
@@ -2424,7 +2637,7 @@ pub(crate) mod tests {
         let store = crate::store::Store::open_temp("ccd-pending-facts");
         let _db = store.temp_db();
         let claude = store.add_account("claude", "Work").unwrap();
-        let grok = store.add_account("grok", "Work").unwrap();
+        let opencode = store.add_account("opencode", "Work").unwrap();
         let facts = super::Facts::default();
         let pending = |id: &str| {
             let reply = serde_json::to_value(facts.told(super::listing(&store, None))).unwrap();
@@ -2438,7 +2651,7 @@ pub(crate) mod tests {
                 .cloned()
         };
         assert_eq!(pending(&claude.id), Some(serde_json::json!(true)));
-        assert_eq!(pending(&grok.id), None);
+        assert_eq!(pending(&opencode.id), None);
         facts.read(&claude.id, None);
         assert_eq!(
             pending(&claude.id),

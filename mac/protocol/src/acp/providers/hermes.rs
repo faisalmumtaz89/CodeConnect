@@ -4,14 +4,17 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::acp::common::{content_text, parse_strict_i64, retain_content_excluding_text};
+use crate::acp::common::{
+    content_text, parse_strict_i64, retain_content_excluding_text, used_percent,
+};
 use crate::acp::elicit::project_permission_question;
 use crate::acp::spec::{
-    AccountStatus, AcpCapabilities, AcpHooks, AcpSpec, ModelDiscoverySpec, NotTrustedPolicy,
-    NotificationAction, ProjectedInteraction, RpcError,
+    AccountStatus, AccountUsage, AcpCapabilities, AcpHooks, AcpSpec, ModelDiscoverySpec,
+    NotTrustedPolicy, NotificationAction, PlanUsage, ProjectedInteraction, RpcError,
 };
 use crate::acp::AcpProvider;
 use crate::risk::is_read_only_tool_name;
+use crate::ws::UsageWindow;
 
 pub const SPEC: AcpSpec = AcpSpec {
     wire_name: "hermes",
@@ -38,6 +41,16 @@ pub const SPEC: AcpSpec = AcpSpec {
     account_credentials: &["auth.json", ".env", "shared/nous_auth.json"],
     account_login: &["auth", "add", "nous", "--type", "oauth", "--no-browser"],
     account_status: AccountStatus::Command(&["auth", "list"], signed_in),
+    account_usage: AccountUsage::Endpoint {
+        url: "https://portal.nousresearch.com/api/oauth/account",
+        token: |folder| {
+            let auth = crate::fsperm::private_json(&folder.join("auth.json")).ok()?;
+            auth["providers"]["nous"]["access_token"]
+                .as_str()
+                .map(str::to_owned)
+        },
+        parse: plan_usage,
+    },
     capabilities: AcpCapabilities {
         keeps_every_session: true,
         reopen_moves_session: true,
@@ -74,6 +87,41 @@ fn signed_in(output: &str) -> bool {
     output
         .lines()
         .any(|line| line.trim_end().ends_with("credentials):"))
+}
+
+/// The Nous Portal's account: the plan's tier (`paid_service_access.subscription_tier`, a number) and, on a
+/// usage-window plan, its allowances (`usage_window.gauges`): each that stops every paid model (`scope` `all`) and
+/// names its length (`five_hour`, `day`, `week`) is a window, as basis points used (`used_bp`, of 10,000).
+fn plan_usage(reply: &Value) -> Option<PlanUsage> {
+    let access = reply["paid_service_access"].as_object()?;
+    let plan = access
+        .get("subscription_tier")
+        .and_then(Value::as_u64)
+        .map(|tier| format!("Tier {tier}"));
+    let windows = reply["usage_window"]["gauges"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|gauge| {
+            let minutes = match gauge["id"].as_str()? {
+                "five_hour" => 5 * 60,
+                "day" => 24 * 60,
+                "week" => 7 * 24 * 60,
+                _ => return None,
+            };
+            let used_bp = gauge["used_bp"].as_u64().filter(|bp| *bp <= 10_000)?;
+            (gauge["scope"] == "all").then(|| UsageWindow {
+                used_percent: used_percent(used_bp as f64 / 100.0),
+                window_minutes: minutes,
+                resets_at: gauge["resets_at_ms"].as_i64().unwrap_or(0) / 1000,
+            })
+        })
+        .collect();
+    Some(PlanUsage {
+        plan,
+        windows,
+        limits_available: None,
+    })
 }
 
 const TERMINAL_HEADER: &str = "terminal result\n";
@@ -354,6 +402,48 @@ fn is_mode_change_busy(code: i64, message: &str) -> bool {
 mod tests {
     use super::*;
     use crate::host::ASK_USER_QUESTION;
+
+    /// The Portal's account: no tier and no `usage_window` on an unsubscribed account; on a usage-window plan, the
+    /// allowances that stop every paid model and name their length.
+    #[test]
+    fn usage_is_the_tier_and_the_plans_allowances() {
+        let free = json!({"paid_service_access": {"subscription_tier": null, "has_active_subscription": false},
+            "subscription": null});
+        assert_eq!(
+            plan_usage(&free),
+            Some(PlanUsage {
+                plan: None,
+                windows: Vec::new(),
+                limits_available: None,
+            })
+        );
+        let paid = json!({"paid_service_access": {"subscription_tier": 2},
+        "usage_window": {"gauges": [
+            {"id": "day", "scope": "all", "label": "Today", "used_bp": 4_250, "resets_at_ms": 1_797_000_000_000u64},
+            {"id": "week", "scope": "all", "used_bp": 10_000, "resets_at_ms": 1_797_500_000_000u64},
+            {"id": "top_tier", "scope": "top_tier", "used_bp": 9_000},
+            {"id": "other", "scope": "all", "used_bp": 100},
+            {"id": "five_hour", "scope": "all", "used_bp": 20_000}
+        ]}});
+        let usage = plan_usage(&paid).unwrap();
+        assert_eq!(usage.plan.as_deref(), Some("Tier 2"));
+        assert_eq!(
+            usage.windows,
+            [
+                UsageWindow {
+                    used_percent: 43,
+                    window_minutes: 1_440,
+                    resets_at: 1_797_000_000
+                },
+                UsageWindow {
+                    used_percent: 100,
+                    window_minutes: 10_080,
+                    resets_at: 1_797_500_000
+                }
+            ]
+        );
+        assert_eq!(plan_usage(&json!({"user": {}})), None);
+    }
 
     #[test]
     fn tool_name_parses_hermes_titles_and_blocks_mcp_and_read_only_spoofing() {

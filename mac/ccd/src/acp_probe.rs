@@ -384,6 +384,38 @@ async fn cli_models(
         .unwrap_or_default()
 }
 
+/// The provider's reply to `authenticate` by `method`, started in ACP mode with `args` on `account`; none when it
+/// refused or did not answer in time.
+pub(crate) async fn authenticated(
+    spec: &AcpSpec,
+    environment: &HashMap<OsString, OsString>,
+    path: &Path,
+    account: &crate::accounts::AccountEnv,
+    args: &[&str],
+    method: &str,
+) -> Option<serde_json::Value> {
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let command = scrubbed_agent_command(spec, environment, Some(account), path, &args, None);
+    let mut child = AcpChild::start(command, environment)?;
+    let asked = async {
+        child
+            .call(
+                "initialize",
+                serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}}),
+            )
+            .await?;
+        child
+            .call("authenticate", serde_json::json!({"methodId": method}))
+            .await
+    };
+    let reply = tokio::time::timeout(DISCOVERY_TIMEOUT, asked)
+        .await
+        .ok()
+        .flatten();
+    child.end().await;
+    reply.filter(|reply| reply.get("error").is_none())
+}
+
 /// The models the provider offers over ACP on `account`: from `initialize` and, with `open_session`, from one
 /// `session/new` closed at once, read as a live session's are ([`AcpHooks::extract_menus`]).
 async fn acp_models(

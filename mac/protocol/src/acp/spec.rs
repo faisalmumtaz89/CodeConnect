@@ -8,7 +8,7 @@
 use serde_json::Value;
 
 use crate::host::{InitializeAnswer, PermissionRequest, StartOptions};
-use crate::ws::{AgentModel, QuestionAnswer};
+use crate::ws::{AgentModel, QuestionAnswer, UsageWindow};
 
 /// What an ACP provider binary looks like on disk and on the wire.
 #[derive(Debug, Clone, Copy)]
@@ -57,6 +57,8 @@ pub struct AcpSpec {
     pub account_logout: &'static [&'static str],
     /// How an account's sign-in is read without asking anything.
     pub account_status: AccountStatus,
+    /// Where an account's plan and usage are read from.
+    pub account_usage: AccountUsage,
     /// Optional `clientInfo` sent in ACP `initialize` (`None` omits `clientInfo`).
     pub client_info: Option<(&'static str, &'static str)>,
     /// Wire capabilities advertised on `initialize` and behavioral toggles for `cc-agent-host` & `ccd`.
@@ -109,6 +111,7 @@ impl AcpSpec {
             account_login: &[],
             account_logout: &[],
             account_status: AccountStatus::Unread,
+            account_usage: AccountUsage::Unread,
             client_info: None,
             capabilities: AcpCapabilities::DEFAULT,
             not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
@@ -196,6 +199,44 @@ pub enum AccountStatus {
     File(&'static str, fn(&serde_json::Value) -> bool),
     /// Signed in when the provider's command, run in the account's home, prints what this reads as a sign-in.
     Command(&'static [&'static str], fn(&str) -> bool),
+}
+
+/// An account's plan, and the usage windows and plan limits a provider reports for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanUsage {
+    pub plan: Option<String>,
+    pub windows: Vec<UsageWindow>,
+    /// `Some(false)` where the provider says no plan limits apply.
+    pub limits_available: Option<bool>,
+}
+
+/// Where an account's plan and usage are read from, in its own home; what the provider does not say is not read.
+#[derive(Debug, Clone, Copy)]
+pub enum AccountUsage {
+    /// Not read: its rows say nothing of plan or usage.
+    Unread,
+    /// The provider's command, run in the account's home, prints JSON that `parse` reads.
+    Command {
+        args: &'static [&'static str],
+        parse: fn(&serde_json::Value) -> Option<PlanUsage>,
+    },
+    /// A fixed HTTPS endpoint the provider's own sign-in credential opens (`token` reads it from the account's
+    /// home); `parse` reads the reply.
+    Endpoint {
+        url: &'static str,
+        token: fn(&std::path::Path) -> Option<String>,
+        parse: fn(&serde_json::Value) -> Option<PlanUsage>,
+    },
+    /// The provider started in ACP mode with `args`, `initialize`d and `authenticate`d by `method`; the plan is the
+    /// text at the JSON pointer `plan` in the reply.
+    Authenticate {
+        args: &'static [&'static str],
+        method: &'static str,
+        plan: &'static str,
+    },
+    /// The provider's own subscription profile, served by its local server; the plan is the text at the JSON pointer
+    /// `plan` in it.
+    ServedProfile { plan: &'static str },
 }
 
 /// How an ACP provider enforces `Trust::NotTrusted` when launched in an untrusted repository.
