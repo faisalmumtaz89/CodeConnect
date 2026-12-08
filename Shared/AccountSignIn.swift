@@ -14,19 +14,27 @@ final class AccountSignIn {
         case codexDevice = "openai-codex-device"
         case anthropic
         case openCode = "openai-codex"
+        case copilot = "github-copilot"
+        case superGrok = "xai"
+        case openCodeAccount = "opencode"
 
         var title: String {
             switch self {
             case .codexDevice, .openCode: "ChatGPT Plus/Pro"
             case .anthropic: "Claude Pro/Max"
+            case .copilot: "GitHub Copilot"
+            case .superGrok: "SuperGrok"
+            case .openCodeAccount: "OpenCode account"
             }
         }
     }
 
     private var method: Method?
+    /// An older Mac service signs OpenCode in to ChatGPT alone; from minor 85, to any of four subscriptions.
     var choices: [Method] {
         switch agent {
         case .omp where model.connection.profile.protocolMinor >= 84: [.codexDevice, .anthropic]
+        case .opencode where model.connection.profile.protocolMinor >= 85: [.openCode, .copilot, .superGrok, .openCodeAccount]
         case .opencode: [.openCode]
         default: []
         }
@@ -54,10 +62,19 @@ final class AccountSignIn {
         self.agent = agent
         self.row = row
         phase = .starting
+        let prefix = row?.providerID?.split(separator: ":", maxSplits: 1).first
         if choices.count == 1 {
             method = choices.first
+        } else if agent == .opencode, row != nil {
+            // An OpenCode account signs in again to its own subscription; ChatGPT's identity has no prefix.
+            switch prefix {
+            case "github-copilot": method = .copilot
+            case "xai": method = .superGrok
+            case "opencode": method = .openCodeAccount
+            default: method = .openCode
+            }
         } else if choices.count > 1 {
-            switch row?.providerID?.split(separator: ":", maxSplits: 1).first {
+            switch prefix {
             case "openai-codex": method = .codexDevice
             case "anthropic": method = .anthropic
             default: phase = .provider
@@ -85,7 +102,7 @@ final class AccountSignIn {
 
     var localBrowserLink: URL? {
         guard case .browser(let link, false, _, nil) = phase,
-              agent == .codex || method == .openCode || method == .codexDevice else { return nil }
+              agent == .codex || agent == .opencode || method == .codexDevice else { return nil }
         return link
     }
 
