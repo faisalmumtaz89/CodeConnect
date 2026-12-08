@@ -3129,7 +3129,7 @@ impl AcpChild {
 /// no list of its own over ACP, so it is asked by opening one session with no prompt (`session/new`, which a signed-out
 /// agy refuses with "Authentication required") and closing it at once (`session/close`): agy 1.5.15 lists such a
 /// session in no history (measured, `session/list` before and after). Its files in the account's folder, a conversation
-/// file and a brain folder named for the session (agy 1.5.26, measured on ccvm 12-08), are removed once agy has ended.
+/// file and a brain folder named for the session (agy 1.5.26, measured 2026-12-08), are removed once agy has ended.
 /// Asking starts agy and reaches Google, so a
 /// signed-in answer is kept for that binary and that account (its size and time: agy names no version); a signed-out one is asked
 /// again at each list, as nothing cheaper says when it is signed in. None when agy answered neither way in time.
