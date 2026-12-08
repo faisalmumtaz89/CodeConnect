@@ -25,16 +25,16 @@ use std::collections::HashSet;
 
 use serde_json::{json, Map, Value};
 
-use crate::acp::common::default_extract_menus;
+use crate::acp::common::{default_extract_menus, used_percent};
 use crate::acp::elicit::{project_acp_form, validate_unique_labels, ReplyCodec};
 use crate::acp::spec::{
     AccountStatus, AccountUsage, AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, EnvLookupFn,
-    ModelDiscoverySpec, NotTrustedPolicy, NotificationAction, ProjectedInteraction, RpcError,
-    SettledRequest, UsageSample,
+    ModelDiscoverySpec, NotTrustedPolicy, NotificationAction, PlanUsage, ProjectedInteraction,
+    RpcError, SettledRequest, UsageEndpoint, UsageSample,
 };
 use crate::acp::AcpProvider;
 use crate::host::{InitializeAnswer, PermissionRequest, ASK_USER_QUESTION};
-use crate::ws::QuestionAnswer;
+use crate::ws::{QuestionAnswer, UsageWindow};
 
 const BUILT_IN_EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
 const PLAN_SHOWN_FEEDBACK: &str = "CodeConnect showed your plan to the user. Stop here and wait for their feedback or a request to implement it in a later turn.";
@@ -74,11 +74,19 @@ pub const SPEC: AcpSpec = AcpSpec {
     account_login: &["login", "--device-auth"],
     account_logout: &["logout"],
     account_status: AccountStatus::File("auth.json", signed_in),
-    // `authenticate` names the plan; Grok reports no usage windows outside its own screens.
+    // `authenticate` names the plan; xAI's billing service, which Grok's own `/usage` asks, gives the usage.
     account_usage: AccountUsage::Authenticate {
         args: &["agent", "--no-leader", "stdio"],
         method: "cached_token",
         plan: "/result/_meta/subscription_tier",
+        windows: UsageEndpoint {
+            url: "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+            token: |folder| {
+                let auth = crate::fsperm::private_json(&folder.join("auth.json")).ok()?;
+                xai_key(&auth).map(str::to_owned)
+            },
+            parse: billing_usage,
+        },
     },
     capabilities: AcpCapabilities {
         advertise_elicitation_form: false,
@@ -760,6 +768,59 @@ fn signed_in(value: &Value) -> bool {
     credential_records(value).next().is_some()
 }
 
+/// The key of the account's xAI sign-in, the only one xAI's billing service takes (it refuses a Grok Build 2 Cursor
+/// sign-in, `cursor::session`).
+fn xai_key(auth: &Value) -> Option<&str> {
+    auth.as_object()?
+        .iter()
+        .filter(|(issuer, _)| issuer.starts_with("https://auth.x.ai::"))
+        .find_map(|(_, record)| record["key"].as_str().filter(|key| !key.trim().is_empty()))
+}
+
+/// xAI's billing reply: a window for the share of the period's credits used (`creditUsagePercent`), else for a monthly
+/// amount used of a limit above zero, resetting at its period's end; none for a reply with neither, as a SuperGrok
+/// account's is.
+fn billing_usage(reply: &Value) -> Option<PlanUsage> {
+    let config = reply.get("config")?;
+    let amount = |name: &str| {
+        let val = &config[name]["val"];
+        val.as_f64().or_else(|| val.as_str()?.parse().ok())
+    };
+    let used = config["creditUsagePercent"].as_f64().or_else(|| {
+        let limit = amount("monthlyLimit").filter(|limit| *limit > 0.0)?;
+        Some(amount("used")? * 100.0 / limit)
+    });
+    let bounds = |start: &Value, end: &Value| {
+        Some((utc_seconds(start.as_str()?)?, utc_seconds(end.as_str()?)?))
+    };
+    let period = bounds(
+        &config["currentPeriod"]["start"],
+        &config["currentPeriod"]["end"],
+    )
+    .or_else(|| bounds(&config["billingPeriodStart"], &config["billingPeriodEnd"]));
+    let windows = match (used, period) {
+        (Some(used), Some((start, end))) if end > start => vec![UsageWindow {
+            used_percent: used_percent(used),
+            window_minutes: ((end - start) / 60) as u64,
+            resets_at: end,
+        }],
+        _ => Vec::new(),
+    };
+    Some(PlanUsage {
+        plan: None,
+        windows,
+        limits_available: None,
+    })
+}
+
+/// A period bound xAI writes in UTC (`…+00:00` or `…Z`), in Unix seconds; none for a bound in any other zone.
+fn utc_seconds(text: &str) -> Option<i64> {
+    let moment = text
+        .strip_suffix("+00:00")
+        .or_else(|| text.strip_suffix('Z'))?;
+    crate::time::unix_ms_from_rfc3339(&format!("{moment}Z")).map(|ms| ms / 1000)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1137,6 +1198,97 @@ mod tests {
         assert_eq!(
             classify_notification("_x.ai/session/update", &replayed_denied),
             NotificationAction::Suppress
+        );
+    }
+
+    /// xAI's billing reply gives a window only for a real figure: the share of the week's credits used, or a monthly
+    /// amount used of a limit above zero, with the period's end as its reset. A SuperGrok account's reply names only its
+    /// week and zero on-demand amounts: no window, the plan alone.
+    #[test]
+    fn billing_reply_reads_a_window_only_for_a_real_figure() {
+        let AccountUsage::Authenticate { windows, .. } = SPEC.account_usage else {
+            panic!("Grok's plan is read from authenticate");
+        };
+        assert_eq!(
+            windows.url,
+            "https://cli-chat-proxy.grok.com/v1/billing?format=credits"
+        );
+        let week = json!({
+            "type": "USAGE_PERIOD_TYPE_WEEKLY",
+            "start": "2026-12-03T21:21:12.059074+00:00",
+            "end": "2026-12-10T21:21:12.059074+00:00"
+        });
+        let super_grok = json!({"config": {
+            "currentPeriod": week,
+            "onDemandCap": {"val": 0},
+            "onDemandUsed": {"val": 0},
+            "isUnifiedBillingUser": true,
+            "prepaidBalance": {"val": 0},
+            "billingPeriodStart": "2026-12-03T21:21:12.059074+00:00",
+            "billingPeriodEnd": "2026-12-10T21:21:12.059074+00:00"
+        }});
+        let nothing = PlanUsage {
+            plan: None,
+            windows: Vec::new(),
+            limits_available: None,
+        };
+        assert_eq!((windows.parse)(&super_grok), Some(nothing.clone()));
+        let weekly = json!({"config": {"currentPeriod": week, "creditUsagePercent": 76.0}});
+        let reset = crate::time::unix_ms_from_rfc3339("2026-12-10T21:21:12Z").unwrap() / 1000;
+        assert_eq!(
+            (windows.parse)(&weekly).unwrap().windows,
+            [UsageWindow {
+                used_percent: 76,
+                window_minutes: 7 * 24 * 60,
+                resets_at: reset
+            }]
+        );
+        let monthly = json!({"config": {
+            "monthlyLimit": {"val": "150000"},
+            "used": {"val": 37886},
+            "billingPeriodStart": "2026-07-01T00:00:00+00:00",
+            "billingPeriodEnd": "2026-08-01T00:00:00+00:00"
+        }});
+        assert_eq!(
+            (windows.parse)(&monthly).unwrap().windows,
+            [UsageWindow {
+                used_percent: 25,
+                window_minutes: 31 * 24 * 60,
+                resets_at: crate::time::unix_ms_from_rfc3339("2026-08-01T00:00:00Z").unwrap()
+                    / 1000
+            }]
+        );
+        let zero_limit = json!({"config": {
+            "monthlyLimit": {"val": 0},
+            "used": {"val": 0},
+            "billingPeriodStart": "2026-12-01T00:00:00+00:00",
+            "billingPeriodEnd": "2027-01-01T00:00:00+00:00"
+        }});
+        assert_eq!((windows.parse)(&zero_limit), Some(nothing.clone()));
+        // A bound in another zone, or none, says no reset this reader trusts: no window.
+        let elsewhere = json!({"config": {"creditUsagePercent": 10, "currentPeriod": {
+            "start": "2026-12-03T21:21:12+02:00", "end": "2026-12-10T21:21:12+02:00"
+        }}});
+        assert_eq!((windows.parse)(&elsewhere), Some(nothing));
+        assert_eq!((windows.parse)(&json!({"error": "unauthorized"})), None);
+    }
+
+    /// The billing endpoint takes only xAI's own sign-in; a Grok Build 2 Cursor sign-in (`cursor::session`) is not
+    /// sent to it.
+    #[test]
+    fn billing_token_is_the_xai_sign_in_only() {
+        let xai = json!({"https://auth.x.ai::client": {"key": "xai-token", "user_id": "u"}});
+        let cursor = json!({"cursor::session": {"key": "cursor-token", "user_id": "u"}});
+        let both = json!({
+            "cursor::session": {"key": "cursor-token"},
+            "https://auth.x.ai::client": {"key": "xai-token"}
+        });
+        assert_eq!(xai_key(&xai), Some("xai-token"));
+        assert_eq!(xai_key(&cursor), None);
+        assert_eq!(xai_key(&both), Some("xai-token"));
+        assert_eq!(
+            xai_key(&json!({"https://auth.x.ai::client": {"key": " "}})),
+            None
         );
     }
 }

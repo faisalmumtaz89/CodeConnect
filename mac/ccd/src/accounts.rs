@@ -633,10 +633,17 @@ pub(crate) async fn read_provider_usage(
     held: Option<protocol::ws::AccountFacts>,
 ) -> Option<protocol::ws::AccountFacts> {
     use protocol::acp::spec::{AccountUsage, PlanUsage};
-    // A plan alone is asked of the provider once, not each minute: asking starts the provider, whose sign-in the
-    // asking may renew.
-    if held.is_some() && matches!(spec.account_usage, AccountUsage::Authenticate { .. }) {
-        return held;
+    // The plan is asked of the provider once: asking starts the provider, whose sign-in the asking may renew. The
+    // windows are asked of its endpoint each time.
+    if let (Some(held), AccountUsage::Authenticate { windows, .. }) = (&held, spec.account_usage) {
+        return match ask_endpoint(windows, home).await {
+            None => Some(held.clone()),
+            Some(usage) => Some(protocol::ws::AccountFacts {
+                windows: usage?.windows,
+                read_at: protocol::time::now_rfc3339(),
+                ..held.clone()
+            }),
+        };
     }
     let plan_only = |plan: Option<&serde_json::Value>| {
         let plan = plan?.as_str()?.trim();
@@ -652,15 +659,21 @@ pub(crate) async fn read_provider_usage(
             let output = status_output(environment, home, program, args).await?;
             parse(&serde_json::from_str(&output).ok()?)
         }
-        AccountUsage::Endpoint { url, token, parse } => {
-            let token = token(home.folder())?.into();
-            parse(&login::bearer_user(url, &token).await.ok()?)
-        }
-        AccountUsage::Authenticate { args, method, plan } => {
+        AccountUsage::Endpoint(endpoint) => ask_endpoint(endpoint, home).await?,
+        AccountUsage::Authenticate {
+            args,
+            method,
+            plan,
+            windows,
+        } => {
             let reply =
                 crate::acp_probe::authenticated(spec, environment, program, home, args, method)
                     .await?;
-            plan_only(reply.pointer(plan))
+            let mut usage = plan_only(reply.pointer(plan))?;
+            if let Some(Some(read)) = ask_endpoint(windows, home).await {
+                usage.windows = read.windows;
+            }
+            Some(usage)
         }
     }?;
     Some(protocol::ws::AccountFacts {
@@ -671,6 +684,17 @@ pub(crate) async fn read_provider_usage(
         limits_available: usage.limits_available,
         read_at: protocol::time::now_rfc3339(),
     })
+}
+
+/// What `endpoint` says of the account in `home`: none for an account with no sign-in the endpoint takes, `Some(None)`
+/// for a read that failed. The token goes only to the endpoint's fixed address.
+async fn ask_endpoint(
+    endpoint: protocol::acp::spec::UsageEndpoint,
+    home: &AccountEnv,
+) -> Option<Option<protocol::acp::spec::PlanUsage>> {
+    let token = (endpoint.token)(home.folder())?.into();
+    let reply = login::bearer_user(endpoint.url, &token).await.ok();
+    Some(reply.and_then(|reply| (endpoint.parse)(&reply)))
 }
 
 struct CachedFacts {
@@ -721,7 +745,8 @@ pub(crate) fn usage_fresh(agent: &AgentKind) -> std::time::Duration {
         AgentKind::Acp(provider)
             if matches!(
                 provider.spec().account_usage,
-                protocol::acp::spec::AccountUsage::Endpoint { .. }
+                protocol::acp::spec::AccountUsage::Endpoint(_)
+                    | protocol::acp::spec::AccountUsage::Authenticate { .. }
             ) =>
         {
             ENDPOINT_FRESH
@@ -1776,8 +1801,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// A provider's endpoint is asked every five minutes; its own command and the three agents read before, each
-    /// minute.
+    /// A provider's endpoint, Grok's billing one included, is asked every five minutes; its own command and the three
+    /// agents read before, each minute.
     #[test]
     fn a_providers_endpoint_is_asked_less_often_than_its_command() {
         let minute = std::time::Duration::from_secs(60);
@@ -1785,7 +1810,7 @@ pub(crate) mod tests {
             ("copilot", 5 * minute),
             ("hermes", 5 * minute),
             ("omp", minute),
-            ("grok", minute),
+            ("grok", 5 * minute),
             ("claude", minute),
             ("codex", minute),
             ("antigravity", minute),

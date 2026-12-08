@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use crate::acp::common::{parse_strict_i64, retain_content_excluding_text, used_percent};
 use crate::acp::spec::{
     AccountStatus, AccountUsage, AcpCapabilities, AcpHooks, AcpSpec, ModelDiscoverySpec,
-    NotTrustedPolicy, PlanUsage,
+    NotTrustedPolicy, PlanUsage, UsageEndpoint,
 };
 use crate::acp::AcpProvider;
 use crate::ws::UsageWindow;
@@ -31,14 +31,14 @@ pub const SPEC: AcpSpec = AcpSpec {
     account_login: &["login", "--device-code", "--host", "https://github.com"],
     account_credentials: &["config.json"],
     account_status: AccountStatus::File("config.json", |v| selected_login(v).is_some()),
-    account_usage: AccountUsage::Endpoint {
+    account_usage: AccountUsage::Endpoint(UsageEndpoint {
         url: "https://api.github.com/copilot_internal/user",
         token: |folder| {
             let config = read_config(&folder.join("config.json")).ok()?;
             selected_login(&config).map(|(_, token)| token.to_owned())
         },
         parse: plan_usage,
-    },
+    }),
     capabilities: AcpCapabilities {
         supports_accounts: true,
         ..AcpCapabilities::DEFAULT

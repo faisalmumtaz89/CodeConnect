@@ -206,6 +206,15 @@ pub struct PlanUsage {
     pub limits_available: Option<bool>,
 }
 
+/// A fixed HTTPS endpoint the provider's own sign-in credential opens (`token` reads it from the account's home, none
+/// for a sign-in the endpoint does not take); `parse` reads the reply.
+#[derive(Debug, Clone, Copy)]
+pub struct UsageEndpoint {
+    pub url: &'static str,
+    pub token: fn(&std::path::Path) -> Option<String>,
+    pub parse: fn(&serde_json::Value) -> Option<PlanUsage>,
+}
+
 /// Where an account's plan and usage are read from, in its own home; what the provider does not say is not read.
 #[derive(Debug, Clone, Copy)]
 pub enum AccountUsage {
@@ -216,19 +225,16 @@ pub enum AccountUsage {
         args: &'static [&'static str],
         parse: fn(&serde_json::Value) -> Option<PlanUsage>,
     },
-    /// A fixed HTTPS endpoint the provider's own sign-in credential opens (`token` reads it from the account's
-    /// home); `parse` reads the reply.
-    Endpoint {
-        url: &'static str,
-        token: fn(&std::path::Path) -> Option<String>,
-        parse: fn(&serde_json::Value) -> Option<PlanUsage>,
-    },
+    /// The plan and usage the endpoint's reply gives.
+    Endpoint(UsageEndpoint),
     /// The provider started in ACP mode with `args`, `initialize`d and `authenticate`d by `method`; the plan is the
-    /// text at the JSON pointer `plan` in the reply.
+    /// text at the JSON pointer `plan` in the reply, asked once. The usage windows are those the `windows` endpoint's
+    /// reply gives, asked each time.
     Authenticate {
         args: &'static [&'static str],
         method: &'static str,
         plan: &'static str,
+        windows: UsageEndpoint,
     },
 }
 
