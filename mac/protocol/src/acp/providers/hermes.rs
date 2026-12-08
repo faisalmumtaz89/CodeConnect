@@ -45,7 +45,11 @@ pub const SPEC: AcpSpec = AcpSpec {
         ..AcpCapabilities::DEFAULT
     },
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
-    model_discovery: ModelDiscoverySpec::LiveSessionOnly,
+    // Hermes lists no models but in a session; one opened and closed at once is in none of its histories.
+    model_discovery: ModelDiscoverySpec::Acp {
+        args: &["acp"],
+        open_session: true,
+    },
     // `session` auto-approves edits for the whole session; exclude so Decision 214 fails closed.
     safe_modes: &["ask", "workspace_session"],
     // Hermes keeps a session's edit policy across a reopen (0.23.6), so one left on `session` would reopen approving

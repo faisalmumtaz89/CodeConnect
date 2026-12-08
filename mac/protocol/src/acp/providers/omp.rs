@@ -13,6 +13,7 @@ use crate::acp::spec::{
 };
 use crate::acp::AcpProvider;
 use crate::host::StartOptions;
+use crate::ws::AgentModel;
 
 pub const SPEC: AcpSpec = AcpSpec {
     wire_name: "omp",
@@ -54,7 +55,11 @@ pub const SPEC: AcpSpec = AcpSpec {
         ..AcpCapabilities::DEFAULT
     },
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
-    model_discovery: ModelDiscoverySpec::LiveSessionOnly,
+    // Opening a session to ask would leave an empty one in OMP's own history, which has no way to remove it.
+    model_discovery: ModelDiscoverySpec::Cli {
+        args: &["models", "--json"],
+        parse: parse_models,
+    },
     config_ids: ConfigIdSpec {
         default_model_id: "model",
         default_effort_id: "thinking",
@@ -83,6 +88,25 @@ pub fn account_identity(output: &str, backend: &str) -> Option<(String, String)>
     let email = account["email"].as_str()?.trim();
     (account["provider"] == backend && !id.is_empty() && !email.is_empty())
         .then(|| (format!("{backend}:{id}"), email.to_owned()))
+}
+
+/// `omp models --json` prints `{"models":[{"selector":…,"name":…},…]}`.
+fn parse_models(output: &str) -> Vec<AgentModel> {
+    let Ok(reply) = serde_json::from_str::<Value>(output) else {
+        return Vec::new();
+    };
+    reply["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| {
+            Some(AgentModel {
+                value: model["selector"].as_str()?.to_string(),
+                label: model["name"].as_str()?.to_string(),
+                detail: None,
+            })
+        })
+        .collect()
 }
 
 pub fn signed_in(output: &str) -> bool {

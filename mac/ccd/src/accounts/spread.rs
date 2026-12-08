@@ -175,8 +175,7 @@ impl Store {
         }
     }
 
-    // These ACP providers expose their model menus only on real sessions. Opening a disposable
-    // session to ask would permanently add it to some providers' histories.
+    /// The model menu of the account's newest session: what an ACP provider offers when its own listing gives none.
     pub(crate) fn observed_models(
         &self,
         agent: &AgentKind,
@@ -195,22 +194,7 @@ impl Store {
             )
             .optional()?;
         let models: Vec<serde_json::Value> = serde_json::from_str(menu.as_deref().unwrap_or("[]"))?;
-        Ok(models
-            .into_iter()
-            .filter_map(|m| {
-                let value = m["value"].as_str()?.to_owned();
-                Some(protocol::ws::AgentModel {
-                    label: m["displayName"]
-                        .as_str()
-                        .or(m["label"].as_str())
-                        .or(m["name"].as_str())
-                        .unwrap_or(&value)
-                        .to_owned(),
-                    detail: None,
-                    value,
-                })
-            })
-            .collect())
+        Ok(protocol::acp::common::menu_models(&models))
     }
 
     /// Keep the reset of the limiting window even if the next usage probe cannot answer.
@@ -1061,5 +1045,57 @@ mod tests {
             .update_placement(&agent, Some(&other.id), Some(false), None, None)
             .unwrap();
         assert!(reopened.destination(&uid).unwrap().is_none());
+    }
+
+    /// An account's observed models are its newest session's menu, each value once, and none on an account that has
+    /// run no session.
+    #[test]
+    fn observed_models_are_the_newest_sessions_menu_on_that_account() {
+        let store = Store::open_temp("observed-models");
+        let root = std::env::temp_dir().join(protocol::uid::new().unwrap());
+        let agent = AgentKind::Acp(protocol::acp::AcpProvider::QwenCode);
+        let row = store.add_account(agent.as_str(), "Work").unwrap();
+        let other = store.add_account(agent.as_str(), "Other").unwrap();
+        let home = AccountEnv::for_account(&root, &row).unwrap().unwrap();
+        let idle = AccountEnv::for_account(&root, &other).unwrap().unwrap();
+        for (uid, updated, models) in [
+            (
+                "01M97DWZCZGXV8SZEW3CV2P1B1",
+                "2026-12-01T00:00:00Z",
+                r#"[{"value":"old"}]"#,
+            ),
+            (
+                "01M97DWZCZGXV8SZEW3CV2P1B2",
+                "2026-12-02T00:00:00Z",
+                r#"[{"value":"a","displayName":"A"},{"value":"a","displayName":"A"},{"value":"b"}]"#,
+            ),
+        ] {
+            let conn = store.write();
+            conn.execute(
+                "INSERT INTO codex_sessions(session_uid, session_id, cwd, lifecycle, created_at, updated_at, agent)
+                 VALUES (?1, ?1, '/', 'live', ?2, ?2, ?3)",
+                (uid, updated, agent.as_str()),
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO run_hosts(session_uid, request_id, account_id, slot_id, initialize)
+                 VALUES (?1, ?1, ?2, ?3, json_object('models', json(?4)))",
+                (uid, &row.id, &row.slot_id, models),
+            )
+            .unwrap();
+        }
+        let observed = store.observed_models(&agent, Some(&home)).unwrap();
+        assert_eq!(
+            observed
+                .iter()
+                .map(|m| (m.value.as_str(), m.label.as_str()))
+                .collect::<Vec<_>>(),
+            [("a", "A"), ("b", "b")]
+        );
+        assert!(store
+            .observed_models(&agent, Some(&idle))
+            .unwrap()
+            .is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

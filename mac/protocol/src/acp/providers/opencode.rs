@@ -9,6 +9,7 @@ use crate::acp::spec::{
     NotTrustedPolicy,
 };
 use crate::acp::AcpProvider;
+use crate::ws::AgentModel;
 
 pub const SPEC: AcpSpec = AcpSpec {
     wire_name: "opencode",
@@ -65,7 +66,11 @@ pub const SPEC: AcpSpec = AcpSpec {
         ..AcpCapabilities::DEFAULT
     },
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
-    model_discovery: ModelDiscoverySpec::LiveSessionOnly,
+    // Opening a session to ask would leave an empty one in OpenCode's own history, which has no way to remove it.
+    model_discovery: ModelDiscoverySpec::Cli {
+        args: &["models", "--verbose"],
+        parse: parse_models,
+    },
     config_ids: ConfigIdSpec {
         default_model_id: "model",
         default_effort_id: "effort",
@@ -89,6 +94,40 @@ fn signed_in(output: &str) -> bool {
             pair[1] == "credentials" && pair[0].parse::<u32>().is_ok_and(|count| count > 0)
         })
     })
+}
+
+/// `opencode models --verbose` prints each model as its `provider/model` line, then its record as indented JSON
+/// that ends at a line `}`.
+fn parse_models(output: &str) -> Vec<AgentModel> {
+    let mut models = Vec::new();
+    let mut id: Option<&str> = None;
+    let mut json: Option<String> = None;
+    for line in output.lines() {
+        match json.as_mut() {
+            Some(record) => {
+                record.push_str(line);
+                if line != "}" {
+                    continue;
+                }
+                let record: Value = serde_json::from_str(record).unwrap_or_default();
+                if let (Some(id), Some(name), Some(provider)) = (
+                    id.take(),
+                    record["name"].as_str(),
+                    record["providerID"].as_str(),
+                ) {
+                    models.push(AgentModel {
+                        value: id.to_string(),
+                        label: format!("{provider}/{name}"),
+                        detail: None,
+                    });
+                }
+                json = None;
+            }
+            None if line == "{" => json = Some(line.to_string()),
+            None => id = Some(line.trim()).filter(|id| !id.is_empty()),
+        }
+    }
+    models
 }
 
 /// Normalize OpenCode's `{ output?, metadata?: { output?, exit? } }` `rawOutput` object in-place,

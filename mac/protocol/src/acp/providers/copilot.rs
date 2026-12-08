@@ -35,7 +35,11 @@ pub const SPEC: AcpSpec = AcpSpec {
         ..AcpCapabilities::DEFAULT
     },
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
-    model_discovery: ModelDiscoverySpec::LiveSessionOnly,
+    // Copilot lists no models but in a session; one opened and closed at once is in none of its histories.
+    model_discovery: ModelDiscoverySpec::Acp {
+        args: &["--acp"],
+        open_session: true,
+    },
     safe_modes: &["default", "ask", "plan", "read-only", "accept-edits"],
     // These slash commands switch Copilot into self-approving behind CodeConnect's permission cards.
     withheld_commands: &["allow-all", "permissions", "autopilot"],

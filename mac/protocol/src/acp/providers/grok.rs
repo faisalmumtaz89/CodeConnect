@@ -82,7 +82,11 @@ pub const SPEC: AcpSpec = AcpSpec {
         ..AcpCapabilities::DEFAULT
     },
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
-    model_discovery: ModelDiscoverySpec::LiveSessionOnly,
+    // `initialize` already lists the models in `_meta.modelState`; no session is opened.
+    model_discovery: ModelDiscoverySpec::Acp {
+        args: &["agent", "--no-leader", "stdio"],
+        open_session: false,
+    },
     config_ids: ConfigIdSpec {
         default_model_id: "model",
         default_effort_id: "reasoning_effort",

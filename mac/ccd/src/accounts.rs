@@ -1486,7 +1486,7 @@ async fn logout_home(
     }
     if agent == "antigravity" {
         let agy = agents.agy.context("Antigravity is not installed.")?;
-        let mut signing = crate::start_session::Agy::start(environment, agy, home)
+        let mut signing = crate::start_session::AcpChild::agy(environment, agy, home)
             .context("Antigravity could not start.")?;
         let reply = tokio::time::timeout(LOGOUT_WAIT, async {
             signing

@@ -11,8 +11,9 @@
 //!     with sentinel isolation (ignoring login-shell startup banners), bounded stdout/stderr
 //!     capture, forward semver scanning, and SemVer pre-release ordering.
 //!   * Trust preflight enforces [`NotTrustedPolicy::RefuseUntrusted`] before spawning.
-//!   * Availability probing honors [`ModelDiscoverySpec`]: `LiveSessionOnly` never spawns
-//!     anything at rest; models come from the live session.
+//!   * Availability probing honors [`ModelDiscoverySpec`]: the provider's own listing command, or
+//!     its ACP `initialize` (and one session opened and closed at once), says the models at rest;
+//!     `LiveSessionOnly` spawns nothing, and the models come from sessions already run.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -20,16 +21,18 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use protocol::acp::common::{default_extract_menus, menu_models};
 use protocol::acp::spec::{AcpSpec, ModelDiscoverySpec, NotTrustedPolicy};
 use protocol::acp::AcpProvider;
 use protocol::agent::AgentKind;
 use protocol::host::Trust;
-use protocol::ws::{AgentAvailability, StartFailure, StartSessionResult};
+use protocol::ws::{AgentAvailability, AgentModel, StartFailure, StartSessionResult};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::start_session::{
     agent_command, agy_offer, end_agent, home_in, login_shell_path, missing,
-    not_installed_in_tests, path_hits, startable, this_computer, KnownAgents, PROBE_TIMEOUT,
+    not_installed_in_tests, path_hits, startable, this_computer, AcpChild, KnownAgents, Offer,
+    PROBE_TIMEOUT,
 };
 
 /// Upper bound on bytes read from each stream (`stdout`, `stderr`) during `version_check` (256 KiB).
@@ -203,8 +206,14 @@ async fn read_cli_version(
         )
     };
     let extra: Vec<OsString> = spec.version_args.iter().map(OsString::from).collect();
-    let mut command =
-        scrubbed_agent_command(spec, environment, path, &extra, Some(VERSION_SENTINEL));
+    let mut command = scrubbed_agent_command(
+        spec,
+        environment,
+        None,
+        path,
+        &extra,
+        Some(VERSION_SENTINEL),
+    );
     command
         .current_dir(home_in(environment))
         .stdin(Stdio::null())
@@ -289,14 +298,145 @@ pub(crate) async fn probe_availability(
                 .unwrap_or_default();
             startable(&agent, offer.signed_in, offer.models, &this_computer())
         }
+        ModelDiscoverySpec::Cli { .. } | ModelDiscoverySpec::Acp { .. } => {
+            let models = discovered_models(spec, known, environment, &path, account).await;
+            startable(&agent, None, models, &this_computer())
+        }
         ModelDiscoverySpec::LiveSessionOnly => {
             startable(&agent, None, Vec::new(), &this_computer())
         }
     }
 }
 
+/// How long a provider's own model listing, or its ACP opening, may take.
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(20);
+/// Upper bound on bytes read from a provider's model listing (4 MiB).
+const MAX_MODELS_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+/// Printed before a provider's model listing, as [`VERSION_SENTINEL`] is before its version.
+const MODELS_SENTINEL: &str = "__CC_ACP_MODELS_BEGIN__";
+
+/// The models `spec` lists on `account` as its [`ModelDiscoverySpec`] says, asked once for the binary and the account
+/// and kept ([`KnownAgents::keep`]) until either changes. An empty answer is not kept: it is asked again.
+async fn discovered_models(
+    spec: &AcpSpec,
+    known: &KnownAgents,
+    environment: &HashMap<OsString, OsString>,
+    path: &Path,
+    account: Option<&crate::accounts::AccountEnv>,
+) -> Vec<AgentModel> {
+    let Some(account) = account else {
+        return Vec::new();
+    };
+    let agent = AgentKind::Acp(spec.provider);
+    let version = binary_fingerprint(path, None);
+    if let Some(kept) = known.offered(&agent, Some(account), &version) {
+        return kept.models;
+    }
+    let models = match spec.model_discovery {
+        ModelDiscoverySpec::Cli { args, parse } => {
+            cli_models(spec, environment, path, account, args, parse).await
+        }
+        ModelDiscoverySpec::Acp { args, open_session } => {
+            acp_models(spec, environment, path, account, args, open_session).await
+        }
+        ModelDiscoverySpec::LiveSessionOnly | ModelDiscoverySpec::AntigravityOffer => Vec::new(),
+    };
+    if !models.is_empty() {
+        let offer = Offer {
+            models: models.clone(),
+            ..Offer::default()
+        };
+        known.keep(&agent, Some(account), &version, offer);
+    }
+    models
+}
+
+/// The models the provider's own command prints, run in `account`'s home.
+async fn cli_models(
+    spec: &AcpSpec,
+    environment: &HashMap<OsString, OsString>,
+    path: &Path,
+    account: &crate::accounts::AccountEnv,
+    args: &[&str],
+    parse: fn(&str) -> Vec<AgentModel>,
+) -> Vec<AgentModel> {
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let mut command = scrubbed_agent_command(
+        spec,
+        environment,
+        Some(account),
+        path,
+        &args,
+        Some(MODELS_SENTINEL),
+    );
+    command
+        .current_dir(home_in(environment))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    bounded_agent_output(command, DISCOVERY_TIMEOUT, MAX_MODELS_OUTPUT_BYTES)
+        .await
+        .filter(|output| output.status.success())
+        .and_then(|output| {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            after_sentinel(&stdout, MODELS_SENTINEL).map(parse)
+        })
+        .unwrap_or_default()
+}
+
+/// The models the provider offers over ACP on `account`: from `initialize` and, with `open_session`, from one
+/// `session/new` closed at once, read as a live session's are ([`AcpHooks::extract_menus`]).
+async fn acp_models(
+    spec: &AcpSpec,
+    environment: &HashMap<OsString, OsString>,
+    path: &Path,
+    account: &crate::accounts::AccountEnv,
+    args: &[&str],
+    open_session: bool,
+) -> Vec<AgentModel> {
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let command = scrubbed_agent_command(spec, environment, Some(account), path, &args, None);
+    let Some(mut child) = AcpChild::start(command, environment) else {
+        return Vec::new();
+    };
+    let asked = async {
+        let initialized = child
+            .call(
+                "initialize",
+                serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}}),
+            )
+            .await?;
+        let mut opened = serde_json::Value::Null;
+        if open_session {
+            let reply = child
+                .call(
+                    "session/new",
+                    serde_json::json!({"cwd": home_in(environment), "mcpServers": []}),
+                )
+                .await?;
+            if let Some(session) = reply["result"]["sessionId"].as_str() {
+                child
+                    .call("session/close", serde_json::json!({"sessionId": session}))
+                    .await?;
+            }
+            opened = reply["result"].clone();
+        }
+        let extract = spec.hooks.extract_menus.unwrap_or(default_extract_menus);
+        Some(menu_models(
+            &extract(&initialized["result"], &opened).models,
+        ))
+    };
+    let models = tokio::time::timeout(DISCOVERY_TIMEOUT, asked)
+        .await
+        .ok()
+        .flatten();
+    child.end().await;
+    models.unwrap_or_default()
+}
+
 /// Build an [`agent_command`] for `spec` with `spec.scrub_env` removed both from `environment`
-/// and post-login-shell via `/usr/bin/env -u`, and `spec.static_env` applied via `/usr/bin/env`.
+/// and post-login-shell via `/usr/bin/env -u`, and `spec.static_env` applied via `/usr/bin/env`. On an `account`,
+/// the command runs in the account's home.
 ///
 /// Always invokes the target binary through `/bin/sh -c 'exec "$@"'` after `/usr/bin/env` so a
 /// binary path containing `=` or starting with `-` can never be misinterpreted by POSIX/BSD/GNU
@@ -306,6 +446,7 @@ pub(crate) async fn probe_availability(
 fn scrubbed_agent_command(
     spec: &AcpSpec,
     environment: &HashMap<OsString, OsString>,
+    account: Option<&crate::accounts::AccountEnv>,
     path: &Path,
     extra_args: &[OsString],
     sentinel: Option<&str>,
@@ -318,7 +459,19 @@ fn scrubbed_agent_command(
     let needs_env = !spec.scrub_env.is_empty() || !spec.static_env.is_empty();
     if needs_env {
         owned_args.push(OsString::from("/usr/bin/env"));
-        for key in spec.scrub_env {
+        // What the account sets (its home variable and the others its launch gives) is set before this runs, and is
+        // the account's: it is not scrubbed.
+        let own: Vec<String> = account
+            .map(|account| account.argv())
+            .into_iter()
+            .flatten()
+            .filter_map(|arg| Some(arg.to_str()?.split_once('=')?.0.to_owned()))
+            .collect();
+        for key in spec
+            .scrub_env
+            .iter()
+            .filter(|key| !own.iter().any(|set| set == *key))
+        {
             owned_args.push(OsString::from("-u"));
             owned_args.push(OsString::from(key));
         }
@@ -343,7 +496,7 @@ fn scrubbed_agent_command(
     owned_args.push(path.as_os_str().to_os_string());
     owned_args.extend(extra_args.iter().cloned());
     let arg_refs: Vec<&OsStr> = owned_args.iter().map(OsString::as_os_str).collect();
-    agent_command(&env_copy, None, &arg_refs)
+    agent_command(&env_copy, account, &arg_refs)
 }
 
 /// Run `command` with a timeout and per-stream byte cap (`max_bytes`). Uses `tokio::try_join!` so
@@ -810,6 +963,229 @@ echo "test-acp v1.2.5"
                 .await
                 .unwrap(),
             None
+        );
+    }
+
+    /// A stand-in provider: `--version` answers `version`; any other run logs its arguments to `<program>.args` and
+    /// answers ACP calls from `reply` (python, given the method), logging each method to `<program>.calls`; `listing`
+    /// is printed for a run whose first argument is `models`.
+    fn provider_stand_in(
+        dir: &Path,
+        name: &str,
+        version: &str,
+        reply: &str,
+        listing: &str,
+    ) -> PathBuf {
+        let program = make_executable(
+            dir,
+            name,
+            &format!(
+                "case \"$*\" in *--version*) echo '{version}'; exit 0;; esac\n\
+                 printf '%s\\n' \"$*\" >> \"$0.args\"\n\
+                 printf '%s %s\\n' \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\" >> \"$0.home\"\n\
+                 [ \"$1\" = models ] && {{ cat \"$0.listing\"; exit 0; }}\n\
+                 exec /usr/bin/python3 -I \"$0.py\" \"$0\""
+            ),
+        );
+        let script = format!(
+            "import json, sys\n\
+             for line in sys.stdin:\n\
+             \x20   call = json.loads(line)\n\
+             \x20   open(sys.argv[1] + '.calls', 'a').write(call['method'] + '\\n')\n\
+             \x20   reply = {reply}\n\
+             \x20   result = reply.get(call['method'], {{}})\n\
+             \x20   print(json.dumps({{'jsonrpc': '2.0', 'id': call['id'], 'result': result}}), flush=True)\n"
+        );
+        std::fs::write(format!("{}.py", program.display()), script).unwrap();
+        std::fs::write(format!("{}.listing", program.display()), listing).unwrap();
+        program
+    }
+
+    fn lines_of(program: &Path, extension: &str) -> Vec<String> {
+        std::fs::read_to_string(format!("{}.{extension}", program.display()))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    async fn offered(
+        provider: AcpProvider,
+        program: &Path,
+        env: &HashMap<OsString, OsString>,
+        root: &Path,
+        known: &KnownAgents,
+    ) -> Vec<(String, String)> {
+        let id = protocol::uid::new().unwrap();
+        let account = crate::accounts::AccountEnv::for_slot(root, provider.wire_name(), &id, &id)
+            .unwrap()
+            .unwrap();
+        let path = program.display().to_string();
+        let offer = probe_availability(
+            provider,
+            known,
+            env,
+            Some(&account),
+            Some(&path),
+            None,
+            None,
+        )
+        .await;
+        assert!(offer.available, "{:?}", offer.detail);
+        offer
+            .models
+            .into_iter()
+            .map(|model| (model.value, model.label))
+            .collect()
+    }
+
+    /// Qwen lists its models in a session only: one is opened, with its recording off, and closed at once, and the
+    /// answer is kept so the next list asks nothing.
+    #[tokio::test]
+    async fn qwen_lists_its_models_from_one_session_opened_and_closed() {
+        let tmp = TestDir::new("qwen-models");
+        let env = test_env(tmp.path());
+        let program = provider_stand_in(
+            tmp.path(),
+            "qwen",
+            "0.29.5",
+            "{'session/new': {'sessionId': 's1', 'configOptions': [{'id': 'model', 'category': 'model', 'options': [\
+             {'value': 'a', 'name': 'A'}, {'value': 'auto', 'name': 'Auto'}, {'value': 'auto', 'name': 'Auto'}]}]}}",
+            "",
+        );
+        let known = KnownAgents::default();
+        let models = offered(AcpProvider::QwenCode, &program, &env, tmp.path(), &known).await;
+        assert_eq!(
+            models,
+            [("a".into(), "A".into()), ("auto".into(), "Auto".into())]
+        );
+        assert_eq!(lines_of(&program, "args"), ["--chat-recording=false --acp"]);
+        assert_eq!(
+            lines_of(&program, "calls"),
+            ["initialize", "session/new", "session/close"]
+        );
+    }
+
+    /// Grok lists its models in `initialize`, so no session is opened.
+    #[tokio::test]
+    async fn grok_lists_its_models_from_initialize_alone() {
+        let tmp = TestDir::new("grok-models");
+        let env = test_env(tmp.path());
+        let program = provider_stand_in(
+            tmp.path(),
+            "grok",
+            "grok 1.0.104",
+            "{'initialize': {'protocolVersion': 1, '_meta': {'modelState': {'availableModels': [\
+             {'modelId': 'grok-4.7', 'name': 'Grok 4.7', 'description': 'Frontier'}]}}}}",
+            "",
+        );
+        let models = offered(
+            AcpProvider::Grok,
+            &program,
+            &env,
+            tmp.path(),
+            &KnownAgents::default(),
+        )
+        .await;
+        assert_eq!(models, [("grok-4.7".into(), "Grok 4.7".into())]);
+        assert_eq!(lines_of(&program, "args"), ["agent --no-leader stdio"]);
+        assert_eq!(lines_of(&program, "calls"), ["initialize"]);
+    }
+
+    /// OpenCode and Oh My Pi print their models by a command of their own: no ACP session is opened, which each
+    /// would keep in its history.
+    #[tokio::test]
+    async fn opencode_and_omp_list_their_models_by_their_own_command() {
+        let tmp = TestDir::new("cli-models");
+        let env = test_env(tmp.path());
+        let opencode = provider_stand_in(
+            tmp.path(),
+            "opencode",
+            "1.19.6",
+            "{}",
+            "opencode/big-pickle\n{\n  \"id\": \"big-pickle\",\n  \"providerID\": \"opencode\",\n  \"name\": \"Big Pickle\",\n  \"limit\": {\n    \"context\": 2\n  }\n}\nopenai/gpt-5.4\n{\n  \"providerID\": \"openai\",\n  \"name\": \"GPT-5.4\"\n}\n",
+        );
+        let omp = provider_stand_in(
+            tmp.path(),
+            "omp",
+            "omp/19.4.6",
+            "{}",
+            r#"{"models":[{"selector":"anthropic/claude-fable-5","name":"Claude Fable 5","thinking":["low"]}]}"#,
+        );
+        let known = KnownAgents::default();
+        assert_eq!(
+            offered(AcpProvider::OpenCode, &opencode, &env, tmp.path(), &known).await,
+            [
+                ("opencode/big-pickle".into(), "opencode/Big Pickle".into()),
+                ("openai/gpt-5.4".into(), "openai/GPT-5.4".into())
+            ]
+        );
+        assert_eq!(
+            offered(AcpProvider::Omp, &omp, &env, tmp.path(), &known).await,
+            [("anthropic/claude-fable-5".into(), "Claude Fable 5".into())]
+        );
+        assert_eq!(lines_of(&opencode, "args"), ["models --verbose"]);
+        // OpenCode scrubs `XDG_DATA_HOME` and `XDG_STATE_HOME` from a start's environment: the account's own
+        // folders, which its launch sets, are still its data and its state.
+        let home = lines_of(&opencode, "home");
+        let (data, state) = home[0].split_once(' ').unwrap();
+        let folder = format!("{}/accounts/opencode/", tmp.path().display());
+        assert!(data.starts_with(&folder), "{home:?}");
+        assert!(
+            state.starts_with(&folder) && state.ends_with("/state"),
+            "{home:?}"
+        );
+        assert_eq!(lines_of(&omp, "args"), ["models --json"]);
+        assert!(lines_of(&opencode, "calls").is_empty() && lines_of(&omp, "calls").is_empty());
+    }
+
+    /// An answer is kept for the binary and the account: a second list runs nothing, until the account signs in again.
+    #[tokio::test]
+    async fn a_listed_answer_is_kept_for_the_binary_and_the_account() {
+        let tmp = TestDir::new("kept-models");
+        let env = test_env(tmp.path());
+        let omp = provider_stand_in(
+            tmp.path(),
+            "omp",
+            "omp/19.4.6",
+            "{}",
+            r#"{"models":[{"selector":"a/b","name":"B"}]}"#,
+        );
+        let known = KnownAgents::default();
+        let id = protocol::uid::new().unwrap();
+        let account = crate::accounts::AccountEnv::for_slot(tmp.path(), "omp", &id, &id)
+            .unwrap()
+            .unwrap();
+        let path = omp.display().to_string();
+        for _ in 0..2 {
+            let offer = probe_availability(
+                AcpProvider::Omp,
+                &known,
+                &env,
+                Some(&account),
+                Some(&path),
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(offer.models.len(), 1);
+        }
+        assert_eq!(lines_of(&omp, "args"), ["models --json"]);
+        known.forget(&AgentKind::Acp(AcpProvider::Omp), Some(&id));
+        probe_availability(
+            AcpProvider::Omp,
+            &known,
+            &env,
+            Some(&account),
+            Some(&path),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(
+            lines_of(&omp, "args"),
+            ["models --json", "models --json"],
+            "a sign-in asks again"
         );
     }
 }

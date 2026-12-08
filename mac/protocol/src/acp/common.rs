@@ -3,6 +3,7 @@
 use serde_json::{json, Value};
 
 use crate::host::{Account, InitializeAnswer};
+use crate::ws::AgentModel;
 
 /// ACP standard `session/list` pagination request parameter (`"cursor"`).
 pub const SESSION_LIST_PAGE_KEY: &str = "cursor";
@@ -210,6 +211,30 @@ pub fn default_extract_menus(_init: &Value, opening: &Value) -> InitializeAnswer
         claude_code_version: None,
         modes,
     }
+}
+
+/// The models of a menu as `extract_menus` gives them (`value`, `displayName` or `label` or `name`, `description`),
+/// each value once: Copilot lists `auto` twice.
+pub fn menu_models(menu: &[Value]) -> Vec<AgentModel> {
+    let mut models: Vec<AgentModel> = Vec::new();
+    for entry in menu {
+        let Some(value) = entry["value"].as_str() else {
+            continue;
+        };
+        if models.iter().any(|model| model.value == value) {
+            continue;
+        }
+        models.push(AgentModel {
+            value: value.to_owned(),
+            label: ["displayName", "label", "name"]
+                .into_iter()
+                .find_map(|key| entry[key].as_str())
+                .unwrap_or(value)
+                .to_owned(),
+            detail: entry["description"].as_str().map(str::to_owned),
+        });
+    }
+    models
 }
 
 /// Find the advertised `configId` for a given ACP `category` (`"model"`, `"thought_level"`,

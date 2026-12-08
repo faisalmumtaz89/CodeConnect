@@ -44,7 +44,12 @@ pub const SPEC: AcpSpec = AcpSpec {
         ..AcpCapabilities::DEFAULT
     },
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
-    model_discovery: ModelDiscoverySpec::LiveSessionOnly,
+    // Qwen lists no models but in a session; with its chat recording off, one opened and closed at once leaves no
+    // file and is in none of its histories.
+    model_discovery: ModelDiscoverySpec::Acp {
+        args: &["--chat-recording=false", "--acp"],
+        open_session: true,
+    },
     // `auto`, `auto-edit` and `yolo` approve on their own; `default` asks before edits and shell commands (0.29.1).
     safe_modes: &["default"],
     start_mode: Some("default"),

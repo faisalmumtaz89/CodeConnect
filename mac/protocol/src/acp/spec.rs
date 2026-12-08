@@ -8,7 +8,7 @@
 use serde_json::Value;
 
 use crate::host::{InitializeAnswer, PermissionRequest, StartOptions};
-use crate::ws::QuestionAnswer;
+use crate::ws::{AgentModel, QuestionAnswer};
 
 /// What an ACP provider binary looks like on disk and on the wire.
 #[derive(Debug, Clone, Copy)]
@@ -211,13 +211,25 @@ pub enum NotTrustedPolicy {
     RefuseUntrusted,
 }
 
-/// How `ccd` probes available models for this ACP provider before a session starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How `ccd` lists the models an ACP provider offers before a session is open.
+#[derive(Debug, Clone, Copy)]
 pub enum ModelDiscoverySpec {
-    /// Never spawn `session/new` at rest; populate menus once a live session opens.
+    /// No source at rest: the menu holds the models of sessions already run.
     LiveSessionOnly,
     /// Antigravity's dedicated `agy_offer` probe (kept isolated to Antigravity).
     AntigravityOffer,
+    /// The provider's own command, run in the account's home, prints the models and `parse` reads them. No session
+    /// is opened, for providers that keep every session they open.
+    Cli {
+        args: &'static [&'static str],
+        parse: fn(&str) -> Vec<AgentModel>,
+    },
+    /// The provider started in ACP mode with `args`: `initialize`, then, when `open_session`, one `session/new`
+    /// closed at once. The models are read from its answers as a live session's are.
+    Acp {
+        args: &'static [&'static str],
+        open_session: bool,
+    },
 }
 
 /// How model, effort, and mode config options are addressed for a provider.

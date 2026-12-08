@@ -172,9 +172,14 @@ pub(crate) async fn account_change(
             .await;
             if let ServerMessage::Accounts {
                 signed_in_account_id: Some(id),
+                accounts,
                 ..
             } = &reply
             {
+                // What the agent offered under the old sign-in (its models) is asked again.
+                if let Some(account) = accounts.iter().find(|account| &account.id == id) {
+                    daemon.agents.forget(&account.agent, Some(id));
+                }
                 daemon.account_facts.forget(id);
                 daemon.account_facts.set_signed(id, true);
                 daemon.account_facts.forget_signed();
@@ -932,8 +937,10 @@ struct AgentCheck<'a> {
 }
 
 impl AgentCheck<'_> {
+    /// What the agent offers on `home`. An ACP provider whose own listing gave no models offers those of its newest
+    /// session on that account.
     async fn availability(&self, home: Option<&crate::accounts::AccountEnv>) -> AgentAvailability {
-        agent_availability_in(
+        let mut offer = agent_availability_in(
             self.agent,
             &self.daemon.agents,
             self.environment,
@@ -942,7 +949,20 @@ impl AgentCheck<'_> {
             self.login_path,
             self.launcher,
         )
-        .await
+        .await;
+        if matches!(self.agent, AgentKind::Acp(p) if *p != protocol::acp::AcpProvider::Antigravity)
+            && offer.available
+            && offer.models.is_empty()
+        {
+            if let Some(home) = home {
+                offer.models = self
+                    .daemon
+                    .store
+                    .observed_models(self.agent, Some(home))
+                    .unwrap_or_default();
+            }
+        }
+        offer
     }
 
     /// The Start menu uses the same enabled rows as the chooser, in their placement order.
@@ -971,7 +991,7 @@ impl AgentCheck<'_> {
             else {
                 continue;
             };
-            let mut offer = if active == Some(&home) {
+            let offer = if active == Some(&home) {
                 active_offer.clone()
             } else {
                 self.availability(Some(&home)).await
@@ -986,11 +1006,6 @@ impl AgentCheck<'_> {
             }
             eligible = true;
             known_signed |= offer.signed_in == Some(true);
-            if matches!(agent, AgentKind::Acp(p) if *p != protocol::acp::AcpProvider::Antigravity)
-                && offer.models.is_empty()
-            {
-                offer.models = daemon.store.observed_models(agent, Some(&home))?;
-            }
             for model in offer.models {
                 let route = daemon
                     .agents
@@ -2934,30 +2949,22 @@ pub(crate) fn agy_usage_windows(text: &str) -> Vec<protocol::ws::UsageWindow> {
         .collect()
 }
 
-/// One `agy acp` ccd talks to itself (the start box's ask, a sign-in, a sign-out), started as an agent is
-/// ([`agent_command`], the user's environment, in the home folder, its own process group), its stderr dropped; on an
-/// account of CodeConnect's, with that account's folder as agy's home (`--gemini-dir`). Its
-/// calls are numbered from 1; a call's answer is agy's reply to it, its notifications and anything else skipped.
-pub(crate) struct Agy {
+/// One ACP agent ccd talks to itself (the start box's ask, a sign-in, a sign-out), started as an agent is
+/// ([`agent_command`], the user's environment, in the home folder, its own process group), its stderr dropped. Its
+/// calls are numbered from 1; a call's answer is the agent's reply to it, its notifications and anything else skipped.
+pub(crate) struct AcpChild {
     child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
     lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
     next: u64,
 }
 
-impl Agy {
+impl AcpChild {
+    /// `command`, started with its pipes.
     pub(crate) fn start(
+        mut command: tokio::process::Command,
         environment: &HashMap<OsString, OsString>,
-        agy: &Path,
-        home: &crate::accounts::AccountEnv,
-    ) -> Option<Agy> {
-        let args = [
-            agy.as_os_str(),
-            OsStr::new("acp"),
-            OsStr::new("--gemini-dir"),
-            home.folder().as_os_str(),
-        ];
-        let mut command = agent_command(environment, Some(home), &args);
+    ) -> Option<AcpChild> {
         command
             .current_dir(home_in(environment))
             .stdin(Stdio::piped())
@@ -2966,7 +2973,7 @@ impl Agy {
         let mut child = crate::spawn::spawn(&mut command).ok()?;
         let stdin = child.stdin.take()?;
         let lines = BufReader::new(child.stdout.take()?).lines();
-        Some(Agy {
+        Some(AcpChild {
             child,
             stdin,
             lines,
@@ -2974,7 +2981,22 @@ impl Agy {
         })
     }
 
-    /// agy's reply to `method` with `params` (its `result` or its `error`); none when agy ended first.
+    /// `agy acp` on an account of CodeConnect's, with that account's folder as agy's home (`--gemini-dir`).
+    pub(crate) fn agy(
+        environment: &HashMap<OsString, OsString>,
+        agy: &Path,
+        home: &crate::accounts::AccountEnv,
+    ) -> Option<AcpChild> {
+        let args = [
+            agy.as_os_str(),
+            OsStr::new("acp"),
+            OsStr::new("--gemini-dir"),
+            home.folder().as_os_str(),
+        ];
+        AcpChild::start(agent_command(environment, Some(home), &args), environment)
+    }
+
+    /// The agent's reply to `method` with `params` (its `result` or its `error`); none when it ended first.
     pub(crate) async fn call(
         &mut self,
         method: &str,
@@ -3025,7 +3047,7 @@ pub(crate) async fn agy_offer(
         return Some(kept);
     }
     let home = home_in(environment);
-    let mut asking = Agy::start(environment, agy, account?)?;
+    let mut asking = AcpChild::agy(environment, agy, account?)?;
     let asked = async {
         asking
             .call(
