@@ -280,6 +280,42 @@ final class AccountSignInTests: XCTestCase {
         renewal.cancel()
     }
 
+    /// From minor 85 OpenCode offers four subscriptions, each sent by its own method; signing in again uses the
+    /// account's own, named by its identity's prefix, with no provider step. An older Mac service offers ChatGPT alone.
+    func testOpenCodeOffersFourSubscriptionsAndSignsInAgainToTheAccountsOwn() async throws {
+        let older = Host(minor: 84)
+        XCTAssertEqual(AccountSignIn(model: older.model, agent: .opencode, row: nil).choices.map(\.rawValue), ["openai-codex"])
+        let methods = ["openai-codex", "github-copilot", "xai", "opencode"]
+        for method in methods {
+            let host = Host(minor: 85)
+            let form = AccountSignIn(model: host.model, agent: .opencode, row: nil)
+            XCTAssertEqual(form.choices.map(\.rawValue), methods)
+            XCTAssertEqual(form.choices.map(\.title), ["ChatGPT Plus/Pro", "GitHub Copilot", "SuperGrok", "OpenCode account"])
+            XCTAssertEqual(form.phase, .provider)
+            form.choose(try XCTUnwrap(AccountSignIn.Method(rawValue: method)))
+            host.begin(form)
+            guard case .addAccount(let id, "opencode", "", true, method) = host.sent.first else {
+                return XCTFail("Expected OpenCode's \(method) subscription")
+            }
+            host.receive(.accountLoginStarted(requestID: id, link: page, needsCode: false, hint: "", userCode: nil))
+            try await wait { form.localBrowserLink == self.page }
+            form.cancel()
+        }
+        for (providerID, method) in [("github-copilot:123", "github-copilot"), ("xai:s1", "xai"),
+                                     ("opencode:acc1", "opencode"), ("user-abc", "openai-codex")] {
+            let host = Host(minor: 85)
+            let row = try JSONDecoder().decode(AgentAccount.self, from: Data(
+                #"{"id":"existing","agent":"opencode","label":"","provider_id":"\#(providerID)"}"#.utf8))
+            let renewal = AccountSignIn(model: host.model, agent: .opencode, row: row)
+            XCTAssertEqual(renewal.phase, .starting, providerID)
+            host.begin(renewal)
+            guard case .signInAccount(_, "existing", true, method) = host.sent.first else {
+                return XCTFail("Expected \(providerID) to sign in again by \(method)")
+            }
+            renewal.cancel()
+        }
+    }
+
     func testCancelBeforeTheLinkSendsOnceAndIgnoresALateFinish() async throws {
         let host = Host()
         let form = AccountSignIn(model: host.model, agent: .qwenCode, row: nil)
