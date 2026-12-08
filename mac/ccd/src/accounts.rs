@@ -1789,6 +1789,28 @@ pub(crate) mod tests {
         );
     }
 
+    /// The tokens OpenCode reads from the environment for a subscription, which would outrank the account's own
+    /// sign-in, are unset for an OpenCode account's commands.
+    #[test]
+    fn an_opencode_account_unsets_the_tokens_that_outrank_its_sign_in() {
+        let root = std::env::temp_dir().join(protocol::uid::new().unwrap());
+        let id = protocol::uid::new().unwrap();
+        let argv: Vec<String> = super::AccountEnv::for_slot(&root, "opencode", &id, &id)
+            .unwrap()
+            .unwrap()
+            .argv()
+            .into_iter()
+            .map(|arg| arg.into_string().unwrap())
+            .collect();
+        std::fs::remove_dir_all(&root).unwrap();
+        for name in ["COPILOT_GITHUB_TOKEN", "OPENCODE_API_KEY"] {
+            assert!(
+                argv.windows(2).any(|pair| pair == ["-u", name]),
+                "{name}: {argv:?}"
+            );
+        }
+    }
+
     /// An OpenCode account is signed in when its own store holds a subscription's OAuth sign-in: 2.x's database, or
     /// 1.x's `auth.json`, which an account 2.x has not run yet still has alone. An API key is no subscription. No
     /// OpenCode is run to read it.
