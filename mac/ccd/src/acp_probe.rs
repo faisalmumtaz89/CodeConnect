@@ -1120,7 +1120,7 @@ echo "test-acp v1.2.5"
                  [ \"$*\" = 'usage accounts --json' ] && {{ echo '{{\"accounts\":[{{}}]}}'; exit 0; }}\n\
                  [ \"$*\" = 'auth list' ] && {{ echo '1 credentials'; exit 0; }}\n\
                  printf '%s\\n' \"$*\" >> \"$0.args\"\n\
-                 printf '%s %s\\n' \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\" >> \"$0.home\"\n\
+                 printf '%s %s %s\\n' \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\" \"$XDG_CACHE_HOME\" >> \"$0.home\"\n\
                  [ \"$1\" = models ] && {{ cat \"$0.listing\"; exit 0; }}\n\
                  exec /usr/bin/python3 -I \"$0.py\" \"$0\""
             ),
@@ -1326,15 +1326,18 @@ echo "test-acp v1.2.5"
         );
         assert_eq!(lines_of(&opencode, "args"), ["models --verbose"]);
         // OpenCode scrubs `XDG_DATA_HOME` and `XDG_STATE_HOME` from a start's environment: the account's own
-        // folders, which its launch sets, are still its data and its state.
+        // folders, which its launch sets, are still its data and its state. Its cache is in its folder too, never the
+        // person's `~/.cache/opencode`.
         let home = lines_of(&opencode, "home");
         let (data, state) = home[0].split_once(' ').unwrap();
+        let (state, cache) = state.split_once(' ').unwrap();
         let folder = format!("{}/accounts/opencode/", tmp.path().display());
         assert!(data.starts_with(&folder), "{home:?}");
         assert!(
             state.starts_with(&folder) && state.ends_with("/state"),
             "{home:?}"
         );
+        assert_eq!(cache, format!("{data}/cache"), "{home:?}");
         assert_eq!(lines_of(&omp, "args"), ["models --json"]);
         assert!(lines_of(&opencode, "calls").is_empty() && lines_of(&omp, "calls").is_empty());
     }
