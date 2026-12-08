@@ -1152,10 +1152,16 @@ echo "test-acp v1.2.5"
                 "config.json",
                 r#"{"lastLoggedInUser":{"host":"https://github.com","login":"u"},"authTokens":{"https://github.com:u:github":{"token":"t"}}}"#,
             )),
+            AcpProvider::OpenCode => Some((
+                "opencode/auth.json",
+                r#"{"openai":{"type":"oauth","access":"a"}}"#,
+            )),
             _ => None,
         };
         if let Some((name, text)) = file {
-            std::fs::write(account.folder().join(name), text).unwrap();
+            let path = account.folder().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
         }
     }
 
