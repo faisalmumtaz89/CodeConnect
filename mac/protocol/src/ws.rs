@@ -636,6 +636,7 @@ pub enum ClientMessage {
         request_id: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         in_app: bool,
+        /// How the agent signs in, where it offers a choice: Oh My Pi's backend, OpenCode's subscription (minor 85).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         method: Option<String>,
         agent: crate::agent::AgentKind,
@@ -666,6 +667,7 @@ pub enum ClientMessage {
         request_id: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         in_app: bool,
+        /// As [`ClientMessage::AddAccount`]'s; an OpenCode account signs in again to its own subscription (minor 85).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         method: Option<String>,
         account_id: String,
@@ -3390,10 +3392,14 @@ mod tests {
             crate::PROTOCOL_MINOR >= 81,
             "file content confirmation is minor 81"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 84,
+            "in-app account sign-in is minor 84"
+        );
         assert_eq!(
             crate::PROTOCOL_MINOR,
-            84,
-            "in-app account sign-in is minor 84"
+            85,
+            "OpenCode's subscription choice is minor 85"
         );
     }
 

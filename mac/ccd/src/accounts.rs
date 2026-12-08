@@ -1410,17 +1410,10 @@ async fn login_in_slot(
     home: &AccountEnv,
     wait: std::time::Duration,
     prompt: Option<runner::Prompt>,
-    method: Option<&str>,
+    args: &[&str],
 ) -> anyhow::Result<tokio::task::JoinHandle<anyhow::Result<()>>> {
-    let (browser, mut child) = runner::BrowserLogin::start(
-        environment,
-        account,
-        home,
-        program,
-        method,
-        prompt.as_ref().is_some_and(|p| p.on_mac),
-    )
-    .await?;
+    let (browser, mut child) =
+        runner::BrowserLogin::start(environment, account, home, program, args).await?;
     let (end, mut ended) = tokio::sync::oneshot::channel::<tokio::sync::oneshot::Sender<()>>();
     let mine = sign_ins
         .count
@@ -2262,7 +2255,7 @@ done"#,
             &home,
             wait,
             None,
-            None,
+            &super::runner::login_args(&row.agent, None, false, None).unwrap(),
         )
         .await
         .unwrap()
