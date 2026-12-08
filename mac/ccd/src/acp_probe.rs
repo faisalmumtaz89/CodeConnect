@@ -266,7 +266,9 @@ pub(crate) async fn preflight(
 }
 
 /// Probe availability and optional at-rest model list for an ACP provider using a pre-fetched
-/// login-shell `PATH` and optional pre-resolved launcher path.
+/// login-shell `PATH` and optional pre-resolved launcher path. Without `discover`, no provider is started to list
+/// its models: the list is what an earlier probe kept, or none.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn probe_availability(
     provider: AcpProvider,
     known: &KnownAgents,
@@ -275,6 +277,7 @@ pub(crate) async fn probe_availability(
     configured: Option<&str>,
     login_path: Option<&str>,
     launcher: Option<&Path>,
+    discover: bool,
 ) -> AgentAvailability {
     let spec = provider.spec();
     let agent = AgentKind::Acp(provider);
@@ -299,7 +302,8 @@ pub(crate) async fn probe_availability(
             startable(&agent, offer.signed_in, offer.models, &this_computer())
         }
         ModelDiscoverySpec::Cli { .. } | ModelDiscoverySpec::Acp { .. } => {
-            let models = discovered_models(spec, known, environment, &path, account).await;
+            let models =
+                discovered_models(spec, known, environment, &path, account, discover).await;
             startable(&agent, None, models, &this_computer())
         }
         ModelDiscoverySpec::File { name, parse } => {
@@ -333,6 +337,7 @@ async fn discovered_models(
     environment: &HashMap<OsString, OsString>,
     path: &Path,
     account: Option<&crate::accounts::AccountEnv>,
+    discover: bool,
 ) -> Vec<AgentModel> {
     let Some(account) = account else {
         return Vec::new();
@@ -341,6 +346,9 @@ async fn discovered_models(
     let version = binary_fingerprint(path, None);
     if let Some(kept) = known.listed(&agent, account, &version) {
         return kept;
+    }
+    if !discover {
+        return Vec::new();
     }
     let signed_in = crate::accounts::provider_signed_in(environment, account, Some(path), spec)
         .await
@@ -1129,6 +1137,7 @@ echo "test-acp v1.2.5"
             Some(&path),
             None,
             None,
+            true,
         )
         .await;
         assert!(offer.available, "{:?}", offer.detail);
@@ -1188,6 +1197,7 @@ echo "test-acp v1.2.5"
                 Some(&path),
                 None,
                 None,
+                true,
             )
         };
         assert!(ask().await.models.is_empty(), "no file, no models");
@@ -1309,6 +1319,7 @@ echo "test-acp v1.2.5"
                 Some(&path),
                 None,
                 None,
+                true,
             )
             .await;
             assert_eq!(offer.models.len(), 1);
@@ -1323,6 +1334,7 @@ echo "test-acp v1.2.5"
             Some(&path),
             None,
             None,
+            true,
         )
         .await;
         assert_eq!(
@@ -1361,6 +1373,7 @@ echo "test-acp v1.2.5"
                 Some(&path),
                 None,
                 None,
+                true,
             )
         };
         assert!(ask().await.models.is_empty());
@@ -1416,6 +1429,7 @@ echo "test-acp v1.2.5"
             Some(&path),
             None,
             None,
+            true,
         )
         .await;
         assert_eq!(offer.models.len(), 1);

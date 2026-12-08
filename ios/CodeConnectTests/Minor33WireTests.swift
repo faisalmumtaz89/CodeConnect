@@ -95,6 +95,18 @@ final class Minor33WireTests: XCTestCase {
 
     // MARK: The menu
 
+    /// The computer answers a list at once and sends the models in a second `projects` when it has them: the menu
+    /// that showed Default alone then lists them.
+    func testALaterProjectsFrameFillsTheModelMenu() throws {
+        let (context, _) = try context(try projects(codex: ["models": .array([])]))
+        guard case .choices(let before) = context.models(.codex) else { return XCTFail("no Codex menu") }
+        XCTAssertEqual(before.map(\.label), ["Default"])
+        context.model.connection.injectForTesting(try projects())
+        guard case .choices(let after) = context.models(.codex) else { return XCTFail("no Codex menu") }
+        XCTAssertEqual(after.count, 10)
+        XCTAssertEqual(after.dropFirst().map(\.model).first, "gpt-6.1-sol")
+    }
+
     func testEachAgentOffersItsOwnModelsWithDefaultFirst() throws {
         let (context, _) = try context(try projects(claudeSignedIn: true))
         guard case .choices(let claude) = context.models(.claude) else { return XCTFail("no Claude Code models") }

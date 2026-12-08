@@ -427,6 +427,7 @@ pub(crate) async fn choose(
             configured,
             login_path.as_deref(),
             launcher.as_deref(),
+            false,
         )
         .await;
         let route = daemon.agents.routing(agent, Some(&home), selected);

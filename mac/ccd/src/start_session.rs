@@ -945,13 +945,15 @@ fn selections(accounts: &[Option<crate::accounts::AccountEnv>]) -> Selections {
         .collect()
 }
 
-/// The agents as a check finds them now, each on the account its starts use, kept for the next list.
+/// The agents as a check finds them now, each on the account its starts use, kept for the next list. Without
+/// `discover` no provider is started to list its models.
 async fn check_and_keep(
     daemon: &Arc<Daemon>,
     accounts: &[Option<crate::accounts::AccountEnv>],
     settings: &[Option<protocol::ws::AccountSettings>],
+    discover: bool,
 ) -> Vec<AgentAvailability> {
-    let checked = check_agents(daemon, &phone_environment(), accounts, settings).await;
+    let checked = check_agents(daemon, &phone_environment(), accounts, settings, discover).await;
     if !settings.iter().any(Option::is_some) {
         daemon.agents.set(selections(accounts), checked.clone());
     }
@@ -975,6 +977,7 @@ async fn check_agents(
     environment: &HashMap<OsString, OsString>,
     accounts: &[Option<crate::accounts::AccountEnv>],
     settings: &[Option<protocol::ws::AccountSettings>],
+    discover: bool,
 ) -> Vec<AgentAvailability> {
     let config = &daemon.config;
     let agents = all_agents();
@@ -999,7 +1002,7 @@ async fn check_agents(
                         signed_in: None,
                     };
                 }
-                let check = AgentCheck { daemon, agent, environment, login_path, launcher };
+                let check = AgentCheck { daemon, agent, environment, login_path, launcher, discover };
                 let mut available = check.availability(account).await;
                 if let Some(settings) = settings.get(idx).and_then(Option::as_ref) {
                     if let Err(err) = check.spread(account, &mut available, settings).await {
@@ -1025,6 +1028,8 @@ struct AgentCheck<'a> {
     environment: &'a HashMap<OsString, OsString>,
     login_path: Option<&'a str>,
     launcher: Option<&'a Path>,
+    /// Whether an ACP provider may be started to list its models ([`crate::acp_probe::probe_availability`]).
+    discover: bool,
 }
 
 impl AgentCheck<'_> {
@@ -1039,6 +1044,7 @@ impl AgentCheck<'_> {
             self.daemon.config.agent_bin(self.agent),
             self.login_path,
             self.launcher,
+            self.discover,
         )
         .await;
         if matches!(self.agent, AgentKind::Acp(p) if *p != protocol::acp::AcpProvider::Antigravity)
@@ -2170,7 +2176,7 @@ pub(crate) async fn list_projects(
     let agents = async {
         match &known {
             Some(known) => known.clone(),
-            None => check_and_keep(daemon, &accounts, &settings).await,
+            None => check_and_keep(daemon, &accounts, &settings, false).await,
         }
     };
     let (projects, agents) = tokio::join!(projects, agents);
@@ -2178,12 +2184,9 @@ pub(crate) async fn list_projects(
         projects: projects.clone(),
         agents: agents.clone(),
     });
-    if known.is_none() {
-        return;
-    }
     // The connection is let write the answer before the check starts its shells, whose starts hold this worker.
     tokio::task::yield_now().await;
-    let checked = check_and_keep(daemon, &accounts, &settings).await;
+    let checked = check_and_keep(daemon, &accounts, &settings, true).await;
     if checked != agents {
         let _ = replies.send(ServerMessage::Projects {
             projects,
@@ -2224,10 +2227,12 @@ async fn agent_availability(
         configured,
         login_path.as_deref(),
         None,
+        true,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn agent_availability_in(
     agent: &AgentKind,
     known: &KnownAgents,
@@ -2236,6 +2241,7 @@ pub(crate) async fn agent_availability_in(
     configured: Option<&str>,
     login_path: Option<&str>,
     launcher: Option<&Path>,
+    discover: bool,
 ) -> AgentAvailability {
     let unavailable = |detail: String| AgentAvailability {
         agent: agent.clone(),
@@ -2279,6 +2285,7 @@ pub(crate) async fn agent_availability_in(
                 configured,
                 login_path,
                 launcher,
+                discover,
             )
             .await
         }
@@ -4054,6 +4061,75 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The first list after the daemon starts is not held for a provider's model probe: it goes out at once with the
+    /// models known (none), and the models follow in a second `Projects` when the probe has finished.
+    #[tokio::test]
+    async fn the_first_list_does_not_wait_for_a_providers_models() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = crate::ProcessEnvRead::take();
+        let mut rig = Rig::new("probe-wait", "exit 1");
+        let program = rig.root.join("stand-in-copilot");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\ncase \"$*\" in *--version*) echo 'Copilot CLI 1.0.121.'; exit 0;; esac\nexec /usr/bin/python3 -I \"$0.py\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(
+            format!("{}.py", program.display()),
+            "import json, sys, time\n\
+             for line in sys.stdin:\n\
+             \x20   call = json.loads(line)\n\
+             \x20   if call['method'] == 'session/new':\n\
+             \x20       time.sleep(6)\n\
+             \x20   result = {'sessionId': 's1', 'configOptions': [{'id': 'model', 'category': 'model', 'options': [{'value': 'a', 'name': 'A'}]}]} if call['method'] == 'session/new' else {'protocolVersion': 1}\n\
+             \x20   print(json.dumps({'jsonrpc': '2.0', 'id': call['id'], 'result': result}), flush=True)\n",
+        )
+        .unwrap();
+        Arc::get_mut(&mut rig.daemon)
+            .unwrap()
+            .config
+            .agent_bins
+            .insert("copilot".into(), program.display().to_string());
+        let agent = AgentKind::Acp(protocol::acp::AcpProvider::Copilot);
+        let row = rig.daemon.store.add_account("copilot", "Work").unwrap();
+        rig.daemon
+            .store
+            .activate_account("copilot", &row.id)
+            .unwrap();
+        let home =
+            crate::accounts::AccountEnv::active(&rig.daemon.store, &protocol::root_dir(), &agent)
+                .unwrap()
+                .unwrap();
+        std::fs::write(
+            home.folder().join("config.json"),
+            r#"{"lastLoggedInUser":{"host":"https://github.com","login":"u"},"authTokens":{"https://github.com:u:github":{"token":"t"}}}"#,
+        )
+        .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let daemon = Arc::clone(&rig.daemon);
+        let started = std::time::Instant::now();
+        tokio::spawn(async move { list_projects(&daemon, &tx).await });
+        let models = |message: Option<ServerMessage>| match message {
+            Some(ServerMessage::Projects { agents, .. }) => agents
+                .iter()
+                .find(|a| a.agent == agent)
+                .map(|a| a.models.len()),
+            other => panic!("{other:?}"),
+        };
+        let first = rx.recv().await;
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the first list took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(models(first), Some(0));
+        let second = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+            .await
+            .unwrap();
+        assert_eq!(models(second), Some(1));
     }
 
     #[tokio::test]
@@ -9145,7 +9221,7 @@ esac"#;
             all_agents().iter().map(|_| None).collect();
         let mut rig = Rig::new("check", "exit 1");
         Arc::get_mut(&mut rig.daemon).unwrap().config = protocol::config::Config::default();
-        let listed = check_agents(&rig.daemon, &env, &accounts, &[]).await;
+        let listed = check_agents(&rig.daemon, &env, &accounts, &[], true).await;
         let calls = std::fs::read_to_string(&counter).unwrap();
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(listed.len(), 3, "core three are always listed");
