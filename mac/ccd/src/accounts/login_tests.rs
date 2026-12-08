@@ -1022,77 +1022,97 @@ async fn remove_without_the_agent_clears_only_that_slots_credentials() {
     );
 }
 
+/// OpenCode 1.x moves a session with `export` and `import`; 2.x with `session export` and `session import`, each run on
+/// a server of its own (`--standalone` after the command's words), and refuses the 1.x commands.
 #[tokio::test]
 async fn an_opencode_relaunch_imports_only_the_requested_database_session() {
-    let t = Login::new();
-    let agent = AgentKind::from_str_lossy("opencode");
-    let id = "ses_old";
-    let row = t.store.add_account("opencode", "Work").unwrap();
-    let next = AccountEnv::for_account(&t.dir, &row).unwrap().unwrap();
-    let external = t.dir.join(".local/share/opencode");
-    std::fs::create_dir_all(&external).unwrap();
-    let db = rusqlite::Connection::open(external.join("opencode.db")).unwrap();
-    db.execute_batch(
-        "CREATE TABLE session(id TEXT); INSERT INTO session VALUES ('ses_old'),('ses_other');",
-    )
-    .unwrap();
-    let fixture = t.dir.join("selected.db");
-    rusqlite::Connection::open(&fixture)
-        .unwrap()
-        .execute_batch("CREATE TABLE session(id TEXT); INSERT INTO session VALUES ('ses_old');")
+    for (version, export, import) in [
+        ("1.19.6", "export ses_old", "import /dev/stdin"),
+        (
+            "opencode v2.4.6",
+            "session export --standalone ses_old",
+            "session import --standalone /dev/stdin",
+        ),
+    ] {
+        let t = Login::new();
+        let agent = AgentKind::from_str_lossy("opencode");
+        let id = "ses_old";
+        let row = t.store.add_account("opencode", "Work").unwrap();
+        let next = AccountEnv::for_account(&t.dir, &row).unwrap().unwrap();
+        let external = t.dir.join(".local/share/opencode");
+        std::fs::create_dir_all(&external).unwrap();
+        let db = rusqlite::Connection::open(external.join("opencode.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE session(id TEXT); INSERT INTO session VALUES ('ses_old'),('ses_other');",
+        )
         .unwrap();
-    let program = t.dir.join("opencode");
-    std::fs::write(
-        &program,
-        r#"#!/bin/sh
+        let fixture = t.dir.join("selected.db");
+        rusqlite::Connection::open(&fixture)
+            .unwrap()
+            .execute_batch("CREATE TABLE session(id TEXT); INSERT INTO session VALUES ('ses_old');")
+            .unwrap();
+        let program = t.dir.join("opencode");
+        std::fs::write(
+            &program,
+            format!(
+                r#"#!/bin/sh
 set -eu
-case "$1" in
- export) test "$2" = ses_old && test "$OPENCODE_DB" = "$HOME/.local/share/opencode/opencode.db"
-         printf '%s\n' '{"info":{"id":"ses_old"},"messages":[]}' ;;
- import) /usr/bin/grep -Fq '{"info":{"id":"ses_old"},"messages":[]}' "$2"
+printf '%s\n' "$*" >> "$0.argv"
+case "$*" in
+ --version) echo '{version}' ;;
+ '{export}') test "$OPENCODE_DB" = "$HOME/.local/share/opencode/opencode.db"
+         printf '%s\n' '{{"info":{{"id":"ses_old"}},"messages":[]}}' ;;
+ '{import}') /usr/bin/grep -Fq '{{"info":{{"id":"ses_old"}},"messages":[]}}' /dev/stdin
          mkdir -p "$XDG_DATA_HOME/opencode"
          cp "$HOME/selected.db" "$XDG_DATA_HOME/opencode/opencode.db" ;;
  *) exit 2 ;;
 esac
-"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-    carry_transcript(
-        None,
-        Some(&next),
-        Transcript {
-            agent: &agent,
-            id,
-            program: &program,
-        },
-        &t.env,
-    )
-    .await
-    .unwrap();
-    let target = next.folder().join("opencode/opencode.db");
-    assert!(
-        target.is_file(),
-        "selected OpenCode session missing from target"
-    );
-    let target = rusqlite::Connection::open(target).unwrap();
-    assert_eq!(
-        target
-            .query_row("SELECT id FROM session", [], |r| r.get::<_, String>(0))
-            .unwrap(),
-        id
-    );
-    assert_eq!(
-        target
-            .query_row("SELECT count(*) FROM session", [], |r| r.get::<_, i32>(0))
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM session", [], |r| r.get::<_, i32>(0))
-            .unwrap(),
-        2
-    );
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let moved = carry_transcript(
+            None,
+            Some(&next),
+            Transcript {
+                agent: &agent,
+                id,
+                program: &program,
+            },
+            &t.env,
+        )
+        .await;
+        let asked = std::fs::read_to_string(program.with_extension("argv")).unwrap_or_default();
+        assert!(
+            asked.lines().any(|line| line == export) && asked.lines().any(|line| line == import),
+            "{version}: {asked:?}"
+        );
+        moved.unwrap();
+        let target = next.folder().join("opencode/opencode.db");
+        assert!(
+            target.is_file(),
+            "selected OpenCode session missing from target"
+        );
+        let target = rusqlite::Connection::open(target).unwrap();
+        assert_eq!(
+            target
+                .query_row("SELECT id FROM session", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            id
+        );
+        assert_eq!(
+            target
+                .query_row("SELECT count(*) FROM session", [], |r| r.get::<_, i32>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM session", [], |r| r.get::<_, i32>(0))
+                .unwrap(),
+            2
+        );
+    }
 }
 
 #[test]
