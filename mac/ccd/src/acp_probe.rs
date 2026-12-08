@@ -142,14 +142,14 @@ pub(crate) fn check_trust(spec: &AcpSpec, trust: Trust) -> Result<(), (StartFail
 /// Verify the CLI version at `path` against `spec.min_versions` using `spec.version_args`,
 /// consulting and populating [`KnownAgents`]'s `(path, size, mtime)`-keyed parsed-version cache when
 /// given, so starts and availability probes avoid spawning login shells for unchanged binaries.
-/// Returns `Ok(None)` at once (no spawn) when `spec.min_versions` is empty. Transient
+/// Returns the version read, or `Ok(None)` at once (no spawn) when `spec.min_versions` is empty. Transient
 /// unread/timeout failures are never cached.
 pub(crate) async fn version_check_cached(
     spec: &AcpSpec,
     known: Option<&KnownAgents>,
     environment: &HashMap<OsString, OsString>,
     path: &Path,
-) -> Result<Option<String>, (StartFailure, String)> {
+) -> Result<Option<ParsedVersion>, (StartFailure, String)> {
     if spec.min_versions.is_empty() {
         return Ok(None);
     }
@@ -194,7 +194,7 @@ pub(crate) async fn version_check_cached(
             ),
         ));
     }
-    Ok(Some(parsed.raw))
+    Ok(Some(parsed))
 }
 
 async fn read_cli_version(
@@ -303,9 +303,10 @@ pub(crate) async fn probe_availability(
     let Some(path) = binary_path_in(spec, environment, configured, login_path, launcher) else {
         return unavailable(missing(&agent).1);
     };
-    if let Err((_, detail)) = version_check_cached(spec, Some(known), environment, &path).await {
-        return unavailable(detail);
-    }
+    let version = match version_check_cached(spec, Some(known), environment, &path).await {
+        Ok(version) => version,
+        Err((_, detail)) => return unavailable(detail),
+    };
     match spec.model_discovery {
         ModelDiscoverySpec::AntigravityOffer => {
             let offer = agy_offer(known, environment, &path, account)
@@ -314,8 +315,9 @@ pub(crate) async fn probe_availability(
             startable(&agent, offer.signed_in, offer.models, &this_computer())
         }
         ModelDiscoverySpec::Cli { .. } | ModelDiscoverySpec::Acp { .. } => {
+            let major = version.map(|version| version.number.0);
             let models =
-                discovered_models(spec, known, environment, &path, account, discover).await;
+                discovered_models(spec, known, environment, &path, account, major, discover).await;
             startable(&agent, None, models, &this_computer())
         }
         ModelDiscoverySpec::File { name, parse } => {
@@ -342,13 +344,14 @@ const MODELS_SENTINEL: &str = "__CC_ACP_MODELS_BEGIN__";
 
 /// The models `spec` lists on `account` as its [`ModelDiscoverySpec`] says: asked only of an account the provider says
 /// is signed in, and kept for the binary and the account ([`KnownAgents::listed`]), a list for hours and no list for
-/// a minute.
+/// a minute. A provider's own command is the one of its `major` version; with no version read, none is run.
 async fn discovered_models(
     spec: &AcpSpec,
     known: &KnownAgents,
     environment: &HashMap<OsString, OsString>,
     path: &Path,
     account: Option<&crate::accounts::AccountEnv>,
+    major: Option<u32>,
     discover: bool,
 ) -> Vec<AgentModel> {
     let Some(account) = account else {
@@ -367,9 +370,10 @@ async fn discovered_models(
         == Some(true);
     let models = match spec.model_discovery {
         _ if !signed_in => Vec::new(),
-        ModelDiscoverySpec::Cli { args, parse } => {
-            cli_models(spec, environment, path, account, args, parse).await
-        }
+        ModelDiscoverySpec::Cli { args, parse } => match major {
+            Some(major) => cli_models(spec, environment, path, account, &args(major), parse).await,
+            None => Vec::new(),
+        },
         ModelDiscoverySpec::Acp {
             args,
             open_session,
@@ -934,7 +938,7 @@ mod tests {
         let ok = version_check_cached(spec, None, &env, &current)
             .await
             .unwrap();
-        assert_eq!(ok.as_deref(), Some("1.0.98"));
+        assert_eq!(ok.map(|v| v.raw).as_deref(), Some("1.0.98"));
     }
 
     /// Grok Build 2 runs Cursor's harness, whose hooks are documented to deny or allow, never to ask: CodeConnect's
@@ -969,7 +973,7 @@ mod tests {
         let ok = version_check_cached(spec, None, &env, &legacy)
             .await
             .unwrap();
-        assert_eq!(ok.as_deref(), Some("1.0.106"));
+        assert_eq!(ok.map(|v| v.raw).as_deref(), Some("1.0.106"));
     }
 
     /// An OMP older than its floor ignores `--approval-mode` and would write files unasked: it is refused, by name.
@@ -989,7 +993,7 @@ mod tests {
         let ok = version_check_cached(spec, None, &env, &current)
             .await
             .unwrap();
-        assert_eq!(ok.as_deref(), Some("19.4.1"));
+        assert_eq!(ok.map(|v| v.raw).as_deref(), Some("19.4.1"));
     }
 
     #[tokio::test]
@@ -1034,12 +1038,12 @@ echo "test-acp v1.2.5"
         let ver = version_check_cached(&spec, Some(&known), &env, &good)
             .await
             .unwrap();
-        assert_eq!(ver.as_deref(), Some("1.2.5"));
+        assert_eq!(ver.map(|v| v.raw).as_deref(), Some("1.2.5"));
         // Second cached check must not spawn `good-bin` again.
         let ver2 = version_check_cached(&spec, Some(&known), &env, &good)
             .await
             .unwrap();
-        assert_eq!(ver2.as_deref(), Some("1.2.5"));
+        assert_eq!(ver2.map(|v| v.raw).as_deref(), Some("1.2.5"));
         assert_eq!(
             std::fs::read_to_string(&count_file)
                 .unwrap()
@@ -1340,6 +1344,25 @@ echo "test-acp v1.2.5"
         assert_eq!(cache, format!("{data}/cache"), "{home:?}");
         assert_eq!(lines_of(&omp, "args"), ["models --json"]);
         assert!(lines_of(&opencode, "calls").is_empty() && lines_of(&omp, "calls").is_empty());
+
+        // OpenCode 2 lists on a server of its own (`--standalone`), one `provider/model` id a line, and refuses
+        // `--verbose`.
+        let opencode2 = provider_stand_in(
+            tmp.path(),
+            "opencode2",
+            "opencode v2.4.6",
+            "{}",
+            "opencode/big-pickle\nopenai/gpt-5.4\n",
+        );
+        let models = offered(AcpProvider::OpenCode, &opencode2, &env, tmp.path(), &known).await;
+        assert_eq!(lines_of(&opencode2, "args"), ["models --standalone"]);
+        assert_eq!(
+            models,
+            [
+                ("opencode/big-pickle".into(), "opencode/big-pickle".into()),
+                ("openai/gpt-5.4".into(), "openai/gpt-5.4".into())
+            ]
+        );
     }
 
     /// An answer is kept for the binary and the account: a second list runs nothing, until the account signs in again.

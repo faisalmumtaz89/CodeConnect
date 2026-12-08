@@ -60,7 +60,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
     // Opening a session to ask would leave an empty one in OMP's own history, which has no way to remove it.
     model_discovery: ModelDiscoverySpec::Cli {
-        args: &["models", "--json"],
+        args: models_args,
         parse: parse_models,
     },
     config_ids: ConfigIdSpec {
@@ -125,6 +125,11 @@ fn plan_usage(reply: &Value) -> Option<PlanUsage> {
         windows,
         limits_available: None,
     })
+}
+
+/// Every OMP release lists its models by one command.
+fn models_args(_major: u32) -> Vec<&'static str> {
+    vec!["models", "--json"]
 }
 
 /// `omp models --json` prints `{"models":[{"selector":…,"name":…},…]}`.

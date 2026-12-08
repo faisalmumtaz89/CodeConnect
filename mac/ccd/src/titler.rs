@@ -219,7 +219,15 @@ async fn write(writers: &Writers, uid: &str, agent: &AgentKind, prompt: &str) ->
     if signed_in {
         return None;
     }
-    own_agent(environment, Some(own.as_ref()?), agent, &folder, prompt).await
+    own_agent(
+        environment,
+        &writers.agents,
+        Some(own.as_ref()?),
+        agent,
+        &folder,
+        prompt,
+    )
+    .await
 }
 
 /// How `writer` is run for a title, when it is installed and signed in.
@@ -375,6 +383,7 @@ fn answer(stdout: &[u8]) -> Option<String> {
 /// The run's own agent's title, when it is one whose own flag or command leaves no session behind.
 async fn own_agent(
     environment: &std::collections::HashMap<OsString, OsString>,
+    known: &crate::start_session::KnownAgents,
     account: Option<&crate::accounts::AccountEnv>,
     agent: &AgentKind,
     folder: &Path,
@@ -411,28 +420,49 @@ async fn own_agent(
             )
             .await
         }
-        AcpProvider::OpenCode => opencode_title(environment, account, &path, folder, prompt).await,
+        AcpProvider::OpenCode => {
+            let version = crate::acp_probe::version_check_cached(
+                provider.spec(),
+                Some(known),
+                environment,
+                &path,
+            )
+            .await
+            .ok()??;
+            opencode_title(
+                environment,
+                account,
+                &path,
+                version.number.0,
+                folder,
+                prompt,
+            )
+            .await
+        }
         _ => None,
     }
 }
 
 /// OpenCode keeps a session. Keep its first reported id across the timeout so cleanup runs even on a partial answer.
+/// Each command is the one of OpenCode's `major` version ([`protocol::acp::providers::opencode::standalone`]).
 async fn opencode_title(
     environment: &std::collections::HashMap<OsString, OsString>,
     account: Option<&crate::accounts::AccountEnv>,
     path: &Path,
+    major: u32,
     folder: &Path,
     prompt: &str,
 ) -> Option<String> {
+    use protocol::acp::providers::opencode;
     use tokio::io::{AsyncBufReadExt, BufReader};
 
-    let args = [
-        path.as_os_str(),
-        OsStr::new("run"),
-        OsStr::new("--format"),
-        OsStr::new("json"),
-        OsStr::new(prompt),
-    ];
+    let mut args = vec![path.as_os_str()];
+    args.extend(
+        opencode::standalone(major, &["run"])
+            .into_iter()
+            .map(OsStr::new),
+    );
+    args.extend(["--format", "json", prompt].map(OsStr::new));
     let mut command =
         crate::start_session::account_command(environment, account, &after_startup(&args)).await;
     command
@@ -479,12 +509,13 @@ async fn opencode_title(
         crate::log_error!("OpenCode reported no session id for its title");
         return None;
     };
-    let delete = [
-        path.as_os_str(),
-        OsStr::new("session"),
-        OsStr::new("delete"),
-        OsStr::new(&id),
-    ];
+    let mut delete = vec![path.as_os_str()];
+    delete.extend(
+        opencode::standalone(major, &["session", "delete"])
+            .into_iter()
+            .map(OsStr::new),
+    );
+    delete.push(OsStr::new(&id));
     if ask(environment, account, &delete, folder, None)
         .await
         .is_none()
@@ -935,18 +966,29 @@ mod tests {
         );
     }
 
+    /// OpenCode 2 runs each command on a server of its own, `--standalone` after the command's words; 1.x refuses the
+    /// flag. Each stand-in refuses a command its line would refuse.
     #[tokio::test]
     async fn opencode_deletes_its_title_session_even_when_it_times_out() {
-        for outcome in ["timeout", "success", "failure", "delete-fails"] {
-            let agent = AgentKind::Acp(AcpProvider::OpenCode);
-            let mut rig = run_on(agent.clone());
-            rig.signed_out_of_claude();
-            let path = rig.bin.join("opencode");
-            std::fs::write(
-                &path,
-                r#"#!/bin/sh
+        for (version, flag) in [("1.19.6", ""), ("opencode v2.4.6", "--standalone ")] {
+            for outcome in ["timeout", "success", "failure", "delete-fails"] {
+                let agent = AgentKind::Acp(AcpProvider::OpenCode);
+                let mut rig = run_on(agent.clone());
+                rig.signed_out_of_claude();
+                let path = rig.bin.join("opencode");
+                std::fs::write(
+                    &path,
+                    r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.argv"
+[ "$1" = --version ] && exec cat "$0.version"
+case "$(cat "$0.version")" in
+*v2.*) standalone='--standalone ' ;;
+*) standalone= ;;
+esac
 case "$1" in
 run)
+    [ -z "$standalone" ] || { [ "$2" = --standalone ] || exit 2; shift; }
+    [ "$# $2 $3" = "4 --format json" ] || exit 2
     touch "$0.session"
     echo '{"type":"step_start","sessionID":"ses_title"}'
     echo 'not json'
@@ -957,35 +999,50 @@ run)
         failure) exit 1 ;;
     esac ;;
 session)
-    [ "$2 $3" = "delete ses_title" ] || exit 1
+    [ "$*" = "session delete ${standalone}ses_title" ] || exit 1
     touch "$0.deleted"
     [ "$(cat "$0.ask")" != delete-fails ] || exit 1
     rm "$0.session" ;;
 esac
 "#,
-            )
-            .unwrap();
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                )
                 .unwrap();
-            rig.says("opencode", outcome);
-            let title = rig.title(agent).await;
-            assert!(
-                path.with_extension("deleted").exists(),
-                "no delete after {outcome}"
-            );
-            assert_eq!(
-                path.with_extension("session").exists(),
-                outcome == "delete-fails"
-            );
-            assert_eq!(
-                title,
-                if outcome == "success" {
-                    "Settings dark mode"
-                } else {
-                    FIRST.lines().next().unwrap()
-                },
-                "{outcome}"
-            );
+                std::fs::set_permissions(
+                    &path,
+                    std::os::unix::fs::PermissionsExt::from_mode(0o755),
+                )
+                .unwrap();
+                std::fs::write(path.with_extension("version"), version).unwrap();
+                rig.says("opencode", outcome);
+                let title = rig.title(agent).await;
+                let asked = rig.asked("opencode");
+                assert!(
+                    asked.iter().any(|line| line
+                        .starts_with(&format!("run {flag}--format json Give this session"))),
+                    "{version} {outcome}: {asked:?}"
+                );
+                assert!(
+                    asked.contains(&format!("session delete {flag}ses_title")),
+                    "{version} {outcome}: {asked:?}"
+                );
+                assert!(
+                    path.with_extension("deleted").exists(),
+                    "no delete after {outcome}"
+                );
+                assert_eq!(
+                    path.with_extension("session").exists(),
+                    outcome == "delete-fails"
+                );
+                assert_eq!(
+                    title,
+                    if outcome == "success" {
+                        "Settings dark mode"
+                    } else {
+                        FIRST.lines().next().unwrap()
+                    },
+                    "{outcome}"
+                );
+            }
         }
     }
     #[tokio::test]
