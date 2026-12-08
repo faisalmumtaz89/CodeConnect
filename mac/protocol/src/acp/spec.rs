@@ -262,10 +262,10 @@ pub enum ModelDiscoverySpec {
     LiveSessionOnly,
     /// Antigravity's dedicated `agy_offer` probe (kept isolated to Antigravity).
     AntigravityOffer,
-    /// The provider's own command, run in the account's home, prints the models and `parse` reads them. No session
-    /// is opened, for providers that keep every session they open.
+    /// The provider's own command, `args` of its major version, run in the account's home, prints the models and
+    /// `parse` reads them. No session is opened, for providers that keep every session they open.
     Cli {
-        args: &'static [&'static str],
+        args: fn(u32) -> Vec<&'static str>,
         parse: fn(&str) -> Vec<AgentModel>,
     },
     /// A file the provider keeps in the account's home (JSON) holds the models, and `parse` reads them. No process is

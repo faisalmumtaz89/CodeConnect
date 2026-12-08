@@ -68,7 +68,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
     // Opening a session to ask would leave an empty one in OpenCode's own history, which has no way to remove it.
     model_discovery: ModelDiscoverySpec::Cli {
-        args: &["models", "--verbose"],
+        args: models_args,
         parse: parse_models,
     },
     config_ids: ConfigIdSpec {
@@ -86,6 +86,27 @@ pub const SPEC: AcpSpec = AcpSpec {
     ..AcpSpec::base(AcpProvider::OpenCode)
 };
 
+/// The arguments of an OpenCode command run outside `opencode acp`, `words` its subcommand: from 2.x, `--standalone`
+/// after them, so the command runs on a server of its own. Without it, 2.x starts one background service on a fixed
+/// port (127.0.0.1:49374) bound to the account that ran first, and every other account's command waits for that
+/// port and fails. 2.0.14 takes the flag only after the subcommand's words; 1.x refuses it.
+pub fn standalone(major: u32, words: &[&'static str]) -> Vec<&'static str> {
+    let mut args = words.to_vec();
+    if major >= 2 {
+        args.push("--standalone");
+    }
+    args
+}
+
+/// 1.x lists each model with its record (`--verbose`); 2.x refuses `--verbose` and lists ids alone.
+fn models_args(major: u32) -> Vec<&'static str> {
+    if major >= 2 {
+        standalone(major, &["models"])
+    } else {
+        vec!["models", "--verbose"]
+    }
+}
+
 /// `opencode auth list` counts at least one credential (`└  1 credentials`; `0 credentials` for none).
 fn signed_in(output: &str) -> bool {
     output.lines().any(|line| {
@@ -96,9 +117,20 @@ fn signed_in(output: &str) -> bool {
     })
 }
 
-/// `opencode models --verbose` prints each model as its `provider/model` line, then its record as indented JSON
-/// that ends at a line `}`.
+/// `opencode models --verbose` (1.x) prints each model as its `provider/model` line, then its record as indented JSON
+/// that ends at a line `}`. `opencode models` (2.x) prints the `provider/model` lines alone: a model with no record is
+/// named by its id. A line of any other shape is no model.
 fn parse_models(output: &str) -> Vec<AgentModel> {
+    let bare = |id: &str| {
+        let (provider, model) = id.split_once('/')?;
+        (!provider.is_empty() && !model.is_empty() && !id.contains(char::is_whitespace)).then(
+            || AgentModel {
+                value: id.to_string(),
+                label: id.to_string(),
+                detail: None,
+            },
+        )
+    };
     let mut models = Vec::new();
     let mut id: Option<&str> = None;
     let mut json: Option<String> = None;
@@ -124,9 +156,13 @@ fn parse_models(output: &str) -> Vec<AgentModel> {
                 json = None;
             }
             None if line == "{" => json = Some(line.to_string()),
-            None => id = Some(line.trim()).filter(|id| !id.is_empty()),
+            None => {
+                models.extend(id.and_then(bare));
+                id = Some(line.trim()).filter(|id| !id.is_empty());
+            }
         }
     }
+    models.extend(id.and_then(bare));
     models
 }
 
@@ -177,6 +213,26 @@ fn normalize_tool_update(update: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2.x `models --standalone` prints each model's `provider/model` id alone; a line of any other shape is no model.
+    #[test]
+    fn bare_model_ids_are_models_named_by_their_id() {
+        let models: Vec<(String, String)> =
+            parse_models("opencode/big-pickle\nUpdate available\nopenrouter/anthropic/claude-5\n")
+                .into_iter()
+                .map(|model| (model.value, model.label))
+                .collect();
+        assert_eq!(
+            models,
+            [
+                ("opencode/big-pickle".into(), "opencode/big-pickle".into()),
+                (
+                    "openrouter/anthropic/claude-5".into(),
+                    "openrouter/anthropic/claude-5".into()
+                )
+            ]
+        );
+    }
 
     #[test]
     fn normalize_hoists_output_and_metadata_exit_without_overwriting_existing_fields() {

@@ -69,10 +69,29 @@ async fn restore_opencode(
     transcript: Transcript<'_>,
     environment: &HashMap<OsString, OsString>,
 ) -> anyhow::Result<()> {
-    use anyhow::{ensure, Context};
+    use anyhow::{anyhow, ensure, Context};
+    use protocol::acp::providers::opencode;
     use std::ffi::OsStr;
     use std::os::unix::fs::OpenOptionsExt;
     use std::process::Stdio;
+    let program = transcript.program.as_os_str();
+    let major = crate::acp_probe::version_check_cached(
+        protocol::acp::AcpProvider::OpenCode.spec(),
+        None,
+        environment,
+        transcript.program,
+    )
+    .await
+    .map_err(|(_, detail)| anyhow!(detail))?
+    .context("OpenCode did not report its version")?
+    .number
+    .0;
+    // OpenCode 2 moved `export` and `import` under `session`.
+    let (export_words, import_words): (&[&str], &[&str]) = if major >= 2 {
+        (&["session", "export"], &["session", "import"])
+    } else {
+        (&["export"], &["import"])
+    };
     let path = next.folder.join(format!(".{}.json", protocol::uid::new()?));
     let output = std::fs::OpenOptions::new()
         .write(true)
@@ -83,15 +102,20 @@ async fn restore_opencode(
     std::fs::remove_file(path)?;
     let mut db = OsString::from("OPENCODE_DB=");
     db.push(database);
-    let program = transcript.program.as_os_str();
-    let export = [
-        OsStr::new("/usr/bin/env"),
-        &db,
-        program,
-        OsStr::new("export"),
-        OsStr::new(transcript.id),
-    ];
-    let import = [program, OsStr::new("import"), OsStr::new("/dev/stdin")];
+    let mut export = vec![OsStr::new("/usr/bin/env"), &db, program];
+    export.extend(
+        opencode::standalone(major, export_words)
+            .into_iter()
+            .map(OsStr::new),
+    );
+    export.push(OsStr::new(transcript.id));
+    let mut import = vec![program];
+    import.extend(
+        opencode::standalone(major, import_words)
+            .into_iter()
+            .map(OsStr::new),
+    );
+    import.push(OsStr::new("/dev/stdin"));
     let mut export = crate::start_session::account_command(environment, Some(next), &export).await;
     export.stdin(Stdio::null()).stdout(output);
     let mut import = crate::start_session::account_command(environment, Some(next), &import).await;
