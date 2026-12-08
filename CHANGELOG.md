@@ -3,6 +3,12 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.62
+
+- Grok is now Grok Build, with Grok Build’s mark. Its accounts show their weekly or monthly usage when xAI reports it. Grok Build 2 is not supported yet: CodeConnect says so and names the command that goes back to Grok Build 1.
+- Signing in to a Qwen Code account no longer downloads a second copy of Qwen Code into it.
+- Checking an Antigravity account no longer leaves an empty conversation behind.
+
 ## CodeConnect 0.19.61
 
 - The download opens as a drag-to-install window.
