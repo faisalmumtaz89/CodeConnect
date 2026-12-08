@@ -167,7 +167,9 @@ Each block starts from the repository root.
    binaries it has just signed and notarized inside it, on GitHub's `xcode-27`
    image with Xcode 27.1 pinned by path — the Xcode the app is built and
    tested with. The app is exported for Developer ID and packed as
-   `CodeConnect-X.Y.Z.dmg`, which is notarized, stapled, and signed for Sparkle
+   `CodeConnect-X.Y.Z.dmg` with dmgbuild (the drag-to-install window is
+   `macos/dmg/settings.py` and the artwork beside it); the .dmg is notarized,
+   stapled, and signed for Sparkle
    with the secret `SPARKLE_ED_PRIVATE_KEY`. That signature goes into the
    update feed, `appcast.xml`, which `.github/workflows/appcast.sh` writes
    whole from the release's own values: one item, this release's (older ones

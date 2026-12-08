@@ -627,11 +627,13 @@ jobs:
           SPARKLE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
           dmg="CodeConnect-$VERSION.dmg"
-          mkdir "$RUNNER_TEMP/dmg"
-          ditto "$RUNNER_TEMP/export/CodeConnect.app" "$RUNNER_TEMP/dmg/CodeConnect.app"
-          ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
-          hdiutil create -quiet -fs HFS+ -format UDZO -volname CodeConnect \
-            -srcfolder "$RUNNER_TEMP/dmg" "$dmg"
+          # dmgbuild writes the drag-to-install window (macos/dmg) into the
+          # image itself, without Finder; its pinned, hash-checked install.
+          python3 -m venv "$RUNNER_TEMP/dmgbuild"
+          "$RUNNER_TEMP/dmgbuild/bin/pip" install --quiet --disable-pip-version-check --only-binary :all: \
+            --require-hashes -r macos/dmg/requirements.txt
+          "$RUNNER_TEMP/dmgbuild/bin/dmgbuild" -s macos/dmg/settings.py \
+            -D app="$RUNNER_TEMP/export/CodeConnect.app" CodeConnect "$dmg"
           identity="$(security find-identity -v -p codesigning \
             | awk '/Developer ID Application/ {print $2; exit}')"
           codesign --timestamp --sign "$identity" "$dmg"
