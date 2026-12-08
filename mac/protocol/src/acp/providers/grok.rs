@@ -86,7 +86,7 @@ pub const SPEC: AcpSpec = AcpSpec {
             url: "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
             token: |folder| {
                 let auth = crate::fsperm::private_json(&folder.join("auth.json")).ok()?;
-                xai_key(&auth).map(str::to_owned)
+                xai_key(&auth, crate::time::now_unix_ms()).map(str::to_owned)
             },
             parse: billing_usage,
         },
@@ -772,11 +772,18 @@ fn signed_in(value: &Value) -> bool {
 }
 
 /// The key of the account's xAI sign-in, the only one xAI's billing service takes (it refuses a Grok Build 2 Cursor
-/// sign-in, `cursor::session`).
-fn xai_key(auth: &Value) -> Option<&str> {
+/// sign-in, `cursor::session`), while it has more than five minutes left at `now_ms`: CodeConnect never renews it,
+/// Grok does when it next runs.
+fn xai_key(auth: &Value, now_ms: i64) -> Option<&str> {
     auth.as_object()?
         .iter()
         .filter(|(issuer, _)| issuer.starts_with("https://auth.x.ai::"))
+        .filter(|(_, record)| {
+            record["expires_at"]
+                .as_str()
+                .and_then(crate::time::unix_ms_from_rfc3339)
+                .is_none_or(|expires| expires - now_ms > 5 * 60 * 1000)
+        })
         .find_map(|(_, record)| record["key"].as_str().filter(|key| !key.trim().is_empty()))
 }
 
@@ -1301,22 +1308,31 @@ mod tests {
         assert_eq!(SPEC.display_name, SPEC.product_name);
     }
 
-    /// The billing endpoint takes only xAI's own sign-in; a Grok Build 2 Cursor sign-in (`cursor::session`) is not
-    /// sent to it.
+    /// The billing endpoint takes only xAI's own sign-in, and only while it has more than five minutes left; a Grok
+    /// Build 2 Cursor sign-in (`cursor::session`) is not sent to it.
     #[test]
     fn billing_token_is_the_xai_sign_in_only() {
+        let now = crate::time::unix_ms_from_rfc3339("2026-12-09T00:00:00Z").unwrap();
         let xai = json!({"https://auth.x.ai::client": {"key": "xai-token", "user_id": "u"}});
         let cursor = json!({"cursor::session": {"key": "cursor-token", "user_id": "u"}});
         let both = json!({
             "cursor::session": {"key": "cursor-token"},
             "https://auth.x.ai::client": {"key": "xai-token"}
         });
-        assert_eq!(xai_key(&xai), Some("xai-token"));
-        assert_eq!(xai_key(&cursor), None);
-        assert_eq!(xai_key(&both), Some("xai-token"));
+        assert_eq!(xai_key(&xai, now), Some("xai-token"));
+        assert_eq!(xai_key(&cursor, now), None);
+        assert_eq!(xai_key(&both, now), Some("xai-token"));
         assert_eq!(
-            xai_key(&json!({"https://auth.x.ai::client": {"key": " "}})),
+            xai_key(&json!({"https://auth.x.ai::client": {"key": " "}}), now),
             None
         );
+        let expiring =
+            |at: &str| json!({"https://auth.x.ai::client": {"key": "xai-token", "expires_at": at}});
+        assert_eq!(
+            xai_key(&expiring("2026-12-09T05:03:12.123456Z"), now),
+            Some("xai-token")
+        );
+        assert_eq!(xai_key(&expiring("2026-12-09T00:04:59.000000Z"), now), None);
+        assert_eq!(xai_key(&expiring("2026-12-08T19:54:27.000000Z"), now), None);
     }
 }

@@ -605,10 +605,14 @@ pub(crate) async fn read_provider_usage(
 ) -> Option<protocol::ws::AccountFacts> {
     use protocol::acp::spec::{AccountUsage, PlanUsage};
     // The plan is asked of the provider once: asking starts the provider, whose sign-in the asking may renew. The
-    // windows are asked of its endpoint each time.
+    // windows are asked of its endpoint each time; with no sign-in it takes (none, or one that has expired), no figure
+    // read before is current.
     if let (Some(held), AccountUsage::Authenticate { windows, .. }) = (&held, spec.account_usage) {
         return match ask_endpoint(windows, home).await {
-            None => Some(held.clone()),
+            None => Some(protocol::ws::AccountFacts {
+                windows: Vec::new(),
+                ..held.clone()
+            }),
             Some(usage) => Some(protocol::ws::AccountFacts {
                 windows: usage?.windows,
                 read_at: protocol::time::now_rfc3339(),
@@ -1918,6 +1922,36 @@ done"#,
             .await;
             assert_eq!(again, Some(held.clone()), "{agent}");
         }
+        // A figure read before is not kept once the account's xAI sign-in has expired: CodeConnect does not renew it,
+        // so no reading is current until Grok runs again. The plan is kept.
+        let expired = home("grok");
+        protocol::fsperm::write_private(
+            &expired.folder().join("auth.json"),
+            br#"{"https://auth.x.ai::client":{"key":"expired-token","expires_at":"2020-01-01T00:00:00.000000Z"}}"#,
+        )
+        .unwrap();
+        let measured = protocol::ws::AccountFacts {
+            windows: vec![protocol::ws::UsageWindow {
+                used_percent: 95,
+                window_minutes: 10080,
+                resets_at: 1_700_000_000,
+            }],
+            ..held.clone()
+        };
+        let read = super::read_provider_usage(
+            &env,
+            &expired,
+            &silent,
+            protocol::acp::AcpProvider::Grok.spec(),
+            Some(measured),
+        )
+        .await;
+        assert_eq!(
+            read.as_ref().and_then(|facts| facts.plan.as_deref()),
+            Some("plus"),
+            "{read:?}"
+        );
+        assert!(read.is_some_and(|facts| facts.windows.is_empty()));
         assert!(super::read_provider_usage(
             &env,
             &home("omp"),
