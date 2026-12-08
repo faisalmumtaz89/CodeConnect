@@ -1175,6 +1175,9 @@ struct AccountInspector: View {
                         SettingsItemName(active: book.showsActive(row, for: agent), account: true) {
                             Text(row.displayName).font(Theme.ui(14, .medium)).fadingLine().frame(height: Theme.size(20))
                         }
+                        if !row.needsSignIn, let plan = row.facts?.plan, !plan.isEmpty {
+                            Text(plan).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fadingLine().frame(height: Theme.size(16))
+                        }
                     }
                     Spacer(minLength: 0)
                     Image(systemName: "ellipsis").frame(width: Theme.size(26), height: Theme.size(26))
@@ -1206,6 +1209,9 @@ struct AccountInspector: View {
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Loading usage")
                     }.padding(Theme.size(18))
+                } else if !row.needsSignIn, let note = AccountSwitchWords.noUsageNote(for: agent, facts: row.facts) {
+                    divider
+                    Text(note).foregroundStyle(Theme.text3).padding(Theme.size(18))
                 }
                 if let move = model.accountSwitch(for: agent) {
                     if let sentence = move.sentence { Text(sentence).foregroundStyle(Theme.text3).padding(Theme.size(12)) }
