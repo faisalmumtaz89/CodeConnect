@@ -97,8 +97,9 @@ pub fn selected_login(config: &Value) -> Option<(&str, &str)> {
 }
 
 /// `copilot_internal/user`: the plan (`copilot_plan`) and the month's premium requests (`quota_snapshots`), which
-/// are not limited on some plans (`unlimited`) and otherwise reset on `quota_reset_date_utc`.
-fn plan_usage(reply: &Value) -> Option<PlanUsage> {
+/// are not limited on some plans (`unlimited`) and otherwise reset on `quota_reset_date_utc`. OpenCode's Copilot
+/// subscription reads the same reply.
+pub fn plan_usage(reply: &Value) -> Option<PlanUsage> {
     let plan = reply["copilot_plan"].as_str().filter(|p| !p.is_empty())?;
     let premium = &reply["quota_snapshots"]["premium_interactions"];
     let mut usage = PlanUsage {
