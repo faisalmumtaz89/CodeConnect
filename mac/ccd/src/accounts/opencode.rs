@@ -125,17 +125,37 @@ impl Choice {
 
     /// Whether `saved` is this sign-in, as OpenCode `major` keeps it: its provider's, and on 2.x, its method's.
     pub(crate) fn saved(self, saved: &Subscription, major: u32) -> bool {
-        saved.provider == self.provider()
-            && (major < 2 || saved.method.as_deref() == Some(self.method_id()))
+        saved.choice == self && (major < 2 || saved.method.as_deref() == Some(self.method_id()))
     }
+
+    /// Whether the model `id` (`provider/model`) is one this subscription offers: an OpenCode account's include
+    /// OpenCode Go's.
+    fn offers(self, id: &str) -> bool {
+        let provider = id.split_once('/').map_or("", |(provider, _)| provider);
+        provider == self.provider() || (self == Choice::OpenCode && provider == "opencode-go")
+    }
+}
+
+/// The models of `listed` the account in `home` can use: its subscription's alone, none with no subscription.
+pub(crate) fn subscription_models(
+    home: &Path,
+    listed: Vec<protocol::ws::AgentModel>,
+) -> Vec<protocol::ws::AgentModel> {
+    let Some(saved) = subscription(home) else {
+        return Vec::new();
+    };
+    listed
+        .into_iter()
+        .filter(|model| saved.choice.offers(&model.value))
+        .collect()
 }
 
 /// An OpenCode account's subscription sign-in: an OAuth credential of one of [`CHOICES`]. An API key is no
 /// subscription.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Subscription {
-    /// OpenCode's id of the provider.
-    pub(crate) provider: &'static str,
+    /// The subscription it signs in to.
+    pub(crate) choice: Choice,
     /// The OAuth access token.
     pub(crate) access: String,
     /// When the access token expires, as OpenCode keeps it (milliseconds since the epoch).
@@ -169,12 +189,12 @@ fn stored(database: &Path) -> Option<Subscription> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .ok()?;
-    CHOICES.map(Choice::provider).into_iter().find_map(|provider| {
+    CHOICES.into_iter().find_map(|choice| {
         let (value, method): (String, Option<String>) = db
             .query_row(
                 "SELECT value, method_id FROM credential WHERE integration_id = ?1 AND (active = 1 OR active IS NULL) \
                  ORDER BY active DESC, time_created DESC, id DESC LIMIT 1",
-                [provider],
+                [choice.provider()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .ok()?;
@@ -182,7 +202,7 @@ fn stored(database: &Path) -> Option<Subscription> {
         Some(Subscription {
             method,
             metadata: value.get("metadata").cloned(),
-            ..oauth(provider, &value)?
+            ..oauth(choice, &value)?
         })
     })
 }
@@ -190,16 +210,13 @@ fn stored(database: &Path) -> Option<Subscription> {
 /// 1.x's sign-in, in `auth.json`.
 fn legacy(file: &Path) -> Option<Subscription> {
     let auth = protocol::fsperm::private_json(file).ok()?;
-    CHOICES
-        .map(Choice::provider)
-        .into_iter()
-        .find_map(|provider| {
-            let record = &auth[provider];
-            Some(Subscription {
-                account_id: record["accountId"].as_str().map(str::to_owned),
-                ..oauth(provider, record)?
-            })
+    CHOICES.into_iter().find_map(|choice| {
+        let record = &auth[choice.provider()];
+        Some(Subscription {
+            account_id: record["accountId"].as_str().map(str::to_owned),
+            ..oauth(choice, record)?
         })
+    })
 }
 
 /// The tables of 2.x's database that hold a sign-in: its credentials, and its OpenCode account's and console's.
@@ -249,13 +266,13 @@ pub(crate) fn clear_sign_in(home: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `record` as `provider`'s subscription, when it is an OAuth credential with an access token.
-fn oauth(provider: &'static str, record: &serde_json::Value) -> Option<Subscription> {
+/// `record` as the subscription `choice`'s sign-in, when it is an OAuth credential with an access token.
+fn oauth(choice: Choice, record: &serde_json::Value) -> Option<Subscription> {
     if record["type"] != "oauth" {
         return None;
     }
     Some(Subscription {
-        provider,
+        choice,
         access: record["access"]
             .as_str()
             .filter(|access| !access.is_empty())?
@@ -275,33 +292,27 @@ mod tests {
     /// the subscription its identity names, ChatGPT for one made before the choice.
     #[test]
     fn a_sign_in_is_the_chosen_subscription_and_an_account_keeps_its_own() {
-        let saved = |provider, method: Option<&str>| Subscription {
-            provider,
+        let saved = |choice, method: Option<&str>| Subscription {
+            choice,
             access: "a".into(),
             expires: None,
             method: method.map(Into::into),
             account_id: None,
             metadata: None,
         };
-        for (choice, provider, method) in [
-            (Choice::ChatGpt, "openai", "chatgpt-headless"),
-            (Choice::Copilot, "github-copilot", "device"),
-            (Choice::SuperGrok, "xai", "device"),
-            (Choice::OpenCode, "opencode", "device"),
+        for (choice, method) in [
+            (Choice::ChatGpt, "chatgpt-headless"),
+            (Choice::Copilot, "device"),
+            (Choice::SuperGrok, "device"),
+            (Choice::OpenCode, "device"),
         ] {
-            assert!(choice.saved(&saved(provider, None), 1), "{choice:?}");
-            assert!(
-                choice.saved(&saved(provider, Some(method)), 2),
-                "{choice:?}"
-            );
-            assert!(!choice.saved(&saved(provider, None), 2), "{choice:?}");
-            assert!(
-                !choice.saved(&saved(provider, Some("api")), 2),
-                "{choice:?}"
-            );
+            assert!(choice.saved(&saved(choice, None), 1), "{choice:?}");
+            assert!(choice.saved(&saved(choice, Some(method)), 2), "{choice:?}");
+            assert!(!choice.saved(&saved(choice, None), 2), "{choice:?}");
+            assert!(!choice.saved(&saved(choice, Some("api")), 2), "{choice:?}");
             assert_eq!(Choice::named(Some(choice.method())).unwrap(), choice);
         }
-        assert!(!Choice::Copilot.saved(&saved("openai", Some("device")), 2));
+        assert!(!Choice::Copilot.saved(&saved(Choice::ChatGpt, Some("device")), 2));
         assert_eq!(Choice::named(None).unwrap(), Choice::ChatGpt);
         assert!(Choice::named(Some("anthropic")).is_err());
         for (id, choice) in [
@@ -329,7 +340,7 @@ mod tests {
         assert_eq!(
             subscription(&home),
             Some(Subscription {
-                provider: "openai",
+                choice: Choice::ChatGpt,
                 access: "one".into(),
                 expires: Some(5),
                 method: None,
@@ -351,7 +362,7 @@ mod tests {
         assert_eq!(
             subscription(&home),
             Some(Subscription {
-                provider: "github-copilot",
+                choice: Choice::Copilot,
                 access: "newest".into(),
                 expires: Some(9),
                 method: Some("device".into()),

@@ -470,6 +470,10 @@ async fn opencode_preserves_config_dir_scrubs_overlay_uses_effort_and_refuses_st
     assert!(plan
         .env_set
         .contains(&("OPENCODE_ENABLE_QUESTION_TOOL".into(), "false".into())));
+    // OpenCode's free models, which no account's subscription offers, are not listed or offered (2.4.6).
+    assert!(plan
+        .env_set
+        .contains(&("OPENCODE_DISABLE_FREE_MODELS".into(), "1".into())));
     // An account's home ccd set is kept through the scrub; the person's own XDG_DATA_HOME is not.
     let account = protocol::root_dir()
         .join("accounts")
