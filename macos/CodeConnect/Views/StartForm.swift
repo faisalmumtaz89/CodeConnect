@@ -308,10 +308,9 @@ struct StartForm: View {
             if let context {
                 if let computer, let book = computer.accountBook {
                     let empty = context.startAgents.filter { context.missingReason($0) == nil && book.accounts(for: $0).isEmpty }
-                    AgentNotice(context: context, adding: empty)
-                    if !empty.isEmpty { StartAddAccount(model: computer, agents: empty) }
+                    AgentNotice(context: context, withoutAccount: empty)
                 } else {
-                    AgentNotice(context: context, adding: [])
+                    AgentNotice(context: context, withoutAccount: [])
                 }
                 composer(context)
                     .alignmentGuide(.startBox) { $0[VerticalAlignment.center] }

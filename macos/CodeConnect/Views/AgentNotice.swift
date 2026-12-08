@@ -4,10 +4,10 @@ import SwiftUI
 /// The computer's explanation when an installed agent cannot start.
 struct AgentNotice: View {
     let context: StartContext
-    let adding: [StartAgent]
+    let withoutAccount: [StartAgent]
 
     var body: some View {
-        ForEach(context.agentNotices.filter { !adding.contains($0.agent) }, id: \.agent) { notice in
+        ForEach(context.agentNotices.filter { !withoutAccount.contains($0.agent) }, id: \.agent) { notice in
             Label(notice.sentence, systemImage: "exclamationmark.circle")
                 .font(Theme.ui(13)).foregroundStyle(Theme.text2)
                 .frame(maxWidth: .infinity, alignment: .leading)
