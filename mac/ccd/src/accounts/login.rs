@@ -25,7 +25,7 @@ impl std::fmt::Display for Failure {
         match self {
             Self::Exit(Some(code)) => write!(f, "exit-{code}"),
             Self::Exit(None) => f.write_str("signal"),
-            Self::Http(class) => write!(f, "http-{class}xx"),
+            Self::Http(status) => write!(f, "http-{}xx", status / 100),
             Self::Missing => f.write_str("missing-field"),
         }
     }
@@ -761,18 +761,34 @@ pub(super) async fn bearer_user(
     url: &'static str,
     token: &protocol::secret::Redacted,
 ) -> Result<serde_json::Value> {
-    identity_response(bearer_output(bearer_command(url), token).await?)
+    bearer_get(url, token, &[]).await
+}
+
+/// `url`'s JSON reply to the token, with `headers` (name, value) beside it; the token's line and theirs go to curl
+/// through stdin, never on its command line.
+pub(super) async fn bearer_get(
+    url: &str,
+    token: &protocol::secret::Redacted,
+    headers: &[(&str, &str)],
+) -> Result<serde_json::Value> {
+    identity_response(bearer_output(bearer_command(url), token, headers).await?)
 }
 
 async fn bearer_output(
     mut command: tokio::process::Command,
     token: &protocol::secret::Redacted,
+    headers: &[(&str, &str)],
 ) -> Result<std::process::Output> {
     use tokio::io::AsyncWriteExt;
     let value = token.expose();
     ensure!(
         !value.is_empty() && value.len() <= 16384 && value.bytes().all(|b| b.is_ascii_graphic()),
         "Invalid sign-in token."
+    );
+    ensure!(
+        headers.iter().all(|(_, value)| value.len() <= 1024
+            && value.bytes().all(|b| b == b' ' || b.is_ascii_graphic())),
+        "Invalid request header."
     );
     let mut child = crate::spawn::spawn(&mut command)?;
     let mut input = child
@@ -782,6 +798,11 @@ async fn bearer_output(
     input.write_all(b"Authorization: Bearer ").await?;
     input.write_all(value.as_bytes()).await?;
     input.write_all(b"\n").await?;
+    for (name, value) in headers {
+        input
+            .write_all(format!("{name}: {value}\n").as_bytes())
+            .await?;
+    }
     drop(input);
     Ok(child.wait_with_output().await?)
 }
@@ -795,7 +816,7 @@ fn identity_response(output: std::process::Output) -> Result<serde_json::Value> 
             .ok()
     });
     if let Some(status) = status.filter(|s| (300..600).contains(s)) {
-        return Err(anyhow::Error::new(Failure::Http(status / 100)))
+        return Err(anyhow::Error::new(Failure::Http(status)))
             .context("The provider declined the sign-in.");
     }
     if !output.status.success() {
@@ -808,7 +829,7 @@ fn identity_response(output: std::process::Output) -> Result<serde_json::Value> 
     Ok(serde_json::from_slice(&output.stdout[..end])?)
 }
 
-fn bearer_command(url: &'static str) -> tokio::process::Command {
+fn bearer_command(url: &str) -> tokio::process::Command {
     use std::process::Stdio;
     let mut command = tokio::process::Command::new("/usr/bin/curl");
     command
