@@ -1599,6 +1599,11 @@ async fn logout_home(
                 }
             }
         }
+        // OpenCode 2 keeps its sign-in in the database that holds its sessions: the sign-in goes, the sessions stay.
+        if agent == "opencode" {
+            opencode::clear_sign_in(home.folder())
+                .context("CodeConnect couldn't clear the account's files. Try again.")?;
+        }
         ensure!(
             files
                 .iter()
@@ -3630,7 +3635,12 @@ done
         rusqlite::Connection::open(&history)
             .unwrap()
             .execute_batch(
-                "CREATE TABLE messages(body TEXT); INSERT INTO messages VALUES ('hello')",
+                "CREATE TABLE messages(body TEXT); INSERT INTO messages VALUES ('hello');
+                 CREATE TABLE session(id TEXT); INSERT INTO session VALUES ('ses_kept');
+                 CREATE TABLE credential(id TEXT, integration_id TEXT, value TEXT);
+                 INSERT INTO credential VALUES ('c1', 'openai', '{\"type\":\"oauth\",\"access\":\"secret-credential-token\"}');
+                 CREATE TABLE account(id TEXT, email TEXT, access_token TEXT);
+                 INSERT INTO account VALUES ('a1', 'person@example.test', 'secret-account-token');",
             )
             .unwrap();
         assert!(history.symlink_metadata().unwrap().is_file());
@@ -3659,7 +3669,27 @@ done
             .query_row("SELECT body FROM messages", [], |row| row.get(0))
             .unwrap();
         assert_eq!(message, "hello");
+        // OpenCode 2's sign-in goes with the account; its sessions stay, and no token is left in the file.
+        let count = |table: &str| {
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            (count("credential"), count("account"), count("session")),
+            (0, 0, 1)
+        );
         drop(db);
+        let bytes = std::fs::read(&history).unwrap();
+        for token in ["secret-credential-token", "secret-account-token"] {
+            assert!(
+                !bytes
+                    .windows(token.len())
+                    .any(|window| window == token.as_bytes()),
+                "{token} left in the database file"
+            );
+        }
         std::fs::remove_dir_all(home.folder()).unwrap();
         std::fs::remove_dir_all(share).unwrap();
     }
