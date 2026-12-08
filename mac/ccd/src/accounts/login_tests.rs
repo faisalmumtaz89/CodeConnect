@@ -1303,7 +1303,7 @@ async fn an_exited_login_delivers_the_link_still_in_its_pipe() {
         &home,
         Duration::from_secs(5),
         Some(flow.prompt),
-        None,
+        &[],
     )
     .await
     .unwrap();
@@ -1325,6 +1325,158 @@ async fn an_exited_login_delivers_the_link_still_in_its_pipe() {
     assert!(
         matches!(frames.try_recv(), Ok(ServerMessage::AccountLoginStarted { request_id, .. }) if request_id == "fast")
     );
+}
+
+/// OpenCode 1's Copilot sign-in asks the GitHub deployment type, GitHub.com chosen already: a return answers it.
+#[tokio::test]
+async fn opencode_answers_the_github_deployment_type_with_a_return() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let row = test.store.add_account("opencode", "Work").unwrap();
+    let home = AccountEnv::for_account(&test.dir, &row).unwrap().unwrap();
+    let cli = test.dir.join("opencode");
+    std::fs::write(
+        &cli,
+        "#!/bin/sh\nprintf '◆  Select GitHub deployment type\\n│  ● GitHub.com (Public)\\n'\n\
+         [ \"$(/usr/bin/head -c 1)\" = \"$(printf '\\r')\" ] || exit 3\n\
+         printf '●  Go to: https://github.com/login/device\\n│\\n●  Enter code: D934-77DC\\n'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (replies, mut frames) = tokio::sync::mpsc::unbounded_channel();
+    let (_input, flow) = LoginInput::new("r".into(), replies, false);
+    let task = login_in_slot(
+        &test.store,
+        &test.signs,
+        &test.env,
+        &cli,
+        "r".into(),
+        &row,
+        &home,
+        Duration::from_secs(5),
+        Some(flow.prompt),
+        &[],
+    )
+    .await
+    .unwrap();
+    task.await.unwrap().unwrap();
+    assert!(matches!(
+        frames.try_recv(),
+        Ok(ServerMessage::AccountLoginStarted { link, user_code: Some(code), .. })
+            if link.expose() == "https://github.com/login/device" && code.expose() == "D934-77DC"
+    ));
+}
+
+/// An OpenCode account (2.x) is named by what OpenCode keeps of it, with no request; signing in again keeps the
+/// account's subscription whatever the client asks; 1.x refuses an OpenCode account before running anything.
+#[tokio::test]
+async fn opencode_signs_in_to_the_chosen_subscription_and_again_to_the_accounts_own() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    rusqlite::Connection::open(test.dir.join("credential.db"))
+        .unwrap()
+        .execute_batch(
+            r#"CREATE TABLE credential(id TEXT PRIMARY KEY, integration_id TEXT, label TEXT, value TEXT,
+                connector_id TEXT, method_id TEXT, active INTEGER, time_created INTEGER, time_updated INTEGER);
+               INSERT INTO credential VALUES ('c1', 'opencode', 'OpenCode', '{"type":"oauth","access":"a","refresh":"r",
+                "expires":1,"metadata":{"server":"https://opencode.ai","accountID":"acc1","email":"person@example.test",
+                "orgID":"o1","orgName":"Org"}}', NULL, 'device', 1, 1, 1);"#,
+        )
+        .unwrap();
+    let path = test.dir.join("opencode");
+    std::fs::write(
+        &path,
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.argv"
+case "$*" in
+ *--version*) cat "$0.version" ;;
+ 'auth login opencode --method device --standalone')
+    printf '●  Enter code: GBTB-QTFM\n│\n●  https://opencode.ai/console/device?user_code=GBTB-QTFM&client_id=opencode-cli\n'
+    mkdir -p "$XDG_DATA_HOME/opencode"
+    cp "$HOME/credential.db" "$XDG_DATA_HOME/opencode/opencode.db" ;;
+ *) exit 2 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let programs = [(protocol::acp::AcpProvider::OpenCode, path.clone())];
+    let agents = Agents {
+        acp: &programs,
+        ..Agents::default()
+    };
+    let (store, signs, env) = (&test.store, &test.signs, &test.env);
+    let sign_in = |message: ClientMessage| async move {
+        let (send, _frames) = tokio::sync::mpsc::unbounded_channel();
+        let (_input, flow) = LoginInput::new("r".into(), send, true);
+        staged_login(
+            store,
+            signs,
+            env,
+            agents,
+            message,
+            Duration::from_secs(10),
+            Some(flow),
+        )
+        .await
+    };
+    let add = |method: &str| ClientMessage::AddAccount {
+        request_id: "r".into(),
+        in_app: true,
+        method: Some(method.into()),
+        agent: AgentKind::Acp(protocol::acp::AcpProvider::OpenCode),
+        label: String::new(),
+    };
+    let again = |account_id: &str| ClientMessage::SignInAccount {
+        request_id: "r".into(),
+        in_app: true,
+        method: Some("openai-codex".into()),
+        account_id: account_id.into(),
+    };
+    let asked = || std::fs::read_to_string(path.with_extension("argv")).unwrap_or_default();
+
+    std::fs::write(path.with_extension("version"), "1.19.6\n").unwrap();
+    let reply = sign_in(add("opencode")).await;
+    assert!(
+        matches!(&reply, ServerMessage::AccountsRefused { message, .. }
+            if message == "OpenCode account needs OpenCode 2. Update OpenCode, then try again."),
+        "{reply:?}"
+    );
+    assert!(!asked().contains("auth"), "{}", asked());
+
+    std::fs::write(path.with_extension("version"), "opencode v2.4.6\n").unwrap();
+    let reply = sign_in(add("opencode")).await;
+    assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
+    let row = test.store.accounts().unwrap().pop().unwrap();
+    assert_eq!(
+        (row.provider_id.as_deref(), row.email.as_deref()),
+        (Some("opencode:acc1"), Some("person@example.test"))
+    );
+    let reply = sign_in(again(&row.id)).await;
+    assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
+
+    let copilot = test.store.add_account("opencode", "Copilot").unwrap();
+    test.store
+        .bind_account(&copilot, "github-copilot:1", "person@example.test")
+        .unwrap();
+    let reply = sign_in(again(&copilot.id)).await;
+    assert!(
+        matches!(reply, ServerMessage::AccountsRefused { .. }),
+        "{reply:?}"
+    );
+    assert!(
+        asked()
+            .lines()
+            .any(|line| line == "auth login github-copilot --method device --answer deploymentType=github.com --standalone"),
+        "{}",
+        asked()
+    );
+    for account in test.store.accounts().unwrap() {
+        let home = AccountEnv::for_account(&protocol::root_dir(), &account)
+            .unwrap()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(home.folder());
+    }
 }
 
 #[tokio::test]

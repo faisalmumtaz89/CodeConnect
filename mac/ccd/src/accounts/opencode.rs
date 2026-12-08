@@ -1,28 +1,150 @@
-//! An OpenCode account's subscription sign-in, read from the account's own folder: no OpenCode is run to read it.
+//! The subscriptions an OpenCode account signs in to ([`Choice`]), and its sign-in, read from the account's own
+//! folder: no OpenCode is run to read it.
 //!
 //! 2.x keeps each sign-in in its database (`opencode/opencode.db`, table `credential`), 1.x in `opencode/auth.json`
 //! (`{"<provider>": {"type": "oauth", …}}`). 1.19 makes the database too, with no credential in it, and an account
 //! 2.x has not run yet has only its `auth.json`: the database is read first, then `auth.json`.
 
+use anyhow::Context;
 use std::path::Path;
 
-/// The subscriptions an OpenCode account signs in to, by OpenCode's provider id, in the order they are looked for.
-const SUBSCRIPTIONS: [&str; 4] = ["openai", "github-copilot", "xai", "opencode"];
+/// A subscription an OpenCode account signs in to, by a code shown on any device.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Choice {
+    ChatGpt,
+    Copilot,
+    SuperGrok,
+    OpenCode,
+}
 
-/// An OpenCode account's subscription sign-in: an OAuth credential of one of [`SUBSCRIPTIONS`]. An API key is no
+/// Every [`Choice`], in the order an account's sign-in is looked for.
+const CHOICES: [Choice; 4] = [
+    Choice::ChatGpt,
+    Choice::Copilot,
+    Choice::SuperGrok,
+    Choice::OpenCode,
+];
+
+impl Choice {
+    /// The subscription a sign-in's `method` names (`AddAccount.method`, minor 85): ChatGPT when it names none.
+    pub(crate) fn named(method: Option<&str>) -> anyhow::Result<Choice> {
+        let method = method.unwrap_or(Choice::ChatGpt.method());
+        CHOICES
+            .into_iter()
+            .find(|choice| choice.method() == method)
+            .context("This agent does not offer a sign-in method choice.")
+    }
+
+    /// The subscription the account named `provider_id` signed in to, by its prefix: ChatGPT for any other, as an
+    /// account made before the choice is.
+    pub(crate) fn of(provider_id: Option<&str>) -> Choice {
+        CHOICES
+            .into_iter()
+            .find(|choice| {
+                !choice.prefix().is_empty()
+                    && provider_id.is_some_and(|id| id.starts_with(choice.prefix()))
+            })
+            .unwrap_or(Choice::ChatGpt)
+    }
+
+    /// Its name in a sign-in's `method`.
+    pub(crate) fn method(self) -> &'static str {
+        match self {
+            Choice::ChatGpt => "openai-codex",
+            Choice::Copilot => "github-copilot",
+            Choice::SuperGrok => "xai",
+            Choice::OpenCode => "opencode",
+        }
+    }
+
+    /// OpenCode's id of the provider that keeps its sign-in.
+    fn provider(self) -> &'static str {
+        match self {
+            Choice::ChatGpt => "openai",
+            Choice::Copilot => "github-copilot",
+            Choice::SuperGrok => "xai",
+            Choice::OpenCode => "opencode",
+        }
+    }
+
+    /// What an account's identity (`provider_id`) starts with: none for ChatGPT, as accounts made before the choice.
+    pub(crate) fn prefix(self) -> &'static str {
+        match self {
+            Choice::ChatGpt => "",
+            Choice::Copilot => "github-copilot:",
+            Choice::SuperGrok => "xai:",
+            Choice::OpenCode => "opencode:",
+        }
+    }
+
+    /// The id 2.x keeps with the credential of its sign-in method.
+    fn method_id(self) -> &'static str {
+        match self {
+            Choice::ChatGpt => "chatgpt-headless",
+            _ => "device",
+        }
+    }
+
+    /// `opencode`'s arguments that sign it in on OpenCode `major`, each printing a link and a code with no terminal.
+    /// 1.x has no OpenCode account.
+    pub(crate) fn login_args(self, major: u32) -> anyhow::Result<Vec<&'static str>> {
+        if major >= 2 {
+            let args: &[&'static str] = match self {
+                Choice::ChatGpt => &["auth", "login", "openai", "--method", "chatgpt-headless"],
+                Choice::Copilot => &[
+                    "auth",
+                    "login",
+                    "github-copilot",
+                    "--method",
+                    "device",
+                    "--answer",
+                    "deploymentType=github.com",
+                ],
+                Choice::SuperGrok => &["auth", "login", "xai", "--method", "device"],
+                Choice::OpenCode => &["auth", "login", "opencode", "--method", "device"],
+            };
+            return Ok(protocol::acp::providers::opencode::standalone(major, args));
+        }
+        let (provider, method) = match self {
+            Choice::ChatGpt => ("openai", "ChatGPT Pro/Plus (headless)"),
+            Choice::Copilot => ("github-copilot", "Login with GitHub Copilot"),
+            Choice::SuperGrok => ("xai", "SuperGrok Subscription"),
+            Choice::OpenCode => {
+                anyhow::bail!("OpenCode account needs OpenCode 2. Update OpenCode, then try again.")
+            }
+        };
+        Ok(vec![
+            "auth",
+            "login",
+            "--provider",
+            provider,
+            "--method",
+            method,
+        ])
+    }
+
+    /// Whether `saved` is this sign-in, as OpenCode `major` keeps it: its provider's, and on 2.x, its method's.
+    pub(crate) fn saved(self, saved: &Subscription, major: u32) -> bool {
+        saved.provider == self.provider()
+            && (major < 2 || saved.method.as_deref() == Some(self.method_id()))
+    }
+}
+
+/// An OpenCode account's subscription sign-in: an OAuth credential of one of [`CHOICES`]. An API key is no
 /// subscription.
 #[derive(Debug, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct Subscription {
     /// OpenCode's id of the provider.
     pub(crate) provider: &'static str,
     /// The OAuth access token.
     pub(crate) access: String,
     /// When the access token expires, as OpenCode keeps it (milliseconds since the epoch).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) expires: Option<i64>,
     /// 2.x's id of the sign-in method.
     pub(crate) method: Option<String>,
     /// 1.x's id of the account (its record's `accountId`).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) account_id: Option<String>,
     /// What 2.x keeps of the account (its credential's `metadata`).
     pub(crate) metadata: Option<serde_json::Value>,
@@ -47,7 +169,7 @@ fn stored(database: &Path) -> Option<Subscription> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .ok()?;
-    SUBSCRIPTIONS.into_iter().find_map(|provider| {
+    CHOICES.map(Choice::provider).into_iter().find_map(|provider| {
         let (value, method): (String, Option<String>) = db
             .query_row(
                 "SELECT value, method_id FROM credential WHERE integration_id = ?1 AND (active = 1 OR active IS NULL) \
@@ -68,13 +190,16 @@ fn stored(database: &Path) -> Option<Subscription> {
 /// 1.x's sign-in, in `auth.json`.
 fn legacy(file: &Path) -> Option<Subscription> {
     let auth = protocol::fsperm::private_json(file).ok()?;
-    SUBSCRIPTIONS.into_iter().find_map(|provider| {
-        let record = &auth[provider];
-        Some(Subscription {
-            account_id: record["accountId"].as_str().map(str::to_owned),
-            ..oauth(provider, record)?
+    CHOICES
+        .map(Choice::provider)
+        .into_iter()
+        .find_map(|provider| {
+            let record = &auth[provider];
+            Some(Subscription {
+                account_id: record["accountId"].as_str().map(str::to_owned),
+                ..oauth(provider, record)?
+            })
         })
-    })
 }
 
 /// The tables of 2.x's database that hold a sign-in: its credentials, and its OpenCode account's and console's.
@@ -145,6 +270,50 @@ fn oauth(provider: &'static str, record: &serde_json::Value) -> Option<Subscript
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sign-in is the one chosen when it is its provider's and, on 2.x, its method's; an account signs in again to
+    /// the subscription its identity names, ChatGPT for one made before the choice.
+    #[test]
+    fn a_sign_in_is_the_chosen_subscription_and_an_account_keeps_its_own() {
+        let saved = |provider, method: Option<&str>| Subscription {
+            provider,
+            access: "a".into(),
+            expires: None,
+            method: method.map(Into::into),
+            account_id: None,
+            metadata: None,
+        };
+        for (choice, provider, method) in [
+            (Choice::ChatGpt, "openai", "chatgpt-headless"),
+            (Choice::Copilot, "github-copilot", "device"),
+            (Choice::SuperGrok, "xai", "device"),
+            (Choice::OpenCode, "opencode", "device"),
+        ] {
+            assert!(choice.saved(&saved(provider, None), 1), "{choice:?}");
+            assert!(
+                choice.saved(&saved(provider, Some(method)), 2),
+                "{choice:?}"
+            );
+            assert!(!choice.saved(&saved(provider, None), 2), "{choice:?}");
+            assert!(
+                !choice.saved(&saved(provider, Some("api")), 2),
+                "{choice:?}"
+            );
+            assert_eq!(Choice::named(Some(choice.method())).unwrap(), choice);
+        }
+        assert!(!Choice::Copilot.saved(&saved("openai", Some("device")), 2));
+        assert_eq!(Choice::named(None).unwrap(), Choice::ChatGpt);
+        assert!(Choice::named(Some("anthropic")).is_err());
+        for (id, choice) in [
+            (Some("github-copilot:123"), Choice::Copilot),
+            (Some("xai:s1"), Choice::SuperGrok),
+            (Some("opencode:acc1"), Choice::OpenCode),
+            (Some("user-abc"), Choice::ChatGpt),
+            (None, Choice::ChatGpt),
+        ] {
+            assert_eq!(Choice::of(id), choice, "{id:?}");
+        }
+    }
 
     /// 2.x's credential is the active one, else the newest, as OpenCode chooses it; 1.x's record keeps its account id.
     #[test]
