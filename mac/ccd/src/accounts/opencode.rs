@@ -80,14 +80,6 @@ impl Choice {
         }
     }
 
-    /// The id 2.x keeps with the credential of its sign-in method.
-    fn method_id(self) -> &'static str {
-        match self {
-            Choice::ChatGpt => "chatgpt-headless",
-            _ => "device",
-        }
-    }
-
     /// `opencode`'s arguments that sign it in on OpenCode `major`, each printing a link and a code with no terminal.
     /// 1.x has no OpenCode account.
     pub(crate) fn login_args(self, major: u32) -> anyhow::Result<Vec<&'static str>> {
@@ -126,11 +118,6 @@ impl Choice {
         ])
     }
 
-    /// Whether `saved` is this sign-in, as OpenCode `major` keeps it: its provider's, and on 2.x, its method's.
-    pub(crate) fn saved(self, saved: &Subscription, major: u32) -> bool {
-        saved.choice == self && (major < 2 || saved.method.as_deref() == Some(self.method_id()))
-    }
-
     /// Whether the model `id` (`provider/model`) is one this subscription offers: an OpenCode account's include
     /// OpenCode Go's.
     fn offers(self, id: &str) -> bool {
@@ -163,8 +150,6 @@ pub(crate) struct Subscription {
     pub(crate) access: String,
     /// When the access token expires, as OpenCode keeps it (milliseconds since the epoch; 0 for none known).
     pub(crate) expires: Option<i64>,
-    /// 2.x's id of the sign-in method.
-    pub(crate) method: Option<String>,
     /// 1.x's id of the account (its record's `accountId`).
     pub(crate) account_id: Option<String>,
     /// What 2.x keeps of the account (its credential's `metadata`).
@@ -302,6 +287,12 @@ fn origin(server: Option<&str>) -> Option<String> {
     (uri.scheme_str() == Some("https")).then(|| format!("https://{authority}"))
 }
 
+/// The sign-in in the account's folder `home` when it is to `choice`, the subscription a sign-in chose. OpenCode 2
+/// keeps no column of the method that signed in (`method_id` is empty), so the subscription is what is compared.
+pub(crate) fn chosen_sign_in(home: &Path, choice: Choice) -> Option<Subscription> {
+    subscription(home).filter(|saved| saved.choice == choice)
+}
+
 /// The subscription sign-in in the account's folder `home`; none when it holds none, or when its `opencode` folder
 /// or a file in it is a link.
 pub(crate) fn subscription(home: &Path) -> Option<Subscription> {
@@ -322,17 +313,16 @@ fn stored(database: &Path) -> Option<Subscription> {
     )
     .ok()?;
     CHOICES.into_iter().find_map(|choice| {
-        let (value, method): (String, Option<String>) = db
+        let value: String = db
             .query_row(
-                "SELECT value, method_id FROM credential WHERE integration_id = ?1 AND (active = 1 OR active IS NULL) \
+                "SELECT value FROM credential WHERE integration_id = ?1 AND (active = 1 OR active IS NULL) \
                  ORDER BY active DESC, time_created DESC, id DESC LIMIT 1",
                 [choice.provider()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )
             .ok()?;
         let value: serde_json::Value = serde_json::from_str(&value).ok()?;
         Some(Subscription {
-            method,
             metadata: value.get("metadata").cloned(),
             ..oauth(choice, &value)?
         })
@@ -410,7 +400,6 @@ fn oauth(choice: Choice, record: &serde_json::Value) -> Option<Subscription> {
             .filter(|access| !access.is_empty())?
             .to_owned(),
         expires: record["expires"].as_i64(),
-        method: None,
         account_id: None,
         metadata: None,
     })
@@ -503,7 +492,6 @@ mod tests {
             choice: Choice::ChatGpt,
             access: "a".into(),
             expires,
-            method: None,
             account_id: None,
             metadata: None,
         };
@@ -518,31 +506,24 @@ mod tests {
         }
     }
 
-    /// A sign-in is the one chosen when it is its provider's and, on 2.x, its method's; an account signs in again to
-    /// the subscription its identity names, ChatGPT for one made before the choice.
+    /// A sign-in is the one chosen when it is that subscription's; an account signs in again to the subscription its
+    /// identity names, ChatGPT for one made before the choice.
     #[test]
     fn a_sign_in_is_the_chosen_subscription_and_an_account_keeps_its_own() {
-        let saved = |choice, method: Option<&str>| Subscription {
-            choice,
-            access: "a".into(),
-            expires: None,
-            method: method.map(Into::into),
-            account_id: None,
-            metadata: None,
-        };
-        for (choice, method) in [
-            (Choice::ChatGpt, "chatgpt-headless"),
-            (Choice::Copilot, "device"),
-            (Choice::SuperGrok, "device"),
-            (Choice::OpenCode, "device"),
-        ] {
-            assert!(choice.saved(&saved(choice, None), 1), "{choice:?}");
-            assert!(choice.saved(&saved(choice, Some(method)), 2), "{choice:?}");
-            assert!(!choice.saved(&saved(choice, None), 2), "{choice:?}");
-            assert!(!choice.saved(&saved(choice, Some("api")), 2), "{choice:?}");
+        let home = std::env::temp_dir().join(protocol::uid::new().unwrap());
+        std::fs::create_dir_all(home.join("opencode")).unwrap();
+        std::fs::write(
+            home.join("opencode/auth.json"),
+            r#"{"github-copilot":{"type":"oauth","access":"a"}}"#,
+        )
+        .unwrap();
+        let chosen = |choice| chosen_sign_in(&home, choice).map(|saved| saved.choice);
+        assert_eq!(chosen(Choice::Copilot), Some(Choice::Copilot));
+        assert_eq!(chosen(Choice::ChatGpt), None);
+        std::fs::remove_dir_all(&home).unwrap();
+        for choice in CHOICES {
             assert_eq!(Choice::named(Some(choice.method())).unwrap(), choice);
         }
-        assert!(!Choice::Copilot.saved(&saved(Choice::ChatGpt, Some("device")), 2));
         assert_eq!(Choice::named(None).unwrap(), Choice::ChatGpt);
         assert!(Choice::named(Some("anthropic")).is_err());
         for (id, choice) in [
@@ -573,7 +554,6 @@ mod tests {
                 choice: Choice::ChatGpt,
                 access: "one".into(),
                 expires: Some(5),
-                method: None,
                 account_id: Some("acc".into()),
                 metadata: None,
             })
@@ -595,7 +575,6 @@ mod tests {
                 choice: Choice::Copilot,
                 access: "newest".into(),
                 expires: Some(9),
-                method: Some("device".into()),
                 account_id: None,
                 metadata: Some(serde_json::json!({"user": "u"})),
             })

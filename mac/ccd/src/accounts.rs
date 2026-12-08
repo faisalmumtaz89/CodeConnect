@@ -4016,3 +4016,5 @@ done
 
 #[cfg(test)]
 mod login_tests;
+#[cfg(test)]
+mod opencode_real_tests;
