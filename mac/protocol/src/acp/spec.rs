@@ -234,9 +234,6 @@ pub enum AccountUsage {
         method: &'static str,
         plan: &'static str,
     },
-    /// The provider's own subscription profile, served by its local server; the plan is the text at the JSON pointer
-    /// `plan` in it.
-    ServedProfile { plan: &'static str },
 }
 
 /// How an ACP provider enforces `Trust::NotTrusted` when launched in an untrusted repository.
@@ -264,6 +261,12 @@ pub enum ModelDiscoverySpec {
     Cli {
         args: &'static [&'static str],
         parse: fn(&str) -> Vec<AgentModel>,
+    },
+    /// A file the provider keeps in the account's home (JSON) holds the models, and `parse` reads them. No process is
+    /// started, for a provider whose every run may renew the account's sign-in.
+    File {
+        name: &'static str,
+        parse: fn(&serde_json::Value) -> Vec<AgentModel>,
     },
     /// The provider started in ACP mode with `args`: `initialize`, then, when `open_session`, one `session/new`
     /// closed at once. The models are read from its answers as a live session's are.

@@ -597,7 +597,6 @@ pub(crate) fn checks_usage(agent: &AgentKind) -> bool {
 /// them, with its program at `program`. None when the provider did not answer, or not as it is read. `held` is what
 /// was read of the account before.
 pub(crate) async fn read_provider_usage(
-    store: &crate::store::Store,
     environment: &HashMap<OsString, OsString>,
     home: &AccountEnv,
     program: &Path,
@@ -606,13 +605,8 @@ pub(crate) async fn read_provider_usage(
 ) -> Option<protocol::ws::AccountFacts> {
     use protocol::acp::spec::{AccountUsage, PlanUsage};
     // A plan alone is asked of the provider once, not each minute: asking starts the provider, whose sign-in the
-    // asking renews, and one it refuses is cleared (Qwen Code's).
-    if held.is_some()
-        && matches!(
-            spec.account_usage,
-            AccountUsage::Authenticate { .. } | AccountUsage::ServedProfile { .. }
-        )
-    {
+    // asking may renew.
+    if held.is_some() && matches!(spec.account_usage, AccountUsage::Authenticate { .. }) {
         return held;
     }
     let plan_only = |plan: Option<&serde_json::Value>| {
@@ -638,12 +632,6 @@ pub(crate) async fn read_provider_usage(
                 crate::acp_probe::authenticated(spec, environment, program, home, args, method)
                     .await?;
             plan_only(reply.pointer(plan))
-        }
-        AccountUsage::ServedProfile { plan } => {
-            let profile = login::qwen::profile(store, environment, program, home)
-                .await
-                .ok()?;
-            plan_only(profile.pointer(plan))
         }
     }?;
     Some(protocol::ws::AccountFacts {
@@ -1741,7 +1729,7 @@ pub(crate) mod tests {
             ("copilot", true),
             ("hermes", true),
             ("grok", true),
-            ("qwen-code", true),
+            ("qwen-code", false),
             ("opencode", false),
         ] {
             assert_eq!(
@@ -1783,7 +1771,6 @@ pub(crate) mod tests {
 echo '{"reports":[{"limits":[{"scope":{"shared":true},"window":{"durationMs":604800000,"resetsAt":1797134400000},"amount":{"used":13,"unit":"percent"}}],"metadata":{"subscriptionPlan":"Max 20x"}}]}'"#,
         );
         let facts = super::read_provider_usage(
-            &store,
             &env,
             &home("omp"),
             &omp,
@@ -1807,7 +1794,6 @@ while read -r line; do
 done"#,
         );
         let facts = super::read_provider_usage(
-            &store,
             &env,
             &home("grok"),
             &grok,
@@ -1822,19 +1808,11 @@ done"#,
         for (agent, provider) in [
             ("omp", protocol::acp::AcpProvider::Omp),
             ("grok", protocol::acp::AcpProvider::Grok),
-            ("qwen-code", protocol::acp::AcpProvider::QwenCode),
         ] {
             assert!(
-                super::read_provider_usage(
-                    &store,
-                    &env,
-                    &home(agent),
-                    &silent,
-                    provider.spec(),
-                    None
-                )
-                .await
-                .is_none(),
+                super::read_provider_usage(&env, &home(agent), &silent, provider.spec(), None)
+                    .await
+                    .is_none(),
                 "{agent}"
             );
         }
@@ -1847,12 +1825,8 @@ done"#,
             limits_available: None,
             read_at: protocol::time::now_rfc3339(),
         };
-        for (agent, provider) in [
-            ("qwen-code", protocol::acp::AcpProvider::QwenCode),
-            ("grok", protocol::acp::AcpProvider::Grok),
-        ] {
+        for (agent, provider) in [("grok", protocol::acp::AcpProvider::Grok)] {
             let again = super::read_provider_usage(
-                &store,
                 &env,
                 &home(agent),
                 &silent,
@@ -1863,7 +1837,6 @@ done"#,
             assert_eq!(again, Some(held.clone()), "{agent}");
         }
         assert!(super::read_provider_usage(
-            &store,
             &env,
             &home("omp"),
             &silent,

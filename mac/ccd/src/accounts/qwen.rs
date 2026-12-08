@@ -6,30 +6,13 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
-/// The subject and the verified email of the account's subscription profile.
+/// Qwen's subscription service reads the grant from this slot and authenticates the profile itself.
 pub(super) async fn identity(
     store: &Store,
     env: &HashMap<OsString, OsString>,
     program: &Path,
     home: &AccountEnv,
 ) -> Result<(String, String)> {
-    let user = profile(store, env, program, home).await?;
-    Ok((
-        field(&user, "sub").context(IdentityUnavailable)?.to_owned(),
-        field(&user, "email")
-            .filter(|s| valid_email(s))
-            .context(IdentityUnavailable)?
-            .to_owned(),
-    ))
-}
-
-/// Qwen's subscription service reads the grant from this slot and authenticates the profile itself.
-pub(in crate::accounts) async fn profile(
-    store: &Store,
-    env: &HashMap<OsString, OsString>,
-    program: &Path,
-    home: &AccountEnv,
-) -> Result<serde_json::Value> {
     let grant = private_json(&home.folder().join("subscription_credentials.json"))?;
     ensure!(
         grant["baseUrl"] == "https://auth.qwen.ai" && grant["clientId"] == "qwen-code-cli",
@@ -78,7 +61,13 @@ pub(in crate::accounts) async fn profile(
                 child.try_wait()?.is_none() && user["email_verified"] != false,
                 IdentityUnavailable
             );
-            return Ok(user);
+            return Ok((
+                field(&user, "sub").context(IdentityUnavailable)?.to_owned(),
+                field(&user, "email")
+                    .filter(|s| valid_email(s))
+                    .context(IdentityUnavailable)?
+                    .to_owned(),
+            ));
         }
         Err(IdentityUnavailable.into())
     };

@@ -9,12 +9,12 @@ use serde_json::{json, Map, Value};
 use crate::acp::common::retain_content_excluding_text;
 use crate::acp::elicit::{fold_spaces, validate_unique_labels, ReplyCodec};
 use crate::acp::spec::{
-    AccountStatus, AccountUsage, AcpCapabilities, AcpHooks, AcpSpec, ModelDiscoverySpec,
-    NotTrustedPolicy, ProjectedInteraction, RpcError, SettledRequest,
+    AccountStatus, AcpCapabilities, AcpHooks, AcpSpec, ModelDiscoverySpec, NotTrustedPolicy,
+    ProjectedInteraction, RpcError, SettledRequest,
 };
 use crate::acp::AcpProvider;
 use crate::host::{PermissionRequest, ASK_USER_QUESTION};
-use crate::ws::QuestionAnswer;
+use crate::ws::{AgentModel, QuestionAnswer};
 
 pub const SPEC: AcpSpec = AcpSpec {
     wire_name: "qwen-code",
@@ -38,21 +38,18 @@ pub const SPEC: AcpSpec = AcpSpec {
         ".env",
     ],
     account_status: AccountStatus::File("subscription_credentials.json", signed_in),
-    // The subscription profile names the plan (`member_type`); Qwen reports no usage windows.
-    account_usage: AccountUsage::ServedProfile {
-        plan: "/member_type",
-    },
     capabilities: AcpCapabilities {
         keeps_every_session: true,
         supports_accounts: true,
         ..AcpCapabilities::DEFAULT
     },
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
-    // Qwen lists no models but in a session; with its chat recording off, one opened and closed at once leaves no
-    // file and is in none of its histories.
-    model_discovery: ModelDiscoverySpec::Acp {
-        args: &["--chat-recording=false", "--acp"],
-        open_session: true,
+    // Every Qwen process that needs the grant renews it, and the refresh token is single-use: a Qwen ended while its
+    // refresh is in flight loses the new one, and Qwen deletes the credential when the old one is refused. So no Qwen
+    // is started to ask: its own file holds the list it last loaded.
+    model_discovery: ModelDiscoverySpec::File {
+        name: "subscription_credentials.json",
+        parse: stored_models,
     },
     // `auto`, `auto-edit` and `yolo` approve on their own; `default` asks before edits and shell commands (0.29.1).
     safe_modes: &["default"],
@@ -386,6 +383,32 @@ fn encode_custom_answers(answers: &[QuestionAnswer], metadata: &Value) -> Result
     }))
 }
 
+/// `subscription_credentials.json`'s `models` (ids) and `modelMetadata` (names), as a live session's menu names them:
+/// each id carries the suffix of the auth type.
+fn stored_models(value: &Value) -> Vec<AgentModel> {
+    value["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| {
+            let id = id.as_str()?;
+            let metadata = value["modelMetadata"]
+                .as_array()
+                .and_then(|all| all.iter().find(|model| model["id"] == id));
+            Some(AgentModel {
+                value: format!("{id}(qwen-subscription)"),
+                label: metadata
+                    .and_then(|model| model["name"].as_str())
+                    .unwrap_or(id)
+                    .to_owned(),
+                detail: metadata
+                    .and_then(|model| model["description"].as_str())
+                    .map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
 fn signed_in(value: &Value) -> bool {
     let tokens = &value["tokens"];
     value["baseUrl"] == "https://auth.qwen.ai"
@@ -410,6 +433,39 @@ mod tests {
             other: other.map(str::to_string),
             notes: None,
         }
+    }
+
+    /// The models its file holds, named as a live session's menu names them (measured on 0.29.5: the same three).
+    #[test]
+    fn stored_models_are_the_menus_models() {
+        let file = json!({
+            "models": ["qwen4-max", "qwen3.8-flash", "bare"],
+            "modelMetadata": [
+                {"id": "qwen3.8-flash", "name": "Qwen3.8-Flash", "description": "Fast"},
+                {"id": "qwen4-max", "name": "Qwen4-Max"}
+            ]
+        });
+        let models: Vec<_> = stored_models(&file)
+            .into_iter()
+            .map(|m| (m.value, m.label, m.detail))
+            .collect();
+        assert_eq!(
+            models,
+            [
+                (
+                    "qwen4-max(qwen-subscription)".into(),
+                    "Qwen4-Max".into(),
+                    None
+                ),
+                (
+                    "qwen3.8-flash(qwen-subscription)".into(),
+                    "Qwen3.8-Flash".into(),
+                    Some("Fast".into())
+                ),
+                ("bare(qwen-subscription)".into(), "bare".into(), None),
+            ]
+        );
+        assert!(stored_models(&json!({})).is_empty());
     }
 
     #[test]

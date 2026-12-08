@@ -449,7 +449,6 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                         let facts = match program {
                             Some(program) => {
                                 crate::accounts::read_provider_usage(
-                                    &daemon.store,
                                     environment,
                                     &home,
                                     program,

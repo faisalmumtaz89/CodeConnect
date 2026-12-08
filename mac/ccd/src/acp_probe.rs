@@ -302,6 +302,15 @@ pub(crate) async fn probe_availability(
             let models = discovered_models(spec, known, environment, &path, account).await;
             startable(&agent, None, models, &this_computer())
         }
+        ModelDiscoverySpec::File { name, parse } => {
+            let models = account
+                .and_then(|account| {
+                    protocol::fsperm::private_json(&account.folder().join(name)).ok()
+                })
+                .map(|file| parse(&file))
+                .unwrap_or_default();
+            startable(&agent, None, models, &this_computer())
+        }
         ModelDiscoverySpec::LiveSessionOnly => {
             startable(&agent, None, Vec::new(), &this_computer())
         }
@@ -339,7 +348,9 @@ async fn discovered_models(
         ModelDiscoverySpec::Acp { args, open_session } => {
             acp_models(spec, environment, path, account, args, open_session).await
         }
-        ModelDiscoverySpec::LiveSessionOnly | ModelDiscoverySpec::AntigravityOffer => Vec::new(),
+        ModelDiscoverySpec::LiveSessionOnly
+        | ModelDiscoverySpec::AntigravityOffer
+        | ModelDiscoverySpec::File { .. } => Vec::new(),
     };
     if !models.is_empty() {
         let offer = Offer {
@@ -1071,31 +1082,74 @@ echo "test-acp v1.2.5"
             .collect()
     }
 
-    /// Qwen lists its models in a session only: one is opened, with its recording off, and closed at once, and the
+    /// Copilot lists its models in a session only: one is opened and closed at once, each value listed once, and the
     /// answer is kept so the next list asks nothing.
     #[tokio::test]
-    async fn qwen_lists_its_models_from_one_session_opened_and_closed() {
-        let tmp = TestDir::new("qwen-models");
+    async fn copilot_lists_its_models_from_one_session_opened_and_closed() {
+        let tmp = TestDir::new("copilot-models");
         let env = test_env(tmp.path());
         let program = provider_stand_in(
             tmp.path(),
-            "qwen",
-            "0.29.5",
+            "copilot",
+            "Copilot CLI 1.0.121.",
             "{'session/new': {'sessionId': 's1', 'configOptions': [{'id': 'model', 'category': 'model', 'options': [\
              {'value': 'a', 'name': 'A'}, {'value': 'auto', 'name': 'Auto'}, {'value': 'auto', 'name': 'Auto'}]}]}}",
             "",
         );
         let known = KnownAgents::default();
-        let models = offered(AcpProvider::QwenCode, &program, &env, tmp.path(), &known).await;
+        let models = offered(AcpProvider::Copilot, &program, &env, tmp.path(), &known).await;
         assert_eq!(
             models,
             [("a".into(), "A".into()), ("auto".into(), "Auto".into())]
         );
-        assert_eq!(lines_of(&program, "args"), ["--chat-recording=false --acp"]);
+        assert_eq!(lines_of(&program, "args"), ["--acp"]);
         assert_eq!(
             lines_of(&program, "calls"),
             ["initialize", "session/new", "session/close"]
         );
+    }
+
+    /// Qwen's refresh token is single-use and a Qwen ended while it renews it loses the new one, so no Qwen is
+    /// started to list models: its file holds them.
+    #[tokio::test]
+    async fn qwen_lists_its_models_from_its_own_file_and_starts_nothing() {
+        let tmp = TestDir::new("qwen-models");
+        let env = test_env(tmp.path());
+        let program = provider_stand_in(tmp.path(), "qwen", "0.29.5", "{}", "");
+        let id = protocol::uid::new().unwrap();
+        let account = crate::accounts::AccountEnv::for_slot(tmp.path(), "qwen-code", &id, &id)
+            .unwrap()
+            .unwrap();
+        let path = program.display().to_string();
+        let known = KnownAgents::default();
+        let ask = || {
+            probe_availability(
+                AcpProvider::QwenCode,
+                &known,
+                &env,
+                Some(&account),
+                Some(&path),
+                None,
+                None,
+            )
+        };
+        assert!(ask().await.models.is_empty(), "no file, no models");
+        std::fs::write(
+            account.folder().join("subscription_credentials.json"),
+            r#"{"models":["qwen4-max"],"modelMetadata":[{"id":"qwen4-max","name":"Qwen4-Max"}]}"#,
+        )
+        .unwrap();
+        let models: Vec<_> = ask()
+            .await
+            .models
+            .into_iter()
+            .map(|m| (m.value, m.label))
+            .collect();
+        assert_eq!(
+            models,
+            [("qwen4-max(qwen-subscription)".into(), "Qwen4-Max".into())]
+        );
+        assert!(lines_of(&program, "args").is_empty(), "Qwen was started");
     }
 
     /// Grok lists its models in `initialize`, so no session is opened.
