@@ -139,6 +139,25 @@ fn login_args(agent: &str, method: Option<&str>, on_mac: bool) -> Result<&'stati
 }
 
 fn prepare_copilot(slot: &Path) -> Result<()> {
+    set_setting(slot, "Copilot", &[], "storeTokenPlaintext", true)
+}
+
+/// Qwen's sign-in terminal installs Qwen's newest release into its home as it exits (`updates/npm`, 256-266 MB for
+/// 0.29.7, measured on ccvm 12-08), and that home then runs the downloaded copy instead of the installed Qwen.
+/// `general.enableAutoUpdate` is Qwen's only switch for it, and Qwen keeps it when it rewrites its settings.
+fn prepare_qwen(slot: &Path) -> Result<()> {
+    set_setting(slot, "Qwen", &["general"], "enableAutoUpdate", false)
+}
+
+/// Sets `key` to `value` in the agent's own `settings.json` in `slot`, inside the objects `sections` name (outermost
+/// first), keeping the rest of the file: written whole, 0600, under a new name and then moved over the old.
+fn set_setting(
+    slot: &Path,
+    product: &str,
+    sections: &[&str],
+    key: &str,
+    value: bool,
+) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let path = slot.join("settings.json");
     let mut settings = match super::private_json(&path) {
@@ -146,10 +165,16 @@ fn prepare_copilot(slot: &Path) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
         Err(e) => return Err(e.into()),
     };
-    settings
-        .as_object_mut()
-        .context("Invalid Copilot settings.")?
-        .insert("storeTokenPlaintext".into(), true.into());
+    let invalid = || format!("Invalid {product} settings.");
+    let mut object = settings.as_object_mut().with_context(invalid)?;
+    for section in sections {
+        object = object
+            .entry(*section)
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .with_context(invalid)?;
+    }
+    object.insert(key.into(), value.into());
     let temp = slot.join(protocol::uid::new()?);
     let file = std::fs::OpenOptions::new()
         .create_new(true)
@@ -174,6 +199,9 @@ impl BrowserLogin {
         let args = login_args(agent, method, on_mac)?;
         if agent == "copilot" {
             prepare_copilot(home.folder())?;
+        }
+        if agent == "qwen-code" {
+            prepare_qwen(home.folder())?;
         }
         // Set BROWSER after the login shell's environment. echo hands its URL to the same output reader.
         let mut argv = vec![OsStr::new("/usr/bin/env")];
@@ -498,6 +526,25 @@ mod tests {
         assert_eq!(
             super::super::private_json(&path).unwrap(),
             serde_json::json!({"theme":"dark","storeTokenPlaintext":true})
+        );
+        assert_eq!(protocol::fsperm::mode_of(&path).unwrap(), 0o600);
+        std::fs::remove_dir_all(slot).unwrap();
+    }
+
+    #[test]
+    fn qwen_login_preserves_slot_settings() {
+        let slot = std::env::temp_dir().join(protocol::uid::new().unwrap());
+        std::fs::create_dir(&slot).unwrap();
+        let path = slot.join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"ui":{"autoModeAcknowledged":true},"general":{"vimMode":true,"enableAutoUpdate":true}}"#,
+        )
+        .unwrap();
+        prepare_qwen(&slot).unwrap();
+        assert_eq!(
+            super::super::private_json(&path).unwrap(),
+            serde_json::json!({"ui":{"autoModeAcknowledged":true},"general":{"vimMode":true,"enableAutoUpdate":false}})
         );
         assert_eq!(protocol::fsperm::mode_of(&path).unwrap(), 0o600);
         std::fs::remove_dir_all(slot).unwrap();

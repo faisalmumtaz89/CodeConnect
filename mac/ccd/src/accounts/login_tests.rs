@@ -1663,6 +1663,61 @@ IFS= read -r cmd
     ));
 }
 
+/// **Qwen signs in with its self-update off in the account's folder**: its sign-in terminal would otherwise install
+/// Qwen's newest release into that folder as it exits, and the account would then run the download instead of the
+/// installed Qwen.
+#[tokio::test]
+async fn qwen_signs_in_with_its_self_update_off() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let row = test.store.add_account("qwen-code", "Personal").unwrap();
+    let seen = test.dir.join("settings-at-start");
+    let qwen = test.dir.join("qwen");
+    std::fs::write(
+        &qwen,
+        format!(
+            "#!/bin/sh\ncat \"$QWEN_HOME/settings.json\" > '{seen}' || printf '{{}}' > '{seen}'\nexit 2\n",
+            seen = seen.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&qwen, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let programs = [(protocol::acp::AcpProvider::QwenCode, qwen)];
+    let agents = Agents {
+        acp: &programs,
+        ..Agents::default()
+    };
+    let (send, _recv) = tokio::sync::mpsc::unbounded_channel();
+    let (_input, flow) = LoginInput::new("qwen-update".into(), send, true);
+    staged_login(
+        &test.store,
+        &test.signs,
+        &test.env,
+        agents,
+        ClientMessage::SignInAccount {
+            request_id: "qwen-update".into(),
+            account_id: row.id.clone(),
+            method: None,
+            in_app: true,
+        },
+        Duration::from_secs(5),
+        Some(flow),
+    )
+    .await;
+    for row in test.store.accounts().unwrap() {
+        let dir = AccountEnv::for_account(&protocol::root_dir(), &row)
+            .unwrap()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir.folder());
+    }
+    let settings: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&seen).expect("Qwen did not start")).unwrap();
+    assert_eq!(
+        settings["general"]["enableAutoUpdate"],
+        serde_json::Value::Bool(false)
+    );
+}
+
 #[test]
 fn a_reconnect_whose_profile_names_no_address_keeps_the_rows_address() {
     let bound = |held: Option<&str>, named: Option<&str>| {
