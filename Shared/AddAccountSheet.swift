@@ -51,9 +51,9 @@ struct AccountSignInContent: View {
     #endif
 
     private var title: String { signIn.row == nil ? "Add account" : "Sign in again" }
-    private var context: String {
+    var context: String {
         var parts = [signIn.agent.displayName]
-        if signIn.choices.count == 1, let choice = signIn.choices.first { parts.append(choice.title) }
+        if let method = signIn.method { parts.append(method.title) }
         if let account = signIn.row?.displayName, !account.isEmpty, account != signIn.agent.displayName { parts.append(account) }
         return parts.joined(separator: " · ")
     }

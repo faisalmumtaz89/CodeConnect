@@ -316,6 +316,17 @@ final class AccountSignInTests: XCTestCase {
         }
     }
 
+    /// The sheet names the subscription or provider once it is chosen.
+    func testTheSheetNamesTheChosenSubscription() {
+        let host = Host(minor: 85)
+        let form = AccountSignIn(model: host.model, agent: .opencode, row: nil)
+        let content = AccountSignInContent(signIn: form, begin: {}, cancel: {})
+        XCTAssertEqual(content.context, "OpenCode")
+        form.choose(.copilot)
+        XCTAssertEqual(content.context, "OpenCode · GitHub Copilot")
+        form.cancel()
+    }
+
     func testCancelBeforeTheLinkSendsOnceAndIgnoresALateFinish() async throws {
         let host = Host()
         let form = AccountSignIn(model: host.model, agent: .qwenCode, row: nil)
