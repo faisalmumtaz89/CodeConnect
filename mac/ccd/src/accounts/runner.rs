@@ -425,15 +425,16 @@ fn handoff(agent: &str, text: &str) -> Option<(String, Option<String>, bool)> {
                 (4..=32).contains(&s.len())
                     && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
             };
-            let code = param(&uri, "user_code").filter(|s| valid(s)).or_else(|| {
-                text.split_inclusive(char::is_whitespace)
-                    .filter(|s| s.ends_with(char::is_whitespace))
-                    .map(str::trim)
-                    .find(|s| {
-                        valid(s) && s.contains('-') && !s.bytes().any(|b| b.is_ascii_lowercase())
-                    })
-                    .map(str::to_owned)
-            });
+            // A link that carries its own code (RFC 8628's verification_uri_complete) asks for none.
+            if param(&uri, "user_code").is_some_and(|s| valid(&s)) {
+                return Some((word.to_owned(), None, false));
+            }
+            let code = text
+                .split_inclusive(char::is_whitespace)
+                .filter(|s| s.ends_with(char::is_whitespace))
+                .map(str::trim)
+                .find(|s| valid(s) && s.contains('-') && !s.bytes().any(|b| b.is_ascii_lowercase()))
+                .map(str::to_owned);
             if code.is_none() {
                 continue;
             }
@@ -567,13 +568,10 @@ mod tests {
     }
 
     #[test]
-    fn nous_subscription_link_carries_the_device_code() {
+    fn a_device_link_that_carries_its_code_asks_for_none() {
         let link = "https://portal.nousresearch.com/manage-subscription?user_code=ABCD-EFGH";
-        let text = format!("Open {link}\nCode: ABCD-EFGH\n");
-        assert_eq!(
-            handoff("hermes", &text),
-            Some((link.into(), Some("ABCD-EFGH".into()), false))
-        );
+        let text = format!("1. Open: {link}\n2. If prompted, enter code: ABCD-EFGH\n");
+        assert_eq!(handoff("hermes", &text), Some((link.into(), None, false)));
         assert!(handoff(
             "hermes",
             &text.replace("/manage-subscription", "/manage-subscription/other")
