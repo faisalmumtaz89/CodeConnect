@@ -29,7 +29,8 @@ final class AccountSignIn {
         }
     }
 
-    private var method: Method?
+    /// The provider or subscription the sign-in is for, once chosen.
+    private(set) var method: Method?
     /// An older Mac service signs OpenCode in to ChatGPT alone; from minor 85, to any of four subscriptions.
     var choices: [Method] {
         switch agent {
