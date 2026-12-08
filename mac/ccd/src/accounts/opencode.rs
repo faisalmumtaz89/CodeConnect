@@ -77,6 +77,53 @@ fn legacy(file: &Path) -> Option<Subscription> {
     })
 }
 
+/// The tables of 2.x's database that hold a sign-in: its credentials, and its OpenCode account's and console's.
+const SIGN_IN_TABLES: [&str; 4] = ["credential", "account", "control_account", "account_state"];
+
+/// Clears 2.x's sign-in from the account's folder `home`: every row of [`SIGN_IN_TABLES`] its database has, in one
+/// transaction, overwritten where it lay, then confirms none is left. Every other table, the sessions among them, is
+/// kept. A folder with no database has none to clear.
+pub(crate) fn clear_sign_in(home: &Path) -> anyhow::Result<()> {
+    use rusqlite::{Connection, OpenFlags};
+    if !super::history::real_directory(&home.join("opencode"))? {
+        return Ok(());
+    }
+    let database = home.canonicalize()?.join("opencode/opencode.db");
+    if super::missing_file(&database) {
+        return Ok(());
+    }
+    let mut db = Connection::open_with_flags(
+        &database,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    // A deleted row's bytes are zeroed, so no token is left in the file's free space.
+    db.pragma_update_and_check(None, "secure_delete", true, |row| row.get::<_, bool>(0))?;
+    let transaction = db.transaction()?;
+    let mut tables = Vec::new();
+    for table in SIGN_IN_TABLES {
+        let exists: bool = transaction.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |row| row.get(0),
+        )?;
+        if exists {
+            transaction.execute(&format!("DELETE FROM {table}"), [])?;
+            tables.push(table);
+        }
+    }
+    transaction.commit()?;
+    for table in tables {
+        let left: i64 = db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })?;
+        anyhow::ensure!(
+            left == 0,
+            "OpenCode's sign-in is still in its {table} table"
+        );
+    }
+    Ok(())
+}
+
 /// `record` as `provider`'s subscription, when it is an OAuth credential with an access token.
 fn oauth(provider: &'static str, record: &serde_json::Value) -> Option<Subscription> {
     if record["type"] != "oauth" {
