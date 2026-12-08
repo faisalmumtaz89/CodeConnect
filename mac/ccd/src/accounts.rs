@@ -30,6 +30,7 @@ use crate::store::Account;
 
 mod history;
 mod login;
+mod opencode;
 mod profile;
 mod runner;
 pub(crate) use runner::{LoginFlow, LoginInput};
@@ -1296,7 +1297,8 @@ pub(crate) async fn with_signed_in(
 
 /// What a registry provider's account says of its sign-in, as its spec reads it (`account_status`): a file in its home
 /// that holds more than an empty `{}`, or its own command's answer, run in its home with its program at `program`;
-/// None when it is not read, or its command did not answer within [`FACTS_WAIT`].
+/// None when it is not read, or its command did not answer within [`FACTS_WAIT`]. OpenCode's is its subscription in
+/// its own store ([`opencode::subscription`]), read with no OpenCode run.
 pub(crate) async fn provider_signed_in(
     environment: &HashMap<OsString, OsString>,
     home: &AccountEnv,
@@ -1314,6 +1316,9 @@ pub(crate) async fn provider_signed_in(
             )
             .await
             .and_then(|offer| offer.signed_in)
+        }
+        AccountStatus::Unread if spec.provider == protocol::acp::AcpProvider::OpenCode => {
+            Some(opencode::subscription(home.folder()).is_some())
         }
         AccountStatus::Unread => None,
         AccountStatus::File(name, valid) => {
@@ -1777,6 +1782,82 @@ pub(crate) mod tests {
             .await,
             Some(true)
         );
+    }
+
+    /// An OpenCode account is signed in when its own store holds a subscription's OAuth sign-in: 2.x's database, or
+    /// 1.x's `auth.json`, which an account 2.x has not run yet still has alone. An API key is no subscription. No
+    /// OpenCode is run to read it.
+    #[tokio::test]
+    async fn an_opencode_account_reads_its_sign_in_from_its_own_store() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(protocol::uid::new().unwrap());
+        std::fs::create_dir_all(&root).unwrap();
+        let env = HashMap::from([
+            ("HOME".into(), root.as_os_str().into()),
+            ("SHELL".into(), "/bin/sh".into()),
+            ("PATH".into(), "/usr/bin:/bin".into()),
+        ]);
+        let program = root.join("opencode");
+        std::fs::write(&program, "#!/bin/sh\ntouch \"$0.ran\"\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let oauth = r#"{"type":"oauth","access":"a","refresh":"r","expires":1}"#;
+        let key = r#"{"type":"key","key":"k"}"#;
+        let signed_in = |database: Option<&str>, auth: Option<&str>| {
+            let id = protocol::uid::new().unwrap();
+            let home = super::AccountEnv::for_slot(&root, "opencode", &id, &id)
+                .unwrap()
+                .unwrap();
+            let folder = home.folder().join("opencode");
+            std::fs::create_dir_all(&folder).unwrap();
+            if let Some(value) = database {
+                let db = rusqlite::Connection::open(folder.join("opencode.db")).unwrap();
+                db.execute_batch(
+                    "CREATE TABLE credential(id TEXT PRIMARY KEY, integration_id TEXT, label TEXT, value TEXT, \
+                     connector_id TEXT, method_id TEXT, active INTEGER, time_created INTEGER, time_updated INTEGER)",
+                )
+                .unwrap();
+                if !value.is_empty() {
+                    db.execute(
+                        "INSERT INTO credential VALUES ('c1', 'openai', 'ChatGPT', ?1, NULL, 'chatgpt', 1, 1, 1)",
+                        [value],
+                    )
+                    .unwrap();
+                }
+            }
+            if let Some(record) = auth {
+                std::fs::write(
+                    folder.join("auth.json"),
+                    format!(r#"{{"openai":{record}}}"#),
+                )
+                .unwrap();
+            }
+            let program = program.clone();
+            let env = env.clone();
+            async move {
+                super::provider_signed_in(
+                    &env,
+                    &home,
+                    Some(&program),
+                    super::account_spec("opencode").unwrap(),
+                )
+                .await
+            }
+        };
+        assert_eq!(signed_in(Some(oauth), None).await, Some(true), "2.x");
+        assert_eq!(signed_in(None, Some(oauth)).await, Some(true), "1.x");
+        assert_eq!(
+            signed_in(Some(""), Some(oauth)).await,
+            Some(true),
+            "upgraded"
+        );
+        assert_eq!(
+            signed_in(Some(key), Some(r#"{"type":"api","key":"k"}"#)).await,
+            Some(false),
+            "API key"
+        );
+        assert_eq!(signed_in(None, None).await, Some(false), "empty");
+        assert!(!program.with_extension("ran").exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// A provider's endpoint, Grok's billing one included, is asked every five minutes; its own command and the three
