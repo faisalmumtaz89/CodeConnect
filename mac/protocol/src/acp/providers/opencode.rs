@@ -53,14 +53,6 @@ pub const SPEC: AcpSpec = AcpSpec {
         "OPENCODE_API_KEY",
     ],
     account_credentials: &["opencode/auth.json"],
-    account_login: &[
-        "auth",
-        "login",
-        "--provider",
-        "openai",
-        "--method",
-        "ChatGPT Pro/Plus (headless)",
-    ],
     capabilities: AcpCapabilities {
         advertise_elicitation_form: true,
         supports_accounts: true,

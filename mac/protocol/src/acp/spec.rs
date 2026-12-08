@@ -54,7 +54,8 @@ pub struct AcpSpec {
     pub account_outranking: &'static [&'static str],
     /// Credential files kept in the account's home and cleared for providers without a logout command.
     pub account_credentials: &'static [&'static str],
-    /// The provider's own sign-in, run in an account's home (empty for an interactive CLI with no login subcommand).
+    /// The provider's own sign-in, run in an account's home (empty for an interactive CLI with no login subcommand,
+    /// and for OpenCode, whose sign-in is the subscription's chosen and its version's).
     pub account_login: &'static [&'static str],
     /// The provider's own sign-out, run in an account's home before it is removed (empty: none).
     pub account_logout: &'static [&'static str],
