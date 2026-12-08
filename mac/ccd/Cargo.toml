@@ -41,6 +41,8 @@ base64 = { workspace = true }
 xattr = "1"
 
 [dev-dependencies]
+# Test builds stop before naming a folder under HOME when CODECONNECT_HOME is unset (`protocol::test_home_guard`).
+protocol = { workspace = true, features = ["test-home"] }
 # `test-util` for the paused clock a test runs on when its timing must not depend on how
 # busy the machine is.
 tokio = { workspace = true, features = ["rt", "macros", "time", "test-util"] }

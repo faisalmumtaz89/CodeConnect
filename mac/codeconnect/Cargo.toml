@@ -24,6 +24,10 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 qrcode = { workspace = true }
 
+[dev-dependencies]
+# Test builds stop before naming a folder under HOME when CODECONNECT_HOME is unset (`protocol::test_home_guard`).
+protocol = { workspace = true, features = ["test-home"] }
+
 # The Linux release is proven by an Ed25519 signature over its checksum files
 # (`update_install::verify_checksum`); macOS proves each binary with codesign.
 [target.'cfg(target_os = "linux")'.dependencies]

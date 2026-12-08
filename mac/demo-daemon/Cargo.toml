@@ -24,4 +24,6 @@ tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true }
 
 [dev-dependencies]
+# Test builds stop before naming a folder under HOME when CODECONNECT_HOME is unset (`protocol::test_home_guard`).
+protocol = { workspace = true, features = ["test-home"] }
 tokio = { workspace = true, features = ["rt", "macros", "time"] }
