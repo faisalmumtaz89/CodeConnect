@@ -182,6 +182,18 @@ pub(crate) async fn version_check_cached(
             ));
         }
     }
+    if let Some((line, back)) = spec.newest_line.filter(|(line, _)| parsed.number.0 > *line) {
+        return Err((
+            StartFailure::LaunchFailed,
+            format!(
+                "{} {} on {} is newer than CodeConnect works with yet. `{back}` there goes back to {} {line}.",
+                spec.product_name,
+                parsed.raw,
+                this_computer(),
+                spec.product_name
+            ),
+        ));
+    }
     Ok(Some(parsed.raw))
 }
 
@@ -923,6 +935,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ok.as_deref(), Some("1.0.98"));
+    }
+
+    /// Grok Build 2 runs Cursor's harness, whose hooks are documented to deny or allow, never to ask: CodeConnect's
+    /// ask-before-every-command plugin is not known to work there, so 2.x is refused with the way back to 1.x.
+    #[tokio::test]
+    async fn grok_build_2_is_refused_with_the_way_back() {
+        let tmp = TestDir::new("grok-line");
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let env = test_env(&home);
+        let spec = AcpProvider::Grok.spec();
+        let unified = make_executable(
+            tmp.path(),
+            "grok-unified",
+            "echo 'grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]'\n",
+        );
+        let err = version_check_cached(spec, None, &env, &unified)
+            .await
+            .unwrap_err();
+        assert!(
+            err.1.starts_with("Grok Build 2.0.15 on ")
+                && err.1.contains("newer than CodeConnect works with yet")
+                && err.1.contains("`grok update --legacy-stable`"),
+            "{}",
+            err.1
+        );
+        let legacy = make_executable(
+            tmp.path(),
+            "grok-legacy",
+            "echo 'grok 1.0.106 (f5c6f2a85b5a)'\n",
+        );
+        let ok = version_check_cached(spec, None, &env, &legacy)
+            .await
+            .unwrap();
+        assert_eq!(ok.as_deref(), Some("1.0.106"));
     }
 
     /// An OMP older than its floor ignores `--approval-mode` and would write files unasked: it is refused, by name.
