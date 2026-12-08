@@ -136,9 +136,9 @@
       {
         "asks_folder_trust": true,
         "compact_command": "/compact",
-        "display_name": "Grok",
+        "display_name": "Grok Build",
         "id": "grok",
-        "product_name": "Grok",
+        "product_name": "Grok Build",
         "protocol": "acp",
         "safe_modes": [
           "default",

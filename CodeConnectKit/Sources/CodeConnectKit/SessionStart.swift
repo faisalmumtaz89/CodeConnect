@@ -17,7 +17,7 @@ public enum StartAgent: String, CaseIterable, Identifiable, Sendable {
         case .opencode: return "OpenCode"
         case .hermes: return "Hermes"
         case .omp: return "Oh My Pi"
-        case .grok: return "Grok"
+        case .grok: return "Grok Build"
         case .copilot: return "GitHub Copilot"
         case .qwenCode: return "Qwen Code"
         }
@@ -32,7 +32,7 @@ public enum StartAgent: String, CaseIterable, Identifiable, Sendable {
         case .opencode: return "OpenCode"
         case .hermes: return "Hermes"
         case .omp: return "OMP"
-        case .grok: return "Grok"
+        case .grok: return "Grok Build"
         case .copilot: return "Copilot"
         case .qwenCode: return "Qwen Code"
         }
