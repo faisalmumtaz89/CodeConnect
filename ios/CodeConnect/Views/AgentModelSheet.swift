@@ -2,22 +2,21 @@ import CodeConnectKit
 import SwiftUI
 
 /// **The effort control at the foot of `AgentModelSheet`**, as the Mac's pills take it (`EffortPills`): the levels of the
-/// model in force, the one marked, whether that is only the model's own default, and what choosing one does.
+/// model in force from the weakest to the strongest, the one marked, and what choosing one does. Default stands for the
+/// agent's own level and is marked while no level is.
 struct EffortSetting {
     let levels: [EffortChoice]
-    /// The level marked in the menu: the one chosen, else the model's own default.
+    /// The level marked; nil while the effort is the agent's own default, which Default stands for.
     let marked: String?
-    /// No effort was chosen, so the one in force is the agent's own: the row says Default.
-    let isDefault: Bool
-    /// An effort that choosing makes the person's own. The marked one is not offered, unless it is only the default.
-    let offers: (EffortChoice) -> Bool
+    /// Choosing Default, or nil where it cannot be chosen: a running agent whose computer has no way back to it.
+    let chooseDefault: (() -> Void)?
     let choose: (EffortChoice) -> Void
 }
 
 /// **"Agent and model", one sheet for a start and for a session**: a search and a chip for All and each provider on top,
 /// one plain list of every model grouped by its agent, a row that adds an account when an agent is signed out, and the
-/// Effort row at the foot, which opens the system menu of the levels the model in force lists, the agent's own default
-/// first and then the weakest to the strongest (`EffortScale`).
+/// Effort row at the foot, which opens the system menu of the levels the model in force lists: Default first, then the
+/// weakest to the strongest (`EffortScale`).
 ///
 /// `choices` are every model on offer, each agent's in its own order; `chosen` is the one in force. `above` stands over
 /// the first group in the list (a session's Permission). Choosing a model is the caller's: a start moves on, a session
@@ -244,12 +243,20 @@ struct AgentModelSheet<Above: View>: View {
     }
 
     private func effortMenu(_ scale: EffortScale) -> some View {
-        let shown = effort.isDefault ? "Default" : effort.levels.first { $0.value == effort.marked }?.label ?? "Default"
+        let shown = scale.steps.first { $0.value == effort.marked }?.label ?? "Default"
         return Menu {
-            if let auto = scale.auto {
-                level(auto)
-                Divider()
+            Button {
+                if effort.marked != nil { effort.chooseDefault?() }
+            } label: {
+                if effort.marked == nil {
+                    Label("Default", systemImage: "checkmark")
+                } else {
+                    Text("Default")
+                }
             }
+            .disabled(effort.chooseDefault == nil)
+            .accessibilityIdentifier("agent-model-level-default")
+            Divider()
             ForEach(scale.steps, id: \.value) { level($0) }
         } label: {
             HStack(spacing: CC.space.xs) {
@@ -273,7 +280,7 @@ struct AgentModelSheet<Above: View>: View {
 
     private func level(_ level: EffortChoice) -> some View {
         Button {
-            if effort.offers(level) { effort.choose(level) }
+            if level.value != effort.marked { effort.choose(level) }
         } label: {
             if level.value == effort.marked {
                 Label(level.label, systemImage: "checkmark")

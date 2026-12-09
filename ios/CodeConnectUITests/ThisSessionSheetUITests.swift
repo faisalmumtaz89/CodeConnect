@@ -33,6 +33,33 @@ final class ThisSessionSheetUITests: XCTestCase {
         XCTAssertTrue(app.buttons["agent-model-effort"].isEnabled, "the Effort row at the foot")
     }
 
+    /// A running Claude Code run goes back to its own default effort from a computer at minor 87 (the `picker` fleet's),
+    /// and not from an older one (`hostedSettings`'s), where Default is drawn out of reach.
+    func testDefaultLeadsTheEffortMenuAndIsOfferedOnlyWhereTheComputerTakesIt() {
+        for (fixture, takes) in [("picker", true), ("hostedSettings", false)] {
+            let app = XCUIApplication()
+            app.launchArguments = [
+                "-CC_FIXTURE", fixture, "-CC_DEEPLINK", "codeconnect://session/fx-1",
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+            ]
+            app.launch()
+            let chip = app.buttons["session.composer.settings"]
+            XCTAssertTrue(chip.waitForExistence(timeout: 25), "the model chip")
+            chip.tap()
+            let effort = app.buttons["agent-model-effort"]
+            XCTAssertTrue(effort.waitForExistence(timeout: 10), "the Effort row")
+            XCTAssertEqual(effort.value as? String, "High", "the run's effort")
+            effort.tap()
+            let order = ["default", "low", "medium", "high", "xhigh", "max"]
+            let levels = order.map { app.buttons["agent-model-level-\($0)"] }
+            for level in levels { XCTAssertTrue(level.waitForExistence(timeout: 5), level.identifier) }
+            let drawn = levels.map(\.frame.minY)
+            XCTAssertEqual(drawn, drawn.sorted(), "Default first, then the weakest to the strongest: \(drawn)")
+            XCTAssertEqual(levels[0].isEnabled, takes, "Default on \(fixture)")
+            app.terminate()
+        }
+    }
+
     func testAnotherAgentsModelOpensTheStartSheetOnIt() {
         let app = XCUIApplication()
         app.launchArguments = [
