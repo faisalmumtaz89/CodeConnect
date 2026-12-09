@@ -19,3 +19,6 @@ tokio = { version = "1", features = [
     "process",
     "macros",
 ] }
+
+[dev-dependencies]
+rusqlite = { workspace = true }

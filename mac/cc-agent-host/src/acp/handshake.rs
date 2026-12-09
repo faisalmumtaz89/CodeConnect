@@ -280,6 +280,26 @@ fn open_result_has_model(open_result: &Value, expected_model: &str) -> bool {
         == Some(expected_model)
 }
 
+/// The model a session opening reply says the session is on: its `model` configOption's, else its legacy
+/// `models.currentModelId`.
+fn open_result_model(open_result: &Value) -> Option<String> {
+    open_result
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .and_then(|options| {
+            options
+                .iter()
+                .find(|opt| opt.get("category").and_then(Value::as_str) == Some("model"))
+        })
+        .and_then(|opt| opt.get("currentValue").and_then(Value::as_str))
+        .or_else(|| {
+            open_result
+                .pointer("/models/currentModelId")
+                .and_then(Value::as_str)
+        })
+        .map(str::to_owned)
+}
+
 /// Helper: check capability flag that may be advertised either as `{}` (object) or `true`.
 /// Explicit `false` or `null` fails closed.
 fn capability_enabled(val: Option<&Value>) -> bool {
@@ -512,6 +532,7 @@ pub(super) async fn open_acp_session(
             .is_some_and(|m| {
                 spec.capabilities.launches_with_model && open_result_has_model(open_result, m)
             });
+    let opened_on = open_result_model(open_result);
 
     {
         let mut st = state_rc.borrow_mut();
@@ -527,6 +548,36 @@ pub(super) async fn open_acp_session(
         if !already_on_model {
             apply_model(state_rc, spec, &sid, model).await?;
         }
+    }
+    // An account that offers some of the agent's models alone (an OpenCode subscription's) starts, when the person
+    // chose none, on the first of them the session offers, and its menu holds those and the one it is on.
+    if !options.model_providers.is_empty() {
+        let offered = |model: &str| {
+            model.split_once('/').is_some_and(|(provider, _)| {
+                options
+                    .model_providers
+                    .iter()
+                    .any(|offered| offered == provider)
+            })
+        };
+        let mut current = options.model.clone().or(opened_on);
+        if options.model.is_none() && !current.as_deref().is_some_and(offered) {
+            let first = init_menus
+                .models
+                .iter()
+                .filter_map(|model| model["value"].as_str())
+                .find(|model| offered(model))
+                .map(str::to_owned);
+            if let Some(first) = first {
+                apply_model(state_rc, spec, &sid, &first).await?;
+                current = Some(first);
+            }
+        }
+        init_menus.models.retain(|model| {
+            model["value"]
+                .as_str()
+                .is_some_and(|model| offered(model) || current.as_deref() == Some(model))
+        });
     }
     if let Some(effort) = &options.effort {
         apply_effort(state_rc, spec, &sid, effort).await?;

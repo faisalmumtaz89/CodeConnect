@@ -118,11 +118,21 @@ impl Choice {
         ])
     }
 
-    /// Whether the model `id` (`provider/model`) is one this subscription offers: an OpenCode account's include
-    /// OpenCode Go's.
+    /// The providers (the `provider` of a `provider/model` id) of the models this subscription offers: an OpenCode
+    /// account's include OpenCode Go's.
+    pub(crate) fn providers(self) -> &'static [&'static str] {
+        match self {
+            Choice::ChatGpt => &["openai"],
+            Choice::Copilot => &["github-copilot"],
+            Choice::SuperGrok => &["xai"],
+            Choice::OpenCode => &["opencode", "opencode-go"],
+        }
+    }
+
+    /// Whether the model `id` (`provider/model`) is one this subscription offers.
     fn offers(self, id: &str) -> bool {
         let provider = id.split_once('/').map_or("", |(provider, _)| provider);
-        provider == self.provider() || (self == Choice::OpenCode && provider == "opencode-go")
+        self.providers().contains(&provider)
     }
 }
 

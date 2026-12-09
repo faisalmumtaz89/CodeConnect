@@ -528,6 +528,7 @@ mod tests {
             fork_session: false,
             enable_file_checkpointing: false,
             model: None,
+            model_providers: Vec::new(),
             effort: None,
             worktree: None,
             additional_directories: Vec::new(),

@@ -1300,6 +1300,27 @@ pub(crate) async fn with_signed_in(
     reply
 }
 
+/// The providers whose models alone `agent`'s runs on `home` use, where the agent offers others too: an OpenCode
+/// account's subscription's ([`opencode::Choice::providers`]), given to a run's start (`StartOptions::model_providers`);
+/// none for any other account.
+pub(crate) fn model_providers(agent: &AgentKind, home: Option<&AccountEnv>) -> Vec<String> {
+    match home {
+        Some(home) if *agent == AgentKind::Acp(protocol::acp::AcpProvider::OpenCode) => {
+            opencode::subscription(home.folder())
+                .map(|saved| {
+                    saved
+                        .choice
+                        .providers()
+                        .iter()
+                        .map(|provider| provider.to_string())
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// The models of `listed`, as `agent` offered them on `home` (its own listing, or a session's menu), that the account
 /// can use: an OpenCode account's subscription's alone ([`opencode::subscription_models`]); every other agent's, all.
 pub(crate) fn account_models(
@@ -1798,6 +1819,53 @@ pub(crate) mod tests {
             )
             .await,
             Some(true)
+        );
+    }
+
+    /// A run on an OpenCode account is started with its subscription's model providers, which the host keeps it to;
+    /// one on an account with no sign-in, or of another agent, with none.
+    #[test]
+    fn an_opencode_accounts_runs_use_its_subscriptions_models() {
+        let root = std::env::temp_dir().join(protocol::uid::new().unwrap());
+        let opencode = AgentKind::Acp(protocol::acp::AcpProvider::OpenCode);
+        let home = |agent: &str, auth: Option<&str>| {
+            let id = protocol::uid::new().unwrap();
+            let home = super::AccountEnv::for_slot(&root, agent, &id, &id)
+                .unwrap()
+                .unwrap();
+            if let Some(auth) = auth {
+                std::fs::create_dir_all(home.folder().join("opencode")).unwrap();
+                std::fs::write(home.folder().join("opencode/auth.json"), auth).unwrap();
+            }
+            home
+        };
+        let chatgpt = home(
+            "opencode",
+            Some(r#"{"openai":{"type":"oauth","access":"a"}}"#),
+        );
+        let account = home(
+            "opencode",
+            Some(r#"{"opencode":{"type":"oauth","access":"a"}}"#),
+        );
+        let none = home("opencode", None);
+        let claude = home("claude", None);
+        let providers = [
+            super::model_providers(&opencode, Some(&chatgpt)),
+            super::model_providers(&opencode, Some(&account)),
+            super::model_providers(&opencode, Some(&none)),
+            super::model_providers(&opencode, None),
+            super::model_providers(&AgentKind::Claude, Some(&claude)),
+        ];
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            providers,
+            [
+                vec!["openai".to_owned()],
+                vec!["opencode".to_owned(), "opencode-go".to_owned()],
+                Vec::new(),
+                Vec::new(),
+                Vec::new()
+            ]
         );
     }
 
