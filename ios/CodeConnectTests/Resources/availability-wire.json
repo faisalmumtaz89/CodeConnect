@@ -17,47 +17,124 @@
         "available": true,
         "models": [
           {
+            "default_effort": "low",
             "detail": "Latest workhorse model for coding and everyday work.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
             "label": "GPT-6.1-Sol",
             "value": "gpt-6.1-sol"
           },
           {
+            "default_effort": "low",
             "detail": "Frontier intelligence for the most demanding work.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
             "label": "GPT-6-Astra",
             "value": "gpt-6-astra"
           },
           {
+            "default_effort": "medium",
             "detail": "Previous generation workhorse model.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
             "label": "GPT-6-Sol",
             "value": "gpt-6-sol"
           },
           {
+            "default_effort": "medium",
             "detail": "Fast and affordable model for easier tasks.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
             "label": "GPT-6-Luna",
             "value": "gpt-6-luna"
           },
           {
+            "default_effort": "low",
             "detail": "Older generation workhorse model.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
             "label": "GPT-5.6-Sol",
             "value": "gpt-5.6-sol"
           },
           {
+            "default_effort": "low",
             "detail": "GPT-6.1 Terra Codex model.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
             "label": "GPT-6.1 Terra",
             "value": "gpt-6.1-terra"
           },
           {
+            "default_effort": "medium",
             "detail": "Older balanced model for straightforward work.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
             "label": "GPT-5.6-Terra",
             "value": "gpt-5.6-terra"
           },
           {
+            "default_effort": "medium",
             "detail": "Older fast and efficient model.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
             "label": "GPT-5.6-Luna",
             "value": "gpt-5.6-luna"
           },
           {
+            "default_effort": "medium",
             "detail": "Legacy coding model.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ],
             "label": "GPT-5.5",
             "value": "gpt-5.5"
           }
@@ -76,47 +153,124 @@
         "detail": "Codex on this computer isn’t signed in.",
         "models": [
           {
+            "default_effort": "low",
             "detail": "Latest workhorse model for coding and everyday work.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
             "label": "GPT-6.1-Sol",
             "value": "gpt-6.1-sol"
           },
           {
+            "default_effort": "low",
             "detail": "Frontier intelligence for the most demanding work.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
             "label": "GPT-6-Astra",
             "value": "gpt-6-astra"
           },
           {
+            "default_effort": "medium",
             "detail": "Previous generation workhorse model.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
             "label": "GPT-6-Sol",
             "value": "gpt-6-sol"
           },
           {
+            "default_effort": "medium",
             "detail": "Fast and affordable model for easier tasks.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
             "label": "GPT-6-Luna",
             "value": "gpt-6-luna"
           },
           {
+            "default_effort": "low",
             "detail": "Older generation workhorse model.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
             "label": "GPT-5.6-Sol",
             "value": "gpt-5.6-sol"
           },
           {
+            "default_effort": "low",
             "detail": "GPT-6.1 Terra Codex model.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
             "label": "GPT-6.1 Terra",
             "value": "gpt-6.1-terra"
           },
           {
+            "default_effort": "medium",
             "detail": "Older balanced model for straightforward work.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
             "label": "GPT-5.6-Terra",
             "value": "gpt-5.6-terra"
           },
           {
+            "default_effort": "medium",
             "detail": "Older fast and efficient model.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
             "label": "GPT-5.6-Luna",
             "value": "gpt-5.6-luna"
           },
           {
+            "default_effort": "medium",
             "detail": "Legacy coding model.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ],
             "label": "GPT-5.5",
             "value": "gpt-5.5"
           }
