@@ -1077,6 +1077,21 @@ async fn link(
                         &client, &thread, &mut adapter, current, running.is_some(), &setting,
                     )
                     .await;
+                    // Codex's own report of a reset says no effort, which is no fact of the run's, so the run's
+                    // effort is noted as `default`, as a Claude Code run's is.
+                    if matches!(told, SettingResult::Applied { .. })
+                        && matches!(&setting, crate::claude_host::Setting::Model { effort: Some(effort), .. }
+                            if effort == "default")
+                    {
+                        if let Ok(id) = protocol::uid::new() {
+                            file(
+                                &daemon,
+                                &uid,
+                                vec![crate::claude_host::effort_notice(&uid, "default", &format!("reset:{id}"))],
+                            )
+                            .await;
+                        }
+                    }
                     let _ = reply.send(told);
                 }
                 LinkCommand::Rewind(cmd) => {
@@ -11653,6 +11668,9 @@ mod tests {
             serde_json::Value::Null
         );
         assert!(asked.get("effort").is_none(), "{asked}");
+        // Codex's report of it names no effort, so the run's effort is noted as `default`.
+        let run = summary_of(&rig.daemon, &uid).await;
+        assert_eq!(run.effort.map(|fact| fact.value), Some("default".into()));
         let refused = rig
             .daemon
             .set_setting(

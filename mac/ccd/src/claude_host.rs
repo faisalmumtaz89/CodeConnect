@@ -2566,7 +2566,7 @@ async fn apply_setting_outcome(
 }
 
 /// The run's effort, filed once claude has taken it (`id`: the command that set it, never filed twice).
-fn effort_notice(uid: &str, effort: &str, id: &str) -> PendingEvent {
+pub(crate) fn effort_notice(uid: &str, effort: &str, id: &str) -> PendingEvent {
     PendingEvent::new(
         &SessionKey::new(uid, uid),
         EventKind::Notification,
