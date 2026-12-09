@@ -52,9 +52,11 @@ pub const SPEC: AcpSpec = AcpSpec {
         "GEMINI_API_KEY",
         "OPENROUTER_API_KEY",
         "XAI_API_KEY",
-        // GitHub Copilot's and OpenCode's own subscription tokens (2.4.6's integration env methods).
+        // GitHub Copilot's and OpenCode's own subscription tokens (2.4.6's integration env methods), and the GitHub
+        // token 1.19.6 and 2.0.14 offer Copilot's models on.
         "COPILOT_GITHUB_TOKEN",
         "OPENCODE_API_KEY",
+        "GITHUB_TOKEN",
     ],
     account_credentials: &["opencode/auth.json"],
     account_usage: AccountUsage::Subscription,

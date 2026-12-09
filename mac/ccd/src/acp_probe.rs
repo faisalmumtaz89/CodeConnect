@@ -413,7 +413,7 @@ async fn discovered_models(
         | ModelDiscoverySpec::AntigravityOffer
         | ModelDiscoverySpec::File { .. } => Vec::new(),
     };
-    let models = crate::accounts::account_models(spec, account, models);
+    let models = crate::accounts::account_models(&agent, account, models);
     known.keep_listed(&agent, account, &version, models.clone());
     models
 }
