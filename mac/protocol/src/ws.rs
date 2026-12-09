@@ -192,7 +192,8 @@ pub enum ClientMessage {
     /// started from minor 43), for the rest of the session, answered with
     /// [`ServerMessage::SettingResult`]. At least one of the two, each
     /// one the run's [`crate::event::RunMenus`] lists: `model` a model's `value`, `effort` one
-    /// of the efforts listed. A client sends it only for a run whose summary carries `menus`.
+    /// of the efforts listed, or from minor 87 `default` for a Claude Code or Codex run, which puts its effort back to
+    /// its own default. A client sends it only for a run whose summary carries `menus`.
     /// Nothing is kept per `request_id`: a setting is the same state however often it is
     /// applied, so a retry applies it again.
     SetModel {
@@ -3416,10 +3417,14 @@ mod tests {
             crate::PROTOCOL_MINOR >= 85,
             "OpenCode's subscription choice is minor 85"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 86,
+            "a start's effort (`effort` on `start_session`) is minor 86"
+        );
         assert_eq!(
             crate::PROTOCOL_MINOR,
-            86,
-            "a start's effort (`effort` on `start_session`) is minor 86"
+            87,
+            "a running run's way back to its default effort (`default` on `set_model`) is minor 87"
         );
     }
 

@@ -2405,11 +2405,13 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
                 "{agent} doesn’t offer that model in this session; nothing was changed."
             ));
         }
+        // `default` is no level of a model's menu: a Claude Code run takes it as its way back to its own default.
         if effort.as_ref().is_some_and(|effort| {
-            !menus
-                .models
-                .iter()
-                .any(|offered| offered.efforts.contains(effort))
+            !(effort == "default" && acp_provider.is_none())
+                && !menus
+                    .models
+                    .iter()
+                    .any(|offered| offered.efforts.contains(effort))
         }) {
             return refused(&format!(
                 "{agent} doesn’t offer that effort in this session; nothing was changed."
@@ -12967,6 +12969,47 @@ mod tests {
                     .await
             ),
             "This session isn’t running, so nothing was changed."
+        );
+        stop(&played.dir);
+    }
+
+    /// **A Claude Code run goes back to its own default effort.** `default`, no level of any model's menu, is taken
+    /// as the run's way back: the host is told `default` (it applies claude's reset), the run's effort is then
+    /// `default`, and the notice reads "Effort set to default". Any other effort the menus do not list is still
+    /// refused (`a_setting_is_checked_before_anything_reaches_the_host`).
+    #[tokio::test]
+    async fn a_claude_run_goes_back_to_its_default_effort() {
+        let rig = rig();
+        let mut played = live_run(&rig).await;
+        let uid = played.uid.clone();
+        let (high, _) = tokio::join!(
+            rig.daemon.set_setting(&uid, set_model(None, Some("high"))),
+            host_answers_setting(&mut played, 3, "done", None)
+        );
+        assert!(matches!(high, SettingResult::Applied { .. }), "{high:?}");
+        let (reset, line) = tokio::join!(
+            rig.daemon
+                .set_setting(&uid, set_model(None, Some("default"))),
+            host_answers_setting(&mut played, 4, "done", None)
+        );
+        assert_eq!(line, model_line(None, Some("default")));
+        assert!(matches!(reset, SettingResult::Applied { .. }), "{reset:?}");
+        let fact = summary(&rig.daemon, &uid)
+            .await
+            .effort
+            .expect("the run's effort");
+        assert_eq!(fact.value, "default");
+        let notices: Vec<serde_json::Value> = stored(&rig, &uid)
+            .into_iter()
+            .filter(|event| event["payload"]["notification_type"] == "model_set")
+            .map(|event| event["payload"].clone())
+            .collect();
+        assert_eq!(
+            notices.last(),
+            Some(
+                &serde_json::json!({"notification_type": "model_set", "effort": "default",
+                                     "message": "Effort set to default"})
+            )
         );
         stop(&played.dir);
     }

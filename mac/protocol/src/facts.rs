@@ -149,6 +149,10 @@ pub fn effort_fact(event: &Event) -> Option<Fact> {
                 .next()?
                 .to_string()
         }
+        // A Codex thread that reports no effort runs at its model's default, as after a reset.
+        _ if codex_settings(event) && event.payload.get("effort")?.is_null() => {
+            "default".to_string()
+        }
         _ if settings_report(event) => event.payload.get("effort")?.as_str()?.to_string(),
         _ => return None,
     };
@@ -820,9 +824,20 @@ mod tests {
             serde_json::Value::Null,
         );
         assert_eq!(
-            effort_fact(&no_effort),
+            effort_fact(&no_effort).map(|fact| fact.value),
+            Some("default".into()),
+            "a Codex report with no effort says the thread is at its model's default, as after a reset"
+        );
+        let silent = event(
+            6,
+            EventKind::Other(CODEX_SETTINGS.into()),
+            Source::Codex,
+            json!({"mode": "plan"}),
+        );
+        assert_eq!(
+            effort_fact(&silent),
             None,
-            "a report with no effort decides none"
+            "a report that names no effort decides none"
         );
     }
 }
