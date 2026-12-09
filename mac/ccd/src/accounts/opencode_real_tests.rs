@@ -309,3 +309,69 @@ async fn a_real_opencode_2_session_moves_to_another_account() {
         .unwrap();
     assert!(found, "{id} is not in the second account's database");
 }
+
+/// The person's own OpenCode folders under `home` that exist.
+fn made(home: &Path) -> Vec<&'static str> {
+    [
+        ".config/opencode",
+        ".local/share/opencode",
+        ".local/state/opencode",
+        ".cache/opencode",
+    ]
+    .into_iter()
+    .filter(|folder| home.join(folder).exists())
+    .collect()
+}
+
+/// A real OpenCode, 1.x and 2.x, makes nothing in the person's own folders: not when its version is asked, with no
+/// account, nor when an account's command runs (its models listed).
+#[tokio::test]
+#[ignore = "runs a real OpenCode 1 and 2 (CODECONNECT_TEST_OPENCODE_1, CODECONNECT_TEST_OPENCODE_2)"]
+async fn a_real_opencode_makes_nothing_in_the_persons_own_folders() {
+    let spec = protocol::acp::AcpProvider::OpenCode.spec();
+    for program in [
+        real("CODECONNECT_TEST_OPENCODE_1"),
+        real("CODECONNECT_TEST_OPENCODE_2"),
+    ] {
+        let known = crate::start_session::KnownAgents::default();
+        let asked = Temp::new();
+        let version = crate::acp_probe::version_check_cached(
+            spec,
+            Some(&known),
+            &isolated(&asked.0),
+            &program,
+        )
+        .await;
+        assert!(version.is_ok(), "{version:?}");
+        // The version is kept, so the account's command below is the only run in its home.
+        let listed = Temp::new();
+        let id = protocol::uid::new().unwrap();
+        let account = AccountEnv::for_slot(&listed.0.join("root"), "opencode", &id, &id)
+            .unwrap()
+            .unwrap();
+        std::fs::create_dir_all(account.folder().join("opencode")).unwrap();
+        std::fs::write(
+            account.folder().join("opencode/auth.json"),
+            r#"{"openai":{"type":"oauth","access":"a"}}"#,
+        )
+        .unwrap();
+        let path = program.display().to_string();
+        crate::acp_probe::probe_availability(
+            protocol::acp::AcpProvider::OpenCode,
+            &known,
+            &isolated(&listed.0),
+            Some(&account),
+            Some(&path),
+            None,
+            None,
+            true,
+        )
+        .await;
+        assert_eq!(
+            (made(&asked.0), made(&listed.0)),
+            (Vec::new(), Vec::new()),
+            "{}: (the version asked, an account's command)",
+            program.display()
+        );
+    }
+}

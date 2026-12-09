@@ -218,12 +218,30 @@ async fn read_cli_version(
         )
     };
     let extra: Vec<OsString> = spec.version_args.iter().map(OsString::from).collect();
+    // A provider may make its folders on any run, as OpenCode makes its data, state, cache and config folders when its
+    // version is asked: its XDG folders are a throwaway one of ccd's, removed afterwards, never the person's own.
+    let throwaway = protocol::root_dir()
+        .join("throwaway")
+        .join(protocol::uid::new().map_err(|_| unread())?);
+    protocol::fsperm::private_dir(&throwaway).map_err(|_| unread())?;
+    let folders = [
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_STATE_HOME", "state"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_CONFIG_HOME", "config"),
+    ]
+    .map(|(name, folder)| {
+        let mut set = OsString::from(format!("{name}="));
+        set.push(throwaway.join(folder));
+        set
+    });
     let mut command = scrubbed_agent_command(
         spec,
         environment,
         None,
         path,
         &extra,
+        &folders,
         Some(VERSION_SENTINEL),
     );
     command
@@ -231,8 +249,9 @@ async fn read_cli_version(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let said = bounded_agent_output(command, PROBE_TIMEOUT, MAX_VERSION_OUTPUT_BYTES)
-        .await
+    let said = bounded_agent_output(command, PROBE_TIMEOUT, MAX_VERSION_OUTPUT_BYTES).await;
+    let _ = std::fs::remove_dir_all(&throwaway);
+    let said = said
         .filter(|output| output.status.success())
         .ok_or_else(unread)?;
     let stdout = String::from_utf8_lossy(&said.stdout);
@@ -415,6 +434,7 @@ async fn cli_models(
         Some(account),
         path,
         &args,
+        &[],
         Some(MODELS_SENTINEL),
     );
     command
@@ -443,7 +463,7 @@ pub(crate) async fn authenticated(
     method: &str,
 ) -> Option<serde_json::Value> {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-    let command = scrubbed_agent_command(spec, environment, Some(account), path, &args, None);
+    let command = scrubbed_agent_command(spec, environment, Some(account), path, &args, &[], None);
     let mut child = AcpChild::start(command, environment)?;
     let asked = async {
         child
@@ -476,7 +496,7 @@ async fn acp_models(
     residue: &[&str],
 ) -> Vec<AgentModel> {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-    let command = scrubbed_agent_command(spec, environment, Some(account), path, &args, None);
+    let command = scrubbed_agent_command(spec, environment, Some(account), path, &args, &[], None);
     let Some(mut child) = AcpChild::start(command, environment) else {
         return Vec::new();
     };
@@ -541,8 +561,8 @@ fn remove_residue(home: &Path, residue: &[&str], session: &str) {
 }
 
 /// Build an [`agent_command`] for `spec` with `spec.scrub_env` removed both from `environment`
-/// and post-login-shell via `/usr/bin/env -u`, and `spec.static_env` applied via `/usr/bin/env`. On an `account`,
-/// the command runs in the account's home.
+/// and post-login-shell via `/usr/bin/env -u`, and `spec.static_env` and `set` (`NAME=value` each) applied via
+/// `/usr/bin/env`. On an `account`, the command runs in the account's home.
 ///
 /// Always invokes the target binary through `/bin/sh -c 'exec "$@"'` after `/usr/bin/env` so a
 /// binary path containing `=` or starting with `-` can never be misinterpreted by POSIX/BSD/GNU
@@ -555,6 +575,7 @@ fn scrubbed_agent_command(
     account: Option<&crate::accounts::AccountEnv>,
     path: &Path,
     extra_args: &[OsString],
+    set: &[OsString],
     sentinel: Option<&str>,
 ) -> tokio::process::Command {
     let mut env_copy = environment.clone();
@@ -562,7 +583,7 @@ fn scrubbed_agent_command(
         env_copy.remove(OsStr::new(key));
     }
     let mut owned_args: Vec<OsString> = Vec::new();
-    let needs_env = !spec.scrub_env.is_empty() || !spec.static_env.is_empty();
+    let needs_env = !spec.scrub_env.is_empty() || !spec.static_env.is_empty() || !set.is_empty();
     if needs_env {
         owned_args.push(OsString::from("/usr/bin/env"));
         // What the account sets (its home variable and the others its launch gives) is set before this runs, and is
@@ -584,6 +605,7 @@ fn scrubbed_agent_command(
         for (k, v) in spec.static_env {
             owned_args.push(OsString::from(format!("{k}={v}")));
         }
+        owned_args.extend(set.iter().cloned());
     }
     if let Some(marker) = sentinel {
         owned_args.push(OsString::from("/bin/sh"));
