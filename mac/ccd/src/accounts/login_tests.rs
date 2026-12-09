@@ -859,6 +859,59 @@ esac
     );
 }
 
+/// The Cursor sign-in names no email, so the account's is the one Grok Build 2 itself reports in `grok about --json`
+/// (`userEmail`, 2.0.15), taken at sign-in.
+#[tokio::test]
+async fn a_grok_build_2_cursor_account_takes_its_email_from_grok_about() {
+    let t = Login::new();
+    let grok = t.dir.join("stand-in-grok-about");
+    std::fs::write(
+        &grok,
+        r#"#!/bin/sh
+case "$1" in
+  --version) echo 'grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]' ;;
+  login) printf '%s' '{"cursor::session":{"auth_mode":"oidc","email":null,"expires_at":"2999-01-01T00:00:00Z","key":"k","refresh_token":"r","user_id":"user_02"}}' > "$GROK_HOME/auth.json" ;;
+  about) [ "$2" = "--json" ] && printf '%s' '{"cliVersion":"2.0.15","latestStatus":"unavailable","latestVersion":null,"agentHost":null,"model":"Auto","subscriptionTier":"Pro","osPlatform":"darwin","osArch":"arm64","userEmail":"person@example.test","terminalProgram":"unknown","shell":"zsh","lastRequestId":null}' ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&grok, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let acp = [(protocol::acp::AcpProvider::Grok, grok)];
+    let reply = staged_login(
+        &t.store,
+        &t.signs,
+        &t.env,
+        Agents {
+            acp: &acp,
+            ..Agents::default()
+        },
+        ClientMessage::AddAccount {
+            in_app: true,
+            method: None,
+            request_id: "r".into(),
+            agent: AgentKind::Acp(protocol::acp::AcpProvider::Grok),
+            label: String::new(),
+        },
+        SIGN_IN_WAIT,
+        None,
+    )
+    .await;
+    let rows = t.store.accounts().unwrap();
+    for row in &rows {
+        if let Some(home) = AccountEnv::for_account(&protocol::root_dir(), row).unwrap() {
+            let _ = std::fs::remove_dir_all(home.folder());
+        }
+    }
+    assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.provider_id.as_deref(), row.email.as_deref()))
+            .collect::<Vec<_>>(),
+        [(Some("user_02"), Some("person@example.test"))]
+    );
+}
+
 /// A Grok Build 2 session lives in `agent-host/sessions/<id>/`, and another account's Grok Build 2 reopens it from its
 /// conversation and the record that names it (2.0.15): those two follow an account switch, its locks and the other
 /// sessions do not.
