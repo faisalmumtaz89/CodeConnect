@@ -173,9 +173,18 @@ fn transcript_path(home: &Path, agent: &AgentKind, id: &str) -> std::io::Result<
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(io::Error::other)?;
+        // OpenCode 2 keeps its sessions in `session_v2`, 1.x in `session`.
+        let v2: bool = db
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_v2')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(io::Error::other)?;
+        let table = if v2 { "session_v2" } else { "session" };
         let exists: bool = db
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM session WHERE id=?1)",
+                &format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE id=?1)"),
                 [id],
                 |row| row.get(0),
             )
