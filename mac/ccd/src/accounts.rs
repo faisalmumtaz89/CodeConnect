@@ -335,6 +335,9 @@ impl AccountEnv {
             let mut cache = OsString::from("XDG_CACHE_HOME=");
             cache.push(self.folder.join("cache"));
             argv.push(cache);
+            let mut config = OsString::from("XDG_CONFIG_HOME=");
+            config.push(self.folder.join("config"));
+            argv.push(config);
         }
         if self.variable == "CLAUDE_SECURESTORAGE_CONFIG_DIR" {
             let mut config = OsString::from("CLAUDE_CONFIG_DIR=");
