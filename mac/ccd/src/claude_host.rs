@@ -217,7 +217,7 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
     };
     let start = ToHost::Start {
         uuid: start_uuid.clone(),
-        options: start_options(&uid, &run),
+        options: start_options(&uid, &run).await,
         prompt: run.prompt.to_string(),
     };
     let line = match serde_json::to_string(&start) {
@@ -624,7 +624,16 @@ async fn connect(
 }
 
 /// The run's `query()` options.
-fn start_options(uid: &str, run: &Run<'_>) -> StartOptions {
+async fn start_options(uid: &str, run: &Run<'_>) -> StartOptions {
+    let model = run
+        .model
+        .filter(|model| *model != "default")
+        .map(str::to_string);
+    // Asked only for a run on no model, the one place the host uses them.
+    let served_models = match model {
+        None => crate::accounts::served_models(&run.agent, run.account).await,
+        Some(_) => Vec::new(),
+    };
     StartOptions {
         agent: run.agent.clone(),
         cwd: run.cwd.to_string(),
@@ -637,11 +646,9 @@ fn start_options(uid: &str, run: &Run<'_>) -> StartOptions {
         resume_session_at: None,
         fork_session: false,
         enable_file_checkpointing: run.agent.is_claude(),
-        model: run
-            .model
-            .filter(|model| *model != "default")
-            .map(str::to_string),
+        model,
         model_providers: crate::accounts::model_providers(&run.agent, run.account),
+        served_models,
         effort: run.effort.map(str::to_string),
         worktree: run.worktree.map(str::to_string),
         // Its own uploads folder and no other, so a file sent with a message is read without a
@@ -3066,7 +3073,7 @@ async fn relaunch(
         effort: None,
     };
     let uuid = send_uuid(uid, request_id);
-    let mut options = start_options(uid, &run);
+    let mut options = start_options(uid, &run).await;
     if let Some(sid) = ended.claude_session_id.as_ref() {
         options.resume = Some(sid.clone());
     } else {
@@ -3372,7 +3379,7 @@ pub(crate) async fn relaunch_for_rewind(
         permission_mode: None,
         effort: None,
     };
-    let mut options = start_options(uid, &run);
+    let mut options = start_options(uid, &run).await;
     options.resume = spec.resume;
     options.resume_session_at = spec.resume_session_at;
     options.fork_session = spec.fork_session;
@@ -6279,12 +6286,12 @@ mod tests {
         assert!(!confirm("default"));
     }
 
-    #[test]
-    fn only_a_claude_run_not_itself_started_starts_sessions() {
+    #[tokio::test]
+    async fn only_a_claude_run_not_itself_started_starts_sessions() {
         let rig = rig();
         let host = rig.root.join("host");
         let starts = |options: &StartOptions| options.mail.args.iter().any(|arg| arg == "--starts");
-        let main = start_options("u", &run(&rig, "r", "/tmp", &host));
+        let main = start_options("u", &run(&rig, "r", "/tmp", &host)).await;
         assert!(starts(&main));
         assert_eq!((main.permission_mode, main.effort), (None, None));
         let started = start_options(
@@ -6295,7 +6302,8 @@ mod tests {
                 effort: Some("high"),
                 ..run(&rig, "r", "/tmp", &host)
             },
-        );
+        )
+        .await;
         assert!(!starts(&started));
         assert_eq!(
             (
@@ -6310,7 +6318,8 @@ mod tests {
                 agent: AgentKind::ANTIGRAVITY,
                 ..run(&rig, "r", "/tmp", &host)
             },
-        );
+        )
+        .await;
         assert!(!starts(&agy));
     }
 
@@ -6327,7 +6336,8 @@ mod tests {
                     trust,
                     ..run(rig, "req-1", cwd, host)
                 },
-            ),
+            )
+            .await,
             prompt: "fix the tests".into(),
         };
         let now = protocol::time::now_rfc3339();

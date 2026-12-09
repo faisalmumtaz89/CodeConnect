@@ -1321,6 +1321,18 @@ pub(crate) fn model_providers(agent: &AgentKind, home: Option<&AccountEnv>) -> V
     }
 }
 
+/// The models, best first, the service of `agent`'s account `home` serves it, where the service lists them: an OpenCode
+/// account's ChatGPT subscription's ([`opencode::served_models`]), given to a run's start (`StartOptions::served_models`);
+/// none for any other account.
+pub(crate) async fn served_models(agent: &AgentKind, home: Option<&AccountEnv>) -> Vec<String> {
+    match home {
+        Some(home) if *agent == AgentKind::Acp(protocol::acp::AcpProvider::OpenCode) => {
+            opencode::served_models(home.folder()).await
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// The models of `listed`, as `agent` offered them on `home` (its own listing, or a session's menu), that the account
 /// can use: an OpenCode account's subscription's alone ([`opencode::subscription_models`]); every other agent's, all.
 pub(crate) fn account_models(

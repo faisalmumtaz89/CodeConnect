@@ -1627,13 +1627,16 @@ async fn a_setting_the_agent_confirms_is_the_setting_shown() {
 
 /// A run whose account offers some providers' models alone, opened on another's: with no model chosen it is moved to
 /// the first of theirs, and its menu holds theirs and the one it is on; with one chosen it is moved to that one, which
-/// its menu keeps.
+/// its menu keeps. Where the account's service lists the models it serves, a run with no model chosen is moved to the
+/// first of those the agent offers, also from one of the providers' the service does not serve.
 #[tokio::test]
 async fn a_run_kept_to_its_accounts_providers_starts_on_and_lists_theirs() {
-    async fn started(model: Option<&str>) -> (String, Vec<String>) {
+    async fn started(model: Option<&str>, opened: &str, served: &[&str]) -> (String, Vec<String>) {
         let mut options = base_options(Trust::Trusted);
         options.model = model.map(str::to_owned);
         options.model_providers = vec!["p".into()];
+        options.served_models = served.iter().map(|model| model.to_string()).collect();
+        let opened = opened.to_owned();
         let set_to = Rc::new(RefCell::new(String::new()));
         let set = Rc::clone(&set_to);
         let frames = run_scripted(
@@ -1652,7 +1655,7 @@ async fn a_run_kept_to_its_accounts_providers_starts_on_and_lists_theirs() {
                 };
                 agent
                     .write_json(&json!({"jsonrpc": "2.0", "id": open["id"],
-                        "result": {"sessionId": "s-1", "configOptions": model("r/b")}}))
+                        "result": {"sessionId": "s-1", "configOptions": model(&opened)}}))
                     .await;
                 let change = agent.read_json().await.expect("set model");
                 let value = change["params"]["value"].as_str().unwrap().to_owned();
@@ -1688,16 +1691,25 @@ async fn a_run_kept_to_its_accounts_providers_starts_on_and_lists_theirs() {
         let set = set_to.borrow().clone();
         (set, menu)
     }
+    let theirs = || vec!["p/a".to_owned(), "p/c".to_owned()];
     assert_eq!(
-        started(None).await,
-        ("p/a".to_owned(), vec!["p/a".to_owned(), "p/c".to_owned()])
+        started(None, "r/b", &[]).await,
+        ("p/a".to_owned(), theirs())
     );
     assert_eq!(
-        started(Some("q/x")).await,
+        started(Some("q/x"), "r/b", &[]).await,
         (
             "q/x".to_owned(),
             vec!["p/a".to_owned(), "q/x".to_owned(), "p/c".to_owned()]
         )
+    );
+    assert_eq!(
+        started(None, "r/b", &["p/z", "p/c", "p/a"]).await,
+        ("p/c".to_owned(), theirs())
+    );
+    assert_eq!(
+        started(None, "p/a", &["p/c"]).await,
+        ("p/c".to_owned(), theirs())
     );
 }
 

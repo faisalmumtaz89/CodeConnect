@@ -470,6 +470,7 @@ mod tests {
             enable_file_checkpointing: false,
             model: model.map(str::to_string),
             model_providers: Vec::new(),
+            served_models: Vec::new(),
             effort: None,
             worktree: None,
             permission_mode: None,

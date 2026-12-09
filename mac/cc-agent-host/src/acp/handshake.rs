@@ -550,7 +550,8 @@ pub(super) async fn open_acp_session(
         }
     }
     // An account that offers some of the agent's models alone (an OpenCode subscription's) starts, when the person
-    // chose none, on the first of them the session offers, and its menu holds those and the one it is on.
+    // chose none, on the first of them the session offers, and its menu holds those and the one it is on. Where its
+    // service lists the models it serves, it starts on one of those, the first the session offers.
     if !options.model_providers.is_empty() {
         let offered = |model: &str| {
             model.split_once('/').is_some_and(|(provider, _)| {
@@ -560,13 +561,27 @@ pub(super) async fn open_acp_session(
                     .any(|offered| offered == provider)
             })
         };
+        let served = |model: &str| {
+            options.served_models.is_empty()
+                || options.served_models.iter().any(|served| served == model)
+        };
         let mut current = options.model.clone().or(opened_on);
-        if options.model.is_none() && !current.as_deref().is_some_and(offered) {
-            let first = init_menus
+        if options.model.is_none()
+            && !current
+                .as_deref()
+                .is_some_and(|model| offered(model) && served(model))
+        {
+            let menu: Vec<&str> = init_menus
                 .models
                 .iter()
                 .filter_map(|model| model["value"].as_str())
-                .find(|model| offered(model))
+                .collect();
+            let first = options
+                .served_models
+                .iter()
+                .map(String::as_str)
+                .find(|model| offered(model) && menu.contains(model))
+                .or_else(|| menu.iter().copied().find(|model| offered(model)))
                 .map(str::to_owned);
             if let Some(first) = first {
                 apply_model(state_rc, spec, &sid, &first).await?;
