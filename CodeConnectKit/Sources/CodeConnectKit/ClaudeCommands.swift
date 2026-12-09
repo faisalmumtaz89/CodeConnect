@@ -202,6 +202,9 @@ public enum EffortConfirmation: Sendable, Hashable {
     static func label(for value: String) -> String {
         switch value {
         case "default": return "Default"
+        case "none": return "None"
+        case "off": return "Off"
+        case "minimal": return "Minimal"
         case "low": return "Low"
         case "medium": return "Medium"
         case "high": return "High"

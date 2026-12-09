@@ -243,6 +243,8 @@ pub fn menu_models(menu: &[Value]) -> Vec<AgentModel> {
                 .unwrap_or(value)
                 .to_owned(),
             detail: entry["description"].as_str().map(str::to_owned),
+            efforts: Vec::new(),
+            default_effort: None,
         });
     }
     models

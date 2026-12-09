@@ -609,6 +609,7 @@ pub async fn answer(
             model,
             trust,
             attachments,
+            effort,
         } => {
             if let Some(result) = existing_run(&daemon.db, &request_id).await {
                 return ServerMessage::StartSessionResult { request_id, result };
@@ -649,6 +650,7 @@ pub async fn answer(
                 .as_deref()
                 .filter(|prompt| !prompt.trim().is_empty())
                 .unwrap_or_default();
+            let started = Started::chosen(effort.as_deref());
             let result = match agent {
                 AgentKind::Claude => {
                     let start = hosted_start(
@@ -665,7 +667,7 @@ pub async fn answer(
                         account.as_ref(),
                         trust,
                         attachments,
-                        None,
+                        started,
                     );
                     daemon.starts.once(&request_id, start).await
                 }
@@ -683,7 +685,7 @@ pub async fn answer(
                         account.as_ref(),
                         trust,
                         attachments,
-                        None,
+                        started,
                     );
                     daemon.starts.once(&request_id, start).await
                 }
@@ -702,7 +704,7 @@ pub async fn answer(
                         account.as_ref(),
                         trust,
                         attachments,
-                        None,
+                        started,
                     );
                     daemon.starts.once(&request_id, start).await
                 }
@@ -1316,7 +1318,7 @@ async fn codex_start(
             account,
             trust,
             attachments,
-            starts: started.is_none(),
+            starts: started.as_ref().is_none_or(|started| started.starts),
             settings: started.map(Started::settings).unwrap_or_default(),
         },
     )
@@ -1593,7 +1595,7 @@ async fn hosted_start(
             environment,
             account,
             attachments,
-            starts: started.is_none(),
+            starts: started.as_ref().is_none_or(|started| started.starts),
             permission_mode: started.as_ref().and_then(|started| started.mode),
             effort: started.as_ref().and_then(|started| started.effort),
         },
@@ -1856,11 +1858,27 @@ fn check_worktree_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// What a run another session started starts with beyond any start ([`crate::starts`]): the mode and effort the
-/// person approved. Such a run starts no sessions itself.
+/// What a run starts with beyond the start itself: the mode and effort a run another session started
+/// ([`crate::starts`]) was approved to start with, or the effort a person chose on the start form. `starts` is
+/// whether the run may start sessions itself: a run another session started may not.
 pub(crate) struct Started<'a> {
     pub mode: Option<&'a str>,
     pub effort: Option<&'a str>,
+    pub starts: bool,
+}
+
+impl<'a> Started<'a> {
+    /// What a person's start form chose beyond the start: an effort, if it names one. The run it starts may start
+    /// sessions itself.
+    fn chosen(effort: Option<&'a str>) -> Option<Self> {
+        effort
+            .filter(|effort| !effort.trim().is_empty())
+            .map(|effort| Started {
+                mode: None,
+                effort: Some(effort),
+                starts: true,
+            })
+    }
 }
 
 impl Started<'_> {
@@ -3185,6 +3203,8 @@ pub(crate) async fn agy_offer(
                     value: entry["value"].as_str()?.to_string(),
                     label: entry["name"].as_str()?.to_string(),
                     detail: None,
+                    efforts: Vec::new(),
+                    default_effort: None,
                 })
             })
             .collect();
@@ -3247,6 +3267,21 @@ fn offer_from(agent: &AgentKind, said: &[serde_json::Value]) -> Option<Offer> {
             value: entry[value].as_str()?.to_string(),
             label: entry["displayName"].as_str()?.to_string(),
             detail: entry["description"].as_str().map(str::to_string),
+            efforts: entry["supportedEffortLevels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .chain(
+                    entry["supportedReasoningEfforts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|effort| effort["reasoningEffort"].as_str()),
+                )
+                .map(str::to_string)
+                .collect(),
+            default_effort: entry["defaultReasoningEffort"].as_str().map(str::to_string),
         })
     };
     match agent {
@@ -3890,6 +3925,8 @@ pub(crate) fn test_account_offer(
                 value: model.into(),
                 label: model.into(),
                 detail: None,
+                efforts: Vec::new(),
+                default_effort: None,
             }],
             signed_in: Some(true),
             ..Default::default()
@@ -4011,6 +4048,8 @@ mod tests {
                 value: value.into(),
                 label: value.into(),
                 detail: None,
+                efforts: Vec::new(),
+                default_effort: None,
             }],
             ..Default::default()
         };
@@ -4295,6 +4334,8 @@ mod tests {
                 value: value.into(),
                 label: value.into(),
                 detail: None,
+                efforts: Vec::new(),
+                default_effort: None,
             }],
             ..Default::default()
         };
@@ -4910,6 +4951,26 @@ mod tests {
         Gemini Models\tFive Hour Limit Remaining\t100%\t2026-11-26T05:47:31Z\n\
         Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\n\
         Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n";
+
+    /// **The effort a start form chose is the run's start setting, and costs the run nothing else**: it starts at
+    /// that effort, with no mode, and may start sessions itself; a start that names none, or only white space, has
+    /// no setting at all. Codex takes it as one model-less effort setting before its first message.
+    #[test]
+    fn a_start_forms_effort_is_the_runs_start_effort_and_nothing_else() {
+        assert!(Started::chosen(None).is_none());
+        assert!(Started::chosen(Some("  ")).is_none());
+        let chosen = Started::chosen(Some("max")).unwrap();
+        assert_eq!(
+            (chosen.mode, chosen.effort, chosen.starts),
+            (None, Some("max"), true)
+        );
+        let settings = chosen.settings();
+        assert_eq!(settings.len(), 1);
+        assert!(matches!(
+            &settings[0],
+            crate::claude_host::Setting::Model { model: None, effort: Some(effort) } if effort == "max"
+        ));
+    }
 
     /// **agy's `/usage` is read as one window, the Gemini models' week** (the owner's ruling, 2026-11-26: Antigravity
     /// reads as Claude Code and Codex do, one "Week used"): of agy's records only Gemini Models' weekly one is kept, a
@@ -7657,6 +7718,10 @@ esac"#;
                     detail: Some(
                         "Use the default model (currently Opus 5.5) · $4/$20 per Mtok".into()
                     ),
+                    efforts: ["low", "medium", "high", "xhigh", "max"]
+                        .map(String::from)
+                        .to_vec(),
+                    default_effort: None
                 },
                 AgentModel {
                     value: "opus".into(),
@@ -7664,6 +7729,10 @@ esac"#;
                     detail: Some(
                         "Opus 5.5 · Best for everyday, complex tasks · $4/$20 per Mtok".into()
                     ),
+                    efforts: ["low", "medium", "high", "xhigh", "max"]
+                        .map(String::from)
+                        .to_vec(),
+                    default_effort: None
                 },
             ]
         );
@@ -7710,6 +7779,10 @@ esac"#;
                 value: "gpt-6.1-sol".into(),
                 label: "GPT-6.1-Sol".into(),
                 detail: Some("Latest workhorse model for coding and everyday work.".into()),
+                efforts: ["low", "medium", "high", "xhigh", "max", "ultra"]
+                    .map(String::from)
+                    .to_vec(),
+                default_effort: Some("low".into())
             }
         );
         assert_eq!(codex.signed_in, Some(false));
@@ -8067,12 +8140,16 @@ esac"#;
                 AgentModel {
                     value: "gemini-4-neon".into(),
                     label: "Gemini 4 Neon".into(),
-                    detail: None
+                    detail: None,
+                    efforts: Vec::new(),
+                    default_effort: None
                 },
                 AgentModel {
                     value: "gemini-3.8-flash".into(),
                     label: "Gemini 3.8 Flash".into(),
-                    detail: None
+                    detail: None,
+                    efforts: Vec::new(),
+                    default_effort: None
                 },
             ]
         );
@@ -8995,6 +9072,7 @@ esac"#;
                 model: None,
                 trust,
                 attachments: Vec::new(),
+                effort: None,
             })
             .unwrap()
         };
@@ -9106,6 +9184,7 @@ esac"#;
                 model: Some("haiku".into()),
                 trust: None,
                 attachments: Vec::new(),
+                effort: None,
             })
             .unwrap(),
         })

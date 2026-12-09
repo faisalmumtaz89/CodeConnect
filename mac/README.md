@@ -1254,6 +1254,12 @@ Linux); disk is in bytes for the volume holding the daemon user's home folder,
 used being its size less what that user can still write. A value that cannot be
 read is omitted. The sample is answered off the connection's loop, so nothing
 else on it waits for the half second.
+`>= 86` lets a start pick the effort the agent starts at: each of an agent's `models` (below) also carries
+`efforts`, the levels it takes in the agent's own order (Claude Code's `supportedEffortLevels`, Codex's
+`supportedReasoningEfforts`; none for an ACP agent, which lists none at a list), and Codex's own `default_effort`;
+`start_session`'s `effort` is one of them, given to Claude Code as `--effort`, and to Codex and the ACP agents as
+the effort setting made before the first message. Absent, the agent starts at its own default. A daemon below 86
+ignores `effort` and lists no `efforts`.
 `>= 33` lets a start pick the agent's model. Each agent in `projects` carries
 `models`, `{value, label, detail?}` in the agent's own order and words, and
 `signed_in`, to show: a signed-out Claude Code's start is refused, and a Codex

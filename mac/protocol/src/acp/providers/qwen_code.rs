@@ -403,6 +403,8 @@ fn stored_models(value: &Value) -> Vec<AgentModel> {
                 detail: metadata
                     .and_then(|model| model["description"].as_str())
                     .map(str::to_owned),
+                efforts: Vec::new(),
+                default_effort: None,
             })
         })
         .collect()

@@ -16,7 +16,12 @@ public final class StartDraft {
     /// What is chosen on one computer.
     public struct Choices: Hashable, Sendable {
         public var folderPath: String?
-        public var model: StartModelChoice?
+        /// A model other than the one held starts at its own default effort, so a new model clears the effort.
+        public var model: StartModelChoice? {
+            didSet { if model != oldValue { effort = nil } }
+        }
+        /// The effort chosen for the model, one of the model's `efforts`; nil starts at the agent's own default.
+        public var effort: String?
         /// Where in the folder's repository it starts, as the person chose; nil until they choose, which each app's
         /// form reads as its own default.
         public var place: StartPlace?
@@ -26,7 +31,7 @@ public final class StartDraft {
         public init() {}
     }
 
-    /// What a start asks: the computer, the folder, where in it, the agent and model, and the first message.
+    /// What a start asks: the computer, the folder, where in it, the agent, model and effort, and the first message.
     public struct Ask: Hashable, Sendable {
         public let computerID: String
         public let folderPath: String
@@ -35,19 +40,21 @@ public final class StartDraft {
         public let place: StartPlace?
         public let agent: StartAgent
         public let model: String?
+        public let effort: String?
         public let message: String
         /// The draft's files, by their tiles' ids: other files are another ask.
         public let files: [String]
 
         public init(
-            computerID: String, folderPath: String, place: StartPlace?, agent: StartAgent, model: String?, message: String,
-            files: [String] = []
+            computerID: String, folderPath: String, place: StartPlace?, agent: StartAgent, model: String?,
+            effort: String? = nil, message: String, files: [String] = []
         ) {
             self.computerID = computerID
             self.folderPath = folderPath
             self.place = place
             self.agent = agent
             self.model = model
+            self.effort = effort
             self.message = message.trimmingCharacters(in: .whitespacesAndNewlines)
             self.files = files
         }

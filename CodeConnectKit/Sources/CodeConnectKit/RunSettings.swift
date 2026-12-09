@@ -193,6 +193,14 @@ public struct HostedSettings: Sendable, Hashable {
 public struct EffortChoice: Sendable, Hashable {
     public let value: String
     public let label: String
+
+    public init(value: String, label: String) {
+        self.value = value
+        self.label = label
+    }
+
+    /// The level a model lists by `value`, named as the apps name it.
+    public init(_ value: String) { self.init(value: value, label: EffortConfirmation.label(for: value)) }
 }
 
 /// Which setting a call changed — chooses the applied-case wording. Not read off any string.

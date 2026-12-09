@@ -465,6 +465,7 @@ async fn launch(
             crate::start_session::Started {
                 mode: session.mode.as_deref(),
                 effort: session.effort.as_deref(),
+                starts: false,
             },
         )
         .await;

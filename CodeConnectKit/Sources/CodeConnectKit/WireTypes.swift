@@ -20,6 +20,8 @@ public enum Wire {
     static let confirmedRewindFilesMinor: UInt32 = 81
     static let accountLoginMinor: UInt32 = 84
     static let accountSettingsMinor: UInt32 = 83
+    /// First daemon minor that lists a start's efforts and starts at the one a start names.
+    static let startEffortMinor: UInt32 = 86
     /// Matches `MAX_CLIENT_MESSAGE_BYTES`; the daemon closes anything larger.
     public static let maxClientMessageBytes = 1024 * 1024
     /// `MAX_COMPOSE_BYTES` (`ws.rs`), enforced at the Mac on `text.len()` —
@@ -2972,9 +2974,11 @@ public enum ClientMessage: Sendable {
     /// person's answer to "trust this folder?", kept for the folder; nil gives
     /// none, and a folder with none kept is answered `needsTrust`.
     /// `attachments`: this connection's uploads sent with no session (minor 50), for the first message.
+    /// `effort` (minor 86) is one of the `efforts` the computer listed for the model; nil names none, and the agent
+    /// starts at its own default. A computer below minor 86 ignores it.
     case startSession(
         requestID: String, path: String, agent: String, prompt: String?, worktree: StartPlace = .folder,
-        model: String? = nil, trust: FolderTrust? = nil, attachments: [String] = [])
+        model: String? = nil, trust: FolderTrust? = nil, attachments: [String] = [], effort: String? = nil)
     /// Every folder's answer to "trust this folder?", answered `folderTrust`.
     case listFolderTrust(requestID: String)
     /// Change one folder's answer (`path` as the computer gave it), answered
@@ -3282,7 +3286,8 @@ extension ClientMessage: Encodable {
             if confirmed { try c.encode(true, forKey: .confirmed) }
         case .listProjects:
             try c.encode("list_projects", forKey: .type)
-        case .startSession(let requestID, let path, let agent, let prompt, let worktree, let model, let trust, let attachments):
+        case .startSession(
+            let requestID, let path, let agent, let prompt, let worktree, let model, let trust, let attachments, let effort):
             try c.encode("start_session", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(path, forKey: .path)
@@ -3299,6 +3304,7 @@ extension ClientMessage: Encodable {
             try c.encodeIfPresent(model, forKey: .model)
             if !attachments.isEmpty { try c.encode(attachments, forKey: .attachments) }
             try c.encodeIfPresent(trust, forKey: .trust)
+            try c.encodeIfPresent(effort, forKey: .effort)
         case .listFolderTrust(let requestID):
             try c.encode("list_folder_trust", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
