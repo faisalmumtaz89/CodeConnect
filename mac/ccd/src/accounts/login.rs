@@ -534,11 +534,12 @@ async fn verify_login(
                 .map(|(id, email)| (id, Some(email)))
                 .context(IdentityUnavailable)?,
         ),
-        // Grok Build 2's Cursor sign-in names no email (`"email": null`, 2.0.15): its user id alone keeps the account.
+        // Grok Build 2's Cursor sign-in names no email (`"email": null`, 2.0.15): its user id keeps the account, and
+        // the email is the one Grok reports of itself, when it does.
         "grok" => {
             let value = private_json(&home.folder().join("auth.json"))?;
             let mut records = protocol::acp::providers::grok::credential_records(&value);
-            records
+            let person = records
                 .next()
                 .filter(|_| records.next().is_none())
                 .and_then(|record| {
@@ -546,7 +547,17 @@ async fn verify_login(
                         field(record, "user_id")?.to_owned(),
                         field(record, "email").map(str::to_owned),
                     ))
-                })
+                });
+            match person {
+                Some((id, None)) => {
+                    let about = status_output(env, &home, program, &["about", "--json"]).await;
+                    Some((
+                        id,
+                        about.and_then(|said| protocol::acp::providers::grok::about_email(&said)),
+                    ))
+                }
+                person => person,
+            }
         }
         "hermes" => {
             let auth = private_json(&home.folder().join("auth.json"))?;

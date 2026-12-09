@@ -784,6 +784,13 @@ fn signed_in(value: &Value) -> bool {
     credential_records(value).next().is_some()
 }
 
+/// The email `grok about --json` reports of the signed-in account (`userEmail`, 2.0.15); none when it names none.
+pub fn about_email(output: &str) -> Option<String> {
+    let said: Value = serde_json::from_str(output).ok()?;
+    let email = said["userEmail"].as_str()?.trim();
+    (!email.is_empty()).then(|| email.to_owned())
+}
+
 /// Whether `auth` holds a sign-in the grok of `major` takes: 2.x only Cursor's, 1.x only an xAI one.
 pub fn takes_sign_in(auth: &Value, major: u32) -> bool {
     named_records(auth).any(|(issuer, _)| issuer.starts_with(CURSOR_SIGN_IN) == (major >= 2))
@@ -1466,6 +1473,27 @@ mod tests {
         assert_eq!(records[0]["user_id"], "user-1");
         assert!(records[0]["email"].is_null());
         assert!(signed_in(&auth));
+    }
+
+    /// `grok about --json` 2.0.15, signed in with Cursor, names the account's email; an answer without one names none.
+    #[test]
+    fn grok_about_names_the_accounts_email() {
+        let measured = r#"{"cliVersion":"2.0.15","latestStatus":"unavailable","latestVersion":null,"agentHost":null,
+            "model":"Auto","subscriptionTier":"Pro","osPlatform":"darwin","osArch":"arm64",
+            "userEmail":"person@example.test","terminalProgram":"unknown","shell":"zsh","lastRequestId":null}"#;
+        assert_eq!(
+            about_email(measured).as_deref(),
+            Some("person@example.test")
+        );
+        for none in [
+            r#"{"userEmail":null}"#,
+            r#"{"userEmail":"  "}"#,
+            r#"{"cliVersion":"2.0.15"}"#,
+            "About Grok Build",
+            "",
+        ] {
+            assert_eq!(about_email(none), None, "{none}");
+        }
     }
 
     /// A grok takes only its own major's sign-in: 1.x an xAI one, 2.x Cursor's (1.0.106 and 2.0.15, measured), so a
