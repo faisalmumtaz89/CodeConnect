@@ -106,22 +106,50 @@ extension RenderCatalog {
             try driver.requireExists(row, "the Add an account row").tap()
             try driver.requireExists(app.buttons["agent-model-add-account-grok"], "Grok Build in the menu")
         },
-        RenderScenario(name: "agentmodel-9-after-tap", purpose: "the step after a tap on Opus 5.5 with High chosen", arguments: agentModelArguments()) {
+        RenderScenario(name: "agentmodel-9-after-tap", purpose: "the step after a tap on the model in force with High chosen", arguments: agentModelArguments()) {
             app, driver in
             try toSheet(app, driver)
             try chooseEffort(app, driver, "high")
-            try press(app, driver, "agent-model-row-claude-opus")
+            try press(app, driver, "agent-model-row-claude-default")
             try driver.requireExists(element(app, "start-place-main"), "the branch step")
         },
         RenderScenario(name: "agentmodel-10-ready", purpose: "Ready with the merged Agent and model row", arguments: agentModelArguments()) {
             app, driver in
             try toSheet(app, driver)
             try chooseEffort(app, driver, "high")
+            try press(app, driver, "agent-model-row-claude-default")
+            try press(app, driver, "start-place-main")
+            let row = try driver.requireExists(app.buttons["start-summary-Agent and model"], "the Agent and model row")
+            guard row.label.contains("Claude Code"), row.label.contains("High") else {
+                throw RenderFailure.unreachable("the row naming Claude Code and High: \(row.label)")
+            }
+        },
+        RenderScenario(name: "agentmodel-12-effort-high", purpose: "Agent and model with High chosen, before another model is", arguments: agentModelArguments()) {
+            app, driver in
+            try toSheet(app, driver)
+            try chooseEffort(app, driver, "high")
+            guard element(app, "agent-model-effort").value as? String == "High" else {
+                throw RenderFailure.unreachable("the Effort row at High")
+            }
+        },
+        RenderScenario(name: "agentmodel-13-other-model", purpose: "Ready after High, then Opus 5.5, a model other than the one in force: its own default effort", arguments: agentModelArguments()) {
+            app, driver in
+            try toSheet(app, driver)
+            try chooseEffort(app, driver, "high")
             try press(app, driver, "agent-model-row-claude-opus")
             try press(app, driver, "start-place-main")
             let row = try driver.requireExists(app.buttons["start-summary-Agent and model"], "the Agent and model row")
-            guard row.label.contains("Opus 5.5"), row.label.contains("High") else {
-                throw RenderFailure.unreachable("the row naming Opus 5.5 and High: \(row.label)")
+            guard row.label.contains("Opus 5.5"), !row.label.contains("High") else {
+                throw RenderFailure.unreachable("the row naming Opus 5.5 and no effort: \(row.label)")
+            }
+        },
+        RenderScenario(name: "agentmodel-14-session-effort-menu", purpose: "the session's Effort menu: Default first, from a computer at minor 87", arguments: agentModelArguments(session: true)) {
+            app, driver in
+            pastLoader()
+            try driver.requireExists(app.buttons["session.composer.settings"], "the reply box's model chip").tap()
+            try press(app, driver, "agent-model-effort")
+            guard element(app, "agent-model-level-default").isEnabled else {
+                throw RenderFailure.unreachable("Default offered")
             }
         },
         RenderScenario(name: "agentmodel-11-session", purpose: "the session's sheet: Permission above the same list", arguments: agentModelArguments(session: true)) {
