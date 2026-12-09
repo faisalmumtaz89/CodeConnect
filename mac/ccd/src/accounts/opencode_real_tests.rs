@@ -212,14 +212,19 @@ fn a_real_opencode_2_sign_in_is_the_one_chosen() {
     );
 }
 
-/// A session a real OpenCode opens over ACP (`initialize`, `session/new`) in a project of its own, on the account
-/// folder `slot`: its id.
-fn new_session(program: &Path, home: &Path, slot: &Path) -> String {
-    let project = home.join("project");
-    std::fs::create_dir_all(&project).unwrap();
+/// A real OpenCode's answer over ACP, on the account folder `slot` in the project folder `project`, to `method` with
+/// `params` once it is initialized: its result, or its error.
+fn acp(
+    program: &Path,
+    home: &Path,
+    slot: &Path,
+    project: &Path,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, serde_json::Value> {
     let mut child = command(program, home, slot)
         .arg("acp")
-        .current_dir(&project)
+        .current_dir(project)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -248,8 +253,10 @@ fn new_session(program: &Path, home: &Path, slot: &Path) -> String {
                 continue;
             };
             if reply["id"] == id {
-                assert!(reply.get("error").is_none(), "{method}: {reply}");
-                return reply["result"].clone();
+                return match reply.get("error") {
+                    Some(error) => Err(error.clone()),
+                    None => Ok(reply["result"].clone()),
+                };
             }
         }
     };
@@ -257,27 +264,20 @@ fn new_session(program: &Path, home: &Path, slot: &Path) -> String {
         1,
         "initialize",
         serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}}),
-    );
-    let opened = call(
-        2,
-        "session/new",
-        serde_json::json!({"cwd": project, "mcpServers": []}),
-    );
+    )
+    .expect("initialize");
+    let answer = call(2, method, params);
     let _ = child.kill();
     let _ = child.wait();
-    opened["sessionId"]
-        .as_str()
-        .unwrap_or_else(|| panic!("no session id: {opened}"))
-        .to_owned()
+    answer
 }
 
-/// A session a real OpenCode 2 opened on one account moves to another, as a switch of accounts moves it: exported from
-/// the first account's database and imported into the second's, where it is found.
-#[tokio::test]
-#[ignore = "runs a real OpenCode 2 (CODECONNECT_TEST_OPENCODE_2)"]
-async fn a_real_opencode_2_session_moves_to_another_account() {
-    let program = real("CODECONNECT_TEST_OPENCODE_2");
+/// A session a real OpenCode opened on one account moves to another, as a switch of accounts moves it, and OpenCode
+/// loads it there in the session's own project, as the switch's start does.
+async fn moves_to_another_account(program: &Path) {
     let temp = Temp::new();
+    let project = temp.0.join("project");
+    std::fs::create_dir_all(&project).unwrap();
     let root = temp.0.join("root");
     let account = || {
         let id = protocol::uid::new().unwrap();
@@ -286,28 +286,53 @@ async fn a_real_opencode_2_session_moves_to_another_account() {
             .unwrap()
     };
     let (from, to) = (account(), account());
-    let id = new_session(&program, &temp.0, from.folder());
+    let opened = acp(
+        program,
+        &temp.0,
+        from.folder(),
+        &project,
+        "session/new",
+        serde_json::json!({"cwd": project, "mcpServers": []}),
+    )
+    .expect("session/new");
+    let id = opened["sessionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no session id: {opened}"))
+        .to_owned();
     let moved = carry_transcript(
         Some(&from),
         Some(&to),
         Transcript {
             agent: &AgentKind::Acp(protocol::acp::AcpProvider::OpenCode),
             id: &id,
-            program: &program,
+            program,
+            cwd: &project,
         },
         &isolated(&temp.0),
     )
     .await;
     assert!(moved.is_ok(), "{moved:?}");
-    let found: bool = rusqlite::Connection::open(to.folder().join("opencode/opencode.db"))
-        .unwrap()
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM session_v2 WHERE id = ?1)",
-            [&id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(found, "{id} is not in the second account's database");
+    let loaded = acp(
+        program,
+        &temp.0,
+        to.folder(),
+        &project,
+        "session/load",
+        serde_json::json!({"sessionId": id, "cwd": project, "mcpServers": []}),
+    );
+    assert!(loaded.is_ok(), "{}: {loaded:?}", program.display());
+}
+
+#[tokio::test]
+#[ignore = "runs a real OpenCode 2 (CODECONNECT_TEST_OPENCODE_2)"]
+async fn a_real_opencode_2_session_moves_to_another_account() {
+    moves_to_another_account(&real("CODECONNECT_TEST_OPENCODE_2")).await;
+}
+
+#[tokio::test]
+#[ignore = "runs a real OpenCode 1 (CODECONNECT_TEST_OPENCODE_1)"]
+async fn a_real_opencode_1_session_moves_to_another_account() {
+    moves_to_another_account(&real("CODECONNECT_TEST_OPENCODE_1")).await;
 }
 
 /// The person's own OpenCode folders under `home` that exist.
