@@ -807,6 +807,61 @@ fn agy_usage_refuses_a_home_pointing_outside_the_slot() {
     assert!(agy_print_home(&folder).is_err());
 }
 
+/// A Grok Build 2 session lives in `agent-host/sessions/<id>/`, and another account's Grok Build 2 reopens it from its
+/// conversation and the record that names it (2.0.15): those two follow an account switch, its locks and the other
+/// sessions do not.
+#[tokio::test]
+async fn a_grok_build_2_session_follows_an_account_switch() {
+    let t = Login::new();
+    let kind = AgentKind::from_str_lossy("grok");
+    let slot = |name| {
+        let row = t.store.add_account("grok", name).unwrap();
+        AccountEnv::for_account(&t.dir, &row).unwrap().unwrap()
+    };
+    let from = slot("A");
+    let to = slot("B");
+    let id = "54ceaa3d-14d9-4316-882b-4996e9fbb172";
+    let dir = Path::new("agent-host/sessions").join(id);
+    let source = from.folder().join(&dir);
+    std::fs::create_dir_all(&source).unwrap();
+    for (name, body) in [
+        ("session.sqlite", "conversation"),
+        ("meta.json", "{}"),
+        ("usage.json.lock", ""),
+    ] {
+        std::fs::write(source.join(name), body).unwrap();
+    }
+    let other = from.folder().join("agent-host/sessions/other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("session.sqlite"), "other conversation").unwrap();
+    carry_transcript(
+        Some(&from),
+        Some(&to),
+        Transcript {
+            agent: &kind,
+            id,
+            program: &t.claude,
+            cwd: Path::new("/tmp"),
+        },
+        &t.env,
+    )
+    .await
+    .unwrap();
+    let carried = to.folder().join(&dir);
+    assert_eq!(
+        std::fs::read_to_string(carried.join("session.sqlite"))
+            .ok()
+            .as_deref(),
+        Some("conversation")
+    );
+    assert_eq!(
+        std::fs::read_to_string(carried.join("meta.json")).unwrap(),
+        "{}"
+    );
+    assert!(!carried.join("usage.json.lock").exists());
+    assert!(!to.folder().join("agent-host/sessions/other").exists());
+}
+
 #[tokio::test]
 async fn only_the_requested_conversation_follows_an_account_switch() {
     let t = Login::new();

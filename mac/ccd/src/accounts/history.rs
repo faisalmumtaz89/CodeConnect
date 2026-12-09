@@ -221,6 +221,17 @@ fn transcript_path(home: &Path, agent: &AgentKind, id: &str) -> std::io::Result<
             .map_err(io::Error::other)?;
         return Ok(exists.then_some(file));
     }
+    if agent.as_str() == "grok" {
+        // Grok Build 2 keeps a session in `agent-host/sessions/<id>/`, and reopens it from its conversation.
+        let folder = Path::new("agent-host/sessions").join(id);
+        if real_directory(&home.join("agent-host"))?
+            && real_directory(&home.join("agent-host/sessions"))?
+            && real_directory(&home.join(&folder))?
+            && !missing_file(&home.join(&folder).join("session.sqlite"))
+        {
+            return Ok(Some(folder));
+        }
+    }
     let (root, levels): (&str, &[usize]) = match agent.as_str() {
         "codex" => ("sessions", &[4, 2, 2]),
         "claude" | "qwen-code" => ("projects", &[0]),
@@ -309,7 +320,8 @@ fn copy_transcript(
         return carry_agy_session(from, to, id);
     }
     if agent.as_str() == "grok" {
-        // Grok keeps one directory per session. Only its recorded conversation files travel.
+        // Grok keeps one directory per session. Only its recorded conversation files travel: Grok Build 2's are its
+        // conversation and the record that names it.
         for name in [
             "events.jsonl",
             "summary.json",
@@ -317,6 +329,8 @@ fn copy_transcript(
             "system_prompt.txt",
             "title_refresh_idx",
             "chat_history.jsonl",
+            "session.sqlite",
+            "meta.json",
         ] {
             let file = path.join(name);
             if !missing_file(&from.join(&file)) {
