@@ -34,6 +34,7 @@ pub fn base_options(trust: Trust) -> StartOptions {
         fork_session: false,
         enable_file_checkpointing: false,
         model: None,
+        model_providers: Vec::new(),
         effort: None,
         permission_mode: None,
         additional_directories: Vec::new(),
