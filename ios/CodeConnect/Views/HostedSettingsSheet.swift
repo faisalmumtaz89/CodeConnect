@@ -5,9 +5,9 @@ import SwiftUI
 ///
 /// One full-dark sheet, as the Decision sheet: the title with the current choice under it, then Effort (for the
 /// model in use, one segmented row), Permission (the agent's own names, a mode that lets the agent work without
-/// asking in red, confirmed first), and Model: this session's agent's models, then every other agent's on this
-/// computer, each group under its agent's mark, its heading pinned while the list scrolls. Choosing another agent's
-/// model starts a new session: the Start sheet opens on this computer and folder with that agent and model, ready to
+/// asking in red, confirmed first), and Model: a search on top, a rail of the agents' marks on this computer down the
+/// left and the models of the agent chosen on it beside it (`HostedModelPicker`), this session's agent first. Choosing
+/// another agent's model starts a new session: the Start sheet opens on this computer and folder with that agent and model, ready to
 /// send (`onStartNew`). One outcome line — reached from `/model` and `/effort` too, because a run
 /// CodeConnect started offers all three as structured menus the daemon validates, not as typed
 /// commands. `SessionDetailView` sends every run's `/model` and `/effort` here.
@@ -47,22 +47,16 @@ struct HostedSettingsSheet: View {
     var body: some View {
         CCSheetChrome("This session", subtitle: current, onClose: { dismiss() }) {
             VStack(spacing: 0) {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: CC.space.md, pinnedViews: [.sectionHeaders]) {
-                        switch settings {
-                        case .hostedLive(let live):
-                            liveSections(live)
-                        case .hostedReadOnly(let modelFact):
-                            readOnly(modelFact)
-                        case .deferToOtherPath:
-                            // An agent these menus do not speak for: it says so.
-                            // Handled, not defaulted, so the picker is never drawn for such a run.
-                            unavailable
-                        }
-                    }
-                    .padding(CC.space.md)
+                switch settings {
+                case .hostedLive(let live):
+                    picker(live)
+                case .hostedReadOnly(let modelFact):
+                    scrolled { readOnly(modelFact) }
+                case .deferToOtherPath:
+                    // An agent these menus do not speak for: it says so.
+                    // Handled, not defaulted, so the picker is never drawn for such a run.
+                    scrolled { unavailable }
                 }
-                .scrollBounceBehavior(.basedOnSize)
                 outcomeBar
             }
             .ccConfirmation($confirmingMode) { mode in
@@ -81,8 +75,9 @@ struct HostedSettingsSheet: View {
 
     // MARK: Live
 
+    /// Effort, then Permission: everything the sheet sets but the model.
     @ViewBuilder
-    private func liveSections(_ live: HostedSettings) -> some View {
+    private func settingsSections(_ live: HostedSettings) -> some View {
         // The effort menu is the selected model's; with nothing selected there is none to draw.
         if !live.efforts.isEmpty {
             CCSectionHeader("Effort · for \(live.modelDisplay.isEmpty ? "this model" : live.modelDisplay)")
@@ -120,27 +115,6 @@ struct HostedSettingsSheet: View {
                     }
                     return await model.setMode(for: sessionKey, modeValue: entry.value)
                 }
-            }
-        }
-        CCSectionHeader("Model")
-        Section {
-            card {
-                ForEach(Array(live.models.enumerated()), id: \.element.value) { index, entry in
-                    choiceRow(
-                        title: entry.label, detail: entry.detail,
-                        isSelected: live.selectedModel?.value == entry.value,
-                        isLast: index == live.models.count - 1, disabled: live.inFlight
-                    ) { await model.setModel(for: sessionKey, modelValue: entry.value) }
-                }
-            }
-        } header: {
-            agentHeading(agent, note: "This session")
-        }
-        ForEach(otherAgents) { other in
-            Section {
-                otherModels(other)
-            } header: {
-                agentHeading(Self.kind(other), note: "Starts a new session")
             }
         }
     }
@@ -192,38 +166,44 @@ struct HostedSettingsSheet: View {
         .accessibilityAddTraits(.isHeader)
     }
 
-    // MARK: Other agents
+    // MARK: Model
 
     /// This computer, as a start sees it.
     private var startHere: StartContext { StartContext(model: model) }
 
-    /// Every agent a start here offers but this session's.
-    private var otherAgents: [StartAgent] { startHere.startAgents.filter { Self.kind($0) != agent } }
-
-    /// Another agent's models on this computer; choosing one opens the Start sheet with it, on this session's folder.
+    /// The model choice over every agent on this computer, this session's first: a model of this session's agent is set
+    /// here, another agent's opens the Start sheet with it, on this session's folder.
     @ViewBuilder
-    private func otherModels(_ other: StartAgent) -> some View {
-        switch startHere.models(other) {
-        case .checking:
-            card { note("Checking \(other.displayName) on \(startHere.machineName)") }
-        case .missing(let reason), .signedOut(let reason):
-            card { note(reason) }
-        case .choices(let choices):
-            card {
-                ForEach(Array(choices.enumerated()), id: \.offset) { index, choice in
-                    choiceRow(
-                        title: choice.label, detail: choice.detail, isSelected: false,
-                        isLast: index == choices.count - 1, disabled: folder == nil
-                    ) {
-                        guard let folder else { return nil }
-                        dismiss()
-                        onStartNew(StartSeed(
-                            context: startHere, project: startHere.project(at: folder), place: .folder,
-                            agent: other, model: choice.model, trustPath: nil))
-                        return nil
-                    }
-                }
+    private func picker(_ live: HostedSettings) -> some View {
+        if let home = StartAgent(rawValue: agent.rawValue) {
+            HostedModelPicker(
+                choices: live.models.map { StartModelChoice(running: home, model: $0) }
+                    + startHere.modelChoices.filter { $0.agent != home },
+                home: home
+            ) {
+                settingsSections(live)
+            } heading: { other in
+                agentHeading(Self.kind(other), note: other == home ? "This session" : "Starts a new session")
+            } row: { choice, isLast in
+                modelRow(live, choice, home: home, isLast: isLast)
             }
+        }
+    }
+
+    private func modelRow(_ live: HostedSettings, _ choice: StartModelChoice, home: StartAgent, isLast: Bool) -> some View {
+        let mine = choice.agent == home
+        return choiceRow(
+            title: choice.label, detail: choice.detail,
+            isSelected: mine && choice.model == live.selectedModel?.value,
+            isLast: isLast, disabled: mine ? live.inFlight : folder == nil
+        ) {
+            if mine, let value = choice.model { return await model.setModel(for: sessionKey, modelValue: value) }
+            guard let folder else { return nil }
+            dismiss()
+            onStartNew(StartSeed(
+                context: startHere, project: startHere.project(at: folder), place: .folder,
+                agent: choice.agent, model: choice.model, trustPath: nil))
+            return nil
         }
     }
 
@@ -234,11 +214,12 @@ struct HostedSettingsSheet: View {
         AgentKind(agent)
     }
 
-    private func note(_ text: String) -> some View {
-        Text(text).ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-            .padding(.horizontal, 14)
+    private func scrolled<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: CC.space.md) { content() }
+                .padding(CC.space.md)
+        }
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     private func card<Content: View>(@ViewBuilder _ content: @escaping () -> Content) -> some View {
