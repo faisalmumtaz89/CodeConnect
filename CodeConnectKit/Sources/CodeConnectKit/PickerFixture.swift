@@ -617,4 +617,20 @@
                 + "\"captured_at\":\"2026-12-09T09:14:02.104Z\",\"unified\":\(Fixtures.quoted(diffText))}"
         }
     }
+
+    /// A model's effort levels as the picker fixture's wire carries them, for the Start menu's effort prototypes: the
+    /// real start wire leaves efforts out, and a run's menus carry them.
+    public enum PickerEfforts {
+        public static func levels(agent: StartAgent, model: String?) -> [(value: String, label: String)] {
+            guard let model,
+                let agents = try? JSONSerialization.jsonObject(with: Data(PickerFixture.agentsJSON.utf8)) as? [[String: Any]],
+                let entry = agents.first(where: { $0["agent"] as? String == agent.rawValue }),
+                let models = entry["models"] as? [[String: Any]],
+                let found = models.first(where: { $0["value"] as? String == model }),
+                let efforts = found["efforts"] as? [String]
+            else { return [] }
+            return efforts.map { ($0, EffortConfirmation.label(for: $0)) }
+        }
+    }
 #endif
+

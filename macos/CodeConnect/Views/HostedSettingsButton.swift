@@ -40,6 +40,10 @@ struct HostedSettingsButton: View {
     @State private var leading: [SettingsPanel: CGFloat] = [:]
     private nonisolated static let space = "hosted.controls"
     @Environment(\.startsNewSession) private var startsNewSession
+    #if DEBUG
+        /// The effort a prototype's control last chose, which the run's own fact catches up with.
+        @State private var pendingEffort: String?
+    #endif
 
     /// The run's agent as a start names it, and this computer as a start sees it.
     private var runAgent: StartAgent? { StartAgent(rawValue: agent.rawValue) }
@@ -189,13 +193,41 @@ struct HostedSettingsButton: View {
                 },
                 width: placed(.model).width, most: Theme.size(360), choose: pickModel, close: { open = nil }
             ) { first in
-                if !settings.efforts.isEmpty {
-                    divider
-                    header(settings.selectedEffort == nil || settings.effortIsDefault ? "Effort · Default" : "Effort")
-                    efforts(from: first)
-                }
+                effortFooter(first)
             }
             .disabled(settings.inFlight)
+        }
+    }
+
+    /// Under the model list, the selected model's efforts: today's row of segments, or with `-CC_EFFORT_OPTION` a
+    /// prototype (`EffortControl`), which keeps the panel open as a level is chosen.
+    @ViewBuilder
+    private func effortFooter(_ first: Int) -> some View {
+        #if DEBUG
+            if EffortOption.current != 0 {
+                EffortControl(
+                    levels: settings.efforts.map { EffortLevel(value: $0.value, label: $0.label) },
+                    chosen: pendingEffort ?? settings.selectedEffort?.value,
+                    isDefault: pendingEffort == nil && (settings.selectedEffort == nil || settings.effortIsDefault),
+                    firstRow: first
+                ) { value in
+                    pendingEffort = value
+                    Task { _ = await model.setEffort(for: key, effortValue: value) }
+                }
+            } else {
+                todaysEfforts(first)
+            }
+        #else
+            todaysEfforts(first)
+        #endif
+    }
+
+    @ViewBuilder
+    private func todaysEfforts(_ first: Int) -> some View {
+        if !settings.efforts.isEmpty {
+            divider
+            header(settings.selectedEffort == nil || settings.effortIsDefault ? "Effort · Default" : "Effort")
+            efforts(from: first)
         }
     }
 

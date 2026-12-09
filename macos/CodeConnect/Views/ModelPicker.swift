@@ -14,6 +14,10 @@ struct ModelButton: View {
     @Environment(\.startBox) private var startBox
     /// The button, in `StartForm.space`.
     @State private var chip: CGRect = .zero
+    #if DEBUG
+        /// The effort the menu's prototype last chose, for the model the form holds.
+        @State private var effort: String? = EffortOption.seed
+    #endif
     /// The menu, the picker's width or the box's, its trailing edge on the button's and inside the box.
     private var placed: (x: CGFloat, width: CGFloat) {
         let widest = ModelPickerMetrics.width
@@ -62,13 +66,31 @@ struct ModelButton: View {
             id: { "start.model.\($0.agent.rawValue).\($0.isDefault ? "default" : $0.model ?? "default")" },
             width: placed.width,
             // Its top 8 pt inside the pane (before the button is measured, its tallest).
-            most: chip.minY > 0 ? min(Theme.size(360), chip.minY - Theme.panelGap - PanelPlace.margin) : Theme.size(360)
-        ) { choice in
-            choose(choice)
-            open = false
-        } close: {
-            open = false
+            most: chip.minY > 0 ? min(Theme.size(360), chip.minY - Theme.panelGap - PanelPlace.margin) : Theme.size(360),
+            choose: { choice in
+                choose(choice)
+                open = false
+            },
+            close: { open = false }
+        ) { first in
+            effortFooter(first)
         }
+    }
+
+    /// Nothing under the list; with `-CC_EFFORT_OPTION` an effort prototype for the model chosen, which the Start form
+    /// has no effort to send for, so its level is this menu's own.
+    @ViewBuilder
+    private func effortFooter(_ first: Int) -> some View {
+        #if DEBUG
+            if EffortOption.current != 0, let pick {
+                let levels = PickerEfforts.levels(agent: pick.agent, model: pick.model)
+                    .map { EffortLevel(value: $0.value, label: $0.label) }
+                EffortControl(
+                    levels: levels, chosen: effort ?? levels.first { $0.value == "high" }?.value ?? levels.first?.value,
+                    isDefault: effort == nil, firstRow: first
+                ) { effort = $0 }
+            }
+        #endif
     }
 }
 

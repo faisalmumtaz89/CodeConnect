@@ -215,10 +215,14 @@ struct StartForm: View {
                 computerMenuOpen = true
             }
             .task {
-                // `-CC_START_AGENT <agent>`: the form's model is that agent's first, once the computer lists it.
+                // `-CC_START_AGENT <agent>`: the form's model is that agent's first, once the computer lists it; with
+                // `-CC_START_MODEL <value>`, the one of that value.
                 guard let agent = UserDefaults.standard.string(forKey: "CC_START_AGENT").flatMap(StartAgent.init) else { return }
+                let value = UserDefaults.standard.string(forKey: "CC_START_MODEL")
                 for _ in 0..<40 {
-                    if let context, let first = context.modelChoices.first(where: { $0.agent == agent }) {
+                    if let context,
+                        let first = context.modelChoices.first(where: { $0.agent == agent && (value == nil || $0.model == value) })
+                    {
                         draft.edit(on: context.id) { $0.model = first }
                         return
                     }
