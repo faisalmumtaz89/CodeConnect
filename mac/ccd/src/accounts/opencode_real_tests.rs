@@ -212,41 +212,70 @@ fn a_real_opencode_2_sign_in_is_the_one_chosen() {
     );
 }
 
-/// A real OpenCode's answer over ACP, on the account folder `slot` in the project folder `project`, to `method` with
-/// `params` once it is initialized: its result, or its error.
-fn acp(
-    program: &Path,
-    home: &Path,
-    slot: &Path,
-    project: &Path,
-    method: &str,
-    params: serde_json::Value,
-) -> Result<serde_json::Value, serde_json::Value> {
-    let mut child = command(program, home, slot)
-        .arg("acp")
-        .current_dir(project)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let output = child.stdout.take().unwrap();
-    let (send, lines) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(output).lines().map_while(Result::ok) {
-            if send.send(line).is_err() {
-                break;
+/// A real OpenCode run over ACP (`opencode acp`), on the account folder `slot` in the project folder `project`,
+/// initialized; ended when dropped, a test that fails included.
+struct Acp {
+    child: std::process::Child,
+    input: std::process::ChildStdin,
+    lines: std::sync::mpsc::Receiver<String>,
+    next: u64,
+}
+
+impl Acp {
+    fn start(program: &Path, home: &Path, slot: &Path, project: &Path) -> Acp {
+        let mut child = command(program, home, slot)
+            .arg("acp")
+            .current_dir(project)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = child.stdout.take().unwrap();
+        let (send, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                if send.send(line).is_err() {
+                    break;
+                }
             }
-        }
-    });
-    let deadline = Instant::now() + Duration::from_secs(90);
-    let mut call = |id: u64, method: &str, params: serde_json::Value| {
+        });
+        let mut acp = Acp {
+            child,
+            input,
+            lines,
+            next: 1,
+        };
+        acp.call(
+            "initialize",
+            serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}}),
+        )
+        .expect("initialize");
+        acp
+    }
+
+    /// Asks `method` with `params`, not waiting for the answer: its id.
+    fn send(&mut self, method: &str, params: serde_json::Value) -> u64 {
+        let id = self.next;
+        self.next += 1;
         let call =
             serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        writeln!(input, "{call}").unwrap();
+        writeln!(self.input, "{call}").unwrap();
+        id
+    }
+
+    /// Its answer to `method` with `params`, within 90 s: its result, or its error.
+    fn call(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, serde_json::Value> {
+        let id = self.send(method, params);
+        let deadline = Instant::now() + Duration::from_secs(90);
         loop {
-            let line = lines
+            let line = self
+                .lines
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .unwrap_or_else(|_| panic!("OpenCode did not answer {method}"));
             let Ok(reply) = serde_json::from_str::<serde_json::Value>(&line) else {
@@ -259,17 +288,27 @@ fn acp(
                 };
             }
         }
-    };
-    call(
-        1,
-        "initialize",
-        serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}}),
-    )
-    .expect("initialize");
-    let answer = call(2, method, params);
-    let _ = child.kill();
-    let _ = child.wait();
-    answer
+    }
+}
+
+impl Drop for Acp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A real OpenCode's answer over ACP, on the account folder `slot` in the project folder `project`, to `method` with
+/// `params`: its result, or its error.
+fn acp(
+    program: &Path,
+    home: &Path,
+    slot: &Path,
+    project: &Path,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, serde_json::Value> {
+    Acp::start(program, home, slot, project).call(method, params)
 }
 
 /// A session a real OpenCode opened on one account moves to another, as a switch of accounts moves it, and OpenCode
@@ -333,6 +372,107 @@ async fn a_real_opencode_2_session_moves_to_another_account() {
 #[ignore = "runs a real OpenCode 1 (CODECONNECT_TEST_OPENCODE_1)"]
 async fn a_real_opencode_1_session_moves_to_another_account() {
     moves_to_another_account(&real("CODECONNECT_TEST_OPENCODE_1")).await;
+}
+
+/// A session a real OpenCode moved from one account to another, given a turn there, and moved back keeps that turn:
+/// the account it ran on before ends with the newest copy, not its own older one. `export` is the program's own export
+/// command. The turn is the person's words alone: OpenCode keeps them before it asks any model, and none needs to
+/// answer.
+async fn moves_back_with_its_newest_turn(program: &Path, export: &[&str]) {
+    let temp = Temp::new();
+    let project = temp.0.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let root = temp.0.join("root");
+    let account = || {
+        let id = protocol::uid::new().unwrap();
+        AccountEnv::for_slot(&root, "opencode", &id, &id)
+            .unwrap()
+            .unwrap()
+    };
+    let (first, second) = (account(), account());
+    let opened = acp(
+        program,
+        &temp.0,
+        first.folder(),
+        &project,
+        "session/new",
+        serde_json::json!({"cwd": project, "mcpServers": []}),
+    )
+    .expect("session/new");
+    let id = opened["sessionId"].as_str().unwrap().to_owned();
+    let carry = |from: &AccountEnv, to: &AccountEnv| {
+        let (from, to, id, project) = (from.clone(), to.clone(), id.clone(), project.clone());
+        let environment = isolated(&temp.0);
+        async move {
+            carry_transcript(
+                Some(&from),
+                Some(&to),
+                Transcript {
+                    agent: &AgentKind::Acp(protocol::acp::AcpProvider::OpenCode),
+                    id: &id,
+                    program,
+                    cwd: &project,
+                },
+                &environment,
+            )
+            .await
+        }
+    };
+    let there = carry(&first, &second).await;
+    assert!(there.is_ok(), "{there:?}");
+    let words = format!(
+        "the turn on the second account {}",
+        protocol::uid::new().unwrap()
+    );
+    let mut args = export.to_vec();
+    args.push(&id);
+    let mut turn = Acp::start(program, &temp.0, second.folder(), &project);
+    let loaded = turn.call(
+        "session/load",
+        serde_json::json!({"sessionId": id, "cwd": project, "mcpServers": []}),
+    );
+    assert!(loaded.is_ok(), "{loaded:?}");
+    turn.send(
+        "session/prompt",
+        serde_json::json!({"sessionId": id, "prompt": [{"type": "text", "text": words}]}),
+    );
+    // The turn's words are kept before any model is asked: the second account's own export shows them.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !String::from_utf8_lossy(&run(program, &temp.0, second.folder(), &args).stdout)
+        .contains(&words)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the second account never kept the turn"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    drop(turn);
+    let back = carry(&second, &first).await;
+    assert!(back.is_ok(), "{back:?}");
+    let exported = run(program, &temp.0, first.folder(), &args);
+    assert!(
+        String::from_utf8_lossy(&exported.stdout).contains(&words),
+        "{}: the first account's copy has no turn from the second: {}",
+        program.display(),
+        String::from_utf8_lossy(&exported.stderr)
+    );
+}
+
+#[tokio::test]
+#[ignore = "runs a real OpenCode 2 (CODECONNECT_TEST_OPENCODE_2)"]
+async fn a_real_opencode_2_session_moved_back_keeps_its_newest_turn() {
+    moves_back_with_its_newest_turn(
+        &real("CODECONNECT_TEST_OPENCODE_2"),
+        &["session", "export", "--standalone"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "runs a real OpenCode 1 (CODECONNECT_TEST_OPENCODE_1)"]
+async fn a_real_opencode_1_session_moved_back_keeps_its_newest_turn() {
+    moves_back_with_its_newest_turn(&real("CODECONNECT_TEST_OPENCODE_1"), &["export"]).await;
 }
 
 /// The person's own OpenCode folders under `home` that exist.
