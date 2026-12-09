@@ -6,8 +6,8 @@
 //!   * Auth selection (`select_auth_method`): prefers `xai.api_key` when `XAI_API_KEY` is non-empty
 //!     and advertised, then `cached_token` if advertised, else `None` (never triggers interactive
 //!     `grok.com` browser OAuth during daemon startup).
-//!   * Model discovery: session-free `initialize` (`_meta.modelState`) with automatic fallback to
-//!     `x.ai/models/list` when `initialize` carries no model list.
+//!   * Model discovery: session-free `_x.ai/models/list` after `initialize`, whose `_meta.modelState`
+//!     stands when the list names none (Grok Build 2's `initialize` lists Auto alone).
 //!   * Custom RPCs (with optional leading `_` prefix):
 //!       - `[_]x.ai/ask_user_question`: multi-question card with `allowOther: true`, mapping
 //!         free-text notes into `annotations[question] = { notes }` and omitting skipped questions.
@@ -106,9 +106,11 @@ pub const SPEC: AcpSpec = AcpSpec {
         ..AcpCapabilities::DEFAULT
     },
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
-    // `initialize` already lists the models in `_meta.modelState`; no session is opened.
+    // `_x.ai/models/list` lists every model with no session: Grok Build 2's `initialize` lists Auto alone, 1.x's
+    // the same models.
     model_discovery: ModelDiscoverySpec::Acp {
         args: &["agent", "--no-leader", "stdio"],
+        list_method: Some("_x.ai/models/list"),
         open_session: false,
         residue: &[],
     },

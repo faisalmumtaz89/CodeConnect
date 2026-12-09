@@ -278,12 +278,13 @@ pub enum ModelDiscoverySpec {
         name: &'static str,
         parse: fn(&serde_json::Value) -> Vec<AgentModel>,
     },
-    /// The provider started in ACP mode with `args`: `initialize`, then, when `open_session`, one `session/new`
-    /// closed at once. The models are read from its answers as a live session's are. The session leaves a trace in
-    /// the account's home that the probe removes: each of `residue`, a path under it with `{session}` for the
-    /// session's id.
+    /// The provider started in ACP mode with `args`: `initialize`, then `list_method`, a method of its own that lists
+    /// the models with no session, or, when `open_session`, one `session/new` closed at once. The models are read
+    /// from its answers as a live session's are. The session leaves a trace in the account's home that the probe
+    /// removes: each of `residue`, a path under it with `{session}` for the session's id.
     Acp {
         args: &'static [&'static str],
+        list_method: Option<&'static str>,
         open_session: bool,
         residue: &'static [&'static str],
     },
