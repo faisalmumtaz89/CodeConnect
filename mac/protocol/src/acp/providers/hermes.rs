@@ -59,6 +59,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     // database, which its own session list does not show (measured on 0.23.6).
     model_discovery: ModelDiscoverySpec::Acp {
         args: &["acp"],
+        list_method: None,
         open_session: true,
         residue: &[],
     },

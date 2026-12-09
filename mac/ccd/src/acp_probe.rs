@@ -386,22 +386,7 @@ async fn discovered_models(
             Some(major) => cli_models(spec, environment, path, account, &args(major), parse).await,
             None => Vec::new(),
         },
-        ModelDiscoverySpec::Acp {
-            args,
-            open_session,
-            residue,
-        } => {
-            acp_models(
-                spec,
-                environment,
-                path,
-                account,
-                args,
-                open_session,
-                residue,
-            )
-            .await
-        }
+        ModelDiscoverySpec::Acp { .. } => acp_models(spec, environment, path, account).await,
         ModelDiscoverySpec::LiveSessionOnly
         | ModelDiscoverySpec::AntigravityOffer
         | ModelDiscoverySpec::File { .. } => Vec::new(),
@@ -484,17 +469,23 @@ pub(crate) async fn authenticated(
     replies
 }
 
-/// The models the provider offers over ACP on `account`: from `initialize` and, with `open_session`, from one
-/// `session/new` closed at once, read as a live session's are ([`AcpHooks::extract_menus`]).
+/// The models the provider offers over ACP on `account`: from `initialize` and from its `list_method`, or, with
+/// `open_session`, from one `session/new` closed at once, read as a live session's are ([`AcpHooks::extract_menus`]).
 async fn acp_models(
     spec: &AcpSpec,
     environment: &HashMap<OsString, OsString>,
     path: &Path,
     account: &crate::accounts::AccountEnv,
-    args: &[&str],
-    open_session: bool,
-    residue: &[&str],
 ) -> Vec<AgentModel> {
+    let ModelDiscoverySpec::Acp {
+        args,
+        list_method,
+        open_session,
+        residue,
+    } = spec.model_discovery
+    else {
+        return Vec::new();
+    };
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
     let command = scrubbed_agent_command(spec, environment, Some(account), path, &args, &[], None);
     let Some(mut child) = AcpChild::start(command, environment) else {
@@ -509,7 +500,12 @@ async fn acp_models(
             )
             .await?;
         let mut opened = serde_json::Value::Null;
-        if open_session {
+        if let Some(method) = list_method {
+            let reply = child.call(method, serde_json::json!({})).await;
+            opened = reply
+                .map(|reply| reply["result"].clone())
+                .unwrap_or_default();
+        } else if open_session {
             let reply = child
                 .call(
                     "session/new",
@@ -1344,9 +1340,9 @@ echo "test-acp v1.2.5"
         assert!(lines_of(&program, "args").is_empty(), "Qwen was started");
     }
 
-    /// Grok lists its models in `initialize`, so no session is opened.
+    /// Grok 1 lists its models in `initialize`, which stand when its model list names none, and no session is opened.
     #[tokio::test]
-    async fn grok_lists_its_models_from_initialize_alone() {
+    async fn grok_lists_its_models_with_no_session() {
         let tmp = TestDir::new("grok-models");
         let env = test_env(tmp.path());
         let program = provider_stand_in(
@@ -1367,7 +1363,48 @@ echo "test-acp v1.2.5"
         .await;
         assert_eq!(models, [("grok-4.7".into(), "Grok 4.7".into())]);
         assert_eq!(lines_of(&program, "args"), ["agent --no-leader stdio"]);
-        assert_eq!(lines_of(&program, "calls"), ["initialize"]);
+        assert_eq!(
+            lines_of(&program, "calls"),
+            ["initialize", "_x.ai/models/list"]
+        );
+    }
+
+    /// Grok Build 2 lists only Auto in `initialize`; `_x.ai/models/list` lists every model it serves, and no session
+    /// is opened (2.0.15: Auto and 55 more).
+    #[tokio::test]
+    async fn grok_build_2_lists_its_models_from_its_model_list() {
+        let tmp = TestDir::new("grok-2-models");
+        let env = test_env(tmp.path());
+        let program = provider_stand_in(
+            tmp.path(),
+            "grok",
+            "grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]",
+            "{'initialize': {'protocolVersion': 1, '_meta': {'modelState': {'availableModels': [\
+             {'modelId': 'default', 'name': 'Auto'}]}}}, '_x.ai/models/list': {'result': {'currentModelId': \
+             'grok-4.7', 'availableModels': [{'modelId': 'default', 'name': 'Auto'}, {'modelId': 'grok-4.7', \
+             'name': 'Grok 4.7'}, {'modelId': 'claude-opus-5-5', 'name': 'Claude Opus 5.5'}]}}}",
+            "",
+        );
+        let models = offered(
+            AcpProvider::Grok,
+            &program,
+            &env,
+            tmp.path(),
+            &KnownAgents::default(),
+        )
+        .await;
+        assert_eq!(
+            models,
+            [
+                ("default".into(), "Auto".into()),
+                ("grok-4.7".into(), "Grok 4.7".into()),
+                ("claude-opus-5-5".into(), "Claude Opus 5.5".into())
+            ]
+        );
+        assert_eq!(
+            lines_of(&program, "calls"),
+            ["initialize", "_x.ai/models/list"]
+        );
     }
 
     /// OpenCode and Oh My Pi print their models by a command of their own: no ACP session is opened, which each

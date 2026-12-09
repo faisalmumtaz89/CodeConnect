@@ -49,6 +49,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     // leaves its folder under `session-state`, which the probe removes.
     model_discovery: ModelDiscoverySpec::Acp {
         args: &["--acp"],
+        list_method: None,
         open_session: true,
         residue: &[
             "session-state/{session}",
