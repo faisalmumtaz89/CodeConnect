@@ -143,10 +143,12 @@ pub(crate) fn check_trust(spec: &AcpSpec, trust: Trust) -> Result<(), (StartFail
 /// consulting and populating [`KnownAgents`]'s `(path, size, mtime)`-keyed parsed-version cache when
 /// given, so starts and availability probes avoid spawning login shells for unchanged binaries.
 /// Returns the version read, or `Ok(None)` at once (no spawn) when `spec.min_versions` is empty. Transient
-/// unread/timeout failures are never cached.
+/// unread/timeout failures are never cached. On `account` the CLI runs in the account's home, as each of its runs
+/// does: Hermes, asked outside one, runs on the person's own `~/.hermes` and installs its default plugins there.
 pub(crate) async fn version_check_cached(
     spec: &AcpSpec,
     known: Option<&KnownAgents>,
+    account: Option<&crate::accounts::AccountEnv>,
     environment: &HashMap<OsString, OsString>,
     path: &Path,
 ) -> Result<Option<ParsedVersion>, (StartFailure, String)> {
@@ -159,12 +161,12 @@ pub(crate) async fn version_check_cached(
         if let Some(cached) = k.cached_version(&agent, fp) {
             cached
         } else {
-            let fresh = read_cli_version(spec, environment, path).await?;
+            let fresh = read_cli_version(spec, account, environment, path).await?;
             k.keep_version(&agent, fp, fresh.clone());
             fresh
         }
     } else {
-        read_cli_version(spec, environment, path).await?
+        read_cli_version(spec, account, environment, path).await?
     };
 
     if let Some(floor) = minimum_floor_for(parsed.number, spec.min_versions) {
@@ -199,6 +201,7 @@ pub(crate) async fn version_check_cached(
 
 async fn read_cli_version(
     spec: &AcpSpec,
+    account: Option<&crate::accounts::AccountEnv>,
     environment: &HashMap<OsString, OsString>,
     path: &Path,
 ) -> Result<ParsedVersion, (StartFailure, String)> {
@@ -238,7 +241,7 @@ async fn read_cli_version(
     let mut command = scrubbed_agent_command(
         spec,
         environment,
-        None,
+        account,
         path,
         &extra,
         &folders,
@@ -267,6 +270,7 @@ async fn read_cli_version(
 pub(crate) async fn preflight_binary_and_version(
     provider: AcpProvider,
     known: &KnownAgents,
+    account: Option<&crate::accounts::AccountEnv>,
     environment: &HashMap<OsString, OsString>,
     configured: Option<&str>,
 ) -> Result<PathBuf, (StartFailure, String)> {
@@ -275,7 +279,7 @@ pub(crate) async fn preflight_binary_and_version(
     let path = binary_path(spec, environment, configured)
         .await
         .ok_or_else(|| missing(&agent))?;
-    version_check_cached(spec, Some(known), environment, &path).await?;
+    version_check_cached(spec, Some(known), account, environment, &path).await?;
     Ok(path)
 }
 
@@ -283,6 +287,7 @@ pub(crate) async fn preflight_binary_and_version(
 pub(crate) async fn preflight(
     provider: AcpProvider,
     known: &KnownAgents,
+    account: Option<&crate::accounts::AccountEnv>,
     environment: &HashMap<OsString, OsString>,
     configured: Option<&str>,
     trust: Trust,
@@ -291,7 +296,7 @@ pub(crate) async fn preflight(
     if let Err((reason, detail)) = check_trust(spec, trust) {
         return Err(StartSessionResult::Failed { reason, detail });
     }
-    preflight_binary_and_version(provider, known, environment, configured)
+    preflight_binary_and_version(provider, known, account, environment, configured)
         .await
         .map_err(|(reason, detail)| StartSessionResult::Failed { reason, detail })
 }
@@ -322,7 +327,7 @@ pub(crate) async fn probe_availability(
     let Some(path) = binary_path_in(spec, environment, configured, login_path, launcher) else {
         return unavailable(missing(&agent).1);
     };
-    let version = match version_check_cached(spec, Some(known), environment, &path).await {
+    let version = match version_check_cached(spec, Some(known), account, environment, &path).await {
         Ok(version) => version,
         Err((_, detail)) => return unavailable(detail),
     };
@@ -949,7 +954,7 @@ mod tests {
             "grok-old",
             "echo 'grok 1.0.41 (4220f3b224a6)'\n",
         );
-        let err = version_check_cached(spec, None, &env, &old)
+        let err = version_check_cached(spec, None, None, &env, &old)
             .await
             .unwrap_err();
         assert!(err.1.contains("older than 1.0.42"), "{}", err.1);
@@ -958,10 +963,48 @@ mod tests {
             "grok-current",
             "echo 'grok 1.0.98 (11c359439e88)'\n",
         );
-        let ok = version_check_cached(spec, None, &env, &current)
+        let ok = version_check_cached(spec, None, None, &env, &current)
             .await
             .unwrap();
         assert_eq!(ok.map(|v| v.raw).as_deref(), Some("1.0.98"));
+    }
+
+    /// Hermes asked its version writes to its home, its default plugins among it (0.23.6): on an account, that is the
+    /// account's folder, never the person's own `~/.hermes`.
+    #[tokio::test]
+    async fn hermes_is_asked_its_version_in_the_accounts_home() {
+        let tmp = TestDir::new("hermes-version-home");
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let env = test_env(&home);
+        let account = crate::accounts::AccountEnv::for_slot(
+            &tmp.path().join("root"),
+            "hermes",
+            "account",
+            &protocol::uid::new().unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        let hermes = make_executable(
+            tmp.path(),
+            "hermes",
+            "mkdir -p \"${HERMES_HOME:-$HOME/.hermes}/plugins\"\necho 'Hermes Agent v0.23.6'\n",
+        );
+        let version = version_check_cached(
+            AcpProvider::Hermes.spec(),
+            None,
+            Some(&account),
+            &env,
+            &hermes,
+        )
+        .await
+        .unwrap();
+        assert_eq!(version.map(|v| v.raw).as_deref(), Some("0.23.6"));
+        assert!(
+            !home.join(".hermes").exists(),
+            "the person's own home was used"
+        );
+        assert!(account.folder().join("plugins").is_dir());
     }
 
     /// Grok Build 2 runs Cursor's harness, whose hooks are documented to deny or allow, never to ask: CodeConnect's
@@ -978,7 +1021,7 @@ mod tests {
             "grok-unified",
             "echo 'grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]'\n",
         );
-        let err = version_check_cached(spec, None, &env, &unified)
+        let err = version_check_cached(spec, None, None, &env, &unified)
             .await
             .unwrap_err();
         assert!(
@@ -993,7 +1036,7 @@ mod tests {
             "grok-legacy",
             "echo 'grok 1.0.106 (f5c6f2a85b5a)'\n",
         );
-        let ok = version_check_cached(spec, None, &env, &legacy)
+        let ok = version_check_cached(spec, None, None, &env, &legacy)
             .await
             .unwrap();
         assert_eq!(ok.map(|v| v.raw).as_deref(), Some("1.0.106"));
@@ -1008,12 +1051,12 @@ mod tests {
         let env = test_env(&home);
         let spec = AcpProvider::Omp.spec();
         let old = make_executable(tmp.path(), "omp-old", "echo omp/19.4.0\n");
-        let err = version_check_cached(spec, None, &env, &old)
+        let err = version_check_cached(spec, None, None, &env, &old)
             .await
             .unwrap_err();
         assert!(err.1.contains("older than 19.4.1"), "{}", err.1);
         let current = make_executable(tmp.path(), "omp-current", "echo omp/19.4.1\n");
-        let ok = version_check_cached(spec, None, &env, &current)
+        let ok = version_check_cached(spec, None, None, &env, &current)
             .await
             .unwrap();
         assert_eq!(ok.map(|v| v.raw).as_deref(), Some("19.4.1"));
@@ -1058,12 +1101,12 @@ echo "test-acp v1.2.5"
             ),
         );
         let known = KnownAgents::default();
-        let ver = version_check_cached(&spec, Some(&known), &env, &good)
+        let ver = version_check_cached(&spec, Some(&known), None, &env, &good)
             .await
             .unwrap();
         assert_eq!(ver.map(|v| v.raw).as_deref(), Some("1.2.5"));
         // Second cached check must not spawn `good-bin` again.
-        let ver2 = version_check_cached(&spec, Some(&known), &env, &good)
+        let ver2 = version_check_cached(&spec, Some(&known), None, &env, &good)
             .await
             .unwrap();
         assert_eq!(ver2.map(|v| v.raw).as_deref(), Some("1.2.5"));
@@ -1078,7 +1121,7 @@ echo "test-acp v1.2.5"
 
         // Broken 2.0.13 fails the 2.x release-line floor (2.0.14) even though > 1.2.0.
         let bad_v2 = make_executable(tmp.path(), "bad-v2", "echo 'test-acp 2.0.13'");
-        let err = version_check_cached(&spec, None, &env, &bad_v2)
+        let err = version_check_cached(&spec, None, None, &env, &bad_v2)
             .await
             .unwrap_err();
         assert_eq!(err.0, StartFailure::LaunchFailed);
@@ -1086,7 +1129,7 @@ echo "test-acp v1.2.5"
 
         // Pre-release at floor fails closed.
         let pre = make_executable(tmp.path(), "pre-bin", "echo 'test-acp 1.2.0-rc.1'");
-        let err = version_check_cached(&spec, None, &env, &pre)
+        let err = version_check_cached(&spec, None, None, &env, &pre)
             .await
             .unwrap_err();
         assert_eq!(err.0, StartFailure::LaunchFailed);
@@ -1094,7 +1137,7 @@ echo "test-acp v1.2.5"
 
         // Broken CLI printing no version fails closed even though `.profile` printed `v22.11.0`.
         let broken = make_executable(tmp.path(), "broken-bin", "echo 'hello world'");
-        let err = version_check_cached(&spec, None, &env, &broken)
+        let err = version_check_cached(&spec, None, None, &env, &broken)
             .await
             .unwrap_err();
         assert_eq!(err.0, StartFailure::LaunchFailed);
@@ -1108,7 +1151,7 @@ echo "test-acp v1.2.5"
             "dd if=/dev/zero bs=65536 count=8 2>/dev/null | tr '\\0' 'A'; sleep 30",
         );
         let started = std::time::Instant::now();
-        let err = version_check_cached(&spec, None, &env, &flood)
+        let err = version_check_cached(&spec, None, None, &env, &flood)
             .await
             .unwrap_err();
         assert_eq!(err.0, StartFailure::LaunchFailed);
@@ -1122,7 +1165,7 @@ echo "test-acp v1.2.5"
         spec.min_versions = &[];
         let never_run = make_executable(tmp.path(), "never-run", "exit 99");
         assert_eq!(
-            version_check_cached(&spec, None, &env, &never_run)
+            version_check_cached(&spec, None, None, &env, &never_run)
                 .await
                 .unwrap(),
             None

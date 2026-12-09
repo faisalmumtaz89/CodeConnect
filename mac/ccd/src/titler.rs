@@ -424,6 +424,7 @@ async fn own_agent(
             let version = crate::acp_probe::version_check_cached(
                 provider.spec(),
                 Some(known),
+                account,
                 environment,
                 &path,
             )

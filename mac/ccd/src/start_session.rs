@@ -1489,6 +1489,7 @@ async fn hosted_start(
             match crate::acp_probe::preflight(
                 provider,
                 &daemon.agents,
+                account,
                 environment,
                 configured_bin,
                 trust,

@@ -365,6 +365,7 @@ async fn verify_login(
         let version = crate::acp_probe::version_check_cached(
             protocol::acp::AcpProvider::OpenCode.spec(),
             None,
+            None,
             env,
             program,
         )
