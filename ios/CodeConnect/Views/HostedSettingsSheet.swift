@@ -158,9 +158,8 @@ struct HostedSettingsSheet: View {
             Spacer(minLength: CC.space.sm)
             Text(note).ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary)
         }
-        .padding(.top, CC.space.sm)
-        .padding(.bottom, CC.space.xs)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // As tall as a mark of the picker's rail, which stands beside the first heading, so its plate and the band match.
+        .frame(maxWidth: .infinity, minHeight: CC.size.hitTarget, alignment: .leading)
         .background(CC.color.bg)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
