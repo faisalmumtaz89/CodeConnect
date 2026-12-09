@@ -46,6 +46,13 @@ final class ModelFilterTests: XCTestCase {
             StartModelChoice(agent: .codex, model: "own-1", label: "Own One", detail: "Its own"))
     }
 
+    func testTheFixtureComputerHasTwoAgentsSignedOutWhichAPickerOmits() {
+        let signedOut = PickerFixture.agents.filter { $0.signedIn == false }.map(\.agent)
+        XCTAssertEqual(signedOut, [.grok, .qwenCode])
+        XCTAssertTrue(PickerFixture.agents.filter { $0.signedIn != false }.allSatisfy { $0.available })
+        XCTAssertEqual(PickerFixture.agents.count, 9)
+    }
+
     func testPickerFleetGivesEachRunItsAgentsMenus() throws {
         let frames = PickerFixture.frames(now: Date())
         guard case .sessions(let runs)? = frames.dropFirst().first else { return XCTFail("no sessions frame") }

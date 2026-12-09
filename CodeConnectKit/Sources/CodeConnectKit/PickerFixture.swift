@@ -6,10 +6,11 @@
     ///
     /// `-CC_START_AGENTS_WIRE picker` answers `list_projects` with `agentsJSON`; `-CC_FIXTURE picker` replays `frames`.
     enum PickerFixture {
-        /// The nine agents of one computer, each available and signed in, with the models its active account offered
-        /// its newest recorded session (CodeConnect 0.19.62, 2026-12-09), in the agent's own order and words: 172 in
-        /// all. Each model also carries the efforts that session offered (`efforts`, and Codex's `default_effort`),
-        /// which a start's wire leaves out and a run's menus carry.
+        /// The nine agents of one computer, each available, seven signed in and two (Grok Build and Qwen Code) signed
+        /// out, so a picker offers seven and omits those two, with the models its active account offered its newest
+        /// recorded session (CodeConnect 0.19.62, 2026-12-09), in the agent's own order and words: 172 in all.
+        /// Each model also carries the efforts that session offered (`efforts`, and Codex's `default_effort`), which a
+        /// start's wire leaves out and a run's menus carry.
         static let agentsJSON = #"""
             [
             {"agent":"claude","available":true,"signed_in":true,"models":[
@@ -162,7 +163,7 @@
                 {"value":"anthropic/claude-sonnet-5","label":"Claude Sonnet 5","efforts":["low","medium","high","xhigh","max","auto","off"]},
                 {"value":"anthropic/claude-sonnet-5-5","label":"Claude Sonnet 5.5","efforts":["low","medium","high","xhigh","max","auto","off"]}
             ]},
-            {"agent":"grok","available":true,"signed_in":true,"models":[
+            {"agent":"grok","available":true,"signed_in":false,"models":[
                 {"value":"grok-4.7","label":"Grok 4.7","detail":"SpaceXAI's latest frontier model","efforts":["xhigh","high","medium","low"]},
                 {"value":"grok-4.7-build-fast","label":"Grok 4.7 Fast","detail":"Fast variant. 2x the price.","efforts":["xhigh","high","medium","low"]},
                 {"value":"grok-4.6","label":"Grok 4.6","efforts":["xhigh","high","medium","low"]},
@@ -197,7 +198,7 @@
                 {"value":"grok-4.7","label":"Grok 4.7","efforts":["low","medium","high","xhigh","max"]},
                 {"value":"grok-4.6","label":"Grok 4.6","efforts":["low","medium","high","xhigh","max"]}
             ]},
-            {"agent":"qwen-code","available":true,"signed_in":true,"models":[
+            {"agent":"qwen-code","available":true,"signed_in":false,"models":[
                 {"value":"qwen4-max(qwen-subscription)","label":"Qwen4-Max","efforts":["low","medium","high","none"]},
                 {"value":"qwen3.8-max(qwen-subscription)","label":"Qwen3.8-Max","efforts":["low","medium","high","none"]},
                 {"value":"qwen3.8-flash(qwen-subscription)","label":"Qwen3.8-Flash","efforts":["low","medium","high","none"]}

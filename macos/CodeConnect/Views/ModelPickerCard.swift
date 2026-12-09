@@ -11,12 +11,15 @@ enum ModelPickerMetrics {
     static var chrome: CGFloat { Theme.size(39) }
 }
 
-/// The model picker, on the Start form and in a run's reply box: a search field above a rail of the agents' marks and
-/// the list of the models of the agent chosen on it. The field takes the keyboard as the card opens. What is typed
-/// searches every agent's models: the list then holds each agent's matches under its heading and the rail marks the
-/// agents that have some (the others dimmed), a mark chosen taking the list to its agent. ↑ ↓ light a model and ↩
-/// chooses it (with none lit, the first); ← and → move between the list and the rail, where ↑ ↓ choose the agent; Esc
-/// closes. Under the list, `footer` (a run's efforts) is given the number of the list's rows.
+/// The model picker, on the Start form and in a run's reply box: a search field above a rail of marks and the list of
+/// models they choose. The rail's first mark is All, chosen as the card opens: the list holds every agent's models,
+/// each agent's under its heading. Below it stands one mark for each agent that can start here (`choices` holds only
+/// those: a computer's signed-out or missing agent offers none, `StartContext.models`); one chosen narrows the list to
+/// that agent. The field takes the keyboard as the card opens. What is typed searches every agent's models: the list then
+/// holds each agent's matches under its heading and the rail marks the agents that have some (the others dimmed), a mark
+/// chosen taking the list to its agent. ↑ ↓ light a model and ↩ chooses it (with none lit, the first); ← and → move
+/// between the list and the rail, where ↑ ↓ choose the mark; Esc closes. Under the list, `footer` (a run's efforts) is
+/// given the number of the list's rows.
 /// `choices` are every agent's, in the menu's order; `startsNew` names an agent whose choice starts a new session.
 struct ModelPickerCard<Footer: View>: View {
     let choices: [StartModelChoice]
@@ -31,7 +34,7 @@ struct ModelPickerCard<Footer: View>: View {
     @ViewBuilder let footer: (Int) -> Footer
 
     @State private var query = ""
-    /// The agent chosen on the rail: the checked model's to begin with.
+    /// The agent chosen on the rail; nil is All.
     @State private var agent: StartAgent?
     /// Whether ↑ ↓ move the rail's choice rather than the list's light.
     @State private var onRail = false
@@ -42,14 +45,11 @@ struct ModelPickerCard<Footer: View>: View {
     private var found: [ModelMatches] { ModelFilter.groups(choices, query: query) }
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
-    /// The rail's choice: the agent chosen, while it has a model the search keeps, else the first that has.
-    private var shown: StartAgent? {
-        let kept = found
-        return kept.contains { $0.agent == agent } ? agent : kept.first?.agent
-    }
+    /// The rail's choice: the agent chosen, while it has a model the search keeps, else All (nil).
+    private var shown: StartAgent? { found.contains { $0.agent == agent } ? agent : nil }
 
-    /// The list: the agent chosen alone, or while searching every agent that has a match.
-    private var listed: [ModelMatches] { searching ? found : found.filter { $0.agent == shown } }
+    /// The list: every agent's models under All, the agent chosen alone, or while searching every agent that has a match.
+    private var listed: [ModelMatches] { searching || shown == nil ? found : found.filter { $0.agent == shown } }
 
     var body: some View {
         let rows = listed.flatMap(\.choices)
@@ -66,10 +66,10 @@ struct ModelPickerCard<Footer: View>: View {
                 footer(rows.count)
             }
             // With words typed the list holds every agent's matches: the agent chosen on the rail, by click or by key,
-            // is where it scrolls to.
+            // is where it scrolls to, All the first agent's.
             .onChange(of: agent) { _, chosen in
-                guard searching, let chosen else { return }
-                withAnimation(.snappy(duration: 0.15)) { reader.scrollTo("agent.\(chosen.rawValue)", anchor: .top) }
+                guard searching, let target = chosen ?? found.first?.agent else { return }
+                withAnimation(.snappy(duration: 0.15)) { reader.scrollTo("agent.\(target.rawValue)", anchor: .top) }
             }
         }
         .frame(width: width - 2 * MenuMetrics.inset)
@@ -77,12 +77,9 @@ struct ModelPickerCard<Footer: View>: View {
         // Every click inside the card is the card's, as every panel's.
         .contentShape(RoundedRectangle(cornerRadius: MenuMetrics.cardRadius))
         .onTapGesture {}
-        .onAppear {
-            agent = choices.first(where: chosen)?.agent ?? everyone.first?.agent
-            #if DEBUG
-                agent = RenderWindow.pickerProvider ?? agent
-            #endif
-        }
+        #if DEBUG
+            .onAppear { agent = RenderWindow.pickerProvider }
+        #endif
         .onChange(of: query) {
             light?.unlight()
             onRail = false
@@ -144,11 +141,11 @@ struct ModelPickerCard<Footer: View>: View {
         }
     }
 
-    /// The rail's choice moved `by` places among the agents that have a match.
+    /// The rail's choice moved `by` places among All and the agents that have a match.
     private func step(_ by: Int) {
-        let kept = found.map(\.agent)
-        guard let at = kept.firstIndex(where: { $0 == shown }) else { return }
-        select(kept[min(max(at + by, 0), kept.count - 1)])
+        let stops: [StartAgent?] = [nil] + found.map(\.agent)
+        guard let at = stops.firstIndex(where: { $0 == shown }) else { return }
+        select(stops[min(max(at + by, 0), stops.count - 1)])
     }
 
     // MARK: The rail
@@ -157,8 +154,10 @@ struct ModelPickerCard<Footer: View>: View {
         let kept = Set(found.map(\.agent))
         return ScrollView {
             VStack(spacing: 0) {
+                mark(nil, kept: !kept.isEmpty)
+                MenuDivider().padding(.vertical, Theme.size(4))
                 ForEach(everyone.map(\.agent)) { agent in
-                    mark(agent, kept: kept.contains(agent)) { select(agent) }
+                    mark(agent, kept: kept.contains(agent))
                 }
             }
             .padding(.top, Theme.size(4))
@@ -167,29 +166,41 @@ struct ModelPickerCard<Footer: View>: View {
         .frame(width: ModelPickerMetrics.railWidth)
     }
 
-    /// The agent's mark, its name the tooltip and the VoiceOver label: plated when chosen, dimmed with no match.
-    private func mark(_ agent: StartAgent, kept: Bool, select: @escaping () -> Void) -> some View {
+    /// A mark of the rail, its name the tooltip and the VoiceOver label: the agent's own, or for All (nil) the grid of
+    /// squares; plated when chosen, dimmed with no match.
+    private func mark(_ agent: StartAgent?, kept: Bool) -> some View {
         let isOn = shown == agent
         let shape = RoundedRectangle(cornerRadius: MenuMetrics.rowRadius)
-        return Button(action: select) {
-            AgentIcon(AgentKind(agent), size: Theme.size(15)).foregroundStyle(Theme.text2)
-                .frame(maxWidth: .infinity)
-                .frame(height: MenuMetrics.rowHeight)
-                .background(isOn ? Theme.selected : .clear, in: shape)
-                .overlay(shape.strokeBorder(isOn ? Theme.selectedBorder : .clear))
-                .opacity(kept ? 1 : Theme.disabledOpacity)
+        let name = agent?.displayName ?? "All providers"
+        let tag = agent?.rawValue ?? "all"
+        return Button {
+            select(agent)
+        } label: {
+            Group {
+                if let agent {
+                    AgentIcon(AgentKind(agent), size: Theme.size(15))
+                } else {
+                    Image(systemName: "square.grid.2x2").font(.system(size: Theme.size(13), weight: .medium))
+                }
+            }
+            .foregroundStyle(Theme.text2)
+            .frame(maxWidth: .infinity)
+            .frame(height: MenuMetrics.rowHeight)
+            .background(isOn ? Theme.selected : .clear, in: shape)
+            .overlay(shape.strokeBorder(isOn ? Theme.selectedBorder : .clear))
+            .opacity(kept ? 1 : Theme.disabledOpacity)
         }
-        .buttonStyle(.hover(radius: MenuMetrics.rowRadius, id: "picker.rail.\(agent.rawValue)"))
+        .buttonStyle(.hover(radius: MenuMetrics.rowRadius, id: "picker.rail.\(tag)"))
         .disabled(!kept)
         .padding(.top, MenuMetrics.rowGap)
-        .help(agent.displayName)
-        .accessibilityLabel(agent.displayName)
+        .help(name)
+        .accessibilityLabel(name)
         .accessibilityAddTraits(isOn ? .isSelected : [])
-        .accessibilityIdentifier("picker.rail.\(agent.rawValue)")
+        .accessibilityIdentifier("picker.rail.\(tag)")
     }
 
-    /// The rail's choice: the list is the agent's alone, or, with words typed, scrolls to the agent's matches.
-    private func select(_ agent: StartAgent) { self.agent = agent }
+    /// The rail's choice: the list is the agent's alone, or all, or, with words typed, scrolls to the agent's matches.
+    private func select(_ agent: StartAgent?) { self.agent = agent }
 
     // MARK: The list
 
@@ -203,11 +214,13 @@ struct ModelPickerCard<Footer: View>: View {
                         .padding(.vertical, Theme.size(10))
                         .accessibilityIdentifier("picker.none")
                 }
+                // Each row is its place in the whole list, which the panel's light and the keys count by.
+                let firsts = listed.reduce(into: [0]) { $0.append($0.last! + $1.choices.count) }
                 ForEach(Array(listed.enumerated()), id: \.element.agent) { offset, group in
                     if offset > 0 { MenuDivider().padding(.vertical, Theme.size(5)) }
                     header(group.agent).id("agent.\(group.agent.rawValue)")
-                    ForEach(group.choices, id: \.self) { choice in
-                        row(choice, index: rows.firstIndex(of: choice) ?? 0)
+                    ForEach(Array(group.choices.enumerated()), id: \.offset) { place, choice in
+                        row(choice, index: firsts[offset] + place)
                     }
                 }
             }
