@@ -491,7 +491,9 @@ public final class SessionStarter {
     /// Linux server's few. `-CC_START_AGENTS claude` leaves Codex uninstalled,
     /// refused in ccd's own sentence naming `computer`;
     /// `-CC_START_AGENTS_WIRE <agents>` answers with a recorded frame's `agents`
-    /// as given (fixtures/claude/minor-33-wire.json), models and sign-in included.
+    /// as given (fixtures/claude/minor-33-wire.json), models and sign-in included;
+    /// `-CC_START_AGENTS_WIRE picker` with all nine agents and their whole model lists
+    /// (`PickerFixture.agentsJSON`).
     public func listFixtureProjects(linux: Bool, computer: String) {
         projects = linux ? Self.fixtureLinuxProjects(now: Date()) : Self.fixtureProjects(now: Date())
         var codex = StartAgentStatus(agent: .codex, available: true, detail: nil, models: [], signedIn: nil)
@@ -503,7 +505,9 @@ public final class SessionStarter {
             }
             let arguments = ProcessInfo.processInfo.arguments
             if let flag = arguments.firstIndex(of: "-CC_START_AGENTS_WIRE"), flag + 1 < arguments.count,
-                let wire = try? JSONDecoder().decode([StartAgentStatus.Wire].self, from: Data(arguments[flag + 1].utf8))
+                let wire = try? JSONDecoder().decode(
+                    [StartAgentStatus.Wire].self,
+                    from: Data((arguments[flag + 1] == "picker" ? PickerFixture.agentsJSON : arguments[flag + 1]).utf8))
             {
                 agents = wire.compactMap(\.status)
                 return
