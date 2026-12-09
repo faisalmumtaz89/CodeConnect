@@ -228,13 +228,15 @@ pub enum AccountUsage {
     },
     /// The plan and usage the endpoint's reply gives.
     Endpoint(UsageEndpoint),
-    /// The provider started in ACP mode with `args`, `initialize`d and `authenticate`d by `method`; the plan is the
-    /// text at the JSON pointer `plan` in the reply, asked once. The usage windows are those the `windows` endpoint's
-    /// reply gives, asked each time.
+    /// The provider started in ACP mode with `args`, `initialize`d and `authenticate`d by `method`, then asked
+    /// `plan_method.0` in the same process; the plan is the text at the JSON pointer `plan` in the first reply, else
+    /// at `plan_method.1` in the second, asked once. The usage windows are those the `windows` endpoint's reply gives,
+    /// asked each time.
     Authenticate {
         args: &'static [&'static str],
         method: &'static str,
         plan: &'static str,
+        plan_method: (&'static str, &'static str),
         windows: UsageEndpoint,
     },
     /// The subscription the account signed in to, as its own sign-in says, read by `ccd` from the account's home and

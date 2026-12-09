@@ -454,7 +454,8 @@ pub(crate) async fn authenticated(
     account: &crate::accounts::AccountEnv,
     args: &[&str],
     method: &str,
-) -> Option<serde_json::Value> {
+    then: &str,
+) -> Option<(serde_json::Value, serde_json::Value)> {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
     let command = scrubbed_agent_command(spec, environment, Some(account), path, &args, &[], None);
     let mut child = AcpChild::start(command, environment)?;
@@ -465,16 +466,22 @@ pub(crate) async fn authenticated(
                 serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}}),
             )
             .await?;
-        child
+        let reply = child
             .call("authenticate", serde_json::json!({"methodId": method}))
             .await
+            .filter(|reply| reply.get("error").is_none())?;
+        let next = child
+            .call(then, serde_json::json!({}))
+            .await
+            .unwrap_or_default();
+        Some((reply, next))
     };
-    let reply = tokio::time::timeout(DISCOVERY_TIMEOUT, asked)
+    let replies = tokio::time::timeout(DISCOVERY_TIMEOUT, asked)
         .await
         .ok()
         .flatten();
     child.end().await;
-    reply.filter(|reply| reply.get("error").is_none())
+    replies
 }
 
 /// The models the provider offers over ACP on `account`: from `initialize` and, with `open_session`, from one
