@@ -78,6 +78,19 @@ final class StartEffortTests: XCTestCase {
         XCTAssertEqual(ask("max"), ask("max"))
     }
 
+    func testAComputerTakesAStartsEffortFromMinor86AndResetsARunsFromMinor87() {
+        let service = Keychain.service
+        Keychain.service = nil
+        defer { Keychain.service = service }
+        let model = AppModel()
+        let context = StartContext(model: model)
+        for (minor, starts, resets) in [(85, false, false), (86, true, false), (87, true, true)] as [(UInt32, Bool, Bool)] {
+            model.connection.simulateCapabilitiesForTesting(Capabilities(), minor: minor)
+            XCTAssertEqual(context.takesStartEffort, starts, "minor \(minor)")
+            XCTAssertEqual(context.resetsRunEffort, resets, "minor \(minor)")
+        }
+    }
+
     func testAStartCarriesItsEffortOnTheWireAndOnlyWhenItNamesOne() throws {
         func wire(_ effort: String?) throws -> [String: Any] {
             let message = ClientMessage.startSession(
