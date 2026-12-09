@@ -1444,18 +1444,18 @@ mod tests {
     }
 
     /// Grok Build 2's Cursor sign-in, with the fields `grok login` 2.0.15 saved: one `cursor::session` record that names
-    /// its user and email, a signed-in account as an xAI one is.
+    /// its user and no email, a signed-in account as an xAI one is.
     #[test]
     fn a_cursor_sign_in_is_one_signed_in_record() {
         let auth = json!({"cursor::session": {
             "auth_mode": "oidc", "coding_data_retention_opt_out": true, "create_time": "2026-12-09T08:24:54Z",
-            "email": "person@example.test", "expires_at": "2027-02-07T08:24:54Z", "key": "cursor-token",
+            "email": null, "expires_at": "2027-02-07T08:24:54Z", "key": "cursor-token",
             "oidc_issuer": "https://issuer.example.test", "refresh_token": "refresh", "user_id": "user-1"
         }});
         let records: Vec<_> = credential_records(&auth).collect();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["user_id"], "user-1");
-        assert_eq!(records[0]["email"], "person@example.test");
+        assert!(records[0]["email"].is_null());
         assert!(signed_in(&auth));
     }
 }
