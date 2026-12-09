@@ -33,9 +33,6 @@ pub struct AcpSpec {
     /// version (one floor per supported release line, e.g. `&[(1, 18, 31), (2, 0, 14)]`).
     /// Empty slice skips CLI version probing.
     pub min_versions: &'static [(u32, u32, u32)],
-    /// The newest major release line CodeConnect runs, and the command that takes a newer one back to it; none where
-    /// every line from the floors up runs.
-    pub newest_line: Option<(u32, &'static str)>,
     /// Extra directories relative to `$HOME` where the CLI installer drops its binary.
     pub home_install_dirs: &'static [&'static str],
     /// Static environment variables always injected into the ACP child process.
@@ -104,7 +101,6 @@ impl AcpSpec {
             acp_args: &["acp"],
             version_args: &["--version"],
             min_versions: &[],
-            newest_line: None,
             home_install_dirs: &[".local/bin"],
             static_env: &[],
             support_files: &[],

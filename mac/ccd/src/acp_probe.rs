@@ -184,18 +184,6 @@ pub(crate) async fn version_check_cached(
             ));
         }
     }
-    if let Some((line, back)) = spec.newest_line.filter(|(line, _)| parsed.number.0 > *line) {
-        return Err((
-            StartFailure::LaunchFailed,
-            format!(
-                "{} {} on {} is newer than CodeConnect works with yet. `{back}` there goes back to {} {line}.",
-                spec.product_name,
-                parsed.raw,
-                this_computer(),
-                spec.product_name
-            ),
-        ));
-    }
     Ok(Some(parsed))
 }
 
@@ -1007,10 +995,10 @@ mod tests {
         assert!(account.folder().join("plugins").is_dir());
     }
 
-    /// Grok Build 2 runs Cursor's harness, whose hooks are documented to deny or allow, never to ask: CodeConnect's
-    /// ask-before-every-command plugin is not known to work there, so 2.x is refused with the way back to 1.x.
+    /// Grok Build 2 runs from 2.0.15, the first 2.x whose ask-before-every-command plugin was measured to ask; an
+    /// older 2.x is refused as older than that, and 1.x keeps its own floor.
     #[tokio::test]
-    async fn grok_build_2_is_refused_with_the_way_back() {
+    async fn grok_build_2_runs_from_its_first_measured_release() {
         let tmp = TestDir::new("grok-line");
         let home = tmp.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -1021,13 +1009,20 @@ mod tests {
             "grok-unified",
             "echo 'grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]'\n",
         );
-        let err = version_check_cached(spec, None, None, &env, &unified)
+        let ok = version_check_cached(spec, None, None, &env, &unified)
+            .await
+            .unwrap();
+        assert_eq!(ok.map(|v| v.raw).as_deref(), Some("2.0.15"));
+        let early = make_executable(
+            tmp.path(),
+            "grok-early",
+            "echo 'grok 2.0.14 (0a1b2c3d4e5f, public 1.0.105) [unified]'\n",
+        );
+        let err = version_check_cached(spec, None, None, &env, &early)
             .await
             .unwrap_err();
         assert!(
-            err.1.starts_with("Grok Build 2.0.15 on ")
-                && err.1.contains("newer than CodeConnect works with yet")
-                && err.1.contains("`grok update --legacy-stable`"),
+            err.1.starts_with("Grok Build 2.0.14 on ") && err.1.contains("older than 2.0.15"),
             "{}",
             err.1
         );
