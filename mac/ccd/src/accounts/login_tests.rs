@@ -807,6 +807,58 @@ fn agy_usage_refuses_a_home_pointing_outside_the_slot() {
     assert!(agy_print_home(&folder).is_err());
 }
 
+/// Grok Build 2 saves its Cursor sign-in with no email (`"email": null`, 2.0.15): the account is added, kept by its
+/// Cursor user id, with no email.
+#[tokio::test]
+async fn a_grok_build_2_cursor_account_is_kept_by_its_user_id() {
+    let t = Login::new();
+    let grok = t.dir.join("stand-in-grok");
+    std::fs::write(
+        &grok,
+        r#"#!/bin/sh
+case "$1" in
+  --version) echo 'grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]' ;;
+  login) printf '%s' '{"cursor::session":{"auth_mode":"oidc","email":null,"expires_at":"2999-01-01T00:00:00Z","key":"k","refresh_token":"r","user_id":"user_01"}}' > "$GROK_HOME/auth.json" ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&grok, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let acp = [(protocol::acp::AcpProvider::Grok, grok)];
+    let reply = staged_login(
+        &t.store,
+        &t.signs,
+        &t.env,
+        Agents {
+            acp: &acp,
+            ..Agents::default()
+        },
+        ClientMessage::AddAccount {
+            in_app: true,
+            method: None,
+            request_id: "r".into(),
+            agent: AgentKind::Acp(protocol::acp::AcpProvider::Grok),
+            label: String::new(),
+        },
+        SIGN_IN_WAIT,
+        None,
+    )
+    .await;
+    let rows = t.store.accounts().unwrap();
+    for row in &rows {
+        if let Some(home) = AccountEnv::for_account(&protocol::root_dir(), row).unwrap() {
+            let _ = std::fs::remove_dir_all(home.folder());
+        }
+    }
+    assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.provider_id.as_deref(), row.email.as_deref()))
+            .collect::<Vec<_>>(),
+        [(Some("user_01"), None)]
+    );
+}
+
 /// A Grok Build 2 session lives in `agent-host/sessions/<id>/`, and another account's Grok Build 2 reopens it from its
 /// conversation and the record that names it (2.0.15): those two follow an account switch, its locks and the other
 /// sessions do not.

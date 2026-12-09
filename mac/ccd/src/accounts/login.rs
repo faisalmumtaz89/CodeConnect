@@ -535,6 +535,7 @@ async fn verify_login(
                 .map(|(id, email)| (id, Some(email)))
                 .context(IdentityUnavailable)?,
         ),
+        // Grok Build 2's Cursor sign-in names no email (`"email": null`, 2.0.15): its user id alone keeps the account.
         "grok" => {
             let value = private_json(&home.folder().join("auth.json"))?;
             let mut records = protocol::acp::providers::grok::credential_records(&value);
@@ -544,7 +545,7 @@ async fn verify_login(
                 .and_then(|record| {
                     Some((
                         field(record, "user_id")?.to_owned(),
-                        Some(field(record, "email")?.to_owned()),
+                        field(record, "email").map(str::to_owned),
                     ))
                 })
         }
