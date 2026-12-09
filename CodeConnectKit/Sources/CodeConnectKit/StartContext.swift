@@ -41,6 +41,10 @@ public struct StartContext {
     /// would ignore the choice, so a start offers none.
     public var takesStartEffort: Bool { model.connection.profile.protocolMinor >= Wire.startEffortMinor }
 
+    /// This computer puts a running Claude Code or Codex run's effort back to its default when it is set to `default`
+    /// (minor 87); a computer below that refuses it.
+    public var resetsRunEffort: Bool { model.connection.profile.protocolMinor >= Wire.defaultEffortMinor }
+
     /// This computer takes files with a start's first message (`uploads`).
     public var takesUploads: Bool { model.connection.capabilities?.takesUploads == true }
 

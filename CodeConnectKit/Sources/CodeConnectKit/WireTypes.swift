@@ -22,6 +22,8 @@ public enum Wire {
     static let accountSettingsMinor: UInt32 = 83
     /// First daemon minor that lists a start's efforts and starts at the one a start names.
     static let startEffortMinor: UInt32 = 86
+    /// First daemon minor that takes `default` as a running Claude Code or Codex run's way back to its own default effort.
+    static let defaultEffortMinor: UInt32 = 87
     /// Matches `MAX_CLIENT_MESSAGE_BYTES`; the daemon closes anything larger.
     public static let maxClientMessageBytes = 1024 * 1024
     /// `MAX_COMPOSE_BYTES` (`ws.rs`), enforced at the Mac on `text.len()` —

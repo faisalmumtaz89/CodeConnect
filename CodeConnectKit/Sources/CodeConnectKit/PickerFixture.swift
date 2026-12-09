@@ -265,8 +265,8 @@
                 of: #""browse_folders":true}"#,
                 with: #""browse_folders":true,"claude_interrupt":true,"codex_compose":true,"codex_interrupt":true,"#
                     + #""stop_run":true,"supported_agents":[\#(StartAgent.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ","))]}"#)
-            // The computer is a current one: it lists each model's efforts and starts at the one a start names.
-            ack = ack.replacingOccurrences(of: #""protocol_minor":14"#, with: #""protocol_minor":\#(Wire.startEffortMinor)"#)
+            // The computer is a current one: it lists each model's efforts, starts at the one a start names and resets a run's.
+            ack = ack.replacingOccurrences(of: #""protocol_minor":14"#, with: #""protocol_minor":\#(Wire.defaultEffortMinor)"#)
             if Fixtures.site { ack = ack.replacingOccurrences(of: "Jordan’s Mac Studio", with: "Mac Studio") }
             let events = fleet.map { events(of: $0, now: now) }
             let sessions = zip(fleet, events).map { entry, events in sessionJSON(entry, events: events, now: now) }
