@@ -257,7 +257,7 @@ final class AccountSignInTests: XCTestCase {
             return XCTFail("Expected OpenCode's ChatGPT method")
         }
         host.receive(.accountLoginStarted(requestID: id, link: page, needsCode: false, hint: "", userCode: nil))
-        try await wait { form.localBrowserLink == self.page }
+        try await wait { form.phase == .browser(link: self.page, needsCode: false, hint: "", userCode: nil) }
         form.recordOpen(true, link: page)
         host.receive(.accountsRefused(requestID: id, code: "login_expired", message: "Sign-in timed out."))
         try await wait { form.canRetry }
@@ -298,7 +298,7 @@ final class AccountSignInTests: XCTestCase {
                 return XCTFail("Expected OpenCode's \(method) subscription")
             }
             host.receive(.accountLoginStarted(requestID: id, link: page, needsCode: false, hint: "", userCode: nil))
-            try await wait { form.localBrowserLink == self.page }
+            try await wait { form.phase == .browser(link: self.page, needsCode: false, hint: "", userCode: nil) }
             form.cancel()
         }
         for (providerID, method) in [("github-copilot:123", "github-copilot"), ("xai:s1", "xai"),
@@ -313,6 +313,25 @@ final class AccountSignInTests: XCTestCase {
                 return XCTFail("Expected \(providerID) to sign in again by \(method)")
             }
             renewal.cancel()
+        }
+    }
+
+    /// OpenCode's device sign-ins open the browser only when the person asks: a link with no code beside it is not
+    /// opened by itself, whichever subscription it is for.
+    func testAnOpenCodeSignInNeverOpensTheBrowserByItself() async throws {
+        let choices: [(UInt32, AccountSignIn.Method?)] = [(84, nil), (85, .openCode), (85, .copilot),
+                                                          (85, .superGrok), (85, .openCodeAccount)]
+        for (minor, method) in choices {
+            let host = Host(minor: minor)
+            let form = AccountSignIn(model: host.model, agent: .opencode, row: nil)
+            if let method { form.choose(method) }
+            host.begin(form)
+            let id = try XCTUnwrap(host.id)
+            let hint = "Finish signing in on the provider’s website."
+            host.receive(.accountLoginStarted(requestID: id, link: page, needsCode: false, hint: hint, userCode: nil))
+            try await wait { form.phase == .browser(link: self.page, needsCode: false, hint: hint, userCode: nil) }
+            XCTAssertNil(form.localBrowserLink, "\(method?.rawValue ?? "openai-codex")")
+            form.cancel()
         }
     }
 
