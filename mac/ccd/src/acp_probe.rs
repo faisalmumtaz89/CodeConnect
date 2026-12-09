@@ -1040,6 +1040,41 @@ mod tests {
         assert_eq!(ok.map(|v| v.raw).as_deref(), Some("1.0.106"));
     }
 
+    /// A grok takes only its own major's sign-in (1.x xAI's, 2.x Cursor's): an account signed in with the other kind
+    /// is not signed in for the installed grok, so it is never started on, spread to, or asked its models.
+    #[tokio::test]
+    async fn an_account_signed_in_with_the_other_groks_kind_is_signed_out() {
+        let tmp = TestDir::new("grok-kinds");
+        let env = test_env(tmp.path());
+        let spec = AcpProvider::Grok.spec();
+        let legacy = make_executable(tmp.path(), "grok-1", "echo 'grok 1.0.106 (f5c6f2a85b5a)'\n");
+        let unified = make_executable(
+            tmp.path(),
+            "grok-2",
+            "echo 'grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]'\n",
+        );
+        let account = |auth: &str| {
+            let id = protocol::uid::new().unwrap();
+            let home = crate::accounts::AccountEnv::for_slot(tmp.path(), "grok", &id, &id)
+                .unwrap()
+                .unwrap();
+            std::fs::write(home.folder().join("auth.json"), auth).unwrap();
+            home
+        };
+        let xai = account(r#"{"https://auth.x.ai::client": {"key": "xai-token"}}"#);
+        let cursor = account(
+            r#"{"cursor::session": {"key": "cursor-token", "email": null, "user_id": "user-1"}}"#,
+        );
+        let signed = |home: &crate::accounts::AccountEnv, program: PathBuf| {
+            let (env, home) = (env.clone(), home.clone());
+            async move { crate::accounts::provider_signed_in(&env, &home, Some(&program), spec).await }
+        };
+        assert_eq!(signed(&xai, legacy.clone()).await, Some(true));
+        assert_eq!(signed(&cursor, unified.clone()).await, Some(true));
+        assert_eq!(signed(&xai, unified).await, Some(false));
+        assert_eq!(signed(&cursor, legacy).await, Some(false));
+    }
+
     /// An OMP older than its floor ignores `--approval-mode` and would write files unasked: it is refused, by name.
     #[tokio::test]
     async fn omp_below_the_release_that_asks_is_refused() {
@@ -1211,7 +1246,10 @@ echo "test-acp v1.2.5"
     /// stand-in answers).
     fn sign_in(account: &crate::accounts::AccountEnv, provider: AcpProvider) {
         let file = match provider {
-            AcpProvider::Grok => Some(("auth.json", r#"{"https://auth.x.ai::c":{"key":"k"}}"#)),
+            AcpProvider::Grok => Some((
+                "auth.json",
+                r#"{"https://auth.x.ai::c":{"key":"k"},"cursor::session":{"key":"k"}}"#,
+            )),
             AcpProvider::Copilot => Some((
                 "config.json",
                 r#"{"lastLoggedInUser":{"host":"https://github.com","login":"u"},"authTokens":{"https://github.com:u:github":{"token":"t"}}}"#,

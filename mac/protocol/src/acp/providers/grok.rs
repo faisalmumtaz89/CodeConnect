@@ -761,6 +761,10 @@ fn extract_usage(message: &Value) -> Option<UsageSample> {
 }
 
 pub fn credential_records(value: &Value) -> impl Iterator<Item = &Value> {
+    named_records(value).map(|(_, record)| record)
+}
+
+fn named_records(value: &Value) -> impl Iterator<Item = (&str, &Value)> {
     value
         .as_object()
         .into_iter()
@@ -772,12 +776,17 @@ pub fn credential_records(value: &Value) -> impl Iterator<Item = &Value> {
                 && record["key"]
                     .as_str()
                     .is_some_and(|key| !key.trim().is_empty()))
-            .then_some(record)
+            .then_some((issuer.as_str(), record))
         })
 }
 
 fn signed_in(value: &Value) -> bool {
     credential_records(value).next().is_some()
+}
+
+/// Whether `auth` holds a sign-in the grok of `major` takes: 2.x only Cursor's, 1.x only an xAI one.
+pub fn takes_sign_in(auth: &Value, major: u32) -> bool {
+    named_records(auth).any(|(issuer, _)| issuer.starts_with(CURSOR_SIGN_IN) == (major >= 2))
 }
 
 /// The name of an xAI sign-in's record in `auth.json`, up to its client: the only sign-in xAI's billing service takes.
@@ -1457,5 +1466,24 @@ mod tests {
         assert_eq!(records[0]["user_id"], "user-1");
         assert!(records[0]["email"].is_null());
         assert!(signed_in(&auth));
+    }
+
+    /// A grok takes only its own major's sign-in: 1.x an xAI one, 2.x Cursor's (1.0.106 and 2.0.15, measured), so a
+    /// home signed in with the other kind is not signed in for the installed grok.
+    #[test]
+    fn an_installed_grok_takes_only_its_own_kind_of_sign_in() {
+        let xai =
+            json!({"https://auth.x.ai::client": {"key": "xai-token", "email": "a@example.test"}});
+        let cursor =
+            json!({"cursor::session": {"key": "cursor-token", "email": null, "user_id": "user-1"}});
+        let both = json!({
+            "https://auth.x.ai::client": {"key": "xai-token"},
+            "cursor::session": {"key": "cursor-token"}
+        });
+        let takes = |auth: &Value, major| takes_sign_in(auth, major);
+        assert!(takes(&xai, 1) && !takes(&xai, 2));
+        assert!(takes(&cursor, 2) && !takes(&cursor, 1));
+        assert!(takes(&both, 1) && takes(&both, 2));
+        assert!(!takes(&json!({}), 1) && !takes(&json!({}), 2));
     }
 }
