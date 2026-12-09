@@ -150,6 +150,11 @@ enum Fixtures {
         /// (`keptAskJSON`, as `askKept` files it) given that card's request id, so the card is answered.
         case msgSend, msgSendCodex, msgSendCodexNoSession, msgRead, msgReadEmpty, msgReadCodex, msgLog, msgLogDenied,
             msgReadDenied
+        /// **Nine live runs, one per agent a computer can run, each on a model of its agent's whole list** (debug
+        /// builds, `PickerFixture`): every run carries its agent's menus, so each run's model picker has the list the
+        /// start's has under `-CC_START_AGENTS_WIRE picker`. `fx-1`, a Claude Code run, holds a whole finished turn
+        /// (tests, a read, two edits, the reply) and the fixture's diff is its change.
+        case picker
 
         init?(_ raw: String?) {
             guard let raw, let value = Variant(rawValue: raw) else { return nil }
@@ -169,7 +174,7 @@ enum Fixtures {
             case .spoofedCommand: return [spoofedCard]
             case .empty, .timeline, .timelineLongName, .hostedSettings, .antigravity, .started, .startedWorking,
                 .startedWorked, .startAsk, .askKept, .reported, .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty, .msgReadCodex,
-                .msgLog, .msgLogDenied, .msgReadDenied:
+                .msgLog, .msgLogDenied, .msgReadDenied, .picker:
                 return []
             case .single: return deckCards.filter { $0.sessionID == "fx-1" }
             case .sessionGrant: return [sessionGrantCard]
@@ -189,7 +194,7 @@ enum Fixtures {
             case .deck, .stacked, .twoCommands, .longOutput, .wideTool, .mcpApproval, .spoofedCommand, .empty,
                 .single, .timeline, .timelineLongName, .hostedSettings, .sessionGrant, .antigravity, .started,
                 .startedWorking, .startedWorked, .startAsk, .askKept, .reported, .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty,
-                .msgReadCodex, .msgLog, .msgLogDenied, .msgReadDenied:
+                .msgReadCodex, .msgLog, .msgLogDenied, .msgReadDenied, .picker:
                 return 0
             }
         }
@@ -211,6 +216,7 @@ enum Fixtures {
                 .msgLogDenied, .msgReadDenied:
                 return 4
             case .timeline, .timelineLongName: return 7
+            case .picker: return 9
             }
         }
 
@@ -352,6 +358,9 @@ enum Fixtures {
                 return recordedFrames(antigravityRunJSON.replacingOccurrences(of: #""question_hold":"held""#,
                     with: #""question_hold":"at_mac""#), now: now)
             }
+        #endif
+        #if DEBUG
+            if variant == .picker { return PickerFixture.frames(now: now) }
         #endif
         if variant == .antigravity { return recordedFrames(antigravityRunJSON, now: now) }
         if variant == .started { return recordedFrames(startedRunsJSON, now: now) }
@@ -609,7 +618,11 @@ enum Fixtures {
         """
 
     static func diff() -> SessionDiff? {
-        guard case .diff(let diff)? = decode(diffJSON) else { return nil }
+        var json = diffJSON
+        #if DEBUG
+            if Variant(UserDefaults.standard.string(forKey: "CC_FIXTURE")) == .picker { json = PickerFixture.diffJSON }
+        #endif
+        guard case .diff(let diff)? = decode(json) else { return nil }
         return diff
     }
 
@@ -854,7 +867,7 @@ enum Fixtures {
         {"events":[{"kind":"link_state","payload":{"link":"attached","reason":"agent host linked"},"seq":1,"session_id":"01M89BDTQGTG8HPJQ7KRK60QVR","session_uid":"01M89BDTQGTG8HPJQ7KRK60QVR","source":"daemon","ts":"@STAMP@"},{"kind":"user_message","payload":{"text":"read the note"},"seq":2,"session_id":"01M89BDTQGTG8HPJQ7KRK60QVR","session_uid":"01M89BDTQGTG8HPJQ7KRK60QVR","source":"daemon","source_event_id":"say:65d11d79-e724-4d2a-9f46-7e3bb985d946","ts":"@STAMP@"},{"kind":"acp_settings","payload":{"effort":"high","mode":"default","model":"gemini-4-neon"},"seq":3,"session_id":"01M89BDTQGTG8HPJQ7KRK60QVR","session_uid":"01M89BDTQGTG8HPJQ7KRK60QVR","source":"acp","source_event_id":"65d11d79-e724-4d2a-9f46-7e3bb985d946/settings/4","ts":"@STAMP@"},{"kind":"agent_message","payload":{"text":"Hello."},"seq":4,"session_id":"01M89BDTQGTG8HPJQ7KRK60QVR","session_uid":"01M89BDTQGTG8HPJQ7KRK60QVR","source":"acp","source_event_id":"65d11d79-e724-4d2a-9f46-7e3bb985d946/text/5","ts":"@STAMP@","turn_id":"65d11d79-e724-4d2a-9f46-7e3bb985d946"},{"kind":"tool_call","payload":{"kind":"read","tool_input":{"command":"cat NOTE.txt"},"tool_name":"Read","tool_use_id":"call_1"},"seq":5,"session_id":"01M89BDTQGTG8HPJQ7KRK60QVR","session_uid":"01M89BDTQGTG8HPJQ7KRK60QVR","source":"acp","source_event_id":"65d11d79-e724-4d2a-9f46-7e3bb985d946/tool_call/call_1","ts":"@STAMP@","turn_id":"65d11d79-e724-4d2a-9f46-7e3bb985d946"},{"kind":"approval_request","payload":{"card":{"display_text":"cat NOTE.txt\n{\"command\":\"cat NOTE.txt\"}","generation":0,"identity_bound":true,"payload_hash":"c86b1354fb42869d5ac13642fa20cf5628e8b03ea32196d4c3eddab3df2681bc","question_hold":"held","request_id":"65d11d79-e724-4d2a-9f46-7e3bb985d946/101","risk":{"class":"medium"},"tool_input":{"command":"cat NOTE.txt"},"tool_name":"cat NOTE.txt"}},"seq":6,"session_id":"01M89BDTQGTG8HPJQ7KRK60QVR","session_uid":"01M89BDTQGTG8HPJQ7KRK60QVR","source":"daemon","source_event_id":"perm:65d11d79-e724-4d2a-9f46-7e3bb985d946/101","ts":"@STAMP@"}],"sessions":[{"agent":"antigravity","blocked_on":["65d11d79-e724-4d2a-9f46-7e3bb985d946/101"],"codex_link":"none","created_at":"@STAMP@","cwd":"@HOME@/proj-alpha","effort":{"seq":3,"value":"high"},"last_seq":6,"lifecycle":"live","link":"attached","menus":{"models":[{"efforts":["low","medium","high","xhigh"],"label":"Gemini 4 Neon","value":"gemini-4-neon"},{"efforts":["low","medium","high"],"label":"Gemini 3.8 Flash","value":"gemini-3.8-flash"},{"efforts":[],"label":"GPT-OSS 120B (Medium)","value":"gpt-oss-120b-medium"},{"efforts":[],"label":"Orchestrator (Carbon)","value":"gemini-pro-orchestrator"},{"efforts":[],"label":"Orchestrator (Neon)","value":"gemini-pro-orchestrator-neon"}],"modes":[{"label":"Default","value":"default"},{"label":"Accept edits","value":"accept-edits"},{"label":"Auto","value":"auto"},{"label":"Plan","value":"plan"}],"selected_model":"gemini-4-neon"},"model":{"seq":3,"value":"gemini-4-neon"},"pending":[{"hold":"held","request_id":"65d11d79-e724-4d2a-9f46-7e3bb985d946/101","seq":6}],"permission_mode":{"seq":3,"value":"default"},"project_label":"proj-alpha","session_id":"01M89BDTQGTG8HPJQ7KRK60QVR","session_uid":"01M89BDTQGTG8HPJQ7KRK60QVR","updated_at":"@STAMP@"}]}
         """#
 
-    private static let helloAckJSON = """
+    static let helloAckJSON = """
         {"type":"hello_ack","protocol_version":1,"protocol_minor":14,\
         "server_time":"2026-07-31T09:14:00.000Z",\
         "capabilities":{"can_approve_reliably":true,\
@@ -1576,11 +1589,11 @@ enum Fixtures {
         try? JSONDecoder().decode(ServerMessage.self, from: Data(json.utf8))
     }
 
-    private static func quoted(_ value: String) -> String {
+    static func quoted(_ value: String) -> String {
         JSONValue.string(value).canonicalJSONString
     }
 
-    private static func rfc3339(_ date: Date) -> String {
+    static func rfc3339(_ date: Date) -> String {
         date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
     }
 }
