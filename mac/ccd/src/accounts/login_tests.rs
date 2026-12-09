@@ -833,6 +833,7 @@ async fn only_the_requested_conversation_follows_an_account_switch() {
                     agent: &agent,
                     id: "thread",
                     program: &t.claude,
+                    cwd: Path::new("/tmp"),
                 },
                 &t.env,
             )
@@ -936,6 +937,7 @@ async fn upgraded_runs_find_their_own_conversation_after_the_history_link_is_gon
                     agent: &kind,
                     id: sid,
                     program: &t.claude,
+                    cwd: Path::new("/tmp"),
                 },
                 &t.env,
             )
@@ -957,6 +959,7 @@ async fn upgraded_runs_find_their_own_conversation_after_the_history_link_is_gon
                     agent: &kind,
                     id: sid,
                     program: &t.claude,
+                    cwd: Path::new("/tmp"),
                 },
                 &t.env,
             )
@@ -1023,7 +1026,8 @@ async fn remove_without_the_agent_clears_only_that_slots_credentials() {
 }
 
 /// OpenCode 1.x moves a session with `export` and `import`; 2.x with `session export` and `session import`, each run on
-/// a server of its own (`--standalone` after the command's words), and refuses the 1.x commands.
+/// a server of its own (`--standalone` after the command's words), the import in the session's own directory, and
+/// refuses the 1.x commands.
 #[tokio::test]
 async fn an_opencode_relaunch_imports_only_the_requested_database_session() {
     for (version, export, import) in [
@@ -1031,7 +1035,7 @@ async fn an_opencode_relaunch_imports_only_the_requested_database_session() {
         (
             "opencode v2.4.6",
             "session export --standalone ses_old",
-            "session import --standalone /dev/stdin",
+            "session import --standalone --directory /tmp /dev/stdin",
         ),
     ] {
         let t = Login::new();
@@ -1079,6 +1083,7 @@ esac
                 agent: &agent,
                 id,
                 program: &program,
+                cwd: Path::new("/tmp"),
             },
             &t.env,
         )

@@ -6,6 +6,9 @@ pub(crate) struct Transcript<'a> {
     pub id: &'a str,
     /// OpenCode exports and imports individual sessions from its shared SQLite database.
     pub program: &'a Path,
+    /// The session's working directory: OpenCode 2 files a session it imports under a directory, and loads it in that
+    /// directory alone.
+    pub cwd: &'a Path,
 }
 
 /// The previous slot owns the latest turns. The old CLI home can fill a missing transcript once.
@@ -115,6 +118,11 @@ async fn restore_opencode(
             .into_iter()
             .map(OsStr::new),
     );
+    // OpenCode 2 files a session it imports under the directory it is imported in, and loads it in that directory
+    // alone: it is imported in the session's own.
+    if major >= 2 {
+        import.extend([OsStr::new("--directory"), transcript.cwd.as_os_str()]);
+    }
     import.push(OsStr::new("/dev/stdin"));
     let mut export = crate::start_session::account_command(environment, Some(next), &export).await;
     export.stdin(Stdio::null()).stdout(output);
