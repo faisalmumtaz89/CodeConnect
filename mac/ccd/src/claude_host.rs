@@ -3116,6 +3116,7 @@ async fn relaunch(
                 agent: &kept.agent,
                 id: sid,
                 program: &claude,
+                cwd: Path::new(&ended.cwd),
             },
             &environment,
         )
@@ -21565,6 +21566,7 @@ mod tests {
                 agent: &agent,
                 id: "transcript",
                 program: Path::new("agy"),
+                cwd: Path::new("/tmp"),
             },
             &HashMap::new(),
         )
@@ -21591,6 +21593,7 @@ mod tests {
                 agent: &agent,
                 id: "transcript",
                 program: Path::new("agy"),
+                cwd: Path::new("/tmp"),
             },
             &HashMap::new(),
         )

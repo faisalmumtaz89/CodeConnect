@@ -3076,6 +3076,7 @@ async fn launch_again(
             agent: &AgentKind::Codex,
             id: &run.thread,
             program: &codex.path,
+            cwd: Path::new(&run.cwd),
         },
         &environment,
     )
