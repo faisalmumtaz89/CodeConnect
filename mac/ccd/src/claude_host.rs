@@ -1378,15 +1378,16 @@ async fn link(
                 let mut words = Vec::new();
                 // The effort the start gave claude is the run's once claude has taken the start, as an app's is.
                 // The relaunch after a switch or rewind keeps the effort it had, with no notice of it (306 S8).
-                // Claude Code's init follows the first words, and its "Session started" the notice, so a start with
-                // words holds the notice for it; one without, or an ACP run, which has no such init, files it now.
+                // Claude Code's init follows the first words, and its "Session started" the notice, so a first start
+                // with words holds the notice for it; a relaunch, which keeps the run's effort at once, one without
+                // words, or an ACP run, which has no such init, files it now.
                 let mut held = None;
                 if let Some(effort) = start_effort_named
                     .as_deref()
                     .filter(|_| status == OutcomeStatus::Done && !switching && !rewind_relaunch)
                 {
                     let notice = effort_notice(&uid, effort, &format!("start:{start_uuid}"));
-                    if start_prompt.is_empty() || acp_provider.is_some() {
+                    if start_prompt.is_empty() || acp_provider.is_some() || relaunched.is_some() {
                         words.push(notice);
                     } else {
                         held = Some(notice);
