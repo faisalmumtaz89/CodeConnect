@@ -80,6 +80,8 @@ pub const SPEC: AcpSpec = AcpSpec {
         args: &["agent", "--no-leader", "stdio"],
         method: "cached_token",
         plan: "/result/_meta/subscription_tier",
+        // Grok Build 2 names no tier there; its own usage reply names the plan (2.0.15, signed in with Cursor).
+        plan_method: ("_x.ai/account/usage", "/result/plan"),
         windows: UsageEndpoint {
             url: "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
             token: |folder| {

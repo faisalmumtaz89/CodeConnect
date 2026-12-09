@@ -675,12 +675,21 @@ pub(crate) async fn read_provider_usage(
             args,
             method,
             plan,
+            plan_method,
             windows,
         } => {
-            let reply =
-                crate::acp_probe::authenticated(spec, environment, program, home, args, method)
-                    .await?;
-            let mut usage = plan_only(reply.pointer(plan))?;
+            let (reply, asked) = crate::acp_probe::authenticated(
+                spec,
+                environment,
+                program,
+                home,
+                args,
+                method,
+                plan_method.0,
+            )
+            .await?;
+            let mut usage = plan_only(reply.pointer(plan))
+                .or_else(|| plan_only(asked.pointer(plan_method.1)))?;
             if let Some(Some(read)) = ask_endpoint(windows, home).await {
                 usage.windows = read.windows;
             }
@@ -2223,6 +2232,53 @@ done"#,
         )
         .await
         .is_none());
+    }
+
+    /// Grok Build 2, signed in with Cursor, names no plan in `authenticate`'s reply: its plan is the one
+    /// `_x.ai/account/usage` names, asked in the same process (2.0.15).
+    #[tokio::test]
+    async fn a_grok_build_2_plan_is_the_one_its_account_usage_names() {
+        use std::os::unix::fs::PermissionsExt;
+        let store = crate::store::Store::open_temp("grok-2-plan");
+        let db = store.temp_db();
+        let root = db.path().parent().unwrap();
+        let env = HashMap::from([
+            ("HOME".into(), root.as_os_str().into()),
+            ("SHELL".into(), "/bin/sh".into()),
+            ("PATH".into(), "/usr/bin:/bin".into()),
+        ]);
+        let grok = root.join("grok");
+        std::fs::write(
+            &grok,
+            r#"#!/bin/sh
+[ "$*" = "agent --no-leader stdio" ] || exit 1
+while read -r line; do
+  id=${line#*\"id\":}; id=${id%%,*}
+  case "$line" in
+    *'"authenticate"'*) echo '{"jsonrpc":"2.0","id":'$id',"result":{"_meta":{"subscription_tier":null,"email":null}}}';;
+    *'"_x.ai/account/usage"'*) echo '{"jsonrpc":"2.0","id":'$id',"result":{"kind":"planUsage","plan":"Pro","period":"monthly","usedPercent":0.02,"resetsAtMs":1797841483000}}';;
+    *) echo '{"jsonrpc":"2.0","id":'$id',"result":{"protocolVersion":1}}';;
+  esac
+done
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&grok, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let row = store.add_account("grok", "Cursor").unwrap();
+        let home = super::AccountEnv::for_account(root, &row).unwrap().unwrap();
+        let facts = super::read_provider_usage(
+            &env,
+            &home,
+            &grok,
+            protocol::acp::AcpProvider::Grok.spec(),
+            None,
+        )
+        .await;
+        assert_eq!(
+            facts.as_ref().and_then(|facts| facts.plan.as_deref()),
+            Some("Pro"),
+            "{facts:?}"
+        );
     }
 
     #[tokio::test]
