@@ -70,6 +70,14 @@
         static var pickedFolder: String? { UserDefaults.standard.string(forKey: "CC_PICK_FOLDER") }
         /// `-CC_MODEL_MENU YES`: Start an agent opens with its model menu open.
         static var opensModelMenu: Bool { UserDefaults.standard.bool(forKey: "CC_MODEL_MENU") }
+        /// `-CC_PICKER_QUERY <words>`: the model card of a picker option (`-CC_PICKER_OPTION 1…5`) opens with these words
+        /// in its search, as typed.
+        static var pickerQuery: String? { UserDefaults.standard.string(forKey: "CC_PICKER_QUERY") }
+        /// `-CC_PICKER_PROVIDER <agent>`: a picker option's card opens on that agent (its chip, its rail row, its fold,
+        /// `@agent` typed, or option 5's agent chip); today's Start menu opens scrolled to that agent's section.
+        static var pickerProvider: StartAgent? {
+            UserDefaults.standard.string(forKey: "CC_PICKER_PROVIDER").flatMap(StartAgent.init(rawValue:))
+        }
         /// `-CC_COMPUTER_PICKER YES`: Start an agent opens with its Computer picker open (two computers: `-CC_FIXTURE_SECOND_MACHINE`).
         static var opensComputerPicker: Bool { UserDefaults.standard.bool(forKey: "CC_COMPUTER_PICKER") }
         /// `-CC_BRANCH_MENU YES`: the start form's Branch menu open.
@@ -327,10 +335,12 @@
         /// A render shows the splash only when it asks for it; every other render opens on the app.
         static var showsLaunch: Bool { launchT != nil || launchRecord != nil }
 
-        /// `-CC_PANEL model|mode|more`: the opened run's settings panel of that name is open.
+        /// `-CC_PANEL model|agent|mode|more`: the opened run's settings panel of that name is open (`agent`, picker option
+        /// 5's agent chip).
         static var panel: SettingsPanel? {
             switch UserDefaults.standard.string(forKey: "CC_PANEL") {
             case "model": .model
+            case "agent": .agent
             case "mode": .mode
             case "more": .more
             default: nil

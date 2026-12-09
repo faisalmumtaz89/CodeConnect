@@ -87,6 +87,12 @@ struct MainWindow: View {
                         .id(open.id)
                         .environment(\.replyFocusRequest, replyFocus)
                         .environment(\.openSession, OpenSession { opened = $0 })
+                        // A picker option's model of another agent: the start form, on that computer, with it chosen.
+                        .environment(\.startsNewSession, StartsNewSession { choice, computer in
+                            startDraft.computerID = computer
+                            startDraft.edit(on: computer) { $0.model = choice }
+                            opened = nil
+                        })
                         .environment(\.headerClearance, clearance(first: !showsList, inset: Theme.mainCardInset))
                         .mainCard()
                 } else if showsStart {
