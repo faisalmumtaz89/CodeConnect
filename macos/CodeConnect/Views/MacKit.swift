@@ -505,9 +505,14 @@ extension EnvironmentValues {
 
     /// The panel opened: nothing is lit, and no field of it has the keyboard.
     func opened() {
+        unlight()
+        fieldHasKeyboard = false
+    }
+
+    /// No row is lit.
+    func unlight() {
         light = MenuLight()
         keyed = nil
-        fieldHasKeyboard = false
     }
 
     func register(_ index: Int, id: String, enabled: Bool, choose: @escaping () -> Void) {

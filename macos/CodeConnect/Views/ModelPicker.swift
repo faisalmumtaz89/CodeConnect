@@ -1,9 +1,9 @@
 import CodeConnectKit
 import SwiftUI
 
-/// The model button at the bar's end, and its menu: a section an agent, opening upward over the form with its trailing
-/// edge on the button's (screen 31), as a menu at the window's edge does.
-/// What each section holds and every word the app adds are Kit's (`StartContext.models`); a model's label is the
+/// The model button at the bar's end, and its menu: the model picker (`ModelPickerCard`) over every agent's models,
+/// opening upward over the form with its trailing edge on the button's (screen 31), as a menu at the window's edge
+/// does. What each agent holds and every word the app adds are Kit's (`StartContext.models`); a model's label is the
 /// agent's own name for it, shown as sent.
 struct ModelButton: View {
     let context: StartContext
@@ -14,9 +14,10 @@ struct ModelButton: View {
     @Environment(\.startBox) private var startBox
     /// The button, in `StartForm.space`.
     @State private var chip: CGRect = .zero
-    /// The menu, 340 pt or the box's width, its trailing edge on the button's and inside the box.
+    /// The menu, the picker's width or the box's, its trailing edge on the button's and inside the box.
     private var placed: (x: CGFloat, width: CGFloat) {
-        let width = startBox.width > 0 ? min(Theme.size(340), startBox.width) : Theme.size(340)
+        let widest = ModelPickerMetrics.width
+        let width = startBox.width > 0 ? min(widest, startBox.width) : widest
         return (max(startBox.minX, chip.maxX - width), width)
     }
 
@@ -54,29 +55,26 @@ struct ModelButton: View {
         return context.title(pick)
     }
 
-    /// As tall as its entries, up to what fits above the composer; longer, it scrolls.
+    /// The picker, as tall as what fits above the composer, up to 360 pt.
     private var menu: some View {
-        PanelScroll {
-            StartModelSections(
-                context: context, chosen: { $0 == pick }, detailSize: 12,
-                id: { "start.model.\($0.agent.rawValue).\($0.isDefault ? "default" : $0.model ?? "default")" }
-            ) { choice in
-                choose(choice)
-                open = false
-            }
+        ModelPickerCard(
+            choices: context.modelChoices, chosen: { $0 == pick },
+            id: { "start.model.\($0.agent.rawValue).\($0.isDefault ? "default" : $0.model ?? "default")" },
+            width: placed.width,
+            // Its top 8 pt inside the pane (before the button is measured, its tallest).
+            most: chip.minY > 0 ? min(Theme.size(360), chip.minY - Theme.panelGap - PanelPlace.margin) : Theme.size(360)
+        ) { choice in
+            choose(choice)
+            open = false
+        } close: {
+            open = false
         }
-        // The card's own inset each side within its width, as every panel's.
-        .frame(width: placed.width - 2 * MenuMetrics.inset)
-        // Its top 8 pt inside the pane (before the button is measured, its tallest).
-        .frame(maxHeight: chip.minY > 0 ? min(Theme.size(360), chip.minY - Theme.panelGap - PanelPlace.margin) : Theme.size(360))
-        .fixedSize(horizontal: false, vertical: true)
-        .menuCard()
     }
 }
 
-/// The Start pane's model menu (31), every panel that offers it: a section an agent, each that offers its models or
-/// hasn't answered yet, its models one row each, the panel's rows from 0 in the menu's order (`rows`). `chosen` is the
-/// checked row; `detail` what stands beside a row's label, the model's own description unless the caller says.
+/// The Start pane's model menu (31) as the Start ask draws it: a section an agent, each that offers its models or hasn't
+/// answered yet, its models one row each, the panel's rows from 0 in the menu's order (`rows`). `chosen` is the checked
+/// row; `detail` what stands beside a row's label, the model's own description unless the caller says.
 struct StartModelSections: View {
     let context: StartContext
     let chosen: (StartModelChoice) -> Bool

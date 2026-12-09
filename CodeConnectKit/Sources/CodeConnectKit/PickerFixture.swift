@@ -211,7 +211,7 @@
         }
 
         /// One run of the fleet: its agent, folder and title, and the model, effort and mode it is on.
-        struct Run {
+        struct Entry {
             let id: String
             let agent: StartAgent
             let project: String
@@ -223,24 +223,24 @@
         }
 
         /// Nine runs, one per agent; `fx-1`, the Claude Code run, is the one with a whole turn to read.
-        static let runs: [Run] = [
-            Run(id: "fx-1", agent: .claude, project: "ios-app", title: "Untitled drafts crash the feature card",
+        static let fleet: [Entry] = [
+            Entry(id: "fx-1", agent: .claude, project: "ios-app", title: "Untitled drafts crash the feature card",
                 branch: "fix/optional-feature-title", model: "opus", effort: "high", mode: "acceptEdits"),
-            Run(id: "fx-2", agent: .codex, project: "storefront-api", title: "Retry checkout on gateway 502s",
+            Entry(id: "fx-2", agent: .codex, project: "storefront-api", title: "Retry checkout on gateway 502s",
                 branch: "feature/checkout-retry", model: "gpt-6-luna", effort: "medium", mode: "auto"),
-            Run(id: "fx-3", agent: .antigravity, project: "web-dashboard", title: "Dark mode for the usage charts",
+            Entry(id: "fx-3", agent: .antigravity, project: "web-dashboard", title: "Dark mode for the usage charts",
                 branch: "feature/dark-charts", model: "gemini-4-neon", effort: "high", mode: "default"),
-            Run(id: "fx-4", agent: .opencode, project: "data-pipeline", title: "Speed up the nightly import",
+            Entry(id: "fx-4", agent: .opencode, project: "data-pipeline", title: "Speed up the nightly import",
                 branch: "main", model: "openai/gpt-6-sol", effort: nil, mode: "build"),
-            Run(id: "fx-5", agent: .hermes, project: "docs-site", title: "Fix broken links in the guides",
+            Entry(id: "fx-5", agent: .hermes, project: "docs-site", title: "Fix broken links in the guides",
                 branch: "main", model: "nous:anthropic/claude-sonnet-5.5", effort: "medium", mode: "ask"),
-            Run(id: "fx-6", agent: .copilot, project: "auth-service", title: "Rotate the token signing keys",
+            Entry(id: "fx-6", agent: .copilot, project: "auth-service", title: "Rotate the token signing keys",
                 branch: "chore/key-rotation", model: "gpt-6.2-sol", effort: "high", mode: "ask"),
-            Run(id: "fx-7", agent: .grok, project: "search-indexer", title: "Typo-tolerant product search",
+            Entry(id: "fx-7", agent: .grok, project: "search-indexer", title: "Typo-tolerant product search",
                 branch: "feature/fuzzy-search", model: "grok-4.7", effort: "high", mode: "default"),
-            Run(id: "fx-8", agent: .qwenCode, project: "query-parser", title: "Parse ISO dates with offsets",
+            Entry(id: "fx-8", agent: .qwenCode, project: "query-parser", title: "Parse ISO dates with offsets",
                 branch: "main", model: "qwen4-max(qwen-subscription)", effort: "medium", mode: "default"),
-            Run(id: "fx-9", agent: .omp, project: "release-tools", title: "Draft the 2.4 release notes",
+            Entry(id: "fx-9", agent: .omp, project: "release-tools", title: "Draft the 2.4 release notes",
                 branch: nil, model: "anthropic/claude-opus-5-5", effort: "medium", mode: ""),
         ]
 
@@ -265,27 +265,27 @@
                 with: #""browse_folders":true,"claude_interrupt":true,"codex_compose":true,"codex_interrupt":true,"#
                     + #""stop_run":true,"supported_agents":[\#(StartAgent.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ","))]}"#)
             if Fixtures.site { ack = ack.replacingOccurrences(of: "Jordan’s Mac Studio", with: "Mac Studio") }
-            let events = runs.map { events(of: $0, now: now) }
-            let sessions = zip(runs, events).map { run, events in sessionJSON(run, events: events, now: now) }
+            let events = fleet.map { events(of: $0, now: now) }
+            let sessions = zip(fleet, events).map { entry, events in sessionJSON(entry, events: events, now: now) }
             return [ack, "{\"type\":\"sessions\",\"sessions\":[\(sessions.joined(separator: ","))]}"].compactMap(Fixtures.decode)
                 + events.joined().compactMap { Fixtures.decode("{\"type\":\"event\",\"event\":\($0.json)}") }
         }
 
         /// A run's summary, as ccd sends a live hosted run's: its facts at its first event, and its agent's menus.
-        private static func sessionJSON(_ run: Run, events: [Filed], now: Date) -> String {
-            let models = agentModels[run.agent] ?? .array([])
-            let menus = "{\"models\":\(models.canonicalJSONString),\"modes\":\(modesJSON[run.agent] ?? "[]"),"
-                + "\"selected_model\":\(Fixtures.quoted(run.model))}"
+        private static func sessionJSON(_ entry: Entry, events: [Filed], now: Date) -> String {
+            let models = agentModels[entry.agent] ?? .array([])
+            let menus = "{\"models\":\(models.canonicalJSONString),\"modes\":\(modesJSON[entry.agent] ?? "[]"),"
+                + "\"selected_model\":\(Fixtures.quoted(entry.model))}"
             let first = events.first?.ago ?? 0
             let last = events.last?.ago ?? 0
-            var facts = "\"model\":{\"value\":\(Fixtures.quoted(run.agent == .claude ? "claude-opus-5-5" : run.model)),\"seq\":1},"
-            if let effort = run.effort { facts += "\"effort\":{\"value\":\"\(effort)\",\"seq\":1}," }
-            if !run.mode.isEmpty { facts += "\"permission_mode\":{\"value\":\"\(run.mode)\",\"seq\":1}," }
-            if run.agent == .codex { facts += "\"codex_link\":\"subscribed\",\"codex_thread_id\":\"thr-picker-2\"," }
-            if let branch = run.branch { facts += "\"git_branch\":\(Fixtures.quoted(branch)),\(diffStat(run.id))" }
-            return "{\"session_id\":\"\(run.id)\",\"agent\":\"\(run.agent.rawValue)\",\"title\":\(Fixtures.quoted(run.title)),"
+            var facts = "\"model\":{\"value\":\(Fixtures.quoted(entry.agent == .claude ? "claude-opus-5-5" : entry.model)),\"seq\":1},"
+            if let effort = entry.effort { facts += "\"effort\":{\"value\":\"\(effort)\",\"seq\":1}," }
+            if !entry.mode.isEmpty { facts += "\"permission_mode\":{\"value\":\"\(entry.mode)\",\"seq\":1}," }
+            if entry.agent == .codex { facts += "\"codex_link\":\"subscribed\",\"codex_thread_id\":\"thr-picker-2\"," }
+            if let branch = entry.branch { facts += "\"git_branch\":\(Fixtures.quoted(branch)),\(diffStat(entry.id))" }
+            return "{\"session_id\":\"\(entry.id)\",\"agent\":\"\(entry.agent.rawValue)\",\"title\":\(Fixtures.quoted(entry.title)),"
                 + facts + "\"menus\":\(menus),"
-                + "\"cwd\":\"/Users/jordan/code/\(run.project)\",\"project_label\":\"\(run.project)\","
+                + "\"cwd\":\"/Users/jordan/code/\(entry.project)\",\"project_label\":\"\(entry.project)\","
                 + "\"lifecycle\":\"live\",\"link\":\"attached\",\"last_seq\":\(events.count),"
                 + "\"created_at\":\"\(Fixtures.rfc3339(now.addingTimeInterval(-first)))\","
                 + "\"updated_at\":\"\(Fixtures.rfc3339(now.addingTimeInterval(-last)))\",\"blocked_on\":[]}"
@@ -319,14 +319,14 @@
             let json: String
         }
 
-        private static func events(of run: Run, now: Date) -> [Filed] {
-            let lines = run.agent == .claude ? claudeTurn(run) : run.agent == .codex ? codexTurn(run) : acpTurn(run)
+        private static func events(of entry: Entry, now: Date) -> [Filed] {
+            let lines = entry.agent == .claude ? claudeTurn(entry) : entry.agent == .codex ? codexTurn(entry) : acpTurn(entry)
             return lines.enumerated().map { index, line in
                 let (ago, kind, source, payload, turn) = line
                 let turnID = turn.map { ",\"turn_id\":\"\($0)\"" } ?? ""
                 // A Codex call and its result are one item: the run's one command.
-                let item = source == "codex" && kind.hasPrefix("tool_") ? ",\"item_id\":\"exec-\(run.id)\"" : ""
-                return Filed(ago: ago, json: "{\"seq\":\(index + 1),\"session_id\":\"\(run.id)\","
+                let item = source == "codex" && kind.hasPrefix("tool_") ? ",\"item_id\":\"exec-\(entry.id)\"" : ""
+                return Filed(ago: ago, json: "{\"seq\":\(index + 1),\"session_id\":\"\(entry.id)\","
                     + "\"ts\":\"\(Fixtures.rfc3339(now.addingTimeInterval(-ago)))\",\"kind\":\"\(kind)\","
                     + "\"source\":\"\(source)\",\"payload\":\(payload)\(turnID)\(item)}")
             }
@@ -338,8 +338,8 @@
         /// search, a read, a build with a warning, and a one-line fix it commits. The second is the prompt, a failing
         /// test run, a read, two edits whose change is `diffText`, the tests passing, the stat of the change, the reply,
         /// and its Stop.
-        private static func claudeTurn(_ run: Run) -> [Line] {
-            let folder = "/Users/jordan/code/\(run.project)"
+        private static func claudeTurn(_ entry: Entry) -> [Line] {
+            let folder = "/Users/jordan/code/\(entry.project)"
             func said(_ text: String) -> String { "{\"message\":{\"content\":\(Fixtures.quoted(text))}}" }
             func reply(_ text: String) -> String {
                 "{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\(Fixtures.quoted(text))}]}}"
@@ -352,7 +352,7 @@
                     + "\"is_error\":\(failed),\"content\":\(Fixtures.quoted(output))}]}}"
             }
             let test = JSONValue.object([
-                "command": .string("swift test --filter FeatureCardTests"), "description": .string("Run the feature card tests"),
+                "command": .string("swift test --filter FeatureCardTests"), "description": .string("Check the feature card tests"),
             ])
             let failing = """
                 Building for debugging...
@@ -496,13 +496,13 @@
 
         /// `fx-2`: a finished Codex turn, as ccd files Codex's items: the prompt, a test command with its output, the
         /// reply.
-        private static func codexTurn(_ run: Run) -> [Line] {
+        private static func codexTurn(_ entry: Entry) -> [Line] {
             let turn = "01a2picker0000codex0000000002"
             let command = "/bin/zsh -lc 'npm test -- checkout'"
             let call = JSONValue.object([
                 "command": .string(command),
                 "command_actions": .array([.object(["command": .string("npm test -- checkout"), "type": .string("unknown")])]),
-                "cwd": .string("/Users/jordan/code/\(run.project)"), "tool": .string("command_execution"),
+                "cwd": .string("/Users/jordan/code/\(entry.project)"), "tool": .string("command_execution"),
             ])
             let output = """
                 PASS src/checkout/retry.test.ts
@@ -534,9 +534,9 @@
         }
 
         /// The ACP runs: one finished turn each, as ccd files an ACP agent's: the prompt, the reply, the turn's end.
-        private static func acpTurn(_ run: Run) -> [Line] {
+        private static func acpTurn(_ entry: Entry) -> [Line] {
             let (ago, prompt, answer): (Double, String, String) =
-                switch run.agent {
+                switch entry.agent {
                 case .antigravity: (720,
                     "The usage charts are unreadable in dark mode. Make them follow the system appearance.",
                     "The charts now take their colors from the theme tokens instead of fixed hex values, so they follow "
@@ -566,7 +566,7 @@
                     "Drafted RELEASE_NOTES.md for 2.4: 9 features, 14 fixes and 2 deprecations, grouped by area, "
                         + "each linking its pull request.")
                 }
-            let turn = "picker-\(run.id)-turn-1"
+            let turn = "picker-\(entry.id)-turn-1"
             func text(_ value: String) -> String { "{\"text\":\(Fixtures.quoted(value))}" }
             return [
                 (ago, "user_message", "daemon", text(prompt), nil),

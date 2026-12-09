@@ -87,6 +87,15 @@ struct MainWindow: View {
                         .id(open.id)
                         .environment(\.replyFocusRequest, replyFocus)
                         .environment(\.openSession, OpenSession { opened = $0 })
+                        .environment(
+                            \.startsNewSession,
+                            StartsNewSession { choice, computer in
+                                startDraft.computerID = computer
+                                startDraft.chooseFolder(SessionList.home(open), on: computer)
+                                startDraft.edit(on: computer) { $0.model = choice }
+                                opened = nil
+                            }
+                        )
                         .environment(\.headerClearance, clearance(first: !showsList, inset: Theme.mainCardInset))
                         .mainCard()
                 } else if showsStart {
