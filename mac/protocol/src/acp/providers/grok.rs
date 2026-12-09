@@ -62,11 +62,9 @@ pub const SPEC: AcpSpec = AcpSpec {
     ],
     support_files: &[("codeconnect-ask/plugin.json", ASK_PLUGIN)],
     version_args: &["--version"],
-    // The first release whose plugin hooks run on a fresh session; an older one would run those commands unasked.
-    min_versions: &[(1, 0, 42)],
-    // Grok Build 2 runs Cursor's agent harness, whose hooks are documented to allow or deny, never to ask: the plugin
-    // above is not known to ask there, so its commands could run unasked.
-    newest_line: Some((1, "grok update --legacy-stable")),
+    // The first release of each line whose plugin hooks were measured to ask before a command: an older one would run
+    // those commands unasked (1.0.42 on a fresh session; 2.0.15, Grok Build 2, signed in with Cursor).
+    min_versions: &[(1, 0, 42), (2, 0, 15)],
     home_install_dirs: &[".grok/bin", ".local/bin"],
     account_env_var: Some("GROK_HOME"),
     // Its docs' order: a session token in auth.json, then XAI_API_KEY as the fallback; a named account drops the key.
