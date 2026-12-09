@@ -1329,14 +1329,14 @@ pub(crate) async fn with_signed_in(
     reply
 }
 
-/// The models of `listed`, as `spec`'s provider listed them on `home`, that the account can use: an OpenCode account's
-/// subscription's alone ([`opencode::subscription_models`]); every other provider's, all.
+/// The models of `listed`, as `agent` offered them on `home` (its own listing, or a session's menu), that the account
+/// can use: an OpenCode account's subscription's alone ([`opencode::subscription_models`]); every other agent's, all.
 pub(crate) fn account_models(
-    spec: &protocol::acp::spec::AcpSpec,
+    agent: &AgentKind,
     home: &AccountEnv,
     listed: Vec<protocol::ws::AgentModel>,
 ) -> Vec<protocol::ws::AgentModel> {
-    if spec.provider == protocol::acp::AcpProvider::OpenCode {
+    if *agent == AgentKind::Acp(protocol::acp::AcpProvider::OpenCode) {
         opencode::subscription_models(home.folder(), listed)
     } else {
         listed
@@ -1844,7 +1844,7 @@ pub(crate) mod tests {
             .map(|arg| arg.into_string().unwrap())
             .collect();
         std::fs::remove_dir_all(&root).unwrap();
-        for name in ["COPILOT_GITHUB_TOKEN", "OPENCODE_API_KEY"] {
+        for name in ["COPILOT_GITHUB_TOKEN", "OPENCODE_API_KEY", "GITHUB_TOKEN"] {
             assert!(
                 argv.windows(2).any(|pair| pair == ["-u", name]),
                 "{name}: {argv:?}"
