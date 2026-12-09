@@ -83,7 +83,7 @@ struct ModelButton: View {
     private func effortFooter(_ first: Int) -> some View {
         #if DEBUG
             if EffortOption.current != 0, let pick {
-                let levels = PickerEfforts.levels(agent: pick.agent, model: pick.model)
+                let levels = StartEffortLevels.levels(agent: pick.agent, model: pick.model)
                     .map { EffortLevel(value: $0.value, label: $0.label) }
                 EffortControl(
                     levels: levels, chosen: effort ?? levels.first { $0.value == "high" }?.value ?? levels.first?.value,

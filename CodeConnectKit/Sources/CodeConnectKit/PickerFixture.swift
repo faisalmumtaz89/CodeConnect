@@ -618,9 +618,9 @@
         }
     }
 
-    /// A model's effort levels as the picker fixture's wire carries them, for the Start menu's effort prototypes: the
+    /// A model's effort levels as the picker fixture's wire carries them, for the Mac Start menu's effort prototypes: the
     /// real start wire leaves efforts out, and a run's menus carry them.
-    public enum PickerEfforts {
+    public enum StartEffortLevels {
         public static func levels(agent: StartAgent, model: String?) -> [(value: String, label: String)] {
             guard let model,
                 let agents = try? JSONSerialization.jsonObject(with: Data(PickerFixture.agentsJSON.utf8)) as? [[String: Any]],
@@ -631,6 +631,37 @@
             else { return [] }
             return efforts.map { ($0, EffortConfirmation.label(for: $0)) }
         }
+    }
+
+    /// The efforts the picker fixture's models offer, which a start's wire leaves out and a run's menus carry: what a
+    /// prototype of an effort control draws for the model a start has chosen.
+    public enum PickerEfforts {
+        /// `model`'s efforts, Default (the model's own, nil of a run's `effort`) first and the others in the agent's own
+        /// order, each with the label the apps show; none for a model that offers none, and for one the fixture does not
+        /// list.
+        public static func levels(agent: StartAgent, model: String?) -> [EffortChoice] {
+            guard let model, let offered = table[agent]?[model], !offered.isEmpty else { return [] }
+            return (["default"] + offered.filter { $0 != "default" }).map { value in
+                // A level the apps have no word for reads as the agent sent it; a prototype capitalises it.
+                let label = EffortConfirmation.label(for: value)
+                return EffortChoice(value: value, label: label == value ? label.prefix(1).uppercased() + label.dropFirst() : label)
+            }
+        }
+
+        private static let table: [StartAgent: [String: [String]]] = {
+            let wire = (try? JSONDecoder().decode(JSONValue.self, from: Data(PickerFixture.agentsJSON.utf8)))?.arrayValue ?? []
+            return Dictionary(
+                uniqueKeysWithValues: wire.compactMap { entry -> (StartAgent, [String: [String]])? in
+                    guard let agent = entry["agent"]?.stringValue.flatMap(StartAgent.init),
+                        let models = entry["models"]?.arrayValue
+                    else { return nil }
+                    let levels = models.compactMap { model -> (String, [String])? in
+                        guard let value = model["value"]?.stringValue else { return nil }
+                        return (value, model["efforts"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+                    }
+                    return (agent, Dictionary(levels, uniquingKeysWith: { first, _ in first }))
+                })
+        }()
     }
 #endif
 

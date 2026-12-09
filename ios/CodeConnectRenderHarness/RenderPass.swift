@@ -147,6 +147,21 @@ final class RenderPass: XCTestCase {
     /// The model picker, at rest, searched and narrowed to one agent, over the picker fleet.
     func testRendersThePickerAtLarge() throws { try render(at: .large, RenderCatalog.picker) }
 
+    /// The "Agent and model" sheet as drawn and its five proposals, each at rest, searched, narrowed and with its effort
+    /// control in use.
+    func testRendersTheAgentAndModelAtLarge() throws { try render(at: .large, RenderCatalog.agentModel) }
+
+    private func agentModel(option: Int) throws {
+        try render(at: .large, RenderCatalog.agentModel.filter { $0.name.hasPrefix("iphone-m\(option)-") })
+    }
+
+    func testRendersTheAgentAndModelBaseAtLarge() throws { try agentModel(option: 0) }
+    func testRendersTheAgentAndModelOption1AtLarge() throws { try agentModel(option: 1) }
+    func testRendersTheAgentAndModelOption2AtLarge() throws { try agentModel(option: 2) }
+    func testRendersTheAgentAndModelOption3AtLarge() throws { try agentModel(option: 3) }
+    func testRendersTheAgentAndModelOption4AtLarge() throws { try agentModel(option: 4) }
+    func testRendersTheAgentAndModelOption5AtLarge() throws { try agentModel(option: 5) }
+
     private static let onboarding = RenderCatalog.all.filter { $0.name == "onboarding" }
 
     func testRendersTheOnboardingAtLarge() throws { try render(at: .large, Self.onboarding) }
