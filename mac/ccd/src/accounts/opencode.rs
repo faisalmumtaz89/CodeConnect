@@ -376,6 +376,10 @@ pub(crate) fn clear_sign_in(home: &Path) -> anyhow::Result<()> {
         }
     }
     transaction.commit()?;
+    // While another connection, as a running OpenCode's, has the database open, the zeroed pages stay in its
+    // write-ahead log and the old ones in the database until a checkpoint: one now copies them in and empties the log.
+    let busy: i64 = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+    anyhow::ensure!(busy == 0, "OpenCode's database is busy");
     for table in tables {
         let left: i64 = db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
             row.get(0)
