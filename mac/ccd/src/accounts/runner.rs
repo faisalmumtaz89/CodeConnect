@@ -204,11 +204,16 @@ impl BrowserLogin {
         }
         // Set BROWSER after the login shell's environment. echo hands its URL to the same output reader.
         let mut argv = vec![OsStr::new("/usr/bin/env")];
+        let mut agy_home = OsString::from("HOME=");
         if agent == "antigravity" {
             // Gateway access can make agy skip Google login before displaying a link.
             argv.extend(
                 ["-u", "AGY_LLM_GATEWAY_URL", "-u", "AGY_LLM_GATEWAY_API_KEY"].map(OsStr::new),
             );
+            // agy's sign-in indexes the Antigravity app's conversations in `HOME/.gemini/antigravity`, whatever its
+            // `--gemini-dir` (measured 2026-12-09), so its HOME is the account's own.
+            agy_home.push(super::agy_print_home(home.folder())?);
+            argv.push(&agy_home);
         }
         argv.extend([OsStr::new("BROWSER=/bin/echo"), program.as_os_str()]);
         argv.extend(args.iter().map(OsStr::new));

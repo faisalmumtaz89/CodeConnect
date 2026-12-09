@@ -1162,6 +1162,7 @@ async fn antigravity_waits_for_the_browser_even_when_models_are_available() {
     std::fs::write(&agy, r#"#!/bin/sh
 if [ "$1 $2" = "acp --login" ]; then
     [ "$4" = "$GEMINI_HOME" ] && [ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = 1 ] && [ -n "$SSH_CONNECTION" ] || exit 1
+    [ "$HOME/.gemini" -ef "$4" ] || exit 1
     echo 'https://accounts.google.com/o/oauth2/auth?response_type=code&state=test&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback'
     read -r answer && [ "$answer" = "fixture-code" ] || exit 1
     exit 0
