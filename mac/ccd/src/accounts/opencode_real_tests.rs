@@ -21,7 +21,7 @@ impl Temp {
     fn new() -> Temp {
         let dir = std::env::temp_dir().join(protocol::uid::new().unwrap());
         std::fs::create_dir_all(&dir).unwrap();
-        Temp(dir.canonicalize().unwrap())
+        Temp(dir)
     }
 }
 
@@ -42,20 +42,27 @@ fn isolated(home: &Path) -> HashMap<OsString, OsString> {
     ])
 }
 
-/// `program` with `args`, run on the account folder `slot` (its XDG folders) in `home`'s environment, to its end
-/// within 90 s; its output kept in files, so a long output never stalls it.
-fn run(program: &Path, home: &Path, slot: &Path, args: &[&str]) -> std::process::Output {
-    let out = home.join(format!("{}.out", protocol::uid::new().unwrap()));
-    let err = out.with_extension("err");
-    let mut child = std::process::Command::new(program)
+/// `program` on the account folder `slot` (its XDG folders) in `home`'s environment.
+fn command(program: &Path, home: &Path, slot: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command
         .env_clear()
         .envs(isolated(home))
         .env("XDG_DATA_HOME", slot)
         .env("XDG_STATE_HOME", slot.join("state"))
         .env("XDG_CACHE_HOME", slot.join("cache"))
         .env("XDG_CONFIG_HOME", slot.join("config"))
+        .current_dir(home);
+    command
+}
+
+/// `program` with `args`, run on the account folder `slot`, to its end within 90 s; its output kept in files, so a
+/// long output never stalls it.
+fn run(program: &Path, home: &Path, slot: &Path, args: &[&str]) -> std::process::Output {
+    let out = home.join(format!("{}.out", protocol::uid::new().unwrap()));
+    let err = out.with_extension("err");
+    let mut child = command(program, home, slot)
         .args(args)
-        .current_dir(home)
         .stdin(Stdio::null())
         .stdout(std::fs::File::create(&out).unwrap())
         .stderr(std::fs::File::create(&err).unwrap())
@@ -203,4 +210,102 @@ fn a_real_opencode_2_sign_in_is_the_one_chosen() {
         "{:?}",
         saved.metadata
     );
+}
+
+/// A session a real OpenCode opens over ACP (`initialize`, `session/new`) in a project of its own, on the account
+/// folder `slot`: its id.
+fn new_session(program: &Path, home: &Path, slot: &Path) -> String {
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let mut child = command(program, home, slot)
+        .arg("acp")
+        .current_dir(&project)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let (send, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut call = |id: u64, method: &str, params: serde_json::Value| {
+        let call =
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        writeln!(input, "{call}").unwrap();
+        loop {
+            let line = lines
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|_| panic!("OpenCode did not answer {method}"));
+            let Ok(reply) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            if reply["id"] == id {
+                assert!(reply.get("error").is_none(), "{method}: {reply}");
+                return reply["result"].clone();
+            }
+        }
+    };
+    call(
+        1,
+        "initialize",
+        serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}}),
+    );
+    let opened = call(
+        2,
+        "session/new",
+        serde_json::json!({"cwd": project, "mcpServers": []}),
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    opened["sessionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no session id: {opened}"))
+        .to_owned()
+}
+
+/// A session a real OpenCode 2 opened on one account moves to another, as a switch of accounts moves it: exported from
+/// the first account's database and imported into the second's, where it is found.
+#[tokio::test]
+#[ignore = "runs a real OpenCode 2 (CODECONNECT_TEST_OPENCODE_2)"]
+async fn a_real_opencode_2_session_moves_to_another_account() {
+    let program = real("CODECONNECT_TEST_OPENCODE_2");
+    let temp = Temp::new();
+    let root = temp.0.join("root");
+    let account = || {
+        let id = protocol::uid::new().unwrap();
+        AccountEnv::for_slot(&root, "opencode", &id, &id)
+            .unwrap()
+            .unwrap()
+    };
+    let (from, to) = (account(), account());
+    let id = new_session(&program, &temp.0, from.folder());
+    let moved = carry_transcript(
+        Some(&from),
+        Some(&to),
+        Transcript {
+            agent: &AgentKind::Acp(protocol::acp::AcpProvider::OpenCode),
+            id: &id,
+            program: &program,
+        },
+        &isolated(&temp.0),
+    )
+    .await;
+    assert!(moved.is_ok(), "{moved:?}");
+    let found: bool = rusqlite::Connection::open(to.folder().join("opencode/opencode.db"))
+        .unwrap()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM session_v2 WHERE id = ?1)",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(found, "{id} is not in the second account's database");
 }
