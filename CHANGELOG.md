@@ -3,6 +3,12 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.63
+
+- Grok Build now also signs in with a Cursor subscription, on Grok Build 2 from 2.0.15: the account shows its plan and its usage of the month, the New Session menu lists the models it serves, and a session moved to another account goes on with the same conversation. Grok Build 1 still signs in with SuperGrok or xAI. An account signed in with the other kind is signed out, never started.
+- Adding a Hermes account no longer changes your own Hermes setup in `~/.hermes`.
+- Adding an Antigravity account no longer copies your own Antigravity conversation list into it.
+
 ## CodeConnect 0.19.62
 
 - OpenCode accounts sign in with a code to a ChatGPT, GitHub Copilot or SuperGrok subscription, or to an OpenCode account, on OpenCode 1 and 2 (an OpenCode account needs OpenCode 2). Each account lists only its own subscription’s models and shows its plan and usage where the subscription reports it. Each account keeps its own OpenCode settings: yours in `~/.config/opencode` are no longer used, and nothing is written to your own OpenCode folders. On OpenCode 2, sessions move between accounts again, and one account no longer holds up the others.
