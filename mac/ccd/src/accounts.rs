@@ -644,7 +644,7 @@ pub(crate) async fn read_provider_usage(
     // windows are asked of its endpoint each time; with no sign-in it takes (none, or one that has expired), no figure
     // read before is current.
     if let (Some(held), AccountUsage::Authenticate { windows, .. }) = (&held, spec.account_usage) {
-        return match ask_endpoint(windows, home).await {
+        return match ask_first(windows, home).await {
             None => Some(protocol::ws::AccountFacts {
                 windows: Vec::new(),
                 ..held.clone()
@@ -690,7 +690,7 @@ pub(crate) async fn read_provider_usage(
             .await?;
             let mut usage = plan_only(reply.pointer(plan))
                 .or_else(|| plan_only(asked.pointer(plan_method.1)))?;
-            if let Some(Some(read)) = ask_endpoint(windows, home).await {
+            if let Some(Some(read)) = ask_first(windows, home).await {
                 usage.windows = read.windows;
             }
             Some(usage)
@@ -714,8 +714,24 @@ async fn ask_endpoint(
     home: &AccountEnv,
 ) -> Option<Option<protocol::acp::spec::PlanUsage>> {
     let token = (endpoint.token)(home.folder())?.into();
-    let reply = login::bearer_user(endpoint.url, &token).await.ok();
-    Some(reply.and_then(|reply| (endpoint.parse)(&reply)))
+    let reply = match endpoint.body {
+        Some(body) => login::bearer_post(endpoint.url, &token, body).await,
+        None => login::bearer_user(endpoint.url, &token).await,
+    };
+    Some(reply.ok().and_then(|reply| (endpoint.parse)(&reply)))
+}
+
+/// What the first of `endpoints` that takes the account's sign-in says of it, as [`ask_endpoint`] reads it.
+async fn ask_first(
+    endpoints: &[protocol::acp::spec::UsageEndpoint],
+    home: &AccountEnv,
+) -> Option<Option<protocol::acp::spec::PlanUsage>> {
+    for endpoint in endpoints {
+        if let Some(read) = ask_endpoint(*endpoint, home).await {
+            return Some(read);
+        }
+    }
+    None
 }
 
 struct CachedFacts {

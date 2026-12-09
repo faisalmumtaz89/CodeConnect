@@ -773,6 +773,17 @@ pub(super) async fn bearer_get(
     identity_response(bearer_output(bearer_command(url), token, headers).await?)
 }
 
+/// `url`'s JSON reply to `body`, POSTed as JSON with the token; the token's line goes to curl through stdin.
+pub(super) async fn bearer_post(
+    url: &str,
+    token: &protocol::secret::Redacted,
+    body: &str,
+) -> Result<serde_json::Value> {
+    let mut command = bearer_command(url);
+    command.args(["--header", "Content-Type: application/json", "--data", body]);
+    identity_response(bearer_output(command, token, &[]).await?)
+}
+
 async fn bearer_output(
     mut command: tokio::process::Command,
     token: &protocol::secret::Redacted,
