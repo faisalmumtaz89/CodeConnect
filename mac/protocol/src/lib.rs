@@ -1102,7 +1102,11 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     (`opencode`, OpenCode 2 only), each signed in by a code; signing in again keeps the account's own.
 ///   * `86` — A start's effort: [`ws::ClientMessage::StartSession`] `effort`, one of the chosen model's efforts, which the
 ///     agent starts at. A daemon below 86 ignores it and the agent starts at its own default.
-pub const PROTOCOL_MINOR: u32 = 86;
+///   * `87` — A running Claude Code or Codex run goes back to its own default effort: [`ws::ClientMessage::SetModel`]
+///     `effort` may be `default`, which neither agent lists as a level. Claude Code applies it as `effortLevel` `null`
+///     and Codex as its collaboration mode with no reasoning effort; the run's effort is then `default`. A daemon below
+///     87 refuses it as an effort the run does not offer.
+pub const PROTOCOL_MINOR: u32 = 87;
 
 #[cfg(test)]
 mod ledger_tests {

@@ -265,8 +265,8 @@
                 of: #""browse_folders":true}"#,
                 with: #""browse_folders":true,"claude_interrupt":true,"codex_compose":true,"codex_interrupt":true,"#
                     + #""stop_run":true,"supported_agents":[\#(StartAgent.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ","))]}"#)
-            // The computer is a current one: it lists each model's efforts and starts at the one a start names.
-            ack = ack.replacingOccurrences(of: #""protocol_minor":14"#, with: #""protocol_minor":\#(Wire.startEffortMinor)"#)
+            // The computer is a current one: it lists each model's efforts, starts at the one a start names and resets a run's.
+            ack = ack.replacingOccurrences(of: #""protocol_minor":14"#, with: #""protocol_minor":\#(Wire.defaultEffortMinor)"#)
             if Fixtures.site { ack = ack.replacingOccurrences(of: "Jordan’s Mac Studio", with: "Mac Studio") }
             let events = fleet.map { events(of: $0, now: now) }
             let sessions = zip(fleet, events).map { entry, events in sessionJSON(entry, events: events, now: now) }
@@ -282,7 +282,10 @@
             let first = events.first?.ago ?? 0
             let last = events.last?.ago ?? 0
             var facts = "\"model\":{\"value\":\(Fixtures.quoted(entry.agent == .claude ? "claude-opus-5-5" : entry.model)),\"seq\":1},"
-            if let effort = entry.effort { facts += "\"effort\":{\"value\":\"\(effort)\",\"seq\":1}," }
+            // `-CC_PICKER_NO_EFFORT YES`: the runs state no effort, as a run started at its agent's default does.
+            if let effort = entry.effort, !UserDefaults.standard.bool(forKey: "CC_PICKER_NO_EFFORT") {
+                facts += "\"effort\":{\"value\":\"\(effort)\",\"seq\":1},"
+            }
             if !entry.mode.isEmpty { facts += "\"permission_mode\":{\"value\":\"\(entry.mode)\",\"seq\":1}," }
             if entry.agent == .codex { facts += "\"codex_link\":\"subscribed\",\"codex_thread_id\":\"thr-picker-2\"," }
             if let branch = entry.branch { facts += "\"git_branch\":\(Fixtures.quoted(branch)),\(diffStat(entry.id))" }

@@ -1077,6 +1077,21 @@ async fn link(
                         &client, &thread, &mut adapter, current, running.is_some(), &setting,
                     )
                     .await;
+                    // Codex's own report of a reset says no effort, which is no fact of the run's, so the run's
+                    // effort is noted as `default`, as a Claude Code run's is.
+                    if matches!(told, SettingResult::Applied { .. })
+                        && matches!(&setting, crate::claude_host::Setting::Model { effort: Some(effort), .. }
+                            if effort == "default")
+                    {
+                        if let Ok(id) = protocol::uid::new() {
+                            file(
+                                &daemon,
+                                &uid,
+                                vec![crate::claude_host::effort_notice(&uid, "default", &format!("reset:{id}"))],
+                            )
+                            .await;
+                        }
+                    }
                     let _ = reply.send(told);
                 }
                 LinkCommand::Rewind(cmd) => {
@@ -3415,6 +3430,20 @@ fn update_params(setting: &crate::claude_host::Setting, current: Option<&Value>)
             "model": model, "reasoning_effort": effort, "developer_instructions": null}})
     };
     match setting {
+        // The way back to the model's own default is the collaboration mode with no reasoning effort: Codex ignores a
+        // plain `effort: null` (measured on codex 0.174.0).
+        Setting::Model { effort, model } if effort.as_deref() == Some("default") => {
+            let current = current?;
+            let mode = if current["collaboration_mode"] == "plan" {
+                "plan"
+            } else {
+                "default"
+            };
+            let model = model
+                .as_deref()
+                .map_or(current["model"].clone(), Value::from);
+            Some(json!({"collaborationMode": collaboration(mode, &model, &Value::Null)}))
+        }
         Setting::Model { model, effort } => {
             let mut params = json!({});
             if let Some(model) = model {
@@ -3565,11 +3594,13 @@ pub(crate) async fn set_setting(
         {
             return refused("Codex doesn’t offer that model in this session; nothing was changed.");
         }
+        // `default` is no level of a model's menu: the run's way back to the model's own default.
         if effort.as_ref().is_some_and(|effort| {
-            !menus
-                .models
-                .iter()
-                .any(|offered| offered.efforts.contains(effort))
+            effort != "default"
+                && !menus
+                    .models
+                    .iter()
+                    .any(|offered| offered.efforts.contains(effort))
         }) {
             return refused(
                 "Codex doesn’t offer that effort in this session; nothing was changed.",
@@ -11583,6 +11614,77 @@ mod tests {
             update_params(&to_sol, Some(&report("plan"))),
             Some(json!({"model": "gpt-6-sol",
                         "collaborationMode": collaboration("plan", "gpt-6-sol")}))
+        );
+    }
+
+    /// **The way back to the model's own default** ([`update_params`]): `default` is the thread's collaboration mode
+    /// (Plan kept as Plan) with its model and **no reasoning effort**, never a plain `effort`, which Codex ignores
+    /// when null (measured on codex 0.174.0); with no settings named yet it sends nothing.
+    #[test]
+    fn a_reset_to_default_is_the_collaboration_mode_with_no_reasoning_effort() {
+        use crate::claude_host::Setting;
+        let report = |mode: &str| {
+            json!({"model": "gpt-6-astra", "effort": "high", "approval_policy": "on-request",
+                   "sandbox": "workspaceWrite", "collaboration_mode": mode})
+        };
+        let reset = Setting::Model {
+            model: None,
+            effort: Some("default".into()),
+        };
+        for mode in ["default", "plan"] {
+            assert_eq!(
+                update_params(&reset, Some(&report(mode))),
+                Some(json!({"collaborationMode": {"mode": mode, "settings": {
+                    "model": "gpt-6-astra", "reasoning_effort": null,
+                    "developer_instructions": null}}})),
+                "{mode}"
+            );
+        }
+        assert_eq!(update_params(&reset, None), None, "nothing names the model");
+    }
+
+    /// **A Codex run takes `default` as its way back**, though no model lists it: ccd asks Codex for the collaboration
+    /// mode with no reasoning effort, and no plain `effort` (which Codex ignores when null). An effort the menus
+    /// do not list is still refused.
+    #[tokio::test]
+    async fn a_codex_run_goes_back_to_its_default_effort() {
+        use crate::claude_host::Setting;
+        let rig = rig();
+        let (uid, mut ws) = engine_run_offering(&rig, &recorded_models(), "gpt-6.1-sol").await;
+        let (told, asked) = changed(
+            &rig,
+            &mut ws,
+            &uid,
+            Setting::Model {
+                model: None,
+                effort: Some("default".into()),
+            },
+        )
+        .await;
+        assert!(matches!(told, SettingResult::Applied { .. }), "{told:?}");
+        assert_eq!(asked["collaborationMode"]["mode"], "default");
+        assert_eq!(
+            asked["collaborationMode"]["settings"]["reasoning_effort"],
+            serde_json::Value::Null
+        );
+        assert!(asked.get("effort").is_none(), "{asked}");
+        // Codex's report of it names no effort, so the run's effort is noted as `default`.
+        let run = summary_of(&rig.daemon, &uid).await;
+        assert_eq!(run.effort.map(|fact| fact.value), Some("default".into()));
+        let refused = rig
+            .daemon
+            .set_setting(
+                &uid,
+                Setting::Model {
+                    model: None,
+                    effort: Some("turbo".into()),
+                },
+            )
+            .await;
+        assert!(
+            matches!(&refused, SettingResult::Refused { reason }
+                if reason == "Codex doesn’t offer that effort in this session; nothing was changed."),
+            "{refused:?}"
         );
     }
 

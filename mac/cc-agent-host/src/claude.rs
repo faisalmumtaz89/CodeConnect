@@ -310,6 +310,19 @@ const SESSION_START_TOOL: &str = "mcp__codeconnect__sessions_start";
 /// How long claude lets a session start wait for the person's answer to ccd's ask: a day.
 const SESSION_START_WAIT_MS: u64 = 86_400_000;
 
+/// The effort that stands for claude's own default: no level of the run's menu, but the run's way back to it.
+const DEFAULT_EFFORT: &str = "default";
+
+/// The flag settings that set claude's effort to `effort`. `default` is claude's own reset: `effortLevel` as `null`,
+/// which puts the effort back to the model's default (`"auto"` leaves it as it was, measured on claude 2.1.337).
+fn effort_flag_settings(effort: &str) -> Value {
+    if effort == DEFAULT_EFFORT {
+        json!({ "effortLevel": null })
+    } else {
+        json!({ "effortLevel": effort })
+    }
+}
+
 fn build_claude_args(options: &StartOptions) -> Vec<String> {
     let mut args = vec![
         "--output-format".to_string(),
@@ -318,7 +331,11 @@ fn build_claude_args(options: &StartOptions) -> Vec<String> {
         "--input-format".to_string(),
         "stream-json".to_string(),
     ];
-    if let Some(effort) = &options.effort {
+    if let Some(effort) = options
+        .effort
+        .as_ref()
+        .filter(|effort| *effort != DEFAULT_EFFORT)
+    {
         args.push(format!("--effort={effort}"));
     }
     if let Some(model) = &options.model {
@@ -1114,7 +1131,7 @@ async fn run_settings_loop(state_rc: Rc<RefCell<HostState>>, notify: Rc<Notify>)
                             &state_rc,
                             json!({
                                 "subtype": "apply_flag_settings",
-                                "settings": { "effortLevel": e },
+                                "settings": effort_flag_settings(&e),
                             }),
                         )
                         .await;
@@ -1528,6 +1545,47 @@ mod tests {
         assert!(!wire.contains("user@example.com"));
         assert!(!wire.contains("secret-org"));
         assert!(!wire.contains("claude.ai Slack"));
+    }
+
+    /// `default` is claude's own reset, so it is `effortLevel: null` (the string `"auto"` leaves the effort as it was,
+    /// measured on claude 2.1.337), and a start that names it (a relaunch of a run that was reset) gives claude no
+    /// `--effort`, which claude would refuse.
+    #[test]
+    fn the_default_effort_is_claudes_own_reset_and_never_a_flag() {
+        assert_eq!(
+            effort_flag_settings("default"),
+            json!({ "effortLevel": null })
+        );
+        assert_eq!(
+            effort_flag_settings("high"),
+            json!({ "effortLevel": "high" })
+        );
+        let mut options = StartOptions {
+            agent: AgentKind::Claude,
+            claude_path: "/usr/bin/claude".into(),
+            cwd: "/tmp/work".into(),
+            trust: Trust::Trusted,
+            permission_mode: None,
+            resume: None,
+            resume_session_at: None,
+            fork_session: false,
+            enable_file_checkpointing: false,
+            model: None,
+            model_providers: Vec::new(),
+            served_models: Vec::new(),
+            effort: Some("high".into()),
+            worktree: None,
+            mail: McpCommand {
+                command: "/usr/bin/codeconnect".into(),
+                args: vec!["mcp".into()],
+            },
+            additional_directories: Vec::new(),
+        };
+        assert!(build_claude_args(&options).contains(&"--effort=high".to_string()));
+        options.effort = Some("default".into());
+        assert!(!build_claude_args(&options)
+            .iter()
+            .any(|arg| arg.starts_with("--effort")));
     }
 
     #[test]

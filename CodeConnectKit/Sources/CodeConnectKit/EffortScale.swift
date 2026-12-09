@@ -1,17 +1,15 @@
 import Foundation
 
-/// **A model's effort levels as every picker lists them**: the agent's own "default" level apart, then the levels from
-/// the weakest to the strongest. The agents name levels in their own order (some strongest first), so the order is
-/// the app's: none and off, minimal, low, medium, high, xhigh, max, ultra. A name with no rank keeps the slot it had
-/// among the others, so an unknown level is never moved past a known one.
+/// **A model's effort levels as every picker lists them**: the levels from the weakest to the strongest, without the
+/// agent's own "default" level, which is no strength (a picker's Default stands for it). The agents name levels in
+/// their own order (some strongest first), so the order is the app's: none and off, minimal, low, medium, high, xhigh,
+/// max, ultra. A name with no rank keeps the slot it had among the others, so an unknown level is never moved past a
+/// known one.
 public struct EffortScale: Sendable, Hashable {
-    /// The agent's own default as a level to choose, when it lists one; it is no strength.
-    public let auto: EffortChoice?
     /// The strengths, weakest first.
     public let steps: [EffortChoice]
 
     public init(_ levels: [EffortChoice]) {
-        auto = levels.first { $0.value.lowercased() == "default" }
         let strengths = levels.filter { $0.value.lowercased() != "default" }
         let ranked = strengths.enumerated()
             .compactMap { at, level in Self.rank(level).map { (rank: $0, at: at, level: level) } }
