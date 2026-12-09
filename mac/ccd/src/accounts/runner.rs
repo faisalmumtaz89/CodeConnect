@@ -438,6 +438,14 @@ fn handoff(agent: &str, text: &str) -> Option<(String, Option<String>, bool)> {
             {
                 true
             }
+            // Grok Build 2 signs in with Cursor: the link carries its challenge, and `grok login` waits for the approval.
+            ("grok", "cursor.com")
+                if path == "/api/auth/login"
+                    && param(&uri, "redirect_uri")
+                        .is_some_and(|to| to.starts_with("/loginDeepControl?")) =>
+            {
+                return Some((word.to_owned(), None, false))
+            }
             ("opencode", "auth.x.ai" | "accounts.x.ai") if path.ends_with("/device") => true,
             ("opencode", "opencode.ai") if path == "/console/device" => true,
             ("hermes", "portal.nousresearch.com")
@@ -777,6 +785,20 @@ mod tests {
             &text.replace("/manage-subscription", "/manage-subscription/other")
         )
         .is_none());
+    }
+
+    /// Grok Build 2 signs in through Cursor: `grok login` prints a browser link carrying its own challenge and waits
+    /// for the approval, so no code is asked.
+    #[test]
+    fn grok_build_2s_cursor_link_asks_for_no_code() {
+        let link = "https://cursor.com/api/auth/login?redirect_uri=%2FloginDeepControl%3Fchallenge%3Dab_c-1%26uuid%3D00000000-0000-4000-8000-000000000000%26mode%3Dlogin%26redirectTarget%3Dcli%26surface%3Dgrok-build%26signInStarted%3D1&force_authkit=1";
+        let text = format!(
+            "Open this URL in a browser to sign in:\n\n  {link}\n\nWaiting for the sign-in to finish...\n"
+        );
+        assert_eq!(handoff("grok", &text), Some((link.into(), None, false)));
+        assert!(handoff("grok", &text.replace("/api/auth/login", "/api/auth/other")).is_none());
+        assert!(handoff("grok", &text.replace("%2FloginDeepControl", "%2Fother")).is_none());
+        assert!(handoff("opencode", &text).is_none());
     }
 
     #[test]
