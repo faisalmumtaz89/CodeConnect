@@ -70,6 +70,12 @@
         static var pickedFolder: String? { UserDefaults.standard.string(forKey: "CC_PICK_FOLDER") }
         /// `-CC_MODEL_MENU YES`: Start an agent opens with its model menu open.
         static var opensModelMenu: Bool { UserDefaults.standard.bool(forKey: "CC_MODEL_MENU") }
+        /// `-CC_PICKER_QUERY <words>`: the model picker opens with these words typed in its search.
+        static var pickerQuery: String? { UserDefaults.standard.string(forKey: "CC_PICKER_QUERY") }
+        /// `-CC_PICKER_PROVIDER <agent>`: the model picker opens with that agent chosen on its rail.
+        static var pickerProvider: StartAgent? {
+            UserDefaults.standard.string(forKey: "CC_PICKER_PROVIDER").flatMap(StartAgent.init(rawValue:))
+        }
         /// `-CC_COMPUTER_PICKER YES`: Start an agent opens with its Computer picker open (two computers: `-CC_FIXTURE_SECOND_MACHINE`).
         static var opensComputerPicker: Bool { UserDefaults.standard.bool(forKey: "CC_COMPUTER_PICKER") }
         /// `-CC_BRANCH_MENU YES`: the start form's Branch menu open.

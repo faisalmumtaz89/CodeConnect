@@ -49,7 +49,7 @@ final class ModelFilterTests: XCTestCase {
     func testPickerFleetGivesEachRunItsAgentsMenus() throws {
         let frames = PickerFixture.frames(now: Date())
         guard case .sessions(let runs)? = frames.dropFirst().first else { return XCTFail("no sessions frame") }
-        XCTAssertEqual(runs.map(\.agent.rawValue), PickerFixture.runs.map(\.agent.rawValue))
+        XCTAssertEqual(runs.map(\.agent.rawValue), PickerFixture.fleet.map(\.agent.rawValue))
         for run in runs {
             let offered = try XCTUnwrap(PickerFixture.agents.first { $0.agent.rawValue == run.agent.rawValue }).models
             XCTAssertEqual(run.menus?.models.map(\.value), offered.map(\.value), run.sessionID)

@@ -9,8 +9,9 @@ enum SettingsPanel {
 }
 
 /// A Claude or Codex run started from the app: its settings as the reply box's controls, built from the run's own menus
-/// (Kit's `HostedSettings`). The model button, with the run's agent mark and the setting's name, opens the models, one
-/// line each, and the selected model's efforts as one row of segments. The mode button names the run's mode at all
+/// (Kit's `HostedSettings`). The model button, with the run's agent mark and the setting's name, opens the model picker
+/// (`ModelPickerCard`) over every agent's models, the run's own agent chosen on its rail, and the selected model's
+/// efforts as one row of segments. A model of another agent starts a new session with it. The mode button names the run's mode at all
 /// times, a mode the menu marks `confirm` (one that lets the agent work without asking) in red; its list draws such a
 /// mode in red and asks first in the reply box's confirmation. On a Claude run "⋯" holds Compact and
 /// Clear, which type Claude Code's commands; a Codex run takes neither and has no "⋯". One panel is open at a time,
@@ -38,6 +39,11 @@ struct HostedSettingsButton: View {
     /// Each control's leading edge, in these controls' coordinates, where its panel starts.
     @State private var leading: [SettingsPanel: CGFloat] = [:]
     private nonisolated static let space = "hosted.controls"
+    @Environment(\.startsNewSession) private var startsNewSession
+
+    /// The run's agent as a start names it, and this computer as a start sees it.
+    private var runAgent: StartAgent? { StartAgent(rawValue: agent.rawValue) }
+    private var context: StartContext { StartContext(model: model) }
 
     private var name: String { settings.modelDisplay.isEmpty ? "Model" : settings.modelDisplay }
     /// The effort in use beside the model, by Kit's one rule (`RunSettings.effortName`).
@@ -64,6 +70,8 @@ struct HostedSettingsButton: View {
         .closesPanel(Binding(get: { open != nil }, set: { if !$0 { open = nil } }))
         // The run's menus went away (it ended, or its link is down): nothing of them stays open.
         .onDisappear { open = nil }
+        // The model picker offers every agent this computer lists, which it is asked for each time (`StartContext.load`).
+        .onChange(of: open) { _, panel in if panel == .model { context.load() } }
     }
 
     // MARK: The controls
@@ -165,30 +173,48 @@ struct HostedSettingsButton: View {
         }
     }
 
-    /// The models, one line each, then the selected model's efforts.
+    /// The model picker over every agent's models, the run's own first, then the selected model's efforts.
+    @ViewBuilder
     private var modelPanel: some View {
-        card(.model) {
-            ForEach(Array(settings.models.enumerated()), id: \.element.value) { index, entry in
-                let marked = entry == settings.selectedModel
-                let id = "session.composer.model.\(entry.value)"
-                row(index, entry.label, detail: entry.detail, marked: marked, id: id) {
-                    _ = await model.setModel(for: key, modelValue: entry.value)
+        if let own = runAgent {
+            ModelPickerCard(
+                choices: settings.models.map { StartModelChoice(running: own, model: $0) }
+                    + context.modelChoices.filter { $0.agent != own },
+                chosen: { $0.agent == own && $0.model == settings.selectedModel?.value },
+                startsNew: { $0 != own },
+                id: {
+                    $0.agent == own
+                        ? "session.composer.model.\($0.model ?? "default")"
+                        : "session.composer.model.\($0.agent.rawValue).\($0.isDefault ? "default" : $0.model ?? "default")"
+                },
+                width: placed(.model).width, most: Theme.size(360), choose: pickModel, close: { open = nil }
+            ) { first in
+                if !settings.efforts.isEmpty {
+                    divider
+                    header(settings.selectedEffort == nil || settings.effortIsDefault ? "Effort · Default" : "Effort")
+                    efforts(from: first)
                 }
             }
-            if !settings.efforts.isEmpty {
-                divider
-                header(settings.selectedEffort == nil || settings.effortIsDefault ? "Effort · Default" : "Effort")
-                efforts
-            }
+            .disabled(settings.inFlight)
+        }
+    }
+
+    /// A model of the run's own agent is set on the run; another agent's starts a new session with it.
+    private func pickModel(_ choice: StartModelChoice) {
+        if let value = choice.model, choice.agent == runAgent {
+            choose { _ = await model.setModel(for: key, modelValue: value) }
+        } else {
+            open = nil
+            startsNewSession(choice, on: context.id)
         }
     }
 
     /// The selected model's efforts as one row of segments, the selected one filled; to the keys, the rows after the
-    /// models, left to right.
-    private var efforts: some View {
+    /// picker's `first` rows, left to right.
+    private func efforts(from first: Int) -> some View {
         SegmentedTrack(
             options: settings.efforts, chosen: settings.selectedEffort, fill: Theme.palette.effortTrackFill,
-            firstPanelRow: settings.models.count,
+            firstPanelRow: first,
             id: { "session.composer.effort.\($0.value)" },
             offers: settings.offers,
             choose: { effort in choose { _ = await model.setEffort(for: key, effortValue: effort.value) } },
@@ -224,7 +250,7 @@ struct HostedSettingsButton: View {
     private func placed(_ which: SettingsPanel) -> (x: CGFloat, width: CGFloat) {
         let widest: CGFloat =
             switch which {
-            case .model: 330
+            case .model: ModelPickerMetrics.width
             case .mode: 220
             case .more: 180
             }
@@ -265,12 +291,12 @@ struct HostedSettingsButton: View {
     /// reached by the keys, and a click on it only closes the panel. One that asks first (`asksFirst`) is drawn in red, as
     /// every act that asks is.
     private func row(
-        _ index: Int, _ title: String, detail: String? = nil, marked: Bool, id: String, asksFirst: Bool = false,
+        _ index: Int, _ title: String, marked: Bool, id: String, asksFirst: Bool = false,
         set: @escaping () async -> Void
     ) -> some View {
         let act = { if marked { open = nil } else { choose(asksFirst: asksFirst, set) } }
         return Button(action: act) {
-            rowLabel(title, detail: detail, marked: marked, red: asksFirst)
+            rowLabel(title, marked: marked, red: asksFirst)
         }
         .buttonStyle(.panelRow)
         .panelRow(index, id: id, choosable: !marked, gap: index > 0 && !asksFirst ? MenuMetrics.rowGap : 0, choose: act)
@@ -279,16 +305,12 @@ struct HostedSettingsButton: View {
         .accessibilityAddTraits(marked ? .isSelected : [])
     }
 
-    /// A row's label, and beside it, quieter, the agent's own description as sent, cut at its end.
-    private func rowLabel(_ title: String, detail: String? = nil, marked: Bool, red: Bool) -> some View {
+    private func rowLabel(_ title: String, marked: Bool, red: Bool) -> some View {
         MenuRow(chosen: marked) {
             Text(title).font(Theme.ui(12.5))
                 .foregroundStyle(settings.inFlight ? Theme.text3 : red ? Theme.red : Theme.text)
                 .fadingLine()
                 .layoutPriority(1)
-            if let detail {
-                ModelDetail(text: detail)
-            }
         }
     }
 }

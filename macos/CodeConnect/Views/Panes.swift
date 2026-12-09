@@ -1,3 +1,4 @@
+import CodeConnectKit
 import SwiftUI
 
 /// The main window's two panes, the run list and the run, each of which hides beside the other while a run is open: by
@@ -32,6 +33,18 @@ struct OpenSession: Equatable {
 
 extension EnvironmentValues {
     @Entry var openSession = OpenSession { _ in }
+}
+
+/// What a model of another agent, chosen in an open run's model picker, does: the start form opens on the run's computer
+/// and folder with that model chosen. Every one is equal, as `OpenSession`'s are.
+struct StartsNewSession: Equatable {
+    let start: (StartModelChoice, String) -> Void
+    func callAsFunction(_ choice: StartModelChoice, on computer: String) { start(choice, computer) }
+    static func == (lhs: StartsNewSession, rhs: StartsNewSession) -> Bool { true }
+}
+
+extension EnvironmentValues {
+    @Entry var startsNewSession = StartsNewSession { _, _ in }
 }
 
 extension FocusedValues {
