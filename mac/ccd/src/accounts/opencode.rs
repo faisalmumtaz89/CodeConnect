@@ -198,18 +198,52 @@ async fn chatgpt_get(saved: &Subscription, url: &str) -> Option<serde_json::Valu
         .ok()
 }
 
+/// The file in an account's folder that keeps the models ChatGPT served it last ([`keep_models`]).
+const SERVED_MODELS_FILE: &str = "chatgpt-models.json";
+
 /// The models, best first, ChatGPT serves the account in `home` when it signed in to ChatGPT, as `openai/<model>` ids
-/// ([`codex_models`]), asked with the access token OpenCode saved, never renewed here, and only while it has not
-/// expired. None for any other sign-in, or when ChatGPT does not answer.
+/// ([`codex_models`]): asked with the access token OpenCode saved, never renewed here, while it has not expired, and
+/// otherwise, or when ChatGPT does not answer or lists none, the ones it served last ([`kept_models`]). None for any
+/// other sign-in.
 pub(crate) async fn served_models(home: &Path) -> Vec<String> {
-    let Some(saved) = subscription(home).filter(|saved| {
-        saved.choice == Choice::ChatGpt && saved.current(protocol::time::now_unix_ms())
-    }) else {
+    let Some(saved) = subscription(home).filter(|saved| saved.choice == Choice::ChatGpt) else {
         return Vec::new();
     };
-    chatgpt_get(&saved, CODEX_MODELS)
-        .await
-        .map(|reply| codex_models(&reply))
+    if saved.current(protocol::time::now_unix_ms()) {
+        if let Some(models) = ask_served_models(home, &saved).await {
+            return models;
+        }
+    }
+    kept_models(home)
+}
+
+/// The models ChatGPT serves the account in `home` for its sign-in `saved` ([`codex_models`]), kept in its folder
+/// ([`keep_models`]); none when ChatGPT does not answer or lists none.
+async fn ask_served_models(home: &Path, saved: &Subscription) -> Option<Vec<String>> {
+    let models = codex_models(&chatgpt_get(saved, CODEX_MODELS).await?);
+    if models.is_empty() {
+        return None;
+    }
+    keep_models(home, &models);
+    Some(models)
+}
+
+/// Keeps `models` in the account's folder `home`, owner-only, as the ones ChatGPT served it last.
+fn keep_models(home: &Path, models: &[String]) {
+    let kept = serde_json::json!(models).to_string();
+    if let Err(err) =
+        protocol::fsperm::write_private(&home.join(SERVED_MODELS_FILE), kept.as_bytes())
+    {
+        crate::log_error!("could not keep the models ChatGPT serves an OpenCode account: {err}");
+    }
+}
+
+/// The models ChatGPT served the account in `home` last, as its folder keeps them ([`keep_models`]); none when none
+/// were kept or they cannot be read.
+fn kept_models(home: &Path) -> Vec<String> {
+    protocol::fsperm::private_json(&home.join(SERVED_MODELS_FILE))
+        .ok()
+        .and_then(|kept| serde_json::from_value(kept).ok())
         .unwrap_or_default()
 }
 
@@ -238,7 +272,8 @@ fn codex_models(reply: &serde_json::Value) -> Vec<String> {
 /// What the account in `home` says of its subscription's plan and usage, asked of the subscription's own endpoint with
 /// the access token OpenCode saved, never renewed here, and only while it has not expired: ChatGPT's plan and windows,
 /// Copilot's as Copilot reports them, SuperGrok's plan alone with no request (xAI reports no usage for it), and an
-/// OpenCode account's OpenCode Go windows. None when there is none to read.
+/// OpenCode account's OpenCode Go windows. None when there is none to read. A ChatGPT account is also asked, alongside,
+/// which models ChatGPT serves it, which its folder keeps for its sessions ([`served_models`]).
 pub(crate) async fn usage(home: &Path) -> Option<PlanUsage> {
     use super::login::bearer_get;
     let saved = subscription(home)?;
@@ -247,7 +282,11 @@ pub(crate) async fn usage(home: &Path) -> Option<PlanUsage> {
         Choice::SuperGrok => Some(plan_only("SuperGrok")),
         _ if !saved.current(protocol::time::now_unix_ms()) => None,
         Choice::ChatGpt => {
-            chatgpt_usage(&chatgpt_get(&saved, "https://chatgpt.com/backend-api/wham/usage").await?)
+            let (usage, _) = tokio::join!(
+                chatgpt_get(&saved, "https://chatgpt.com/backend-api/wham/usage"),
+                ask_served_models(home, &saved)
+            );
+            chatgpt_usage(&usage?)
         }
         Choice::Copilot => {
             let reply =
@@ -524,6 +563,56 @@ mod tests {
             codex_models(&serde_json::json!({"detail": "Invalid client_version format"}))
                 .is_empty()
         );
+    }
+
+    /// A ChatGPT account whose sign-in has expired is served the models ChatGPT served it last, kept in its folder,
+    /// with no request; none when none were kept or what was kept cannot be read, and none for another subscription.
+    #[tokio::test]
+    async fn an_expired_chatgpt_sign_in_is_served_the_models_kept_last() {
+        let home = std::env::temp_dir().join(protocol::uid::new().unwrap());
+        std::fs::create_dir_all(home.join("opencode")).unwrap();
+        let sign_in = |record: &str| {
+            protocol::fsperm::write_private(
+                &home.join("opencode/auth.json"),
+                format!("{{{record}}}").as_bytes(),
+            )
+            .unwrap();
+        };
+        let kept = |contents: &[u8]| {
+            protocol::fsperm::write_private(&home.join("chatgpt-models.json"), contents).unwrap();
+        };
+        sign_in(r#""openai":{"type":"oauth","access":"a","expires":5,"accountId":"acc"}"#);
+        assert!(served_models(&home).await.is_empty());
+        kept(br#"["openai/gpt-6-luna","openai/gpt-5.6-luna"]"#);
+        assert_eq!(
+            served_models(&home).await,
+            ["openai/gpt-6-luna", "openai/gpt-5.6-luna"]
+        );
+        kept(b"[\"openai/gpt-6");
+        assert!(served_models(&home).await.is_empty());
+        kept(br#"["openai/gpt-6-luna"]"#);
+        sign_in(r#""github-copilot":{"type":"oauth","access":"a","expires":5}"#);
+        assert!(served_models(&home).await.is_empty());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// The models kept for an account are read back as they were kept, from a file only its owner can read.
+    #[test]
+    fn the_models_chatgpt_served_are_kept_owner_only() {
+        let home = std::env::temp_dir().join(protocol::uid::new().unwrap());
+        std::fs::create_dir_all(&home).unwrap();
+        assert!(kept_models(&home).is_empty());
+        let models = [
+            "openai/gpt-6-luna".to_owned(),
+            "openai/gpt-5.6-luna".to_owned(),
+        ];
+        keep_models(&home, &models);
+        assert_eq!(kept_models(&home), models);
+        assert_eq!(
+            protocol::fsperm::mode_of(&home.join(SERVED_MODELS_FILE)).unwrap(),
+            0o600
+        );
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     /// OpenCode Go's usage gives its three windows; an OpenCode account with no OpenCode Go (403) is named alone, and
