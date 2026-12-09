@@ -8,26 +8,61 @@
         "models": [
           {
             "detail": "Use the default model (currently Opus 5.5) · $4/$20 per Mtok",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
             "label": "Default (recommended)",
             "value": "default"
           },
           {
             "detail": "Opus 5.5 · Best for everyday, complex tasks · $4/$20 per Mtok",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
             "label": "Opus",
             "value": "opus"
           },
           {
             "detail": "Fable 5.1 · Most capable for your hardest and longest-running tasks · $10/$50 per Mtok",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
             "label": "Fable",
             "value": "fable"
           },
           {
             "detail": "Sonnet 5.5 · Efficient for routine tasks · $2/$10 per Mtok",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
             "label": "Sonnet",
             "value": "sonnet"
           },
           {
             "detail": "Haiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts over 100k)",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
             "label": "Haiku",
             "value": "haiku"
           }
@@ -39,47 +74,124 @@
         "available": true,
         "models": [
           {
+            "default_effort": "low",
             "detail": "Latest workhorse model for coding and everyday work.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
             "label": "GPT-6.1-Sol",
             "value": "gpt-6.1-sol"
           },
           {
+            "default_effort": "low",
             "detail": "Frontier intelligence for the most demanding work.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
             "label": "GPT-6-Astra",
             "value": "gpt-6-astra"
           },
           {
+            "default_effort": "medium",
             "detail": "Previous generation workhorse model.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
             "label": "GPT-6-Sol",
             "value": "gpt-6-sol"
           },
           {
+            "default_effort": "medium",
             "detail": "Fast and affordable model for easier tasks.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
             "label": "GPT-6-Luna",
             "value": "gpt-6-luna"
           },
           {
+            "default_effort": "low",
             "detail": "Older generation workhorse model.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
             "label": "GPT-5.6-Sol",
             "value": "gpt-5.6-sol"
           },
           {
+            "default_effort": "low",
             "detail": "GPT-6.1 Terra Codex model.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
             "label": "GPT-6.1 Terra",
             "value": "gpt-6.1-terra"
           },
           {
+            "default_effort": "medium",
             "detail": "Older balanced model for straightforward work.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
             "label": "GPT-5.6-Terra",
             "value": "gpt-5.6-terra"
           },
           {
+            "default_effort": "medium",
             "detail": "Older fast and efficient model.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
             "label": "GPT-5.6-Luna",
             "value": "gpt-5.6-luna"
           },
           {
+            "default_effort": "medium",
             "detail": "Legacy coding model.",
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ],
             "label": "GPT-5.5",
             "value": "gpt-5.5"
           }
