@@ -40,6 +40,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     account_status: AccountStatus::Command(&["auth", "list"], signed_in),
     account_usage: AccountUsage::Endpoint(UsageEndpoint {
         url: "https://portal.nousresearch.com/api/oauth/account",
+        body: None,
         token: |folder| {
             let auth = crate::fsperm::private_json(&folder.join("auth.json")).ok()?;
             auth["providers"]["nous"]["access_token"]

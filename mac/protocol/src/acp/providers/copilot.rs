@@ -33,6 +33,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     account_status: AccountStatus::File("config.json", |v| selected_login(v).is_some()),
     account_usage: AccountUsage::Endpoint(UsageEndpoint {
         url: "https://api.github.com/copilot_internal/user",
+        body: None,
         token: |folder| {
             let config = read_config(&folder.join("config.json")).ok()?;
             selected_login(&config).map(|(_, token)| token.to_owned())

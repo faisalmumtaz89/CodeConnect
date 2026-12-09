@@ -212,6 +212,8 @@ pub struct PlanUsage {
 #[derive(Debug, Clone, Copy)]
 pub struct UsageEndpoint {
     pub url: &'static str,
+    /// A JSON body POSTed to `url`; none reads it with GET.
+    pub body: Option<&'static str>,
     pub token: fn(&std::path::Path) -> Option<String>,
     pub parse: fn(&serde_json::Value) -> Option<PlanUsage>,
 }
@@ -230,14 +232,14 @@ pub enum AccountUsage {
     Endpoint(UsageEndpoint),
     /// The provider started in ACP mode with `args`, `initialize`d and `authenticate`d by `method`, then asked
     /// `plan_method.0` in the same process; the plan is the text at the JSON pointer `plan` in the first reply, else
-    /// at `plan_method.1` in the second, asked once. The usage windows are those the `windows` endpoint's reply gives,
-    /// asked each time.
+    /// at `plan_method.1` in the second, asked once. The usage windows are those the reply of the first of `windows`
+    /// that takes the account's sign-in gives, asked each time.
     Authenticate {
         args: &'static [&'static str],
         method: &'static str,
         plan: &'static str,
         plan_method: (&'static str, &'static str),
-        windows: UsageEndpoint,
+        windows: &'static [UsageEndpoint],
     },
     /// The subscription the account signed in to, as its own sign-in says, read by `ccd` from the account's home and
     /// asked of that subscription's endpoint (OpenCode's).

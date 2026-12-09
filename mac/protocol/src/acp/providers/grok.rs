@@ -75,21 +75,28 @@ pub const SPEC: AcpSpec = AcpSpec {
     account_login: &["login", "--device-auth"],
     account_logout: &["logout"],
     account_status: AccountStatus::File("auth.json", signed_in),
-    // `authenticate` names the plan; xAI's billing service, which Grok's own `/usage` asks, gives the usage.
+    // `authenticate` names the plan; xAI's billing service, which Grok's own `/usage` asks, gives the usage of an xAI
+    // sign-in, and Cursor's current-period usage that of a Grok Build 2 Cursor sign-in.
     account_usage: AccountUsage::Authenticate {
         args: &["agent", "--no-leader", "stdio"],
         method: "cached_token",
         plan: "/result/_meta/subscription_tier",
         // Grok Build 2 names no tier there; its own usage reply names the plan (2.0.15, signed in with Cursor).
         plan_method: ("_x.ai/account/usage", "/result/plan"),
-        windows: UsageEndpoint {
-            url: "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
-            token: |folder| {
-                let auth = crate::fsperm::private_json(&folder.join("auth.json")).ok()?;
-                xai_key(&auth, crate::time::now_unix_ms()).map(str::to_owned)
+        windows: &[
+            UsageEndpoint {
+                url: "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+                body: None,
+                token: |folder| sign_in_key(folder, XAI_SIGN_IN),
+                parse: billing_usage,
             },
-            parse: billing_usage,
-        },
+            UsageEndpoint {
+                url: "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+                body: Some("{}"),
+                token: |folder| sign_in_key(folder, CURSOR_SIGN_IN),
+                parse: current_period_usage,
+            },
+        ],
     },
     capabilities: AcpCapabilities {
         advertise_elicitation_form: false,
@@ -771,13 +778,23 @@ fn signed_in(value: &Value) -> bool {
     credential_records(value).next().is_some()
 }
 
-/// The key of the account's xAI sign-in, the only one xAI's billing service takes (it refuses a Grok Build 2 Cursor
-/// sign-in, `cursor::session`), while it has more than five minutes left at `now_ms`: CodeConnect never renews it,
-/// Grok does when it next runs.
-fn xai_key(auth: &Value, now_ms: i64) -> Option<&str> {
+/// The name of an xAI sign-in's record in `auth.json`, up to its client: the only sign-in xAI's billing service takes.
+const XAI_SIGN_IN: &str = "https://auth.x.ai::";
+/// The name of a Grok Build 2 Cursor sign-in's record: xAI's billing service refuses its key, Cursor's takes it.
+const CURSOR_SIGN_IN: &str = "cursor::session";
+
+/// The key of the account's sign-in whose record is named `issuer…`, read from its home's `auth.json` now.
+fn sign_in_key(folder: &std::path::Path, issuer: &str) -> Option<String> {
+    let auth = crate::fsperm::private_json(&folder.join("auth.json")).ok()?;
+    session_key(&auth, issuer, crate::time::now_unix_ms()).map(str::to_owned)
+}
+
+/// The key of the account's sign-in whose record is named `issuer…`, while it has more than five minutes left at
+/// `now_ms`: CodeConnect never renews it, Grok does when it next runs.
+fn session_key<'a>(auth: &'a Value, issuer: &str, now_ms: i64) -> Option<&'a str> {
     auth.as_object()?
         .iter()
-        .filter(|(issuer, _)| issuer.starts_with("https://auth.x.ai::"))
+        .filter(|(name, _)| name.starts_with(issuer))
         .filter(|(_, record)| {
             record["expires_at"]
                 .as_str()
@@ -819,6 +836,26 @@ fn billing_usage(reply: &Value) -> Option<PlanUsage> {
     Some(PlanUsage {
         plan: None,
         windows,
+        limits_available: None,
+    })
+}
+
+/// Cursor's current-period usage: a window for the share of the plan's included usage used
+/// (`planUsage.totalPercentUsed`) over the billing cycle, resetting at its end (both in Unix milliseconds, as text).
+fn current_period_usage(reply: &Value) -> Option<PlanUsage> {
+    let millis = |name: &str| reply[name].as_str()?.parse::<i64>().ok();
+    let (start, end) = (millis("billingCycleStart")?, millis("billingCycleEnd")?);
+    let used = reply["planUsage"]["totalPercentUsed"].as_f64()?;
+    Some(PlanUsage {
+        plan: None,
+        windows: (end > start)
+            .then(|| UsageWindow {
+                used_percent: used_percent(used),
+                window_minutes: ((end - start) / 60_000) as u64,
+                resets_at: end / 1000,
+            })
+            .into_iter()
+            .collect(),
         limits_available: None,
     })
 }
@@ -1219,6 +1256,7 @@ mod tests {
         let AccountUsage::Authenticate { windows, .. } = SPEC.account_usage else {
             panic!("Grok's plan is read from authenticate");
         };
+        let windows = windows[0];
         assert_eq!(
             windows.url,
             "https://cli-chat-proxy.grok.com/v1/billing?format=credits"
@@ -1319,21 +1357,88 @@ mod tests {
             "cursor::session": {"key": "cursor-token"},
             "https://auth.x.ai::client": {"key": "xai-token"}
         });
-        assert_eq!(xai_key(&xai, now), Some("xai-token"));
-        assert_eq!(xai_key(&cursor, now), None);
-        assert_eq!(xai_key(&both, now), Some("xai-token"));
+        assert_eq!(session_key(&xai, XAI_SIGN_IN, now), Some("xai-token"));
+        assert_eq!(session_key(&cursor, XAI_SIGN_IN, now), None);
+        assert_eq!(session_key(&both, XAI_SIGN_IN, now), Some("xai-token"));
         assert_eq!(
-            xai_key(&json!({"https://auth.x.ai::client": {"key": " "}}), now),
+            session_key(
+                &json!({"https://auth.x.ai::client": {"key": " "}}),
+                XAI_SIGN_IN,
+                now
+            ),
             None
         );
         let expiring =
             |at: &str| json!({"https://auth.x.ai::client": {"key": "xai-token", "expires_at": at}});
         assert_eq!(
-            xai_key(&expiring("2026-12-09T05:03:12.123456Z"), now),
+            session_key(&expiring("2026-12-09T05:03:12.123456Z"), XAI_SIGN_IN, now),
             Some("xai-token")
         );
-        assert_eq!(xai_key(&expiring("2026-12-09T00:04:59.000000Z"), now), None);
-        assert_eq!(xai_key(&expiring("2026-12-08T19:54:27.000000Z"), now), None);
+        assert_eq!(
+            session_key(&expiring("2026-12-09T00:04:59.000000Z"), XAI_SIGN_IN, now),
+            None
+        );
+        assert_eq!(
+            session_key(&expiring("2026-12-08T19:54:27.000000Z"), XAI_SIGN_IN, now),
+            None
+        );
+    }
+
+    /// A Grok Build 2 Cursor sign-in's usage is Cursor's: its key goes only to Cursor's current-period usage, POSTed
+    /// with an empty JSON body, and the share of the plan's included usage used over the billing cycle is the window
+    /// (the reply measured on a Cursor Pro account, 12-09). An xAI sign-in's key goes only to xAI's billing.
+    #[test]
+    fn a_cursor_sign_in_reads_its_usage_from_cursor() {
+        let AccountUsage::Authenticate { windows, .. } = SPEC.account_usage else {
+            panic!("Grok's plan is read from authenticate");
+        };
+        let [xai, cursor] = windows else {
+            panic!("{windows:?}")
+        };
+        assert_eq!(
+            cursor.url,
+            "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage"
+        );
+        assert_eq!((xai.body, cursor.body), (None, Some("{}")));
+        let folder =
+            std::env::temp_dir().join(format!("grok-usage-{}", crate::uid::new().unwrap()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let keys = |auth: Value| {
+            crate::fsperm::write_private(&folder.join("auth.json"), auth.to_string().as_bytes())
+                .unwrap();
+            ((xai.token)(&folder), (cursor.token)(&folder))
+        };
+        let cursor_session = |expires_at: &str| json!({"cursor::session": {"key": "cursor-token", "expires_at": expires_at, "user_id": "u"}});
+        assert_eq!(
+            keys(cursor_session("2999-01-01T00:00:00Z")),
+            (None, Some("cursor-token".into()))
+        );
+        assert_eq!(keys(cursor_session("2020-01-01T00:00:00Z")), (None, None));
+        assert_eq!(
+            keys(json!({"https://auth.x.ai::client": {"key": "xai-token"}})),
+            (Some("xai-token".into()), None)
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+        let measured = json!({
+            "billingCycleStart": "1795249483000", "billingCycleEnd": "1797841483000",
+            "planUsage": {"totalSpend": 9, "includedSpend": 9, "remaining": 1991, "limit": 2000,
+                "autoPercentUsed": 0.02, "apiPercentUsed": 0, "totalPercentUsed": 0.01951219512195122},
+            "enabled": true
+        });
+        let window = |used_percent| PlanUsage {
+            plan: None,
+            windows: vec![UsageWindow {
+                used_percent,
+                window_minutes: 30 * 24 * 60,
+                resets_at: 1_797_841_483,
+            }],
+            limits_available: None,
+        };
+        assert_eq!((cursor.parse)(&measured), Some(window(0)));
+        let mut busy = measured.clone();
+        busy["planUsage"]["totalPercentUsed"] = json!(42.6);
+        assert_eq!((cursor.parse)(&busy), Some(window(43)));
+        assert_eq!((cursor.parse)(&json!({"code": "unauthenticated"})), None);
     }
 
     /// Grok Build 2's Cursor sign-in, with the fields `grok login` 2.0.15 saved: one `cursor::session` record that names
