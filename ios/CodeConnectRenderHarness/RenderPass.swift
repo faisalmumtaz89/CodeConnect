@@ -150,6 +150,11 @@ final class RenderPass: XCTestCase {
 
     func testRendersTheOnboardingAtAX5() throws { try render(at: .ax5, Self.onboarding) }
 
+    /// The model picker as it ships and the five proposed ones, over the picker fleet.
+    func testRendersThePickersAtLarge() throws {
+        try render(at: .large, RenderCatalog.picker + RenderCatalog.pickerStart)
+    }
+
     // MARK: - The pass
 
     private func render(at size: Size, _ scenarios: [RenderScenario] = RenderCatalog.all) throws {
