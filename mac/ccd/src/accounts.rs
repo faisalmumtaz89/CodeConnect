@@ -640,6 +640,13 @@ pub(crate) async fn read_provider_usage(
     held: Option<protocol::ws::AccountFacts>,
 ) -> Option<protocol::ws::AccountFacts> {
     use protocol::acp::spec::{AccountUsage, PlanUsage};
+    // An account the program is not signed in with, such as a sign-in of the other Grok major, is neither started nor
+    // asked of an endpoint.
+    if matches!(spec.account_usage, AccountUsage::Authenticate { .. })
+        && provider_signed_in(environment, home, Some(program), spec).await == Some(false)
+    {
+        return None;
+    }
     // The plan is asked of the provider once: asking starts the provider, whose sign-in the asking may renew. The
     // windows are asked of its endpoint each time; with no sign-in it takes (none, or one that has expired), no figure
     // read before is current.
@@ -1434,6 +1441,21 @@ pub(crate) async fn provider_signed_in(
                 private_json
             };
             match read(&home.folder().join(name)) {
+                Ok(value) if spec.provider == protocol::acp::AcpProvider::Grok && valid(&value) => {
+                    // A grok takes only its own major's sign-in; with no version read, the file's word stands.
+                    let installed = match program {
+                        Some(program) => {
+                            crate::acp_probe::version_check_cached(spec, None, environment, program)
+                                .await
+                                .ok()
+                                .flatten()
+                        }
+                        None => None,
+                    };
+                    Some(installed.is_none_or(|version| {
+                        protocol::acp::providers::grok::takes_sign_in(&value, version.number.0)
+                    }))
+                }
                 Ok(value) => Some(valid(&value)),
                 Err(err)
                     if matches!(
@@ -2166,9 +2188,15 @@ while read -r line; do
   esac
 done"#,
         );
+        let signed_in = home("grok");
+        protocol::fsperm::write_private(
+            &signed_in.folder().join("auth.json"),
+            br#"{"https://auth.x.ai::client":{"key":"expired-token","expires_at":"2020-01-01T00:00:00.000000Z"}}"#,
+        )
+        .unwrap();
         let facts = super::read_provider_usage(
             &env,
-            &home("grok"),
+            &signed_in,
             &grok,
             protocol::acp::AcpProvider::Grok.spec(),
             None,
@@ -2189,7 +2217,8 @@ done"#,
                 "{agent}"
             );
         }
-        // A plan alone, once read, is held: the provider is not started again to ask it. Figures are read again.
+        // A plan alone, once read, is held: the provider is not started again to ask it. Figures are read again, but
+        // not of an account with no sign-in.
         let held = protocol::ws::AccountFacts {
             provider_id: None,
             email: None,
@@ -2198,17 +2227,17 @@ done"#,
             limits_available: None,
             read_at: protocol::time::now_rfc3339(),
         };
-        for (agent, provider) in [("grok", protocol::acp::AcpProvider::Grok)] {
-            let again = super::read_provider_usage(
+        assert_eq!(
+            super::read_provider_usage(
                 &env,
-                &home(agent),
+                &home("grok"),
                 &silent,
-                provider.spec(),
+                protocol::acp::AcpProvider::Grok.spec(),
                 Some(held.clone()),
             )
-            .await;
-            assert_eq!(again, Some(held.clone()), "{agent}");
-        }
+            .await,
+            None
+        );
         // A figure read before is not kept once the account's xAI sign-in has expired: CodeConnect does not renew it,
         // so no reading is current until Grok runs again. The plan is kept.
         let expired = home("grok");
@@ -2250,6 +2279,52 @@ done"#,
         .is_none());
     }
 
+    /// An account signed in with the kind the installed grok does not take (an xAI one, read under 1.x, after a grok
+    /// update to 2.x) is not asked its usage again: its endpoints are not polled, and what was read is kept as it was.
+    #[tokio::test]
+    async fn a_wrong_kind_account_is_not_asked_its_usage() {
+        use std::os::unix::fs::PermissionsExt;
+        let store = crate::store::Store::open_temp("grok-wrong-kind-usage");
+        let db = store.temp_db();
+        let root = db.path().parent().unwrap();
+        let env = HashMap::from([
+            ("HOME".into(), root.as_os_str().into()),
+            ("SHELL".into(), "/bin/sh".into()),
+            ("PATH".into(), "/usr/bin:/bin".into()),
+        ]);
+        let grok = root.join("grok-unified");
+        std::fs::write(
+            &grok,
+            "#!/bin/sh\necho 'grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&grok, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let row = store.add_account("grok", "Work").unwrap();
+        let home = super::AccountEnv::for_account(root, &row).unwrap().unwrap();
+        protocol::fsperm::write_private(
+            &home.folder().join("auth.json"),
+            br#"{"https://auth.x.ai::client":{"key":"xai-token","expires_at":"2020-01-01T00:00:00.000000Z"}}"#,
+        )
+        .unwrap();
+        let held = protocol::ws::AccountFacts {
+            provider_id: None,
+            email: None,
+            plan: Some("SuperGrok".into()),
+            windows: Vec::new(),
+            limits_available: None,
+            read_at: protocol::time::now_rfc3339(),
+        };
+        let read = super::read_provider_usage(
+            &env,
+            &home,
+            &grok,
+            protocol::acp::AcpProvider::Grok.spec(),
+            Some(held),
+        )
+        .await;
+        assert_eq!(read, None);
+    }
+
     /// Grok Build 2, signed in with Cursor, names no plan in `authenticate`'s reply: its plan is the one
     /// `_x.ai/account/usage` names, asked in the same process (2.0.15).
     #[tokio::test]
@@ -2263,7 +2338,7 @@ done"#,
             ("SHELL".into(), "/bin/sh".into()),
             ("PATH".into(), "/usr/bin:/bin".into()),
         ]);
-        let grok = root.join("grok");
+        let grok = root.join("grok-cursor");
         std::fs::write(
             &grok,
             r#"#!/bin/sh
@@ -2282,6 +2357,11 @@ done
         std::fs::set_permissions(&grok, std::fs::Permissions::from_mode(0o700)).unwrap();
         let row = store.add_account("grok", "Cursor").unwrap();
         let home = super::AccountEnv::for_account(root, &row).unwrap().unwrap();
+        protocol::fsperm::write_private(
+            &home.folder().join("auth.json"),
+            br#"{"cursor::session":{"key":"expired-token","expires_at":"2020-01-01T00:00:00Z","user_id":"u"}}"#,
+        )
+        .unwrap();
         let facts = super::read_provider_usage(
             &env,
             &home,
