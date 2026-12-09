@@ -175,7 +175,8 @@ impl Store {
         }
     }
 
-    /// The model menu of the account's newest session: what an ACP provider offers when its own listing gives none.
+    /// The model menu of the account's newest session, the models of it the account can use
+    /// ([`crate::accounts::account_models`]): what an ACP provider offers when its own listing gives none.
     pub(crate) fn observed_models(
         &self,
         agent: &AgentKind,
@@ -194,7 +195,11 @@ impl Store {
             )
             .optional()?;
         let models: Vec<serde_json::Value> = serde_json::from_str(menu.as_deref().unwrap_or("[]"))?;
-        Ok(protocol::acp::common::menu_models(&models))
+        let models = protocol::acp::common::menu_models(&models);
+        Ok(match home {
+            Some(home) => crate::accounts::account_models(agent, home, models),
+            None => models,
+        })
     }
 
     /// Keep the reset of the limiting window even if the next usage probe cannot answer.
@@ -1098,5 +1103,52 @@ mod tests {
             .unwrap()
             .is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// An OpenCode account's observed menu holds its subscription's models alone: a ChatGPT account's, OpenAI's, not
+    /// the free OpenCode models OpenCode 2.0.14 offers in every session.
+    #[test]
+    fn an_opencode_accounts_observed_models_are_its_subscriptions() {
+        let store = Store::open_temp("observed-opencode");
+        let root = std::env::temp_dir().join(protocol::uid::new().unwrap());
+        let agent = AgentKind::Acp(protocol::acp::AcpProvider::OpenCode);
+        let row = store.add_account(agent.as_str(), "Work").unwrap();
+        let home = AccountEnv::for_account(&root, &row).unwrap().unwrap();
+        std::fs::create_dir_all(home.folder().join("opencode")).unwrap();
+        std::fs::write(
+            home.folder().join("opencode/auth.json"),
+            r#"{"openai":{"type":"oauth","access":"a"}}"#,
+        )
+        .unwrap();
+        let uid = "01M97DWZCZGXV8SZEW3CV2P1B3";
+        let conn = store.write();
+        conn.execute(
+            "INSERT INTO codex_sessions(session_uid, session_id, cwd, lifecycle, created_at, updated_at, agent)
+             VALUES (?1, ?1, '/', 'live', '2026-12-02T00:00:00Z', '2026-12-02T00:00:00Z', ?2)",
+            (uid, agent.as_str()),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO run_hosts(session_uid, request_id, account_id, slot_id, initialize)
+             VALUES (?1, ?1, ?2, ?3, json_object('models', json(?4)))",
+            (
+                uid,
+                &row.id,
+                &row.slot_id,
+                r#"[{"value":"opencode/big-pickle","name":"Big Pickle"},{"value":"opencode/gpt-5-nano"},
+                    {"value":"openai/gpt-5.4","name":"GPT-5.4"}]"#,
+            ),
+        )
+        .unwrap();
+        drop(conn);
+        let observed = store.observed_models(&agent, Some(&home)).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            observed
+                .iter()
+                .map(|model| model.value.as_str())
+                .collect::<Vec<_>>(),
+            ["openai/gpt-5.4"]
+        );
     }
 }
