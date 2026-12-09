@@ -60,7 +60,7 @@ final class FolderTrustLiveUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 15), "the folder \(folder) in the browser")
         row.tap()
         app.buttons["start-use-folder"].tap()
-        let claude = app.buttons["start-agent-claude"]
+        let claude = app.buttons["agent-model-row-claude-default"]
         XCTAssertTrue(claude.waitForExistence(timeout: 15), "the agent step")
         // Availability settles a beat after the step appears (the computer finishes
         // probing the agent), so wait for Claude to enable rather than race it.

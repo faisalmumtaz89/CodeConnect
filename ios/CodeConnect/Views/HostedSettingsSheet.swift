@@ -1,14 +1,14 @@
 import CodeConnectKit
 import SwiftUI
 
-/// **This session: its effort, permission and model** (B8, minor 39), opened by the reply box's model chip.
+/// **This session: its model, effort and permission** (B8, minor 39), opened by the reply box's model chip.
 ///
-/// One full-dark sheet, as the Decision sheet: the title with the current choice under it, then Effort (for the
-/// model in use, one segmented row), Permission (the agent's own names, a mode that lets the agent work without
-/// asking in red, confirmed first), and Model: a search on top, a rail of the agents' marks on this computer down the
-/// left and the models of the agent chosen on it beside it (`HostedModelPicker`), this session's agent first. Choosing
-/// another agent's model starts a new session: the Start sheet opens on this computer and folder with that agent and model, ready to
-/// send (`onStartNew`). One outcome line — reached from `/model` and `/effort` too, because a run
+/// One full-dark sheet, as the Decision sheet: the title with the current choice under it, then the start flow's
+/// "Agent and model" sheet (`AgentModelSheet`) over every agent on this computer, this session's agent first, with
+/// Permission (the agent's own names, a mode that lets the agent work without asking in red, confirmed first) above its
+/// list and the Effort row of the model in use at its foot. Choosing another agent's model starts a new session: the
+/// Start sheet opens on this computer and folder with that agent and model, ready to send (`onStartNew`). One outcome
+/// line — reached from `/model` and `/effort` too, because a run
 /// CodeConnect started offers all three as structured menus the daemon validates, not as typed
 /// commands. `SessionDetailView` sends every run's `/model` and `/effort` here.
 ///
@@ -26,7 +26,6 @@ struct HostedSettingsSheet: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// A mode the menu marks `confirm`, tapped and awaiting the person's confirmation before it is sent.
     @State private var confirmingMode: MenuMode?
@@ -75,94 +74,28 @@ struct HostedSettingsSheet: View {
 
     // MARK: Live
 
-    /// Effort, then Permission: everything the sheet sets but the model.
-    @ViewBuilder
-    private func settingsSections(_ live: HostedSettings) -> some View {
-        // The effort menu is the selected model's; with nothing selected there is none to draw.
-        if !live.efforts.isEmpty {
-            CCSectionHeader("Effort · for \(live.modelDisplay.isEmpty ? "this model" : live.modelDisplay)")
-            if typeSize.isAccessibilitySize {
-                // Segments this wide cut every label at accessibility sizes, so the efforts are rows, as Permission's.
-                card {
-                    ForEach(Array(live.efforts.enumerated()), id: \.element.value) { index, entry in
-                        let isSelected = live.selectedEffort?.value == entry.value
-                        choiceRow(
-                            title: entry.label, detail: isSelected && live.effortIsDefault ? "Default" : nil,
-                            isSelected: isSelected, offered: live.offers(entry) || !isSelected,
-                            isLast: index == live.efforts.count - 1, disabled: live.inFlight
-                        ) {
-                            await model.setEffort(for: sessionKey, effortValue: entry.value)
+    /// Permission, above the models.
+    private func permission(_ live: HostedSettings) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            CCSectionHeader("Permission")
+            card {
+                ForEach(Array(live.modes.enumerated()), id: \.element.value) { index, entry in
+                    choiceRow(
+                        title: entry.label, warn: entry.confirm,
+                        isSelected: live.selectedMode?.value == entry.value,
+                        isLast: index == live.modes.count - 1, disabled: live.inFlight
+                    ) {
+                        // A mode the daemon marks `confirm` asks first; nothing is sent until the alert's
+                        // confirm button, which sends it with `confirmed`.
+                        if entry.confirm {
+                            confirmingMode = entry
+                            return nil
                         }
+                        return await model.setMode(for: sessionKey, modeValue: entry.value)
                     }
                 }
-            } else {
-                effortRow(live)
             }
         }
-        CCSectionHeader("Permission")
-        card {
-            ForEach(Array(live.modes.enumerated()), id: \.element.value) { index, entry in
-                choiceRow(
-                    title: entry.label, warn: entry.confirm,
-                    isSelected: live.selectedMode?.value == entry.value,
-                    isLast: index == live.modes.count - 1, disabled: live.inFlight
-                ) {
-                    // A mode the daemon marks `confirm` asks first; nothing is sent until the alert's
-                    // confirm button, which sends it with `confirmed`.
-                    if entry.confirm {
-                        confirmingMode = entry
-                        return nil
-                    }
-                    return await model.setMode(for: sessionKey, modeValue: entry.value)
-                }
-            }
-        }
-    }
-
-    /// The effort as one segmented row, 44 pt tall; the model's own default, while no effort is chosen, is the
-    /// selected segment and says so to VoiceOver (decision 318).
-    private func effortRow(_ live: HostedSettings) -> some View {
-        HStack(spacing: 0) {
-            ForEach(live.efforts, id: \.value) { entry in
-                let isSelected = live.selectedEffort?.value == entry.value
-                Button {
-                    guard live.offers(entry) || !isSelected else { return }
-                    run { await model.setEffort(for: sessionKey, effortValue: entry.value) }
-                } label: {
-                    Text(entry.label)
-                        .ccType(CC.type.footnote).fontWeight(.medium)
-                        .lineLimit(1).minimumScaleFactor(0.8)
-                        .foregroundStyle(isSelected ? CC.text.primary : CC.text.tertiary)
-                        .frame(maxWidth: .infinity, minHeight: CC.size.hitTarget)
-                        .background(
-                            isSelected ? Color.white.opacity(0.1) : .clear,
-                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(live.inFlight)
-                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-                .accessibilityValue(isSelected && live.effortIsDefault ? "Default" : "")
-            }
-        }
-        .padding(2)
-        .background(CC.color.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.08)))
-    }
-
-    /// An agent's group heading, pinned while its models scroll under it: its mark, its name, and what choosing does.
-    private func agentHeading(_ agent: AgentKind, note: String) -> some View {
-        HStack(spacing: 7) {
-            CCAgentMark(agent: agent)
-            Text(agent.productName.uppercased()).ccType(CC.type.micro).foregroundStyle(CC.text.secondary)
-            Spacer(minLength: CC.space.sm)
-            Text(note).ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary)
-        }
-        // As tall as a mark of the picker's rail, which stands beside the first heading, so its plate and the band match.
-        .frame(maxWidth: .infinity, minHeight: CC.size.hitTarget, alignment: .leading)
-        .background(CC.color.bg)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
     }
 
     // MARK: Model
@@ -170,48 +103,43 @@ struct HostedSettingsSheet: View {
     /// This computer, as a start sees it.
     private var startHere: StartContext { StartContext(model: model) }
 
-    /// The model choice over every agent on this computer, this session's first: a model of this session's agent is set
+    /// The sheet over every agent on this computer, this session's first: a model of this session's agent is set
     /// here, another agent's opens the Start sheet with it, on this session's folder.
     @ViewBuilder
     private func picker(_ live: HostedSettings) -> some View {
         if let home = StartAgent(rawValue: agent.rawValue) {
-            HostedModelPicker(
-                choices: live.models.map { StartModelChoice(running: home, model: $0) }
-                    + startHere.modelChoices.filter { $0.agent != home },
-                home: home
+            let choices = live.models.map { StartModelChoice(running: home, model: $0) }
+                + startHere.modelChoices.filter { $0.agent != home }
+            AgentModelSheet(
+                choices: choices,
+                chosen: choices.first { $0.agent == home && $0.model == live.selectedModel?.value },
+                effort: EffortSetting(
+                    levels: live.efforts, marked: live.selectedEffort?.value,
+                    isDefault: live.selectedEffort == nil || live.effortIsDefault, offers: live.offers,
+                    choose: { effort in run { await model.setEffort(for: sessionKey, effortValue: effort.value) } }),
+                note: { $0 == home ? "This session" : "Starts a new session" },
+                emptyWords: startHere.noAgent,
+                choose: { choice in choose(choice, home: home) }
             ) {
-                settingsSections(live)
-            } heading: { other in
-                agentHeading(Self.kind(other), note: other == home ? "This session" : "Starts a new session")
-            } row: { choice, isLast in
-                modelRow(live, choice, home: home, isLast: isLast)
+                permission(live)
             }
+            .disabled(live.inFlight)
         }
     }
 
-    private func modelRow(_ live: HostedSettings, _ choice: StartModelChoice, home: StartAgent, isLast: Bool) -> some View {
-        let mine = choice.agent == home
-        return choiceRow(
-            title: choice.label, detail: choice.detail,
-            isSelected: mine && choice.model == live.selectedModel?.value,
-            isLast: isLast, disabled: mine ? live.inFlight : folder == nil
-        ) {
-            if mine, let value = choice.model { return await model.setModel(for: sessionKey, modelValue: value) }
-            guard let folder else { return nil }
+    private func choose(_ choice: StartModelChoice, home: StartAgent) {
+        if choice.agent == home, let value = choice.model {
+            run { await model.setModel(for: sessionKey, modelValue: value) }
+        } else if let folder {
             dismiss()
             onStartNew(StartSeed(
                 context: startHere, project: startHere.project(at: folder), place: .folder,
-                agent: choice.agent, model: choice.model, trustPath: nil))
-            return nil
+                agent: choice.agent, model: choice.model, effort: nil, trustPath: nil))
         }
     }
 
     /// The folder this session runs in, which a new session starts in too.
     private var folder: String? { model.shownSummary(for: sessionKey)?.cwd }
-
-    private static func kind(_ agent: StartAgent) -> AgentKind {
-        AgentKind(agent)
-    }
 
     private func scrolled<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         ScrollView {
@@ -225,27 +153,21 @@ struct HostedSettingsSheet: View {
         CCCard(padding: 0) { VStack(spacing: 0) { content() } }
     }
 
-    /// One selectable row: its label (in the alert's red for a mode that lets the agent work without asking), the
-    /// agent's description beneath, a check at its end when it is the current value, and its tap — disabled while any
-    /// call is in flight (the menus are one unit), and doing nothing on the row already in force (there is nothing to
-    /// apply) unless the row says it is still on offer (`offered`). That row stays enabled: iOS fades a disabled one.
+    /// One selectable row: its label (in the alert's red for a mode that lets the agent work without asking), a check
+    /// at its end when it is the current value, and its tap — disabled while any call is in flight (the menus are one
+    /// unit), and doing nothing on the row already in force (there is nothing to apply).
     private func choiceRow(
-        title: String, detail: String? = nil, warn: Bool = false, isSelected: Bool, offered: Bool? = nil, isLast: Bool,
-        disabled: Bool, apply: @escaping () async -> SettingResult?
+        title: String, warn: Bool = false, isSelected: Bool, isLast: Bool, disabled: Bool,
+        apply: @escaping () async -> SettingResult?
     ) -> some View {
         Button {
-            guard offered ?? !isSelected else { return }
+            guard !isSelected else { return }
             run(apply)
         } label: {
             HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).ccType(CC.type.callout)
-                        .foregroundStyle(warn ? CC.color.danger : CC.text.primary)
-                        .ccFade()
-                    if let detail {
-                        Text(detail).ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary).ccFade()
-                    }
-                }
+                Text(title).ccType(CC.type.callout)
+                    .foregroundStyle(warn ? CC.color.danger : CC.text.primary)
+                    .ccFade()
                 Spacer(minLength: 0)
                 if isSelected {
                     Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold))
@@ -264,7 +186,7 @@ struct HostedSettingsSheet: View {
             if !isLast { Rectangle().fill(Color.white.opacity(0.06)).frame(height: 1).padding(.leading, 14) }
         }
         // The check is drawn with an icon, which VoiceOver hides, so the selection is announced as a trait instead.
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func run(_ apply: @escaping () async -> SettingResult?) {

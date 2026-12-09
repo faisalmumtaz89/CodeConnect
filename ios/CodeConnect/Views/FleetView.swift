@@ -796,7 +796,7 @@ struct FleetView: View {
         startNew(
             StartSeed(
                 context: context, project: context.project(at: SessionList.home(row)), place: .folder, agent: agent,
-                model: nil, trustPath: nil))
+                model: nil, effort: nil, trustPath: nil))
     }
 
     /// Opens a parent's sub-sessions under it, or folds them again.
@@ -955,7 +955,7 @@ struct FleetView: View {
         }
         startSeed = StartSeed(
             context: context, project: start.project, place: start.place, agent: start.agent,
-            model: start.model, trustPath: folderPath)
+            model: start.model, effort: start.effort, trustPath: folderPath)
         path = []
         Task {
             try? await Task.sleep(for: .milliseconds(450))

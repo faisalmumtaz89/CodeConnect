@@ -1,7 +1,7 @@
 import XCTest
 
-/// **This session's sheet offers every agent's models, and another agent's starts a new session.** On `fx-1`, a hosted
-/// Claude session, the computer also lists Codex with one model: its mark on the rail takes the list to it, and choosing
+/// **This session's sheet is the start flow's "Agent and model" sheet, with Permission above its list.** On `fx-1`, a
+/// hosted Claude session, the computer also lists Codex with one model: its chip takes the list to it, and choosing
 /// it closes the sheet and opens the Start sheet on Ready, on this computer and folder, with Codex and that model, for
 /// the person to send. A search finds a model of any agent.
 final class ThisSessionSheetUITests: XCTestCase {
@@ -13,7 +13,7 @@ final class ThisSessionSheetUITests: XCTestCase {
     }
 
     /// The sheet opens tall, its models in view as the board draws it, and the choices in force are drawn live: a
-    /// disabled button is faded by iOS, which drew the current effort, mode and model as the dimmest rows.
+    /// disabled button is faded by iOS, which drew the current mode and model as the dimmest rows.
     func testTheSheetOpensTallWithTheCurrentChoicesLive() {
         let app = XCUIApplication()
         app.launchArguments = [
@@ -28,8 +28,9 @@ final class ThisSessionSheetUITests: XCTestCase {
         XCTAssertTrue(sonnet.waitForExistence(timeout: 10), "the model rows")
         XCTAssertTrue(sonnet.isHittable, "the models in view without a drag")
         let current = app.buttons.matching(NSPredicate(format: "isSelected == true")).allElementsBoundByIndex
-        XCTAssertGreaterThanOrEqual(current.count, 3, "the effort, the mode and the model in force")
+        XCTAssertGreaterThanOrEqual(current.count, 2, "the mode and the model in force")
         for choice in current { XCTAssertTrue(choice.isEnabled, "\(choice.label) is drawn live") }
+        XCTAssertTrue(app.buttons["agent-model-effort"].isEnabled, "the Effort row at the foot")
     }
 
     func testAnotherAgentsModelOpensTheStartSheetOnIt() {
@@ -43,22 +44,22 @@ final class ThisSessionSheetUITests: XCTestCase {
         let chip = app.buttons["session.composer.settings"]
         XCTAssertTrue(chip.waitForExistence(timeout: 25), "the model chip")
         chip.tap()
-        let rail = app.buttons["picker-provider-codex"]
-        XCTAssertTrue(rail.waitForExistence(timeout: 10), "Codex's mark on the rail")
-        XCTAssertEqual(rail.label, "Codex", "its name is its label")
-        rail.tap()
-        let codex = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "GPT-6.1-Sol")).firstMatch
+        let codexChip = app.buttons["agent-model-provider-codex"]
+        XCTAssertTrue(codexChip.waitForExistence(timeout: 10), "Codex's chip")
+        XCTAssertEqual(codexChip.label, "Codex", "its name is its label")
+        codexChip.tap()
+        let codex = app.buttons["agent-model-row-codex-gpt-6.1-sol"]
         XCTAssertTrue(codex.waitForExistence(timeout: 10), "Codex's model, in the sheet")
         codex.tap()
-        let model = app.buttons["start-summary-Model"]
-        XCTAssertTrue(model.waitForExistence(timeout: 10), "the Start sheet, on Ready")
-        XCTAssertTrue(model.label.contains("GPT-6.1-Sol"), model.label)
-        XCTAssertTrue(app.buttons["start-summary-Agent"].label.contains("Codex"), app.buttons["start-summary-Agent"].label)
+        let both = app.buttons["start-summary-Agent and model"]
+        XCTAssertTrue(both.waitForExistence(timeout: 10), "the Start sheet, on Ready")
+        XCTAssertTrue(both.label.contains("Codex"), both.label)
+        XCTAssertTrue(both.label.contains("GPT-6.1-Sol"), both.label)
     }
 
-    /// Words typed search every agent: Codex's model is found while Claude's rail mark is on, the agents without a match
-    /// are dimmed, and the list says what it found.
-    func testASearchFindsAModelOfAnyAgentAndMarksTheAgentsThatHaveOne() {
+    /// Words typed search every agent: Codex's model is found, Claude's are gone, and the chip of the agent with no
+    /// match cannot be chosen.
+    func testASearchFindsAModelOfAnyAgentAndTurnsAwayTheAgentsThatHaveNone() {
         let app = XCUIApplication()
         app.launchArguments = [
             "-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1",
@@ -69,16 +70,16 @@ final class ThisSessionSheetUITests: XCTestCase {
         let chip = app.buttons["session.composer.settings"]
         XCTAssertTrue(chip.waitForExistence(timeout: 25), "the model chip")
         chip.tap()
-        let field = app.textFields["picker-search"]
+        let field = app.textFields["agent-model-search"]
         XCTAssertTrue(field.waitForExistence(timeout: 10), "the search, on top")
         field.tap()
         field.typeText("sol")
-        let codex = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "GPT-6.1-Sol")).firstMatch
+        let codex = app.buttons["agent-model-row-codex-gpt-6.1-sol"]
         XCTAssertTrue(codex.waitForExistence(timeout: 10), "Codex's model, found")
         let claudeDefault = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Use the default model")).firstMatch
         XCTAssertTrue(claudeDefault.waitForNonExistence(timeout: 5), "Claude Code's models, which have no \"sol\", are gone")
-        XCTAssertTrue(app.buttons["picker-provider-codex"].isEnabled, "Codex has a match")
-        XCTAssertFalse(app.buttons["picker-provider-claude"].isEnabled, "Claude Code has none")
+        XCTAssertTrue(app.buttons["agent-model-provider-codex"].isEnabled, "Codex has a match")
+        XCTAssertFalse(app.buttons["agent-model-provider-claude"].isEnabled, "Claude Code has none")
         field.typeText("zzz")
         XCTAssertTrue(app.staticTexts["No model matches “solzzz”."].waitForExistence(timeout: 5), "the list says so")
     }

@@ -26,11 +26,10 @@ final class StartAccountsUITests: XCTestCase {
         add(attachment)
     }
 
-    func testAnEmptyProviderOffersAddAccount() {
+    func testAModelOfAnEmptyProviderOpensAddAccount() {
         let app = agents(#"{"type":"accounts","accounts":[],"active":[]}"#)
-        let claude = app.buttons["start-agent-claude"]
+        let claude = app.buttons["agent-model-row-claude-default"]
         XCTAssertTrue(claude.waitForExistence(timeout: 15))
-        XCTAssertTrue(claude.label.contains("Add Account"))
         capture("iphone-zero")
         tap(claude)
         XCTAssertFalse(app.textFields["accounts.add.name"].exists)
@@ -45,7 +44,7 @@ final class StartAccountsUITests: XCTestCase {
     func testCopilotOnAnOlderComputerExplainsTheUpdate() {
         let app = agents(#"{"type":"accounts","accounts":[],"active":[]}"#,
                          installed: #"[{"agent":"copilot","available":true,"models":[]}]"#)
-        tap(app.buttons["start-agent-copilot"])
+        tap(app.buttons["agent-model-row-copilot-default"])
         XCTAssertTrue(app.staticTexts["GitHub Copilot sign-in failed"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.secureTextFields.firstMatch.exists)
         tap(app.buttons["accounts.login.ok"])
@@ -54,7 +53,7 @@ final class StartAccountsUITests: XCTestCase {
     func testOpenCodeStartsWithoutAnExtraChoice() {
         let app = agents(#"{"type":"accounts","accounts":[],"active":[]}"#,
                          installed: #"[{"agent":"opencode","available":true,"models":[]}]"#)
-        tap(app.buttons["start-agent-opencode"])
+        tap(app.buttons["agent-model-row-opencode-default"])
         let choice = app.buttons["accounts.opencode.openai-codex"]
         XCTAssertTrue(app.staticTexts["OpenCode sign-in failed"].waitForExistence(timeout: 10))
         XCTAssertFalse(choice.exists)
@@ -63,7 +62,7 @@ final class StartAccountsUITests: XCTestCase {
 
     func testASingleAccountNeedingSignInKeepsStartClosed() {
         let app = agents(#"{"type":"accounts","accounts":[{"id":"old","agent":"claude","label":"Personal","signed_in":false}],"active":[{"agent":"claude","account_id":"old"}]}"#)
-        tap(app.buttons["start-agent-claude"])
+        tap(app.buttons["agent-model-row-claude-default"])
         let row = app.buttons["start-account-old"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertTrue(row.label.contains("Sign in again"))
@@ -84,7 +83,7 @@ final class StartAccountsUITests: XCTestCase {
 
     func testOneNamedAccountHasNoActiveMark() {
         let app = agents(#"{"type":"accounts","accounts":[{"id":"one","agent":"claude","label":"Studio","signed_in":true}],"active":[{"agent":"claude","account_id":"one"}]}"#)
-        tap(app.buttons["start-agent-claude"])
+        tap(app.buttons["agent-model-row-claude-default"])
         tap(app.buttons["start-place-main"])
         tap(app.buttons["start-summary-Account"])
         let row = app.buttons["start-account-one"]
@@ -95,7 +94,7 @@ final class StartAccountsUITests: XCTestCase {
 
     func testThePickerShowsOnlyAddedAccounts() {
         let app = agents(#"{"type":"accounts","accounts":[{"id":"work","agent":"claude","label":"Work","email":"studio@example.test","signed_in":true,"facts":{"read_at":"2026-12-06T12:00:00Z","plan":"Team","windows":[{"used_percent":32,"window_minutes":10080,"resets_at":0}]}},{"id":"lab","agent":"claude","label":"Lab","signed_in":true},{"id":"old","agent":"claude","label":"Personal","signed_in":false}],"active":[{"agent":"claude","account_id":"work"}]}"#)
-        tap(app.buttons["start-agent-claude"])
+        tap(app.buttons["agent-model-row-claude-default"])
         tap(app.buttons["start-place-main"])
         tap(app.buttons["start-summary-Account"])
         let work = app.buttons["start-account-work"]

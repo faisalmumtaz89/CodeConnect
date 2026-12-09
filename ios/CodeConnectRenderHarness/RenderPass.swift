@@ -144,8 +144,11 @@ final class RenderPass: XCTestCase {
     /// An Antigravity run's own commands: no Clear, and Compact in its words.
     func testRendersAntigravityCommandsAtLarge() throws { try render(at: .large, RenderCatalog.antigravityCommands) }
 
-    /// The model picker, at rest, searched and narrowed to one agent, over the picker fleet.
+    /// The session's Agent and model sheet, at rest, searched and narrowed to one agent, over the picker fleet.
     func testRendersThePickerAtLarge() throws { try render(at: .large, RenderCatalog.picker) }
+
+    /// The start flow's Agent and model step and Ready's merged row, over the picker fleet.
+    func testRendersTheAgentAndModelAtLarge() throws { try render(at: .large, RenderCatalog.agentModel) }
 
     private static let onboarding = RenderCatalog.all.filter { $0.name == "onboarding" }
 
