@@ -58,12 +58,18 @@ struct ModelPickerCard<Footer: View>: View {
                 field(rows)
                 MenuDivider().padding(.top, Theme.size(6))
                 HStack(alignment: .top, spacing: 0) {
-                    rail(reader)
+                    rail
                     Rectangle().fill(Theme.hairline).frame(width: 1)
                     list(rows).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
                 .frame(height: most - ModelPickerMetrics.chrome)
                 footer(rows.count)
+            }
+            // With words typed the list holds every agent's matches: the agent chosen on the rail, by click or by key,
+            // is where it scrolls to.
+            .onChange(of: agent) { _, chosen in
+                guard searching, let chosen else { return }
+                withAnimation(.snappy(duration: 0.15)) { reader.scrollTo("agent.\(chosen.rawValue)", anchor: .top) }
             }
         }
         .frame(width: width - 2 * MenuMetrics.inset)
@@ -106,7 +112,8 @@ struct ModelPickerCard<Footer: View>: View {
                 .accessibilityLabel("Search models")
                 .accessibilityIdentifier("picker.search")
                 .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .return], phases: .down) { press in
-                    guard press.modifiers.isEmpty else { return .ignored }
+                    // An arrow key arrives flagged as a numeric-pad key; ⌘, ⌃, ⌥ and ⇧ held leave the key to the field.
+                    guard press.modifiers.isDisjoint(with: [.command, .control, .option, .shift]) else { return .ignored }
                     key(press.key, rows)
                     return .handled
                 }
@@ -146,12 +153,12 @@ struct ModelPickerCard<Footer: View>: View {
 
     // MARK: The rail
 
-    private func rail(_ reader: ScrollViewProxy) -> some View {
+    private var rail: some View {
         let kept = Set(found.map(\.agent))
         return ScrollView {
             VStack(spacing: 0) {
                 ForEach(everyone.map(\.agent)) { agent in
-                    mark(agent, kept: kept.contains(agent)) { select(agent, in: reader) }
+                    mark(agent, kept: kept.contains(agent)) { select(agent) }
                 }
             }
             .padding(.top, Theme.size(4))
@@ -182,11 +189,7 @@ struct ModelPickerCard<Footer: View>: View {
     }
 
     /// The rail's choice: the list is the agent's alone, or, with words typed, scrolls to the agent's matches.
-    private func select(_ agent: StartAgent, in reader: ScrollViewProxy? = nil) {
-        self.agent = agent
-        guard searching else { return }
-        withAnimation(.snappy(duration: 0.15)) { reader?.scrollTo("agent.\(agent.rawValue)", anchor: .top) }
-    }
+    private func select(_ agent: StartAgent) { self.agent = agent }
 
     // MARK: The list
 
