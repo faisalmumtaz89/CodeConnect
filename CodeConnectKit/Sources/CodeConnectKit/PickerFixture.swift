@@ -617,4 +617,33 @@
                 + "\"captured_at\":\"2026-12-09T09:14:02.104Z\",\"unified\":\(Fixtures.quoted(diffText))}"
         }
     }
+
+    /// The efforts the picker fixture's models offer, which a start's wire leaves out and a run's menus carry: what a
+    /// prototype of an effort control draws for the model a start has chosen.
+    public enum PickerEfforts {
+        /// `model`'s efforts, Default (the model's own, nil of a run's `effort`) first and the others in the agent's own
+        /// order, each with the label the apps show; none for a model that offers none, and for one the fixture does not
+        /// list.
+        public static func levels(agent: StartAgent, model: String?) -> [EffortChoice] {
+            guard let model, let offered = table[agent]?[model], !offered.isEmpty else { return [] }
+            return (["default"] + offered.filter { $0 != "default" }).map {
+                EffortChoice(value: $0, label: EffortConfirmation.label(for: $0))
+            }
+        }
+
+        private static let table: [StartAgent: [String: [String]]] = {
+            let wire = (try? JSONDecoder().decode(JSONValue.self, from: Data(PickerFixture.agentsJSON.utf8)))?.arrayValue ?? []
+            return Dictionary(
+                uniqueKeysWithValues: wire.compactMap { entry -> (StartAgent, [String: [String]])? in
+                    guard let agent = entry["agent"]?.stringValue.flatMap(StartAgent.init),
+                        let models = entry["models"]?.arrayValue
+                    else { return nil }
+                    let levels = models.compactMap { model -> (String, [String])? in
+                        guard let value = model["value"]?.stringValue else { return nil }
+                        return (value, model["efforts"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+                    }
+                    return (agent, Dictionary(levels, uniquingKeysWith: { first, _ in first }))
+                })
+        }()
+    }
 #endif

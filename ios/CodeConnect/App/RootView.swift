@@ -14,9 +14,22 @@ struct RootView: View {
     /// run. A return from the background keeps this view, so it never replays.
     @State private var splash: SplashState? = Splash.playsAtLaunch ? SplashState() : nil
 
+    /// `-CC_AGENT_MODEL_OPTION` (debug builds): the "Agent and model" prototype in place of the home.
+    private var agentModelOption: Int? {
+        #if DEBUG
+            AgentModelPrototype.option
+        #else
+            nil
+        #endif
+    }
+
     var body: some View {
         Group {
-            if !machines.showsFleet {
+            if let option = agentModelOption {
+                #if DEBUG
+                    AgentModelHost(option: option)
+                #endif
+            } else if !machines.showsFleet {
                 PairingView(isOnboarding: true).ccHorizontalBars()
             } else if machines.launchSettled || splash != nil {
                 // Under the splash the fleet is laid out while it catches up,
