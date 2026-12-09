@@ -242,9 +242,9 @@ import Vision
         model.connection.injectForTesting(.accountLoginStarted(requestID: openCodeID, link: pageURL, needsCode: false,
                                                               hint: "Finish signing in on the website.", userCode: nil))
         try await Task.sleep(for: .milliseconds(150))
-        precondition(opened == [pageURL, pageURL], "The local ChatGPT handoff must open once automatically.")
+        precondition(opened == [pageURL], "OpenCode's sign-in page opens only when the person asks.")
         precondition(!window.isVisible)
-        print("OpenCode started its only method and opened the local ChatGPT handoff automatically.")
+        print("OpenCode started its only method and left its sign-in page for the person to open.")
         print("Choosing the OMP device method sent the matching provider route.")
         print("The browser button, paste field and correlated email completed in the hidden window.")
         print("Removing the last Codex account required confirmation and sent only its ID.")
