@@ -2,20 +2,18 @@ import CodeConnectKit
 import SwiftUI
 
 /// **The effort control under a model card's list** (the session panel's and the Start menu's): the heading, then a pill
-/// for each level of the model's scale, wrapping to the card's width. The agent's own default, where it lists one, stands
-/// first with a rule after it, then the levels from the weakest to the strongest (`EffortScale`); the one in force is
-/// filled. A model that lists no levels says so in one quiet line, so the card keeps its height between models.
+/// for each level of the model's scale, wrapping to the card's width. **Default** stands first, a rule after it, then
+/// the levels from the weakest to the strongest (`EffortScale`); the one in force is filled, Default while no level of
+/// the scale is. A model that lists no levels says so in one quiet line, so the card keeps its height between models.
 ///
 /// To the keys every pill is a row of the panel, in the order they are drawn, from `firstRow`, as the segments were.
 struct EffortPills: View {
     let levels: [EffortChoice]
-    /// The level drawn chosen: the effort the run or the start is at, else the model's own default; nil when none is.
+    /// The level drawn chosen; nil while the effort is the agent's own default, which Default stands for.
     let marked: String?
-    /// No effort was chosen, so the one in force is the agent's own: the heading says so.
-    let isDefault: Bool
+    /// Choosing Default, or nil where it cannot be chosen: a running agent whose menu has no level for it.
+    let chooseDefault: (() -> Void)?
     let firstRow: Int
-    /// An effort that choosing makes the person's own. The marked one is not offered, unless it is only the default.
-    let offers: (EffortChoice) -> Bool
     let choose: (EffortChoice) -> Void
 
     var body: some View {
@@ -32,27 +30,22 @@ struct EffortPills: View {
     }
 
     private func scale(_ scale: EffortScale) -> some View {
-        let pinned = scale.auto == nil ? 0 : 1
-        return VStack(alignment: .leading, spacing: 0) {
-            MenuHeader(text: isDefault ? "Effort · Default" : "Effort")
+        VStack(alignment: .leading, spacing: 0) {
+            MenuHeader(text: "Effort")
             EffortFlow(spacing: Theme.size(5)) {
-                if let auto = scale.auto {
-                    pill(auto, row: firstRow)
-                    Rectangle().fill(Theme.hairline).frame(width: 1, height: Theme.size(16))
-                }
+                EffortPill(
+                    text: "Default", chosen: marked == nil, row: firstRow, id: "effort.level.default",
+                    offered: marked != nil && chooseDefault != nil, choose: { chooseDefault?() })
+                Rectangle().fill(Theme.hairline).frame(width: 1, height: Theme.size(16))
                 ForEach(Array(scale.steps.enumerated()), id: \.offset) { at, level in
-                    pill(level, row: firstRow + pinned + at)
+                    EffortPill(
+                        text: level.label, chosen: level.value == marked, row: firstRow + 1 + at,
+                        id: "effort.level.\(level.value)", offered: level.value != marked, choose: { choose(level) })
                 }
             }
             .padding(.horizontal, Theme.size(10))
             .padding(.bottom, Theme.size(6))
         }
-    }
-
-    private func pill(_ level: EffortChoice, row: Int) -> some View {
-        EffortPill(
-            text: level.label, chosen: level.value == marked, row: row, id: "effort.level.\(level.value)",
-            offered: offers(level), choose: { choose(level) })
     }
 
     private var none: some View {

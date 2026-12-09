@@ -9,15 +9,13 @@ final class StartEffortTests: XCTestCase {
     func testALevelListIsOrderedWeakestFirstWhateverOrderTheAgentSendsIt() {
         let strongestFirst = EffortScale(levels(["max", "xhigh", "high", "medium", "low"]))
         XCTAssertEqual(strongestFirst.steps.map(\.value), ["low", "medium", "high", "xhigh", "max"])
-        XCTAssertNil(strongestFirst.auto)
     }
 
-    func testNoneIsTheWeakestAndUltraTheStrongestWithTheDefaultApart() {
+    func testNoneIsTheWeakestAndUltraTheStrongestAndTheDefaultLevelIsNoStrength() {
         let hermes = EffortScale(
             levels(["minimal", "low", "medium", "high", "xhigh", "max", "default", "none", "ultra"]))
         XCTAssertEqual(
             hermes.steps.map(\.value), ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"])
-        XCTAssertEqual(hermes.auto?.value, "default")
     }
 
     func testALevelWithNoRankKeepsItsPlaceAmongTheOthers() {
@@ -47,22 +45,15 @@ final class StartEffortTests: XCTestCase {
         XCTAssertEqual(new.defaultEffort, "low")
     }
 
-    func testTheEffortMarkedIsTheOneChosenWhileTheModelListsItElseItsOwnDefault() {
+    func testAnEffortIsChosenOnlyWhileTheModelListsIt() {
         let codex = StartModelChoice(
             agent: .codex, model: "gpt-6", label: "GPT-6", detail: nil, efforts: ["low", "high", "max"],
             defaultEffort: "low")
-        XCTAssertEqual(codex.marked(chosen: "max"), "max")
-        XCTAssertEqual(codex.marked(chosen: nil), "low", "none chosen: the model's own default")
-        XCTAssertEqual(codex.marked(chosen: "ultra"), "low", "an effort the model does not list is none")
-        XCTAssertNil(codex.listed("ultra"))
-        let claude = StartModelChoice(
-            agent: .claude, model: "opus", label: "Opus", detail: nil, efforts: ["low", "max"])
-        XCTAssertNil(claude.marked(chosen: nil), "Claude Code names no default, so none is marked")
-        let hermes = StartModelChoice(
-            agent: .hermes, model: "m", label: "M", detail: nil, efforts: ["low", "default"])
-        XCTAssertEqual(hermes.marked(chosen: nil), "default", "an agent's own default level is the default")
+        XCTAssertEqual(codex.listed("max"), "max")
+        XCTAssertNil(codex.listed(nil), "none chosen is Default, which sends none")
+        XCTAssertNil(codex.listed("ultra"), "an effort the model does not list is none")
         let none = StartModelChoice(agent: .opencode, model: "m", label: "M", detail: nil)
-        XCTAssertNil(none.marked(chosen: "high"))
+        XCTAssertNil(none.listed("high"))
     }
 
     func testAnotherModelStartsAtItsOwnDefaultSoItClearsTheEffort() {

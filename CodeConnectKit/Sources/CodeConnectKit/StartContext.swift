@@ -255,12 +255,6 @@ public struct StartModelChoice: Hashable, Sendable {
     /// `effort` while this model lists it, else nil: an effort chosen for another model is none for this one.
     public func listed(_ effort: String?) -> String? { effort.flatMap { efforts.contains($0) ? $0 : nil } }
 
-    /// The effort a picker marks for a start at this model: the one chosen while the model lists it, else the model's
-    /// own default, as the agent names it or as its own "default" level; nil when it names none.
-    public func marked(chosen effort: String?) -> String? {
-        listed(effort) ?? [defaultEffort, "default"].lazy.compactMap { $0 }.first { efforts.contains($0) }
-    }
-
     /// The model's name where a line names it (the button, the note, a start's summary), by
     /// `RunSettings.modelName`; the menu's row shows `label` and `detail` as sent.
     public var name: String { RunSettings.modelName(label: label, detail: detail) }
