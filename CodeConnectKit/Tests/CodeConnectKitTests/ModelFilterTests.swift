@@ -51,7 +51,7 @@ final class ModelFilterTests: XCTestCase {
             XCTAssertEqual(run.menus?.models.map(\.value), offered.map(\.value), run.sessionID)
             XCTAssertNotNil(run.menus?.selectedModel.flatMap { value in offered.first { $0.value == value } }, run.sessionID)
         }
-        XCTAssertEqual(frames.count, 2 + 17 + 5 + 3 * 7)
+        XCTAssertEqual(frames.count, 2 + 32 + 5 + 3 * 7)
         let diff = UnifiedDiff.parse(PickerFixture.diffText)
         XCTAssertEqual([diff.additions, diff.deletions], [8, 2])
     }

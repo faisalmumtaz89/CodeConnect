@@ -334,8 +334,10 @@
 
         private typealias Line = (ago: Double, kind: String, source: String, payload: String, turn: String?)
 
-        /// `fx-1`: one whole Claude Code turn, in the shapes ccd logs for one: the prompt, a failing test run, a read,
-        /// two edits whose change is `diffText`, the tests passing, the stat of the change, the reply, and its Stop.
+        /// `fx-1`: two whole Claude Code turns, in the shapes ccd logs for them. The first looks before changing: a
+        /// search, a read, a build with a warning, and a one-line fix it commits. The second is the prompt, a failing
+        /// test run, a read, two edits whose change is `diffText`, the tests passing, the stat of the change, the reply,
+        /// and its Stop.
         private static func claudeTurn(_ run: Run) -> [Line] {
             let folder = "/Users/jordan/code/\(run.project)"
             func said(_ text: String) -> String { "{\"message\":{\"content\":\(Fixtures.quoted(text))}}" }
@@ -373,12 +375,80 @@
                     var isPinned = false
                 }
                 """
+            let uses = """
+                Sources/Models/Feature.swift:3:struct Feature: Identifiable, Codable {
+                Sources/Networking/FeedClient.swift:18:    func features() async throws -> [Feature] {
+                Sources/Networking/FeedClient.swift:21:        return try decoder.decode([Feature].self, from: data)
+                Sources/Views/FeatureCard.swift:4:    let feature: Feature
+                Sources/Views/FeatureList.swift:9:    @State private var features: [Feature] = []
+                Tests/FeatureCardTests.swift:12:        let feature = try decode(Feature.self, from: "draft.json")
+                """
+            let client = """
+                import Foundation
+
+                struct FeedClient {
+                    let session: URLSession
+                    let baseURL: URL
+
+                    func features() async throws -> [Feature] {
+                        let (data, _) = try await session.data(from: baseURL.appending(path: "features"))
+                        var decoder = JSONDecoder()
+                        decoder.dateDecodingStrategy = .iso8601
+                        return try decoder.decode([Feature].self, from: data)
+                    }
+                }
+                """
+            let build = """
+                Building for debugging...
+                [1/6] Compiling FeatureKit Feature.swift
+                [2/6] Compiling FeatureKit FeedClient.swift
+                FeedClient.swift:19:13: warning: variable 'decoder' was never mutated; consider changing to 'let' constant
+                [5/6] Emitting module FeatureKit
+                Build complete! (6.48s)
+                """
             let stat = """
                  Sources/Models/Feature.swift    | 3 ++-
                  Sources/Views/FeatureCard.swift | 7 ++++++-
                  2 files changed, 8 insertions(+), 2 deletions(-)
                 """
             return [
+                (420, "user_message", "transcript", said(
+                    "Before we change the feature card: find everything that decodes `Feature`, and check the package "
+                        + "still builds cleanly."), nil),
+                (418, "agent_message", "transcript", reply("I'll find every use of `Feature` first, then build."), nil),
+                (417, "tool_call", "hook", call("toolu_pk_a1", "Bash", .object([
+                    "command": .string("rg -n \"Feature\\b\" Sources Tests --type swift"),
+                    "description": .string("Find every use of Feature"),
+                ])), nil),
+                (416, "tool_result", "transcript", result("toolu_pk_a1", uses), nil),
+                (414, "tool_call", "hook", call("toolu_pk_a2", "Read",
+                    .object(["file_path": .string("\(folder)/Sources/Networking/FeedClient.swift")])), nil),
+                (413, "tool_result", "transcript", result("toolu_pk_a2", client), nil),
+                (411, "tool_call", "hook", call("toolu_pk_a3", "Bash", .object([
+                    "command": .string("swift build"), "description": .string("Build the package"),
+                ])), nil),
+                (404, "tool_result", "transcript", result("toolu_pk_a3", build), nil),
+                (402, "agent_message", "transcript", reply(
+                    "Only `FeedClient` decodes it, with one `JSONDecoder`, and the tests decode a draft from "
+                        + "`draft.json`. The build passes with one warning: `decoder` is never mutated. I'll make it a "
+                        + "constant and commit that on its own."), nil),
+                (400, "tool_call", "hook", call("toolu_pk_a4", "Edit", .object([
+                    "file_path": .string("\(folder)/Sources/Networking/FeedClient.swift"),
+                    "old_string": .string("        var decoder = JSONDecoder()\n"),
+                    "new_string": .string("        let decoder = JSONDecoder()\n"),
+                ])), nil),
+                (399, "tool_result", "transcript", result(
+                    "toolu_pk_a4", "The file \(folder)/Sources/Networking/FeedClient.swift has been updated successfully."), nil),
+                (398, "tool_call", "hook", call("toolu_pk_a5", "Bash", .object([
+                    "command": .string("swift build && git commit -qam \"Make the feed decoder a constant\" && git log --oneline -1"),
+                    "description": .string("Build, then commit the fix"),
+                ])), nil),
+                (391, "tool_result", "transcript", result("toolu_pk_a5",
+                    "Building for debugging...\nBuild complete! (2.31s)\n4c1e9a2 Make the feed decoder a constant"), nil),
+                (390, "agent_message", "transcript", reply(
+                    "The package builds with no warnings, and the fix is committed as `4c1e9a2`. `Feature` is decoded "
+                        + "in one place, so making a field optional only touches the model and the views that read it."), nil),
+                (390, "turn_complete", "hook", "{\"hook_event_name\":\"Stop\"}", nil),
                 (95, "user_message", "transcript", said(
                     "The feature card crashes on drafts that have no title yet. Make the title optional, show "
                         + "\"Untitled\" for those, and add an optional subtitle under it."), nil),
