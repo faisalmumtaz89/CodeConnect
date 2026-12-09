@@ -114,9 +114,9 @@ struct HostedSettingsSheet: View {
                 choices: choices,
                 chosen: choices.first { $0.agent == home && $0.model == live.selectedModel?.value },
                 effort: EffortSetting(
-                    levels: live.efforts, marked: live.selectedEffort?.value,
-                    isDefault: live.selectedEffort == nil || live.effortIsDefault, offers: live.offers,
-                    choose: { effort in run { await model.setEffort(for: sessionKey, effortValue: effort.value) } }),
+                    levels: live.efforts, marked: effortMarked(live),
+                    chooseDefault: canChooseDefault(live) ? { setEffort(Self.defaultLevel) } : nil,
+                    choose: { setEffort($0.value) }),
                 note: { $0 == home ? "This session" : "Starts a new session" },
                 emptyWords: startHere.noAgent,
                 choose: { choice in choose(choice, home: home) }
@@ -125,6 +125,26 @@ struct HostedSettingsSheet: View {
             }
             .disabled(live.inFlight)
         }
+    }
+
+    /// The level an agent that lists one names its own default by.
+    private static let defaultLevel = "default"
+
+    /// The level the run is at: none while it is the agent's default, as that level names it or as the run has none.
+    private func effortMarked(_ live: HostedSettings) -> String? {
+        guard let level = live.selectedEffort?.value, level != Self.defaultLevel, !live.effortIsDefault else { return nil }
+        return level
+    }
+
+    /// Whether Default can be chosen: an agent that lists a `default` level takes it as any level, and a Claude Code or
+    /// Codex run takes it as its way back to its own default from a computer that resets a run's effort (minor 87).
+    private func canChooseDefault(_ live: HostedSettings) -> Bool {
+        live.efforts.contains { $0.value == Self.defaultLevel }
+            || (agent == .claude || agent == .codex) && startHere.resetsRunEffort
+    }
+
+    private func setEffort(_ value: String) {
+        run { await model.setEffort(for: sessionKey, effortValue: value) }
     }
 
     private func choose(_ choice: StartModelChoice, home: StartAgent) {

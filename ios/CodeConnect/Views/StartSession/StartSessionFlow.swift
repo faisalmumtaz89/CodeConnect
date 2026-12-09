@@ -460,11 +460,11 @@ struct StartStepsSheet: View {
     // MARK: Agent and model
 
     /// Every model on this computer in one sheet, grouped by agent: a tap on one answers both questions and moves on.
-    /// The effort row at its foot is the model in force's; a model that lists the effort chosen keeps it.
+    /// The effort row at its foot is the model in force's; a model other than that one starts at its own default.
     @ViewBuilder
     private var agentStep: some View {
-        if let project {
-            let current = agent.flatMap(pick) ?? context.defaultChoice(for: project)
+        if project != nil {
+            let current = modelInForce
             let checking = context.startAgents.contains { context.models($0) == .checking }
             AgentModelSheet(
                 choices: context.modelChoices, chosen: current, effort: effortSetting(for: current),
@@ -475,25 +475,27 @@ struct StartStepsSheet: View {
         }
     }
 
+    /// The model chosen, else the Default of the agent last used in the folder.
+    private var modelInForce: StartModelChoice? {
+        agent.flatMap(pick) ?? context.defaultChoice(for: project)
+    }
+
     /// An agent signed out here, which this computer can add an account for.
     private func canAddAccountTo(_ agent: StartAgent) -> Bool {
         guard case .signedOut = context.models(agent) else { return false }
         return computer?.keepsAccounts(for: agent) == true && computer?.canAddAccount(agent: agent) == true
     }
 
-    /// The levels of the model in force: its own default first, then the weakest to the strongest; none for a model that
-    /// lists none.
+    /// The levels of the model in force, from the weakest to the strongest; none for a model that lists none. Default,
+    /// the agent's own level, sends no effort.
     private func effortSetting(for current: StartModelChoice?) -> EffortSetting {
-        let listed = current?.efforts.filter { $0 != "default" } ?? []
-        let marked = current?.listed(effort) ?? "default"
-        return EffortSetting(
-            levels: listed.isEmpty ? [] : [EffortChoice(value: "default", label: "Default")] + listed.map(EffortChoice.init),
-            marked: marked, isDefault: marked == "default", offers: { $0.value != marked },
-            choose: { effort = $0.value == "default" ? nil : $0.value })
+        EffortSetting(
+            levels: current?.efforts.map(EffortChoice.init) ?? [], marked: current?.listed(effort),
+            chooseDefault: { effort = nil }, choose: { effort = $0.value })
     }
 
     private func chooseModel(_ choice: StartModelChoice) {
-        effort = choice.listed(effort)
+        if choice != modelInForce { effort = nil }
         modelValue = choice.model
         agent = choice.agent
         if computer?.accountBook?.accounts(for: choice.agent).isEmpty == true {
@@ -506,7 +508,10 @@ struct StartStepsSheet: View {
     }
 
     private func signIn(_ added: StartAgent) {
-        if agent != added { modelValue = nil }
+        if agent != added {
+            modelValue = nil
+            effort = nil
+        }
         agent = added
         signInTarget = SignInTarget(agent: added, row: nil)
     }

@@ -65,28 +65,52 @@ final class AgentModelSheetUITests: XCTestCase {
         XCTAssertEqual(Set(drawn).count, order.count, "each level on a row of its own")
     }
 
-    func testTheEffortChosenGoesOnWithTheModelThatListsItAndIsDroppedByOneThatDoesNot() {
-        var app = sheet()
+    /// High chosen on the sheet, then `row` tapped: Ready's one row for the agent and the model.
+    private func ready(afterHighThen row: String) -> (app: XCUIApplication, summary: XCUIElement) {
+        let app = sheet()
         tap(app.buttons["agent-model-effort"])
         tap(app.buttons["agent-model-level-high"])
         XCTAssertEqual(app.buttons["agent-model-effort"].value as? String, "High")
-        tap(app.buttons["agent-model-row-claude-opus"])
+        tap(app.buttons[row])
         tap(app.buttons["start-place-main"])
-        XCTAssertTrue(app.buttons["start-summary-Agent and model"].label.contains("High"), "Opus 5.5 lists High")
+        let summary = app.buttons["start-summary-Agent and model"]
+        XCTAssertTrue(summary.waitForExistence(timeout: 10), "Ready")
+        return (app, summary)
+    }
+
+    func testTheEffortChosenGoesOnWithTheModelInForce() {
+        let (_, summary) = ready(afterHighThen: "agent-model-row-claude-default")
+        XCTAssertTrue(summary.label.contains("High"), summary.label)
+    }
+
+    /// As the Mac's Start and the references take it: a model other than the one in force starts at its own default.
+    func testAnotherModelStartsAtItsOwnDefaultEffort() {
+        var (app, summary) = ready(afterHighThen: "agent-model-row-claude-opus")
+        XCTAssertTrue(summary.label.contains("Opus 5.5"), summary.label)
+        XCTAssertFalse(summary.label.contains("High"), summary.label)
         app.terminate()
 
-        app = sheet()
-        tap(app.buttons["agent-model-effort"])
-        tap(app.buttons["agent-model-level-high"])
-        tap(app.buttons["agent-model-row-codex-default"])
-        tap(app.buttons["start-place-main"])
-        let row = app.buttons["start-summary-Agent and model"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10), "Ready")
-        XCTAssertFalse(row.label.contains("High"), "Codex's Default lists no effort: \(row.label)")
-        tap(row)
+        (app, summary) = ready(afterHighThen: "agent-model-row-codex-default")
+        XCTAssertFalse(summary.label.contains("High"), summary.label)
+        tap(summary)
         let none = element(app, "agent-model-effort")
         XCTAssertTrue(none.waitForExistence(timeout: 10))
-        XCTAssertTrue(none.label.contains("No effort levels"), none.label)
+        XCTAssertTrue(none.label.contains("No effort levels"), "Codex's Default lists no effort: \(none.label)")
+    }
+
+    func testDefaultTakesTheEffortBackToTheAgentsOwn() {
+        let app = sheet()
+        tap(app.buttons["agent-model-effort"])
+        tap(app.buttons["agent-model-level-high"])
+        XCTAssertEqual(app.buttons["agent-model-effort"].value as? String, "High")
+        tap(app.buttons["agent-model-effort"])
+        tap(app.buttons["agent-model-level-default"])
+        XCTAssertEqual(app.buttons["agent-model-effort"].value as? String, "Default")
+        tap(app.buttons["agent-model-row-claude-default"])
+        tap(app.buttons["start-place-main"])
+        let summary = app.buttons["start-summary-Agent and model"]
+        XCTAssertTrue(summary.waitForExistence(timeout: 10), "Ready")
+        XCTAssertFalse(summary.label.contains("High"), summary.label)
     }
 
     func testASignedOutAgentHasARowToAddAnAccountAtTheListsEnd() {
