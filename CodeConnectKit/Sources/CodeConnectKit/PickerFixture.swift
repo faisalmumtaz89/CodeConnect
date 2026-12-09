@@ -282,7 +282,10 @@
             let first = events.first?.ago ?? 0
             let last = events.last?.ago ?? 0
             var facts = "\"model\":{\"value\":\(Fixtures.quoted(entry.agent == .claude ? "claude-opus-5-5" : entry.model)),\"seq\":1},"
-            if let effort = entry.effort { facts += "\"effort\":{\"value\":\"\(effort)\",\"seq\":1}," }
+            // `-CC_PICKER_NO_EFFORT YES`: the runs state no effort, as a run started at its agent's default does.
+            if let effort = entry.effort, !UserDefaults.standard.bool(forKey: "CC_PICKER_NO_EFFORT") {
+                facts += "\"effort\":{\"value\":\"\(effort)\",\"seq\":1},"
+            }
             if !entry.mode.isEmpty { facts += "\"permission_mode\":{\"value\":\"\(entry.mode)\",\"seq\":1}," }
             if entry.agent == .codex { facts += "\"codex_link\":\"subscribed\",\"codex_thread_id\":\"thr-picker-2\"," }
             if let branch = entry.branch { facts += "\"git_branch\":\(Fixtures.quoted(branch)),\(diffStat(entry.id))" }

@@ -12,7 +12,8 @@ struct ModelButton: View {
     let effort: String?
     @Binding var open: Bool
     let choose: (StartModelChoice) -> Void
-    let chooseEffort: (String) -> Void
+    /// The effort chosen for the model held; nil is Default, which sends none.
+    let chooseEffort: (String?) -> Void
 
     @Environment(\.startBox) private var startBox
     /// The button, in `StartForm.space`.
@@ -74,10 +75,13 @@ struct ModelButton: View {
             close: { open = false }
         ) { first in
             if let pick, context.takesStartEffort {
-                let marked = pick.marked(chosen: effort)
                 EffortPills(
-                    levels: pick.efforts.map(EffortChoice.init), marked: marked, isDefault: pick.listed(effort) == nil,
-                    firstRow: first, offers: { $0.value != marked || pick.listed(effort) == nil },
+                    levels: pick.efforts.map(EffortChoice.init), marked: pick.listed(effort),
+                    chooseDefault: {
+                        chooseEffort(nil)
+                        open = false
+                    },
+                    firstRow: first,
                     choose: { level in
                         chooseEffort(level.value)
                         open = false
