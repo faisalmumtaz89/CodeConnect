@@ -2925,6 +2925,7 @@ async fn relaunch(
             AgentKind::Acp(provider) => crate::acp_probe::preflight_binary_and_version(
                 *provider,
                 &daemon.agents,
+                account.as_ref(),
                 &environment,
                 configured_bin,
             )

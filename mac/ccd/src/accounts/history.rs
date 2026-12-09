@@ -81,6 +81,7 @@ async fn restore_opencode(
     let major = crate::acp_probe::version_check_cached(
         protocol::acp::AcpProvider::OpenCode.spec(),
         None,
+        Some(next),
         environment,
         transcript.program,
     )

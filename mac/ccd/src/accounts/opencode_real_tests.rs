@@ -503,6 +503,7 @@ async fn a_real_opencode_makes_nothing_in_the_persons_own_folders() {
         let version = crate::acp_probe::version_check_cached(
             spec,
             Some(&known),
+            None,
             &isolated(&asked.0),
             &program,
         )
