@@ -626,8 +626,10 @@
         /// list.
         public static func levels(agent: StartAgent, model: String?) -> [EffortChoice] {
             guard let model, let offered = table[agent]?[model], !offered.isEmpty else { return [] }
-            return (["default"] + offered.filter { $0 != "default" }).map {
-                EffortChoice(value: $0, label: EffortConfirmation.label(for: $0))
+            return (["default"] + offered.filter { $0 != "default" }).map { value in
+                // A level the apps have no word for reads as the agent sent it; a prototype capitalises it.
+                let label = EffortConfirmation.label(for: value)
+                return EffortChoice(value: value, label: label == value ? label.prefix(1).uppercased() + label.dropFirst() : label)
             }
         }
 

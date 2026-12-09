@@ -44,7 +44,10 @@
             _detent = State(initialValue: option == 0 ? .medium : CCSheetDetents.expanded)
         }
 
-        private var context: StartContext { StartContext(model: model) }
+        @Environment(Machines.self) private var machines
+
+        /// The computer a start would use: the first that can start, once the link says so.
+        private var context: StartContext { machines.startContexts.first ?? StartContext(model: model) }
 
         var body: some View {
             VStack(spacing: CC.space.md) {
@@ -72,7 +75,9 @@
                 AgentModelSheet(option: option, context: context, done: { presented = false })
                     .ccResizableSheet(selection: $detent)
             }
-            .task { context.load() }
+            .onChange(of: machines.startContexts.map(\.id), initial: true) { _, _ in
+                for context in machines.startContexts { context.load() }
+            }
         }
     }
 
@@ -361,9 +366,12 @@
                         agentLabel(group.agent)
                         ForEach(Array(group.choices.enumerated()), id: \.offset) { index, choice in
                             row(choice, last: index == group.choices.count - 1)
+                                .id("\(group.agent.rawValue).\(index)")
                         }
                     }
                 }
+                // A provider chosen starts the list again from its top, with rows of its own.
+                .id(provider?.rawValue ?? "all")
                 .padding(.bottom, CC.space.md)
             }
             .scrollDismissesKeyboard(.interactively)
@@ -479,9 +487,7 @@
                         let isOpen = isSearching || opened == group.agent
                         providerRow(group, open: isOpen)
                         if isOpen {
-                            ForEach(Array(group.choices.enumerated()), id: \.offset) { index, choice in
-                                row(choice, last: index == group.choices.count - 1)
-                            }
+                            openRows(group)
                         }
                     }
                 }
@@ -490,6 +496,23 @@
             .scrollDismissesKeyboard(.interactively)
             .scrollBounceBehavior(.basedOnSize)
             .onAppear { opened = current?.agent }
+        }
+
+        /// The open provider's models in a scroll area of their own, 288 pt at most, so the providers under it stay in
+        /// sight; while searching every provider with a match is open and the page scrolls.
+        @ViewBuilder private func openRows(_ group: ModelMatches) -> some View {
+            let rows = VStack(spacing: 0) {
+                ForEach(Array(group.choices.enumerated()), id: \.offset) { index, choice in
+                    row(choice, last: index == group.choices.count - 1)
+                }
+            }
+            if isSearching {
+                rows
+            } else {
+                ScrollView { rows }
+                    .frame(height: min(CGFloat(group.choices.count) * 57, 288))
+                    .scrollBounceBehavior(.basedOnSize)
+            }
         }
 
         /// A provider's row: its mark and name, the chosen model's name beside them when it is this provider's, how many

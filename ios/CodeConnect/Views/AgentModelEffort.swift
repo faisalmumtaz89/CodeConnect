@@ -48,9 +48,10 @@
                     Button { selection = level.value } label: {
                         Text(level.label)
                             .ccType(CC.type.footnote).fontWeight(.medium)
-                            .lineLimit(1).minimumScaleFactor(0.8)
+                            .lineLimit(levels.count <= 6 ? 2 : 1).minimumScaleFactor(0.8)
+                            .multilineTextAlignment(.center)
                             .foregroundStyle(isOn ? CC.text.primary : CC.text.tertiary)
-                            .padding(.horizontal, levels.count <= 6 ? 0 : CC.space.sm)
+                            .padding(.horizontal, levels.count <= 6 ? 2 : CC.space.sm)
                             .frame(maxWidth: levels.count <= 6 ? .infinity : nil, minHeight: CC.size.hitTarget)
                             .background(
                                 isOn ? Color.white.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -291,11 +292,13 @@
                     .accessibilityAddTraits(isOn ? .isSelected : [])
                     .accessibilityIdentifier("agent-model-level-\(level.value)")
                 }
-                Spacer(minLength: CC.space.md)
+                Color.clear.frame(height: CC.space.lg)
             }
+            // As tall as its rows: the fitted sheet's one height.
+            .ccSheetHeightPart()
+            .frame(maxHeight: .infinity, alignment: .top)
             .background(CC.color.surfaceOverlay)
             .presentationBackground(CC.color.surfaceOverlay)
-            .presentationDragIndicator(.visible)
         }
     }
 #endif
