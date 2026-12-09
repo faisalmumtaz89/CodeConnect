@@ -47,22 +47,26 @@ struct HostedSettingsSheet: View {
     var body: some View {
         CCSheetChrome("This session", subtitle: current, onClose: { dismiss() }) {
             VStack(spacing: 0) {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: CC.space.md, pinnedViews: [.sectionHeaders]) {
-                        switch settings {
-                        case .hostedLive(let live):
-                            liveSections(live)
-                        case .hostedReadOnly(let modelFact):
-                            readOnly(modelFact)
-                        case .deferToOtherPath:
-                            // An agent these menus do not speak for: it says so.
-                            // Handled, not defaulted, so the picker is never drawn for such a run.
-                            unavailable
+                if PickerOption.current != 0, case .hostedLive(let live) = settings {
+                    picker(live)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: CC.space.md, pinnedViews: [.sectionHeaders]) {
+                            switch settings {
+                            case .hostedLive(let live):
+                                liveSections(live)
+                            case .hostedReadOnly(let modelFact):
+                                readOnly(modelFact)
+                            case .deferToOtherPath:
+                                // An agent these menus do not speak for: it says so.
+                                // Handled, not defaulted, so the picker is never drawn for such a run.
+                                unavailable
+                            }
                         }
+                        .padding(CC.space.md)
                     }
-                    .padding(CC.space.md)
+                    .scrollBounceBehavior(.basedOnSize)
                 }
-                .scrollBounceBehavior(.basedOnSize)
                 outcomeBar
             }
             .ccConfirmation($confirmingMode) { mode in
@@ -83,6 +87,33 @@ struct HostedSettingsSheet: View {
 
     @ViewBuilder
     private func liveSections(_ live: HostedSettings) -> some View {
+        settingsSections(live)
+        CCSectionHeader("Model")
+        Section {
+            card {
+                ForEach(Array(live.models.enumerated()), id: \.element.value) { index, entry in
+                    choiceRow(
+                        title: entry.label, detail: entry.detail,
+                        isSelected: live.selectedModel?.value == entry.value,
+                        isLast: index == live.models.count - 1, disabled: live.inFlight
+                    ) { await model.setModel(for: sessionKey, modelValue: entry.value) }
+                }
+            }
+        } header: {
+            agentHeading(agent, note: "This session")
+        }
+        ForEach(otherAgents) { other in
+            Section {
+                otherModels(other)
+            } header: {
+                agentHeading(Self.kind(other), note: "Starts a new session")
+            }
+        }
+    }
+
+    /// Effort, then Permission: everything the sheet sets but the model.
+    @ViewBuilder
+    private func settingsSections(_ live: HostedSettings) -> some View {
         // The effort menu is the selected model's; with nothing selected there is none to draw.
         if !live.efforts.isEmpty {
             CCSectionHeader("Effort · for \(live.modelDisplay.isEmpty ? "this model" : live.modelDisplay)")
@@ -122,26 +153,47 @@ struct HostedSettingsSheet: View {
                 }
             }
         }
-        CCSectionHeader("Model")
-        Section {
-            card {
-                ForEach(Array(live.models.enumerated()), id: \.element.value) { index, entry in
-                    choiceRow(
-                        title: entry.label, detail: entry.detail,
-                        isSelected: live.selectedModel?.value == entry.value,
-                        isLast: index == live.models.count - 1, disabled: live.inFlight
-                    ) { await model.setModel(for: sessionKey, modelValue: entry.value) }
-                }
-            }
-        } header: {
-            agentHeading(agent, note: "This session")
+    }
+
+    // MARK: Proposed pickers
+
+    /// The model choice as `PickerOption.current` draws it, over every agent on this computer, this session's first:
+    /// a model of this session's agent is applied here, another agent's starts a new session with it, as today's rows.
+    private func picker(_ live: HostedSettings) -> some View {
+        let order = startHere.startAgents
+        let statuses = order.compactMap { agent in startHere.starter.agents.first { $0.agent == agent } }
+        let home = order.first { Self.kind($0) == agent }
+        return HostedModelPicker(
+            option: PickerOption.current,
+            agents: statuses.filter { $0.agent == home } + statuses.filter { $0.agent != home },
+            home: home
+        ) {
+            settingsSections(live)
+        } heading: { other in
+            agentHeading(Self.kind(other), note: other == home ? "This session" : "Starts a new session")
+        } row: { other, entry, isLast, marked in
+            pickerRow(live, other, entry, mine: other == home, isLast: isLast, marked: marked)
         }
-        ForEach(otherAgents) { other in
-            Section {
-                otherModels(other)
-            } header: {
-                agentHeading(Self.kind(other), note: "Starts a new session")
-            }
+    }
+
+    /// One model of the proposed pickers: `marked` names its agent before its description.
+    private func pickerRow(
+        _ live: HostedSettings, _ other: StartAgent, _ entry: StartModel, mine: Bool, isLast: Bool, marked: Bool
+    ) -> some View {
+        choiceRow(
+            title: MenuModel.shownLabel(value: entry.value, label: entry.label),
+            detail: marked ? ([other.displayName] + [entry.detail].compactMap { $0 }).joined(separator: " · ")
+                : entry.detail,
+            isSelected: mine && live.selectedModel?.value == entry.value,
+            isLast: isLast, disabled: mine ? live.inFlight : folder == nil
+        ) {
+            if mine { return await model.setModel(for: sessionKey, modelValue: entry.value) }
+            guard let folder else { return nil }
+            dismiss()
+            onStartNew(StartSeed(
+                context: startHere, project: startHere.project(at: folder), place: .folder,
+                agent: other, model: entry.value, trustPath: nil))
+            return nil
         }
     }
 

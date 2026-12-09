@@ -143,6 +143,19 @@ extension RenderCatalog {
 
     private static let newWorktree = "fix-login"
 
+    /// The start's "Which model?" as it ships, for Claude Code on a computer with all nine agents and their whole
+    /// model lists (`-CC_FIXTURE picker`).
+    static let pickerStart: [RenderScenario] = [
+        RenderScenario(
+            name: "current-iphone-open-start", purpose: "the start's Which model? for Claude Code, its whole list",
+            arguments: args(fixture: "picker") + ["-CC_START_AGENTS_WIRE", "picker"]
+        ) { app, driver in
+            try toReady(app, driver)
+            try tap(app, "start-summary-Model", driver)
+            try driver.requireExists(driver.text(containing: "Which model?", in: app), "the model list")
+        },
+    ]
+
     private static let steps: [RenderScenario] = [
         RenderScenario(name: "start2-0-fleet", purpose: "steps: + New in the fleet's bar", arguments: args()) {
             app, driver in
