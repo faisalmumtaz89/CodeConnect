@@ -1,0 +1,135 @@
+import XCTest
+
+/// The start flow's "Agent and model" step and Ready's merged row on the `picker` fleet (nine agents and their 172 models,
+/// seven signed in), each launched from the fleet and driven through the real flow, and the same sheet in a session.
+extension RenderCatalog {
+    /// One account for each of the seven agents the `picker` fixture signs in (Grok Build and Qwen Code are out).
+    private static let agentModelAccounts: String = {
+        let agents = ["claude", "codex", "antigravity", "opencode", "hermes", "omp", "copilot"]
+        let rows = agents.map { #"{"agent":"\#($0)","id":"main","label":"Main","signed_in":true}"# }
+        let active = agents.map { #"{"agent":"\#($0)","account_id":"main"}"# }
+        return #"{"type":"accounts","accounts":[\#(rows.joined(separator: ","))],"active":[\#(active.joined(separator: ","))]}"#
+    }()
+
+    private static func agentModelArguments(session: Bool = false) -> [String] {
+        ["-CC_FIXTURE", "picker", "-CC_START_AGENTS_WIRE", "picker", "-CC_ACCOUNTS_WIRE", agentModelAccounts,
+            "-CC_FIXTURE_REAL_NAMES", "YES"]
+            + (session ? ["-CC_DEEPLINK", "codeconnect://session/fx-1"] : [])
+    }
+
+    private static func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    private static func press(_ app: XCUIApplication, _ driver: RenderDriver, _ id: String) throws {
+        try driver.requireExists(element(app, id), id).tap()
+    }
+
+    /// Past the launch loader, which the fleet's own controls exist under.
+    private static func pastLoader() { Thread.sleep(forTimeInterval: 20) }
+
+    private static func toComputers(_ app: XCUIApplication, _ driver: RenderDriver) throws {
+        pastLoader()
+        try press(app, driver, "start-entry")
+        try driver.requireExists(
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'start-computer-'")).firstMatch, "a computer")
+    }
+
+    private static func toSheet(_ app: XCUIApplication, _ driver: RenderDriver) throws {
+        try toComputers(app, driver)
+        try driver.requireExists(
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'start-computer-'")).firstMatch, "a computer"
+        ).tap()
+        try press(app, driver, "start-project-query-parser")
+        try driver.requireExists(app.textFields["agent-model-search"], "the Agent and model step's search")
+    }
+
+    /// The Effort row's menu, one level chosen.
+    private static func chooseEffort(_ app: XCUIApplication, _ driver: RenderDriver, _ level: String) throws {
+        try press(app, driver, "agent-model-effort")
+        try press(app, driver, "agent-model-level-\(level)")
+    }
+
+    static let agentModel: [RenderScenario] = [
+        RenderScenario(name: "agentmodel-1-computer", purpose: "the computer", arguments: agentModelArguments()) { app, driver in
+            try toComputers(app, driver)
+        },
+        RenderScenario(name: "agentmodel-2-folder", purpose: "the folder", arguments: agentModelArguments()) { app, driver in
+            try toComputers(app, driver)
+            try driver.requireExists(
+                app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'start-computer-'")).firstMatch, "a computer"
+            ).tap()
+            try driver.requireExists(app.buttons["start-project-query-parser"], "the folder step")
+        },
+        RenderScenario(name: "agentmodel-3-sheet", purpose: "Agent and model: search, chips, the list, Effort", arguments: agentModelArguments()) {
+            app, driver in try toSheet(app, driver)
+        },
+        RenderScenario(name: "agentmodel-4-search", purpose: "Agent and model with opus typed", arguments: agentModelArguments()) {
+            app, driver in
+            try toSheet(app, driver)
+            let field = app.textFields["agent-model-search"]
+            field.tap()
+            try driver.requireExists(app.keyboards.firstMatch, "the keyboard")
+            field.typeText("opus")
+            try driver.require(driver.element(containing: "Opus 5", in: app), "a match")
+        },
+        RenderScenario(name: "agentmodel-5-chip", purpose: "Agent and model with OpenCode's chip chosen", arguments: agentModelArguments()) {
+            app, driver in
+            try toSheet(app, driver)
+            try press(app, driver, "agent-model-provider-opencode")
+            try driver.require(driver.element(containing: "OpenAI/GPT-5.4", in: app), "OpenCode's models")
+        },
+        RenderScenario(name: "agentmodel-6-effort-menu", purpose: "Agent and model with the Effort menu open", arguments: agentModelArguments()) {
+            app, driver in
+            try toSheet(app, driver)
+            try press(app, driver, "agent-model-effort")
+            try driver.requireExists(app.buttons["agent-model-level-high"], "the effort menu")
+        },
+        RenderScenario(name: "agentmodel-7-add-account", purpose: "Agent and model, the Add an account row at the list's end", arguments: agentModelArguments()) {
+            app, driver in
+            try toSheet(app, driver)
+            let row = element(app, "agent-model-add-account")
+            for _ in 0..<40 where !(row.exists && row.isHittable) {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+                    .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)))
+            }
+            try driver.requireExists(row, "the Add an account row")
+        },
+        RenderScenario(name: "agentmodel-8-add-account-menu", purpose: "the Add an account row opened: the agents signed out", arguments: agentModelArguments()) {
+            app, driver in
+            try toSheet(app, driver)
+            let row = element(app, "agent-model-add-account")
+            for _ in 0..<40 where !(row.exists && row.isHittable) {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+                    .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)))
+            }
+            try driver.requireExists(row, "the Add an account row").tap()
+            try driver.requireExists(app.buttons["agent-model-add-account-grok"], "Grok Build in the menu")
+        },
+        RenderScenario(name: "agentmodel-9-after-tap", purpose: "the step after a tap on Opus 5.5 with High chosen", arguments: agentModelArguments()) {
+            app, driver in
+            try toSheet(app, driver)
+            try chooseEffort(app, driver, "high")
+            try press(app, driver, "agent-model-row-claude-opus")
+            try driver.requireExists(element(app, "start-place-main"), "the branch step")
+        },
+        RenderScenario(name: "agentmodel-10-ready", purpose: "Ready with the merged Agent and model row", arguments: agentModelArguments()) {
+            app, driver in
+            try toSheet(app, driver)
+            try chooseEffort(app, driver, "high")
+            try press(app, driver, "agent-model-row-claude-opus")
+            try press(app, driver, "start-place-main")
+            let row = try driver.requireExists(app.buttons["start-summary-Agent and model"], "the Agent and model row")
+            guard row.label.contains("Opus 5.5"), row.label.contains("High") else {
+                throw RenderFailure.unreachable("the row naming Opus 5.5 and High: \(row.label)")
+            }
+        },
+        RenderScenario(name: "agentmodel-11-session", purpose: "the session's sheet: Permission above the same list", arguments: agentModelArguments(session: true)) {
+            app, driver in
+            pastLoader()
+            try driver.requireExists(app.buttons["session.composer.settings"], "the reply box's model chip").tap()
+            try driver.requireExists(driver.text(containing: "Permission", in: app), "Permission")
+            try driver.requireExists(app.textFields["agent-model-search"], "the sheet's search")
+        },
+    ]
+}

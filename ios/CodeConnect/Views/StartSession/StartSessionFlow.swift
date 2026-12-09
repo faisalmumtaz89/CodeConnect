@@ -15,16 +15,18 @@ struct StartSeed {
     let agent: StartAgent
     /// The model the start named, nil for the agent's Default.
     let model: String?
+    /// The effort the start named, nil for the model's own.
+    let effort: String?
     /// The folder the question is about; nil opens the sheet on Ready, with nothing to ask (a session's settings
     /// starting another agent there).
     let trustPath: String?
 }
 
 /// New session, one question a screen: which computer, which folder (a recent
-/// one, or browsed to as in a terminal), which agent, and in a repository
-/// which branch; then Start, which opens the session waiting for its first
-/// message in the reply box. A tap on an answer moves on; back returns one
-/// screen, and in the browser one folder.
+/// one, or browsed to as in a terminal), which agent and model (one sheet, with
+/// the effort), and in a repository which branch; then Start, which opens the
+/// session waiting for its first message in the reply box. A tap on an answer
+/// moves on; back returns one screen, and in the browser one folder.
 struct StartStepsSheet: View {
     /// The paired computers that can start a session now: the first step's
     /// list, live. With none, the step says why.
@@ -36,7 +38,7 @@ struct StartStepsSheet: View {
     /// back retraces the way in; nil is the home folder, which the computer
     /// names.
     enum Screen: Hashable {
-        case computer, folder, browse(String?), agent, account, branch, newWorktree, start, model, trust
+        case computer, folder, browse(String?), agent, account, branch, newWorktree, start, trust
     }
 
     @State private var trail: [Screen] = [.computer]
@@ -50,9 +52,11 @@ struct StartStepsSheet: View {
     }
 
     @State private var signInTarget: SignInTarget?
-    /// The model chosen on the Model step, as the start names it; nil until
+    /// The model chosen on the Agent and model step, as the start names it; nil until
     /// one is chosen, which is the agent's Default (`pick`).
     @State private var modelValue: String?
+    /// The effort chosen on the Agent and model step, one of the model's `efforts`; nil starts at the model's own.
+    @State private var effort: String?
     @State private var place = StartPlace.folder
     @State private var worktreeName = ""
     @State private var showsHidden = false
@@ -90,6 +94,7 @@ struct StartStepsSheet: View {
         _project = State(initialValue: seed.project)
         _agent = State(initialValue: seed.agent)
         _modelValue = State(initialValue: seed.model)
+        _effort = State(initialValue: seed.effort)
         _place = State(initialValue: seed.place)
         _trustPath = State(initialValue: seed.trustPath)
         let isRepo = seed.context.git(seed.project.path).map { $0 != nil } ?? seed.context.branchAhead(seed.project)
@@ -164,12 +169,11 @@ struct StartStepsSheet: View {
             let shown = chosen?.listing(StartFolderRequest(path: path, showHidden: showsHidden))?.path ?? path
             guard let shown else { return "Home" }
             return shown == "/" ? "/" : String(shown.split(separator: "/").last ?? "")
-        case .agent: return "Which agent?"
+        case .agent: return "Agent and model"
         case .account: return "Account for new sessions"
         case .branch: return StartWords.whichBranch
         case .newWorktree: return StartWords.newWorktree
         case .start: return "Ready to start"
-        case .model: return "Which model?"
         case .trust: return FleetWords.startAnAgent
         }
     }
@@ -181,7 +185,7 @@ struct StartStepsSheet: View {
         case .computer, .start: return nil
         case .folder, .browse, .trust: return chosen?.machineName
         case .account: return agent?.displayName
-        case .agent, .branch, .newWorktree, .model: return project?.name
+        case .agent, .branch, .newWorktree: return project?.name
         }
     }
 
@@ -202,7 +206,6 @@ struct StartStepsSheet: View {
         case .branch: branchStep
         case .newWorktree: newWorktreeStep
         case .start: startStep
-        case .model: modelStep
         case .trust: trustStep
         }
     }
@@ -454,41 +457,58 @@ struct StartStepsSheet: View {
     /// The browsed folder as a project: a recent one when it is one.
     private func useFolder(_ path: String) { choose(context.project(at: path)) }
 
-    // MARK: Agent
+    // MARK: Agent and model
 
+    /// Every model on this computer in one sheet, grouped by agent: a tap on one answers both questions and moves on.
+    /// The effort row at its foot is the model in force's; a model that lists the effort chosen keeps it.
     @ViewBuilder
     private var agentStep: some View {
         if let project {
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(context.startAgents) { candidate in
-                        let empty = computer?.accountBook?.accounts(for: candidate).isEmpty == true
-                        let canAdd = computer?.keepsAccounts(for: candidate) == true && computer?.canAddAccount(agent: candidate) == true
-                        let missing = context.missingReason(candidate) ?? (empty && !canAdd ? "Adding accounts is unavailable" : nil)
-                        Button {
-                            if agent != candidate { modelValue = nil }
-                            agent = candidate
-                            if empty { signInTarget = SignInTarget(agent: candidate, row: nil) }
-                            else if canStart(candidate) { go(branchAhead ? .branch : .start) }
-                            else { go(.account) }
-                        } label: {
-                            StartStepRow(
-                                title: candidate.displayName,
-                                agent: AgentKind(candidate),
-                                detail: missing ?? (empty ? "Add Account" : nil) ?? candidate.runsWithoutAsking
-                                    ?? (project.lastAgent == candidate ? "Last used here" : nil),
-                                warns: missing == nil && !empty && candidate.runsWithoutAsking != nil,
-                                disabled: missing != nil)
-                        }
-                        .buttonStyle(StartRowStyle())
-                        .disabled(missing != nil || computer?.accountBook == nil)
-                        .accessibilityIdentifier("start-agent-\(candidate.rawValue)")
-                        CCHairline().padding(.leading, CC.space.md)
-                    }
-                }
-            }
-            .accessibilityIdentifier("start-list")
+            let current = agent.flatMap(pick) ?? context.defaultChoice(for: project)
+            let checking = context.startAgents.contains { context.models($0) == .checking }
+            AgentModelSheet(
+                choices: context.modelChoices, chosen: current, effort: effortSetting(for: current),
+                addable: context.startAgents.filter(canAddAccountTo), addAccount: signIn,
+                emptyWords: checking ? context.checkingModels : context.noAgent, choose: chooseModel
+            ) { EmptyView() }
+            .disabled(computer?.accountBook == nil)
         }
+    }
+
+    /// An agent signed out here, which this computer can add an account for.
+    private func canAddAccountTo(_ agent: StartAgent) -> Bool {
+        guard case .signedOut = context.models(agent) else { return false }
+        return computer?.keepsAccounts(for: agent) == true && computer?.canAddAccount(agent: agent) == true
+    }
+
+    /// The levels of the model in force: its own default first, then the weakest to the strongest; none for a model that
+    /// lists none.
+    private func effortSetting(for current: StartModelChoice?) -> EffortSetting {
+        let listed = current?.efforts.filter { $0 != "default" } ?? []
+        let marked = current?.listed(effort) ?? "default"
+        return EffortSetting(
+            levels: listed.isEmpty ? [] : [EffortChoice(value: "default", label: "Default")] + listed.map(EffortChoice.init),
+            marked: marked, isDefault: marked == "default", offers: { $0.value != marked },
+            choose: { effort = $0.value == "default" ? nil : $0.value })
+    }
+
+    private func chooseModel(_ choice: StartModelChoice) {
+        effort = choice.listed(effort)
+        modelValue = choice.model
+        agent = choice.agent
+        if computer?.accountBook?.accounts(for: choice.agent).isEmpty == true {
+            signIn(choice.agent)
+        } else if canStart(choice.agent) {
+            go(branchAhead ? .branch : .start)
+        } else {
+            go(.account)
+        }
+    }
+
+    private func signIn(_ added: StartAgent) {
+        if agent != added { modelValue = nil }
+        agent = added
+        signInTarget = SignInTarget(agent: added, row: nil)
     }
 
     // MARK: Branch
@@ -660,7 +680,7 @@ struct StartStepsSheet: View {
                 VStack(alignment: .leading, spacing: 0) {
                     summary("Computer", context.machineName, .computer)
                     summary("Folder", project.shownPath, .folder, mono: true, oneLine: true)
-                    summary("Agent", agent.displayName, .agent)
+                    summary("Agent and model", agentAndModel(agent), .agent)
                     if let book = computer?.accountBook {
                         let prefs = book.placement(for: agent)
                         let active = book.accounts(for: agent).first { $0.id == book.activeID(for: agent) }
@@ -668,9 +688,6 @@ struct StartStepsSheet: View {
                                 ?? (book.accounts(for: agent).isEmpty ? "Add Account" : "Choose account"), .account)
                     }
                     if let sentence = agent.runsWithoutAskingSentence { noAsk(sentence) }
-                    if let pick = pick(agent) {
-                        summary("Model", pick.isDefault ? "Default" : pick.name, .model)
-                    }
                     if git != nil {
                         summary(
                             StartWords.branch, startPlaceSummary(place, agent: agent, project: project, git: git), .branch,
@@ -691,10 +708,19 @@ struct StartStepsSheet: View {
 
     private func start(_ project: StartProject, _ agent: StartAgent) {
         guard canStart(agent) else { go(.account); return }
-        onStarted(context.start(project, place: place, agent: agent, model: pick(agent)?.model))
+        let chosen = pick(agent)
+        onStarted(
+            context.start(project, place: place, agent: agent, model: chosen?.model, effort: chosen?.listed(effort)))
     }
 
     // MARK: Model
+
+    /// The agent and model a start names, as the Mac's model button words them: `Codex · GPT-6-Astra · High`.
+    private func agentAndModel(_ agent: StartAgent) -> String {
+        guard let pick = pick(agent) else { return agent.displayName }
+        guard let effort = pick.listed(effort) else { return context.title(pick) }
+        return "\(context.title(pick)) · \(EffortChoice(effort).label)"
+    }
 
     /// The models this agent offers here, in its order and words.
     private func models(_ agent: StartAgent) -> [StartModelChoice] {
@@ -711,54 +737,6 @@ struct StartStepsSheet: View {
         return offered.first(where: \.isDefault)
     }
 
-    /// Reached only from Ready's Model row: each model by its name, its description beside it, the
-    /// one a start would name checked. A tap chooses it and goes back.
-    @ViewBuilder
-    private var modelStep: some View {
-        if let agent {
-            let current = pick(agent)
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(models(agent), id: \.self) { choice in
-                        Button {
-                            modelValue = choice.model
-                            withAnimation(CC.motion.medium) { _ = trail.popLast() }
-                        } label: {
-                            HStack(alignment: .firstTextBaseline, spacing: CC.space.sm) {
-                                Text(choice.isDefault ? "Default" : choice.label)
-                                    .ccType(CC.type.body)
-                                    .foregroundStyle(CC.text.primary)
-                                    .layoutPriority(1)
-                                // The agent's own description, as sent, beside the name: quieter, one line, cut at
-                                // its end.
-                                if let detail = choice.detail {
-                                    Text(detail)
-                                        .ccType(CC.type.footnote)
-                                        .foregroundStyle(CC.text.tertiary)
-                                        .ccFade()
-                                }
-                                Spacer(minLength: 0)
-                                if choice == current {
-                                    CCIcon("check-circle-fill", size: 18, relativeTo: .body)
-                                        .foregroundStyle(CC.text.primary)
-                                }
-                            }
-                            .padding(.horizontal, CC.space.md)
-                            .padding(.vertical, CC.space.sm)
-                            .frame(minHeight: CC.size.rowMin)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(StartRowStyle())
-                        .accessibilityAddTraits(choice == current ? .isSelected : [])
-                        .accessibilityIdentifier("start-model-\(choice.isDefault ? "default" : choice.label)")
-                        CCHairline().padding(.leading, CC.space.md)
-                    }
-                }
-            }
-            .accessibilityIdentifier("start-list")
-        }
-    }
-
     // MARK: Trust
 
     /// The folder question as a step of the sheet (decision 168): the approved
@@ -773,7 +751,9 @@ struct StartStepsSheet: View {
                 TrustFolderCard(path: trustPath, computerName: context.machineName) { trust in
                     guard canStart(agent) else { go(.account); return }
                     onStarted(
-                        context.start(project, place: place, agent: agent, model: pick(agent)?.model, trust: trust))
+                        context.start(
+                            project, place: place, agent: agent, model: pick(agent)?.model,
+                            effort: pick(agent)?.listed(effort), trust: trust))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(CC.space.md)
@@ -806,7 +786,7 @@ struct StartStepsSheet: View {
     ) -> some View {
         VStack(spacing: 0) {
             Button {
-                // Back to the screen that made the choice; the Model step is
+                // Back to the screen that made the choice; the Account step is
                 // reached only from here, so it is a step forward.
                 if step == .account || !trail.contains(step) { go(step) } else { revisit(step) }
             } label: {

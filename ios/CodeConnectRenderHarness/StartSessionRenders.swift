@@ -124,14 +124,14 @@ extension RenderCatalog {
         try toFolders(app, driver)
         if folder != "query-parser" { try type(app, "start-search", "\(folder.prefix(4))\n", driver) }
         try step(app, "start-project-\(folder)", driver)
-        try driver.requireExists(app.buttons["start-agent-claude"], "the agent step")
+        try driver.requireExists(app.buttons["agent-model-row-claude-default"], "the agent step")
     }
 
     private static func toBranches(_ app: XCUIApplication, _ driver: RenderDriver, _ folder: String = "query-parser")
         throws
     {
         try toAgents(app, driver, folder)
-        try tap(app, "start-agent-claude", driver)
+        try tap(app, "agent-model-row-claude-default", driver)
         try driver.requireExists(driver.element(containing: "This folder", in: app), "the branch step")
     }
 
@@ -215,7 +215,7 @@ extension RenderCatalog {
             try step(app, "start-folder-query-parser", driver)
             try step(app, "start-folder-src", driver)
             try tap(app, "start-use-folder", driver)
-            try tap(app, "start-agent-codex", driver)
+            try tap(app, "agent-model-row-codex-default", driver)
             try reveal(app, "start-new-worktree", driver).tap()
             try driver.requireExists(app.textFields.firstMatch, "the name").tap()
             app.textFields.firstMatch.typeText(newWorktree)
@@ -273,36 +273,40 @@ extension RenderCatalog {
                     driver.text(containing: "None of your computers is connected", in: app), "why none can start")
             }
         }(),
-        RenderScenario(name: "start2-c-agent", purpose: "steps: the agent", arguments: args()) {
+        RenderScenario(name: "start2-c-agent", purpose: "steps: the agent and model", arguments: args()) {
             app, driver in
             try toAgents(app, driver)
         },
-        RenderScenario(name: "start2-c2-no-codex", purpose: "steps: the agent, Codex not installed", arguments: args(noCodex: true)) {
-            app, driver in
+        RenderScenario(
+            name: "start2-c2-no-codex", purpose: "steps: the agent and model, Codex not installed",
+            arguments: args(noCodex: true)
+        ) { app, driver in
             try toAgents(app, driver)
-            try driver.requireExists(driver.text(containing: "Codex isn’t installed on", in: app), "the computer's reason")
+            guard !app.buttons["agent-model-row-codex-default"].exists else {
+                throw RenderFailure.unreachable("a Codex row on a computer without Codex")
+            }
         },
         RenderScenario(
             name: "start2-c3-add-account", purpose: "steps: the sign-in sheet on an older computer",
             arguments: args(book: #"{"type":"accounts","accounts":[],"active":[]}"#)
         ) { app, driver in
             try toAgents(app, driver)
-            try tap(app, "start-agent-claude", driver)
+            try tap(app, "agent-model-row-claude-default", driver)
             try driver.requireExists(app.staticTexts["accounts.login.problem"], "the computer update message")
         },
         RenderScenario(
-            name: "start2-c4-hermes", purpose: "steps: the agent, Hermes warned as running commands unasked",
+            name: "start2-c4-hermes", purpose: "steps: the agent and model, Hermes listed beside the others",
             arguments: args() + ["-CC_START_AGENTS_WIRE", hermesAgents]
         ) { app, driver in
             try toAgents(app, driver)
-            try driver.requireExists(driver.text(containing: "Runs commands without asking", in: app), "the row's warning")
+            try driver.requireExists(app.buttons["agent-model-provider-hermes"], "Hermes's chip")
         },
         RenderScenario(
             name: "start2-e7-hermes", purpose: "steps: ready with Hermes, its warning under the Agent",
             arguments: args() + ["-CC_START_AGENTS_WIRE", hermesAgents]
         ) { app, driver in
             try toAgents(app, driver)
-            try tap(app, "start-agent-hermes", driver)
+            try tap(app, "agent-model-row-hermes-default", driver)
             try step(app, "start-place-main", driver)
             try driver.requireExists(app.descendants(matching: .any)["start-no-ask"], "the warning line")
         },
@@ -338,7 +342,7 @@ extension RenderCatalog {
         RenderScenario(name: "start2-invalid-branch", purpose: "steps: a branch Git rejects", arguments: args()) {
             app, driver in
             try toAgents(app, driver)
-            try tap(app, "start-agent-codex", driver)
+            try tap(app, "agent-model-row-codex-default", driver)
             try step(app, "start-new-worktree", driver)
             try driver.requireExists(app.textFields.firstMatch, "the name").tap()
             app.textFields.firstMatch.typeText("release.lock")
@@ -349,19 +353,19 @@ extension RenderCatalog {
             try toReady(app, driver)
         },
         RenderScenario(
-            name: "start2-e5-model", purpose: "steps: ready, with the model a start names",
+            name: "start2-e5-model", purpose: "steps: ready, with the agent and model a start names",
             arguments: args() + ["-CC_START_AGENTS_WIRE", modelAgents]
         ) { app, driver in
             try toReady(app, driver)
-            try driver.requireExists(app.buttons["start-summary-Model"], "the Model row")
+            try driver.requireExists(app.buttons["start-summary-Agent and model"], "the Agent and model row")
         },
         RenderScenario(
-            name: "start2-e6-which-model", purpose: "steps: the models an agent offers, by name",
+            name: "start2-e6-which-model", purpose: "steps: the agent and model sheet, opened again from ready",
             arguments: args() + ["-CC_START_AGENTS_WIRE", modelAgents]
         ) { app, driver in
             try toReady(app, driver)
-            try tap(app, "start-summary-Model", driver)
-            try driver.requireExists(app.buttons["start-model-Sonnet"], "the model list")
+            try tap(app, "start-summary-Agent and model", driver)
+            try driver.requireExists(app.buttons["agent-model-row-claude-sonnet"], "the model list")
         },
         RenderScenario(name: "start2-e2-ready-worktree", purpose: "steps: ready, in a worktree", arguments: args()) {
             app, driver in
@@ -372,7 +376,7 @@ extension RenderCatalog {
         RenderScenario(name: "start2-e4-not-repo", purpose: "steps: ready, a folder outside git", arguments: args()) {
             app, driver in
             try toAgents(app, driver, "dotfiles")
-            try tap(app, "start-agent-claude", driver)
+            try tap(app, "agent-model-row-claude-default", driver)
             try driver.requireExists(app.buttons["start-go"], "Start")
         },
         RenderScenario(name: "start2-f-starting", purpose: "steps: starting, in a worktree", arguments: args(outcome: "pending")) {
@@ -392,7 +396,7 @@ extension RenderCatalog {
             name: "start2-i-folder-gone", purpose: "steps: the folder is gone", arguments: args(outcome: "folder_missing")
         ) { app, driver in
             try toAgents(app, driver, longProject)
-            try tap(app, "start-agent-claude", driver)
+            try tap(app, "agent-model-row-claude-default", driver)
             try step(app, "start-place-fix/idempotent-ledger-replay-after-partial-failure", driver)
             try tap(app, "start-go", driver)
             try failed(app, driver, "isn’t there")
@@ -402,7 +406,7 @@ extension RenderCatalog {
             arguments: args(outcome: "agent_missing")
         ) { app, driver in
             try toAgents(app, driver, "dotfiles")
-            try tap(app, "start-agent-claude", driver)
+            try tap(app, "agent-model-row-claude-default", driver)
             try tap(app, "start-go", driver)
             try failed(app, driver, "isn’t installed")
         },
@@ -411,7 +415,7 @@ extension RenderCatalog {
             arguments: args(outcome: "launch_failed")
         ) { app, driver in
             try toAgents(app, driver, "dotfiles")
-            try tap(app, "start-agent-claude", driver)
+            try tap(app, "agent-model-row-claude-default", driver)
             try tap(app, "start-go", driver)
             try failed(app, driver, "didn’t start on")
         },

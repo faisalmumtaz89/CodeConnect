@@ -1,0 +1,101 @@
+import XCTest
+
+/// **The start flow asks the agent and the model once, in one sheet.** On the `picker` fleet (nine agents, seven signed
+/// in), after the computer and the folder: the sheet lists every model by its agent, its Effort row lists the model in
+/// force's levels, the effort chosen goes on to Ready with the model, and a signed-out agent has a row to add an account.
+final class AgentModelSheetUITests: XCTestCase {
+    override func setUpWithError() throws { continueAfterFailure = false }
+
+    private static let book: String = {
+        let agents = ["claude", "codex"]
+        let rows = agents.map { #"{"agent":"\#($0)","id":"main","label":"Main","signed_in":true}"# }
+        let active = agents.map { #"{"agent":"\#($0)","account_id":"main"}"# }
+        return #"{"type":"accounts","accounts":[\#(rows.joined(separator: ","))],"active":[\#(active.joined(separator: ","))]}"#
+    }()
+
+    private func tap(_ button: XCUIElement) {
+        XCTAssertTrue(button.waitForExistence(timeout: 15) && button.isEnabled, button.identifier)
+        button.tap()
+    }
+
+    /// The sheet, after the computer and the folder `query-parser`.
+    private func sheet() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CC_FIXTURE", "picker", "-CC_START_AGENTS_WIRE", "picker", "-CC_ACCOUNTS_WIRE", Self.book,
+            "-CC_FIXTURE_REAL_NAMES", "YES",
+        ]
+        app.launch()
+        tap(app.buttons["start-entry"])
+        tap(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'start-computer-'")).firstMatch)
+        tap(app.buttons["start-project-query-parser"])
+        XCTAssertTrue(app.textFields["agent-model-search"].waitForExistence(timeout: 15), "the sheet's search")
+        return app
+    }
+
+    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    func testOneStepAsksTheAgentAndTheModelAndReadyHasOneRowForBoth() {
+        let app = sheet()
+        XCTAssertTrue(app.staticTexts["Agent and model"].exists, "the step's title")
+        XCTAssertFalse(app.staticTexts["Which agent?"].exists || app.staticTexts["Which model?"].exists)
+        XCTAssertTrue(app.buttons["agent-model-provider-all"].exists, "the All chip")
+        XCTAssertTrue(app.buttons["agent-model-provider-claude"].exists, "a signed-in agent's chip")
+        XCTAssertFalse(app.buttons["agent-model-provider-grok"].exists, "no chip for a signed-out agent")
+        tap(app.buttons["agent-model-row-claude-opus"])
+        tap(app.buttons["start-place-main"])
+        let row = app.buttons["start-summary-Agent and model"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "Ready's one row for both")
+        XCTAssertTrue(row.label.contains("Claude Code"), row.label)
+        XCTAssertTrue(row.label.contains("Opus 5.5"), row.label)
+        XCTAssertFalse(app.buttons["start-summary-Agent"].exists || app.buttons["start-summary-Model"].exists)
+        tap(row)
+        XCTAssertTrue(app.textFields["agent-model-search"].waitForExistence(timeout: 10), "the row opens the same sheet")
+    }
+
+    func testTheEffortLevelsStandDefaultFirstThenFromTheWeakestToTheStrongest() {
+        let app = sheet()
+        tap(app.buttons["agent-model-effort"])
+        let order = ["default", "low", "medium", "high", "xhigh", "max"]
+        for level in order { XCTAssertTrue(element(app, "agent-model-level-\(level)").waitForExistence(timeout: 5), level) }
+        let drawn = order.map { element(app, "agent-model-level-\($0)").frame.minY }
+        XCTAssertEqual(drawn, drawn.sorted(), "Default first, then the weakest to the strongest: \(drawn)")
+        XCTAssertEqual(Set(drawn).count, order.count, "each level on a row of its own")
+    }
+
+    func testTheEffortChosenGoesOnWithTheModelThatListsItAndIsDroppedByOneThatDoesNot() {
+        var app = sheet()
+        tap(app.buttons["agent-model-effort"])
+        tap(app.buttons["agent-model-level-high"])
+        XCTAssertEqual(app.buttons["agent-model-effort"].value as? String, "High")
+        tap(app.buttons["agent-model-row-claude-opus"])
+        tap(app.buttons["start-place-main"])
+        XCTAssertTrue(app.buttons["start-summary-Agent and model"].label.contains("High"), "Opus 5.5 lists High")
+        app.terminate()
+
+        app = sheet()
+        tap(app.buttons["agent-model-effort"])
+        tap(app.buttons["agent-model-level-high"])
+        tap(app.buttons["agent-model-row-codex-default"])
+        tap(app.buttons["start-place-main"])
+        let row = app.buttons["start-summary-Agent and model"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "Ready")
+        XCTAssertFalse(row.label.contains("High"), "Codex's Default lists no effort: \(row.label)")
+        tap(row)
+        let none = element(app, "agent-model-effort")
+        XCTAssertTrue(none.waitForExistence(timeout: 10))
+        XCTAssertTrue(none.label.contains("No effort levels"), none.label)
+    }
+
+    func testASignedOutAgentHasARowToAddAnAccountAtTheListsEnd() {
+        let app = sheet()
+        let add = element(app, "agent-model-add-account")
+        for _ in 0..<60 where !(add.exists && add.isHittable) { app.swipeUp() }
+        XCTAssertTrue(add.isHittable, "the row at the end of the list")
+        add.tap()
+        tap(app.buttons["agent-model-add-account-grok"])
+        XCTAssertTrue(app.staticTexts["Add account"].waitForExistence(timeout: 10), "the add-account flow")
+    }
+}
