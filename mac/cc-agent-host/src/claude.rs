@@ -1543,6 +1543,7 @@ mod tests {
             fork_session: false,
             enable_file_checkpointing: false,
             model: Some("claude-sonnet-4-6".into()),
+            model_providers: Vec::new(),
             effort: Some("high".into()),
             worktree: None,
             mail: McpCommand {

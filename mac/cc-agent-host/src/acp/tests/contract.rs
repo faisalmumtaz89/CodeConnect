@@ -1625,6 +1625,82 @@ async fn a_setting_the_agent_confirms_is_the_setting_shown() {
     );
 }
 
+/// A run whose account offers some providers' models alone, opened on another's: with no model chosen it is moved to
+/// the first of theirs, and its menu holds theirs and the one it is on; with one chosen it is moved to that one, which
+/// its menu keeps.
+#[tokio::test]
+async fn a_run_kept_to_its_accounts_providers_starts_on_and_lists_theirs() {
+    async fn started(model: Option<&str>) -> (String, Vec<String>) {
+        let mut options = base_options(Trust::Trusted);
+        options.model = model.map(str::to_owned);
+        options.model_providers = vec!["p".into()];
+        let set_to = Rc::new(RefCell::new(String::new()));
+        let set = Rc::clone(&set_to);
+        let frames = run_scripted(
+            &FULL_FEATURE_SPEC,
+            options,
+            "hello",
+            |mut agent| async move {
+                let init = agent.read_json().await.expect("initialize");
+                agent
+                    .write_json(&json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 1}}))
+                    .await;
+                let open = agent.read_json().await.expect("session/new");
+                let model = |current: &str| {
+                    json!([{"id": "model", "category": "model", "currentValue": current,
+                        "options": [{"value": "r/b"}, {"value": "p/a"}, {"value": "q/x"}, {"value": "p/c"}]}])
+                };
+                agent
+                    .write_json(&json!({"jsonrpc": "2.0", "id": open["id"],
+                        "result": {"sessionId": "s-1", "configOptions": model("r/b")}}))
+                    .await;
+                let change = agent.read_json().await.expect("set model");
+                let value = change["params"]["value"].as_str().unwrap().to_owned();
+                agent
+                    .write_json(&json!({"jsonrpc": "2.0", "id": change["id"], "result": {"configOptions": model(&value)}}))
+                    .await;
+                *set.borrow_mut() = value;
+                let prompt = agent.read_json().await.expect("prompt");
+                agent
+                    .write_json(&json!({"jsonrpc": "2.0", "id": prompt["id"], "result": {"stopReason": "end_turn"}}))
+                    .await;
+                agent.exit(Some(0), None).await;
+            },
+            |host| async move {
+                host.wait_for(|f| matches!(f, FromHost::Exited { .. })).await;
+            },
+        )
+        .await;
+        let menu = frames
+            .iter()
+            .find_map(|f| match f {
+                FromHost::Outcome {
+                    initialize: Some(answer),
+                    ..
+                } => Some(answer.models.clone()),
+                _ => None,
+            })
+            .expect("the start's menus");
+        let menu = menu
+            .iter()
+            .map(|model| model["value"].as_str().unwrap().to_owned())
+            .collect();
+        let set = set_to.borrow().clone();
+        (set, menu)
+    }
+    assert_eq!(
+        started(None).await,
+        ("p/a".to_owned(), vec!["p/a".to_owned(), "p/c".to_owned()])
+    );
+    assert_eq!(
+        started(Some("q/x")).await,
+        (
+            "q/x".to_owned(),
+            vec!["p/a".to_owned(), "q/x".to_owned(), "p/c".to_owned()]
+        )
+    );
+}
+
 /// A call announced with its command in `content` (Hermes, OMP) is not held: its row shows while it runs.
 #[test]
 fn a_call_carrying_content_is_not_held() {

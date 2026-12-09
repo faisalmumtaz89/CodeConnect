@@ -141,6 +141,11 @@ pub struct StartOptions {
     pub enable_file_checkpointing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The providers (the `provider` of a `provider/model` id) whose models the run's account offers, where its agent
+    /// offers others too: an OpenCode subscription account's. Given, a run started on no model starts on the first of
+    /// them its agent offers, and its menu holds theirs and the one it is on. A host that predates it ignores it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_providers: Vec<String>,
     /// The effort claude starts at (`--effort`): a relaunch's, the effort the run ended with. Absent, claude's own
     /// default. A host that predates it ignores it, and claude starts at its default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -438,6 +443,7 @@ mod tests {
                     fork_session: false,
                     enable_file_checkpointing: false,
                     model: None,
+                    model_providers: Vec::new(),
                     effort: None,
                     worktree: Some("feature-x".into()),
                     additional_directories: vec![
@@ -460,6 +466,7 @@ mod tests {
                     fork_session: false,
                     enable_file_checkpointing: false,
                     model: Some("opus".into()),
+                    model_providers: Vec::new(),
                     effort: Some("high".into()),
                     worktree: None,
                     additional_directories: Vec::new(),
@@ -480,6 +487,7 @@ mod tests {
                     fork_session: false,
                     enable_file_checkpointing: false,
                     model: None,
+                    model_providers: Vec::new(),
                     effort: None,
                     worktree: None,
                     additional_directories: Vec::new(),

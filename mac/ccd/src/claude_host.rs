@@ -641,6 +641,7 @@ fn start_options(uid: &str, run: &Run<'_>) -> StartOptions {
             .model
             .filter(|model| *model != "default")
             .map(str::to_string),
+        model_providers: crate::accounts::model_providers(&run.agent, run.account),
         effort: run.effort.map(str::to_string),
         worktree: run.worktree.map(str::to_string),
         // Its own uploads folder and no other, so a file sent with a message is read without a
