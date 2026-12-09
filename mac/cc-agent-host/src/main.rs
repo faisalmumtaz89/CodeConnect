@@ -529,6 +529,7 @@ mod tests {
             enable_file_checkpointing: false,
             model: None,
             model_providers: Vec::new(),
+            served_models: Vec::new(),
             effort: None,
             worktree: None,
             additional_directories: Vec::new(),

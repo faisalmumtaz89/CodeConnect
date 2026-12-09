@@ -175,8 +175,65 @@ impl Subscription {
     }
 }
 
-/// ChatGPT's usage is asked as a browser asks it.
+/// ChatGPT is asked as a browser asks it.
 const CHATGPT_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)";
+
+/// ChatGPT's list of the Codex models it serves an account. It lists a model only to a Codex as new as the model needs
+/// (its `minimal_client_version`, 0.155.0 for GPT-6 Luna), while OpenCode, which names no version, is served every one:
+/// the list is asked as by a Codex newer than any.
+const CODEX_MODELS: &str = "https://chatgpt.com/backend-api/codex/models?client_version=999.0.0";
+
+/// ChatGPT's reply at `url` for the ChatGPT sign-in `saved`.
+async fn chatgpt_get(saved: &Subscription, url: &str) -> Option<serde_json::Value> {
+    let account = saved.account_id.as_deref().or_else(|| {
+        saved
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata["accountID"].as_str())
+    });
+    let mut headers = vec![("User-Agent", CHATGPT_USER_AGENT)];
+    headers.extend(account.map(|account| ("ChatGPT-Account-Id", account)));
+    super::login::bearer_get(url, &saved.access.clone().into(), &headers)
+        .await
+        .ok()
+}
+
+/// The models, best first, ChatGPT serves the account in `home` when it signed in to ChatGPT, as `openai/<model>` ids
+/// ([`codex_models`]), asked with the access token OpenCode saved, never renewed here, and only while it has not
+/// expired. None for any other sign-in, or when ChatGPT does not answer.
+pub(crate) async fn served_models(home: &Path) -> Vec<String> {
+    let Some(saved) = subscription(home).filter(|saved| {
+        saved.choice == Choice::ChatGpt && saved.current(protocol::time::now_unix_ms())
+    }) else {
+        return Vec::new();
+    };
+    chatgpt_get(&saved, CODEX_MODELS)
+        .await
+        .map(|reply| codex_models(&reply))
+        .unwrap_or_default()
+}
+
+/// The models of ChatGPT's Codex model list `reply` that Codex offers in its own model menu (`visibility` "list"), by
+/// their `priority`, as `openai/<model>` ids.
+fn codex_models(reply: &serde_json::Value) -> Vec<String> {
+    let mut listed: Vec<(i64, &str)> = reply["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|model| model["visibility"] == "list")
+        .filter_map(|model| {
+            Some((
+                model["priority"].as_i64().unwrap_or(i64::MAX),
+                model["slug"].as_str()?,
+            ))
+        })
+        .collect();
+    listed.sort_by_key(|(priority, _)| *priority);
+    listed
+        .into_iter()
+        .map(|(_, slug)| format!("{}/{slug}", Choice::ChatGpt.provider()))
+        .collect()
+}
 
 /// What the account in `home` says of its subscription's plan and usage, asked of the subscription's own endpoint with
 /// the access token OpenCode saved, never renewed here, and only while it has not expired: ChatGPT's plan and windows,
@@ -190,21 +247,7 @@ pub(crate) async fn usage(home: &Path) -> Option<PlanUsage> {
         Choice::SuperGrok => Some(plan_only("SuperGrok")),
         _ if !saved.current(protocol::time::now_unix_ms()) => None,
         Choice::ChatGpt => {
-            let account = saved.account_id.as_deref().or_else(|| {
-                saved
-                    .metadata
-                    .as_ref()
-                    .and_then(|metadata| metadata["accountID"].as_str())
-            });
-            let mut headers = vec![("User-Agent", CHATGPT_USER_AGENT)];
-            headers.extend(account.map(|account| ("ChatGPT-Account-Id", account)));
-            let reply = bearer_get(
-                "https://chatgpt.com/backend-api/wham/usage",
-                &token,
-                &headers,
-            )
-            .await;
-            chatgpt_usage(&reply.ok()?)
+            chatgpt_usage(&chatgpt_get(&saved, "https://chatgpt.com/backend-api/wham/usage").await?)
         }
         Choice::Copilot => {
             let reply =
@@ -461,6 +504,26 @@ mod tests {
             Some("ChatGPT Pro".into())
         );
         assert_eq!(chatgpt_usage(&serde_json::json!({})), None);
+    }
+
+    /// ChatGPT's Codex model list (a ChatGPT Free account's, 12-09) gives the models Codex offers in its menu, by their
+    /// priority, as OpenAI's; the ones it keeps out of its menu are left out.
+    #[test]
+    fn chatgpt_serves_the_models_codex_lists_by_priority() {
+        let reply = serde_json::json!({"models": [
+            {"slug": "gpt-reserve", "visibility": "hide", "priority": 1},
+            {"slug": "gpt-5.6-luna", "visibility": "list", "priority": 4},
+            {"slug": "gpt-5.6-terra", "visibility": "hide", "priority": 3},
+            {"slug": "gpt-6-luna", "visibility": "list", "priority": 2},
+            {"slug": "codex-auto-review", "visibility": "hide", "priority": 5}]});
+        assert_eq!(
+            codex_models(&reply),
+            ["openai/gpt-6-luna", "openai/gpt-5.6-luna"]
+        );
+        assert!(
+            codex_models(&serde_json::json!({"detail": "Invalid client_version format"}))
+                .is_empty()
+        );
     }
 
     /// OpenCode Go's usage gives its three windows; an OpenCode account with no OpenCode Go (403) is named alone, and

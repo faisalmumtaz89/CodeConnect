@@ -146,6 +146,12 @@ pub struct StartOptions {
     /// them its agent offers, and its menu holds theirs and the one it is on. A host that predates it ignores it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_providers: Vec<String>,
+    /// The models (`provider/model` ids), best first, the service of the run's account serves it, where the service
+    /// lists them: a ChatGPT subscription's, as ChatGPT lists them to Codex. Given, a run kept to `model_providers` and
+    /// started on no model stays on the one its agent opened on only when it is one of them, else starts on the first
+    /// of them its agent offers. A host that predates it ignores it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub served_models: Vec<String>,
     /// The effort claude starts at (`--effort`): a relaunch's, the effort the run ended with. Absent, claude's own
     /// default. A host that predates it ignores it, and claude starts at its default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -444,6 +450,7 @@ mod tests {
                     enable_file_checkpointing: false,
                     model: None,
                     model_providers: Vec::new(),
+                    served_models: Vec::new(),
                     effort: None,
                     worktree: Some("feature-x".into()),
                     additional_directories: vec![
@@ -467,6 +474,7 @@ mod tests {
                     enable_file_checkpointing: false,
                     model: Some("opus".into()),
                     model_providers: Vec::new(),
+                    served_models: Vec::new(),
                     effort: Some("high".into()),
                     worktree: None,
                     additional_directories: Vec::new(),
@@ -488,6 +496,7 @@ mod tests {
                     enable_file_checkpointing: false,
                     model: None,
                     model_providers: Vec::new(),
+                    served_models: Vec::new(),
                     effort: None,
                     worktree: None,
                     additional_directories: Vec::new(),

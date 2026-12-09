@@ -68,9 +68,13 @@ fn environment(home: &Path, slot: &Path) -> Vec<(&'static str, PathBuf)> {
     ]
 }
 
+/// The models ChatGPT serves a ChatGPT account through Codex, best first (a ChatGPT Free account's, 12-09).
+const SERVED: [&str; 2] = ["openai/gpt-6-luna", "openai/gpt-5.6-luna"];
+
 /// A real OpenCode on an account signed in to ChatGPT alone (a ChatGPT sign-in no service is asked about), opened by
-/// the host with no model chosen: it starts on an OpenAI model, and its menu holds OpenAI's models and the one it is
-/// on, not OpenCode's free ones. `two`: the program is OpenCode 2, which keeps its sign-ins in its database.
+/// the host with no model chosen and the models ChatGPT serves the account ([`SERVED`]): it starts on the first of
+/// those it offers, not on OpenCode's own choice, and its menu holds OpenAI's models and the one it is on, not
+/// OpenCode's free ones. `two`: the program is OpenCode 2, which keeps its sign-ins in its database.
 async fn starts_on_its_subscriptions_model(program: PathBuf, two: bool) {
     let temp = Temp(std::env::temp_dir().join(protocol::uid::new().unwrap()));
     let (home, slot, project) = (
@@ -116,6 +120,7 @@ async fn starts_on_its_subscriptions_model(program: PathBuf, two: bool) {
     options.claude_path = program.display().to_string();
     options.cwd = project.display().to_string();
     options.model_providers = vec!["openai".into()];
+    options.served_models = SERVED.map(str::to_owned).to_vec();
     let plan = build_spawn_plan(spec, &options, |_| None).unwrap();
     let mut child = tokio::process::Command::new(&plan.program)
         .args(&plan.args)
@@ -190,13 +195,10 @@ async fn starts_on_its_subscriptions_model(program: PathBuf, two: bool) {
         .iter()
         .filter(|model| !model.starts_with("openai/") && Some(**model) != current.as_deref())
         .collect();
+    let served = SERVED.into_iter().find(|model| menu.contains(model));
     assert!(
-        current
-            .as_deref()
-            .is_some_and(|model| model.starts_with("openai/"))
-            && menu.iter().any(|model| model.starts_with("openai/"))
-            && others.is_empty(),
-        "{}: on {current:?}; {} of its {} menu models are not OpenAI's: {:?}",
+        served.is_some() && current.as_deref() == served && others.is_empty(),
+        "{}: on {current:?}, not {served:?}; {} of its {} menu models are not OpenAI's: {:?}",
         program.display(),
         others.len(),
         menu.len(),
