@@ -103,7 +103,7 @@ final class AccountSignIn {
 
     var localBrowserLink: URL? {
         guard case .browser(let link, false, _, nil) = phase,
-              agent == .codex || agent == .opencode || method == .codexDevice else { return nil }
+              agent == .codex || method == .codexDevice else { return nil }
         return link
     }
 
