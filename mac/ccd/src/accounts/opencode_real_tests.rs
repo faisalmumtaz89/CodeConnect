@@ -375,3 +375,39 @@ async fn a_real_opencode_makes_nothing_in_the_persons_own_folders() {
         );
     }
 }
+
+/// Clearing a real OpenCode 2 sign-in leaves none of its token's bytes in the account's database, though another
+/// connection, as a running OpenCode's, has the database open.
+#[test]
+#[ignore = "runs a real OpenCode 2 (CODECONNECT_TEST_OPENCODE_2)"]
+fn a_real_opencode_2_sign_in_is_cleared_while_its_database_is_open() {
+    let program = real("CODECONNECT_TEST_OPENCODE_2");
+    let temp = Temp::new();
+    let slot = temp.0.join("slot");
+    std::fs::create_dir_all(&slot).unwrap();
+    device_login(&program, &temp.0, &slot, &Console::start());
+    let database = slot.join("opencode/opencode.db");
+    let held = rusqlite::Connection::open(&database).unwrap();
+    let rows: i64 = held
+        .query_row("SELECT count(*) FROM credential", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 1);
+    opencode::clear_sign_in(&slot).unwrap();
+    let holds = |path: &Path| {
+        std::fs::read(path).is_ok_and(|bytes| {
+            bytes
+                .windows(MARKER.len())
+                .any(|window| window == MARKER.as_bytes())
+        })
+    };
+    let found = (
+        holds(&database),
+        holds(&slot.join("opencode/opencode.db-wal")),
+    );
+    drop(held);
+    assert_eq!(
+        found,
+        (false, false),
+        "the token in (opencode.db, opencode.db-wal)"
+    );
+}
