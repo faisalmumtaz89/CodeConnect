@@ -724,6 +724,9 @@ struct Turns {
     acp: Option<String>,
     /// An ACP run's context not yet filed, as committed with the cursor.
     acp_usage: AcpUsage,
+    /// The note of the effort the start gave claude, held for a start with first words until claude's own init files
+    /// the session's start, which it follows.
+    start_effort: Option<PendingEvent>,
 }
 
 /// The mark of a turn's start or end at `now`, strictly after the link's latest one,
@@ -900,6 +903,14 @@ async fn apply_sdk(
                 event.payload["source"] = source.into();
             }
         }
+    }
+    // The effort the start gave claude is noted once the session it started has begun.
+    if mapped
+        .events
+        .iter()
+        .any(|event| event.kind == EventKind::SessionStart)
+    {
+        mapped.events.extend(turns.start_effort.take());
     }
     let mut notes = RunNotes::default();
     for signal in mapped.signals {
@@ -1128,6 +1139,7 @@ async fn link(
         context: None,
         acp: None,
         acp_usage,
+        start_effort: None,
     };
     let (mut live, mut refused) = (
         matches!(lifecycle, Lifecycle::Live | Lifecycle::Stopping),
@@ -1366,11 +1378,19 @@ async fn link(
                 let mut words = Vec::new();
                 // The effort the start gave claude is the run's once claude has taken the start, as an app's is.
                 // The relaunch after a switch or rewind keeps the effort it had, with no notice of it (306 S8).
+                // Claude Code's init follows the first words, and its "Session started" the notice, so a start with
+                // words holds the notice for it; one without, or an ACP run, which has no such init, files it now.
+                let mut held = None;
                 if let Some(effort) = start_effort_named
                     .as_deref()
                     .filter(|_| status == OutcomeStatus::Done && !switching && !rewind_relaunch)
                 {
-                    words.push(effort_notice(&uid, effort, &format!("start:{start_uuid}")));
+                    let notice = effort_notice(&uid, effort, &format!("start:{start_uuid}"));
+                    if start_prompt.is_empty() || acp_provider.is_some() {
+                        words.push(notice);
+                    } else {
+                        held = Some(notice);
+                    }
                 }
                 if !start_prompt.is_empty() {
                     let row = person_row(
@@ -1391,6 +1411,7 @@ async fn link(
                     .await
                 {
                     Ok(true) => {
+                        turns.start_effort = held;
                         live = lifecycle == Lifecycle::Live;
                         // Live on the account it was launched on, whether or not anyone still waits for the answer;
                         // then due to move unless that is the active one ([`crate::switch::settle`]). One whose
@@ -6671,6 +6692,85 @@ mod tests {
         for event in continued {
             assert_eq!(event["turn_id"], capture[12]["uuid"], "{event}");
         }
+    }
+
+    /// A run started at the effort `max` with `prompt`, as a stand-in host makes it live (its done outcome is seq 2).
+    async fn live_run_at_max(rig: &Rig, prompt: &str) -> Played {
+        let host = stub_host(rig, HOST_PROTOCOL_VERSION, None);
+        let cwd = rig.root.to_str().unwrap().to_string();
+        let daemon = Arc::clone(&rig.daemon);
+        let started = Run {
+            prompt,
+            effort: Some("max"),
+            ..run(rig, "req-max", &cwd, &host)
+        };
+        let (result, played) = tokio::join!(start(&daemon, started), async {
+            let mut played = play_to_start(rig).await;
+            let uuid = played.start_uuid();
+            say(
+                &mut played.write,
+                serde_json::json!({"type": "outcome", "seq": 2, "uuid": uuid,
+                               "status": "done", "initialize": initialize_answer()}),
+            )
+            .await;
+            assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 2 }));
+            played
+        });
+        assert_eq!(started_uid(&result), played.uid);
+        played
+    }
+
+    /// **The effort a start gives claude is noted once claude has begun the session**: after the person's first words
+    /// and claude's own "Session started", not before them, so the timeline reads in the order things happened. A run
+    /// that starts waiting for its first words has no start to come after, so its notice is filed with the run.
+    #[tokio::test]
+    async fn a_starts_effort_is_noted_after_the_person_s_words_and_the_session_start() {
+        let rig = rig();
+        let mut played = live_run_at_max(&rig, "fix the tests").await;
+        let kinds = |rig: &Rig, uid: &str| -> Vec<String> {
+            stored(rig, uid)
+                .iter()
+                .filter(|event| event["kind"] != "link_state")
+                .map(|event| event["kind"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(kinds(&rig, &played.uid), ["user_message"]);
+        assert_eq!(summary(&rig.daemon, &played.uid).await.effort, None);
+        sdk(
+            &mut played.write,
+            3,
+            serde_json::json!({"type": "system", "subtype": "init", "uuid": "i1",
+                "session_id": "s1", "cwd": "/tmp", "model": "claude-opus-5-5",
+                "permissionMode": "default"}),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+        assert_eq!(
+            kinds(&rig, &played.uid),
+            ["user_message", "session_start", "notification"]
+        );
+        let notice = stored(&rig, &played.uid).pop().unwrap();
+        assert_eq!(notice["payload"]["effort"], "max");
+        assert_eq!(
+            summary(&rig.daemon, &played.uid)
+                .await
+                .effort
+                .map(|fact| fact.value),
+            Some("max".to_string())
+        );
+        stop(&played.dir);
+
+        let waiting = self::rig();
+        let played = live_run_at_max(&waiting, "").await;
+        assert_eq!(kinds(&waiting, &played.uid), ["notification"]);
+        assert_eq!(
+            summary(&waiting.daemon, &played.uid)
+                .await
+                .effort
+                .map(|fact| fact.value),
+            Some("max".to_string())
+        );
+        stop(&played.dir);
     }
 
     /// **G5:** nothing tied to the person's account reaches the store through the link:
