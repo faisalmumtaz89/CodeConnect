@@ -1262,7 +1262,7 @@ the effort setting made before the first message. Absent, the agent starts at it
 ignores `effort` and lists no `efforts`. `>= 87` lets a running Claude Code or Codex run go back to its own default
 effort: `set_model`'s `effort` may be `default` (no level of any menu), which Claude Code takes as `apply_flag_settings`
 `effortLevel: null` and Codex as a `thread/settings/update` of its collaboration mode with `reasoning_effort: null`; the
-run's effort is then `default` (Claude Code's is also noted, "Effort set to default"). Below 87 it is refused as an effort the run does not offer.
+run's effort is then `default`, noted as "Effort set to default". Below 87 it is refused as an effort the run does not offer.
 `>= 33` lets a start pick the agent's model. Each agent in `projects` carries
 `models`, `{value, label, detail?}` in the agent's own order and words, and
 `signed_in`, to show: a signed-out Claude Code's start is refused, and a Codex
