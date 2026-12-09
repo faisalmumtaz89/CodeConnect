@@ -124,11 +124,7 @@ async fn restore_opencode(
         import.extend([OsStr::new("--directory"), transcript.cwd.as_os_str()]);
     }
     import.push(OsStr::new("/dev/stdin"));
-    let mut export = crate::start_session::account_command(environment, Some(next), &export).await;
-    export.stdin(Stdio::null()).stdout(output);
-    let mut import = crate::start_session::account_command(environment, Some(next), &import).await;
-    import.stdin(input).stdout(Stdio::null());
-    for mut cmd in [export, import] {
+    let finished = |mut cmd: tokio::process::Command| async move {
         cmd.current_dir(&next.folder).stderr(Stdio::null());
         let reply = crate::start_session::agent_output(cmd, std::time::Duration::from_secs(30))
             .await
@@ -137,10 +133,36 @@ async fn restore_opencode(
             reply.status.success(),
             "OpenCode could not transfer this session"
         );
+        Ok::<(), anyhow::Error>(())
+    };
+    // OpenCode 2 keeps a copy of a session it already holds and imports nothing over it, though it says it succeeded:
+    // the account's older copy is deleted first, so the one it holds after is the newest, the one moved.
+    if major >= 2 && transcript_path(&next.folder, transcript.agent, transcript.id)?.is_some() {
+        let mut delete = vec![program];
+        delete.extend(
+            opencode::standalone(major, &["session", "delete"])
+                .into_iter()
+                .map(OsStr::new),
+        );
+        delete.push(OsStr::new(transcript.id));
+        let mut delete =
+            crate::start_session::account_command(environment, Some(next), &delete).await;
+        delete.stdin(Stdio::null()).stdout(Stdio::null());
+        finished(delete).await?;
+        ensure!(
+            transcript_path(&next.folder, transcript.agent, transcript.id)?.is_none(),
+            "OpenCode could not transfer this session"
+        );
     }
+    let mut export = crate::start_session::account_command(environment, Some(next), &export).await;
+    export.stdin(Stdio::null()).stdout(output);
+    finished(export).await?;
+    let mut import = crate::start_session::account_command(environment, Some(next), &import).await;
+    import.stdin(input).stdout(Stdio::null());
+    finished(import).await?;
     ensure!(
         transcript_path(&next.folder, transcript.agent, transcript.id)?.is_some(),
-        "OpenCode did not import this session"
+        "OpenCode could not transfer this session"
     );
     Ok(())
 }
