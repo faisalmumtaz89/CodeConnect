@@ -58,7 +58,8 @@ struct StartPane: View {
                 start.requestID,
                 asking: StartDraft.Ask(
                     computerID: StartContext(model: owner).id, folderPath: start.project.path, place: start.place,
-                    agent: start.agent, model: start.model, message: start.prompt ?? ""))
+                    agent: start.agent, model: start.model, effort: start.effort,
+                    message: start.prompt ?? ""))
         }
         .environment(\.sheetRoom, height)
     }

@@ -9,8 +9,8 @@
         /// The nine agents of one computer, each available, seven signed in and two (Grok Build and Qwen Code) signed
         /// out, so a picker offers seven and omits those two, with the models its active account offered its newest
         /// recorded session (CodeConnect 0.19.62, 2026-12-09), in the agent's own order and words: 172 in all.
-        /// Each model also carries the efforts that session offered (`efforts`, and Codex's `default_effort`), which a
-        /// start's wire leaves out and a run's menus carry.
+        /// Each model also carries the efforts that session offered (`efforts`, and Codex's `default_effort`), as a
+        /// daemon of minor 86 lists them for a start.
         static let agentsJSON = #"""
             [
             {"agent":"claude","available":true,"signed_in":true,"models":[
@@ -265,6 +265,8 @@
                 of: #""browse_folders":true}"#,
                 with: #""browse_folders":true,"claude_interrupt":true,"codex_compose":true,"codex_interrupt":true,"#
                     + #""stop_run":true,"supported_agents":[\#(StartAgent.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ","))]}"#)
+            // The computer is a current one: it lists each model's efforts and starts at the one a start names.
+            ack = ack.replacingOccurrences(of: #""protocol_minor":14"#, with: #""protocol_minor":\#(Wire.startEffortMinor)"#)
             if Fixtures.site { ack = ack.replacingOccurrences(of: "Jordan’s Mac Studio", with: "Mac Studio") }
             let events = fleet.map { events(of: $0, now: now) }
             let sessions = zip(fleet, events).map { entry, events in sessionJSON(entry, events: events, now: now) }

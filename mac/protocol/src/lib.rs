@@ -1100,7 +1100,9 @@ pub const PROTOCOL_MISMATCH: &str =
 ///   * `85` — OpenCode's subscription choice: an OpenCode [`ws::ClientMessage::AddAccount`] `method` names ChatGPT
 ///     (`openai-codex`, the default), GitHub Copilot (`github-copilot`), SuperGrok (`xai`) or an OpenCode account
 ///     (`opencode`, OpenCode 2 only), each signed in by a code; signing in again keeps the account's own.
-pub const PROTOCOL_MINOR: u32 = 85;
+///   * `86` — A start's effort: [`ws::ClientMessage::StartSession`] `effort`, one of the chosen model's efforts, which the
+///     agent starts at. A daemon below 86 ignores it and the agent starts at its own default.
+pub const PROTOCOL_MINOR: u32 = 86;
 
 #[cfg(test)]
 mod ledger_tests {

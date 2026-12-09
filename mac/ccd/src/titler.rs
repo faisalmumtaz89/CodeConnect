@@ -714,6 +714,8 @@ mod tests {
                         value: value.to_string(),
                         label: value.to_string(),
                         detail: None,
+                        efforts: Vec::new(),
+                        default_effort: None,
                     })
                     .collect(),
                 ..Default::default()

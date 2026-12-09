@@ -572,6 +572,11 @@ pub enum ClientMessage {
     /// starts nothing; they stay this connection's. The start has no payload hash: its
     /// `request_id` alone makes it idempotent, as above, and the attachments are the first
     /// answer's.
+    ///
+    /// `effort` (minor 86) is one of the `efforts` the chosen model lists, as the agent takes it
+    /// at its start: Claude as `--effort`, Codex and the ACP agents as a setting made before the
+    /// first message. Absent, the agent's own default. A daemon below 86 ignores it and lists no
+    /// `efforts`, so a client sends it only to one at 86 or above.
     StartSession {
         request_id: String,
         path: String,
@@ -586,6 +591,8 @@ pub enum ClientMessage {
         trust: Option<crate::host::Trust>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
     },
     /// **Every folder's answer to "trust this folder?"**, answered with one
     /// [`ServerMessage::FolderTrust`] carrying the same `request_id`.
@@ -1281,6 +1288,15 @@ pub struct AgentModel {
     /// The agent's own description; absent when it gives none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// The efforts the model takes at its start (minor 86), as the agent names them and in its order, for
+    /// [`ClientMessage::StartSession`]'s `effort`. Absent for an agent that lists none at a list, and from a daemon
+    /// below 86.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
+    /// The effort the model starts at when none is chosen (minor 86), as the agent names it: Codex's own; absent when
+    /// the agent names none, as Claude Code's is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
 }
 
 /// What became of a [`ClientMessage::StartSession`].
@@ -3396,10 +3412,14 @@ mod tests {
             crate::PROTOCOL_MINOR >= 84,
             "in-app account sign-in is minor 84"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 85,
+            "OpenCode's subscription choice is minor 85"
+        );
         assert_eq!(
             crate::PROTOCOL_MINOR,
-            85,
-            "OpenCode's subscription choice is minor 85"
+            86,
+            "a start's effort (`effort` on `start_session`) is minor 86"
         );
     }
 
@@ -4751,6 +4771,7 @@ mod tests {
                 model: None,
                 trust: Some(crate::host::Trust::NotTrusted),
                 attachments: Vec::new(),
+                effort: None,
             },
             serde_json::json!({"type": "start_session", "request_id": "r1",
                 "path": "/Users/me/src/app", "agent": "claude",
@@ -4766,9 +4787,25 @@ mod tests {
                 model: None,
                 trust: None,
                 attachments: Vec::new(),
+                effort: None,
             },
             serde_json::json!({"type": "start_session", "request_id": "r2",
                 "path": "/srv/x", "agent": "codex"}),
+        );
+        round_trip_client(
+            ClientMessage::StartSession {
+                request_id: "r2e".into(),
+                path: "/srv/x".into(),
+                agent: crate::agent::AgentKind::Claude,
+                prompt: None,
+                worktree: None,
+                model: None,
+                trust: None,
+                attachments: Vec::new(),
+                effort: Some("max".into()),
+            },
+            serde_json::json!({"type": "start_session", "request_id": "r2e",
+                "path": "/srv/x", "agent": "claude", "effort": "max"}),
         );
         round_trip_client(
             ClientMessage::ListFolderTrust {
@@ -4923,6 +4960,7 @@ mod tests {
                 model: Some("claude-fable-5-1[1m]".into()),
                 trust: None,
                 attachments: Vec::new(),
+                effort: None,
             },
             serde_json::json!({"type": "start_session", "request_id": "r3",
                 "path": "/Users/me/src/app", "agent": "claude",
@@ -4938,11 +4976,15 @@ mod tests {
                         value: "gpt-6.1-sol".into(),
                         label: "GPT-6.1-Sol".into(),
                         detail: Some("Latest workhorse model for coding and everyday work.".into()),
+                        efforts: Vec::new(),
+                        default_effort: None,
                     },
                     AgentModel {
                         value: "local".into(),
                         label: "Local".into(),
                         detail: None,
+                        efforts: Vec::new(),
+                        default_effort: None,
                     },
                 ],
                 signed_in: Some(false),
@@ -5021,6 +5063,7 @@ mod tests {
                     model: None,
                     trust: None,
                     attachments: Vec::new(),
+                    effort: None,
                 },
                 serde_json::json!({"type": "start_session", "request_id": "r1",
                     "path": "/Users/me/src/app", "agent": "claude", "worktree": expected}),

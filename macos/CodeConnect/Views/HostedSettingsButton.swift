@@ -10,8 +10,8 @@ enum SettingsPanel {
 
 /// A Claude or Codex run started from the app: its settings as the reply box's controls, built from the run's own menus
 /// (Kit's `HostedSettings`). The model button, with the run's agent mark and the setting's name, opens the model picker
-/// (`ModelPickerCard`) over every agent's models, the run's own agent chosen on its rail, and the selected model's
-/// efforts as one row of segments. A model of another agent starts a new session with it. The mode button names the run's mode at all
+/// (`ModelPickerCard`) over every agent's models, opening on All, and the selected model's
+/// efforts as pills (`EffortPills`). A model of another agent starts a new session with it. The mode button names the run's mode at all
 /// times, a mode the menu marks `confirm` (one that lets the agent work without asking) in red; its list draws such a
 /// mode in red and asks first in the reply box's confirmation. On a Claude run "⋯" holds Compact and
 /// Clear, which type Claude Code's commands; a Codex run takes neither and has no "⋯". One panel is open at a time,
@@ -173,13 +173,12 @@ struct HostedSettingsButton: View {
         }
     }
 
-    /// The model picker over every agent's models, the run's own first, then the selected model's efforts.
+    /// The model picker over every agent's models, the run's own agent first, then the selected model's efforts.
     @ViewBuilder
     private var modelPanel: some View {
         if let own = runAgent {
             ModelPickerCard(
-                choices: settings.models.map { StartModelChoice(running: own, model: $0) }
-                    + context.modelChoices.filter { $0.agent != own },
+                choices: pickerChoices(own: own),
                 chosen: { $0.agent == own && $0.model == settings.selectedModel?.value },
                 startsNew: { $0 != own },
                 id: {
@@ -189,13 +188,26 @@ struct HostedSettingsButton: View {
                 },
                 width: placed(.model).width, most: Theme.size(360), choose: pickModel, close: { open = nil }
             ) { first in
-                if !settings.efforts.isEmpty {
-                    divider
-                    header(settings.selectedEffort == nil || settings.effortIsDefault ? "Effort · Default" : "Effort")
-                    efforts(from: first)
+                if settings.selectedModel != nil {
+                    EffortPills(
+                        levels: settings.efforts, marked: settings.selectedEffort?.value,
+                        isDefault: settings.selectedEffort == nil || settings.effortIsDefault, firstRow: first,
+                        offers: settings.offers,
+                        choose: { effort in choose { _ = await model.setEffort(for: key, effortValue: effort.value) } })
                 }
             }
             .disabled(settings.inFlight)
+        }
+    }
+
+    /// Every agent's models in the Start menu's order, so the rail is the same in every session; the run's own agent's are
+    /// the models its menu lists.
+    private func pickerChoices(own: StartAgent) -> [StartModelChoice] {
+        let agents = context.startAgents.contains(own) ? context.startAgents : context.startAgents + [own]
+        let others = context.modelChoices
+        return agents.flatMap { agent in
+            agent == own
+                ? settings.models.map { StartModelChoice(running: own, model: $0) } : others.filter { $0.agent == agent }
         }
     }
 
@@ -207,29 +219,6 @@ struct HostedSettingsButton: View {
             open = nil
             startsNewSession(choice, on: context.id)
         }
-    }
-
-    /// The selected model's efforts as one row of segments, the selected one filled; to the keys, the rows after the
-    /// picker's `first` rows, left to right.
-    private func efforts(from first: Int) -> some View {
-        SegmentedTrack(
-            options: settings.efforts, chosen: settings.selectedEffort, fill: Theme.palette.effortTrackFill,
-            firstPanelRow: first,
-            id: { "session.composer.effort.\($0.value)" },
-            offers: settings.offers,
-            choose: { effort in choose { _ = await model.setEffort(for: key, effortValue: effort.value) } },
-            radius: Theme.size(6), spacing: 0, border: nil
-        ) { effort, chosen in
-            Text(effort.label).font(Theme.ui(11.5, chosen ? .medium : .regular)).fadingLine()
-                .foregroundStyle(chosen ? Theme.text : Theme.text3)
-                .padding(.horizontal, Theme.size(5))
-                .frame(minHeight: Theme.size(22))
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Effort")
-        .padding(.horizontal, Theme.size(6))
-        .padding(.top, Theme.size(4))
-        .padding(.bottom, Theme.size(5))
     }
 
     private var modeRows: some View {
@@ -269,10 +258,6 @@ struct HostedSettingsButton: View {
             // than reaching the reply box or the conversation under it.
             .contentShape(RoundedRectangle(cornerRadius: MenuMetrics.cardRadius))
             .onTapGesture {}
-    }
-
-    private func header(_ text: String) -> some View {
-        MenuHeader(text: text)
     }
 
     private var divider: some View {

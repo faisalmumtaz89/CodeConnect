@@ -284,6 +284,25 @@ public struct StartModel: Hashable, Sendable, Decodable {
     public let value: String
     public let label: String
     public let detail: String?
+    /// The efforts the model takes at its start, in the agent's own order (minor 86); empty for an agent that lists
+    /// none at a list, and from a daemon below minor 86.
+    public let efforts: [String]
+    /// The effort it starts at when none is chosen, as the agent names it (Codex's); nil when the agent names none.
+    public let defaultEffort: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case value, label, detail, efforts
+        case defaultEffort = "default_effort"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        value = try c.decode(String.self, forKey: .value)
+        label = try c.decode(String.self, forKey: .label)
+        detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        efforts = try c.decodeIfPresent([String].self, forKey: .efforts) ?? []
+        defaultEffort = try c.decodeIfPresent(String.self, forKey: .defaultEffort)
+    }
 }
 
 extension StartProject: Decodable {
@@ -392,6 +411,8 @@ public struct SessionStart: Identifiable, Hashable {
     public let agent: StartAgent
     /// The model the start names (a listed `value`); nil names none.
     public let model: String?
+    /// The effort the start names (one of the model's listed `efforts`); nil names none.
+    public var effort: String?
     public let prompt: String?
     /// The folder's answer the start carries, sent again with it after a
     /// reconnect; nil carries none.
@@ -562,13 +583,13 @@ public final class SessionStarter {
     /// after a reconnect one session rather than two.
     @discardableResult
     public func start(
-        project: StartProject, place: StartPlace = .folder, agent: StartAgent, model: String? = nil, prompt: String,
-        trust: FolderTrust? = nil, machineName: String, files: [Attachment] = []
+        project: StartProject, place: StartPlace = .folder, agent: StartAgent, model: String? = nil,
+        effort: String? = nil, prompt: String, trust: FolderTrust? = nil, machineName: String, files: [Attachment] = []
     ) -> String {
         let requestID = UUID().uuidString.lowercased()
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         starts[requestID] = SessionStart(
-            requestID: requestID, project: project, place: place, agent: agent, model: model,
+            requestID: requestID, project: project, place: place, agent: agent, model: model, effort: effort,
             prompt: trimmed.isEmpty ? nil : trimmed, trust: trust, machineName: machineName, sentAt: Date(),
             files: files)
         return requestID

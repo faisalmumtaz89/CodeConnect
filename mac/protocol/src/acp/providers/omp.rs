@@ -146,6 +146,8 @@ fn parse_models(output: &str) -> Vec<AgentModel> {
                 value: model["selector"].as_str()?.to_string(),
                 label: model["name"].as_str()?.to_string(),
                 detail: None,
+                efforts: Vec::new(),
+                default_effort: None,
             })
         })
         .collect()

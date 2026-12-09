@@ -118,6 +118,8 @@ fn parse_models(output: &str) -> Vec<AgentModel> {
                 value: id.to_string(),
                 label: id.to_string(),
                 detail: None,
+                efforts: Vec::new(),
+                default_effort: None,
             },
         )
     };
@@ -141,6 +143,8 @@ fn parse_models(output: &str) -> Vec<AgentModel> {
                         value: id.to_string(),
                         label: format!("{provider}/{name}"),
                         detail: None,
+                        efforts: Vec::new(),
+                        default_effort: None,
                     });
                 }
                 json = None;

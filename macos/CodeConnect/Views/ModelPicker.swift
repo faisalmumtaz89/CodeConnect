@@ -8,8 +8,11 @@ import SwiftUI
 struct ModelButton: View {
     let context: StartContext
     let pick: StartModelChoice?
+    /// The effort chosen for the model held; nil starts at the agent's own default.
+    let effort: String?
     @Binding var open: Bool
     let choose: (StartModelChoice) -> Void
+    let chooseEffort: (String) -> Void
 
     @Environment(\.startBox) private var startBox
     /// The button, in `StartForm.space`.
@@ -52,7 +55,8 @@ struct ModelButton: View {
     private var label: String {
         if checking { return StartContext.checkingTitle }
         guard let pick else { return StartContext.noAgentTitle }
-        return context.title(pick)
+        guard let effort = pick.listed(effort) else { return context.title(pick) }
+        return "\(context.title(pick)) · \(EffortChoice(effort).label)"
     }
 
     /// The picker, as tall as what fits above the composer, up to 360 pt.
@@ -62,12 +66,23 @@ struct ModelButton: View {
             id: { "start.model.\($0.agent.rawValue).\($0.isDefault ? "default" : $0.model ?? "default")" },
             width: placed.width,
             // Its top 8 pt inside the pane (before the button is measured, its tallest).
-            most: chip.minY > 0 ? min(Theme.size(360), chip.minY - Theme.panelGap - PanelPlace.margin) : Theme.size(360)
-        ) { choice in
-            choose(choice)
-            open = false
-        } close: {
-            open = false
+            most: chip.minY > 0 ? min(Theme.size(360), chip.minY - Theme.panelGap - PanelPlace.margin) : Theme.size(360),
+            choose: { choice in
+                choose(choice)
+                open = false
+            },
+            close: { open = false }
+        ) { first in
+            if let pick, context.takesStartEffort {
+                let marked = pick.marked(chosen: effort)
+                EffortPills(
+                    levels: pick.efforts.map(EffortChoice.init), marked: marked, isDefault: pick.listed(effort) == nil,
+                    firstRow: first, offers: { $0.value != marked || pick.listed(effort) == nil },
+                    choose: { level in
+                        chooseEffort(level.value)
+                        open = false
+                    })
+            }
         }
     }
 }

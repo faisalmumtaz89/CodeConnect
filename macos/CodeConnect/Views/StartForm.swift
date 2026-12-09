@@ -90,7 +90,7 @@ struct StartForm: View {
         guard let context, let folder, let pick else { return nil }
         return StartDraft.Ask(
             computerID: context.id, folderPath: folder.path, place: chosenPlace, agent: pick.agent, model: pick.model,
-            message: draft.message, files: draft.files.map(\.id))
+            effort: effort, message: draft.message, files: draft.files.map(\.id))
     }
 
     /// The draft's page: the sent start found on its computer, or let go when that computer is gone.
@@ -120,6 +120,9 @@ struct StartForm: View {
         if let chosen = choices.model, context.modelChoices.contains(chosen) { return chosen }
         return context.defaultChoice(for: folder)
     }
+
+    /// The effort chosen, while the model held lists it and this computer starts at one (`takesStartEffort`).
+    private var effort: String? { context?.takesStartEffort == true ? pick?.listed(choices.effort) : nil }
 
     /// Why Start can't be pressed yet, or nil when it can.
     private var blocked: String? {
@@ -215,10 +218,14 @@ struct StartForm: View {
                 computerMenuOpen = true
             }
             .task {
-                // `-CC_START_AGENT <agent>`: the form's model is that agent's first, once the computer lists it.
+                // `-CC_START_AGENT <agent>`: the form's model is that agent's first, once the computer lists it; with
+                // `-CC_START_MODEL <value>`, the one of that value.
                 guard let agent = UserDefaults.standard.string(forKey: "CC_START_AGENT").flatMap(StartAgent.init) else { return }
+                let value = UserDefaults.standard.string(forKey: "CC_START_MODEL")
                 for _ in 0..<40 {
-                    if let context, let first = context.modelChoices.first(where: { $0.agent == agent }) {
+                    if let context,
+                        let first = context.modelChoices.first(where: { $0.agent == agent && (value == nil || $0.model == value) })
+                    {
                         draft.edit(on: context.id) { $0.model = first }
                         return
                     }
@@ -364,7 +371,8 @@ struct StartForm: View {
             draft.didResume()
         case .new:
             let requestID = context.start(
-                folder, place: startPlace, agent: pick.agent, model: pick.model, prompt: ask.message, files: draft.files)
+                folder, place: startPlace, agent: pick.agent, model: pick.model, effort: ask.effort, prompt: ask.message,
+                files: draft.files)
             draft.didSend(requestID, asking: ask)
         }
     }
@@ -378,8 +386,8 @@ struct StartForm: View {
         guard accountProblem(asked.agent, on: sentStart?.owner) == nil else { backToForm(from: asked); return }
         guard let ask = draft.sent?.ask, draft.sent?.requestID == asked.requestID else { return }
         let requestID = context.start(
-            asked.project, place: asked.place, agent: asked.agent, model: asked.model, prompt: asked.prompt ?? "",
-            trust: trust, files: asked.files)
+            asked.project, place: asked.place, agent: asked.agent, model: asked.model, effort: asked.effort,
+            prompt: asked.prompt ?? "", trust: trust, files: asked.files)
         draft.didSend(requestID, asking: ask)
     }
 
@@ -637,7 +645,9 @@ struct StartForm: View {
                 .yields(1).zIndex(branchMenuOpen ? 1 : 0)
             }
         } trailing: {
-            ModelButton(context: context, pick: pick, open: $menuOpen) { choice(\.model).wrappedValue = $0 }
+            ModelButton(
+                context: context, pick: pick, effort: effort, open: $menuOpen,
+                choose: { choice(\.model).wrappedValue = $0 }, chooseEffort: { choice(\.effort).wrappedValue = $0 })
                 .yields(3).zIndex(menuOpen ? 1 : 0)
             startButton
         }

@@ -31,10 +31,15 @@ public struct StartContext {
     /// for it in the reply box.
     public func start(
         _ project: StartProject, place: StartPlace = .folder, agent: StartAgent, model choice: String? = nil,
-        prompt: String = "", trust: FolderTrust? = nil, files: [Attachment] = []
+        effort: String? = nil, prompt: String = "", trust: FolderTrust? = nil, files: [Attachment] = []
     ) -> String {
-        model.startSession(project, place: place, agent: agent, model: choice, prompt: prompt, trust: trust, files: files)
+        model.startSession(
+            project, place: place, agent: agent, model: choice, effort: effort, prompt: prompt, trust: trust, files: files)
     }
+
+    /// This computer lists a start's efforts and starts at the one a start names (minor 86); a computer below that
+    /// would ignore the choice, so a start offers none.
+    public var takesStartEffort: Bool { model.connection.profile.protocolMinor >= Wire.startEffortMinor }
 
     /// This computer takes files with a start's first message (`uploads`).
     public var takesUploads: Bool { model.connection.capabilities?.takesUploads == true }
@@ -160,7 +165,7 @@ public struct StartContext {
         let offered = (status?.models ?? []).map {
             StartModelChoice(
                 agent: agent, model: $0.value, label: MenuModel.shownLabel(value: $0.value, label: $0.label),
-                detail: $0.detail)
+                detail: $0.detail, efforts: $0.efforts, defaultEffort: $0.defaultEffort)
         }
         if offered.contains(where: \.isDefault) { return .choices(offered) }
         return .choices([StartModelChoice(agent: agent, model: nil, label: "Default", detail: nil)] + offered)
@@ -238,10 +243,23 @@ public struct StartModelChoice: Hashable, Sendable {
     public let label: String
     /// The agent's own description of the model, as sent; none for a Default that names no model.
     public let detail: String?
+    /// The efforts a start may name for it, in the agent's own order; none for a model the agent lists none for.
+    public var efforts: [String] = []
+    /// The effort it starts at when a start names none, as the agent names it; nil when it names none.
+    public var defaultEffort: String?
 
     /// The agent's default: no model named, or Claude Code's own `default`,
     /// which the computer passes on as no model either.
     public var isDefault: Bool { model == nil || model == "default" }
+
+    /// `effort` while this model lists it, else nil: an effort chosen for another model is none for this one.
+    public func listed(_ effort: String?) -> String? { effort.flatMap { efforts.contains($0) ? $0 : nil } }
+
+    /// The effort a picker marks for a start at this model: the one chosen while the model lists it, else the model's
+    /// own default, as the agent names it or as its own "default" level; nil when it names none.
+    public func marked(chosen effort: String?) -> String? {
+        listed(effort) ?? [defaultEffort, "default"].lazy.compactMap { $0 }.first { efforts.contains($0) }
+    }
 
     /// The model's name where a line names it (the button, the note, a start's summary), by
     /// `RunSettings.modelName`; the menu's row shows `label` and `detail` as sent.
