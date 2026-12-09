@@ -35,7 +35,7 @@ extension RenderCatalog {
     private static func narrow(_ app: XCUIApplication, _ driver: RenderDriver, _ option: Int, _ agent: String, _ menu: String) throws {
         if option == 4 {
             try tap(app, driver, "agent-model-filter")
-            try driver.requireExists(app.buttons[menu], "the filter's \(menu)").tap()
+            try driver.requireExists(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", menu)).firstMatch, "the filter's \(menu)").tap()
         } else {
             try tap(app, driver, "agent-model-provider-\(agent)")
         }
@@ -85,12 +85,12 @@ extension RenderCatalog {
             },
             scenario(option, "effort9", "option \(option), the effort control on a Hermes model of nine levels", pick: hermes) {
                 app, driver in
-                if option != 0 && option != 5 { try narrow(app, driver, option, "hermes", "Hermes · 44") }
+                if option != 0 && option != 5 { try narrow(app, driver, option, "hermes", "Hermes") }
                 try changeEffort(app, driver, option)
             },
             scenario(option, "effort0", "option \(option) on an OpenCode model, which offers no effort", pick: opencode) {
                 app, driver in
-                if option != 0 && option != 5 { try narrow(app, driver, option, "opencode", "OpenCode · 49") }
+                if option != 0 && option != 5 { try narrow(app, driver, option, "opencode", "OpenCode") }
             },
         ]
         if option > 0 {
@@ -100,7 +100,7 @@ extension RenderCatalog {
                     try driver.require(driver.element(containing: "Opus 5", in: app), "a match")
                 },
                 scenario(option, "provider", "option \(option) narrowed to OpenCode") { app, driver in
-                    try narrow(app, driver, option, "opencode", "OpenCode · 49")
+                    try narrow(app, driver, option, "opencode", "OpenCode")
                     try driver.require(driver.element(containing: "OpenAI/GPT-5.4", in: app), "OpenCode's models")
                 },
             ]

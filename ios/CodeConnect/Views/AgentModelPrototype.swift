@@ -638,7 +638,8 @@
             .accessibilityValue(effortLabel)
             .accessibilityIdentifier("agent-model-effort")
             .sheet(isPresented: $effortOpen) {
-                EffortLevelsSheet(model: current?.label ?? "this model", levels: levels, selection: $effort)
+                EffortLevelsSheet(
+                    model: current.map { "\($0.agent.displayName) · \($0.label)" } ?? "this model", levels: levels, selection: $effort)
                     .ccFittedSheet()
             }
         }
