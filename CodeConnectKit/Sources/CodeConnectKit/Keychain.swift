@@ -21,8 +21,11 @@ public enum Keychain {
         /// Test seam: the service every item is kept under. A Mac run sets it before anything reads
         /// the keychain: to a run's own service, or to nil, which makes every call find nothing and
         /// keep nothing without reaching the keychain, so a run never reads or writes the pairing
-        /// the computer holds.
-        nonisolated(unsafe) public static var service: String? = "com.codeconnect.pairing"
+        /// the computer holds. Hosted by Xcode's own test tool, which is how the Kit's tests run, it
+        /// starts as nil: a test that forgets the seam finds nothing, and asks the login keychain for
+        /// no access. The app's own tests run inside the app and keep the service.
+        nonisolated(unsafe) public static var service: String? =
+            Bundle.main.bundleIdentifier == "com.apple.dt.xctest.tool" ? nil : "com.codeconnect.pairing"
     #else
         private static let service: String? = "com.codeconnect.pairing"
     #endif
