@@ -6460,7 +6460,11 @@ mod tests {
     fn a_providers_no_asking_mode_alone_is_marked_launch() {
         use protocol::acp::AcpProvider::{Antigravity, Grok, Omp, OpenCode};
         let own = [serde_json::json!({"value": "default", "label": "Default"})];
-        for (provider, rung) in [(OpenCode, "full-access"), (Grok, "always-approve"), (Omp, "yolo")] {
+        for (provider, rung) in [
+            (OpenCode, "full-access"),
+            (Grok, "always-approve"),
+            (Omp, "yolo"),
+        ] {
             assert_eq!(rung, provider.spec().no_asking.unwrap().mode);
             let marked: Vec<_> = acp_menus(provider, &[], &own)
                 .modes
@@ -6470,7 +6474,10 @@ mod tests {
                 .collect();
             assert_eq!(marked, [rung], "{provider:?}");
         }
-        assert!(acp_menus(Antigravity, &[], &own).modes.iter().all(|mode| !mode.launch));
+        assert!(acp_menus(Antigravity, &[], &own)
+            .modes
+            .iter()
+            .all(|mode| !mode.launch));
     }
 
     /// A live run in a provider's no-asking mode is offered it alone, since the run keeps it; any other run is offered
