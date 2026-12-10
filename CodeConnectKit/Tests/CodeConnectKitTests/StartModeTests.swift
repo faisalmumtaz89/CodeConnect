@@ -35,6 +35,28 @@ final class StartModeTests: XCTestCase {
         XCTAssertEqual(context.modes(.codex), [], "an agent the computer lists no modes for")
     }
 
+    func testAnotherAgentsModelStartsInItsOwnModeSoItClearsTheMode() {
+        let draft = StartDraft()
+        let opus = StartModelChoice(agent: .claude, model: "opus", label: "Opus", detail: nil)
+        let sonnet = StartModelChoice(agent: .claude, model: "sonnet", label: "Sonnet", detail: nil)
+        let codex = StartModelChoice(agent: .codex, model: nil, label: "Default", detail: nil)
+        draft.edit(on: "mac") { $0.model = opus }
+        draft.edit(on: "mac") { $0.mode = plan }
+        draft.edit(on: "mac") { $0.model = sonnet }
+        XCTAssertEqual(draft.choices(on: "mac").mode, plan, "another model of the same agent keeps it")
+        draft.edit(on: "mac") { $0.model = codex }
+        XCTAssertNil(draft.choices(on: "mac").mode)
+    }
+
+    func testAModeChangeIsADifferentAskSoAWithdrawnStartIsNotResentWithTheOldOne() {
+        func ask(_ mode: MenuMode?) -> StartDraft.Ask {
+            StartDraft.Ask(
+                computerID: "mac", folderPath: "/p", place: nil, agent: .claude, model: "opus", mode: mode, message: "go")
+        }
+        XCTAssertNotEqual(ask(plan), ask(nil))
+        XCTAssertEqual(ask(plan), ask(plan))
+    }
+
     func testAStartKeepsTheModeItNamesWithItsConfirmation() {
         let starter = SessionStarter()
         let project = StartProject(
