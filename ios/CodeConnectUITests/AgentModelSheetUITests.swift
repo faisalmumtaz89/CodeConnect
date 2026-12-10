@@ -50,6 +50,7 @@ final class AgentModelSheetUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10), "Ready's one row for both")
         XCTAssertTrue(row.label.contains("Claude Code"), row.label)
         XCTAssertTrue(row.label.contains("Opus 5.5"), row.label)
+        XCTAssertTrue(row.label.contains("Ask before edits"), "the mode it starts in, though none was chosen: \(row.label)")
         XCTAssertFalse(app.buttons["start-summary-Agent"].exists || app.buttons["start-summary-Model"].exists)
         tap(row)
         XCTAssertTrue(app.textFields["agent-model-search"].waitForExistence(timeout: 10), "the row opens the same sheet")

@@ -766,7 +766,8 @@ struct StartStepsSheet: View {
     /// The agent and model a start names, as the Mac's model button words them: `Codex · GPT-6-Astra · High`.
     private func agentAndModel(_ agent: StartAgent) -> String {
         guard let pick = pick(agent) else { return agent.displayName }
-        return ([context.title(pick), pick.listed(effort).map { EffortChoice($0).label }, mode(of: agent)?.label]
+        let named = mode(of: agent) ?? context.startingMode(for: agent)
+        return ([context.title(pick), pick.listed(effort).map { EffortChoice($0).label }, named?.label]
             .compactMap { $0 }).joined(separator: " · ")
     }
 

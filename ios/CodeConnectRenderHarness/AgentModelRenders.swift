@@ -226,6 +226,17 @@ extension RenderCatalog {
                 throw RenderFailure.unreachable("the row naming High and Accept edits: \(row.label)")
             }
         },
+        RenderScenario(name: "startmode-8-ready-none", purpose: "Ready's one row with no mode chosen: it names the mode the agent starts in", arguments: agentModelArguments()) {
+            app, driver in
+            try toSheet(app, driver)
+            try chooseEffort(app, driver, "high")
+            try press(app, driver, "agent-model-row-claude-default")
+            try press(app, driver, "start-place-main")
+            let row = try driver.requireExists(app.buttons["start-summary-Agent and model"], "the Agent and model row")
+            guard row.label.contains("High"), row.label.contains("Ask before edits") else {
+                throw RenderFailure.unreachable("the row naming High and Ask before edits: \(row.label)")
+            }
+        },
         RenderScenario(name: "startmode-5-session-sheet", purpose: "the session's sheet, as the start's is", arguments: agentModelArguments(session: true)) {
             app, driver in
             pastLoader()

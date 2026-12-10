@@ -28,15 +28,17 @@ public struct StartContext {
     public func load() { model.listProjects() }
 
     /// The Mac's start carries the first message and its files; the iPhone's has none, and the session opens waiting
-    /// for it in the reply box.
+    /// for it in the reply box. A start always names the mode its screen shows: the one chosen, else the agent's starting
+    /// mode (`startingMode`), so no agent runs in a mode that is not named.
     public func start(
         _ project: StartProject, place: StartPlace = .folder, agent: StartAgent, model choice: String? = nil,
         effort: String? = nil, mode: MenuMode? = nil, prompt: String = "", trust: FolderTrust? = nil,
         files: [Attachment] = []
     ) -> String {
         model.startSession(
-            project, place: place, agent: agent, model: choice, effort: effort, mode: mode, prompt: prompt,
-            trust: trust, files: files)
+            project, place: place, agent: agent, model: choice, effort: effort,
+            mode: mode ?? startingMode(for: agent).flatMap { $0.confirm ? nil : $0 }, prompt: prompt, trust: trust,
+            files: files)
     }
 
     /// This computer lists a start's efforts and starts at the one a start names (minor 86); a computer below that
@@ -53,6 +55,11 @@ public struct StartContext {
         guard takesStartMode else { return [] }
         return starter.agents.first { $0.agent == agent }?.modes ?? []
     }
+
+    /// The mode a start of `agent` runs in while none is chosen: the first of the agent's list, as `RunSettings.standingMode`
+    /// reads the first mode of a run's list as its asking default. Each start-mode the computer pins for an agent is the
+    /// head of its list. A start sends it unless it is one that asks first, which is never sent unconfirmed.
+    public func startingMode(for agent: StartAgent) -> MenuMode? { modes(agent).first }
 
     /// This computer puts a running Claude Code or Codex run's effort back to its default when it is set to `default`
     /// (minor 87); a computer below that refuses it.
