@@ -302,7 +302,7 @@ struct StartForm: View {
         // Kit's words for the agent held; Keep Asking and Esc choose nothing, and the mode stays as it was.
         .confirmation($confirmingMode, returnsKeyboard: { giveKeyboard($messageFocused) }) { mode in
             Confirmation(
-                ModeConfirmation.words(for: pick.map { AgentKind($0.agent) } ?? .claude, mode: mode), cancelID: "start.mode.cancel",
+                ModeConfirmation.words(for: pick.map { AgentKind($0.agent) } ?? .claude), cancelID: "start.mode.cancel",
                 confirmID: "start.mode.confirm"
             ) {
                 choose(mode: mode)

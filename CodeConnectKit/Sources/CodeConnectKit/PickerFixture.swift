@@ -288,10 +288,10 @@
             .claude: #"[{"value":"default","label":"Ask before edits"},{"value":"acceptEdits","label":"Accept edits"},{"value":"plan","label":"Plan"},{"value":"bypassPermissions","label":"Bypass permissions","confirm":true}]"#,
             .codex: #"[{"value":"auto","label":"Default"},{"value":"read-only","label":"Read Only"},{"value":"plan","label":"Plan"},{"value":"full-access","label":"Full Access","confirm":true}]"#,
             .antigravity: #"[{"value":"default","label":"Default"},{"value":"accept-edits","label":"Accept edits"},{"value":"auto","label":"Auto"},{"value":"plan","label":"Plan"}]"#,
-            .opencode: #"[{"value":"build","label":"build"},{"value":"plan","label":"plan"},{"value":"full-access","label":"Full Access","confirm":true,"launch":true}]"#,
+            .opencode: #"[{"value":"build","label":"build"},{"value":"plan","label":"plan"},{"value":"full-access","label":"Full Access","confirm":true}]"#,
             .hermes: #"[{"value":"ask","label":"Ask"},{"value":"workspace_session","label":"Workspace"},{"value":"session","label":"Session"}]"#,
-            .omp: #"[{"value":"always-ask","label":"Always Ask"},{"value":"yolo","label":"Yolo","confirm":true,"launch":true}]"#,
-            .grok: #"[{"value":"default","label":"Default"},{"value":"plan","label":"Plan"},{"value":"always-approve","label":"Always Approve","confirm":true,"launch":true}]"#,
+            .omp: #"[{"value":"always-ask","label":"Always Ask"},{"value":"yolo","label":"Yolo","confirm":true}]"#,
+            .grok: #"[{"value":"default","label":"Default"},{"value":"plan","label":"Plan"},{"value":"always-approve","label":"Always Approve","confirm":true}]"#,
             .copilot: #"[{"value":"ask","label":"Ask"},{"value":"plan","label":"Plan"}]"#,
             .qwenCode: #"[{"value":"default","label":"Default"},{"value":"auto-edit","label":"Auto Edit"},{"value":"auto","label":"Auto"},{"value":"yolo","label":"Yolo"}]"#,
         ]

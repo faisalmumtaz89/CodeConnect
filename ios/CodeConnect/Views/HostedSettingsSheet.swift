@@ -59,7 +59,7 @@ struct HostedSettingsSheet: View {
                 outcomeBar
             }
             .ccConfirmation($confirmingMode) { mode in
-                let words = ModeConfirmation.words(for: agent, mode: mode)
+                let words = ModeConfirmation.words(for: agent)
                 return CCConfirmation(
                     title: words.title, message: words.message,
                     answers: [

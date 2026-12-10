@@ -3394,7 +3394,6 @@ pub(crate) fn menus(models: &[Value]) -> RunMenus {
                 value: value.to_string(),
                 label: label.to_string(),
                 confirm: *confirm,
-                launch: false,
             })
             .collect(),
         selected_model: None,

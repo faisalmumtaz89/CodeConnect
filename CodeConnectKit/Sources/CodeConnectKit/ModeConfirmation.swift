@@ -8,15 +8,11 @@
 /// Read by both apps so the words are identical. Only what is true is stated (97): no claim about safety, and the mode
 /// only turns off the agent's prompts, for this run until the mode is changed back.
 public enum ModeConfirmation {
-    /// The ask for the agent whose mode is being confirmed. A mode the agent is launched in (`MenuMode.launch`) cannot be
-    /// changed back, so the note says what is true of it instead.
-    public static func words(for agent: AgentKind, mode: MenuMode? = nil) -> AskWords {
+    /// The ask for the agent whose mode is being confirmed.
+    public static func words(for agent: AgentKind) -> AskWords {
         let withoutAsking = AskWords.Item(mark: "apple.terminal", words: "Runs commands and edits files without asking")
         // The mode is the run's own: the note says so, and until when (decision 221).
-        let inThisRun =
-            mode?.launch == true
-            ? "For this whole session. To be asked again, start another."
-            : "In this session, until you change the mode back."
+        let inThisRun = "In this session, until you change the mode back."
         switch agent {
         case .codex:
             // The folder and network lines are true: the confirmed mode is Codex's own full-access preset — sandbox

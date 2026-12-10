@@ -5047,13 +5047,11 @@ mod tests {
                         value: "auto".into(),
                         label: "Default".into(),
                         confirm: false,
-                        launch: false,
                     },
                     crate::event::MenuMode {
                         value: "full-access".into(),
                         label: "Full Access".into(),
                         confirm: true,
-                        launch: false,
                     },
                 ],
             },

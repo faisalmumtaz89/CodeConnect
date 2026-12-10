@@ -835,11 +835,6 @@ pub struct MenuMode {
     pub label: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirm: bool,
-    /// The agent is launched in this mode and so stays in it for as long as it runs: the mode is chosen at a start, and
-    /// a switch into it or out of it is refused. It is the fact the agent host refuses the switch by
-    /// (`AcpSpec::no_asking`), and what the apps word the mode's confirmation by.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub launch: bool,
 }
 
 #[cfg(test)]
