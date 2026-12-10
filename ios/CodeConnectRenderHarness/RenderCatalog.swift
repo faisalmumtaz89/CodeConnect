@@ -433,6 +433,12 @@ struct RenderDriver {
     func tapRow(_ app: XCUIApplication, _ label: String) throws {
         try require(app.buttons[label].firstMatch, "the \(label) row").tap()
     }
+
+    /// What opens a resolved card: its one-line row, or the View button of a card an ending keeps whole.
+    func resolvedCardOpener(_ app: XCUIApplication) -> XCUIElement {
+        let line = app.buttons["approval-line"].firstMatch
+        return line.waitForExistence(timeout: 10) ? line : app.buttons["View"].firstMatch
+    }
 }
 
 /// The one failure this harness raises. It is never about a pixel.
@@ -1544,7 +1550,7 @@ enum RenderCatalog {
         //
         // These scenarios carry `-CC_DEEPLINK codeconnect://session/cx-1`, so
         // the session is already open; there is nothing to navigate.
-        let view = app.buttons["View"].firstMatch
+        let view = driver.resolvedCardOpener(app)
         try driver.require(view, "the resolved card's View button")
         try tapPastTheTailPill(app, driver, view, "the View button on screen")
         try driver.require(driver.text(containing: "Decision", in: app), "the decision sheet")

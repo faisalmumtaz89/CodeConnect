@@ -44,7 +44,7 @@ final class CodexBehaviourTests: XCTestCase {
             deepLink: "codeconnect://session/\(RenderCatalog.codexSessionKey)")
         let driver = driver()
         if !app.staticTexts["Decision"].waitForExistence(timeout: 5) {
-            try driver.tapRow(app, "Review")
+            try driver.tapRow(app, "approval-waiting")
         }
         try driver.require(driver.text(containing: "Decision", in: app), "the decision sheet")
 
@@ -78,7 +78,7 @@ final class CodexBehaviourTests: XCTestCase {
             "a resolved card is not still asking to be reviewed")
 
         // And the card behind `View` is readable but not answerable.
-        let view = app.buttons["View"].firstMatch
+        let view = driver.resolvedCardOpener(app)
         try driver.require(view, "the resolved card's View button")
         try driver.scrollUntil(app, "the View button on screen") { view.isHittable }
         view.tap()
@@ -105,7 +105,7 @@ final class CodexBehaviourTests: XCTestCase {
             deepLink: "codeconnect://session/\(RenderCatalog.codexSessionKey)")
         let driver = driver()
         XCTAssertFalse(app.buttons["Review"].exists)
-        let view = app.buttons["View"].firstMatch
+        let view = driver.resolvedCardOpener(app)
         try driver.require(view, "the resolved card's View button")
         try driver.scrollUntil(app, "the View button on screen") { view.isHittable }
         view.tap()

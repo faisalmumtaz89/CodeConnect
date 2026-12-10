@@ -527,7 +527,7 @@ enum Fixtures {
         }
         #if DEBUG
             if variant == .deck, let approvals = UserDefaults.standard.string(forKey: "CC_FIXTURE_APPROVALS") {
-                messages += approvalsConversationJSON(now: now, longPath: approvals == "LONG").compactMap(decode)
+                messages += approvalsConversationJSON(now: now, longPath: approvals == "LONG", twoWaiting: approvals == "TWO").compactMap(decode)
             }
         #endif
         if variant == .twoCommands, let resolved = decode("""
@@ -1457,9 +1457,9 @@ enum Fixtures {
 
     /// `fx-2`'s turn around the deck's own Write card (seq 3): the ask before it, the Write answered from a Mac, a
     /// command answered from a Mac, a read answered from an iPhone, then the Edit that holds the run: three answered
-    /// approvals and a pending one in one chat (`-CC_FIXTURE_APPROVALS`, `LONG` for an Edit path of ninety characters). The
-    /// read's path is one character wider than a phone's card, so a path that does not fit is on screen twice.
-    private static func approvalsConversationJSON(now: Date, longPath: Bool) -> [String] {
+    /// approvals and a pending one in one chat (`-CC_FIXTURE_APPROVALS`, `LONG` for an Edit path of ninety characters,
+    /// `TWO` for a second waiting approval, a `git push`, behind the Edit).
+    private static func approvalsConversationJSON(now: Date, longPath: Bool, twoWaiting: Bool) -> [String] {
         func event(_ seq: Int, _ ago: Double, _ kind: String, _ source: String, _ payload: String) -> String {
             "{\"type\":\"event\",\"event\":{\"seq\":\(seq),\"session_id\":\"fx-2\","
                 + "\"ts\":\"\(rfc3339(now.addingTimeInterval(-ago)))\",\"kind\":\"\(kind)\","
@@ -1494,6 +1494,10 @@ enum Fixtures {
                 "new_string": .string("case .home, .settings"),
             ]),
             riskClass: "medium", matchedPattern: "edit outside worktree", ageSeconds: 70)
+        let push = Card(
+            sessionID: "fx-2", requestID: "toolu_fixture_push", tool: "Bash",
+            input: .object(["command": .string("git push origin fix-settings-router")]),
+            riskClass: "high", matchedPattern: nil, ageSeconds: 40)
         return [
             event(1, 200, "user_message", "transcript", said("Add a settings case to the router and test it.")),
             event(2, 195, "agent_message", "transcript", reply("I'll write the feature file first.")),
@@ -1505,7 +1509,7 @@ enum Fixtures {
             resolved(9, 90, "toolu_fixture_read", answeredOn: "iphone"),
             event(10, 80, "agent_message", "transcript", reply("They pass. Last, the route itself.")),
             approvalEventJSON(edit, seq: 11, now: now),
-        ]
+        ] + (twoWaiting ? [approvalEventJSON(push, seq: 12, now: now)] : [])
     }
 
     /// `timeline`'s two conversations, in the shapes ccd logs for a Claude Code

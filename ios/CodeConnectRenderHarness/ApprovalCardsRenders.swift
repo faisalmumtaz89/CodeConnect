@@ -1,24 +1,24 @@
 import XCTest
 
 /// `fx-2`'s chat on the deck with `-CC_FIXTURE_APPROVALS`: three answered approvals (a Write from a Mac, a command from
-/// a Mac, a read from an iPhone) and a pending Edit, whose path is short or long, drawn as today's card and as each
-/// `-CC_APPROVAL_OPTION`.
+/// a Mac, a read from an iPhone) and a waiting Edit whose path is short or long, or with a second waiting approval
+/// behind it.
 extension RenderCatalog {
-    private static func approvalCards(option: Int?, longPath: Bool) -> RenderScenario {
-        let path = longPath ? "long" : "short"
-        return RenderScenario(
-            name: "cards-\(option.map { "option-\($0)" } ?? "before")-\(path)",
-            purpose: "the chat's approvals, \(option.map { "option \($0)" } ?? "as they are today"), a \(path) path",
+    private static func approvals(_ variant: String, _ name: String, _ purpose: String) -> RenderScenario {
+        RenderScenario(
+            name: "approvals-\(name)", purpose: purpose,
             arguments: [
-                "-CC_FIXTURE", "deck", "-CC_FIXTURE_APPROVALS", longPath ? "LONG" : "YES",
-                "-CC_DEEPLINK", "codeconnect://session/fx-2",
-            ] + (option.map { ["-CC_APPROVAL_OPTION", String($0)] } ?? [])
+                "-CC_FIXTURE", "deck", "-CC_FIXTURE_APPROVALS", variant, "-CC_DEEPLINK", "codeconnect://session/fx-2",
+            ]
         ) { app, driver in
-            try driver.require(driver.element(containing: "Router.swift", in: app), "the pending Edit's path")
+            try driver.require(driver.element(containing: "Pending approval", in: app), "the conversation's line")
             Thread.sleep(forTimeInterval: 3)
         }
     }
 
-    static let approvalCards: [RenderScenario] =
-        [nil, 4, 5, 6, 7, 8].flatMap { option in [true, false].map { approvalCards(option: option, longPath: $0) } }
+    static let approvals: [RenderScenario] = [
+        approvals("YES", "short", "the chat's approvals, a short path in the dock"),
+        approvals("LONG", "long", "the chat's approvals, a path of ninety characters in the dock"),
+        approvals("TWO", "two", "the chat's approvals with a second request waiting behind the first"),
+    ]
 }

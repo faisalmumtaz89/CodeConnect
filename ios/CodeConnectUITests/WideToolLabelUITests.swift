@@ -180,7 +180,9 @@ final class WideToolLabelUITests: XCTestCase {
         ).firstMatch
         XCTAssertTrue(approval.waitForExistence(timeout: 10), "the MCP approval row")
         assertInside(approval, screen, "the MCP approval row")
-        assertDraws(approval, "/Users/dev/app", .head, "the MCP approval row")
+        XCTAssertTrue(
+            app.descendants(matching: .any)["approval-dock"].exists,
+            "the request is answered in the reply box's place, whose heading wraps the wide name")
 
         // Up the turn to the tool rows above it: the first three are the three
         // name widths the fixture carries.
@@ -200,7 +202,8 @@ final class WideToolLabelUITests: XCTestCase {
                 atDistance: max(0, app.navigationBars.firstMatch.frame.maxY - list.frame.minY), from: .minYEdge
             ).remainder
             let shown = below.divided(
-                atDistance: max(0, below.maxY - (app.textFields.firstMatch.frame.minY - 16)), from: .maxYEdge
+                atDistance: max(0, below.maxY - (app.descendants(matching: .any)["approval-dock"].frame.minY - 16)),
+                from: .maxYEdge
             ).remainder
             // Its calls fold into runs, opened as they come on screen; an opened run lengthens the list, so the row
             // is looked for both ways.

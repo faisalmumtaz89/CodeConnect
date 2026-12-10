@@ -1,210 +1,174 @@
-#if DEBUG
-    import CodeConnectKit
-    import SwiftUI
+import CodeConnectKit
+import SwiftUI
 
-    /// `-CC_APPROVAL_OPTION 4 to 8`: how the chat draws a waiting approval, for choosing between designs on one fixture
-    /// (`-CC_FIXTURE_APPROVALS`). Absent, the row is today's card. An answered approval is the Mac's one line in every
-    /// option; the options differ in the waiting one.
-    enum ApprovalCardOption: Int {
-        /// The reply box's place is taken by the approval: what Claude asks, the whole call, Deny and Allow.
-        case dock = 4
-        /// The reply box itself asks: the call over its field, Deny and Allow in its bar.
-        case answerBox
-        /// One slim row over the reply box: the call's name and Review.
-        case slimBar
-        /// No box at all: a flat prompt in the conversation, the whole row opening the decision.
-        case quietLine
-        /// The flat prompt of 7 with Deny and Allow under the call, in the conversation; the reply box stays.
-        case inlineAnswer
+extension EnvironmentValues {
+    /// The ids of the waiting approvals the session screen answers at its foot (`ApprovalDockSlot`): their rows in the
+    /// conversation say where to look instead of drawing a card.
+    @Entry var dockedApprovals: Set<String> = []
+}
 
-        static var current: ApprovalCardOption? {
-            ApprovalCardOption(rawValue: UserDefaults.standard.integer(forKey: "CC_APPROVAL_OPTION"))
-        }
+/// Whether the dock offers Allow for a waiting call, or Review in its place.
+///
+/// An answer that says yes needs the call on screen first (`DecisionCard.ReadGate`). The dock draws the call whole and
+/// unfaded, so Allow is offered for a call this short that has room, and Review, which opens the decision card that
+/// reads the call in its own scroll, for a longer one. Deny is never gated.
+enum ApprovalDockRule {
+    static let maxCharacters = 400
+    static let maxLines = 6
 
-        /// The conversation says what the foot of the screen shows.
-        var answersBelow: Bool { self != .quietLine && self != .inlineAnswer }
+    static func offersAllow(call: String, wholeCallShown: Bool) -> Bool {
+        wholeCallShown && call.count <= maxCharacters
+            && call.split(separator: "\n", omittingEmptySubsequences: false).count <= maxLines
     }
 
-    extension ApprovalItem {
-        /// A call the options draw: not a question, a message step or a start ask, whose rows keep their own cards.
-        func isPlainCall(agent: AgentKind?) -> Bool {
-            isPending && codexResolution == nil && StartAsk.verified(card) == nil
-                && MessageCard.step(card: card, agent: agent) == nil
-                && DecisionCard.questionCard(card: card, agent: agent) == nil
+    /// The waiting approvals the dock answers, oldest first.
+    @MainActor static func waiting(_ pending: [ApprovalItem], agent: AgentKind?, model: AppModel) -> [ApprovalItem] {
+        pending.filter { dockable($0, agent: agent, surface: model.answerSurface(for: $0)) }
+    }
+
+    /// A waiting call that Allow and Deny answer. A question, a message step, an ask to start sessions and a Codex card
+    /// that names its own options keep their own cards and decision screens.
+    static func dockable(_ approval: ApprovalItem, agent: AgentKind?, surface: DecisionCard.AnswerSurface) -> Bool {
+        guard approval.isPending, approval.codexResolution == nil, StartAsk.verified(approval.card) == nil,
+            MessageCard.step(card: approval.card, agent: agent) == nil,
+            DecisionCard.questionCard(card: approval.card, agent: agent) == nil,
+            case .allowDeny = surface
+        else { return false }
+        return true
+    }
+}
+
+/// Puts the first waiting approval in the reply box's place, as the Mac does; with none waiting it is the reply box. An
+/// approval whose answer has been confirmed, or is on its way unconfirmed, leaves the dock for the next while its row
+/// waits for the computer's own word.
+struct ApprovalDockSlot<Compose: View>: View {
+    let approvals: [ApprovalItem]
+    let agent: AgentKind?
+    /// The screen's height: the call takes at most a third of it.
+    let screenHeight: CGFloat
+    let onReview: (ApprovalItem) -> Void
+    @ViewBuilder let compose: Compose
+    @Environment(AppModel.self) private var model
+
+    private var queue: [ApprovalItem] {
+        approvals.filter {
+            DecisionCard.actionBarAvailable(
+                outcome: $0.outcome, codex: $0.codexResolution, attempt: model.lastAttempt(for: $0), isBacked: true)
         }
     }
 
-    /// Puts the approval where the option says: in the reply box's place, over it, or nowhere.
-    struct ApprovalDockSlot<Compose: View>: View {
-        let key: String
-        let agent: AgentKind?
-        let onReview: (ApprovalItem) -> Void
-        @ViewBuilder let compose: Compose
-        @Environment(AppModel.self) private var model
-        @Environment(\.dynamicTypeSize) private var typeSize
-
-        private var waiting: ApprovalItem? {
-            guard !typeSize.isAccessibilitySize, let option = ApprovalCardOption.current, option.answersBelow
-            else { return nil }
-            return model.shown(for: key)?.pendingApprovals.first
+    var body: some View {
+        if let first = queue.first {
+            ApprovalDock(
+                approval: first, more: queue.count - 1, agent: agent, callHeight: screenHeight / 3,
+                onReview: { onReview(first) }
+            )
+            // A request of its own: the next one starts with its own measure of its call.
+            .id(first.id)
+        } else {
+            compose
         }
+    }
+}
 
-        var body: some View {
-            if let approval = waiting, approval.isPlainCall(agent: agent), let option = ApprovalCardOption.current {
-                switch option {
-                case .slimBar:
-                    VStack(spacing: -26) {
-                        ApprovalSlimBar(approval: approval, agent: agent, onReview: { onReview(approval) })
-                        compose
-                    }
-                case .dock, .answerBox:
-                    ApprovalDock(option: option, approval: approval, agent: agent, onReview: { onReview(approval) })
-                case .quietLine, .inlineAnswer:
-                    compose
+/// What Claude asks, the whole call, and Deny and Allow; the requests behind it are counted on its heading, and the next
+/// takes the dock when this one is answered.
+private struct ApprovalDock: View {
+    let approval: ApprovalItem
+    let more: Int
+    let agent: AgentKind?
+    let callHeight: CGFloat
+    let onReview: () -> Void
+    @State private var measured: CGFloat = 0
+    @Environment(AppModel.self) private var model
+
+    private var agentName: String { agent?.displayName ?? "The agent" }
+    private var call: String { approval.card.primaryText(verification: approval.card.verification, agent: agent) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CC.space.sm) {
+            CCAdaptiveStack(horizontalSpacing: CC.space.sm, verticalSpacing: CC.space.xxs) {
+                Text(CardWords.asks(agentName, card: approval.card, kind: agent))
+                    .ccType(CC.type.footnote.weight(.semibold))
+                    .foregroundStyle(CC.text.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                CCAdaptiveSpacer(minLength: CC.space.xs)
+                if more > 0 {
+                    Text("\(more) more waiting").ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary)
                 }
-            } else {
-                compose
+            }
+            DockCall(text: call, maxHeight: callHeight, measured: $measured)
+            ApprovalAnswers(
+                approval: approval, agent: agent, call: call,
+                wholeCallShown: measured > 0 && measured <= callHeight, onReview: onReview)
+            if let attempt = model.lastAttempt(for: approval) {
+                Text(DecisionCard.resultBanner(for: attempt, agent: agent ?? .claude).message)
+                    .ccType(CC.type.footnote).foregroundStyle(CC.color.danger)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .padding(CC.space.md)
+        .background { CCBoxSurface() }
+        .padding(.horizontal, 12)
+        .padding(.top, 34)
+        .padding(.bottom, 8)
+        .background { CC.color.bg.ignoresSafeArea(.container, edges: .bottom) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("approval-dock")
     }
+}
 
-    /// The call as the reply box's neighbours draw it: whole, wrapping after a slash so a file name is not split unless it
-    /// is longer than the line.
-    private struct DockCommand: View {
-        let text: String
+/// The call as the reply box's neighbours draw it: whole, wrapping after a slash so a file name is not split unless it
+/// is longer than the line. A call taller than `maxHeight` scrolls in that height; `measured` is its whole height.
+private struct DockCall: View {
+    let text: String
+    let maxHeight: CGFloat
+    @Binding var measured: CGFloat
 
-        var body: some View {
+    var body: some View {
+        ScrollView {
             Text(text.replacingOccurrences(of: "/", with: "/\u{200B}"))
                 .ccType(CC.type.monoSmall)
                 .foregroundStyle(CC.text.primary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityLabel(text)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured = $0 }
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: min(measured, maxHeight))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
+    }
+}
+
+/// Deny and Allow for a waiting call; Review where `ApprovalDockRule` withholds Allow.
+private struct ApprovalAnswers: View {
+    let approval: ApprovalItem
+    let agent: AgentKind?
+    let call: String
+    let wholeCallShown: Bool
+    let onReview: () -> Void
+    @Environment(AppModel.self) private var model
+
+    private var blocked: String? { model.answerBlockedReason(for: approval, inFlight: model.isAnswering(approval)) }
+
+    private func answer(_ decision: AnswerDecision) {
+        Task { _ = await DecisionCardView.send(decision, for: approval, model: model) }
     }
 
-    /// Deny and Allow for a waiting call.
-    ///
-    /// An answer that says yes needs the call on screen first (`DecisionCard.ReadGate`): the options draw the call whole,
-    /// unfaded, so Allow is offered here only for a call this short, and a longer one gets Review, which opens the
-    /// decision card that reads it in its own scroll. Deny is not gated.
-    struct ApprovalAnswers: View {
-        let approval: ApprovalItem
-        let agent: AgentKind?
-        var fullWidth = false
-        var reason = ""
-        let onReview: () -> Void
-        @Environment(AppModel.self) private var model
-
-        private var call: String { approval.card.primaryText(verification: approval.card.verification, agent: agent) }
-        private var blocked: String? { model.answerBlockedReason(for: approval, inFlight: model.isAnswering(approval)) }
-
-        private var allowsHere: Bool {
-            if case .noneAnswerable = model.answerSurface(for: approval) { return false }
-            return call.count <= 400 && call.split(separator: "\n", omittingEmptySubsequences: false).count <= 6
-        }
-
-        private func answer(_ decision: AnswerDecision) {
-            Task { _ = await DecisionCardView.send(decision, for: approval, model: model) }
-        }
-
-        var body: some View {
-            HStack(spacing: CC.space.sm) {
+    var body: some View {
+        CCAdaptiveStack(horizontalSpacing: CC.space.sm, verticalSpacing: CC.space.sm) {
+            CCButton(
+                CardWords.deny, variant: .secondary, size: .md, fullWidth: true, disabledReason: CCDisabledReason(blocked)
+            ) { answer(.deny) }
+            if ApprovalDockRule.offersAllow(call: call, wholeCallShown: wholeCallShown) {
                 CCButton(
-                    reason.isEmpty ? CardWords.deny : CardWords.denyAndSend, variant: .secondary, size: .md,
-                    fullWidth: fullWidth, disabledReason: CCDisabledReason(blocked)
-                ) { answer(reason.isEmpty ? .deny : .text(reason)) }
-                if allowsHere {
-                    CCButton(
-                        CardWords.allow, variant: .primary, size: .md, fullWidth: fullWidth,
-                        disabledReason: CCDisabledReason(blocked)
-                    ) { answer(.allow) }
-                } else {
-                    CCButton("Review", variant: .primary, size: .md, fullWidth: fullWidth, action: onReview)
-                }
+                    CardWords.allow, variant: .primary, size: .md, fullWidth: true,
+                    disabledReason: CCDisabledReason(blocked)
+                ) { answer(.allow) }
+            } else {
+                CCButton("Review", variant: .primary, size: .md, fullWidth: true, action: onReview)
             }
         }
     }
-
-    /// The approval in the reply box's place (options 4 and 5).
-    private struct ApprovalDock: View {
-        let option: ApprovalCardOption
-        let approval: ApprovalItem
-        let agent: AgentKind?
-        let onReview: () -> Void
-        @State private var reason = ""
-
-        private var agentName: String { agent?.displayName ?? "The agent" }
-        private var call: String { approval.card.primaryText(verification: approval.card.verification, agent: agent) }
-
-        var body: some View {
-            Group {
-                if option == .answerBox { answerBox } else { dock }
-            }
-            .background { CCBoxSurface() }
-            .padding(.horizontal, 12)
-            .padding(.top, 34)
-            .padding(.bottom, 8)
-            .background { CC.color.bg.ignoresSafeArea(.container, edges: .bottom) }
-        }
-
-        private var dock: some View {
-            VStack(alignment: .leading, spacing: CC.space.sm) {
-                Text(CardWords.asks(agentName, card: approval.card, kind: agent))
-                    .ccType(CC.type.footnote.weight(.semibold)).foregroundStyle(CC.text.primary).ccFade()
-                DockCommand(text: call)
-                ApprovalAnswers(approval: approval, agent: agent, fullWidth: true, onReview: onReview)
-            }
-            .padding(CC.space.md)
-        }
-
-        private var answerBox: some View {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(approval.card.toolName).ccType(CC.type.footnote).foregroundStyle(CC.text.secondary)
-                    .padding(.top, 12).padding(.horizontal, 14)
-                DockCommand(text: call).padding(.top, 2).padding(.horizontal, 14)
-                TextField(
-                    "", text: $reason,
-                    prompt: Text(CardWords.denyPrompt(agentName)).foregroundStyle(CC.text.placeholder), axis: .vertical
-                )
-                .lineLimit(1...3)
-                .ccType(CC.type.callout)
-                .foregroundStyle(CC.text.primary)
-                .padding(.top, 12).padding(.horizontal, 14).padding(.bottom, 2)
-                HStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    ApprovalAnswers(approval: approval, agent: agent, reason: reason, onReview: onReview)
-                }
-                .padding(CC.space.sm)
-            }
-        }
-    }
-
-    /// One slim row over the reply box (option 6): what is asked, by its name, and Review.
-    private struct ApprovalSlimBar: View {
-        let approval: ApprovalItem
-        let agent: AgentKind?
-        let onReview: () -> Void
-
-        private var name: String {
-            let call = approval.card.primaryText(verification: approval.card.verification, agent: agent)
-            guard let line = call.firstLine.split(separator: "/").last, call.hasPrefix("/") else { return call.firstLine }
-            return String(line)
-        }
-
-        var body: some View {
-            HStack(spacing: CC.space.sm) {
-                Text(approval.card.toolName).ccType(CC.type.reading).foregroundStyle(CC.text.primary)
-                Text(name).ccType(CC.type.reading).foregroundStyle(CC.text.secondary).ccFade()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                CCButton("Review", variant: .primary, size: .md, action: onReview)
-            }
-            .padding(.leading, CC.space.md)
-            .padding(.trailing, CC.space.xs)
-            .padding(.vertical, CC.space.xs)
-            .background(CC.color.surfaceRaised, in: RoundedRectangle(cornerRadius: CCBoxSurface.radius, style: .continuous))
-            .padding(.horizontal, 12)
-            .padding(.top, CC.space.sm)
-        }
-    }
-#endif
+}
