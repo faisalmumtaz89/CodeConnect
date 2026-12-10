@@ -36,7 +36,9 @@ pub(super) fn build_spawn_plan(
     options: &StartOptions,
     env_lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<SpawnPlan, String> {
-    let mut args: Vec<String> = spec.acp_args.iter().map(|s| (*s).to_string()).collect();
+    let no_asking = spec.no_asking_for(options.permission_mode.as_deref());
+    let launch_args = no_asking.map_or(spec.acp_args, |no_asking| no_asking.acp_args);
+    let mut args: Vec<String> = launch_args.iter().map(|s| (*s).to_string()).collect();
 
     if let (Some(env_var), Some(flag)) = (spec.account_env_var, spec.account_home_flag) {
         if let Some(home) = env_lookup(env_var).filter(|v| !v.is_empty()) {
@@ -50,9 +52,12 @@ pub(super) fn build_spawn_plan(
     }
 
     let env_remove: Vec<String> = spec.scrub_env.iter().map(|s| (*s).to_string()).collect();
+    let no_asking_env = no_asking.map_or(&[][..], |no_asking| no_asking.env);
     let mut env_set: Vec<(String, String)> = spec
         .static_env
         .iter()
+        .filter(|(k, _)| !no_asking_env.iter().any(|(set, _)| set == k))
+        .chain(no_asking_env)
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
         .collect();
 

@@ -76,6 +76,9 @@ pub struct AcpSpec {
     /// The mode a new or reopened session is put in when the user chose none: the provider's own mode that asks before
     /// edits and shell commands, where its CLI's default does not (`None` keeps the CLI's default).
     pub start_mode: Option<&'static str>,
+    /// The mode that has the provider act without asking, where CodeConnect launches it asking: the provider's own
+    /// no-asking launch, offered as one more permission mode (`None`: the provider has none to offer).
+    pub no_asking: Option<NoAsking>,
     /// Exact server-tool prefixes recognized as CodeConnect's own `codeconnect mcp` bridge
     /// (prevents untrusted third-party MCP servers from spoofing `msg_sessions`).
     pub mcp_tool_prefixes: &'static [&'static str],
@@ -127,6 +130,7 @@ impl AcpSpec {
                 "normal",
             ],
             start_mode: None,
+            no_asking: None,
             mcp_tool_prefixes: &[
                 "mcp_codeconnect_",
                 "mcp__codeconnect__",
@@ -138,6 +142,30 @@ impl AcpSpec {
             compact_command: None,
             hooks: AcpHooks::NONE,
         }
+    }
+}
+
+/// A provider's no-asking launch: what CodeConnect's asking launch ([`AcpSpec::acp_args`] and
+/// [`AcpSpec::static_env`]) is replaced by when a run starts in the mode `mode`. The provider is launched that way for
+/// the run's whole life, so a run is switched into the mode or out of it only by a start.
+#[derive(Debug, Clone, Copy)]
+pub struct NoAsking {
+    /// The permission mode's id, one no mode of the provider's own has.
+    pub mode: &'static str,
+    /// The mode's name in the apps, the provider's own where it has one.
+    pub label: &'static str,
+    /// The arguments that start ACP mode, in place of [`AcpSpec::acp_args`].
+    pub acp_args: &'static [&'static str],
+    /// Environment variables set after [`AcpSpec::static_env`], so one of the same name replaces it.
+    pub env: &'static [(&'static str, &'static str)],
+}
+
+impl AcpSpec {
+    /// The no-asking launch the permission mode `mode` names, if the provider has one and it is that.
+    pub fn no_asking_for(&self, mode: Option<&str>) -> Option<&NoAsking> {
+        self.no_asking
+            .as_ref()
+            .filter(|no_asking| mode == Some(no_asking.mode))
     }
 }
 

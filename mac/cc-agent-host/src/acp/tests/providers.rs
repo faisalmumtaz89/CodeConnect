@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::claude::SettingCommand;
 
-use super::super::handshake::{build_spawn_plan, with_support_files};
+use super::super::handshake::{build_spawn_plan, with_support_files, SpawnPlan};
 use super::super::transport::handle_acp_line;
 use super::scripted_agent::{base_options, run_scripted, running_state, AgentPipe};
 
@@ -551,6 +551,56 @@ async fn opencode_preserves_config_dir_scrubs_overlay_uses_effort_and_refuses_st
         },
     )
     .await;
+}
+
+/// OpenCode, Oh My Pi and Grok Build are launched asking; started in their no-asking mode each is launched its own
+/// no-asking way instead, and no other mode changes the launch.
+#[test]
+fn opencode_oh_my_pi_and_grok_launch_their_own_no_asking_way_in_their_no_asking_mode() {
+    let launch = |provider: AcpProvider, mode: Option<&str>| {
+        let mut options = base_options(Trust::Trusted);
+        options.permission_mode = mode.map(str::to_string);
+        build_spawn_plan(provider.spec(), &options, |_| None).unwrap()
+    };
+    let config = |plan: &SpawnPlan| {
+        plan.env_set
+            .iter()
+            .filter(|(name, _)| name == "OPENCODE_CONFIG_CONTENT")
+            .map(|(_, value)| value.clone())
+            .collect::<Vec<_>>()
+    };
+
+    for mode in [None, Some("build"), Some("plan")] {
+        let plan = launch(AcpProvider::OpenCode, mode);
+        assert_eq!(
+            config(&plan),
+            [r#"{"permission":{"edit":"ask","bash":"ask"}}"#]
+        );
+    }
+    let plan = launch(AcpProvider::OpenCode, Some("full-access"));
+    assert_eq!(plan.args, ["acp"]);
+    assert_eq!(config(&plan), [r#"{"permission":{"*":"allow"}}"#]);
+
+    for mode in [None, Some("plan")] {
+        assert_eq!(
+            launch(AcpProvider::Omp, mode).args,
+            ["acp", "--approval-mode", "always-ask"]
+        );
+    }
+    assert_eq!(
+        launch(AcpProvider::Omp, Some("yolo")).args,
+        ["acp", "--approval-mode", "yolo"]
+    );
+
+    for mode in [None, Some("plan")] {
+        let args = launch(AcpProvider::Grok, mode).args;
+        assert!(args.contains(&"{support_dir}/codeconnect-ask".to_string()));
+        assert!(!args.iter().any(|arg| arg == "--always-approve"));
+    }
+    assert_eq!(
+        launch(AcpProvider::Grok, Some("always-approve")).args,
+        ["agent", "--no-leader", "--always-approve", "stdio"]
+    );
 }
 
 #[tokio::test]

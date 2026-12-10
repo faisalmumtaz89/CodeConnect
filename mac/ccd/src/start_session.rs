@@ -5048,6 +5048,21 @@ mod tests {
             (AgentKind::Codex, "full-access", true),
             (AgentKind::ANTIGRAVITY, "accept-edits", false),
             (AgentKind::ANTIGRAVITY, "auto", true),
+            (
+                AgentKind::Acp(protocol::acp::AcpProvider::OpenCode),
+                "full-access",
+                true,
+            ),
+            (
+                AgentKind::Acp(protocol::acp::AcpProvider::Omp),
+                "yolo",
+                true,
+            ),
+            (
+                AgentKind::Acp(protocol::acp::AcpProvider::Grok),
+                "always-approve",
+                true,
+            ),
         ] {
             let chosen = Started::chosen(&agent, Some("high"), Some(mode), confirmed)
                 .unwrap()
@@ -5089,6 +5104,15 @@ mod tests {
             (AgentKind::Claude, "bypassPermissions"),
             (AgentKind::Codex, "full-access"),
             (AgentKind::ANTIGRAVITY, "auto"),
+            (
+                AgentKind::Acp(protocol::acp::AcpProvider::OpenCode),
+                "full-access",
+            ),
+            (AgentKind::Acp(protocol::acp::AcpProvider::Omp), "yolo"),
+            (
+                AgentKind::Acp(protocol::acp::AcpProvider::Grok),
+                "always-approve",
+            ),
         ] {
             assert_eq!(
                 refusal(&agent, mode, false),

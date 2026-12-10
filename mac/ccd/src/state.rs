@@ -4196,6 +4196,7 @@ impl Daemon {
         // fact is named by the chosen entry's id, never by claude's receipt of a change.
         let mut choosing: Vec<(String, Vec<serde_json::Value>)> = Vec::new();
         let mut codex_menus: Vec<String> = Vec::new();
+        let mut acp_live: Vec<(String, protocol::acp::AcpProvider)> = Vec::new();
         // A Codex run that is not live keeps its menu only to name its model by.
         let mut codex_ended: Vec<(String, protocol::event::RunMenus)> = Vec::new();
         for row in &rows {
@@ -4228,6 +4229,7 @@ impl Daemon {
                     if live {
                         menus.insert(row.session_uid.clone(), menu);
                         codex_menus.push(row.session_uid.clone());
+                        acp_live.push((row.session_uid.clone(), provider));
                     } else {
                         codex_ended.push((row.session_uid.clone(), menu));
                     }
@@ -4282,6 +4284,16 @@ impl Daemon {
                     .iter()
                     .any(|model| model.value == fact.value)
                     .then(|| fact.value.clone());
+            }
+        }
+        for (uid, provider) in &acp_live {
+            let current = inner
+                .session_facts
+                .get(uid)
+                .and_then(|facts| facts.permission_mode.as_ref())
+                .map(|fact| fact.value.as_str());
+            if let Some(menu) = menus.get_mut(uid) {
+                crate::claude_host::retain_switchable(*provider, menu, current);
             }
         }
         // A Codex or Antigravity entry's label is its model's name, else the model itself: only a name is given.

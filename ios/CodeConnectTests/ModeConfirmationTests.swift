@@ -20,8 +20,8 @@ final class ModeConfirmationTests: XCTestCase {
 
     // An ACP agent's own mode is not Claude's: the button names the switch, not Claude's mode.
     func testAcpAgentWords() {
-        let w = ModeConfirmation.words(for: .opencode)
-        XCTAssertEqual(w.title, "Let OpenCode work without asking?")
+        let w = ModeConfirmation.words(for: .hermes)
+        XCTAssertEqual(w.title, "Let Hermes work without asking?")
         XCTAssertEqual(w.items.map(\.words), ["May run commands or edit files without asking"])
         XCTAssertEqual(w.note, "In this session, until you change the mode back.")
         XCTAssertEqual(w.confirm, "Switch Mode")
@@ -39,6 +39,20 @@ final class ModeConfirmationTests: XCTestCase {
         XCTAssertEqual(w.note, "In this session, until you change the mode back.")
         XCTAssertEqual(w.confirm, "Switch Mode")
         XCTAssertEqual(w.cancel, "Keep Asking")
+    }
+
+    // OpenCode's Full access, Oh My Pi's Yolo and Grok Build's Always approve are how the agent is launched, so they
+    // hold for the whole session and no mode switch undoes them; the note says so, not "until you change the mode back".
+    func testTheNoAskingModesOfOpenCodeOhMyPiAndGrokHoldForTheWholeSession() {
+        for agent in [AgentKind.opencode, .omp, .grok] {
+            let w = ModeConfirmation.words(for: agent)
+            XCTAssertEqual(w.title, "Let \(agent.displayName) work without asking?")
+            XCTAssertEqual(w.items.map(\.words), ["May run commands or edit files without asking"])
+            XCTAssertEqual(w.note, "For this whole session. To be asked again, start another.")
+            XCTAssertEqual(w.confirm, "Switch Mode")
+        }
+        XCTAssertEqual(
+            ModeConfirmation.words(for: .hermes).note, "In this session, until you change the mode back.")
     }
 
     func testCodexFullAccessWords() {

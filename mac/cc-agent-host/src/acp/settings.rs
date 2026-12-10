@@ -181,6 +181,8 @@ pub(super) async fn apply_effort(
 
 /// Apply a permission mode selection via `session/set_mode` or `session/set_config_option`,
 /// translating provider-specific busy-mode errors through `spec.hooks.is_mode_change_busy`.
+/// A provider's no-asking mode is no mode of its own: the process was launched in it or not, for as long as it runs, so
+/// a run is in it already or the switch is refused.
 pub(super) async fn apply_mode(
     state_rc: &Rc<RefCell<HostState>>,
     spec: &'static AcpSpec,
@@ -192,6 +194,25 @@ pub(super) async fn apply_mode(
         let crate::Driver::Acp(drv) = &st.driver else {
             return Err("the session is not taking settings".into());
         };
+        if let Some(no_asking) = &spec.no_asking {
+            let launched = drv.options.permission_mode.as_deref() == Some(no_asking.mode);
+            match (launched, mode == no_asking.mode) {
+                (true, true) => return Ok(()),
+                (false, true) => {
+                    return Err(format!(
+                        "{} is chosen when a session starts; this one keeps asking.",
+                        no_asking.label
+                    ))
+                }
+                (true, false) => {
+                    return Err(format!(
+                        "This session started in {} and keeps it; start another to be asked again.",
+                        no_asking.label
+                    ))
+                }
+                (false, false) => {}
+            }
+        }
         if spec.config_ids.use_set_mode_rpc {
             None
         } else {

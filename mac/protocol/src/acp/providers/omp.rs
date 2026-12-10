@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::acp::common::{content_text, used_percent};
 use crate::acp::spec::{
     AccountStatus, AccountUsage, AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec,
-    ModelDiscoverySpec, NotTrustedPolicy, PlanUsage,
+    ModelDiscoverySpec, NoAsking, NotTrustedPolicy, PlanUsage,
 };
 use crate::acp::AcpProvider;
 use crate::host::StartOptions;
@@ -68,6 +68,13 @@ pub const SPEC: AcpSpec = AcpSpec {
         default_effort_id: "thinking",
         use_set_mode_rpc: false,
     },
+    // Its own `yolo` approval mode, which lets every tool call through.
+    no_asking: Some(NoAsking {
+        mode: "yolo",
+        label: "Yolo",
+        acp_args: &["acp", "--approval-mode", "yolo"],
+        env: &[],
+    }),
     withheld_commands: &[],
     compact_command: Some("/compact"),
     hooks: AcpHooks {

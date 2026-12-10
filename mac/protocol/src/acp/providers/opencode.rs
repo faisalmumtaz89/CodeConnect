@@ -5,7 +5,7 @@
 use serde_json::{json, Value};
 
 use crate::acp::spec::{
-    AccountUsage, AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, ModelDiscoverySpec,
+    AccountUsage, AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, ModelDiscoverySpec, NoAsking,
     NotTrustedPolicy,
 };
 use crate::acp::AcpProvider;
@@ -77,6 +77,13 @@ pub const SPEC: AcpSpec = AcpSpec {
         use_set_mode_rpc: false,
     },
     safe_modes: &["build", "plan"],
+    // Its own `build` agent with every permission allowed, as OpenCode's rules say it.
+    no_asking: Some(NoAsking {
+        mode: "full-access",
+        label: "Full access",
+        acp_args: &["acp"],
+        env: &[("OPENCODE_CONFIG_CONTENT", r#"{"permission":{"*":"allow"}}"#)],
+    }),
     withheld_commands: &[],
     compact_command: Some("/compact"),
     hooks: AcpHooks {
