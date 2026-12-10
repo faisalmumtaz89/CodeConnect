@@ -526,8 +526,8 @@ enum Fixtures {
             messages.append(event)
         }
         #if DEBUG
-            if variant == .deck, UserDefaults.standard.bool(forKey: "CC_FIXTURE_APPROVALS") {
-                messages += approvalsConversationJSON(now: now).compactMap(decode)
+            if variant == .deck, let approvals = UserDefaults.standard.string(forKey: "CC_FIXTURE_APPROVALS") {
+                messages += approvalsConversationJSON(now: now, longPath: approvals == "LONG").compactMap(decode)
             }
         #endif
         if variant == .twoCommands, let resolved = decode("""
@@ -1457,9 +1457,9 @@ enum Fixtures {
 
     /// `fx-2`'s turn around the deck's own Write card (seq 3): the ask before it, the Write answered from a Mac, a
     /// command answered from a Mac, a read answered from an iPhone, then the Edit that holds the run: three answered
-    /// approvals and a pending one in one chat (`-CC_FIXTURE_APPROVALS`). The read's path is one character wider
-    /// than a phone's card and the Edit's several, so a path that does not fit is on screen twice.
-    private static func approvalsConversationJSON(now: Date) -> [String] {
+    /// approvals and a pending one in one chat (`-CC_FIXTURE_APPROVALS`, `LONG` for an Edit path of ninety characters). The
+    /// read's path is one character wider than a phone's card, so a path that does not fit is on screen twice.
+    private static func approvalsConversationJSON(now: Date, longPath: Bool) -> [String] {
         func event(_ seq: Int, _ ago: Double, _ kind: String, _ source: String, _ payload: String) -> String {
             "{\"type\":\"event\",\"event\":{\"seq\":\(seq),\"session_id\":\"fx-2\","
                 + "\"ts\":\"\(rfc3339(now.addingTimeInterval(-ago)))\",\"kind\":\"\(kind)\","
@@ -1486,7 +1486,10 @@ enum Fixtures {
         let edit = Card(
             sessionID: "fx-2", requestID: "toolu_fixture_edit", tool: "Edit",
             input: .object([
-                "file_path": .string("/Users/dev/app/Sources/Settings/Router.swift"),
+                "file_path": .string(
+                    longPath
+                        ? "/Users/dev/app/Sources/Features/Settings/Notifications/NotificationPreferencesRouter.swift"
+                        : "/Users/dev/app/Sources/Settings/Router.swift"),
                 "old_string": .string("case .home"),
                 "new_string": .string("case .home, .settings"),
             ]),
