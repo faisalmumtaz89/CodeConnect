@@ -60,22 +60,26 @@ final class ThisSessionSheetUITests: XCTestCase {
         }
     }
 
-    /// Oh My Pi (`fx-9`) lists no mode of its own, so its Permission menu is its asking launch, which the run is in, and
-    /// not its no-asking Yolo, which a run is launched in and never switched to.
-    func testOhMyPiListsItsAskingLaunchAndNotYoloToARunThatAsks() {
-        let app = XCUIApplication()
-        app.launchArguments = [
-            "-CC_FIXTURE", "picker", "-CC_DEEPLINK", "codeconnect://session/fx-9",
-            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
-        ]
-        app.launch()
-        let chip = app.buttons["session.composer.settings"]
-        XCTAssertTrue(chip.waitForExistence(timeout: 25), "the model chip")
-        chip.tap()
-        XCTAssertTrue(app.textFields["agent-model-search"].waitForExistence(timeout: 10), "the sheet")
-        app.buttons["agent-model-permission"].tap()
-        XCTAssertTrue(app.buttons["agent-model-mode-always-ask"].waitForExistence(timeout: 5), "its asking launch")
-        XCTAssertFalse(app.buttons["agent-model-mode-yolo"].exists, "a run that asks is not offered the launch that does not")
+    /// Every ACP agent's Permission menu ends with Full Access: a run of Oh My Pi (`fx-9`) lists its own modes and it, and
+    /// a run of Grok Build (`fx-7`), which lists none of its own, lists Ask and it.
+    func testAnAcpAgentsPermissionMenuEndsWithFullAccess() {
+        for (session, modes) in [("fx-9", ["default", "plan", "full-access"]), ("fx-7", ["ask-first", "full-access"])] {
+            let app = XCUIApplication()
+            app.launchArguments = [
+                "-CC_FIXTURE", "picker", "-CC_DEEPLINK", "codeconnect://session/\(session)",
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+            ]
+            app.launch()
+            let chip = app.buttons["session.composer.settings"]
+            XCTAssertTrue(chip.waitForExistence(timeout: 25), "the model chip")
+            chip.tap()
+            XCTAssertTrue(app.textFields["agent-model-search"].waitForExistence(timeout: 10), "the sheet")
+            app.buttons["agent-model-permission"].tap()
+            for mode in modes {
+                XCTAssertTrue(app.buttons["agent-model-mode-\(mode)"].waitForExistence(timeout: 5), "\(session) lists \(mode)")
+            }
+            app.terminate()
+        }
     }
 
     /// A running Claude Code run goes back to its own default effort from a computer at minor 87 (the `picker` fleet's),
