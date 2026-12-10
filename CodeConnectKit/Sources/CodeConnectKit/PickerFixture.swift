@@ -268,10 +268,10 @@
             // The computer is a current one: it lists each model's efforts, starts at the one a start names and resets a run's.
             ack = ack.replacingOccurrences(of: #""protocol_minor":14"#, with: #""protocol_minor":\#(Wire.defaultEffortMinor)"#)
             if Fixtures.site { ack = ack.replacingOccurrences(of: "Jordan’s Mac Studio", with: "Mac Studio") }
-            let events = fleet.map { events(of: $0, now: now) }
-            let sessions = zip(fleet, events).map { entry, events in sessionJSON(entry, events: events, now: now) }
+            let eventLists = fleet.map { events(of: $0, now: now) }
+            let sessions = zip(fleet, eventLists).map { entry, events in sessionJSON(entry, events: events, now: now) }
             return [ack, "{\"type\":\"sessions\",\"sessions\":[\(sessions.joined(separator: ","))]}"].compactMap(Fixtures.decode)
-                + events.joined().compactMap { Fixtures.decode("{\"type\":\"event\",\"event\":\($0.json)}") }
+                + eventLists.joined().compactMap { Fixtures.decode("{\"type\":\"event\",\"event\":\($0.json)}") }
         }
 
         /// A run's summary, as ccd sends a live hosted run's: its facts at its first event, and its agent's menus.
