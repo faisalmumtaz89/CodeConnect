@@ -76,6 +76,11 @@ final class ToolRunUITests: XCTestCase {
         app.launch()
         let reply = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Router.swift")).firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 25), "the latest reply")
+        // The run's waiting card is answered where the reply box stands; answering it gives the box back.
+        let deny = app.buttons["Deny"]
+        XCTAssertTrue(deny.waitForExistence(timeout: 10), "the waiting card")
+        deny.tap()
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 10) || app.textFields.firstMatch.exists)
         let field = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))

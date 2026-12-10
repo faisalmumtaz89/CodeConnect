@@ -1,8 +1,8 @@
 import XCTest
 
 /// While a turn can be stopped, the reply box's circle is its Stop (`stop-<key>`, "Stop"); the session's header has
-/// none. Text that can be sent now makes the circle Send; an empty box makes it Stop again; a draft that must wait
-/// behind a card keeps Stop, since the circle cannot send it.
+/// none. Text that can be sent now makes the circle Send; an empty box makes it Stop again; a card that waits on the
+/// turn is answered in a dock that carries the same Stop.
 final class SendIsStopUITests: XCTestCase {
 
     override func setUpWithError() throws {
@@ -45,21 +45,16 @@ final class SendIsStopUITests: XCTestCase {
         XCTAssertTrue(stop.waitForExistence(timeout: 5), "an empty box makes it the turn's Stop again")
     }
 
-    func testADraftThatMustWaitBehindACardKeepsStop() {
-        // stop-offered: the running turn waits on a card, so a message cannot be sent until it is answered.
+    /// A running turn that waits on a card is answered where the reply box stands, and the dock carries the turn's Stop
+    /// beside Deny and Allow; no message can be written there, so no Send is offered.
+    func testACardWaitingOnARunningTurnKeepsStopInTheDock() {
+        // stop-offered: the running turn waits on a card.
         let app = open("stop-offered")
         let stop = app.buttons["stop-cx-1"]
         XCTAssertTrue(stop.waitForExistence(timeout: 25), "the running turn's Stop")
-
-        let field = field(app)
-        field.tap()
-        field.typeText("x")
-        XCTAssertTrue(
-            app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Answer the card first'")).firstMatch
-                .waitForExistence(timeout: 5),
-            "the note says why the draft waits")
-        XCTAssertTrue(stop.exists, "the circle stays the turn's Stop")
         XCTAssertEqual(stop.label, "Stop")
+        XCTAssertTrue(
+            app.descendants(matching: .any)["approval-dock"].buttons["stop-cx-1"].exists, "it stands in the dock")
         XCTAssertFalse(app.buttons["session.composer.send"].exists, "and offers no Send it could not keep")
     }
 }

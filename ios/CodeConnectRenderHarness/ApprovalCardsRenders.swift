@@ -16,10 +16,19 @@ extension RenderCatalog {
         }
     }
 
+    private static let approvalWithStop = RenderScenario(
+        name: "approvals-stop", purpose: "the dock of a card that waits on a running turn, with the turn's Stop",
+        arguments: ["-CC_CODEX", "stop-offered", "-CC_DEEPLINK", "codeconnect://session/cx-1"]
+    ) { app, driver in
+        try driver.require(app.buttons["stop-cx-1"], "the turn's Stop in the dock")
+        Thread.sleep(forTimeInterval: 3)
+    }
+
     static let approvals: [RenderScenario] = [
         approvals("YES", "short", "the chat's approvals, a short path in the dock"),
         approvals("LONG", "long", "the chat's approvals, a path of ninety characters in the dock"),
         approvals("TWO", "two", "the chat's approvals with a second request waiting behind the first"),
         approvals("LONGCMD", "longcommand", "the chat's approvals, an answered call whose name is a long command line"),
+        approvalWithStop,
     ]
 }
