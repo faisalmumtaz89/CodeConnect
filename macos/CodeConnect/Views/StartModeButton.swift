@@ -3,8 +3,8 @@ import SwiftUI
 
 /// The permission mode of a start, beside the model button: the chip and the list of the modes the agent offers that a
 /// run's reply box draws (`HostedSettingsButton`), a mode the list marks `confirm` in red and chosen only once the form's
-/// confirmation is answered (`confirmMode`). It names the mode chosen, "Permission mode" while none is, which starts in
-/// the agent's own. Its list opens upward over the form with its trailing edge on the chip's, as the model's does.
+/// confirmation is answered (`confirmMode`). It names the mode chosen; while none is, the first of the agent's list,
+/// its own starting mode, named and checked. Its list opens upward over the form with its trailing edge on the chip's, as the model's does.
 struct StartModeButton: View {
     let modes: [MenuMode]
     /// The mode chosen; nil starts in the agent's own.
@@ -19,7 +19,9 @@ struct StartModeButton: View {
     @State private var chip: CGRect = .zero
 
     private static let width: CGFloat = 220
-    private var label: String { selected?.label ?? RunSettingWords.permissionMode }
+    /// The mode a start runs in: the one chosen, else the first of the list (`RunSettings.standingMode`'s asking default).
+    private var inForce: MenuMode? { selected ?? modes.first }
+    private var label: String { inForce?.label ?? RunSettingWords.permissionMode }
 
     /// The list, its trailing edge on the chip's and inside the box.
     private var placed: (x: CGFloat, width: CGFloat) {
@@ -32,7 +34,7 @@ struct StartModeButton: View {
             open.toggle()
         } label: {
             HStack(spacing: Theme.size(5)) {
-                Text(label).foregroundStyle(selected?.confirm == true ? Theme.red : Theme.text).fadingLine()
+                Text(label).foregroundStyle(inForce?.confirm == true ? Theme.red : Theme.text).fadingLine()
                 Image(systemName: "chevron.down").font(.system(size: Theme.size(8), weight: .semibold))
             }
             .font(InputBoxChip.font)
@@ -73,7 +75,7 @@ struct StartModeButton: View {
 
     /// Row `index`. The checked one is the chosen mode, drawn in full with its check; a click on it only closes the list.
     private func row(_ index: Int, _ mode: MenuMode) -> some View {
-        let marked = mode == selected
+        let marked = mode == inForce
         let id = "start.mode.\(mode.value)"
         let gap = index > 0 && !mode.confirm ? MenuMetrics.rowGap : 0
         let act = {
