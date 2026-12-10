@@ -3345,6 +3345,15 @@ const MODES: [(&str, &str, bool); 4] = [
     ("full-access", "Full Access", true),
 ];
 
+/// Whether Codex's mode `mode` asks nothing and so needs the person's confirmation: none when Codex offers no such
+/// mode.
+pub(crate) fn mode_confirm(mode: &str) -> Option<bool> {
+    MODES
+        .iter()
+        .find(|(offered, _, _)| *offered == mode)
+        .map(|(_, _, confirm)| *confirm)
+}
+
 /// An engine Codex run's menus, from the models its start's check listed, each as Codex's
 /// `model/list` gives it, and the one it started on ([`keep_started_model`]): each model's
 /// `model`, name (else its `model`), description and efforts, and [`MODES`].

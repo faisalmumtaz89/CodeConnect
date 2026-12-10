@@ -1106,7 +1106,12 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     `effort` may be `default`, which neither agent lists as a level. Claude Code applies it as `effortLevel` `null`
 ///     and Codex as its collaboration mode with no reasoning effort; the run's effort is then `default`. A daemon below
 ///     87 refuses it as an effort the run does not offer.
-pub const PROTOCOL_MINOR: u32 = 87;
+///   * `88` — A start's permission mode: [`ws::ClientMessage::StartSession`] `permission_mode`, one of the modes the
+///     agent offers, which the agent starts in, with `mode_confirmed` for a mode that works without asking, as
+///     `set_mode`'s `confirmed`. A daemon below 88 ignores both and the agent starts in its own default. A mode set
+///     while a turn runs is answered `next_turn` for every agent, not only Codex, and a relaunched run goes on in
+///     the mode it was in, whether or not that mode asks nothing.
+pub const PROTOCOL_MINOR: u32 = 88;
 
 /// The effort that stands for an agent's own default (minor 87): no level of a run's menu, but the way back to that
 /// default for a running Claude Code or Codex run ([`ws::ClientMessage::SetModel`] `effort`).

@@ -638,8 +638,8 @@ async fn start_options(uid: &str, run: &Run<'_>) -> StartOptions {
         agent: run.agent.clone(),
         cwd: run.cwd.to_string(),
         claude_path: run.claude_path.to_string(),
-        // The app chooses no mode at a start, so claude picks its own: the person's
-        // `defaultMode`, else its default. A started run starts in its approved one.
+        // A start that names no mode leaves claude to pick its own: the person's `defaultMode`, else its default.
+        // A start that names one, or a run another session started, starts in it.
         permission_mode: run.permission_mode.map(str::to_string),
         trust: run.trust,
         resume: None,
@@ -2102,6 +2102,22 @@ const MODES: [(&str, &str, bool); 4] = [
     ("plan", "Plan", false),
     ("bypassPermissions", "Bypass permissions", true),
 ];
+
+/// Whether the agent's mode `mode` works without asking and so needs the person's confirmation: none when the agent
+/// offers no such mode. Claude's and Codex's modes are their fixed menus; an ACP agent's are its own, which a start
+/// cannot list before the agent runs, so any mode is taken as offered (the host fails the start when the agent
+/// refuses it) and every one outside the provider's `safe_modes` needs the confirmation.
+pub(crate) fn mode_confirm(agent: &AgentKind, mode: &str) -> Option<bool> {
+    match agent {
+        AgentKind::Claude => MODES
+            .iter()
+            .find(|(offered, _, _)| *offered == mode)
+            .map(|(_, _, confirm)| *confirm),
+        AgentKind::Codex => crate::codex_host::mode_confirm(mode),
+        AgentKind::Acp(provider) => Some(!provider.spec().safe_modes.contains(&mode)),
+        AgentKind::Unsupported(_) => None,
+    }
+}
 
 /// The mode a relaunch names, from the mode the run was in (`kept`, its `permission_mode`
 /// fact): that mode when it is one of [`MODES`], whether or not it asks nothing, since the person chose it for

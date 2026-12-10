@@ -610,10 +610,26 @@ pub async fn answer(
             trust,
             attachments,
             effort,
+            permission_mode,
+            mode_confirmed,
         } => {
             if let Some(result) = existing_run(&daemon.db, &request_id).await {
                 return ServerMessage::StartSessionResult { request_id, result };
             }
+            let started = match Started::chosen(
+                &agent,
+                effort.as_deref(),
+                permission_mode.as_deref(),
+                mode_confirmed,
+            ) {
+                Ok(started) => started,
+                Err(detail) => {
+                    return ServerMessage::StartSessionResult {
+                        result: failed(StartFailure::LaunchFailed, detail),
+                        request_id,
+                    }
+                }
+            };
             let state_dir = protocol::root_dir();
             // This connection's uploads for the run, moved into its folder once it is named.
             let attachments = crate::uploads::Pending {
@@ -650,7 +666,6 @@ pub async fn answer(
                 .as_deref()
                 .filter(|prompt| !prompt.trim().is_empty())
                 .unwrap_or_default();
-            let started = Started::chosen(effort.as_deref());
             let result = match agent {
                 AgentKind::Claude => {
                     let start = hosted_start(
@@ -1859,7 +1874,7 @@ fn check_worktree_name(name: &str) -> Result<(), String> {
 }
 
 /// What a run starts with beyond the start itself: the mode and effort a run another session started
-/// ([`crate::starts`]) was approved to start with, or the effort a person chose on the start form. `starts` is
+/// ([`crate::starts`]) was approved to start with, or the mode and effort a person chose on the start form. `starts` is
 /// whether the run may start sessions itself: a run another session started may not.
 pub(crate) struct Started<'a> {
     pub mode: Option<&'a str>,
@@ -1868,16 +1883,38 @@ pub(crate) struct Started<'a> {
 }
 
 impl<'a> Started<'a> {
-    /// What a person's start form chose beyond the start: an effort, if it names one. The run it starts may start
-    /// sessions itself.
-    fn chosen(effort: Option<&'a str>) -> Option<Self> {
-        effort
-            .filter(|effort| !effort.trim().is_empty())
-            .map(|effort| Started {
-                mode: None,
-                effort: Some(effort),
-                starts: true,
-            })
+    /// What a person's start form chose beyond the start: a mode and an effort, those it names. The run it starts
+    /// may start sessions itself. `Err` is the person's refusal when the agent offers no such mode, or the mode
+    /// works without asking and `confirmed` is not true: nothing is started.
+    fn chosen(
+        agent: &AgentKind,
+        effort: Option<&'a str>,
+        mode: Option<&'a str>,
+        confirmed: bool,
+    ) -> Result<Option<Self>, String> {
+        let effort = effort.filter(|effort| !effort.trim().is_empty());
+        let mode = mode.filter(|mode| !mode.trim().is_empty());
+        if let Some(mode) = mode {
+            match crate::claude_host::mode_confirm(agent, mode) {
+                None => {
+                    return Err(format!(
+                        "{} doesn’t offer that permission mode; nothing was started.",
+                        agent.display_name()
+                    ))
+                }
+                Some(true) if !confirmed => {
+                    return Err(format!(
+                        "Starting in the {mode} mode needs your confirmation in the app; nothing was started."
+                    ))
+                }
+                Some(_) => {}
+            }
+        }
+        Ok((mode.is_some() || effort.is_some()).then_some(Started {
+            mode,
+            effort,
+            starts: true,
+        }))
     }
 }
 
@@ -4957,9 +4994,10 @@ mod tests {
     /// no setting at all. Codex takes it as one model-less effort setting before its first message.
     #[test]
     fn a_start_forms_effort_is_the_runs_start_effort_and_nothing_else() {
-        assert!(Started::chosen(None).is_none());
-        assert!(Started::chosen(Some("  ")).is_none());
-        let chosen = Started::chosen(Some("max")).unwrap();
+        let chosen = |effort| Started::chosen(&AgentKind::Claude, effort, None, false).unwrap();
+        assert!(chosen(None).is_none());
+        assert!(chosen(Some("  ")).is_none());
+        let chosen = chosen(Some("max")).unwrap();
         assert_eq!(
             (chosen.mode, chosen.effort, chosen.starts),
             (None, Some("max"), true)
@@ -4970,6 +5008,113 @@ mod tests {
             &settings[0],
             crate::claude_host::Setting::Model { model: None, effort: Some(effort) } if effort == "max"
         ));
+    }
+
+    /// **A start form's permission mode is the run's start mode, for every agent**: a mode the agent offers that
+    /// asks, or one that works without asking and was confirmed, is the run's mode at its start and may be
+    /// chosen with an effort; white space names none. Codex takes it as the first of its start settings, the mode
+    /// before the effort, as it takes a run another session started.
+    #[test]
+    fn a_start_forms_mode_is_the_runs_start_mode() {
+        for (agent, mode, confirmed) in [
+            (AgentKind::Claude, "plan", false),
+            (AgentKind::Claude, "bypassPermissions", true),
+            (AgentKind::Codex, "read-only", false),
+            (AgentKind::Codex, "full-access", true),
+            (AgentKind::ANTIGRAVITY, "accept-edits", false),
+            (AgentKind::ANTIGRAVITY, "auto", true),
+        ] {
+            let chosen = Started::chosen(&agent, Some("high"), Some(mode), confirmed)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (chosen.mode, chosen.effort, chosen.starts),
+                (Some(mode), Some("high"), true),
+                "{agent:?} {mode}"
+            );
+        }
+        assert!(Started::chosen(&AgentKind::Claude, None, Some(" "), false)
+            .unwrap()
+            .is_none());
+        let settings = Started::chosen(&AgentKind::Codex, Some("low"), Some("plan"), false)
+            .unwrap()
+            .unwrap()
+            .settings();
+        assert!(matches!(
+            settings.as_slice(),
+            [
+                crate::claude_host::Setting::Mode { mode, confirmed: true },
+                crate::claude_host::Setting::Model { effort: Some(effort), .. },
+            ] if mode == "plan" && effort == "low"
+        ));
+    }
+
+    /// **A start never turns on a mode that works without asking, or one the agent does not offer, on its own**:
+    /// Claude's Bypass permissions, Codex's Full Access and an ACP agent's mode outside its safe ones are refused
+    /// without the confirmation, and a mode Claude or Codex does not list is refused with it, each naming the
+    /// agent; nothing is started.
+    #[test]
+    fn a_start_refuses_a_mode_without_the_confirmation_or_the_agent_does_not_offer() {
+        let refusal = |agent: &AgentKind, mode, confirmed| {
+            Started::chosen(agent, None, Some(mode), confirmed)
+                .err()
+                .unwrap_or_default()
+        };
+        for (agent, mode) in [
+            (AgentKind::Claude, "bypassPermissions"),
+            (AgentKind::Codex, "full-access"),
+            (AgentKind::ANTIGRAVITY, "auto"),
+        ] {
+            assert_eq!(
+                refusal(&agent, mode, false),
+                format!(
+                    "Starting in the {mode} mode needs your confirmation in the app; nothing was started."
+                )
+            );
+        }
+        assert_eq!(
+            refusal(&AgentKind::Claude, "dontAsk", true),
+            "Claude doesn’t offer that permission mode; nothing was started."
+        );
+        assert_eq!(
+            refusal(&AgentKind::Codex, "yolo", true),
+            "Codex doesn’t offer that permission mode; nothing was started."
+        );
+    }
+
+    /// **A refused start mode answers the start, and starts nothing**: the answer to the app's `start_session` names
+    /// the refusal, before any account is read or any host run.
+    #[tokio::test]
+    async fn a_start_with_a_mode_it_may_not_have_is_answered_refused() {
+        let rig = Rig::new("modefail", "exit 1");
+        let start = |agent: AgentKind, mode: &str| ClientMessage::StartSession {
+            request_id: "req-mode".into(),
+            path: rig.project.display().to_string(),
+            agent,
+            prompt: None,
+            worktree: None,
+            model: None,
+            trust: Some(Trust::Trusted),
+            attachments: Vec::new(),
+            effort: None,
+            permission_mode: Some(mode.into()),
+            mode_confirmed: false,
+        };
+        let ServerMessage::StartSessionResult { result, request_id } =
+            super::answer(&rig.daemon, 1, start(AgentKind::Claude, "bypassPermissions")).await
+        else {
+            panic!("not a start's answer");
+        };
+        assert_eq!(request_id, "req-mode");
+        assert_eq!(
+            result,
+            failed(
+                StartFailure::LaunchFailed,
+                "Starting in the bypassPermissions mode needs your confirmation in the app; nothing was started."
+                    .into()
+            )
+        );
+        assert_eq!(rig.claude_runs(), "", "no claude ran");
     }
 
     /// **agy's `/usage` is read as one window, the Gemini models' week** (the owner's ruling, 2026-11-26: Antigravity
@@ -9073,6 +9218,8 @@ esac"#;
                 trust,
                 attachments: Vec::new(),
                 effort: None,
+                permission_mode: None,
+                mode_confirmed: false,
             })
             .unwrap()
         };
@@ -9185,6 +9332,8 @@ esac"#;
                 trust: None,
                 attachments: Vec::new(),
                 effort: None,
+                permission_mode: None,
+                mode_confirmed: false,
             })
             .unwrap(),
         })
