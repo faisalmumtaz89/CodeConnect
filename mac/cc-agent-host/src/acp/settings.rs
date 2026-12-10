@@ -187,21 +187,26 @@ pub(super) async fn apply_mode(
     session_id: &str,
     mode: &str,
 ) -> Result<(), String> {
-    let (mode_config_id, told_agent) = {
-        let st = state_rc.borrow();
-        let crate::Driver::Acp(drv) = &st.driver else {
+    let (mode_config_id, told_agent, was_full_access) = {
+        let mut st = state_rc.borrow_mut();
+        let crate::Driver::Acp(drv) = &mut st.driver else {
             return Err("the session is not taking settings".into());
         };
+        // Leaving full access takes effect before the agent is told: its next request, which may follow its answer at once,
+        // is a card.
+        let was_full_access = drv.full_access;
+        if mode != protocol::acp::FULL_ACCESS {
+            drv.full_access = false;
+        }
         // Full access, and the asking mode of an agent that lists none, are the host's: it answers the agent's requests or it
         // does not, and the agent is told nothing.
-        let told_agent =
-            mode != protocol::acp::FULL_ACCESS && !(mode == protocol::acp::ASK && !drv.modes_listed);
+        let told_agent = mode != protocol::acp::FULL_ACCESS && mode != protocol::acp::ASK;
         let config_id = if spec.config_ids.use_set_mode_rpc {
             None
         } else {
             drv.config_state.mode_config_id.clone()
         };
-        (config_id, told_agent)
+        (config_id, told_agent, was_full_access)
     };
     if !told_agent {
         return switched_to(state_rc, mode);
@@ -225,14 +230,18 @@ pub(super) async fn apply_mode(
         )
         .await
     };
-    res.map_err(|(code, msg)| {
-        if let (Some(c), Some(check_busy)) = (code, spec.hooks.is_mode_change_busy) {
-            if check_busy(c, &msg) {
-                return "mode cannot be changed while a turn is running".to_string();
-            }
+    if let Err((code, msg)) = res {
+        // The agent kept its mode, so the session keeps the one it was in.
+        if let crate::Driver::Acp(drv) = &mut state_rc.borrow_mut().driver {
+            drv.full_access = was_full_access;
         }
-        msg
-    })?;
+        return Err(match (code, spec.hooks.is_mode_change_busy) {
+            (Some(c), Some(check_busy)) if check_busy(c, &msg) => {
+                "mode cannot be changed while a turn is running".to_string()
+            }
+            _ => msg,
+        });
+    }
     switched_to(state_rc, mode)
 }
 

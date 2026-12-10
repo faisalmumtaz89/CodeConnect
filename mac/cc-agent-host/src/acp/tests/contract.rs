@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use protocol::acp::elicit::ReplyCodec;
 use protocol::acp::spec::{
-    AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, EnvLookupFn, NoAsking, NotTrustedPolicy,
+    AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, EnvLookupFn, NotTrustedPolicy,
     ProjectedInteraction, RpcError, SettledRequest,
 };
 use protocol::acp::AcpProvider;
@@ -183,20 +183,6 @@ const FULL_FEATURE_SPEC: AcpSpec = AcpSpec {
         ..AcpHooks::NONE
     },
     ..AcpSpec::base(AcpProvider::Antigravity)
-};
-
-/// A provider launched asking, with a no-asking launch of its own that replaces the asking argument and variable.
-const NO_ASKING_SPEC: AcpSpec = AcpSpec {
-    acp_args: &["acp", "--ask"],
-    static_env: &[("SYNTH_ASK", "on"), ("SYNTH_NO_UPDATE", "1")],
-    no_asking: Some(NoAsking {
-        mode: "yolo",
-        label: "Yolo",
-        acp_args: &["acp", "--yolo"],
-        env: &[("SYNTH_ASK", "off")],
-        asking: Some(("ask", "Ask")),
-    }),
-    ..FULL_FEATURE_SPEC
 };
 
 const REFUSE_UNTRUSTED_SPEC: AcpSpec = AcpSpec {
@@ -2212,146 +2198,131 @@ async fn a_start_mode_the_agent_refuses_fails_the_start() {
     )));
 }
 
-/// A start in the provider's no-asking mode launches the provider its no-asking way, whose argument and variable
-/// replace the asking ones; any other start, or none, launches it asking.
-#[test]
-fn a_start_in_the_no_asking_mode_launches_the_provider_its_no_asking_way() {
-    let launch = |mode: Option<&str>| {
-        let mut options = base_options(Trust::Trusted);
-        options.permission_mode = mode.map(str::to_string);
-        let plan = build_spawn_plan(&NO_ASKING_SPEC, &options, |_| None).unwrap();
-        (plan.args, plan.env_set)
-    };
-    let env = |ask: &str| {
-        vec![
-            ("SYNTH_NO_UPDATE".to_string(), "1".to_string()),
-            ("SYNTH_ASK".to_string(), ask.to_string()),
-        ]
-    };
-    let asking = (vec!["acp".to_string(), "--ask".to_string()], {
-        vec![
-            ("SYNTH_ASK".to_string(), "on".to_string()),
-            ("SYNTH_NO_UPDATE".to_string(), "1".to_string()),
-        ]
-    });
-    assert_eq!(launch(None), asking);
-    assert_eq!(launch(Some("ask")), asking);
-    assert_eq!(
-        launch(Some("yolo")),
-        (vec!["acp".to_string(), "--yolo".to_string()], env("off"))
-    );
-}
-
-/// A run started in the no-asking mode is not put in a mode of the agent's: the agent is asked for none, and the
-/// daemon is told the run is in the no-asking one.
+/// A request the agent makes in full access is answered by the host, with the agent's allow option and no card; the
+/// request after the session leaves full access, in the same turn, is a card.
 #[tokio::test]
-async fn a_run_started_in_the_no_asking_mode_is_asked_for_no_mode() {
+async fn a_run_in_full_access_answers_the_agents_requests_itself_until_it_leaves_it() {
+    let request = |id: u64| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+            "sessionId": "s-mode",
+            "toolCall": {"toolCallId": format!("c{id}"), "title": "touch x", "kind": "execute"},
+            "options": [{"optionId": "reject", "kind": "reject_once", "name": "Reject"},
+                        {"optionId": "allow", "kind": "allow_once", "name": "Allow"}]}})
+    };
     let mut options = base_options(Trust::Trusted);
-    options.permission_mode = Some("yolo".into());
+    options.permission_mode = Some("full-access".into());
     let frames = run_scripted(
-        &NO_ASKING_SPEC,
+        &FULL_FEATURE_SPEC,
         options,
-        "hello",
-        |mut agent| async move {
+        "go",
+        move |mut agent| async move {
             open_in_auto(&mut agent).await;
-            let prompt = agent.read_json().await.expect("prompt");
-            assert_eq!(prompt["method"], "session/prompt", "no mode was asked for first");
+            let prompt = agent.read_json().await.expect("no mode was asked for first");
+            assert_eq!(prompt["method"], "session/prompt");
+            agent.write_json(&request(41)).await;
+            let reply = agent.read_json().await.expect("the host's answer");
+            assert_eq!(
+                (reply["id"].clone(), reply["result"]["outcome"].clone()),
+                (json!(41), json!({"outcome": "selected", "optionId": "allow"})),
+                "{reply}"
+            );
+            // The person leaves full access while the turn runs: the agent is put in its mode, and asks again.
+            let mode = agent.read_json().await.expect("the mode the person chose");
+            assert_eq!(mode["params"]["value"], "ask", "{mode}");
             agent
-                .write_json(&json!({"jsonrpc": "2.0", "id": prompt["id"],
-                    "result": {"stopReason": "end_turn"}}))
+                .write_json(&json!({"jsonrpc": "2.0", "id": mode["id"], "result": {}}))
                 .await;
+            agent.write_json(&request(42)).await;
+            // The card is the person's; the host's Stop is what answers it.
+            let late = agent.read_json().await.expect("the held request is answered at the stop");
+            assert_eq!(
+                (late["id"].clone(), late["result"]["outcome"]["outcome"].clone()),
+                (json!(42), json!("cancelled")),
+                "{late}"
+            );
             while agent.read_json().await.is_some() {}
             agent.exit(Some(0), None).await;
         },
         |host| async move {
             host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "start-1"))
                 .await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            host.setting(SettingCommand::SetMode {
+                uuid: "leave".into(),
+                mode: "ask".into(),
+            });
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "leave"))
+                .await;
+            host.wait_for(|f| matches!(f, FromHost::Permission { request, .. } if request.tool_use_id == "start-1/42"))
+                .await;
             host.stop();
         },
     )
     .await;
-    assert!(frames.iter().any(|f| matches!(
-        f,
-        FromHost::Acp { message, .. }
-            if message["params"]["update"]["sessionUpdate"] == "current_mode_update"
-                && message["params"]["update"]["currentModeId"] == "yolo"
-    )));
+    assert!(
+        !frames.iter().any(|f| matches!(f, FromHost::Permission { request, .. } if request.tool_use_id == "start-1/41")),
+        "the request in full access raised no card"
+    );
+    let told: Vec<&str> = frames
+        .iter()
+        .filter_map(|f| match f {
+            FromHost::Acp { message, .. } => message["params"]["update"]["currentModeId"].as_str(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        told,
+        ["full-access", "ask"],
+        "the daemon is told each mode the session is in"
+    );
 }
 
-/// A run is in the no-asking mode or out of it for as long as its process runs: a switch the other way is refused, with
-/// nothing sent to the agent, and a switch to the mode it is in is taken.
+/// Full access, and the asking mode of an agent that lists no mode, are the host's: the agent is asked for neither.
 #[tokio::test]
-async fn a_run_is_switched_into_the_no_asking_mode_or_out_of_it_only_by_a_start() {
-    for (started, switched, detail) in [
-        (
-            Some("yolo"),
-            "ask",
-            Some("This session started in Yolo and keeps it; start another to be asked again."),
-        ),
-        (
-            None,
-            "yolo",
-            Some("Yolo is chosen when a session starts; this one keeps asking."),
-        ),
-        (Some("yolo"), "yolo", None),
-        // The asking launch is no mode the agent has: a run that asks is in it already.
-        (None, "ask", None),
-    ] {
-        let mut options = base_options(Trust::Trusted);
-        options.permission_mode = started.map(str::to_string);
-        let frames = run_scripted(
-            &NO_ASKING_SPEC,
-            options,
-            "hello",
-            |mut agent| async move {
-                open_in_auto(&mut agent).await;
-                let prompt = agent.read_json().await.expect("prompt");
-                agent
-                    .write_json(&json!({"jsonrpc": "2.0", "id": prompt["id"],
-                        "result": {"stopReason": "end_turn"}}))
-                    .await;
-                while let Some(message) = agent.read_json().await {
-                    assert!(
-                        !message["method"].as_str().is_some_and(|m| m.contains("set_")),
-                        "nothing is sent to the agent: {message}"
-                    );
-                }
-                agent.exit(Some(0), None).await;
-            },
-            move |host| async move {
-                host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "start-1"))
-                    .await;
+async fn full_access_and_the_asking_mode_of_an_agent_with_no_modes_are_not_sent_to_the_agent() {
+    let frames = run_scripted(
+        &FULL_FEATURE_SPEC,
+        base_options(Trust::Trusted),
+        "go",
+        |mut agent| async move {
+            let init = agent.read_json().await.expect("init");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 1, "agentCapabilities": {}}}))
+                .await;
+            let open = agent.read_json().await.expect("open");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": open["id"], "result": {"sessionId": "s-none"}}))
+                .await;
+            let prompt = agent.read_json().await.expect("prompt");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": prompt["id"], "result": {"stopReason": "end_turn"}}))
+                .await;
+            while let Some(message) = agent.read_json().await {
+                assert!(
+                    !message["method"].as_str().is_some_and(|m| m.contains("set_")),
+                    "nothing is sent to the agent: {message}"
+                );
+            }
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "start-1"))
+                .await;
+            for (uuid, mode) in [("a", "full-access"), ("b", "ask-first")] {
                 host.setting(SettingCommand::SetMode {
-                    uuid: "mode-1".into(),
-                    mode: switched.into(),
+                    uuid: uuid.into(),
+                    mode: mode.into(),
                 });
-                host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, .. } if uuid == "mode-1"))
+                host.wait_for(|f| matches!(f, FromHost::Outcome { uuid: u, status: OutcomeStatus::Done, .. } if u == uuid))
                     .await;
-                host.stop();
-            },
-        )
-        .await;
-        let outcome = frames
-            .iter()
-            .find_map(|f| match f {
-                FromHost::Outcome {
-                    uuid,
-                    status,
-                    detail,
-                    ..
-                } if uuid == "mode-1" => Some((*status, detail.clone())),
-                _ => None,
-            })
-            .expect("the switch is answered");
-        match detail {
-            Some(detail) => assert_eq!(
-                outcome,
-                (OutcomeStatus::Refused, Some(detail.to_string())),
-                "{started:?} to {switched}"
-            ),
-            None => assert_eq!(outcome.0, OutcomeStatus::Done, "{started:?} to {switched}"),
-        }
-    }
+            }
+            host.stop();
+        },
+    )
+    .await;
+    assert!(frames.iter().any(
+        |f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "b")
+    ));
 }
 
 /// A card the agent asks for after the person's Stop, before its cancelled prompt reply, is not left open: the agent

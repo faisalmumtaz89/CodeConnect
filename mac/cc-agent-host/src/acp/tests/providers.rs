@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::claude::SettingCommand;
 
-use super::super::handshake::{build_spawn_plan, with_support_files, SpawnPlan};
+use super::super::handshake::{build_spawn_plan, with_support_files};
 use super::super::transport::handle_acp_line;
 use super::scripted_agent::{base_options, run_scripted, running_state, AgentPipe};
 
@@ -281,12 +281,7 @@ async fn every_compiled_provider_passes_spawn_trust_and_live_turn_contract() {
         let wire = spec.wire_name;
         let expects_mcp = spec.capabilities.supports_mcp_bridge;
         let expects_elicit = spec.capabilities.advertise_elicitation_form;
-        // A start mode that is the provider's asking launch is no mode of the agent's: the agent is asked for none.
-        let asking_launch = spec
-            .no_asking
-            .and_then(|no_asking| no_asking.asking)
-            .map(|(id, _)| id);
-        let start_mode = spec.start_mode.filter(|mode| Some(*mode) != asking_launch);
+        let start_mode = spec.start_mode;
         let frames = run_scripted(
             spec,
             base_options(Trust::Trusted),
@@ -558,54 +553,18 @@ async fn opencode_preserves_config_dir_scrubs_overlay_uses_effort_and_refuses_st
     .await;
 }
 
-/// OpenCode, Oh My Pi and Grok Build are launched asking; started in their no-asking mode each is launched its own
-/// no-asking way instead, and no other mode changes the launch.
+/// Full access is no launch: no provider's process is started any other way for it.
 #[test]
-fn opencode_oh_my_pi_and_grok_launch_their_own_no_asking_way_in_their_no_asking_mode() {
-    let launch = |provider: AcpProvider, mode: Option<&str>| {
-        let mut options = base_options(Trust::Trusted);
-        options.permission_mode = mode.map(str::to_string);
-        build_spawn_plan(provider.spec(), &options, |_| None).unwrap()
-    };
-    let config = |plan: &SpawnPlan| {
-        plan.env_set
-            .iter()
-            .filter(|(name, _)| name == "OPENCODE_CONFIG_CONTENT")
-            .map(|(_, value)| value.clone())
-            .collect::<Vec<_>>()
-    };
-
-    for mode in [None, Some("build"), Some("plan")] {
-        let plan = launch(AcpProvider::OpenCode, mode);
-        assert_eq!(
-            config(&plan),
-            [r#"{"permission":{"edit":"ask","bash":"ask"}}"#]
-        );
+fn a_start_in_full_access_launches_every_provider_as_any_other_start_does() {
+    for provider in AcpProvider::ALL {
+        let launch = |mode: Option<&str>| {
+            let mut options = base_options(Trust::Trusted);
+            options.permission_mode = mode.map(str::to_string);
+            let plan = build_spawn_plan(provider.spec(), &options, |_| None).unwrap();
+            (plan.args, plan.env_set)
+        };
+        assert_eq!(launch(None), launch(Some("full-access")), "{provider:?}");
     }
-    let plan = launch(AcpProvider::OpenCode, Some("full-access"));
-    assert_eq!(plan.args, ["acp"]);
-    assert_eq!(config(&plan), [r#"{"permission":{"*":"allow"}}"#]);
-
-    for mode in [None, Some("plan")] {
-        assert_eq!(
-            launch(AcpProvider::Omp, mode).args,
-            ["acp", "--approval-mode", "always-ask"]
-        );
-    }
-    assert_eq!(
-        launch(AcpProvider::Omp, Some("yolo")).args,
-        ["acp", "--approval-mode", "yolo"]
-    );
-
-    for mode in [None, Some("plan")] {
-        let args = launch(AcpProvider::Grok, mode).args;
-        assert!(args.contains(&"{support_dir}/codeconnect-ask".to_string()));
-        assert!(!args.iter().any(|arg| arg == "--always-approve"));
-    }
-    assert_eq!(
-        launch(AcpProvider::Grok, Some("always-approve")).args,
-        ["agent", "--no-leader", "--always-approve", "stdio"]
-    );
 }
 
 #[tokio::test]

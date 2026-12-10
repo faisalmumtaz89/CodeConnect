@@ -21,8 +21,8 @@ pub const FULL_ACCESS: &str = "full-access";
 /// What its menu calls it.
 pub const FULL_ACCESS_LABEL: &str = "Full Access";
 /// The mode of an agent that lists no modes of its own, the one it asks in, so that a session in [`FULL_ACCESS`] has one to
-/// go back to.
-pub const ASK: &str = "ask";
+/// go back to. No agent has a mode of this id.
+pub const ASK: &str = "ask-first";
 /// What its menu calls it.
 pub const ASK_LABEL: &str = "Ask";
 

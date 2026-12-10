@@ -117,8 +117,6 @@ pub struct AcpDriver {
     pub(super) queued_settings: VecDeque<SettingCommand>,
     /// The session is in [`protocol::acp::FULL_ACCESS`]: the host answers each permission request itself.
     pub(super) full_access: bool,
-    /// The agent lists permission modes of its own.
-    pub(super) modes_listed: bool,
     pub(super) stdin_writes: VecDeque<StdinWrite>,
     /// Ack UUID currently being written by `run_acp_stdin_writer` (tracked on the driver so child
     /// exit / timeout can never drop an in-flight answer outcome).
@@ -175,7 +173,6 @@ impl AcpDriver {
             queued_prompts: VecDeque::new(),
             queued_settings: VecDeque::new(),
             full_access: false,
-            modes_listed: false,
             stdin_writes: VecDeque::new(),
             in_flight_stdin_ack: None,
             held_order: Vec::new(),

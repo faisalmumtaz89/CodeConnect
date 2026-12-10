@@ -2114,7 +2114,9 @@ pub(crate) fn mode_confirm(agent: &AgentKind, mode: &str) -> Option<bool> {
             .find(|(offered, _, _)| *offered == mode)
             .map(|(_, _, confirm)| *confirm),
         AgentKind::Codex => crate::codex_host::mode_confirm(mode),
-        AgentKind::Acp(provider) => Some(!provider.spec().safe_modes.contains(&mode)),
+        AgentKind::Acp(provider) => {
+            Some(mode != protocol::acp::ASK && !provider.spec().safe_modes.contains(&mode))
+        }
         AgentKind::Unsupported(_) => None,
     }
 }
@@ -2190,64 +2192,47 @@ pub(crate) fn menus(models: &[serde_json::Value]) -> RunMenus {
 
 /// An ACP run's menus, from its start's outcome: its model families (`models`, in Claude's shape, read as
 /// [`menus`] reads Claude's) and the provider's own `modes` (`{value, label}`), failing closed to
-/// `confirm: true` (decision 214) for any mode not in `provider.spec().safe_modes`, then the provider's no-asking mode
-/// where it has one and its own are known, which always needs the confirmation.
+/// `confirm: true` (decision 214) for any mode not in `provider.spec().safe_modes`. Every ACP agent's menu ends with
+/// [`protocol::acp::FULL_ACCESS`], which always needs the confirmation, and an agent that lists no mode begins with
+/// [`protocol::acp::ASK`], so that a run in full access has a mode to go back to.
 pub(crate) fn acp_menus(
     provider: protocol::acp::AcpProvider,
     models: &[serde_json::Value],
     modes: &[serde_json::Value],
 ) -> RunMenus {
-    let spec = provider.spec();
-    let asking = spec
-        .no_asking
-        .as_ref()
-        .and_then(|no_asking| no_asking.asking)
-        .filter(|_| modes.is_empty())
-        .map(|(value, label)| MenuMode {
-            value: value.to_string(),
-            label: label.to_string(),
-            confirm: false,
-        });
-    let no_asking = spec
-        .no_asking
-        .as_ref()
-        .filter(|no_asking| no_asking.asking.is_some() || !modes.is_empty())
-        .map(|no_asking| MenuMode {
-            value: no_asking.mode.to_string(),
-            label: no_asking.label.to_string(),
-            confirm: true,
-        });
+    let safe_modes = provider.spec().safe_modes;
+    let asking = modes.is_empty().then(|| MenuMode {
+        value: protocol::acp::ASK.to_string(),
+        label: protocol::acp::ASK_LABEL.to_string(),
+        confirm: false,
+    });
+    let full_access = MenuMode {
+        value: protocol::acp::FULL_ACCESS.to_string(),
+        label: protocol::acp::FULL_ACCESS_LABEL.to_string(),
+        confirm: true,
+    };
     RunMenus {
         modes: asking
             .into_iter()
             .chain(modes.iter().filter_map(|mode| {
                 let value = mode["value"].as_str()?.to_string();
-                let confirm = !spec.safe_modes.contains(&value.as_str());
+                let confirm = !safe_modes.contains(&value.as_str());
                 Some(MenuMode {
                     label: mode["label"].as_str().unwrap_or(&value).to_string(),
                     value,
                     confirm,
                 })
             }))
-            .chain(no_asking)
+            .chain([full_access])
             .collect(),
         ..menus(models)
     }
 }
 
-/// The modes a live ACP run's menu offers: a provider's no-asking mode is launched in or out of, never switched, so a
-/// run in it offers it alone and any other run offers the others.
-pub(crate) fn retain_switchable(
-    provider: protocol::acp::AcpProvider,
-    menu: &mut RunMenus,
-    current: Option<&str>,
-) {
-    let Some(no_asking) = provider.spec().no_asking else {
-        return;
-    };
-    let in_it = current == Some(no_asking.mode);
-    menu.modes
-        .retain(|mode| (mode.value == no_asking.mode) == in_it);
+/// Whether the host alone puts a run in `mode`, telling its agent nothing: full access, and the asking mode of an agent
+/// that lists no mode of its own. Such a switch takes effect at once, in a turn as between turns.
+fn host_puts_in(mode: &str) -> bool {
+    mode == protocol::acp::FULL_ACCESS || mode == protocol::acp::ASK
 }
 
 /// The model id the entry `value` of `models` (the start's answer) runs: its `resolvedModel`, or
@@ -2481,9 +2466,12 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
             }
         }
     }
-    let from_next_turn = parts
-        .iter()
-        .any(|(_, effort, mode)| effort.is_some() || mode.is_some() && acp_provider.is_some());
+    let from_next_turn = parts.iter().any(|(_, effort, mode)| {
+        effort.is_some()
+            || mode
+                .as_deref()
+                .is_some_and(|mode| acp_provider.is_some() && !host_puts_in(mode))
+    });
     let mut model_changed = false;
     for (model, effort, mode) in parts {
         let is_model = model.is_some();
@@ -6404,87 +6392,49 @@ mod tests {
         assert!(!confirm("default"));
     }
 
-    /// OpenCode, Oh My Pi and Grok Build each offer their no-asking mode after their own, always confirmed; a provider
-    /// with none offers none, and no mode is offered where the provider's own are not known.
+    /// Every ACP agent's menu ends with Full Access, confirmed; an agent that lists no mode of its own begins with Ask,
+    /// and the host alone puts a run in either.
     #[test]
-    fn a_providers_no_asking_mode_is_offered_after_its_own_and_confirmed() {
+    fn every_acp_menu_ends_with_full_access_and_an_agent_with_no_modes_begins_with_ask() {
+        use protocol::acp::AcpProvider;
         let own = |values: &[&str]| -> Vec<serde_json::Value> {
             values
                 .iter()
                 .map(|value| serde_json::json!({"value": value, "label": value}))
                 .collect()
         };
-        let offered = |provider, modes: &[serde_json::Value]| {
-            acp_menus(provider, &[], modes)
+        let offered = |provider, modes: &[&str]| {
+            acp_menus(provider, &[], &own(modes))
                 .modes
                 .into_iter()
                 .map(|mode| (mode.value, mode.label, mode.confirm))
                 .collect::<Vec<_>>()
         };
-        use protocol::acp::AcpProvider::{Antigravity, Grok, Omp, OpenCode};
+        for provider in AcpProvider::ALL {
+            let menu = offered(*provider, &["default", "plan"]);
+            assert_eq!(
+                menu.last(),
+                Some(&("full-access".into(), "Full Access".into(), true)),
+                "{provider:?}"
+            );
+            assert_eq!(
+                menu.len(),
+                3,
+                "{provider:?}: its own modes, then Full Access"
+            );
+        }
         assert_eq!(
-            offered(OpenCode, &own(&["build", "plan"])),
+            offered(AcpProvider::Grok, &[]),
             [
-                ("build".into(), "build".into(), false),
-                ("plan".into(), "plan".into(), false),
+                ("ask-first".into(), "Ask".into(), false),
                 ("full-access".into(), "Full Access".into(), true),
             ]
         );
-        assert_eq!(
-            offered(Grok, &own(&["default"])).last(),
-            Some(&("always-approve".into(), "Always Approve".into(), true))
+        assert!(host_puts_in("ask-first") && host_puts_in("full-access"));
+        assert!(
+            !host_puts_in("build"),
+            "an agent's own mode is the agent's to take"
         );
-        assert_eq!(
-            offered(Omp, &own(&["default"])).last(),
-            Some(&("yolo".into(), "Yolo".into(), true))
-        );
-        assert_eq!(offered(Antigravity, &own(&["default"])).len(), 1);
-        assert!(offered(OpenCode, &[]).is_empty());
-        // Oh My Pi lists no mode of its own: its menu is the asking launch and the no-asking one.
-        assert_eq!(
-            offered(Omp, &[]),
-            [
-                ("always-ask".into(), "Always Ask".into(), false),
-                ("yolo".into(), "Yolo".into(), true),
-            ]
-        );
-    }
-
-    /// A live run in a provider's no-asking mode is offered it alone, since the run keeps it; any other run is offered
-    /// the others, since it keeps asking; a provider with none is offered all it has.
-    #[test]
-    fn a_live_run_is_offered_the_modes_it_can_be_switched_to() {
-        use protocol::acp::AcpProvider::{Antigravity, Omp, OpenCode};
-        let own = |values: &[&str]| -> Vec<serde_json::Value> {
-            values
-                .iter()
-                .map(|value| serde_json::json!({"value": value, "label": value}))
-                .collect()
-        };
-        let offered = |provider, modes: &[&str], current: Option<&str>| {
-            let mut menu = acp_menus(provider, &[], &own(modes));
-            retain_switchable(provider, &mut menu, current);
-            menu.modes
-                .into_iter()
-                .map(|mode| mode.value)
-                .collect::<Vec<_>>()
-        };
-        let opencode = ["build", "plan"];
-        assert_eq!(
-            offered(OpenCode, &opencode, Some("full-access")),
-            ["full-access"]
-        );
-        assert_eq!(
-            offered(OpenCode, &opencode, Some("plan")),
-            ["build", "plan"]
-        );
-        assert_eq!(offered(OpenCode, &opencode, None), ["build", "plan"]);
-        assert_eq!(
-            offered(Antigravity, &["default", "auto"], Some("auto")),
-            ["default", "auto"]
-        );
-        assert_eq!(offered(Omp, &[], Some("always-ask")), ["always-ask"]);
-        assert_eq!(offered(Omp, &[], Some("yolo")), ["yolo"]);
     }
 
     #[tokio::test]

@@ -245,7 +245,12 @@ pub(super) fn handle_agent_request(
             })
             .flatten()
             .map(|option| json!({"outcome": {"outcome": "selected", "optionId": option}}));
-        let reply = allow.or_else(|| drv.spec.hooks.approval_reply.and_then(|approve| approve(method, params)));
+        let reply = allow.or_else(|| {
+            drv.spec
+                .hooks
+                .approval_reply
+                .and_then(|approve| approve(method, params))
+        });
         if let Some(reply) = reply {
             if let Err(msg) = require_session(had_session_id) {
                 reply_error(drv, id_val, -32602, msg);

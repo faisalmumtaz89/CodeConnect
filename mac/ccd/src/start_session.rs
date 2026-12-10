@@ -1095,6 +1095,9 @@ impl AgentCheck<'_> {
                     .store
                     .observed_modes(self.agent)
                     .unwrap_or_default();
+                if reported.is_empty() {
+                    return Vec::new();
+                }
                 crate::claude_host::acp_menus(*provider, &[], &reported).modes
             }
             AgentKind::Unsupported(_) => Vec::new(),
