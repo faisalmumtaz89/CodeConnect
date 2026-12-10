@@ -72,6 +72,14 @@ struct HostedSettingsButton: View {
         .onDisappear { open = nil }
         // The model picker offers every agent this computer lists, which it is asked for each time (`StartContext.load`).
         .onChange(of: open) { _, panel in if panel == .model { context.load() } }
+        #if DEBUG
+            .task {
+                // Opened once the render has sized its window: a resize closes an open panel.
+                guard RenderWindow.opensSessionModelMenu else { return }
+                try? await Task.sleep(for: .seconds(1))
+                open = .model
+            }
+        #endif
     }
 
     // MARK: The controls
@@ -192,6 +200,7 @@ struct HostedSettingsButton: View {
                     EffortPills(
                         levels: settings.efforts,
                         marked: settings.markedEffort,
+                        defaultLabel: settings.defaultEffortLabel,
                         chooseDefault: settings.canChooseDefault(agent: runAgent, computerResets: context.resetsRunEffort)
                             ? { choose { _ = await model.setEffort(for: key, effortValue: EffortScale.defaultLevel) } } : nil,
                         firstRow: first,

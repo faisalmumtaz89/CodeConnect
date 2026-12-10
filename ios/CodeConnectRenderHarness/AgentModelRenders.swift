@@ -143,6 +143,35 @@ extension RenderCatalog {
                 throw RenderFailure.unreachable("the row naming Opus 5.5 and no effort: \(row.label)")
             }
         },
+        RenderScenario(name: "agentmodel-15-search-codex", purpose: "Agent and model with codex typed: the agent's name finds its models", arguments: agentModelArguments()) {
+            app, driver in
+            try toSheet(app, driver)
+            let field = app.textFields["agent-model-search"]
+            field.tap()
+            try driver.requireExists(app.keyboards.firstMatch, "the keyboard")
+            field.typeText("codex")
+            try driver.requireExists(element(app, "agent-model-row-codex-gpt-6-luna"), "Codex's model")
+        },
+        RenderScenario(name: "agentmodel-16-default-names-level", purpose: "Agent and model on Codex's GPT-6-Luna: the Effort row reads Default · Medium", arguments: agentModelArguments()) {
+            app, driver in
+            try toSheet(app, driver)
+            try press(app, driver, "agent-model-row-codex-gpt-6-luna")
+            try press(app, driver, "start-place-main")
+            try press(app, driver, "start-summary-Agent and model")
+            let row = try driver.requireExists(app.buttons["agent-model-effort"], "the Effort row")
+            guard row.value as? String == "Default · Medium" else {
+                throw RenderFailure.unreachable("the Effort row at Default · Medium: \(String(describing: row.value))")
+            }
+        },
+        RenderScenario(name: "agentmodel-17-default-names-level-menu", purpose: "the same Effort menu open: Default · Medium first", arguments: agentModelArguments()) {
+            app, driver in
+            try toSheet(app, driver)
+            try press(app, driver, "agent-model-row-codex-gpt-6-luna")
+            try press(app, driver, "start-place-main")
+            try press(app, driver, "start-summary-Agent and model")
+            try press(app, driver, "agent-model-effort")
+            try driver.requireExists(app.buttons["agent-model-level-default"], "Default in the menu")
+        },
         RenderScenario(name: "agentmodel-14-session-effort-menu", purpose: "the session's Effort menu: Default first, from a computer at minor 87", arguments: agentModelArguments(session: true)) {
             app, driver in
             pastLoader()

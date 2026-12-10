@@ -491,6 +491,7 @@ struct StartStepsSheet: View {
     private func effortSetting(for current: StartModelChoice?) -> EffortSetting {
         EffortSetting(
             levels: current?.efforts.map(EffortChoice.init) ?? [], marked: current?.listed(effort),
+            defaultLabel: current?.defaultEffortLabel ?? "Default",
             chooseDefault: { effort = nil }, choose: { effort = $0.value })
     }
 

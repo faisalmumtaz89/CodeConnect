@@ -259,6 +259,9 @@ public struct StartModelChoice: Hashable, Sendable {
     /// `effort` while this model lists it, else nil: an effort chosen for another model is none for this one.
     public func listed(_ effort: String?) -> String? { effort.flatMap { efforts.contains($0) ? $0 : nil } }
 
+    /// The Default of this model's effort control, naming the level it starts at when the agent names one.
+    public var defaultEffortLabel: String { EffortScale.defaultLabel(level: defaultEffort, listed: efforts) }
+
     /// The model's name where a line names it (the button, the note, a start's summary), by
     /// `RunSettings.modelName`; the menu's row shows `label` and `detail` as sent.
     public var name: String { RunSettings.modelName(label: label, detail: detail) }

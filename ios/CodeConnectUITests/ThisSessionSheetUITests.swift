@@ -60,6 +60,22 @@ final class ThisSessionSheetUITests: XCTestCase {
         }
     }
 
+    /// A Codex run that states no effort is at its model's default, and its Default names the level, as a start's does.
+    func testARunAtItsModelsDefaultNamesTheLevelInItsDefault() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CC_FIXTURE", "picker", "-CC_PICKER_NO_EFFORT", "YES", "-CC_DEEPLINK", "codeconnect://session/fx-2",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+        ]
+        app.launch()
+        let chip = app.buttons["session.composer.settings"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 25), "the model chip")
+        chip.tap()
+        let effort = app.buttons["agent-model-effort"]
+        XCTAssertTrue(effort.waitForExistence(timeout: 10), "the Effort row")
+        XCTAssertEqual(effort.value as? String, "Default · Medium")
+    }
+
     func testAnotherAgentsModelOpensTheStartSheetOnIt() {
         let app = XCUIApplication()
         app.launchArguments = [
