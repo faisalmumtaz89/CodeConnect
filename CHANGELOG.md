@@ -3,6 +3,13 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.64
+
+- The model menu of a new session and of a running session is one picker: a search above a column of agent icons and the models of the chosen agent. It opens on all agents together, typing an agent's name lists its models, and the arrow keys move through it.
+- A model's effort levels are a row of pills from the weakest to the strongest, with Default first, named with the level it starts at where the agent says so. The effort you choose when you start a session is the one the agent starts at.
+- A running Claude Code or Codex session can go back to its own default effort.
+- On the iPhone, starting a session asks for the agent and the model in one step, "Agent and model", with the effort at its foot and a row to add an account; a running session's model sheet is the same one.
+
 ## CodeConnect 0.19.63
 
 - Grok Build now also signs in with a Cursor subscription, on Grok Build 2 from 2.0.15: the account shows its plan and its usage of the month, the New Session menu lists the models it serves, and a session moved to another account goes on with the same conversation. Grok Build 1 still signs in with SuperGrok or xAI. An account signed in with the other kind is signed out, never started.
