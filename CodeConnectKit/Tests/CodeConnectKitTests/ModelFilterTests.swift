@@ -34,6 +34,13 @@ final class ModelFilterTests: XCTestCase {
         XCTAssertEqual(ModelFilter.groups(choices, query: "zzz"), [])
     }
 
+    func testTheAgentsNameFindsEveryChoiceOfThatAgent() {
+        let codex = ModelFilter.groups(choices, query: "codex")
+        XCTAssertEqual(codex.first { $0.agent == .codex }?.choices.count, 3)
+        let claude = ModelFilter.groups(choices, query: "CLAUDE code")
+        XCTAssertEqual(claude.first { $0.agent == .claude }?.choices.count, 14)
+    }
+
     func testADefaultThatNamesNoModelMatchesByItsLabel() {
         let codex = ModelFilter.groups(choices, query: "default").first { $0.agent == .codex }
         XCTAssertEqual(codex?.choices.map(\.model), [nil])
