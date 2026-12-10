@@ -2306,10 +2306,11 @@ enum Told {
 /// not in the run's menus, an effort none of its models takes. Then each part goes to the
 /// host as its own line, the model before the effort, and waits for claude to take it: a
 /// part refused ends the change with claude's reason, saying so when the model was changed
-/// and the effort was not. `applied` reads `now`: claude takes a model or a mode from its
-/// next request, the running turn's next step included. A change holding an effort reads
-/// `next_turn` while a turn runs, since nothing yet shows when claude applies an effort; a
-/// change of a model and an effort together, which no app sends, is answered by its effort.
+/// and the effort was not. `applied` reads `now` for a model: claude takes a model from its
+/// next request, the running turn's next step included. A change holding an effort or a mode
+/// reads `next_turn` while a turn runs, since nothing shows that the agent applies either to the
+/// running turn (Codex and Antigravity measurably keep the turn's old mode); a change of a model
+/// and an effort together, which no app sends, is answered by its effort.
 /// An effort taken is filed as the run's ([`apply_setting_outcome`]). Nothing is kept per
 /// request: a retry applies the change again.
 pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) -> SettingResult {
@@ -2427,7 +2428,9 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
             }
         }
     }
-    let with_effort = parts.iter().any(|(_, effort, _)| effort.is_some());
+    let from_next_turn = parts
+        .iter()
+        .any(|(_, effort, mode)| effort.is_some() || mode.is_some());
     let mut model_changed = false;
     for (model, effort, mode) in parts {
         let is_model = model.is_some();
@@ -2456,7 +2459,7 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
             }
         }
     }
-    if !with_effort {
+    if !from_next_turn {
         return SettingResult::Applied {
             applies: Applies::Now,
         };
@@ -5184,6 +5187,54 @@ mod tests {
             .await
             .expect("the run ends");
         assert_eq!(ended.model_label.as_deref(), Some("Gemini 4 Neon"));
+        stop(&played.dir);
+    }
+
+    /// **A mode change to an Antigravity run is answered `next_turn` while its turn runs and `now` between turns**:
+    /// agy keeps the running turn's old mode (measured: the commands left in that turn still asked after agy
+    /// took `set_mode`), so the answer says "from your next message", as Codex's does.
+    #[tokio::test]
+    async fn a_mode_change_to_an_antigravity_run_applies_from_its_next_turn_while_one_runs() {
+        let rig = rig();
+        let (uid, mut played) = antigravity_run(&rig).await;
+        let turn = played.start_uuid();
+        say(
+            &mut played.write,
+            agy_settings(3, "gemini-4-neon", "high", "default"),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+        let mode = |mode: &str| Setting::Mode {
+            mode: mode.into(),
+            confirmed: false,
+        };
+        let (during, _) = tokio::join!(
+            rig.daemon.set_setting(&uid, mode("accept-edits")),
+            host_answers_setting(&mut played, 4, "done", None)
+        );
+        assert_eq!(
+            during,
+            SettingResult::Applied {
+                applies: Applies::NextTurn
+            }
+        );
+        say(
+            &mut played.write,
+            serde_json::json!({"type": "acp", "seq": 5, "turn": turn, "message": {
+                "jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}}),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 5 }));
+        let (between, _) = tokio::join!(
+            rig.daemon.set_setting(&uid, mode("plan")),
+            host_answers_setting(&mut played, 6, "done", None)
+        );
+        assert_eq!(
+            between,
+            SettingResult::Applied {
+                applies: Applies::Now
+            }
+        );
         stop(&played.dir);
     }
 
@@ -13106,8 +13157,8 @@ mod tests {
     }
 
     /// **B8 part 2 S3, S4: a setting reaches the host one part per line, and is answered as
-    /// claude answered.** A model while idle and a mode while a turn runs apply now; an
-    /// effort while a turn runs, from the next turn. A model taken and an effort refused reads
+    /// claude answered.** A model while idle applies now; a mode or an effort while a turn runs,
+    /// from the next turn. A model taken and an effort refused reads
     /// refused, saying so, and files nothing. An effort taken is the run's effort, filed as a
     /// `model_set` notice. Then the
     /// person types `/effort low`: claude's recorded receipt for it is the run's effort, and
@@ -13150,7 +13201,7 @@ mod tests {
         assert_eq!(
             running,
             SettingResult::Applied {
-                applies: Applies::Now
+                applies: Applies::NextTurn
             }
         );
         let (partial, lines) = tokio::join!(

@@ -912,14 +912,14 @@ mode fact says so from its first turn. A start the person's own settings put in 
 menu does not list (such as `dontAsk`) carries that mode as its fact, which no menu row
 matches: neither app checks a mode then, the Mac's mode button reads "Mode", and the person
 can still choose a listed mode. A card already open when Bypass permissions is
-turned on stays open and answerable; the mode applies from claude's next request. A ccd restart keeps the mode the person confirmed for
+turned on stays open and answerable. A ccd restart keeps the mode the person confirmed for
 the same process; a relaunch of a run names the mode the run was in, Bypass permissions included, and a mode the menu does not list names none, so that claude starts in the person's own default. Each part then goes to the host as a
 line of its own, the model before the effort, and the host makes the SDK's own call for it
 (`setModel`, `applyFlagSettings`, `setPermissionMode`), one line at a time. The answer is
-`applied` `now`, as claude takes a model or a mode from its next request, the running turn's
-next step included, and an effort set while a turn runs `next_turn`, as nothing yet shows when
-claude applies one (a model and an effort in one change, which no app sends, is answered by
-its effort); `refused` with
+`applied` `now`, as claude takes a model from its next request, the running turn's
+next step included, and an effort or a mode set while a turn runs `next_turn`, as nothing yet
+shows that claude applies either to the running turn (a model and an effort in one change,
+which no app sends, is answered by its effort); `refused` with
 claude's reason, saying so when the model was changed and the effort was not; or
 `indeterminate` when no answer came within 10 s or the run's link ended first. The model and
 the mode then show as claude reports them, its `Set model to …` receipt and its permission-mode
@@ -983,7 +983,8 @@ and brain folder are removed from the account's folder once agy has ended), kept
 signed in, and an agy
 that answers "Authentication required" is listed as not signed in. A model goes to agy as
 `session/set_config_option` (`model`), an effort as its `thought_level`, a mode as
-`session/set_mode`, answered `applied`, or `refused` with agy's words. The run's model, effort
+`session/set_mode`, answered `applied` (`next_turn` for a mode or an effort set while a turn runs, since
+agy keeps the running turn's old mode), or `refused` with agy's words. The run's model, effort
 and mode are what agy names: its answer to the session's opening and each
 `config_option_update` and `current_mode_update`, filed as `acp_settings`. A relaunch resumes
 the session with the effort and mode the run ended with, agy's own modes included, whether or not the mode asks nothing.
