@@ -15,15 +15,23 @@ struct EffortSetting {
     let choose: (EffortChoice) -> Void
 }
 
+/// **The permission control at the foot of a session's `AgentModelSheet`**: the modes the agent offers in its own words,
+/// the one in force, and what choosing one does. A mode that lets the agent work without asking is drawn in red.
+struct PermissionSetting {
+    let modes: [MenuMode]
+    /// The value of the mode in force; nil while the run states none.
+    let selected: String?
+    let choose: (MenuMode) -> Void
+}
+
 /// **"Agent and model", one sheet for a start and for a session**: a search and a chip for All and each provider on top,
 /// one plain list of every model grouped by its agent, a row that adds an account when an agent is signed out, and the
 /// Effort row at the foot, which opens the system menu of the levels the model in force lists: Default first, then the
-/// weakest to the strongest (`EffortScale`).
+/// weakest to the strongest (`EffortScale`). A session's sheet has its Permission row under it, a menu of the same kind.
 ///
-/// `choices` are every model on offer, each agent's in its own order; `chosen` is the one in force. `above` stands over
-/// the first group in the list (a session's Permission). Choosing a model is the caller's: a start moves on, a session
-/// sets it or starts another agent's.
-struct AgentModelSheet<Above: View>: View {
+/// `choices` are every model on offer, each agent's in its own order; `chosen` is the one in force. Choosing a model is
+/// the caller's: a start moves on, a session sets it or starts another agent's.
+struct AgentModelSheet: View {
     let choices: [StartModelChoice]
     let chosen: StartModelChoice?
     let effort: EffortSetting
@@ -35,7 +43,8 @@ struct AgentModelSheet<Above: View>: View {
     /// Why the list is empty when nothing is typed.
     let emptyWords: String
     let choose: (StartModelChoice) -> Void
-    @ViewBuilder let above: () -> Above
+    /// A session's Permission; nil for a start, which has none.
+    var permission: PermissionSetting?
 
     @State private var query = ""
     /// The provider the list is narrowed to; nil is All.
@@ -57,7 +66,6 @@ struct AgentModelSheet<Above: View>: View {
             .padding(.bottom, CC.space.sm)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    above().padding(.horizontal, CC.space.md).padding(.bottom, CC.space.sm)
                     if groups.isEmpty { empty }
                     ForEach(groups, id: \.agent) { group in
                         heading(group.agent)
@@ -73,7 +81,7 @@ struct AgentModelSheet<Above: View>: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .scrollBounceBehavior(.basedOnSize)
-            effortRow
+            foot
         }
     }
 
@@ -223,11 +231,18 @@ struct AgentModelSheet<Above: View>: View {
         }
     }
 
-    // MARK: Effort
+    // MARK: Foot
+
+    private var foot: some View {
+        VStack(spacing: 0) {
+            CCHairline()
+            effortRow
+            if let permission { permissionRow(permission) }
+        }
+    }
 
     private var effortRow: some View {
         VStack(spacing: 0) {
-            CCHairline()
             if effort.levels.isEmpty {
                 HStack {
                     Text("Effort").ccType(CC.type.callout).foregroundStyle(CC.text.tertiary)
@@ -278,6 +293,42 @@ struct AgentModelSheet<Above: View>: View {
         .accessibilityLabel("Effort")
         .accessibilityValue(shown)
         .accessibilityIdentifier("agent-model-effort")
+    }
+
+    private func permissionRow(_ setting: PermissionSetting) -> some View {
+        let current = setting.modes.first { $0.value == setting.selected }
+        let shown = current?.label ?? "Not set"
+        return Menu {
+            ForEach(setting.modes, id: \.value) { mode in
+                Button(role: mode.confirm ? .destructive : nil) {
+                    if mode.value != setting.selected { setting.choose(mode) }
+                } label: {
+                    if mode.value == setting.selected {
+                        Label(mode.label, systemImage: "checkmark")
+                    } else {
+                        Text(mode.label)
+                    }
+                }
+                .accessibilityIdentifier("agent-model-mode-\(mode.value)")
+            }
+        } label: {
+            HStack(spacing: CC.space.xs) {
+                Text("Permission").ccType(CC.type.callout).foregroundStyle(CC.text.primary)
+                Spacer()
+                Text(shown).ccType(CC.type.callout)
+                    .foregroundStyle(current?.confirm == true ? CC.color.danger : CC.text.secondary)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(CC.text.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, CC.space.md)
+            .frame(minHeight: 56)
+            .contentShape(Rectangle())
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel("Permission")
+        .accessibilityValue(shown)
+        .accessibilityIdentifier("agent-model-permission")
     }
 
     private func level(_ level: EffortChoice) -> some View {

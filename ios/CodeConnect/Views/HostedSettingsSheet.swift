@@ -5,8 +5,8 @@ import SwiftUI
 ///
 /// One full-dark sheet, as the Decision sheet: the title with the current choice under it, then the start flow's
 /// "Agent and model" sheet (`AgentModelSheet`) over every agent on this computer, this session's agent first, with
-/// Permission (the agent's own names, a mode that lets the agent work without asking in red, confirmed first) above its
-/// list and the Effort row of the model in use at its foot. Choosing another agent's model starts a new session: the
+/// the Effort row of the model in use and the Permission row (the agent's own names, a mode that lets the agent work
+/// without asking in red, confirmed first) at its foot. Choosing another agent's model starts a new session: the
 /// Start sheet opens on this computer and folder with that agent and model, ready to send (`onStartNew`). One outcome
 /// line — reached from `/model` and `/effort` too, because a run
 /// CodeConnect started offers all three as structured menus the daemon validates, not as typed
@@ -44,7 +44,7 @@ struct HostedSettingsSheet: View {
     }
 
     var body: some View {
-        CCSheetChrome("This session", subtitle: current, onClose: { dismiss() }) {
+        CCSheetChrome("Agent and model", subtitle: current, onClose: { dismiss() }) {
             VStack(spacing: 0) {
                 switch settings {
                 case .hostedLive(let live):
@@ -72,32 +72,6 @@ struct HostedSettingsSheet: View {
         }
     }
 
-    // MARK: Live
-
-    /// Permission, above the models.
-    private func permission(_ live: HostedSettings) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            CCSectionHeader("Permission")
-            card {
-                ForEach(Array(live.modes.enumerated()), id: \.element.value) { index, entry in
-                    choiceRow(
-                        title: entry.label, warn: entry.confirm,
-                        isSelected: live.selectedMode?.value == entry.value,
-                        isLast: index == live.modes.count - 1, disabled: live.inFlight
-                    ) {
-                        // A mode the daemon marks `confirm` asks first; nothing is sent until the alert's
-                        // confirm button, which sends it with `confirmed`.
-                        if entry.confirm {
-                            confirmingMode = entry
-                            return nil
-                        }
-                        return await model.setMode(for: sessionKey, modeValue: entry.value)
-                    }
-                }
-            }
-        }
-    }
-
     // MARK: Model
 
     /// This computer, as a start sees it.
@@ -120,11 +94,21 @@ struct HostedSettingsSheet: View {
                     choose: { setEffort($0.value) }),
                 note: { $0 == home ? "This session" : "Starts a new session" },
                 emptyWords: startHere.noAgent,
-                choose: { choice in choose(choice, home: home) }
-            ) {
-                permission(live)
-            }
+                choose: { choice in choose(choice, home: home) },
+                permission: PermissionSetting(
+                    modes: live.modes, selected: live.selectedMode?.value, choose: { chooseMode($0) })
+            )
             .disabled(live.inFlight)
+        }
+    }
+
+    /// A mode the daemon marks `confirm` asks first; nothing is sent until the alert's confirm button, which sends it
+    /// with `confirmed`.
+    private func chooseMode(_ mode: MenuMode) {
+        if mode.confirm {
+            confirmingMode = mode
+        } else {
+            run { await model.setMode(for: sessionKey, modeValue: mode.value) }
         }
     }
 
@@ -156,42 +140,6 @@ struct HostedSettingsSheet: View {
 
     private func card<Content: View>(@ViewBuilder _ content: @escaping () -> Content) -> some View {
         CCCard(padding: 0) { VStack(spacing: 0) { content() } }
-    }
-
-    /// One selectable row: its label (in the alert's red for a mode that lets the agent work without asking), a check
-    /// at its end when it is the current value, and its tap — disabled while any call is in flight (the menus are one
-    /// unit), and doing nothing on the row already in force (there is nothing to apply).
-    private func choiceRow(
-        title: String, warn: Bool = false, isSelected: Bool, isLast: Bool, disabled: Bool,
-        apply: @escaping () async -> SettingResult?
-    ) -> some View {
-        Button {
-            guard !isSelected else { return }
-            run(apply)
-        } label: {
-            HStack(spacing: 10) {
-                Text(title).ccType(CC.type.callout)
-                    .foregroundStyle(warn ? CC.color.danger : CC.text.primary)
-                    .ccFade()
-                Spacer(minLength: 0)
-                if isSelected {
-                    Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(CC.text.primary)
-                        .accessibilityHidden(true)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .frame(minHeight: 48)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .overlay(alignment: .bottom) {
-            if !isLast { Rectangle().fill(Color.white.opacity(0.06)).frame(height: 1).padding(.leading, 14) }
-        }
-        // The check is drawn with an icon, which VoiceOver hides, so the selection is announced as a trait instead.
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func run(_ apply: @escaping () async -> SettingResult?) {

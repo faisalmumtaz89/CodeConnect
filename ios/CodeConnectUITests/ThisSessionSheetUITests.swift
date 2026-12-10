@@ -1,6 +1,6 @@
 import XCTest
 
-/// **This session's sheet is the start flow's "Agent and model" sheet, with Permission above its list.** On `fx-1`, a
+/// **This session's sheet is the start flow's "Agent and model" sheet, with Permission under Effort at its foot.** On `fx-1`, a
 /// hosted Claude session, the computer also lists Codex with one model: its chip takes the list to it, and choosing
 /// it closes the sheet and opens the Start sheet on Ready, on this computer and folder, with Codex and that model, for
 /// the person to send. A search finds a model of any agent.
@@ -27,10 +27,37 @@ final class ThisSessionSheetUITests: XCTestCase {
         let sonnet = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Sonnet")).firstMatch
         XCTAssertTrue(sonnet.waitForExistence(timeout: 10), "the model rows")
         XCTAssertTrue(sonnet.isHittable, "the models in view without a drag")
+        XCTAssertTrue(app.staticTexts["Agent and model"].exists, "the title the start flow's sheet has")
         let current = app.buttons.matching(NSPredicate(format: "isSelected == true")).allElementsBoundByIndex
-        XCTAssertGreaterThanOrEqual(current.count, 2, "the mode and the model in force")
+        XCTAssertGreaterThanOrEqual(current.count, 1, "the model in force")
         for choice in current { XCTAssertTrue(choice.isEnabled, "\(choice.label) is drawn live") }
-        XCTAssertTrue(app.buttons["agent-model-effort"].isEnabled, "the Effort row at the foot")
+        let effort = app.buttons["agent-model-effort"]
+        let permission = app.buttons["agent-model-permission"]
+        XCTAssertTrue(effort.isEnabled, "the Effort row at the foot")
+        XCTAssertTrue(permission.isEnabled, "the Permission row at the foot")
+        XCTAssertEqual(permission.value as? String, "Plan", "the mode in force")
+        XCTAssertLessThan(effort.frame.minY, permission.frame.minY, "Permission under Effort")
+        XCTAssertGreaterThan(effort.frame.minY, sonnet.frame.maxY, "both rows under the list")
+        XCTAssertEqual(permission.frame.width, effort.frame.width, accuracy: 1, "one width, edge to edge")
+    }
+
+    /// Permission opens a menu of the agent's modes, the mode in force marked.
+    func testPermissionOpensTheMenuOfModes() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+        ]
+        app.launch()
+        let chip = app.buttons["session.composer.settings"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 25), "the model chip")
+        chip.tap()
+        let permission = app.buttons["agent-model-permission"]
+        XCTAssertTrue(permission.waitForExistence(timeout: 10), "the Permission row")
+        permission.tap()
+        for mode in ["default", "acceptEdits", "plan", "bypassPermissions"] {
+            XCTAssertTrue(app.buttons["agent-model-mode-\(mode)"].waitForExistence(timeout: 5), mode)
+        }
     }
 
     /// A running Claude Code run goes back to its own default effort from a computer at minor 87 (the `picker` fleet's),

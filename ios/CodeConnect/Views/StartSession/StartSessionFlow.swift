@@ -470,7 +470,7 @@ struct StartStepsSheet: View {
                 choices: context.modelChoices, chosen: current, effort: effortSetting(for: current),
                 addable: context.startAgents.filter(canAddAccountTo), addAccount: signIn,
                 emptyWords: checking ? context.checkingModels : context.noAgent, choose: chooseModel
-            ) { EmptyView() }
+            )
             .disabled(computer?.accountBook == nil)
         }
     }

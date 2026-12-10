@@ -1,6 +1,6 @@
 import XCTest
 
-/// The "Agent and model" sheet of the This session sheet over `fx-1`'s finished turn on the `picker` fleet (nine agents
+/// The "Agent and model" sheet of a session over `fx-1`'s finished turn on the `picker` fleet (nine agents
 /// and their 172 models): at rest, with "opus" typed into its field, with OpenCode, the longest list, chosen on its chip,
 /// and with the Effort menu open.
 extension RenderCatalog {
@@ -21,13 +21,13 @@ extension RenderCatalog {
 
     static let picker: [RenderScenario] = [
         RenderScenario(
-            name: "iphone-antigravity", purpose: "the sheet over an Antigravity run: its models, its mode and the effort",
+            name: "iphone-antigravity", purpose: "the sheet over an Antigravity run: its models, the effort and its mode",
             arguments: antigravityArguments
         ) { app, driver in
             try openSheet(app, driver)
         },
         RenderScenario(
-            name: "iphone-open", purpose: "the sheet at rest: search, chips, permission, Claude Code's models and the effort",
+            name: "iphone-open", purpose: "the sheet at rest: search, chips, Claude Code’s models, the effort and the permission",
             arguments: pickerArguments
         ) { app, driver in
             try openSheet(app, driver)
@@ -59,6 +59,14 @@ extension RenderCatalog {
             try openSheet(app, driver)
             try driver.requireExists(app.buttons["agent-model-effort"], "the Effort row").tap()
             try driver.requireExists(app.buttons["agent-model-level-high"], "a level of the menu")
+        },
+        RenderScenario(
+            name: "iphone-permission", purpose: "the sheet with the Permission menu open: the agent's modes, the one in force marked",
+            arguments: pickerArguments
+        ) { app, driver in
+            try openSheet(app, driver)
+            try driver.requireExists(app.buttons["agent-model-permission"], "the Permission row").tap()
+            try driver.requireExists(app.buttons["agent-model-mode-bypassPermissions"], "a mode of the menu")
         },
     ]
 }

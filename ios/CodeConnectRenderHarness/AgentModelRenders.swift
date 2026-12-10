@@ -181,11 +181,11 @@ extension RenderCatalog {
                 throw RenderFailure.unreachable("Default offered")
             }
         },
-        RenderScenario(name: "agentmodel-11-session", purpose: "the session's sheet: Permission above the same list", arguments: agentModelArguments(session: true)) {
+        RenderScenario(name: "agentmodel-11-session", purpose: "the session’s sheet: the same list, Effort and Permission at its foot", arguments: agentModelArguments(session: true)) {
             app, driver in
             pastLoader()
             try driver.requireExists(app.buttons["session.composer.settings"], "the reply box's model chip").tap()
-            try driver.requireExists(driver.text(containing: "Permission", in: app), "Permission")
+            try driver.requireExists(app.buttons["agent-model-permission"], "Permission")
             try driver.requireExists(app.textFields["agent-model-search"], "the sheet's search")
         },
     ]

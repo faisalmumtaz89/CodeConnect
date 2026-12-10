@@ -764,8 +764,8 @@ enum RenderCatalog {
             arguments: ["-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1"],
             reach: { app, driver in
                 try driver.openPaletteRow(app, fragment: "/m", row: "/model")
-                let bypass = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Bypass permissions'")).firstMatch
-                try driver.require(bypass, "the Bypass permissions row").tap()
+                try driver.requireExists(app.buttons["agent-model-permission"], "the Permission row").tap()
+                try driver.requireExists(app.buttons["agent-model-mode-bypassPermissions"], "the Bypass permissions mode").tap()
                 try driver.requireExists(app.buttons["settings.mode.confirm"], "the card's confirm")
             }),
         RenderScenario(
@@ -973,20 +973,20 @@ enum RenderCatalog {
         RenderScenario(
             name: "session-hosted-settings-sheet",
             purpose:
-                "the This session sheet, minor-39 menus in their worst shapes",
+                "the Agent and model sheet, minor-39 menus in their worst shapes",
             arguments: [
                 "-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1",
             ],
             reach: { app, driver in
                 try driver.openPaletteRow(app, fragment: "/m", row: "/model")
                 try driver.require(
-                    driver.text(containing: "Permission", in: app), "the mode section")
+                    app.buttons["agent-model-permission"], "the Permission row")
                 try driver.requireExists(app.buttons["agent-model-effort"], "the Effort row the hosted sheet draws")
             }),
         RenderScenario(
             name: "session-hosted-settings-model",
             purpose:
-                "the This session sheet's Model section: each model by its name, the agent's own description under it",
+                "the Agent and model sheet's Model section: each model by its name, the agent's own description under it",
             arguments: [
                 "-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1",
             ],
@@ -995,7 +995,7 @@ enum RenderCatalog {
                 // One row holds the name and, under it, the description as the agent sends it, price included.
                 // At AX5 the Model section is below the fold, and a lazy list draws no row until it is scrolled to,
                 // so the sheet is dragged until the row exists before it is required.
-                let sheet = driver.list(holding: "Permission", in: app)
+                let sheet = driver.list(holding: "Default", in: app)
                 let sonnet = driver.element(
                     containing: "Sonnet 5.5 · Efficient for routine tasks · $2/$10 per Mtok", in: app)
                 for _ in 0..<16 where !sonnet.exists { driver.dragUp(within: sheet) }
@@ -1003,13 +1003,14 @@ enum RenderCatalog {
             }),
         RenderScenario(
             name: "session-hosted-settings-modes",
-            purpose: "the This session sheet's Permission section — Plan is the selected row",
+            purpose: "the Agent and model sheet's Permission menu open — Plan is the mode in force",
             arguments: [
                 "-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1",
             ],
             reach: { app, driver in
                 try driver.openPaletteRow(app, fragment: "/m", row: "/model")
-                try driver.require(driver.text(containing: "Plan", in: app), "the Plan mode row")
+                try driver.requireExists(app.buttons["agent-model-permission"], "the Permission row").tap()
+                try driver.requireExists(app.buttons["agent-model-mode-plan"], "the Plan mode")
             }),
         RenderScenario(
             name: "session-settings-claude-plan",
@@ -1208,7 +1209,7 @@ enum RenderCatalog {
                 try driver.require(
                     app.buttons["session.composer.settings"], "the composer settings control").tap()
                 try driver.require(
-                    driver.text(containing: "Permission", in: app),
+                    app.buttons["agent-model-permission"],
                     "the settings sheet, opened by the control")
             }),
         RenderScenario(
@@ -1219,7 +1220,7 @@ enum RenderCatalog {
                 try driver.require(
                     app.buttons["session.composer.settings"], "the composer settings control").tap()
                 try driver.require(
-                    driver.text(containing: "Permission", in: app),
+                    app.buttons["agent-model-permission"],
                     "the settings sheet, opened by the control")
             }),
         RenderScenario(
