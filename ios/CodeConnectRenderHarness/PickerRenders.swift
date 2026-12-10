@@ -11,10 +11,21 @@ extension RenderCatalog {
     /// The reply box's model chip, then the sheet it opens.
     private static func openSheet(_ app: XCUIApplication, _ driver: RenderDriver) throws {
         try driver.requireExists(app.buttons["session.composer.settings"], "the reply box's model chip").tap()
-        try driver.requireExists(driver.text(containing: "This session", in: app), "the This session sheet")
+        try driver.requireExists(app.textFields["agent-model-search"], "the sheet's field")
     }
 
+    /// The Antigravity run (`fx-3`), whose menus give a mode and its own models.
+    private static let antigravityArguments = [
+        "-CC_FIXTURE", "picker", "-CC_START_AGENTS_WIRE", "picker", "-CC_DEEPLINK", "codeconnect://session/fx-3",
+    ]
+
     static let picker: [RenderScenario] = [
+        RenderScenario(
+            name: "iphone-antigravity", purpose: "the sheet over an Antigravity run: its models, its mode and the effort",
+            arguments: antigravityArguments
+        ) { app, driver in
+            try openSheet(app, driver)
+        },
         RenderScenario(
             name: "iphone-open", purpose: "the sheet at rest: search, chips, permission, Claude Code's models and the effort",
             arguments: pickerArguments

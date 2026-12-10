@@ -32,6 +32,7 @@ final class RenderPass: XCTestCase {
     /// where the two ramps cross.
     enum Size: String {
         case large = "UICTContentSizeCategoryL"
+        case xLarge = "UICTContentSizeCategoryXL"
         case xxLarge = "UICTContentSizeCategoryXXL"
         case xxxLarge = "UICTContentSizeCategoryXXXL"
         case ax1 = "UICTContentSizeCategoryAccessibilityM"
@@ -42,6 +43,7 @@ final class RenderPass: XCTestCase {
         var suffix: String {
             switch self {
             case .large: return "L"
+            case .xLarge: return "xl"
             case .xxLarge: return "xxl"
             case .xxxLarge: return "xxxl"
             case .ax1: return "ax1"
@@ -146,6 +148,10 @@ final class RenderPass: XCTestCase {
 
     /// The session's Agent and model sheet, at rest, searched and narrowed to one agent, over the picker fleet.
     func testRendersThePickerAtLarge() throws { try render(at: .large, RenderCatalog.picker) }
+
+    func testRendersThePickerAtXLarge() throws { try render(at: .xLarge, RenderCatalog.picker) }
+
+    func testRendersThePickerAtXXLarge() throws { try render(at: .xxLarge, RenderCatalog.picker) }
 
     /// The start flow's Agent and model step and Ready's merged row, over the picker fleet.
     func testRendersTheAgentAndModelAtLarge() throws { try render(at: .large, RenderCatalog.agentModel) }
