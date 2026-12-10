@@ -60,8 +60,9 @@ final class ThisSessionSheetUITests: XCTestCase {
         }
     }
 
-    /// An agent that offers no modes (Oh My Pi, `fx-9`) has no Permission row to open.
-    func testAnAgentWithoutModesHasNoPermissionRow() {
+    /// Oh My Pi (`fx-9`) lists no mode of its own, so its Permission menu is its asking launch, which the run is in, and
+    /// not its no-asking Yolo, which a run is launched in and never switched to.
+    func testOhMyPiListsItsAskingLaunchAndNotYoloToARunThatAsks() {
         let app = XCUIApplication()
         app.launchArguments = [
             "-CC_FIXTURE", "picker", "-CC_DEEPLINK", "codeconnect://session/fx-9",
@@ -72,7 +73,9 @@ final class ThisSessionSheetUITests: XCTestCase {
         XCTAssertTrue(chip.waitForExistence(timeout: 25), "the model chip")
         chip.tap()
         XCTAssertTrue(app.textFields["agent-model-search"].waitForExistence(timeout: 10), "the sheet")
-        XCTAssertFalse(app.buttons["agent-model-permission"].exists, "no modes, no row")
+        app.buttons["agent-model-permission"].tap()
+        XCTAssertTrue(app.buttons["agent-model-mode-always-ask"].waitForExistence(timeout: 5), "its asking launch")
+        XCTAssertFalse(app.buttons["agent-model-mode-yolo"].exists, "a run that asks is not offered the launch that does not")
     }
 
     /// A running Claude Code run goes back to its own default effort from a computer at minor 87 (the `picker` fleet's),
