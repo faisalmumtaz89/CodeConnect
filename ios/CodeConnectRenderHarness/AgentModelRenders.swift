@@ -219,7 +219,7 @@ extension RenderCatalog {
             try chooseEffort(app, driver, "high")
             try press(app, driver, "agent-model-permission")
             try press(app, driver, "agent-model-mode-acceptEdits")
-            try press(app, driver, "agent-model-row-claude-opus")
+            try press(app, driver, "agent-model-row-claude-default")
             try press(app, driver, "start-place-main")
             let row = try driver.requireExists(app.buttons["start-summary-Agent and model"], "the Agent and model row")
             guard row.label.contains("High"), row.label.contains("Accept edits") else {
