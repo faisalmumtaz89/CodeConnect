@@ -230,10 +230,11 @@ extension RenderCatalog {
             try toPermissionMenu(app, driver, "omp")
             try driver.requireExists(app.buttons["agent-model-mode-yolo"], "Oh My Pi's no-asking mode")
         },
-        RenderScenario(name: "perms-4-grok-start-menu", purpose: "a start's Permission menu for Grok Build: Default, Plan and Always approve in red", arguments: permsArguments()) {
+        RenderScenario(name: "perms-4-grok-rung-session-menu", purpose: "a Grok Build run started in Always approve: its Permission menu lists it alone", arguments: permsArguments(session: "fx-7", rungs: true)) {
             app, driver in
-            try toPermissionMenu(app, driver, "grok")
-            try driver.requireExists(app.buttons["agent-model-mode-always-approve"], "Grok Build's no-asking mode")
+            try toSessionSheet(app, driver)
+            try press(app, driver, "agent-model-permission")
+            try driver.requireExists(app.buttons["agent-model-mode-always-approve"], "the mode in force")
         },
         RenderScenario(name: "perms-5-opencode-asking-session-menu", purpose: "an OpenCode run that asks: its menu lists build and plan, no Full access", arguments: permsArguments(session: "fx-4")) {
             app, driver in
@@ -255,7 +256,7 @@ extension RenderCatalog {
             app, driver in
             try toSessionSheet(app, driver)
         },
-        RenderScenario(name: "perms-9-codex-no-mark-sheet", purpose: "the same Codex run before Plan: Full Access alone", arguments: permsArguments(session: "fx-2")) {
+        RenderScenario(name: "perms-9-codex-no-mark-sheet", purpose: "the same Codex run in Default: no mark", arguments: permsArguments(session: "fx-2")) {
             app, driver in
             try toSessionSheet(app, driver)
         },

@@ -240,8 +240,8 @@
         }
 
         /// Nine runs, one per agent; `fx-1`, the Claude Code run, is the one with a whole turn to read.
-        /// `-CC_PICKER_RUNGS YES`: the Codex run is in Full Access and has been put in Plan, and the OpenCode run is in its
-        /// no-asking mode.
+        /// `-CC_PICKER_RUNGS YES`: the Codex run is in Full Access and has been put in Plan, and the OpenCode, Grok Build
+        /// and Oh My Pi runs are in their no-asking modes.
         private static var rungs: Bool { UserDefaults.standard.bool(forKey: "CC_PICKER_RUNGS") }
 
         static var fleet: [Entry] {
@@ -251,8 +251,9 @@
                 switch entry.agent {
                 case .codex: Entry(id: entry.id, agent: entry.agent, project: entry.project, title: entry.title,
                     branch: entry.branch, model: entry.model, effort: entry.effort, mode: "full-access")
-                case .opencode: Entry(id: entry.id, agent: entry.agent, project: entry.project, title: entry.title,
-                    branch: entry.branch, model: entry.model, effort: entry.effort, mode: "full-access")
+                case .opencode, .grok, .omp:
+                    Entry(id: entry.id, agent: entry.agent, project: entry.project, title: entry.title,
+                        branch: entry.branch, model: entry.model, effort: entry.effort, mode: noAskingMode[entry.agent] ?? "")
                 default: entry
                 }
             }
