@@ -418,7 +418,7 @@ private struct CCFade: ViewModifier {
             if cut {
                 line
                     .clipped()
-                    .mask { CCFadeMask(edge: edge, room: room, cut: true) }
+                    .mask { CCFadeMask(edge: edge, room: room, cut: true, overflow: whole - room) }
                     .accessibilityRepresentation { content.lineLimit(1) }
             } else {
                 line
@@ -499,11 +499,13 @@ private struct CCFadeLines: ViewModifier {
 }
 
 /// Opaque, then clear from 4pt before the faded edge, over the 24pt before that.
-private struct CCFadeMask: View {
+struct CCFadeMask: View {
     let edge: CCFadeEdge
     /// The width faded across; `nil` measures it.
     let room: CGFloat?
     let cut: Bool
+    /// How far the line runs past its room, where it is known.
+    var overflow: CGFloat? = nil
 
     var body: some View {
         if let room {
@@ -514,17 +516,31 @@ private struct CCFadeMask: View {
     }
 
     private func gradient(_ room: CGFloat) -> LinearGradient {
-        let width = max(room, 1)
-        let faded: Color = cut ? .clear : .black
-        return LinearGradient(
-            stops: [
-                .init(color: .black, location: 0),
-                .init(color: .black, location: cut ? max(0, 1 - 28 / width) : 1),
-                .init(color: faded, location: cut ? max(0, 1 - 4 / width) : 1),
-                .init(color: faded, location: 1),
-            ],
+        LinearGradient(
+            stops: Self.stops(edge: edge, width: room, cut: cut, overflow: overflow),
             startPoint: edge == .end ? .leading : .trailing,
             endPoint: edge == .end ? .trailing : .leading)
+    }
+
+    /// Opaque, then clear: from 4pt before the faded edge over the 24pt before that. A start cut by a known `overflow`
+    /// fades only that much, from the edge itself, so a path one character too long keeps the characters it has room
+    /// for instead of losing `/U` to a band cleared at its edge.
+    static func stops(edge: CCFadeEdge, width room: CGFloat, cut: Bool, overflow: CGFloat?) -> [Gradient.Stop] {
+        let width = max(room, 1)
+        if edge == .start, cut, let overflow {
+            return [
+                .init(color: .black, location: 0),
+                .init(color: .black, location: max(0, 1 - min(24, overflow) / width)),
+                .init(color: .clear, location: 1),
+            ]
+        }
+        let faded: Color = cut ? .clear : .black
+        return [
+            .init(color: .black, location: 0),
+            .init(color: .black, location: cut ? max(0, 1 - 28 / width) : 1),
+            .init(color: faded, location: cut ? max(0, 1 - 4 / width) : 1),
+            .init(color: faded, location: 1),
+        ]
     }
 }
 

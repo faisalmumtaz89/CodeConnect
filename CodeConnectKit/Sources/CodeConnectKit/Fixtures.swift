@@ -525,6 +525,11 @@ enum Fixtures {
         if let card = variant.heldCard, let event = decode(approvalEventJSON(card, seq: 25, now: now)) {
             messages.append(event)
         }
+        #if DEBUG
+            if variant == .deck, UserDefaults.standard.bool(forKey: "CC_FIXTURE_APPROVALS") {
+                messages += approvalsConversationJSON(now: now).compactMap(decode)
+            }
+        #endif
         if variant == .twoCommands, let resolved = decode("""
             {"type":"event","event":{"seq":4,"session_id":"fx-1","ts":"\(rfc3339(now))",\
             "kind":"approval_resolved","source":"daemon","payload":{"request_id":"req-pwd","session_id":"fx-1",\
@@ -1448,6 +1453,56 @@ enum Fixtures {
         "tool_name":"mcp__filesystem__list_directory_with_sizes",\
         "tool_input":{"path":"/Users/dev/app"}}}}
         """
+    }
+
+    /// `fx-2`'s turn around the deck's own Write card (seq 3): the ask before it, the Write answered from a Mac, a
+    /// command answered from a Mac, a read answered from an iPhone, then the Edit that holds the run: three answered
+    /// approvals and a pending one in one chat (`-CC_FIXTURE_APPROVALS`). The read's path is one character wider
+    /// than a phone's card and the Edit's several, so a path that does not fit is on screen twice.
+    private static func approvalsConversationJSON(now: Date) -> [String] {
+        func event(_ seq: Int, _ ago: Double, _ kind: String, _ source: String, _ payload: String) -> String {
+            "{\"type\":\"event\",\"event\":{\"seq\":\(seq),\"session_id\":\"fx-2\","
+                + "\"ts\":\"\(rfc3339(now.addingTimeInterval(-ago)))\",\"kind\":\"\(kind)\","
+                + "\"source\":\"\(source)\",\"payload\":\(payload)}}"
+        }
+        func resolved(_ seq: Int, _ ago: Double, _ request: String, answeredOn: String) -> String {
+            event(seq, ago, "approval_resolved", "daemon",
+                "{\"request_id\":\"\(request)\",\"session_id\":\"fx-2\",\"decision\":{\"type\":\"allow\"},"
+                + "\"resolved_by\":\"phone\",\"answered_on\":\"\(answeredOn)\",\"applied_via\":\"hook_return\","
+                + "\"resolved_at\":\"\(rfc3339(now.addingTimeInterval(-ago)))\"}")
+        }
+        func said(_ text: String) -> String { "{\"message\":{\"content\":\(quoted(text))}}" }
+        func reply(_ text: String) -> String {
+            "{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\(quoted(text))}]}}"
+        }
+        let tests = Card(
+            sessionID: "fx-2", requestID: "toolu_fixture_tests", tool: "Bash",
+            input: .object(["command": .string("swift test --filter RouterTests")]),
+            riskClass: "low", matchedPattern: nil, ageSeconds: 130)
+        let read = Card(
+            sessionID: "fx-2", requestID: "toolu_fixture_read", tool: "Read",
+            input: .object(["file_path": .string("/Users/dev/app/Sources/Features.swift")]),
+            riskClass: "low", matchedPattern: nil, ageSeconds: 100)
+        let edit = Card(
+            sessionID: "fx-2", requestID: "toolu_fixture_edit", tool: "Edit",
+            input: .object([
+                "file_path": .string("/Users/dev/app/Sources/Settings/Router.swift"),
+                "old_string": .string("case .home"),
+                "new_string": .string("case .home, .settings"),
+            ]),
+            riskClass: "medium", matchedPattern: "edit outside worktree", ageSeconds: 70)
+        return [
+            event(1, 200, "user_message", "transcript", said("Add a settings case to the router and test it.")),
+            event(2, 195, "agent_message", "transcript", reply("I'll write the feature file first.")),
+            resolved(4, 160, "toolu_fixture_medium", answeredOn: "mac"),
+            event(5, 150, "agent_message", "transcript", reply("Now the tests for the router.")),
+            approvalEventJSON(tests, seq: 6, now: now),
+            resolved(7, 120, "toolu_fixture_tests", answeredOn: "mac"),
+            approvalEventJSON(read, seq: 8, now: now),
+            resolved(9, 90, "toolu_fixture_read", answeredOn: "iphone"),
+            event(10, 80, "agent_message", "transcript", reply("They pass. Last, the route itself.")),
+            approvalEventJSON(edit, seq: 11, now: now),
+        ]
     }
 
     /// `timeline`'s two conversations, in the shapes ccd logs for a Claude Code
