@@ -16,12 +16,19 @@ public final class StartDraft {
     /// What is chosen on one computer.
     public struct Choices: Hashable, Sendable {
         public var folderPath: String?
-        /// A model other than the one held starts at its own default effort, so a new model clears the effort.
+        /// A model other than the one held starts at its own default effort, so a new model clears the effort; one of
+        /// another agent starts in that agent's own mode, so it clears the mode.
         public var model: StartModelChoice? {
-            didSet { if model != oldValue { effort = nil } }
+            didSet {
+                if model != oldValue { effort = nil }
+                if model?.agent != oldValue?.agent { mode = nil }
+            }
         }
         /// The effort chosen for the model, one of the model's `efforts`; nil starts at the agent's own default.
         public var effort: String?
+        /// The permission mode chosen for the agent, one of its `modes`; nil starts in the agent's own. One the list
+        /// marks `confirm` is held only once the person confirmed it.
+        public var mode: MenuMode?
         /// Where in the folder's repository it starts, as the person chose; nil until they choose, which each app's
         /// form reads as its own default.
         public var place: StartPlace?
@@ -31,7 +38,8 @@ public final class StartDraft {
         public init() {}
     }
 
-    /// What a start asks: the computer, the folder, where in it, the agent, model and effort, and the first message.
+    /// What a start asks: the computer, the folder, where in it, the agent, model, effort and mode, and the first
+    /// message.
     public struct Ask: Hashable, Sendable {
         public let computerID: String
         public let folderPath: String
@@ -41,13 +49,14 @@ public final class StartDraft {
         public let agent: StartAgent
         public let model: String?
         public let effort: String?
+        public let mode: MenuMode?
         public let message: String
         /// The draft's files, by their tiles' ids: other files are another ask.
         public let files: [String]
 
         public init(
             computerID: String, folderPath: String, place: StartPlace?, agent: StartAgent, model: String?,
-            effort: String? = nil, message: String, files: [String] = []
+            effort: String? = nil, mode: MenuMode? = nil, message: String, files: [String] = []
         ) {
             self.computerID = computerID
             self.folderPath = folderPath
@@ -55,6 +64,7 @@ public final class StartDraft {
             self.agent = agent
             self.model = model
             self.effort = effort
+            self.mode = mode
             self.message = message.trimmingCharacters(in: .whitespacesAndNewlines)
             self.files = files
         }

@@ -29,6 +29,9 @@ struct StartForm: View {
     /// The computer button's panel is open.
     @State private var computerMenuOpen = false
     @State private var menuOpen = false
+    @State private var modeMenuOpen = false
+    /// A mode the list marks `confirm`, chosen and waiting on its confirmation.
+    @State private var confirmingMode: MenuMode?
     @State private var branchMenuOpen = false
     /// The Folder box browses the computer's folders in place of its recent ones.
     @State private var browsing = false
@@ -90,7 +93,7 @@ struct StartForm: View {
         guard let context, let folder, let pick else { return nil }
         return StartDraft.Ask(
             computerID: context.id, folderPath: folder.path, place: chosenPlace, agent: pick.agent, model: pick.model,
-            effort: effort, message: draft.message, files: draft.files.map(\.id))
+            effort: effort, mode: mode, message: draft.message, files: draft.files.map(\.id))
     }
 
     /// The draft's page: the sent start found on its computer, or let go when that computer is gone.
@@ -101,7 +104,7 @@ struct StartForm: View {
     /// Start can be pressed: the form is composing, nothing blocks it, no ask is up and none of its panels is open.
     private var startable: Bool {
         phase == .composing && blocked == nil && !asks.isAsking
-            && !folderOpen && !computerMenuOpen && !menuOpen && !branchMenuOpen
+            && !folderOpen && !computerMenuOpen && !menuOpen && !modeMenuOpen && !branchMenuOpen
     }
 
     /// The selected folder: a recent one when it is one, else the one chosen or browsed to.
@@ -123,6 +126,13 @@ struct StartForm: View {
 
     /// The effort chosen, while the model held lists it and this computer starts at one (`takesStartEffort`).
     private var effort: String? { context?.takesStartEffort == true ? pick?.listed(choices.effort) : nil }
+
+    /// The modes the agent held offers a start on this computer: none from a computer that would ignore the choice, and
+    /// for an agent that has not said.
+    private var modes: [MenuMode] { pick.flatMap { context?.modes($0.agent) } ?? [] }
+
+    /// The mode chosen, while the agent held still lists it.
+    private var mode: MenuMode? { choices.mode.flatMap { modes.contains($0) ? $0 : nil } }
 
     /// Why Start can't be pressed yet, or nil when it can.
     private var blocked: String? {
@@ -239,6 +249,14 @@ struct StartForm: View {
                 menuOpen = true
             }
             .task {
+                // `-CC_MODE_MENU YES` opens the mode menu, `-CC_CONFIRM mode` asks the first mode that asks first, once
+                // the computer lists the modes and the render has sized its window.
+                guard RenderWindow.opensModeMenu || RenderWindow.confirm == "mode" else { return }
+                for _ in 0..<40 where modes.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
+                try? await Task.sleep(for: .seconds(1))
+                if RenderWindow.opensModeMenu { modeMenuOpen = true } else { confirmingMode = modes.first(where: \.confirm) }
+            }
+            .task {
                 browsing = RenderWindow.browsed != nil
                 if let words = RenderWindow.startMessage { draft.message = words }
                 if browsing || RenderWindow.opensFolderPanel {
@@ -273,6 +291,15 @@ struct StartForm: View {
         // once, whether the form was there before the request or comes with it.
         .onAppear { takeKeyboard(formShown: false) }
         .onChange(of: draft.wantsKeyboard) { takeKeyboard(formShown: true) }
+        // Kit's words for the agent held; Keep Asking and Esc choose nothing, and the mode stays as it was.
+        .confirmation($confirmingMode, returnsKeyboard: { giveKeyboard($messageFocused) }) { mode in
+            Confirmation(
+                ModeConfirmation.words(for: pick.map { AgentKind($0.agent) } ?? .claude), cancelID: "start.mode.cancel",
+                confirmID: "start.mode.confirm"
+            ) {
+                choice(\.mode).wrappedValue = mode
+            }
+        }
     }
 
     /// The sent start's computer asked the folder question: the card above the box asks it.
@@ -371,8 +398,8 @@ struct StartForm: View {
             draft.didResume()
         case .new:
             let requestID = context.start(
-                folder, place: startPlace, agent: pick.agent, model: pick.model, effort: ask.effort, prompt: ask.message,
-                files: draft.files)
+                folder, place: startPlace, agent: pick.agent, model: pick.model, effort: ask.effort, mode: ask.mode,
+                prompt: ask.message, files: draft.files)
             draft.didSend(requestID, asking: ask)
         }
     }
@@ -387,7 +414,7 @@ struct StartForm: View {
         guard let ask = draft.sent?.ask, draft.sent?.requestID == asked.requestID else { return }
         let requestID = context.start(
             asked.project, place: asked.place, agent: asked.agent, model: asked.model, effort: asked.effort,
-            prompt: asked.prompt ?? "", trust: trust, files: asked.files)
+            mode: asked.mode, prompt: asked.prompt ?? "", trust: trust, files: asked.files)
         draft.didSend(requestID, asking: ask)
     }
 
@@ -649,6 +676,13 @@ struct StartForm: View {
                 context: context, pick: pick, effort: effort, open: $menuOpen,
                 choose: { choice(\.model).wrappedValue = $0 }, chooseEffort: { choice(\.effort).wrappedValue = $0 })
                 .yields(3).zIndex(menuOpen ? 1 : 0)
+            if !modes.isEmpty {
+                StartModeButton(
+                    modes: modes, selected: mode, open: $modeMenuOpen, choose: { choice(\.mode).wrappedValue = $0 },
+                    confirmMode: { confirmingMode = $0 }
+                )
+                .yields(4).zIndex(modeMenuOpen ? 1 : 0)
+            }
             startButton
         }
         .pastesFiles(context.takesUploads && messageFocused, draft.attach)

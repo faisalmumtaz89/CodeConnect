@@ -75,9 +75,9 @@ struct HostedSettingsButton: View {
         #if DEBUG
             .task {
                 // Opened once the render has sized its window: a resize closes an open panel.
-                guard RenderWindow.opensSessionModelMenu else { return }
+                guard RenderWindow.opensSessionModelMenu || RenderWindow.opensSessionModeMenu else { return }
                 try? await Task.sleep(for: .seconds(1))
-                open = .model
+                open = RenderWindow.opensSessionModeMenu ? .mode : .model
             }
         #endif
     }

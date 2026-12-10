@@ -72,6 +72,10 @@
         static var opensModelMenu: Bool { UserDefaults.standard.bool(forKey: "CC_MODEL_MENU") }
         /// `-CC_SESSION_MODEL_MENU YES`: a Claude Code or Codex run's reply box opens its model picker.
         static var opensSessionModelMenu: Bool { UserDefaults.standard.bool(forKey: "CC_SESSION_MODEL_MENU") }
+        /// `-CC_MODE_MENU YES`: Start an agent opens with its permission mode menu open.
+        static var opensModeMenu: Bool { UserDefaults.standard.bool(forKey: "CC_MODE_MENU") }
+        /// `-CC_SESSION_MODE_MENU YES`: a run's reply box opens its permission mode menu.
+        static var opensSessionModeMenu: Bool { UserDefaults.standard.bool(forKey: "CC_SESSION_MODE_MENU") }
         /// `-CC_PICKER_QUERY <words>`: the model picker opens with these words typed in its search.
         static var pickerQuery: String? { UserDefaults.standard.string(forKey: "CC_PICKER_QUERY") }
         /// `-CC_PICKER_PROVIDER <agent>`: the model picker opens with that agent chosen on its rail.
