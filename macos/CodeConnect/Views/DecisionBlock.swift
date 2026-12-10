@@ -48,11 +48,6 @@ struct DecisionBlock: View {
             now: model.now)
     }
     private var id: String { "decision.\(approval.card.requestID)" }
-    #if DEBUG
-        private var option: Int? { RenderWindow.approvalOption }
-    #else
-        private var option: Int? { nil }
-    #endif
 
     private var surface: DecisionCard.AnswerSurface {
         DecisionCard.answerSurface(
@@ -101,11 +96,7 @@ struct DecisionBlock: View {
 
     var body: some View {
         Group {
-            if let slot, answerable, option == 1 {
-                borderedCard(slot)
-            } else if let slot, answerable, option == 2, step == nil, case .allowDeny = surface {
-                slimBar(slot)
-            } else if let slot {
+            if let slot {
                 VStack(spacing: 0) {
                     ScrollView {
                         asked
@@ -217,14 +208,7 @@ struct DecisionBlock: View {
                 recordLine(record)
             } else {
                 HStack(alignment: .center, spacing: Theme.size(8)) {
-                    if actionable {
-                        if option == 1 {
-                            Image(systemName: "shield.lefthalf.filled").font(.system(size: Theme.size(13)))
-                                .foregroundStyle(Theme.amber).accessibilityHidden(true)
-                        } else {
-                            StateIcon(status: .blocked)
-                        }
-                    }
+                    if actionable { StateIcon(status: .blocked) }
                     Text(CardWords.asks(agentName, card: approval.card, kind: summary?.agent))
                         .font(Theme.ui(12.5, .medium))
                         .foregroundStyle(actionable ? Theme.text : Theme.text2)
@@ -263,201 +247,31 @@ struct DecisionBlock: View {
     }
 
     /// An answered card's line: what was decided and where, the call's name (the Run row above already shows its
-    /// command), how long ago, and `›` to open what was asked.
+    /// command) in mono, then at the right how long ago and `›` to open what was asked.
     private func recordLine(_ record: DecisionCard.Record) -> some View {
         Button(action: toggleRecord) {
-            recordContent(record)
-                .contentShape(Rectangle())
+            HStack(alignment: .firstTextBaseline, spacing: Theme.size(9)) {
+                Image(systemName: record.icon).font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
+                    .accessibilityHidden(true)
+                Text(record.text).font(Theme.ui(12)).foregroundStyle(Theme.text2).layoutPriority(1)
+                Text(approval.card.shownName(agent: summary?.agent).firstLine).font(Theme.mono(11.5))
+                    .foregroundStyle(Theme.text).fadingLine()
+                Spacer(minLength: Theme.size(8))
+                if let age = record.age {
+                    Text(age).font(Theme.ui(12)).foregroundStyle(Theme.text3).fixedSize()
+                }
+                Image(systemName: showRecord ? "chevron.down" : "chevron.right").font(.system(size: Theme.size(9), weight: .semibold))
+                    .foregroundStyle(Theme.text3).accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: "\(id).record"))
         .accessibilityIdentifier("\(id).record")
     }
 
-    @ViewBuilder private func recordContent(_ record: DecisionCard.Record) -> some View {
-        let tool = approval.card.shownName(agent: summary?.agent).firstLine
-        let chevron = Image(systemName: showRecord ? "chevron.down" : "chevron.right")
-            .font(.system(size: Theme.size(9), weight: .semibold))
-            .foregroundStyle(Theme.text3).accessibilityHidden(true)
-        switch option {
-        case 1:
-            HStack(alignment: .center, spacing: Theme.size(6)) {
-                Image(systemName: record.icon).font(.system(size: Theme.size(12))).foregroundStyle(Theme.text3)
-                    .accessibilityHidden(true)
-                Text(Self.youWords(record)).font(Theme.ui(12)).foregroundStyle(Theme.text2).layoutPriority(1)
-                Text(tool).font(Theme.mono(11)).foregroundStyle(Theme.text2)
-                    .padding(.horizontal, Theme.size(5)).padding(.vertical, Theme.size(1))
-                    .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(4)))
-                    .fadingLine()
-                Spacer(minLength: Theme.size(8))
-                if let age = record.age { Text(age).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fixedSize() }
-                chevron
-            }
-        case 2:
-            HStack(alignment: .center, spacing: Theme.size(5)) {
-                Image(systemName: record.icon).font(.system(size: Theme.size(10))).foregroundStyle(Theme.text3)
-                    .accessibilityHidden(true)
-                Text(tool).font(Theme.mono(11)).foregroundStyle(Theme.text2).fadingLine()
-                Text(record.text.prefix { !$0.isWhitespace }).font(Theme.ui(11)).foregroundStyle(Theme.text3).fixedSize()
-                if let age = record.age {
-                    Text("·").font(Theme.ui(11)).foregroundStyle(Theme.text3)
-                    Text(age).font(Theme.ui(11)).foregroundStyle(Theme.text3).fixedSize()
-                }
-                Spacer(minLength: 0)
-                chevron
-            }
-        case 3:
-            HStack(alignment: .firstTextBaseline, spacing: Theme.size(9)) {
-                Image(systemName: record.icon).font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
-                    .accessibilityHidden(true)
-                Text(record.text).font(Theme.ui(12)).foregroundStyle(Theme.text2).layoutPriority(1)
-                Text(tool).font(Theme.mono(11.5)).foregroundStyle(Theme.text).fadingLine()
-                Spacer(minLength: Theme.size(8))
-                if let age = record.age { Text(age).font(Theme.ui(12)).foregroundStyle(Theme.text3).fixedSize() }
-                chevron
-            }
-        default:
-            HStack(alignment: .firstTextBaseline, spacing: Theme.size(6)) {
-                Image(systemName: record.icon).font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
-                    .accessibilityHidden(true)
-                Text(record.text).font(Theme.ui(12)).foregroundStyle(Theme.text2).layoutPriority(1)
-                Text("·").font(Theme.ui(12)).foregroundStyle(Theme.text3)
-                Text(tool).font(Theme.ui(12)).foregroundStyle(Theme.text2).fadingLine()
-                if let age = record.age {
-                    Text("·").font(Theme.ui(12)).foregroundStyle(Theme.text3)
-                    Text(age).font(Theme.ui(12)).foregroundStyle(Theme.text3).fixedSize()
-                }
-                Spacer(minLength: 0)
-                chevron
-            }
-        }
-    }
-
-    /// Option 1's words for an answered line: the decision as the person's own, or the record's where it was nobody's.
-    private static func youWords(_ record: DecisionCard.Record) -> String {
-        switch record.icon {
-        case "checkmark.shield": "You allowed"
-        case "xmark.shield": "You denied"
-        default: record.text
-        }
-    }
-
     private func toggleRecord() {
         if !showRecord { tail?.leave() }
         if let openings { openings.record.toggle() } else { ownRecord.toggle() }
-    }
-
-    /// The command as a block's text: option 1 holds it to three lines, faded, until Details is open.
-    @ViewBuilder private var commandText: some View {
-        if option == 1, inputShown != nil, !showInput {
-            Text(command).font(Theme.code(12)).foregroundStyle(Theme.text).textSelection(.enabled).fadingLines(3)
-        } else {
-            Text(command).font(Theme.code(12)).foregroundStyle(Theme.text).textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    /// Option 1: what is asked and its answers in one bordered card that takes the reply box's place. Allow is the
-    /// filled button and comes first, then Allow for this session, then Deny.
-    private func borderedCard(_ slot: PendingSlot) -> some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                asked
-                    .padding(.horizontal, Theme.size(14))
-                    .padding(.top, Theme.size(12))
-                    .padding(.bottom, Theme.size(10))
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { askedHeight = $0 }
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(askedHeight, max(0, slot.maxHeight - answersHeight - Theme.size(34))))
-            .accessibilityIdentifier("session.pending")
-            VStack(alignment: .leading, spacing: Theme.size(10)) {
-                upper
-                if case .allowDeny(let allowForSession) = surface {
-                    HStack(spacing: Theme.size(8)) {
-                        ActionButton(title: CardWords.allow, key: keyed && !reasonTyped ? "⌘↩" : nil, prominent: true, id: "\(id).allow") {
-                            send(.allow, from: "allow")
-                        }
-                        .disabled(assentBlocked != nil)
-                        .answerKey(.return, .command, when: keyed && !reasonTyped)
-                        if allowForSession {
-                            ActionButton(title: CardWords.allowForSession, key: nil, prominent: false, usesTitleStyle: false, id: "\(id).allowSession") {
-                                send(.optionId("acceptForSession"), from: "allowSession")
-                            }
-                            .disabled(assentBlocked != nil)
-                        }
-                        ActionButton(title: reasonTyped ? CardWords.denyAndSend : CardWords.deny, key: keyed ? (reasonTyped ? "↩" : "⌘D") : nil, prominent: false, id: "\(id).deny") {
-                            send(reasonTyped ? .text(trimmedReason) : .deny, from: reasonTyped ? "reason" : "deny")
-                        }
-                        .disabled(refusalBlocked != nil)
-                        .answerKey(reasonTyped ? .return : "d", reasonTyped ? [] : .command, when: keyed)
-                        note
-                        Spacer(minLength: Theme.size(8))
-                        StopTurnButton(model: model, key: approval.sessionKey, besideAnswers: true)
-                    }
-                }
-            }
-            .padding(.horizontal, Theme.size(14))
-            .padding(.bottom, Theme.size(12))
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { answersHeight = $0 }
-        }
-        .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.size(10)))
-        .overlay(RoundedRectangle(cornerRadius: Theme.size(10)).strokeBorder(Theme.amber.opacity(0.5)))
-        .padding(.horizontal, Theme.size(28))
-        .padding(.top, Theme.size(12))
-        .padding(.bottom, Theme.size(20))
-        .preference(key: HoldsReplyBox.self, value: !held)
-    }
-
-    /// Option 2: one line above the reply box, which stays where it is: the call, its command on a line, and Deny and
-    /// Allow. A chevron opens the command and the rest of what is asked below it; a command that is one short line is
-    /// read already.
-    private func slimBar(_ slot: PendingSlot) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: Theme.size(8)) {
-                Image(systemName: "shield.lefthalf.filled").font(.system(size: Theme.size(12)))
-                    .foregroundStyle(Theme.amber).accessibilityHidden(true)
-                Text(approval.card.shownName(agent: summary?.agent).firstLine).font(Theme.ui(12.5, .medium))
-                    .foregroundStyle(Theme.text).fixedSize()
-                Text(command.oneLine).font(Theme.mono(11.5)).foregroundStyle(Theme.text2).fadingLine()
-                Spacer(minLength: Theme.size(8))
-                MoreWaiting(count: slot.more)
-                Button { toggleInput() } label: {
-                    Image(systemName: showInput ? "chevron.down" : "chevron.right")
-                        .font(.system(size: Theme.size(9), weight: .semibold)).foregroundStyle(Theme.text3)
-                        .frame(width: Theme.size(22), height: Theme.size(22))
-                }
-                .buttonStyle(.hover(bare: true, id: "\(id).details"))
-                .accessibilityLabel("Details")
-                .accessibilityIdentifier("\(id).details")
-                if case .allowDeny = surface {
-                    ActionButton(title: CardWords.deny, key: nil, prominent: false, small: true, id: "\(id).deny") {
-                        send(.deny, from: "deny")
-                    }
-                    .disabled(refusalBlocked != nil)
-                    ActionButton(title: CardWords.allow, key: nil, prominent: true, small: true, id: "\(id).allow") {
-                        send(.allow, from: "allow")
-                    }
-                    .disabled(assentBlocked != nil)
-                }
-            }
-            .padding(.horizontal, Theme.size(12))
-            .frame(height: Theme.size(40))
-            if showInput {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Theme.size(8)) { what }
-                        .padding(.horizontal, Theme.size(12)).padding(.bottom, Theme.size(10))
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: min(Theme.size(220), slot.maxHeight))
-                .accessibilityIdentifier("session.pending")
-            }
-        }
-        .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.size(10)))
-        .overlay(RoundedRectangle(cornerRadius: Theme.size(10)).strokeBorder(Theme.amber.opacity(0.5)))
-        .padding(.horizontal, Theme.size(28))
-        .padding(.top, Theme.size(10))
-        .padding(.bottom, Theme.size(2))
-        .onAppear { if !command.contains("\n"), command.count <= 80 { gate.hasSeenCommand = true } }
     }
 
     /// What was asked: the command or message, the full input, the reason, and a Codex edit.
@@ -469,7 +283,11 @@ struct DecisionBlock: View {
             readBoxes(mail)
         } else {
             VStack(spacing: 0) {
-                commandText
+                Text(command)
+                    .font(Theme.code(12))
+                    .foregroundStyle(Theme.text)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, Theme.size(10))
                     .padding(.trailing, CopyButton.slot)
                     .padding(.vertical, Theme.size(8))
@@ -558,7 +376,7 @@ struct DecisionBlock: View {
             HStack(spacing: Theme.size(6)) {
                 Image(systemName: showInput ? "chevron.down" : "chevron.right").font(.system(size: Theme.size(9), weight: .semibold))
                     .accessibilityHidden(true)
-                Text(option == 1 ? "Details" : "Full tool input").font(Theme.ui(12))
+                Text("Full tool input").font(Theme.ui(12))
                     .lineHeight(.exact(points: Theme.size(14.5)))
             }
             .foregroundStyle(Theme.text2)
