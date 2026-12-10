@@ -1081,13 +1081,13 @@ async fn link(
                     // effort is noted as `default`, as a Claude Code run's is.
                     if matches!(told, SettingResult::Applied { .. })
                         && matches!(&setting, crate::claude_host::Setting::Model { effort: Some(effort), .. }
-                            if effort == "default")
+                            if effort == protocol::DEFAULT_EFFORT)
                     {
                         if let Ok(id) = protocol::uid::new() {
                             file(
                                 &daemon,
                                 &uid,
-                                vec![crate::claude_host::effort_notice(&uid, "default", &format!("reset:{id}"))],
+                                vec![crate::claude_host::effort_notice(&uid, protocol::DEFAULT_EFFORT, &format!("reset:{id}"))],
                             )
                             .await;
                         }
@@ -3432,7 +3432,7 @@ fn update_params(setting: &crate::claude_host::Setting, current: Option<&Value>)
     match setting {
         // The way back to the model's own default is the collaboration mode with no reasoning effort: Codex ignores a
         // plain `effort: null` (measured on codex 0.174.0).
-        Setting::Model { effort, model } if effort.as_deref() == Some("default") => {
+        Setting::Model { effort, model } if effort.as_deref() == Some(protocol::DEFAULT_EFFORT) => {
             let current = current?;
             let mode = if current["collaboration_mode"] == "plan" {
                 "plan"
@@ -3596,7 +3596,7 @@ pub(crate) async fn set_setting(
         }
         // `default` is no level of a model's menu: the run's way back to the model's own default.
         if effort.as_ref().is_some_and(|effort| {
-            effort != "default"
+            effort != protocol::DEFAULT_EFFORT
                 && !menus
                     .models
                     .iter()
