@@ -2182,6 +2182,7 @@ pub(crate) fn menus(models: &[serde_json::Value]) -> RunMenus {
                 value: value.to_string(),
                 label: label.to_string(),
                 confirm: *confirm,
+                launch: false,
             })
             .collect(),
         selected_model: None,
@@ -2207,6 +2208,7 @@ pub(crate) fn acp_menus(
             value: value.to_string(),
             label: label.to_string(),
             confirm: false,
+            launch: false,
         });
     let no_asking = spec
         .no_asking
@@ -2216,6 +2218,7 @@ pub(crate) fn acp_menus(
             value: no_asking.mode.to_string(),
             label: no_asking.label.to_string(),
             confirm: true,
+            launch: true,
         });
     RunMenus {
         modes: asking
@@ -2227,6 +2230,7 @@ pub(crate) fn acp_menus(
                     label: mode["label"].as_str().unwrap_or(&value).to_string(),
                     value,
                     confirm,
+                    launch: false,
                 })
             }))
             .chain(no_asking)
@@ -5162,6 +5166,7 @@ mod tests {
                     label: label.into(),
                     // `auto` approves on its own what its review clears: choosing it is confirmed.
                     confirm: value == "auto",
+                    launch: false,
                 })
                 .to_vec(),
                 selected_model: Some("gemini-4-neon".into()),
@@ -6447,6 +6452,25 @@ mod tests {
                 ("yolo".into(), "Yolo".into(), true),
             ]
         );
+    }
+
+    /// A provider's no-asking mode alone is marked `launch`: the agent host refuses a switch into it or out of it by the
+    /// same spec field, and the apps word its confirmation by the mark. Oh My Pi's asking launch is not marked.
+    #[test]
+    fn a_providers_no_asking_mode_alone_is_marked_launch() {
+        use protocol::acp::AcpProvider::{Antigravity, Grok, Omp, OpenCode};
+        let own = [serde_json::json!({"value": "default", "label": "Default"})];
+        for (provider, rung) in [(OpenCode, "full-access"), (Grok, "always-approve"), (Omp, "yolo")] {
+            assert_eq!(rung, provider.spec().no_asking.unwrap().mode);
+            let marked: Vec<_> = acp_menus(provider, &[], &own)
+                .modes
+                .into_iter()
+                .filter(|mode| mode.launch)
+                .map(|mode| mode.value)
+                .collect();
+            assert_eq!(marked, [rung], "{provider:?}");
+        }
+        assert!(acp_menus(Antigravity, &[], &own).modes.iter().all(|mode| !mode.launch));
     }
 
     /// A live run in a provider's no-asking mode is offered it alone, since the run keeps it; any other run is offered
@@ -13504,6 +13528,7 @@ mod tests {
                     value: value.into(),
                     label: label.into(),
                     confirm,
+                    launch: false,
                 })
                 .to_vec(),
                 selected_model: None,

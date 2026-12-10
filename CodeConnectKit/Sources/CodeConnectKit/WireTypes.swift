@@ -1237,11 +1237,15 @@ public struct MenuMode: Codable, Sendable, Hashable {
     /// agent work without asking. Absent reads false — a daemon below minor 40 marks nothing, and every
     /// mode is set without a confirmation, as before.
     public let confirm: Bool
+    /// The agent is launched in this mode and stays in it for as long as it runs: it is chosen at a start, and a switch into
+    /// it or out of it is refused. The fact the agent host refuses the switch by. Absent reads false.
+    public let launch: Bool
 
-    public init(value: String, label: String, confirm: Bool = false) {
+    public init(value: String, label: String, confirm: Bool = false, launch: Bool = false) {
         self.value = value
         self.label = label
         self.confirm = confirm
+        self.launch = launch
     }
 
     public init(from decoder: Decoder) throws {
@@ -1249,9 +1253,10 @@ public struct MenuMode: Codable, Sendable, Hashable {
         value = try c.decode(String.self, forKey: .value)
         label = try c.decode(String.self, forKey: .label)
         confirm = try c.decodeIfPresent(Bool.self, forKey: .confirm) ?? false
+        launch = try c.decodeIfPresent(Bool.self, forKey: .launch) ?? false
     }
 
-    private enum CodingKeys: String, CodingKey { case value, label, confirm }
+    private enum CodingKeys: String, CodingKey { case value, label, confirm, launch }
 }
 
 // MARK: - Capabilities

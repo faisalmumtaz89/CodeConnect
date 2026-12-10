@@ -41,17 +41,34 @@ final class ModeConfirmationTests: XCTestCase {
         XCTAssertEqual(w.cancel, "Keep Asking")
     }
 
-    // OpenCode, Oh My Pi and Grok Build have no words of their own: their no-asking modes are asked for with the words
-    // every other agent's are, at a start and in a session alike.
-    func testTheNoAskingModesOfOpenCodeOhMyPiAndGrokAreAskedForInTheCommonWords() {
+    // A mode the agent is launched in (`MenuMode.launch`) cannot be changed back: its confirmation never says it can, for
+    // any agent, and says what is true instead. A mode that can be switched back keeps the common sentence.
+    func testALaunchModeIsNeverConfirmedWithTheSentenceThatSaysItCanBeChangedBack() {
+        let launch = MenuMode(value: "full-access", label: "Full Access", confirm: true, launch: true)
+        let switchable = MenuMode(value: "bypassPermissions", label: "Bypass permissions", confirm: true)
+        for agent in [AgentKind.opencode, .omp, .grok, .claude, .codex, .antigravity, .hermes] {
+            let w = ModeConfirmation.words(for: agent, mode: launch)
+            XCTAssertEqual(w.note, "For this whole session. To be asked again, start another.", "\(agent)")
+            XCTAssertFalse(w.message.contains("change the mode back"), "\(agent): \(w.message)")
+            XCTAssertTrue(
+                ModeConfirmation.words(for: agent, mode: switchable).note.contains("change the mode back"), "\(agent)")
+        }
         for agent in [AgentKind.opencode, .omp, .grok] {
-            let w = ModeConfirmation.words(for: agent)
+            let w = ModeConfirmation.words(for: agent, mode: launch)
             XCTAssertEqual(w.title, "Let \(agent.displayName) work without asking?")
             XCTAssertEqual(w.items.map(\.words), ["May run commands or edit files without asking"])
-            XCTAssertEqual(w.note, "In this session, until you change the mode back.")
             XCTAssertEqual(w.confirm, "Switch Mode")
             XCTAssertEqual(w.cancel, "Keep Asking")
         }
+    }
+
+    // The mark rides the wire as `launch`, absent reading false.
+    func testTheLaunchMarkIsRead() throws {
+        let marked = try JSONDecoder().decode(
+            MenuMode.self, from: Data(#"{"value":"yolo","label":"Yolo","confirm":true,"launch":true}"#.utf8))
+        XCTAssertTrue(marked.launch)
+        let plain = try JSONDecoder().decode(MenuMode.self, from: Data(#"{"value":"plan","label":"Plan"}"#.utf8))
+        XCTAssertFalse(plain.launch)
     }
 
     func testCodexFullAccessWords() {
