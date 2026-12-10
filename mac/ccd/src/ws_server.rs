@@ -6944,6 +6944,8 @@ mod tests {
                 trust: None,
                 attachments: Vec::new(),
                 effort: None,
+                permission_mode: None,
+                mode_confirmed: false,
             })
             .unwrap(),
             "start_session_unlisted_started": reply(protocol::ws::StartSessionResult::Started {
@@ -7093,6 +7095,8 @@ mod tests {
                 trust: None,
                 attachments: Vec::new(),
                 effort: None,
+                permission_mode: None,
+                mode_confirmed: false,
             })
             .unwrap()
         };
@@ -7271,6 +7275,8 @@ mod tests {
                 trust: None,
                 attachments: Vec::new(),
                 effort: None,
+                permission_mode: None,
+                mode_confirmed: false,
             })
             .unwrap(),
             "projects": projects,
@@ -7776,6 +7782,8 @@ mod tests {
                     trust: None,
                     attachments: Vec::new(),
                     effort: None,
+                    permission_mode: None,
+                    mode_confirmed: false,
                 })
                 .unwrap(),
             )

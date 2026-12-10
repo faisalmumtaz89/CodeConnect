@@ -578,6 +578,13 @@ pub enum ClientMessage {
     /// at its start: Claude as `--effort`, Codex and the ACP agents as a setting made before the
     /// first message. Absent, the agent's own default. A daemon below 86 ignores it and lists no
     /// `efforts`, so a client sends it only to one at 86 or above.
+    ///
+    /// `permission_mode` (minor 88) is one of the modes the agent offers, which it starts in: Claude Code as
+    /// `--permission-mode`, Codex as a setting made on its new thread before the first message, an ACP agent as its
+    /// own mode call after the handshake. A mode that works without asking (the `confirm` of a run's modes) is
+    /// refused, nothing started, unless `mode_confirmed` says the person confirmed it, as `set_mode`'s `confirmed`
+    /// does. Absent, the agent starts as it did before 88. A daemon below 88 ignores both, so a client sends them
+    /// only to one at 88 or above.
     StartSession {
         request_id: String,
         path: String,
@@ -594,6 +601,10 @@ pub enum ClientMessage {
         attachments: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permission_mode: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mode_confirmed: bool,
     },
     /// **Every folder's answer to "trust this folder?"**, answered with one
     /// [`ServerMessage::FolderTrust`] carrying the same `request_id`.
@@ -2720,10 +2731,10 @@ pub enum SettingResult {
 #[serde(rename_all = "snake_case")]
 pub enum Applies {
     /// From the agent's next request: between turns, the next turn; during one, the running
-    /// turn's next step (a Claude run's model or mode).
+    /// turn's next step (a Claude run's model).
     Now,
-    /// A turn was running and the change holds an effort: from the next message that starts a
-    /// turn.
+    /// A turn was running and the change holds an effort or a permission mode: from the next
+    /// message that starts a turn.
     NextTurn,
 }
 
@@ -3421,10 +3432,14 @@ mod tests {
             crate::PROTOCOL_MINOR >= 86,
             "a start's effort (`effort` on `start_session`) is minor 86"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 87,
+            "a running run's way back to its default effort (`default` on `set_model`) is minor 87"
+        );
         assert_eq!(
             crate::PROTOCOL_MINOR,
-            87,
-            "a running run's way back to its default effort (`default` on `set_model`) is minor 87"
+            88,
+            "a start's permission mode (`permission_mode` on `start_session`) is minor 88"
         );
     }
 
@@ -4777,6 +4792,8 @@ mod tests {
                 trust: Some(crate::host::Trust::NotTrusted),
                 attachments: Vec::new(),
                 effort: None,
+                permission_mode: None,
+                mode_confirmed: false,
             },
             serde_json::json!({"type": "start_session", "request_id": "r1",
                 "path": "/Users/me/src/app", "agent": "claude",
@@ -4793,6 +4810,8 @@ mod tests {
                 trust: None,
                 attachments: Vec::new(),
                 effort: None,
+                permission_mode: None,
+                mode_confirmed: false,
             },
             serde_json::json!({"type": "start_session", "request_id": "r2",
                 "path": "/srv/x", "agent": "codex"}),
@@ -4808,9 +4827,29 @@ mod tests {
                 trust: None,
                 attachments: Vec::new(),
                 effort: Some("max".into()),
+                permission_mode: None,
+                mode_confirmed: false,
             },
             serde_json::json!({"type": "start_session", "request_id": "r2e",
                 "path": "/srv/x", "agent": "claude", "effort": "max"}),
+        );
+        round_trip_client(
+            ClientMessage::StartSession {
+                request_id: "r2m".into(),
+                path: "/srv/x".into(),
+                agent: crate::agent::AgentKind::Codex,
+                prompt: None,
+                worktree: None,
+                model: None,
+                trust: None,
+                attachments: Vec::new(),
+                effort: None,
+                permission_mode: Some("full-access".into()),
+                mode_confirmed: true,
+            },
+            serde_json::json!({"type": "start_session", "request_id": "r2m",
+                "path": "/srv/x", "agent": "codex", "permission_mode": "full-access",
+                "mode_confirmed": true}),
         );
         round_trip_client(
             ClientMessage::ListFolderTrust {
@@ -4966,6 +5005,8 @@ mod tests {
                 trust: None,
                 attachments: Vec::new(),
                 effort: None,
+                permission_mode: None,
+                mode_confirmed: false,
             },
             serde_json::json!({"type": "start_session", "request_id": "r3",
                 "path": "/Users/me/src/app", "agent": "claude",
@@ -5069,6 +5110,8 @@ mod tests {
                     trust: None,
                     attachments: Vec::new(),
                     effort: None,
+                    permission_mode: None,
+                    mode_confirmed: false,
                 },
                 serde_json::json!({"type": "start_session", "request_id": "r1",
                     "path": "/Users/me/src/app", "agent": "claude", "worktree": expected}),

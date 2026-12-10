@@ -41,8 +41,7 @@
 //! A run whose app-server ended without ccd stopping it ("Stopped: its process ended": a crash,
 //! or a Mac restart) is relaunched by the person's next message, never at ccd start
 //! ([`relaunch`], P3 R4): its app-server is launched again into the run's folder, its thread
-//! resumed in the mode it was in when that is narrower than Default (Read Only or Plan), in
-//! Default otherwise, and the message sent on the new link.
+//! resumed in the mode it was in, Full Access included, and the message sent on the new link.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -2535,27 +2534,6 @@ async fn keep_plan(
     }
 }
 
-/// `kept`, a run's newest `codex_settings` fact, when it is narrower than the preset Default:
-/// Read Only or Plan as the apps read it ([`protocol::facts::codex_mode`]). A run whose Codex is
-/// started again comes back in that mode, and in Default otherwise, Full Access included
-/// (decisions 233 and 253); but one started again by a switch of account comes back as it was,
-/// Full Access included (decision 308).
-fn narrower_than_default(kept: Value, switched: bool) -> Option<Value> {
-    if switched {
-        return Some(kept);
-    }
-    let text = |key: &str| kept[key].as_str().unwrap_or_default();
-    matches!(
-        protocol::facts::codex_mode(
-            text("approval_policy"),
-            text("sandbox"),
-            text("collaboration_mode")
-        ),
-        Some("read-only" | "plan")
-    )
-    .then_some(kept)
-}
-
 /// A restarted ccd's link to the `live` run `run`, whose recorded app-server is alive (P3
 /// R2): its socket, `initialize`, a fresh skills scan, then `thread/resume` with the approval
 /// policy and sandbox Codex last named for it and the run's thread config, the answer filed,
@@ -2849,11 +2827,9 @@ async fn new_thread(
 /// `as.sock` are removed; the codex a start would find, with the environment a
 /// start reads, is launched into the run's folder with the run's kept folder answer, appending
 /// to its `host.log` ([`bring_up`]); and the thread is resumed on that connection as a
-/// reconnect resumes it ([`resume_thread`]), from the run's newest settings when they are
-/// narrower than Default ([`narrower_than_default`]: Read Only or Plan, put back before the
-/// message is sent) and at Default's approval and sandbox otherwise, Full Access included: a
-/// run never gains permissions by restarting, and a new app-server is not given Full Access
-/// (decisions 233 and 253), but by a switch of account, which comes back as it was (decision 308). The run is then `live`, before its link is in
+/// reconnect resumes it ([`resume_thread`]), from the run's newest settings, Full Access included, Plan put
+/// back before the message is sent: a run never gains permissions by restarting, beyond the settings the person
+/// chose for it. The run is then `live`, before its link is in
 /// place, its start is filed under this launch so the apps' timeline reopens, and its [`link`]
 /// takes `ask` as its first command.
 ///
@@ -3132,8 +3108,6 @@ async fn launch_again(
         settings: Vec::new(),
     };
     let deadline = Instant::now() + crate::start_session::START_TIMEOUT;
-    // A run moved by a switch of account keeps its mode (decision 308).
-    let switched = crate::switch::switched(daemon, uid).await;
     let newest = daemon
         .db
         .newest_codex_settings(uid.clone())
@@ -3143,7 +3117,7 @@ async fn launch_again(
         .as_ref()
         .and_then(|newest| newest["model"].as_str())
         .map(str::to_string);
-    let kept = newest.and_then(|kept| narrower_than_default(kept, switched));
+    let kept = newest;
     // Started on another account than the run last ran on, whose plan may not offer the thread's model.
     let recorded = daemon.store.run_account_id(uid).ok().flatten();
     let other_account = recorded != account.map(|account| account.id().to_string());
@@ -3370,6 +3344,15 @@ const MODES: [(&str, &str, bool); 4] = [
     ("plan", "Plan", false),
     ("full-access", "Full Access", true),
 ];
+
+/// Whether Codex's mode `mode` asks nothing and so needs the person's confirmation: none when Codex offers no such
+/// mode.
+pub(crate) fn mode_confirm(mode: &str) -> Option<bool> {
+    MODES
+        .iter()
+        .find(|(offered, _, _)| *offered == mode)
+        .map(|(_, _, confirm)| *confirm)
+}
 
 /// An engine Codex run's menus, from the models its start's check listed, each as Codex's
 /// `model/list` gives it, and the one it started on ([`keep_started_model`]): each model's
@@ -11805,11 +11788,10 @@ mod tests {
         end_run(&rig, &uid).await;
     }
 
-    /// **A relaunched Codex run in Full Access comes back at Default** (decision 233): a run
-    /// set to Full Access whose app-server ended is resumed with the preset Default, as its
-    /// start was.
+    /// **A relaunched Codex run in Full Access comes back in Full Access**: a run the person set to Full Access
+    /// whose app-server ended is resumed with the approval and sandbox it was in.
     #[tokio::test]
-    async fn a_relaunched_codex_run_resumes_at_default() {
+    async fn a_relaunched_codex_run_in_full_access_resumes_in_full_access() {
         let _env = crate::ProcessEnvRead::take();
         let rig = rig();
         let (uid, mut ws) = engine_run_offering(&rig, &recorded_models(), "gpt-6.1-sol").await;
@@ -11832,15 +11814,15 @@ mod tests {
                 &resumed["params"]["approvalPolicy"],
                 &resumed["params"]["sandbox"]
             ),
-            (&json!("on-request"), &json!("workspace-write"))
+            (&json!("never"), &json!("danger-full-access"))
         );
         drop(ws);
         end_run(&rig, &uid).await;
     }
 
-    /// **A run due to move whose app-server dies by itself is an ordinary end** (306 Slice E; decisions 233, 253,
-    /// 308): a run in Full Access due to move whose app-server ends on its own ends "its process ended", no longer
-    /// reads due, and its next message resumes it at Default, not Full Access.
+    /// **A run due to move whose app-server dies by itself is an ordinary end** (306 Slice E): a run in Full Access
+    /// due to move whose app-server ends on its own ends "its process ended", no longer reads due, and its next
+    /// message resumes it in the Full Access it was in.
     #[tokio::test]
     async fn a_due_codex_run_whose_app_server_dies_is_an_ordinary_end() {
         let _env = crate::ProcessEnvRead::take();
@@ -11892,8 +11874,8 @@ mod tests {
                 &resumed["params"]["approvalPolicy"],
                 &resumed["params"]["sandbox"]
             ),
-            (&json!("on-request"), &json!("workspace-write")),
-            "Full Access is not given back by a crash"
+            (&json!("never"), &json!("danger-full-access")),
+            "Full Access is kept by a crash"
         );
         drop(ws);
         end_run(&rig, &uid).await;
@@ -12056,35 +12038,48 @@ mod tests {
         }
     }
 
-    /// **A relaunched run in Default, Full Access, or Full Access in Plan comes back in
-    /// Default** (decisions 233 and 253): Default's approval and sandbox, nothing set before
-    /// its message.
+    /// **A relaunched run in Default, or Full Access in Plan, comes back in the mode it was in**: the approval and
+    /// sandbox it was resumed with are its own, and Plan is set again before its message.
     #[tokio::test]
-    async fn a_relaunched_run_not_narrower_than_default_comes_back_in_default() {
+    async fn a_relaunched_run_comes_back_in_the_mode_it_was_in() {
         let _env = crate::ProcessEnvRead::take();
-        for kept in [
-            ("on-request", "workspaceWrite", "default", "auto"),
-            ("never", "dangerFullAccess", "default", "full-access"),
-            ("never", "dangerFullAccess", "plan", "full-access"),
+        for (kept, resumed_in, sent) in [
+            (
+                ("on-request", "workspaceWrite", "default", "auto"),
+                ("on-request", "workspace-write"),
+                vec!["turn/start"],
+            ),
+            (
+                ("never", "dangerFullAccess", "plan", "full-access"),
+                ("never", "danger-full-access"),
+                vec!["thread/settings/update", "turn/start"],
+            ),
         ] {
             let rig = rig();
             let (uid, ws) = engine_run_offering(&rig, &recorded_models(), "gpt-6.1-sol").await;
-            let (daemon, ws, resumed, calls, told) =
+            let (daemon, mut ws, resumed, calls, told) =
                 relaunched_from(&rig, &uid, ws, kept, Some(json!({}))).await;
             assert!(
                 matches!(told, protocol::ws::ComposeResult::Started { .. }),
                 "{kept:?}: {told:?}"
             );
+            if kept.2 == "plan" {
+                tell(
+                    &mut ws,
+                    &settings_report("gpt-6.1-sol", "high", kept.0, kept.1, kept.2),
+                )
+                .await;
+            }
             assert_eq!(
                 (
                     &resumed["params"]["approvalPolicy"],
                     &resumed["params"]["sandbox"]
                 ),
-                (&json!("on-request"), &json!("workspace-write")),
+                (&json!(resumed_in.0), &json!(resumed_in.1)),
                 "{kept:?}"
             );
-            assert_eq!(methods(&calls), ["turn/start"], "{kept:?}");
-            settings_as_sent(&daemon, &uid, "auto").await;
+            assert_eq!(methods(&calls), sent, "{kept:?}");
+            settings_as_sent(&daemon, &uid, kept.3).await;
             drop(ws);
             end_run(&rig, &uid).await;
         }

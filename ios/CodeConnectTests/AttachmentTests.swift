@@ -394,7 +394,7 @@ final class AttachmentTests: XCTestCase {
                 let result: PutFileResult =
                     wire.refuse.map { .refused($0) } ?? .received(min(size, offset + (Data(base64Encoded: data)?.count ?? 0)))
                 model?.connection.injectForTesting(.putFileResult(uploadID: id, result: result))
-            case .startSession(let requestID, _, _, _, _, _, _, let ids, _):
+            case .startSession(let requestID, _, _, _, _, _, _, let ids, _, _, _):
                 // The first start is refused, as ccd refuses one naming uploads it cannot take; the next starts.
                 let first = wire.frames.filter { if case .startSession = $0 { true } else { false } }.count == 1
                 model?.connection.injectForTesting(
@@ -421,7 +421,7 @@ final class AttachmentTests: XCTestCase {
     }
 
     private func startedIDs(_ wire: Wire) -> [[String]] {
-        wire.frames.compactMap { if case .startSession(_, _, _, _, _, _, _, let ids, _) = $0 { ids } else { nil } }
+        wire.frames.compactMap { if case .startSession(_, _, _, _, _, _, _, let ids, _, _, _) = $0 { ids } else { nil } }
     }
 
     /// The start box's files go with the start, for no session; a start the computer refused has spent them, so Start

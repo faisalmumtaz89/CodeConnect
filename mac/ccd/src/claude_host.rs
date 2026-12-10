@@ -638,8 +638,8 @@ async fn start_options(uid: &str, run: &Run<'_>) -> StartOptions {
         agent: run.agent.clone(),
         cwd: run.cwd.to_string(),
         claude_path: run.claude_path.to_string(),
-        // The app chooses no mode at a start, so claude picks its own: the person's
-        // `defaultMode`, else its default. A started run starts in its approved one.
+        // A start that names no mode leaves claude to pick its own: the person's `defaultMode`, else its default.
+        // A start that names one, or a run another session started, starts in it.
         permission_mode: run.permission_mode.map(str::to_string),
         trust: run.trust,
         resume: None,
@@ -2103,24 +2103,33 @@ const MODES: [(&str, &str, bool); 4] = [
     ("bypassPermissions", "Bypass permissions", true),
 ];
 
-/// The mode a relaunch names, from the mode the run was in (`kept`, its `permission_mode`
-/// fact): that mode when it is one of [`MODES`] an app sets without the person's confirmation,
-/// since a new claude given none starts in the person's own `defaultMode`, which can be wider
-/// (decision 253); none for Bypass permissions, which comes back at that default and is
-/// turned on again only with a confirmation (decisions 214 and 215), and none for a mode the
-/// apps do not offer. A relaunch by a switch of account keeps the mode whatever it is, Bypass
-/// permissions included (decision 308): the person chose that mode for this session.
-fn relaunch_mode(kept: Option<String>, switched: bool) -> Option<String> {
-    kept.filter(|kept| {
-        MODES
+/// Whether the agent's mode `mode` works without asking and so needs the person's confirmation: none when the agent
+/// offers no such mode. Claude's and Codex's modes are their fixed menus; an ACP agent's are its own, which a start
+/// cannot list before the agent runs, so any mode is taken as offered (the host fails the start when the agent
+/// refuses it) and every one outside the provider's `safe_modes` needs the confirmation.
+pub(crate) fn mode_confirm(agent: &AgentKind, mode: &str) -> Option<bool> {
+    match agent {
+        AgentKind::Claude => MODES
             .iter()
-            .any(|(mode, _, confirm)| mode == kept && (switched || !confirm))
-    })
+            .find(|(offered, _, _)| *offered == mode)
+            .map(|(_, _, confirm)| *confirm),
+        AgentKind::Codex => crate::codex_host::mode_confirm(mode),
+        AgentKind::Acp(provider) => Some(!provider.spec().safe_modes.contains(&mode)),
+        AgentKind::Unsupported(_) => None,
+    }
 }
 
-/// Keep the current mode across a rewind, including a confirmed Bypass choice.
+/// The mode a relaunch names, from the mode the run was in (`kept`, its `permission_mode`
+/// fact): that mode when it is one of [`MODES`], whether or not it asks nothing, since the person chose it for
+/// this session and a new claude given none starts in their own `defaultMode`, which can be wider; none for a
+/// mode the apps do not offer.
+fn relaunch_mode(kept: Option<String>) -> Option<String> {
+    kept.filter(|kept| MODES.iter().any(|(mode, _, _)| mode == kept))
+}
+
+/// Keep the current mode across a rewind, as a relaunch does.
 fn rewind_mode(current: Option<String>, started: Option<String>) -> Option<String> {
-    relaunch_mode(current.or(started), true)
+    relaunch_mode(current.or(started))
 }
 
 /// An app's change of a hosted run's settings.
@@ -2313,10 +2322,11 @@ enum Told {
 /// not in the run's menus, an effort none of its models takes. Then each part goes to the
 /// host as its own line, the model before the effort, and waits for claude to take it: a
 /// part refused ends the change with claude's reason, saying so when the model was changed
-/// and the effort was not. `applied` reads `now`: claude takes a model or a mode from its
-/// next request, the running turn's next step included. A change holding an effort reads
-/// `next_turn` while a turn runs, since nothing yet shows when claude applies an effort; a
-/// change of a model and an effort together, which no app sends, is answered by its effort.
+/// and the effort was not. `applied` reads `now` for a model: claude takes a model from its
+/// next request, the running turn's next step included. A change holding an effort or a mode
+/// reads `next_turn` while a turn runs, since nothing shows that the agent applies either to the
+/// running turn (Codex and Antigravity measurably keep the turn's old mode); a change of a model
+/// and an effort together, which no app sends, is answered by its effort.
 /// An effort taken is filed as the run's ([`apply_setting_outcome`]). Nothing is kept per
 /// request: a retry applies the change again.
 pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) -> SettingResult {
@@ -2434,7 +2444,9 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
             }
         }
     }
-    let with_effort = parts.iter().any(|(_, effort, _)| effort.is_some());
+    let from_next_turn = parts
+        .iter()
+        .any(|(_, effort, mode)| effort.is_some() || mode.is_some());
     let mut model_changed = false;
     for (model, effort, mode) in parts {
         let is_model = model.is_some();
@@ -2463,7 +2475,7 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
             }
         }
     }
-    if !with_effort {
+    if !from_next_turn {
         return SettingResult::Applied {
             applies: Applies::Now,
         };
@@ -3043,23 +3055,19 @@ async fn relaunch(
             }
         }
     };
-    // The run goes on with the settings it ended with: its model, its mode (stripping any
-    // non-safe / bypass mode on crash relaunch per decision 214 unless this is an account switch),
-    // and its effort.
+    // The run goes on with the settings it ended with: its model, its mode (an ACP agent's own,
+    // whatever it is; Claude's when the apps offer it) and its effort.
     let (mode, effort) = match daemon.db.session_facts(uid.to_string()).await {
-        Ok(facts) => (
-            match kept.agent {
-                AgentKind::Acp(provider) => {
-                    let safe_modes = provider.spec().safe_modes;
-                    facts
-                        .permission_mode
-                        .map(|fact| fact.value)
-                        .filter(|mode| switching || safe_modes.contains(&mode.as_str()))
-                }
-                _ => relaunch_mode(facts.permission_mode.map(|fact| fact.value), switching),
-            },
-            facts.ended_with.map(|fact| fact.value),
-        ),
+        Ok(facts) => {
+            let mode = facts.permission_mode.map(|fact| fact.value);
+            (
+                match kept.agent {
+                    AgentKind::Acp(_) => mode,
+                    _ => relaunch_mode(mode),
+                },
+                facts.ended_with.map(|fact| fact.value),
+            )
+        }
         Err(err) => {
             crate::log_error!("{uid}: could not read its mode to relaunch it: {err:#}");
             let reason = "This session could not start again (its mode could not be read); \
@@ -5069,7 +5077,7 @@ mod tests {
     }
 
     /// **An Antigravity run's settings are agy's own** (S1): a live run's menus are its model families with their
-    /// efforts and its four modes, none asking for a confirmation; its model, effort and mode are what agy's settings
+    /// efforts and its four modes, Auto alone asking for a confirmation; its model, effort and mode are what agy's settings
     /// lines name, the model marked chosen. A change is checked against those menus: a mode of agy's reaches the
     /// host and applies; Claude's Bypass permissions and a model agy does not offer are refused, naming Antigravity.
     /// Once the run has ended its model is named by its family's name.
@@ -5116,7 +5124,7 @@ mod tests {
                 .map(|(value, label)| MenuMode {
                     value: value.into(),
                     label: label.into(),
-                    // `auto` runs tools without asking: choosing it is confirmed (the owner's ruling, 12-02).
+                    // `auto` approves on its own what its review clears: choosing it is confirmed.
                     confirm: value == "auto",
                 })
                 .to_vec(),
@@ -5195,6 +5203,54 @@ mod tests {
             .await
             .expect("the run ends");
         assert_eq!(ended.model_label.as_deref(), Some("Gemini 4 Neon"));
+        stop(&played.dir);
+    }
+
+    /// **A mode change to an Antigravity run is answered `next_turn` while its turn runs and `now` between turns**:
+    /// agy keeps the running turn's old mode (measured: the commands left in that turn still asked after agy
+    /// took `set_mode`), so the answer says "from your next message", as Codex's does.
+    #[tokio::test]
+    async fn a_mode_change_to_an_antigravity_run_applies_from_its_next_turn_while_one_runs() {
+        let rig = rig();
+        let (uid, mut played) = antigravity_run(&rig).await;
+        let turn = played.start_uuid();
+        say(
+            &mut played.write,
+            agy_settings(3, "gemini-4-neon", "high", "default"),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+        let mode = |mode: &str| Setting::Mode {
+            mode: mode.into(),
+            confirmed: false,
+        };
+        let (during, _) = tokio::join!(
+            rig.daemon.set_setting(&uid, mode("accept-edits")),
+            host_answers_setting(&mut played, 4, "done", None)
+        );
+        assert_eq!(
+            during,
+            SettingResult::Applied {
+                applies: Applies::NextTurn
+            }
+        );
+        say(
+            &mut played.write,
+            serde_json::json!({"type": "acp", "seq": 5, "turn": turn, "message": {
+                "jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}}),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 5 }));
+        let (between, _) = tokio::join!(
+            rig.daemon.set_setting(&uid, mode("plan")),
+            host_answers_setting(&mut played, 6, "done", None)
+        );
+        assert_eq!(
+            between,
+            SettingResult::Applied {
+                applies: Applies::Now
+            }
+        );
         stop(&played.dir);
     }
 
@@ -6294,8 +6350,8 @@ mod tests {
     /// **Only a Claude run that was not itself started is offered sessions_start** (Release 3): its mail server gets
     /// `--starts`; a run another session started does not, and starts in the mode and effort the person approved;
     /// an Antigravity run never does.
-    /// Antigravity's `auto` mode runs tools without asking, so choosing it asks the person to confirm (decision 214);
-    /// its other modes do not (the owner's ruling, 12-02, matching Orca).
+    /// Antigravity's `auto` mode approves edits and safe commands on its own and asks about what its review leaves
+    /// open, so choosing it asks the person to confirm; its other modes do not.
     #[test]
     fn choosing_antigravity_auto_is_confirmed() {
         let menus = acp_menus(
@@ -13117,8 +13173,8 @@ mod tests {
     }
 
     /// **B8 part 2 S3, S4: a setting reaches the host one part per line, and is answered as
-    /// claude answered.** A model while idle and a mode while a turn runs apply now; an
-    /// effort while a turn runs, from the next turn. A model taken and an effort refused reads
+    /// claude answered.** A model while idle applies now; a mode or an effort while a turn runs,
+    /// from the next turn. A model taken and an effort refused reads
     /// refused, saying so, and files nothing. An effort taken is the run's effort, filed as a
     /// `model_set` notice. Then the
     /// person types `/effort low`: claude's recorded receipt for it is the run's effort, and
@@ -13161,7 +13217,7 @@ mod tests {
         assert_eq!(
             running,
             SettingResult::Applied {
-                applies: Applies::Now
+                applies: Applies::NextTurn
             }
         );
         let (partial, lines) = tokio::join!(
@@ -16947,8 +17003,9 @@ mod tests {
         )
         .await;
         assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
-        // The settings the run ends with, agy's mode one Claude has none of.
-        let mut settings = agy_settings(4, "gemini-3.8-flash", "low", "accept-edits");
+        // The settings the run ends with, agy's mode one Claude has none of: Auto, which asks only about what its review
+        // leaves open, and which the relaunch keeps.
+        let mut settings = agy_settings(4, "gemini-3.8-flash", "low", "auto");
         settings["turn"] = turn.clone().into();
         say(&mut played.write, settings).await;
         assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 4 }));
@@ -16999,7 +17056,7 @@ mod tests {
                         options.effort.as_deref(),
                         options.permission_mode.as_deref()
                     ),
-                    (Some("gemini-3.8-flash"), Some("low"), Some("accept-edits")),
+                    (Some("gemini-3.8-flash"), Some("low"), Some("auto")),
                     "the run goes on with the settings it ended with"
                 );
                 assert_eq!(prompt, "carry on");
@@ -18130,9 +18187,9 @@ mod tests {
         stop(&played.dir);
     }
 
-    /// **A run due to move whose claude ends by itself is an ordinary end** (306 Slice E; decisions 214, 215, 253,
-    /// 308): a run in Bypass permissions due to move, mid-turn, whose claude exits on its own: its end is "its process
-    /// ended", it no longer reads due, and its next message relaunches it at the person's default mode, not Bypass.
+    /// **A run due to move whose claude ends by itself is an ordinary end** (306 Slice E): a run in Bypass
+    /// permissions due to move, mid-turn, whose claude exits on its own: its end is "its process ended", it no longer
+    /// reads due, and its next message relaunches it in the Bypass permissions the person chose for it.
     #[tokio::test]
     async fn a_due_run_whose_claude_dies_is_an_ordinary_end() {
         let _env = crate::ProcessEnvRead::take();
@@ -18190,8 +18247,9 @@ mod tests {
                     panic!("not a start: {:?}", relaunched.start);
                 };
                 assert_eq!(
-                    options.permission_mode, None,
-                    "Bypass is not given back by a crash"
+                    options.permission_mode.as_deref(),
+                    Some("bypassPermissions"),
+                    "Bypass is kept by a crash"
                 );
                 say(
                     &mut relaunched.write,
@@ -19662,20 +19720,19 @@ mod tests {
         }
     }
 
-    /// **A relaunch names the mode the run was in, but Bypass permissions** (decision 253): a
-    /// run in Plan, Ask before edits or Accept edits whose claude ended on its own starts again
-    /// in that mode, so a new claude does not start in the person's own default, which can be
-    /// wider; also when that default is Bypass permissions and the person had turned the run
-    /// down from it. A run in Bypass permissions comes back at the person's own default, as a
-    /// start does. The apps then read the mode the new claude reports.
+    /// **A relaunch names the mode the run was in**, Bypass permissions included: a run whose claude ended on
+    /// its own starts again in that mode, so a new claude does not start in the person's own default, which can be
+    /// wider or narrower, also when that default is Bypass permissions and the person had turned the run down from
+    /// it. A mode the apps do not offer is named to no claude. The apps then read the mode the new claude reports.
     #[tokio::test]
-    async fn a_relaunch_names_the_mode_the_run_was_in_but_bypass() {
+    async fn a_relaunch_names_the_mode_the_run_was_in() {
         let _env = crate::ProcessEnvRead::take();
         for (started, kept, named) in [
             (None, "plan", Some("plan")),
             (None, "default", Some("default")),
             (None, "acceptEdits", Some("acceptEdits")),
-            (None, "bypassPermissions", None),
+            (None, "bypassPermissions", Some("bypassPermissions")),
+            (None, "dontAsk", None),
             (Some("bypassPermissions"), "default", Some("default")),
         ] {
             let rig = relaunch_rig();

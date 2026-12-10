@@ -18,11 +18,24 @@ final class ModeConfirmationTests: XCTestCase {
             "May run commands or edit files without asking. In this session, until you change the mode back.")
     }
 
-    // An ACP agent's own mode (Antigravity's Auto) is not Claude's: the button names the switch, not Claude's mode.
+    // An ACP agent's own mode is not Claude's: the button names the switch, not Claude's mode.
     func testAcpAgentWords() {
-        let w = ModeConfirmation.words(for: .antigravity)
-        XCTAssertEqual(w.title, "Let Antigravity work without asking?")
+        let w = ModeConfirmation.words(for: .opencode)
+        XCTAssertEqual(w.title, "Let OpenCode work without asking?")
         XCTAssertEqual(w.items.map(\.words), ["May run commands or edit files without asking"])
+        XCTAssertEqual(w.note, "In this session, until you change the mode back.")
+        XCTAssertEqual(w.confirm, "Switch Mode")
+        XCTAssertEqual(w.cancel, "Keep Asking")
+    }
+
+    // Antigravity's Auto is not "without asking": it approves what its review clears and asks about the rest, and the
+    // words say so.
+    func testAntigravityAutoWords() {
+        let w = ModeConfirmation.words(for: .antigravity)
+        XCTAssertEqual(w.title, "Let Antigravity decide what to ask?")
+        XCTAssertEqual(
+            w.items.map(\.words),
+            ["Carries out safe commands and edits files without asking", "Still asks before risky or irreversible actions"])
         XCTAssertEqual(w.note, "In this session, until you change the mode back.")
         XCTAssertEqual(w.confirm, "Switch Mode")
         XCTAssertEqual(w.cancel, "Keep Asking")

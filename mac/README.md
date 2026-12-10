@@ -912,14 +912,14 @@ mode fact says so from its first turn. A start the person's own settings put in 
 menu does not list (such as `dontAsk`) carries that mode as its fact, which no menu row
 matches: neither app checks a mode then, the Mac's mode button reads "Mode", and the person
 can still choose a listed mode. A card already open when Bypass permissions is
-turned on stays open and answerable; the mode applies from claude's next request. A ccd restart keeps the mode the person confirmed for
-the same process; a new claude, whether a fresh run or a relaunch of a run in Bypass permissions, starts in the person's own default. Each part then goes to the host as a
+turned on stays open and answerable. A ccd restart keeps the mode the person confirmed for
+the same process; a relaunch of a run names the mode the run was in, Bypass permissions included, and a mode the menu does not list names none, so that claude starts in the person's own default. Each part then goes to the host as a
 line of its own, the model before the effort, and the host makes the SDK's own call for it
 (`setModel`, `applyFlagSettings`, `setPermissionMode`), one line at a time. The answer is
-`applied` `now`, as claude takes a model or a mode from its next request, the running turn's
-next step included, and an effort set while a turn runs `next_turn`, as nothing yet shows when
-claude applies one (a model and an effort in one change, which no app sends, is answered by
-its effort); `refused` with
+`applied` `now`, as claude takes a model from its next request, the running turn's
+next step included, and an effort or a mode set while a turn runs `next_turn`, as nothing yet
+shows that claude applies either to the running turn (a model and an effort in one change,
+which no app sends, is answered by its effort); `refused` with
 claude's reason, saying so when the model was changed and the effort was not; or
 `indeterminate` when no answer came within 10 s or the run's link ended first. The model and
 the mode then show as claude reports them, its `Set model to …` receipt and its permission-mode
@@ -955,10 +955,9 @@ answer to the run's start and to each resume, and in its report of each change
 that asks nothing reads `full-access`, in Plan too, and a combination none of the four is gives
 no mode. A run whose Codex ccd reconnects to after its own restart is resumed with the
 approval and sandbox Codex last named for it, so the same Codex keeps Full Access; a run whose
-Codex is started again (relaunched) comes back in Read Only or Plan when it was in one of them,
-and is given Default's otherwise, as its start was: a run never gains permissions by restarting,
-beyond the settings Codex last reported, and a new Codex is never given Full Access (the
-owner's decisions 233 and 253). A resume does not carry Plan, so every resume of a run in Plan,
+Codex is started again (relaunched) is resumed with the approval and sandbox Codex last named
+for it, Full Access included: a run never gains permissions by restarting, beyond the settings
+the person chose for it. A resume does not carry Plan, so every resume of a run in Plan,
 a relaunch's, a reconnect's and the follow-up after a turn that ran across a reconnect, sets Plan
 again before the run takes a message; when
 Codex does not take it, a relaunch sends nothing and the person is told, and a reconnected run
@@ -975,19 +974,20 @@ Plan or Read Only made while a turn ran was reported and filed within 4 ms of th
 An Antigravity run takes the same `set_model` and `set_mode`, with agy's own settings. Its
 `menus` are agy's model families (its `model` option: Gemini 4 Neon, Gemini 3.8 Flash and the
 rest), each with the efforts agy runs it at (the last part of agy's own model ids for it,
-`gemini-4-neon-high`), and agy's four modes, "Default", "Accept edits", "Auto" and "Plan", none
-marked `confirm`: none lets agy work without asking (Auto still asks before an irreversible
-action). The host reads them from agy's answer to the session's opening and hands them to ccd on
+`gemini-4-neon-high`), and agy's four modes, "Default", "Accept edits", "Auto" and "Plan", Auto
+alone marked `confirm`: it approves edits and safe commands on its own and still asks about what
+its review leaves open (a risky or irreversible action, a write outside the workspace). The host reads them from agy's answer to the session's opening and hands them to ccd on
 the start's outcome; the start box lists the same families, from a session ccd opens with no
 prompt and closes at once (agy lists it in no history, `session/list`; its conversation file
 and brain folder are removed from the account's folder once agy has ended), kept while agy is
 signed in, and an agy
 that answers "Authentication required" is listed as not signed in. A model goes to agy as
 `session/set_config_option` (`model`), an effort as its `thought_level`, a mode as
-`session/set_mode`, answered `applied`, or `refused` with agy's words. The run's model, effort
+`session/set_mode`, answered `applied` (`next_turn` for a mode or an effort set while a turn runs, since
+agy keeps the running turn's old mode), or `refused` with agy's words. The run's model, effort
 and mode are what agy names: its answer to the session's opening and each
 `config_option_update` and `current_mode_update`, filed as `acp_settings`. A relaunch resumes
-the session with the effort and mode the run ended with, agy's own modes included.
+the session with the effort and mode the run ended with, agy's own modes included, whether or not the mode asks nothing.
 When claude asks permission for a tool call, its host holds the request and ccd shows it as
 a card the apps answer: allow, deny, or deny with a reason, and, when claude's request
 suggests an allow rule for the call, "Allow for this session" (`allow_for_session`, minor 36;
@@ -1254,6 +1254,13 @@ Linux); disk is in bytes for the volume holding the daemon user's home folder,
 used being its size less what that user can still write. A value that cannot be
 read is omitted. The sample is answered off the connection's loop, so nothing
 else on it waits for the half second.
+`>= 88` lets a start pick the permission mode the agent starts in: `start_session`'s `permission_mode` is one of the
+modes the agent offers (Claude Code's four, Codex's four, or an ACP agent's own), given to Claude Code as
+`--permission-mode`, to Codex as a setting made on its new thread before its first message and to an ACP agent as its
+own mode call after the handshake. A mode marked `confirm` in a run's menus is refused, nothing started, unless
+`mode_confirmed` is true, as `set_mode`'s `confirmed` is; a mode Claude Code or Codex does not list is refused; an ACP
+agent's mode cannot be listed before it runs, so one it refuses fails the start. Absent, the agent starts as before,
+and a daemon below 88 ignores both fields.
 `>= 86` lets a start pick the effort the agent starts at: each of an agent's `models` (below) also carries
 `efforts`, the levels it takes in the agent's own order (Claude Code's `supportedEffortLevels`, Codex's
 `supportedReasoningEfforts`; none for an ACP agent, which lists none at a list), and Codex's own `default_effort`;
