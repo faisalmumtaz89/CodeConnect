@@ -2485,9 +2485,9 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
             }
         }
     }
-    let from_next_turn = parts.iter().any(|(_, effort, mode)| {
-        effort.is_some() || mode.is_some() && acp_provider.is_some()
-    });
+    let from_next_turn = parts
+        .iter()
+        .any(|(_, effort, mode)| effort.is_some() || mode.is_some() && acp_provider.is_some());
     let mut model_changed = false;
     for (model, effort, mode) in parts {
         let is_model = model.is_some();
