@@ -917,8 +917,8 @@ the same process; a relaunch of a run names the mode the run was in, Bypass perm
 line of its own, the model before the effort, and the host makes the SDK's own call for it
 (`setModel`, `applyFlagSettings`, `setPermissionMode`), one line at a time. The answer is
 `applied` `now`, as claude takes a model from its next request, the running turn's
-next step included, and an effort or a mode set while a turn runs `next_turn`, as nothing yet
-shows that claude applies either to the running turn (a model and an effort in one change,
+next step included, as it takes a mode (measured, 3 of 3: the rest of the turn ran under the new mode), and an effort set while a turn runs `next_turn`, as nothing yet
+shows that claude applies it to the running turn (a model and an effort in one change,
 which no app sends, is answered by its effort); `refused` with
 claude's reason, saying so when the model was changed and the effort was not; or
 `indeterminate` when no answer came within 10 s or the run's link ended first. The model and
