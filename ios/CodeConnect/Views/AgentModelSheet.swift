@@ -19,7 +19,8 @@ struct EffortSetting {
 /// force, and what choosing one does. A mode that lets the agent work without asking is drawn in red.
 struct PermissionSetting {
     let modes: [MenuMode]
-    /// The value of the mode in force; nil while none is stated, which reads Default: the agent's own.
+    /// The value of the mode chosen or stated; nil while none is, when the agent runs in the first of its `modes`: its
+    /// own starting mode, the asking default (`RunSettings.standingMode`), which the row then names and checks.
     let selected: String?
     let choose: (MenuMode) -> Void
     /// A run that plans while its mode reads another (`HostedSettings.planMark`): "Plan" is marked beside the mode.
@@ -299,14 +300,14 @@ struct AgentModelSheet: View {
     }
 
     private func permissionRow(_ setting: PermissionSetting) -> some View {
-        let current = setting.modes.first { $0.value == setting.selected }
-        let shown = current?.label ?? "Default"
+        let current = setting.modes.first { $0.value == setting.selected } ?? setting.modes.first
+        let shown = current?.label ?? ""
         return Menu {
             ForEach(setting.modes, id: \.value) { mode in
                 Button(role: mode.confirm ? .destructive : nil) {
-                    if mode.value != setting.selected { setting.choose(mode) }
+                    if mode.value != current?.value { setting.choose(mode) }
                 } label: {
-                    if mode.value == setting.selected {
+                    if mode.value == current?.value {
                         Label(mode.label, systemImage: "checkmark")
                     } else {
                         Text(mode.label)

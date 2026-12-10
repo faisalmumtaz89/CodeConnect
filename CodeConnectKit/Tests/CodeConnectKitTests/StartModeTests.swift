@@ -55,6 +55,34 @@ final class StartModeTests: XCTestCase {
         XCTAssertEqual(ask(plan), ask(plan))
     }
 
+    /// What the screen shows is what the agent runs in: a start that chooses no mode names the agent's starting mode, the
+    /// first of its list, and one whose first mode asks first names none, as it is never sent unconfirmed.
+    func testAStartNamesTheModeItsScreenShowsEvenWhenNoneIsChosen() {
+        let service = Keychain.service
+        Keychain.service = nil
+        defer { Keychain.service = service }
+        let model = AppModel()
+        let ask = MenuMode(value: "default", label: "Ask before edits")
+        model.starter.receive(
+            projects: [],
+            agents: [
+                StartAgentStatus(agent: .claude, available: true, detail: nil, models: [], signedIn: true, modes: [ask, plan, bypass]),
+                StartAgentStatus(agent: .codex, available: true, detail: nil, models: [], signedIn: true, modes: [bypass, plan]),
+            ])
+        let context = StartContext(model: model)
+        let project = StartProject(
+            path: "/p", name: "p", lastUsed: Date(), lastAgent: nil, gitBranch: nil, exists: true)
+        func mode(_ minor: UInt32, _ agent: StartAgent, chosen: MenuMode? = nil) -> MenuMode? {
+            model.connection.simulateCapabilitiesForTesting(Capabilities(), minor: minor)
+            let id = context.start(project, agent: agent, mode: chosen, prompt: "go")
+            return model.starter.starts[id]?.mode
+        }
+        XCTAssertEqual(mode(88, .claude), ask, "none chosen: the agent's starting mode")
+        XCTAssertEqual(mode(88, .claude, chosen: plan), plan, "a chosen mode is the one named")
+        XCTAssertNil(mode(88, .codex), "a first mode that asks first is never named unconfirmed")
+        XCTAssertNil(mode(87, .claude), "a computer below minor 88 is unchanged")
+    }
+
     func testAStartKeepsTheModeItNamesWithItsConfirmation() {
         let starter = SessionStarter()
         let project = StartProject(

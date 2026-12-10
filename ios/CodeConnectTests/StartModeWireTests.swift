@@ -36,6 +36,30 @@ final class StartModeWireTests: XCTestCase {
             JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as? [String: Any])
     }
 
+    /// A start from the app's flow names the agent's starting mode when none is chosen, and needs no confirmation for it.
+    func testAStartThatChoosesNoModeSendsTheAgentsStartingMode() async throws {
+        let (model, wire) = try model()
+        model.starter.receive(
+            projects: [],
+            agents: [
+                StartAgentStatus(
+                    agent: .claude, available: true, detail: nil, models: [], signedIn: true,
+                    modes: [
+                        MenuMode(value: "default", label: "Ask before edits"), MenuMode(value: "plan", label: "Plan"),
+                        MenuMode(value: "bypassPermissions", label: "Bypass permissions", confirm: true),
+                    ])
+            ])
+        let project = StartProject(
+            path: "/p", name: "p", lastUsed: Date(), lastAgent: nil, gitBranch: nil, exists: true)
+        _ = StartContext(model: model).start(project, agent: .claude)
+        for _ in 0..<5 { await Task.yield() }
+        let message = try XCTUnwrap(wire.sent.first { if case .startSession = $0 { true } else { false } })
+        let sent = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as? [String: Any])
+        XCTAssertEqual(sent["permission_mode"] as? String, "default")
+        XCTAssertNil(sent["mode_confirmed"])
+    }
+
     func testAModeThatAsksFirstIsSentAndNeedsNoConfirmation() async throws {
         let sent = try await sentStart(MenuMode(value: "plan", label: "Plan"))
         XCTAssertEqual(sent["permission_mode"] as? String, "plan")

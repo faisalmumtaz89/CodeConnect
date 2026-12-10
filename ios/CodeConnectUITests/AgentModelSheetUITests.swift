@@ -50,6 +50,7 @@ final class AgentModelSheetUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10), "Ready's one row for both")
         XCTAssertTrue(row.label.contains("Claude Code"), row.label)
         XCTAssertTrue(row.label.contains("Opus 5.5"), row.label)
+        XCTAssertTrue(row.label.contains("Ask before edits"), "the mode it starts in, though none was chosen: \(row.label)")
         XCTAssertFalse(app.buttons["start-summary-Agent"].exists || app.buttons["start-summary-Model"].exists)
         tap(row)
         XCTAssertTrue(app.textFields["agent-model-search"].waitForExistence(timeout: 10), "the row opens the same sheet")
@@ -144,7 +145,7 @@ final class AgentModelSheetUITests: XCTestCase {
         let app = sheet()
         let permission = app.buttons["agent-model-permission"]
         XCTAssertTrue(permission.waitForExistence(timeout: 10), "the Permission row")
-        XCTAssertEqual(permission.value as? String, "Default", "none chosen")
+        XCTAssertEqual(permission.value as? String, "Ask before edits", "none chosen: the mode a start runs in")
         XCTAssertLessThan(app.buttons["agent-model-effort"].frame.minY, permission.frame.minY, "Permission under Effort")
         tap(permission)
         tap(app.buttons["agent-model-mode-plan"])
@@ -167,7 +168,7 @@ final class AgentModelSheetUITests: XCTestCase {
         tap(permission)
         tap(app.buttons["agent-model-mode-bypassPermissions"])
         tap(app.buttons["start.mode.cancel"])
-        XCTAssertEqual(permission.value as? String, "Default", "cancelled")
+        XCTAssertEqual(permission.value as? String, "Ask before edits", "cancelled")
         tap(permission)
         tap(app.buttons["agent-model-mode-bypassPermissions"])
         tap(app.buttons["start.mode.confirm"])
@@ -191,7 +192,7 @@ final class AgentModelSheetUITests: XCTestCase {
         XCTAssertFalse(summary.label.contains("Plan"), summary.label)
         tap(summary)
         XCTAssertTrue(app.buttons["agent-model-permission"].waitForExistence(timeout: 10), "Codex's own modes")
-        XCTAssertEqual(app.buttons["agent-model-permission"].value as? String, "Default")
+        XCTAssertEqual(app.buttons["agent-model-permission"].value as? String, "Default", "Codex's first mode, which it names so")
     }
 
     /// A computer below minor 88 would ignore the mode, so a start offers none.

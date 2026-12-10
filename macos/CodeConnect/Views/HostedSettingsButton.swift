@@ -105,21 +105,24 @@ struct HostedSettingsButton: View {
         }
     }
 
-    /// The run's mode as its fact names it, "Permission mode" when the fact names none of the listed modes.
+    /// The run's mode as its fact names it; when the fact names none of the listed modes, the first of the list, the
+    /// mode a run starts in.
     private var modeButton: some View {
-        let label = settings.selectedMode?.label ?? RunSettingWords.permissionMode
+        let label = inForce?.label ?? RunSettingWords.permissionMode
         let spoken = settings.planMark ? "\(label), \(RunSettingWords.planMark)" : label
         return control(
             .mode, id: "session.composer.modes", label: spoken, help: "\(RunSettingWords.permissionMode): \(spoken)"
         ) {
             HStack(spacing: Theme.size(5)) {
-                Text(label).foregroundStyle(settings.selectedMode?.confirm == true ? Theme.red : Theme.text)
+                Text(label).foregroundStyle(inForce?.confirm == true ? Theme.red : Theme.text)
                     .fadingLine()
                 if settings.planMark { PlanMarkTag() }
                 chevron
             }
         }
     }
+
+    private var inForce: MenuMode? { settings.selectedMode ?? settings.modes.first }
 
     private var moreButton: some View {
         control(
@@ -237,7 +240,7 @@ struct HostedSettingsButton: View {
     private var modeRows: some View {
         ForEach(Array(settings.modes.enumerated()), id: \.element.value) { index, mode in
             if mode.confirm, index > 0, !settings.modes[index - 1].confirm { divider }
-            row(index, mode.label, marked: mode == settings.selectedMode,
+            row(index, mode.label, marked: mode == inForce,
                 id: "session.composer.mode.\(mode.value)", asksFirst: mode.confirm) {
                 if mode.confirm {
                     confirmMode(mode)
