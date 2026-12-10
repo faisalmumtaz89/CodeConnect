@@ -49,7 +49,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     product_name: "Grok Build",
     binary_name: "grok",
     binary_aliases: &["grok"],
-    // Without the person's choice of Always approve, every tool approval flows through CodeConnect's card surface.
+    // Without the person's choice of Always Approve, every tool approval flows through CodeConnect's card surface.
     // Grok's own safe list runs read-only commands and `touch`/`mkdir` unasked; the plugin below, loaded for this
     // process only, asks before every shell command instead.
     // `--no-leader`: a shared leader process (the user's `[cli] use_leader`) ignores `--plugin-dir`.
@@ -122,7 +122,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     // Its own `--always-approve`, which approves every tool execution, in place of the asking plugin.
     no_asking: Some(NoAsking {
         mode: "always-approve",
-        label: "Always approve",
+        label: "Always Approve",
         acp_args: &["agent", "--no-leader", "--always-approve", "stdio"],
         env: &[],
         asking: None,

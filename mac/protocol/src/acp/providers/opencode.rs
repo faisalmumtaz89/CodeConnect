@@ -80,7 +80,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     // Its own `build` agent with every permission allowed, as OpenCode's rules say it.
     no_asking: Some(NoAsking {
         mode: "full-access",
-        label: "Full access",
+        label: "Full Access",
         acp_args: &["acp"],
         env: &[("OPENCODE_CONFIG_CONTENT", r#"{"permission":{"*":"allow"}}"#)],
         asking: None,

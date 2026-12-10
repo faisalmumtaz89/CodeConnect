@@ -77,7 +77,7 @@ pub const SPEC: AcpSpec = AcpSpec {
         label: "Yolo",
         acp_args: &["acp", "--approval-mode", "yolo"],
         env: &[],
-        asking: Some(("always-ask", "Always ask")),
+        asking: Some(("always-ask", "Always Ask")),
     }),
     withheld_commands: &[],
     compact_command: Some("/compact"),

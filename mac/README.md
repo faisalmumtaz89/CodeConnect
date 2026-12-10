@@ -990,8 +990,8 @@ and mode are what agy names: its answer to the session's opening and each
 the session with the effort and mode the run ended with, agy's own modes included, whether or not the mode asks nothing.
 OpenCode, Oh My Pi and Grok Build are launched asking (OpenCode's `permission` rules, Oh My Pi's `--approval-mode
 always-ask`, a Grok plugin that asks before each shell command), and each lists one more mode, after its own, that
-launches the agent its own no-asking way instead: OpenCode's "Full access" (`full-access`, every permission allowed),
-Oh My Pi's "Yolo" (`yolo`, its own approval mode) and Grok Build's "Always approve" (`always-approve`, its own flag). Each is
+launches the agent its own no-asking way instead: OpenCode's "Full Access" (`full-access`, every permission allowed),
+Oh My Pi's "Yolo" (`yolo`, its own approval mode) and Grok Build's "Always Approve" (`always-approve`, its own flag). Each is
 marked `confirm`, is chosen at a start and kept when the run is reopened (the relaunch's start names it again), and
 holds for as long as the process runs: a switch into it from another mode, or out of it, is refused by the host, and
 a live run's menu lists the modes it can be switched to, the no-asking one alone for a run in it. An ACP agent that

@@ -6426,12 +6426,12 @@ mod tests {
             [
                 ("build".into(), "build".into(), false),
                 ("plan".into(), "plan".into(), false),
-                ("full-access".into(), "Full access".into(), true),
+                ("full-access".into(), "Full Access".into(), true),
             ]
         );
         assert_eq!(
             offered(Grok, &own(&["default"])).last(),
-            Some(&("always-approve".into(), "Always approve".into(), true))
+            Some(&("always-approve".into(), "Always Approve".into(), true))
         );
         assert_eq!(
             offered(Omp, &own(&["default"])).last(),
@@ -6443,7 +6443,7 @@ mod tests {
         assert_eq!(
             offered(Omp, &[]),
             [
-                ("always-ask".into(), "Always ask".into(), false),
+                ("always-ask".into(), "Always Ask".into(), false),
                 ("yolo".into(), "Yolo".into(), true),
             ]
         );

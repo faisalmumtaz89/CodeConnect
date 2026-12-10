@@ -35,14 +35,6 @@ public enum ModeConfirmation {
                     .init(mark: "exclamationmark.triangle", words: "Still asks before risky or irreversible actions"),
                 ],
                 note: inThisRun, cancel: "Keep Asking", confirm: "Switch Mode")
-        case .opencode, .omp, .grok:
-            // Their no-asking mode is how the agent is launched, so it holds for the whole session: it is chosen at a
-            // start, and no mode switch undoes it.
-            return AskWords(
-                title: "Let \(agent.displayName) work without asking?",
-                items: [.init(mark: "apple.terminal", words: "May run commands or edit files without asking")],
-                note: "For this whole session. To be asked again, start another.", cancel: "Keep Asking",
-                confirm: "Switch Mode")
         case .claude, .acp, .unsupported:
             // Promise nothing about a sandbox: the mode only turns off the agent's permission prompts. "May … or":
             // some such modes stop asking only about edits (Qwen Code's Auto Edit, Hermes' session). The button
