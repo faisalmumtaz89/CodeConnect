@@ -159,6 +159,9 @@ final class RenderPass: XCTestCase {
     /// A start's Permission row, menu, confirmation and Ready's row, beside the session's.
     func testRendersTheStartModeAtLarge() throws { try render(at: .large, RenderCatalog.startMode) }
 
+    /// The no-asking modes of OpenCode, Oh My Pi and Grok Build, and the Plan mark of a Codex run in Full Access.
+    func testRendersThePermsAtLarge() throws { try render(at: .large, RenderCatalog.perms) }
+
     private static let onboarding = RenderCatalog.all.filter { $0.name == "onboarding" }
 
     func testRendersTheOnboardingAtLarge() throws { try render(at: .large, Self.onboarding) }

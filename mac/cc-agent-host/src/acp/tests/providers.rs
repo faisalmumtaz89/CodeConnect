@@ -281,7 +281,12 @@ async fn every_compiled_provider_passes_spawn_trust_and_live_turn_contract() {
         let wire = spec.wire_name;
         let expects_mcp = spec.capabilities.supports_mcp_bridge;
         let expects_elicit = spec.capabilities.advertise_elicitation_form;
-        let start_mode = spec.start_mode;
+        // A start mode that is the provider's asking launch is no mode of the agent's: the agent is asked for none.
+        let asking_launch = spec
+            .no_asking
+            .and_then(|no_asking| no_asking.asking)
+            .map(|(id, _)| id);
+        let start_mode = spec.start_mode.filter(|mode| Some(*mode) != asking_launch);
         let frames = run_scripted(
             spec,
             base_options(Trust::Trusted),

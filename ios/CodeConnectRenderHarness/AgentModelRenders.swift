@@ -192,6 +192,75 @@ extension RenderCatalog {
         },
     ]
 
+    /// The session run `session` of the picker fleet, with `-CC_PICKER_RUNGS YES` where `rungs`.
+    private static func permsArguments(session: String? = nil, rungs: Bool = false) -> [String] {
+        agentModelArguments() + (rungs ? ["-CC_PICKER_RUNGS", "YES"] : [])
+            + (session.map { ["-CC_DEEPLINK", "codeconnect://session/\($0)"] } ?? [])
+    }
+
+    /// The start's Agent and model step on `agent`, its Default row chosen, then its Permission menu.
+    private static func toPermissionMenu(_ app: XCUIApplication, _ driver: RenderDriver, _ agent: String) throws {
+        try toSheet(app, driver)
+        try press(app, driver, "agent-model-provider-\(agent)")
+        try press(app, driver, "agent-model-row-\(agent)-default")
+        try press(app, driver, "agent-model-permission")
+    }
+
+    private static func toSessionSheet(_ app: XCUIApplication, _ driver: RenderDriver) throws {
+        pastLoader()
+        try driver.requireExists(app.buttons["session.composer.settings"], "the reply box's model chip").tap()
+        try driver.requireExists(app.buttons["agent-model-permission"], "Permission")
+    }
+
+    /// The no-asking modes of OpenCode, Oh My Pi and Grok Build, and the Plan mark of a Codex run in Full Access.
+    static let perms: [RenderScenario] = [
+        RenderScenario(name: "perms-1-opencode-start-menu", purpose: "a start's Permission menu for OpenCode: build, plan and Full access in red", arguments: permsArguments()) {
+            app, driver in
+            try toPermissionMenu(app, driver, "opencode")
+            try driver.requireExists(app.buttons["agent-model-mode-full-access"], "OpenCode's no-asking mode")
+        },
+        RenderScenario(name: "perms-2-opencode-start-confirm", purpose: "choosing Full access at a start: the confirmation", arguments: permsArguments()) {
+            app, driver in
+            try toPermissionMenu(app, driver, "opencode")
+            try press(app, driver, "agent-model-mode-full-access")
+            try driver.requireExists(app.buttons["start.mode.confirm"], "the confirmation")
+        },
+        RenderScenario(name: "perms-3-omp-start-menu", purpose: "a start's Permission menu for Oh My Pi: Always ask and Yolo in red", arguments: permsArguments()) {
+            app, driver in
+            try toPermissionMenu(app, driver, "omp")
+            try driver.requireExists(app.buttons["agent-model-mode-yolo"], "Oh My Pi's no-asking mode")
+        },
+        RenderScenario(name: "perms-4-grok-start-menu", purpose: "a start's Permission menu for Grok Build: Default, Plan and Always approve in red", arguments: permsArguments()) {
+            app, driver in
+            try toPermissionMenu(app, driver, "grok")
+            try driver.requireExists(app.buttons["agent-model-mode-always-approve"], "Grok Build's no-asking mode")
+        },
+        RenderScenario(name: "perms-5-opencode-asking-session-menu", purpose: "an OpenCode run that asks: its menu lists build and plan, no Full access", arguments: permsArguments(session: "fx-4")) {
+            app, driver in
+            try toSessionSheet(app, driver)
+            try press(app, driver, "agent-model-permission")
+            try driver.requireExists(app.buttons["agent-model-mode-plan"], "a mode of the menu")
+        },
+        RenderScenario(name: "perms-6-opencode-rung-session-sheet", purpose: "an OpenCode run started in Full access: the Permission row reads Full access", arguments: permsArguments(session: "fx-4", rungs: true)) {
+            app, driver in
+            try toSessionSheet(app, driver)
+        },
+        RenderScenario(name: "perms-7-opencode-rung-session-menu", purpose: "that run's Permission menu: Full access alone", arguments: permsArguments(session: "fx-4", rungs: true)) {
+            app, driver in
+            try toSessionSheet(app, driver)
+            try press(app, driver, "agent-model-permission")
+            try driver.requireExists(app.buttons["agent-model-mode-full-access"], "the mode in force")
+        },
+        RenderScenario(name: "perms-8-codex-plan-mark-sheet", purpose: "a Codex run in Full Access put in Plan: the Permission row reads Full Access with a Plan mark", arguments: permsArguments(session: "fx-2", rungs: true)) {
+            app, driver in
+            try toSessionSheet(app, driver)
+        },
+        RenderScenario(name: "perms-9-codex-no-mark-sheet", purpose: "the same Codex run before Plan: Full Access alone", arguments: permsArguments(session: "fx-2")) {
+            app, driver in
+            try toSessionSheet(app, driver)
+        },
+    ]
+
     /// A start's Permission row and the session's, as the person meets them: the row, its menu, the confirmation a mode
     /// that works without asking asks first, and Ready's one row once a mode is chosen.
     static let startMode: [RenderScenario] = [

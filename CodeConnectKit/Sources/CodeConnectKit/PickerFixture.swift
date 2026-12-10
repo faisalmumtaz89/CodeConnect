@@ -240,7 +240,25 @@
         }
 
         /// Nine runs, one per agent; `fx-1`, the Claude Code run, is the one with a whole turn to read.
-        static let fleet: [Entry] = [
+        /// `-CC_PICKER_RUNGS YES`: the Codex run is in Full Access and has been put in Plan, and the OpenCode run is in its
+        /// no-asking mode.
+        private static var rungs: Bool { UserDefaults.standard.bool(forKey: "CC_PICKER_RUNGS") }
+
+        static var fleet: [Entry] {
+            let entries = baseFleet
+            guard rungs else { return entries }
+            return entries.map { entry in
+                switch entry.agent {
+                case .codex: Entry(id: entry.id, agent: entry.agent, project: entry.project, title: entry.title,
+                    branch: entry.branch, model: entry.model, effort: entry.effort, mode: "full-access")
+                case .opencode: Entry(id: entry.id, agent: entry.agent, project: entry.project, title: entry.title,
+                    branch: entry.branch, model: entry.model, effort: entry.effort, mode: "full-access")
+                default: entry
+                }
+            }
+        }
+
+        private static let baseFleet: [Entry] = [
             Entry(id: "fx-1", agent: .claude, project: "ios-app", title: "Untitled drafts crash the feature card",
                 branch: "fix/optional-feature-title", model: "opus", effort: "high", mode: "acceptEdits"),
             Entry(id: "fx-2", agent: .codex, project: "storefront-api", title: "Retry checkout on gateway 502s",
@@ -261,19 +279,36 @@
                 branch: nil, model: "anthropic/claude-opus-5-5", effort: "medium", mode: ""),
         ]
 
-        /// Each agent's permission modes as ccd sends them: Claude's and Codex's from the fixtures' recorded menus,
-        /// Antigravity's from its recorded run, the other ACP agents' from `fixtures/acp`; Oh My Pi offers none.
+        /// Each agent's permission modes as ccd sends them for a start: Claude's and Codex's from the fixtures' recorded
+        /// menus, Antigravity's from its recorded run, the other ACP agents' from `fixtures/acp`; OpenCode, Oh My Pi
+        /// and Grok Build end with their no-asking mode, and Oh My Pi, which lists none of its own, begins with its
+        /// asking one.
         static let modesJSON: [StartAgent: String] = [
             .claude: #"[{"value":"default","label":"Ask before edits"},{"value":"acceptEdits","label":"Accept edits"},{"value":"plan","label":"Plan"},{"value":"bypassPermissions","label":"Bypass permissions","confirm":true}]"#,
             .codex: #"[{"value":"auto","label":"Default"},{"value":"read-only","label":"Read Only"},{"value":"plan","label":"Plan"},{"value":"full-access","label":"Full Access","confirm":true}]"#,
             .antigravity: #"[{"value":"default","label":"Default"},{"value":"accept-edits","label":"Accept edits"},{"value":"auto","label":"Auto"},{"value":"plan","label":"Plan"}]"#,
-            .opencode: #"[{"value":"build","label":"build"},{"value":"plan","label":"plan"}]"#,
+            .opencode: #"[{"value":"build","label":"build"},{"value":"plan","label":"plan"},{"value":"full-access","label":"Full access","confirm":true}]"#,
             .hermes: #"[{"value":"ask","label":"Ask"},{"value":"workspace_session","label":"Workspace"},{"value":"session","label":"Session"}]"#,
-            .omp: "[]",
-            .grok: #"[{"value":"default","label":"Default"},{"value":"plan","label":"Plan"}]"#,
+            .omp: #"[{"value":"always-ask","label":"Always ask"},{"value":"yolo","label":"Yolo","confirm":true}]"#,
+            .grok: #"[{"value":"default","label":"Default"},{"value":"plan","label":"Plan"},{"value":"always-approve","label":"Always approve","confirm":true}]"#,
             .copilot: #"[{"value":"ask","label":"Ask"},{"value":"plan","label":"Plan"}]"#,
             .qwenCode: #"[{"value":"default","label":"Default"},{"value":"auto-edit","label":"Auto Edit"},{"value":"auto","label":"Auto"},{"value":"yolo","label":"Yolo"}]"#,
         ]
+
+        /// The no-asking mode of each agent that has one: a launch, so a live run is in it or out of it for as long as
+        /// it runs.
+        private static let noAskingMode: [StartAgent: String] = [.opencode: "full-access", .omp: "yolo", .grok: "always-approve"]
+
+        /// The modes a live run's menu lists, as ccd sends them: a run in its agent's no-asking mode lists it alone, any
+        /// other run lists the rest.
+        private static func liveModesJSON(_ entry: Entry) -> String {
+            let all = modesJSON[entry.agent] ?? "[]"
+            guard let rung = noAskingMode[entry.agent],
+                let modes = (try? JSONDecoder().decode(JSONValue.self, from: Data(all.utf8)))?.arrayValue
+            else { return all }
+            let inIt = entry.mode == rung
+            return JSONValue.array(modes.filter { ($0["value"]?.stringValue == rung) == inIt }).canonicalJSONString
+        }
 
         /// A started session's summary facts when its start named a mode: it runs in it, as the computer applies it, and
         /// offers its agent's modes. Empty for a start that names none.
@@ -301,7 +336,7 @@
         /// A run's summary, as ccd sends a live hosted run's: its facts at its first event, and its agent's menus.
         private static func sessionJSON(_ entry: Entry, events: [Filed], now: Date) -> String {
             let models = agentModels[entry.agent] ?? .array([])
-            let menus = "{\"models\":\(models.canonicalJSONString),\"modes\":\(modesJSON[entry.agent] ?? "[]"),"
+            let menus = "{\"models\":\(models.canonicalJSONString),\"modes\":\(liveModesJSON(entry)),"
                 + "\"selected_model\":\(Fixtures.quoted(entry.model))}"
             let first = events.first?.ago ?? 0
             let last = events.last?.ago ?? 0
@@ -560,8 +595,12 @@
                 (350, "turn_complete", "codex",
                  #"{"completed_at":1796000000,"duration_ms":70120,"error":null,"started_at":1795999930,"status":"completed"}"#,
                  turn),
-            ]
+            ] + (rungs ? [(340, "codex_settings", "codex", planReport, nil)] : [])
         }
+
+        /// Codex's report that the run, in Full Access, has been put in Plan: it keeps the sandbox it was entered with.
+        private static let planReport =
+            #"{"approval_policy":"never","collaboration_mode":"plan","effort":null,"model":"gpt-6-luna","sandbox":"dangerFullAccess"}"#
 
         /// The ACP runs: one finished turn each, as ccd files an ACP agent's: the prompt, the reply, the turn's end.
         private static func acpTurn(_ entry: Entry) -> [Line] {
