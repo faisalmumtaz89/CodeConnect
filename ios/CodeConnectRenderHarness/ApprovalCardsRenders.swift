@@ -20,5 +20,6 @@ extension RenderCatalog {
         approvals("YES", "short", "the chat's approvals, a short path in the dock"),
         approvals("LONG", "long", "the chat's approvals, a path of ninety characters in the dock"),
         approvals("TWO", "two", "the chat's approvals with a second request waiting behind the first"),
+        approvals("LONGCMD", "longcommand", "the chat's approvals, an answered call whose name is a long command line"),
     ]
 }

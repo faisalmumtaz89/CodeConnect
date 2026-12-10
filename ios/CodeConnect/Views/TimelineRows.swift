@@ -1136,7 +1136,8 @@ extension ApprovalRow {
                     .foregroundStyle(CC.text.tertiary)
                     .accessibilityHidden(true)
                 Text(record.text).ccType(CC.type.footnote).foregroundStyle(CC.text.secondary)
-                    .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
+                    .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: typeSize.isAccessibilitySize)
+                    .layoutPriority(1)
                 if !typeSize.isAccessibilitySize {
                     Text("·").ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary)
                 }

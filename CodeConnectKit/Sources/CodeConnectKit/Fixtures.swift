@@ -527,7 +527,7 @@ enum Fixtures {
         }
         #if DEBUG
             if variant == .deck, let approvals = UserDefaults.standard.string(forKey: "CC_FIXTURE_APPROVALS") {
-                messages += approvalsConversationJSON(now: now, longPath: approvals == "LONG", twoWaiting: approvals == "TWO").compactMap(decode)
+                messages += approvalsConversationJSON(now: now, longPath: approvals == "LONG", twoWaiting: approvals == "TWO", longCommand: approvals == "LONGCMD").compactMap(decode)
             }
         #endif
         if variant == .twoCommands, let resolved = decode("""
@@ -1458,8 +1458,11 @@ enum Fixtures {
     /// `fx-2`'s turn around the deck's own Write card (seq 3): the ask before it, the Write answered from a Mac, a
     /// command answered from a Mac, a read answered from an iPhone, then the Edit that holds the run: three answered
     /// approvals and a pending one in one chat (`-CC_FIXTURE_APPROVALS`, `LONG` for an Edit path of ninety characters,
-    /// `TWO` for a second waiting approval, a `git push`, behind the Edit).
-    private static func approvalsConversationJSON(now: Date, longPath: Bool, twoWaiting: Bool) -> [String] {
+    /// `TWO` for a second waiting approval, a `git push`, behind the Edit, `LONGCMD` for a command answered under a
+    /// tool name that is its own long command line, as Antigravity's cards are).
+    private static func approvalsConversationJSON(
+        now: Date, longPath: Bool, twoWaiting: Bool, longCommand: Bool
+    ) -> [String] {
         func event(_ seq: Int, _ ago: Double, _ kind: String, _ source: String, _ payload: String) -> String {
             "{\"type\":\"event\",\"event\":{\"seq\":\(seq),\"session_id\":\"fx-2\","
                 + "\"ts\":\"\(rfc3339(now.addingTimeInterval(-ago)))\",\"kind\":\"\(kind)\","
@@ -1476,7 +1479,8 @@ enum Fixtures {
             "{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\(quoted(text))}]}}"
         }
         let tests = Card(
-            sessionID: "fx-2", requestID: "toolu_fixture_tests", tool: "Bash",
+            sessionID: "fx-2", requestID: "toolu_fixture_tests",
+            tool: longCommand ? "touch cards3-allow-the-answered-call-is-this-whole-command-line" : "Bash",
             input: .object(["command": .string("swift test --filter RouterTests")]),
             riskClass: "low", matchedPattern: nil, ageSeconds: 130)
         let read = Card(
