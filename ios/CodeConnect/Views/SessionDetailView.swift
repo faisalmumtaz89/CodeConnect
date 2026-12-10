@@ -1076,7 +1076,7 @@ struct SessionDetailView: View {
                     // The box writes into the run's drafts, so it is drawn while the screen lists the run, as on
                     // the Mac.
                     if let drafts = model.drafts(for: key) {
-                        SessionComposeBar(
+                        let bar = SessionComposeBar(
                             key: key,
                             text: Bindable(drafts).reply,
                             result: composeResult,
@@ -1088,6 +1088,11 @@ struct SessionDetailView: View {
                             onSettings: { showHostedSettingsSheet = true },
                             onUsage: { showUsageSheet = true },
                             focused: $composerFocused)
+                        #if DEBUG
+                            ApprovalDockSlot(key: key, agent: summary?.agent, onReview: { openApproval = $0 }) { bar }
+                        #else
+                            bar
+                        #endif
                     }
                 }
             }
