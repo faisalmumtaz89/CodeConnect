@@ -113,6 +113,17 @@ final class AgentModelSheetUITests: XCTestCase {
         XCTAssertFalse(summary.label.contains("High"), summary.label)
     }
 
+    func testTheAgentsNameFindsItsModels() {
+        let app = sheet()
+        let field = app.textFields["agent-model-search"]
+        field.tap()
+        field.typeText("codex")
+        let codex = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'agent-model-row-codex-'")).firstMatch
+        XCTAssertTrue(codex.waitForExistence(timeout: 10), "Codex's models, found by the agent's name")
+        let claude = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'agent-model-row-claude-'")).firstMatch
+        XCTAssertTrue(claude.waitForNonExistence(timeout: 5), "Claude Code's models, which do not match")
+    }
+
     func testASignedOutAgentHasARowToAddAnAccountAtTheListsEnd() {
         let app = sheet()
         let add = element(app, "agent-model-add-account")
