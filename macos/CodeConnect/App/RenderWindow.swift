@@ -78,6 +78,14 @@
         static var pickerProvider: StartAgent? {
             UserDefaults.standard.string(forKey: "CC_PICKER_PROVIDER").flatMap(StartAgent.init(rawValue:))
         }
+        /// `-CC_APPROVAL_OPTION 1|2|3`: an approval draws as that option of the approval-card prototype: 1 is a bordered
+        /// card with its command clamped to three lines and its answers in it, an answered one a quiet line "You
+        /// allowed Bash"; 2 is a one-line bar above the reply box, an answered one a tighter line; 3 keeps today's card
+        /// and sets only the answered line as the iPhone's. Without it, today's.
+        static var approvalOption: Int? {
+            let option = UserDefaults.standard.integer(forKey: "CC_APPROVAL_OPTION")
+            return (1...3).contains(option) ? option : nil
+        }
         /// `-CC_COMPUTER_PICKER YES`: Start an agent opens with its Computer picker open (two computers: `-CC_FIXTURE_SECOND_MACHINE`).
         static var opensComputerPicker: Bool { UserDefaults.standard.bool(forKey: "CC_COMPUTER_PICKER") }
         /// `-CC_BRANCH_MENU YES`: the start form's Branch menu open.
