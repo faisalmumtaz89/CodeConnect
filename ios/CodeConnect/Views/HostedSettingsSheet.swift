@@ -114,7 +114,7 @@ struct HostedSettingsSheet: View {
                 choices: choices,
                 chosen: choices.first { $0.agent == home && $0.model == live.selectedModel?.value },
                 effort: EffortSetting(
-                    levels: live.efforts, marked: live.markedEffort,
+                    levels: live.efforts, marked: live.markedEffort, defaultLabel: live.defaultEffortLabel,
                     chooseDefault: live.canChooseDefault(agent: home, computerResets: startHere.resetsRunEffort)
                         ? { setEffort(EffortScale.defaultLevel) } : nil,
                     choose: { setEffort($0.value) }),

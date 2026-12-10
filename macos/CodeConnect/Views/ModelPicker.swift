@@ -77,6 +77,7 @@ struct ModelButton: View {
             if let pick, context.takesStartEffort {
                 EffortPills(
                     levels: pick.efforts.map(EffortChoice.init), marked: pick.listed(effort),
+                    defaultLabel: pick.defaultEffortLabel,
                     chooseDefault: {
                         chooseEffort(nil)
                         open = false

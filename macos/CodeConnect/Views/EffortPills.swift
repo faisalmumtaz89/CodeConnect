@@ -11,6 +11,8 @@ struct EffortPills: View {
     let levels: [EffortChoice]
     /// The level drawn chosen; nil while the effort is the agent's own default, which Default stands for.
     let marked: String?
+    /// The words of the Default pill: it names the level the model starts at where its agent names one.
+    let defaultLabel: String
     /// Choosing Default, or nil where it cannot be chosen: a running agent whose menu has no level for it.
     let chooseDefault: (() -> Void)?
     let firstRow: Int
@@ -34,7 +36,7 @@ struct EffortPills: View {
             MenuHeader(text: "Effort")
             EffortFlow(spacing: Theme.size(5)) {
                 EffortPill(
-                    text: "Default", chosen: marked == nil, row: firstRow, id: "effort.level.default",
+                    text: defaultLabel, chosen: marked == nil, row: firstRow, id: "effort.level.default",
                     offered: marked != nil && chooseDefault != nil, choose: { chooseDefault?() })
                 Rectangle().fill(Theme.hairline).frame(width: 1, height: Theme.size(16))
                 ForEach(Array(scale.steps.enumerated()), id: \.offset) { at, level in

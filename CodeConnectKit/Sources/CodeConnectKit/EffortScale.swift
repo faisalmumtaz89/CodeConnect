@@ -9,6 +9,13 @@ public struct EffortScale: Sendable, Hashable {
     /// The level an agent names its own default by, and what a run is sent to go back to it (`protocol::DEFAULT_EFFORT`).
     public static let defaultLevel = "default"
 
+    /// How an effort control words its Default, the same in both apps: "Default", and "Default · Medium" where the
+    /// model's wire names the level it runs at by default (`level`) and lists it (`listed`).
+    public static func defaultLabel(level: String?, listed: [String]) -> String {
+        guard let level, listed.contains(level) else { return "Default" }
+        return "Default · \(EffortConfirmation.label(for: level))"
+    }
+
     /// The strengths, weakest first.
     public let steps: [EffortChoice]
 

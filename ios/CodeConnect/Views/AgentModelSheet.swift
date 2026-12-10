@@ -8,6 +8,8 @@ struct EffortSetting {
     let levels: [EffortChoice]
     /// The level marked; nil while the effort is the agent's own default, which Default stands for.
     let marked: String?
+    /// The words of Default: it names the level the model starts at where its agent names one.
+    let defaultLabel: String
     /// Choosing Default, or nil where it cannot be chosen: a running agent whose computer has no way back to it.
     let chooseDefault: (() -> Void)?
     let choose: (EffortChoice) -> Void
@@ -243,15 +245,15 @@ struct AgentModelSheet<Above: View>: View {
     }
 
     private func effortMenu(_ scale: EffortScale) -> some View {
-        let shown = scale.steps.first { $0.value == effort.marked }?.label ?? "Default"
+        let shown = scale.steps.first { $0.value == effort.marked }?.label ?? effort.defaultLabel
         return Menu {
             Button {
                 if effort.marked != nil { effort.chooseDefault?() }
             } label: {
                 if effort.marked == nil {
-                    Label("Default", systemImage: "checkmark")
+                    Label(effort.defaultLabel, systemImage: "checkmark")
                 } else {
-                    Text("Default")
+                    Text(effort.defaultLabel)
                 }
             }
             .disabled(effort.chooseDefault == nil)

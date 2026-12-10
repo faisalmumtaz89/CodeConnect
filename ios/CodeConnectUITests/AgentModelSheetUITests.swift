@@ -124,6 +124,20 @@ final class AgentModelSheetUITests: XCTestCase {
         XCTAssertTrue(claude.waitForNonExistence(timeout: 5), "Claude Code's models, which do not match")
     }
 
+    /// Codex names the level its model starts at, so its Default does; Claude Code names none, so its Default is plain.
+    func testDefaultNamesTheLevelTheModelStartsAtWhereTheAgentNamesOne() {
+        let app = sheet()
+        XCTAssertEqual(app.buttons["agent-model-effort"].value as? String, "Default", "Claude Code names no level")
+        tap(app.buttons["agent-model-row-codex-gpt-6-luna"])
+        tap(app.buttons["start-place-main"])
+        tap(app.buttons["start-summary-Agent and model"])
+        let row = app.buttons["agent-model-effort"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertEqual(row.value as? String, "Default · Medium")
+        row.tap()
+        XCTAssertEqual(app.buttons["agent-model-level-default"].label, "Default · Medium")
+    }
+
     func testASignedOutAgentHasARowToAddAnAccountAtTheListsEnd() {
         let app = sheet()
         let add = element(app, "agent-model-add-account")

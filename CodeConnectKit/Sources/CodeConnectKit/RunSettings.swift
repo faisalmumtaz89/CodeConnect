@@ -196,6 +196,11 @@ public struct HostedSettings: Sendable, Hashable {
         return level
     }
 
+    /// The Default of the run's effort control, naming the level the model starts at when the agent names one.
+    public var defaultEffortLabel: String {
+        EffortScale.defaultLabel(level: selectedModel?.defaultEffort, listed: selectedModel?.efforts ?? [])
+    }
+
     /// Whether Default can be chosen for a run of `agent`: an agent that lists a `default` level takes it as any level,
     /// and a Claude Code or Codex run takes it as its way back to its own default from a computer that resets a run's
     /// effort (`computerResets`, minor 87).
