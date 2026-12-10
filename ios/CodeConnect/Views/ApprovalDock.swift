@@ -119,25 +119,46 @@ private struct ApprovalDock: View {
 }
 
 /// The call as the reply box's neighbours draw it: whole, wrapping after a slash so a file name is not split unless it
-/// is longer than the line. A call taller than `maxHeight` scrolls in that height; `measured` is its whole height.
+/// is longer than the line. A call taller than `maxHeight` shows as many whole lines as fit and its last line fades at
+/// its end; `measured` is the whole call's height.
 private struct DockCall: View {
     let text: String
     let maxHeight: CGFloat
     @Binding var measured: CGFloat
+    @State private var oneLine: CGFloat = 0
+    @State private var twoLines: CGFloat = 0
+
+    private var display: String { text.replacingOccurrences(of: "/", with: "/\u{200B}") }
+
+    /// The lines that fit `maxHeight`: one line is `oneLine` tall and each further line adds `twoLines - oneLine`.
+    private var lines: Int? {
+        guard oneLine > 0, twoLines > oneLine else { return nil }
+        return max(1, Int(((maxHeight - oneLine) / (twoLines - oneLine)).rounded(.down)) + 1)
+    }
+
+    private func call(_ text: String) -> some View {
+        Text(text)
+            .ccType(CC.type.monoSmall)
+            .foregroundStyle(CC.text.primary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
     var body: some View {
-        ScrollView {
-            Text(text.replacingOccurrences(of: "/", with: "/\u{200B}"))
-                .ccType(CC.type.monoSmall)
-                .foregroundStyle(CC.text.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured = $0 }
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(height: min(measured, maxHeight))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(text)
+        call(display)
+            .ccFade(lines: lines)
+            .background(alignment: .topLeading) {
+                // Unseen copies of the same type, measured: the whole call, one line, two lines.
+                ZStack(alignment: .topLeading) {
+                    call(display).onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured = $0 }
+                    call("0").onGeometryChange(for: CGFloat.self) { $0.size.height } action: { oneLine = $0 }
+                    call("0\n0").onGeometryChange(for: CGFloat.self) { $0.size.height } action: { twoLines = $0 }
+                }
+                .hidden()
+                .accessibilityHidden(true)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(text)
     }
 }
 
