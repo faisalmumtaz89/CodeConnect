@@ -202,6 +202,23 @@ impl Store {
         })
     }
 
+    /// The modes the newest hosted run of `agent` on this computer reported, as its start's outcome gave them
+    /// (`{value, label}`); empty when none has run.
+    pub(crate) fn observed_modes(&self, agent: &AgentKind) -> Result<Vec<serde_json::Value>> {
+        let modes: Option<String> = self
+            .read()
+            .query_row(
+                "SELECT json_extract(h.initialize,'$.modes')
+            FROM run_hosts h JOIN all_sessions s USING(session_uid)
+            WHERE s.agent=?1 AND json_array_length(h.initialize,'$.modes')>0
+            ORDER BY s.updated_at DESC LIMIT 1",
+                [agent.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(serde_json::from_str(modes.as_deref().unwrap_or("[]"))?)
+    }
+
     /// Keep the reset of the limiting window even if the next usage probe cannot answer.
     pub(crate) fn record_full_window(
         &self,

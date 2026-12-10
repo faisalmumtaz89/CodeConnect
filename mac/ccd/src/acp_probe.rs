@@ -311,6 +311,7 @@ pub(crate) async fn probe_availability(
         detail: Some(detail),
         models: Vec::new(),
         signed_in: None,
+        modes: Vec::new(),
     };
     let Some(path) = binary_path_in(spec, environment, configured, login_path, launcher) else {
         return unavailable(missing(&agent).1);

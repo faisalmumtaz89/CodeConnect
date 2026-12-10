@@ -1017,6 +1017,7 @@ async fn check_agents(
                         )),
                         models: Vec::new(),
                         signed_in: None,
+                        modes: Vec::new(),
                     };
                 }
                 let check = AgentCheck { daemon, agent, environment, login_path, launcher, discover };
@@ -1076,7 +1077,28 @@ impl AgentCheck<'_> {
                     .unwrap_or_default();
             }
         }
+        if offer.available {
+            offer.modes = self.modes();
+        }
         offer
+    }
+
+    /// The permission modes a start of the agent may name: Claude Code's and Codex's are their fixed menus, an ACP
+    /// agent's those its newest run on this computer reported, none while it has not run here.
+    fn modes(&self) -> Vec<protocol::event::MenuMode> {
+        match self.agent {
+            AgentKind::Claude => crate::claude_host::menus(&[]).modes,
+            AgentKind::Codex => crate::codex_host::menus(&[]).modes,
+            AgentKind::Acp(provider) => {
+                let reported = self
+                    .daemon
+                    .store
+                    .observed_modes(self.agent)
+                    .unwrap_or_default();
+                crate::claude_host::acp_menus(*provider, &[], &reported).modes
+            }
+            AgentKind::Unsupported(_) => Vec::new(),
+        }
     }
 
     /// The Start menu uses the same enabled rows as the chooser, in their placement order.
@@ -2305,6 +2327,7 @@ pub(crate) async fn agent_availability_in(
         detail: Some(detail),
         models: Vec::new(),
         signed_in: None,
+        modes: Vec::new(),
     };
     if account.is_none() {
         let binary = match agent {
@@ -2323,6 +2346,7 @@ pub(crate) async fn agent_availability_in(
             agent: agent.clone(),
             available: binary.is_some(),
             signed_in: Some(false),
+            modes: Vec::new(),
             detail: Some(if binary.is_some() {
                 "Add an account to start a session.".into()
             } else {
@@ -2456,6 +2480,7 @@ pub(crate) fn startable(
         detail: (signed_in == Some(false)).then(|| signed_out(agent, computer)),
         models,
         signed_in,
+        modes: Vec::new(),
     }
 }
 
@@ -7898,6 +7923,7 @@ esac"#;
             detail: None,
             models: claude.models.clone(),
             signed_in: claude.signed_in,
+            modes: Vec::new(),
         })
         .unwrap();
         assert_eq!(
@@ -8371,6 +8397,7 @@ esac"#;
                     .unwrap()
                     .models,
                 signed_in: Some(true),
+                modes: Vec::new(),
             }
         );
         assert_eq!(
@@ -9126,6 +9153,113 @@ esac"#;
         assert!(rig.claude_runs().is_empty());
     }
 
+    /// **A project list's agents carry the modes a start may name** (minor 88): Claude Code's and Codex's fixed
+    /// menus, each with its `confirm`, from an installed agent only.
+    #[tokio::test]
+    async fn an_installed_claude_or_codex_lists_its_modes_and_one_that_is_not_lists_none() {
+        async fn listed(rig: &Rig, agent: &AgentKind) -> AgentAvailability {
+            AgentCheck {
+                daemon: &rig.daemon,
+                agent,
+                environment: &rig.env,
+                login_path: None,
+                launcher: None,
+                discover: false,
+            }
+            .availability(None)
+            .await
+        }
+        let rig = recording("start-modes");
+        let claude = listed(&rig, &AgentKind::Claude).await;
+        assert!(claude.available);
+        assert_eq!(
+            claude
+                .modes
+                .iter()
+                .map(|mode| (mode.value.as_str(), mode.confirm))
+                .collect::<Vec<_>>(),
+            [
+                ("default", false),
+                ("acceptEdits", false),
+                ("plan", false),
+                ("bypassPermissions", true)
+            ]
+        );
+        let codex = listed(&rig, &AgentKind::Codex).await;
+        assert!(codex.available);
+        assert_eq!(
+            codex
+                .modes
+                .iter()
+                .map(|mode| (mode.value.as_str(), mode.confirm))
+                .collect::<Vec<_>>(),
+            [
+                ("auto", false),
+                ("read-only", false),
+                ("plan", false),
+                ("full-access", true)
+            ]
+        );
+        let missing = listed(&rig, &AgentKind::Acp(protocol::acp::AcpProvider::QwenCode)).await;
+        assert!(!missing.available);
+        assert!(missing.modes.is_empty());
+    }
+
+    /// **An ACP agent lists the modes its newest run on this computer reported**, each `confirm` unless the provider
+    /// calls it safe, and none while it has not run here.
+    #[tokio::test]
+    async fn an_acp_agent_lists_the_modes_its_newest_run_reported_and_none_before_one() {
+        let rig = Rig::new("acp-start-modes", ANSWERING);
+        let agent = AgentKind::ANTIGRAVITY;
+        let check = AgentCheck {
+            daemon: &rig.daemon,
+            agent: &agent,
+            environment: &rig.env,
+            login_path: None,
+            launcher: None,
+            discover: false,
+        };
+        assert!(check.modes().is_empty(), "no run here yet");
+        for (uid, updated, modes) in [
+            (
+                "01M97DWZCZGXV8SZEW3CV2P1B1",
+                "2026-12-01T00:00:00Z",
+                r#"[{"value":"old","label":"Old"}]"#,
+            ),
+            (
+                "01M97DWZCZGXV8SZEW3CV2P1B2",
+                "2026-12-02T00:00:00Z",
+                r#"[{"value":"default","label":"Default"},{"value":"auto","label":"Auto"},{"value":"plan","label":"Plan"}]"#,
+            ),
+        ] {
+            let conn = rig.daemon.store.write();
+            conn.execute(
+                "INSERT INTO codex_sessions(session_uid, session_id, cwd, lifecycle, created_at, updated_at, agent)
+                 VALUES (?1, ?1, '/', 'live', ?2, ?2, ?3)",
+                (uid, updated, agent.as_str()),
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO run_hosts(session_uid, request_id, initialize)
+                 VALUES (?1, ?1, json_object('modes', json(?2)))",
+                (uid, modes),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            check
+                .modes()
+                .iter()
+                .map(|mode| (mode.value.as_str(), mode.label.as_str(), mode.confirm))
+                .collect::<Vec<_>>(),
+            [
+                ("default", "Default", false),
+                ("auto", "Auto", true),
+                ("plan", "Plan", false)
+            ]
+        );
+    }
+
     /// **What the user's shell start-up prints with no newline at its end does not
     /// reach the probe**: iTerm2's shell integration prints its escape codes so in
     /// every interactive shell. The PATH, the version and the sign-in are read as
@@ -9312,6 +9446,7 @@ esac"#;
             detail: None,
             models: codex_offer.models,
             signed_in: codex_offer.signed_in,
+            modes: Vec::new(),
         };
         serde_json::json!({
             "projects": serde_json::to_value(ServerMessage::Projects {
@@ -9451,6 +9586,7 @@ esac"#;
             detail: None,
             models: Vec::new(),
             signed_in: None,
+            modes: Vec::new(),
         };
         // Core 3 are always kept even when uninstalled.
         assert!(include_in_projects(

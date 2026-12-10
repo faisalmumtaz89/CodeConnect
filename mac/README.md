@@ -1255,12 +1255,14 @@ used being its size less what that user can still write. A value that cannot be
 read is omitted. The sample is answered off the connection's loop, so nothing
 else on it waits for the half second.
 `>= 88` lets a start pick the permission mode the agent starts in: `start_session`'s `permission_mode` is one of the
-modes the agent offers (Claude Code's four, Codex's four, or an ACP agent's own), given to Claude Code as
+`modes` the agent's entry in the project list's `agents` lists, each `{value, label, confirm}` and the agent's default
+first (Claude Code's four, Codex's four, or an ACP agent's own), given to Claude Code as
 `--permission-mode`, to Codex as a setting made on its new thread before its first message and to an ACP agent as its
 own mode call after the handshake. A mode marked `confirm` in a run's menus is refused, nothing started, unless
-`mode_confirmed` is true, as `set_mode`'s `confirmed` is; a mode Claude Code or Codex does not list is refused; an ACP
-agent's mode cannot be listed before it runs, so one it refuses fails the start. Absent, the agent starts as before,
-and a daemon below 88 ignores both fields.
+`mode_confirmed` is true, as `set_mode`'s `confirmed` is; a mode Claude Code or Codex does not list is refused. An ACP
+agent's `modes` are those its newest run on this computer reported, so an agent that has not run here lists none,
+and a mode it then refuses fails the start. Absent, the agent starts as before, and a daemon below 88 ignores both
+fields.
 `>= 86` lets a start pick the effort the agent starts at: each of an agent's `models` (below) also carries
 `efforts`, the levels it takes in the agent's own order (Claude Code's `supportedEffortLevels`, Codex's
 `supportedReasoningEfforts`; none for an ACP agent, which lists none at a list), and Codex's own `default_effort`;

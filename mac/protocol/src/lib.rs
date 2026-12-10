@@ -1108,7 +1108,8 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     87 refuses it as an effort the run does not offer.
 ///   * `88` — A start's permission mode: [`ws::ClientMessage::StartSession`] `permission_mode`, one of the modes the
 ///     agent offers, which the agent starts in, with `mode_confirmed` for a mode that works without asking, as
-///     `set_mode`'s `confirmed`. A daemon below 88 ignores both and the agent starts in its own default. A mode set
+///     `set_mode`'s `confirmed`. Each agent of a project list's `agents` carries the `modes` a start may name, with
+///     their `confirm`. A daemon below 88 ignores both and the agent starts in its own default. A mode set
 ///     while a turn runs is answered `next_turn` for every agent, not only Codex, and a relaunched run goes on in
 ///     the mode it was in, whether or not that mode asks nothing.
 pub const PROTOCOL_MINOR: u32 = 88;

@@ -7217,6 +7217,7 @@ mod tests {
                     detail: None,
                     models: Vec::new(),
                     signed_in: None,
+                    modes: Vec::new(),
                 },
                 AgentAvailability {
                     agent: AgentKind::Codex,
@@ -7224,6 +7225,7 @@ mod tests {
                     detail: Some("could not find the codex binary: install Codex".into()),
                     models: Vec::new(),
                     signed_in: None,
+                    modes: Vec::new(),
                 },
             ],
         );

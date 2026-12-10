@@ -579,7 +579,7 @@ pub enum ClientMessage {
     /// first message. Absent, the agent's own default. A daemon below 86 ignores it and lists no
     /// `efforts`, so a client sends it only to one at 86 or above.
     ///
-    /// `permission_mode` (minor 88) is one of the modes the agent offers, which it starts in: Claude Code as
+    /// `permission_mode` (minor 88) is one of the `modes` the agent's [`AgentAvailability`] lists, which it starts in: Claude Code as
     /// `--permission-mode`, Codex as a setting made on its new thread before the first message, an ACP agent as its
     /// own mode call after the handshake. A mode that works without asking (the `confirm` of a run's modes) is
     /// refused, nothing started, unless `mode_confirmed` says the person confirmed it, as `set_mode`'s `confirmed`
@@ -1287,6 +1287,12 @@ pub struct AgentAvailability {
     /// a sign-in itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signed_in: Option<bool>,
+    /// The permission modes a [`ClientMessage::StartSession`]'s `permission_mode` may name (minor 88), in the agent's
+    /// own words and its default first, each with the `confirm` of a run's modes. Claude Code's and Codex's are their
+    /// fixed menus; an ACP agent's are those its newest run on this computer reported, so an agent that has not run
+    /// here yet lists none. Empty when none are known, and from a daemon below 88.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modes: Vec<crate::event::MenuMode>,
 }
 
 /// One model an agent can be started with (minor 33), as the agent names it.
@@ -3439,7 +3445,7 @@ mod tests {
         assert_eq!(
             crate::PROTOCOL_MINOR,
             88,
-            "a start's permission mode (`permission_mode` on `start_session`) is minor 88"
+            "a start's permission mode (`permission_mode` on `start_session`, and the `modes` an agent's availability lists) is minor 88"
         );
     }
 
@@ -4925,6 +4931,7 @@ mod tests {
                         detail: None,
                         models: Vec::new(),
                         signed_in: None,
+                        modes: Vec::new(),
                     },
                     AgentAvailability {
                         agent: crate::agent::AgentKind::Codex,
@@ -4932,6 +4939,7 @@ mod tests {
                         detail: Some("codex is not installed".into()),
                         models: Vec::new(),
                         signed_in: None,
+                        modes: Vec::new(),
                     },
                 ],
             },
@@ -5034,14 +5042,40 @@ mod tests {
                     },
                 ],
                 signed_in: Some(false),
+                modes: vec![
+                    crate::event::MenuMode {
+                        value: "auto".into(),
+                        label: "Default".into(),
+                        confirm: false,
+                    },
+                    crate::event::MenuMode {
+                        value: "full-access".into(),
+                        label: "Full Access".into(),
+                        confirm: true,
+                    },
+                ],
             },
             serde_json::json!({"agent": "codex", "available": true,
                 "models": [
                     {"value": "gpt-6.1-sol", "label": "GPT-6.1-Sol",
                      "detail": "Latest workhorse model for coding and everyday work."},
                     {"value": "local", "label": "Local"}],
-                "signed_in": false}),
+                "signed_in": false,
+                "modes": [
+                    {"value": "auto", "label": "Default"},
+                    {"value": "full-access", "label": "Full Access", "confirm": true}]}),
         );
+    }
+
+    /// An agent that lists no modes (minor 88: none known yet, or a daemon below 88) sends no `modes`, and an entry
+    /// without it reads as listing none.
+    #[test]
+    fn an_agent_without_modes_sends_none_and_reads_as_listing_none() {
+        let none: AgentAvailability =
+            serde_json::from_value(serde_json::json!({"agent": "claude", "available": true}))
+                .unwrap();
+        assert!(none.modes.is_empty());
+        assert!(serde_json::to_value(&none).unwrap().get("modes").is_none());
     }
 
     /// A minor-27 ack has no `start_session`, so a client reading it offers no
