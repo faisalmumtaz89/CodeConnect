@@ -35,17 +35,15 @@ final class StartModeTests: XCTestCase {
         XCTAssertEqual(context.modes(.codex), [], "an agent the computer lists no modes for")
     }
 
-    func testAnotherAgentsModelStartsInItsOwnModeSoItClearsTheMode() {
+    func testAModeIsItsAgentsAndSurvivesTheChoiceOfAnotherModelOfIt() {
         let draft = StartDraft()
-        let opus = StartModelChoice(agent: .claude, model: "opus", label: "Opus", detail: nil)
         let sonnet = StartModelChoice(agent: .claude, model: "sonnet", label: "Sonnet", detail: nil)
         let codex = StartModelChoice(agent: .codex, model: nil, label: "Default", detail: nil)
-        draft.edit(on: "mac") { $0.model = opus }
-        draft.edit(on: "mac") { $0.mode = plan }
+        draft.edit(on: "mac") { $0.mode = ChosenMode(plan, for: .claude) }
         draft.edit(on: "mac") { $0.model = sonnet }
-        XCTAssertEqual(draft.choices(on: "mac").mode, plan, "another model of the same agent keeps it")
+        XCTAssertEqual(draft.choices(on: "mac").mode?.for(.claude), plan, "a model of the same agent keeps it")
         draft.edit(on: "mac") { $0.model = codex }
-        XCTAssertNil(draft.choices(on: "mac").mode)
+        XCTAssertNil(draft.choices(on: "mac").mode?.for(.codex), "Codex has its own mode, though it lists a Plan too")
     }
 
     func testAModeChangeIsADifferentAskSoAWithdrawnStartIsNotResentWithTheOldOne() {

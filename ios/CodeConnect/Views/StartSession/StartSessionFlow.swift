@@ -60,7 +60,7 @@ struct StartStepsSheet: View {
     /// The effort chosen on the Agent and model step, one of the model's `efforts`; nil starts at the model's own.
     @State private var effort: String?
     /// The permission mode chosen on the Agent and model step, one of the agent's `modes`; nil starts in the agent's own.
-    @State private var mode: MenuMode?
+    @State private var chosenMode: ChosenMode?
     /// A mode the list marks `confirm`, tapped and awaiting the person's confirmation before it is chosen.
     @State private var confirmingMode: MenuMode?
     @State private var place = StartPlace.folder
@@ -101,7 +101,7 @@ struct StartStepsSheet: View {
         _agent = State(initialValue: seed.agent)
         _modelValue = State(initialValue: seed.model)
         _effort = State(initialValue: seed.effort)
-        _mode = State(initialValue: seed.mode)
+        _chosenMode = State(initialValue: seed.mode.map { ChosenMode($0, for: seed.agent) })
         _place = State(initialValue: seed.place)
         _trustPath = State(initialValue: seed.trustPath)
         let isRepo = seed.context.git(seed.project.path).map { $0 != nil } ?? seed.context.branchAhead(seed.project)
@@ -486,7 +486,9 @@ struct StartStepsSheet: View {
                     title: words.title, message: words.message,
                     answers: [
                         .init(title: words.cancel, kind: .cancel, id: "start.mode.cancel"),
-                        .init(title: words.confirm, kind: .destructive, id: "start.mode.confirm") { self.mode = mode },
+                        .init(title: words.confirm, kind: .destructive, id: "start.mode.confirm") {
+                            chosenMode = ChosenMode(mode, for: current?.agent ?? .claude)
+                        },
                     ])
             }
         }
@@ -520,18 +522,21 @@ struct StartStepsSheet: View {
         return PermissionSetting(
             modes: modes, selected: mode(of: current.agent)?.value,
             choose: { chosen in
-                if chosen.confirm { confirmingMode = chosen } else { mode = chosen }
+                if chosen.confirm {
+                    confirmingMode = chosen
+                } else {
+                    chosenMode = ChosenMode(chosen, for: current.agent)
+                }
             })
     }
 
-    /// The mode chosen while the agent still lists it: a mode chosen for another agent is none for this one.
+    /// The mode chosen for `agent` while it still lists it: a mode chosen for another agent is none for this one.
     private func mode(of agent: StartAgent) -> MenuMode? {
-        mode.flatMap { chosen in context.modes(agent).contains(chosen) ? chosen : nil }
+        chosenMode?.for(agent).flatMap { chosen in context.modes(agent).contains(chosen) ? chosen : nil }
     }
 
     private func chooseModel(_ choice: StartModelChoice) {
         if choice != modelInForce { effort = nil }
-        if choice.agent != modelInForce?.agent { mode = nil }
         modelValue = choice.model
         agent = choice.agent
         if computer?.accountBook?.accounts(for: choice.agent).isEmpty == true {
@@ -547,7 +552,6 @@ struct StartStepsSheet: View {
         if agent != added {
             modelValue = nil
             effort = nil
-            mode = nil
         }
         agent = added
         signInTarget = SignInTarget(agent: added, row: nil)

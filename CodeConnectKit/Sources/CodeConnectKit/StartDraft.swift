@@ -1,6 +1,21 @@
 import Foundation
 import Observation
 
+/// A permission mode chosen from one agent's list: it is that agent's mode, and none of any other agent's, whatever the
+/// other's list holds.
+public struct ChosenMode: Hashable, Sendable {
+    public let mode: MenuMode
+    public let agent: StartAgent
+
+    public init(_ mode: MenuMode, for agent: StartAgent) {
+        self.mode = mode
+        self.agent = agent
+    }
+
+    /// The mode while `other` is the agent it was chosen for.
+    public func `for`(_ other: StartAgent) -> MenuMode? { other == agent ? mode : nil }
+}
+
 /// **One window's start of an agent**, held above the form that draws it: what is chosen on each computer, the first
 /// message, and the start sent with what it asked. The form owns none of it, so leaving for a run and coming back, a
 /// window closed and opened again, a computer switched and switched back, or a link dropped and returned all show the
@@ -16,19 +31,15 @@ public final class StartDraft {
     /// What is chosen on one computer.
     public struct Choices: Hashable, Sendable {
         public var folderPath: String?
-        /// A model other than the one held starts at its own default effort, so a new model clears the effort; one of
-        /// another agent starts in that agent's own mode, so it clears the mode.
+        /// A model other than the one held starts at its own default effort, so a new model clears the effort.
         public var model: StartModelChoice? {
-            didSet {
-                if model != oldValue { effort = nil }
-                if model?.agent != oldValue?.agent { mode = nil }
-            }
+            didSet { if model != oldValue { effort = nil } }
         }
         /// The effort chosen for the model, one of the model's `efforts`; nil starts at the agent's own default.
         public var effort: String?
-        /// The permission mode chosen for the agent, one of its `modes`; nil starts in the agent's own. One the list
-        /// marks `confirm` is held only once the person confirmed it.
-        public var mode: MenuMode?
+        /// The permission mode chosen, one of its agent's `modes`; nil starts in the agent's own. One the list marks
+        /// `confirm` is held only once the person confirmed it.
+        public var mode: ChosenMode?
         /// Where in the folder's repository it starts, as the person chose; nil until they choose, which each app's
         /// form reads as its own default.
         public var place: StartPlace?

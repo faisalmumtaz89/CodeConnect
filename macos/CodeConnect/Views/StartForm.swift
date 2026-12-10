@@ -131,8 +131,16 @@ struct StartForm: View {
     /// for an agent that has not said.
     private var modes: [MenuMode] { pick.flatMap { context?.modes($0.agent) } ?? [] }
 
-    /// The mode chosen, while the agent held still lists it.
-    private var mode: MenuMode? { choices.mode.flatMap { modes.contains($0) ? $0 : nil } }
+    /// The mode chosen for the agent held, while it still lists it.
+    private var mode: MenuMode? {
+        pick.flatMap { choices.mode?.for($0.agent) }.flatMap { modes.contains($0) ? $0 : nil }
+    }
+
+    /// A mode chosen, or confirmed, is the agent held's.
+    private func choose(mode: MenuMode) {
+        guard let pick else { return }
+        choice(\.mode).wrappedValue = ChosenMode(mode, for: pick.agent)
+    }
 
     /// Why Start can't be pressed yet, or nil when it can.
     private var blocked: String? {
@@ -297,7 +305,7 @@ struct StartForm: View {
                 ModeConfirmation.words(for: pick.map { AgentKind($0.agent) } ?? .claude), cancelID: "start.mode.cancel",
                 confirmID: "start.mode.confirm"
             ) {
-                choice(\.mode).wrappedValue = mode
+                choose(mode: mode)
             }
         }
     }
@@ -678,7 +686,7 @@ struct StartForm: View {
                 .yields(3).zIndex(menuOpen ? 1 : 0)
             if !modes.isEmpty {
                 StartModeButton(
-                    modes: modes, selected: mode, open: $modeMenuOpen, choose: { choice(\.mode).wrappedValue = $0 },
+                    modes: modes, selected: mode, open: $modeMenuOpen, choose: choose(mode:),
                     confirmMode: { confirmingMode = $0 }
                 )
                 .yields(4).zIndex(modeMenuOpen ? 1 : 0)
