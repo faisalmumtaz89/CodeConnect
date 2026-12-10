@@ -8,7 +8,7 @@ final class EffortDefaultTests: XCTestCase {
         efforts: [String], selected: String?, isDefault: Bool = false, model: MenuModel? = nil
     ) -> HostedSettings {
         HostedSettings(
-            models: [], modes: [], selectedModel: model, selectedMode: nil, efforts: efforts.map(EffortChoice.init),
+            models: [], modes: [], selectedModel: model, selectedMode: nil, inPlan: false, efforts: efforts.map(EffortChoice.init),
             selectedEffort: selected.map(EffortChoice.init), effortIsDefault: isDefault, modelDisplay: "",
             modelDisplayReported: false, inFlight: false, lastOutcome: nil)
     }

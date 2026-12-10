@@ -232,6 +232,10 @@ public final class SessionState {
     private(set) var permissionMode: String? { didSet { unpublished = true } }
     private(set) var permissionModeSeq: UInt64 = 0 { didSet { unpublished = true } }
 
+    /// A Codex run's collaboration mode, as its newest settings report names it; `nil` until one does.
+    private(set) var codexCollaboration: String? { didSet { unpublished = true } }
+    private(set) var codexCollaborationSeq: UInt64 = 0 { didSet { unpublished = true } }
+
     /// The last model this session *confirmed*. Seeded by the SessionStart
     /// `model` field; replaced whenever Claude Code's own local-command stdout
     /// says "Set model to X…" or "Kept model as X" — both are true about the
@@ -453,6 +457,7 @@ public final class SessionState {
         public var loadingPage = false
         var permissionMode: String?
         var permissionModeSeq: UInt64 = 0
+        public var codexCollaboration: String?
         var confirmedModel: ConfirmedModel?
         var confirmedModelSeq: UInt64 = 0
         public var hasLiveData = false
@@ -518,6 +523,7 @@ public final class SessionState {
             windowStart: windowStart, headTruncated: headTruncated,
             loadingPage: pageRequest != nil,
             permissionMode: permissionMode, permissionModeSeq: permissionModeSeq,
+            codexCollaboration: codexCollaboration,
             confirmedModel: lastConfirmedModel, confirmedModelSeq: lastConfirmedModelSeq,
             hasLiveData: hasLiveData, loadedFromCacheAt: loadedFromCacheAt,
             cacheRestoredAt: cacheRestoredAt,
@@ -676,6 +682,13 @@ public final class SessionState {
             permissionMode = nil
             permissionModeSeq = 0
         }
+        if let reported = events.reversed().first(where: { $0.codexCollaborationChange != nil }) {
+            codexCollaboration = reported.codexCollaborationChange
+            codexCollaborationSeq = reported.seq
+        } else {
+            codexCollaboration = nil
+            codexCollaborationSeq = 0
+        }
         if let confirmed = events.reversed()
             .compactMap({ event in Self.modelFact(of: event).map { (event.seq, $0) } })
             .first
@@ -817,6 +830,10 @@ public final class SessionState {
             if let mode = event.permissionModeChange {
                 permissionMode = mode
                 permissionModeSeq = event.seq
+            }
+            if let collaboration = event.codexCollaborationChange {
+                codexCollaboration = collaboration
+                codexCollaborationSeq = event.seq
             }
             if let fact = Self.modelFact(of: event) {
                 lastConfirmedModel = fact
@@ -1136,6 +1153,8 @@ public final class SessionState {
         pinnedItems.removeAll()
         permissionMode = nil
         permissionModeSeq = 0
+        codexCollaboration = nil
+        codexCollaborationSeq = 0
         lastConfirmedModel = nil
         lastConfirmedModelSeq = 0
         lastConfirmedEffortSeq = 0
@@ -1309,6 +1328,12 @@ public final class SessionState {
             if let mode = event.permissionModeChange {
                 permissionMode = mode
                 permissionModeSeq = event.seq
+            }
+        }
+        for event in incoming where event.seq > codexCollaborationSeq {
+            if let collaboration = event.codexCollaborationChange {
+                codexCollaboration = collaboration
+                codexCollaborationSeq = event.seq
             }
         }
         for event in incoming where event.seq > lastConfirmedModelSeq {

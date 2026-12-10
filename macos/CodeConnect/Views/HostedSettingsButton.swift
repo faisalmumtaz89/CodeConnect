@@ -108,12 +108,14 @@ struct HostedSettingsButton: View {
     /// The run's mode as its fact names it, "Permission mode" when the fact names none of the listed modes.
     private var modeButton: some View {
         let label = settings.selectedMode?.label ?? RunSettingWords.permissionMode
+        let spoken = settings.planMark ? "\(label), \(RunSettingWords.planMark)" : label
         return control(
-            .mode, id: "session.composer.modes", label: label, help: "\(RunSettingWords.permissionMode): \(label)"
+            .mode, id: "session.composer.modes", label: spoken, help: "\(RunSettingWords.permissionMode): \(spoken)"
         ) {
             HStack(spacing: Theme.size(5)) {
                 Text(label).foregroundStyle(settings.selectedMode?.confirm == true ? Theme.red : Theme.text)
                     .fadingLine()
+                if settings.planMark { PlanMarkTag() }
                 chevron
             }
         }
@@ -357,5 +359,19 @@ struct ModelDetail: View {
 
     var body: some View {
         Text(text).font(Theme.ui(size)).foregroundStyle(Theme.text3).fadingLine()
+    }
+}
+
+/// The small "Plan" beside a mode a run plans in (`HostedSettings.planMark`).
+private struct PlanMarkTag: View {
+    var body: some View {
+        Text(RunSettingWords.planMark)
+            .font(Theme.ui(10, .medium))
+            .foregroundStyle(Theme.text2)
+            .padding(.horizontal, Theme.size(5))
+            .frame(height: Theme.size(15))
+            .overlay(Capsule().strokeBorder(Theme.hairline))
+            .fixedSize()
+            .accessibilityHidden(true)
     }
 }

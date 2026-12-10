@@ -49,7 +49,7 @@ public enum RunSettings: Sendable, Hashable {
     /// summary's facts only — never an optimistic guess between a tap and its answer.
     public static func of(
         summary: SessionSummary, confirmed: String? = nil, inFlight: Bool = false,
-        lastOutcome: SettingOutcome? = nil
+        lastOutcome: SettingOutcome? = nil, collaboration: String? = nil
     ) -> RunSettings {
         guard summary.agent == .claude || summary.agent == .codex || summary.agent.isAcp else {
             return .deferToOtherPath
@@ -92,6 +92,7 @@ public enum RunSettings: Sendable, Hashable {
             HostedSettings(
                 models: models, modes: menus.modes,
                 selectedModel: selectedModel, selectedMode: selectedMode,
+                inPlan: summary.agent == .codex && collaboration == "plan",
                 efforts: efforts, selectedEffort: selectedEffort, effortIsDefault: effortIsDefault,
                 modelDisplay: modelDisplay.text, modelDisplayReported: modelDisplay.reported, inFlight: inFlight,
                 lastOutcome: lastOutcome))
@@ -154,6 +155,14 @@ public struct HostedSettings: Sendable, Hashable {
     /// named none (an older daemon, or a value off the menus; `modelDisplay` then shows the raw fact).
     public let selectedModel: MenuModel?
     public let selectedMode: MenuMode?
+    /// A Codex run is in its Plan collaboration mode, as its settings report says. Plan keeps the sandbox the run was
+    /// entered with, so the mode row can read another mode, Full Access, while the run plans.
+    public let inPlan: Bool
+    /// The run plans while its mode row reads another mode: the row is marked "Plan" beside it. The one place this rule
+    /// is composed, so the iPhone and the Mac mark alike; a run whose row reads Plan itself needs no mark.
+    public var planMark: Bool {
+        inPlan && selectedMode.map { $0.value != "plan" } == true
+    }
     /// The selected model's efforts, each with its display name. Empty when no model is selected.
     public let efforts: [EffortChoice]
     public let selectedEffort: EffortChoice?

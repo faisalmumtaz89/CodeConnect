@@ -22,6 +22,8 @@ struct PermissionSetting {
     /// The value of the mode in force; nil while none is stated, which reads Default: the agent's own.
     let selected: String?
     let choose: (MenuMode) -> Void
+    /// A run that plans while its mode reads another (`HostedSettings.planMark`): "Plan" is marked beside the mode.
+    var planMark = false
 }
 
 /// **"Agent and model", one sheet for a start and for a session**: a search and a chip for All and each provider on top,
@@ -318,6 +320,13 @@ struct AgentModelSheet: View {
                 Spacer()
                 Text(shown).ccType(CC.type.callout)
                     .foregroundStyle(current?.confirm == true ? CC.color.danger : CC.text.secondary)
+                if setting.planMark {
+                    Text(RunSettingWords.planMark).ccType(CC.type.footnote)
+                        .foregroundStyle(CC.text.secondary)
+                        .padding(.horizontal, CC.space.xs)
+                        .overlay(Capsule().strokeBorder(CC.color.border, lineWidth: CC.stroke.hairline))
+                        .accessibilityHidden(true)
+                }
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(CC.text.tertiary)
                     .accessibilityHidden(true)
@@ -328,7 +337,7 @@ struct AgentModelSheet: View {
         }
         .menuOrder(.fixed)
         .accessibilityLabel("Permission")
-        .accessibilityValue(shown)
+        .accessibilityValue(setting.planMark ? "\(shown), \(RunSettingWords.planMark)" : shown)
         .accessibilityIdentifier("agent-model-permission")
     }
 

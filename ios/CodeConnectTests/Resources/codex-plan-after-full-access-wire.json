@@ -1,0 +1,135 @@
+{
+ "codex_settings_events": [
+  {
+   "kind": "codex_settings",
+   "payload": {
+    "approval_policy": "on-request",
+    "collaboration_mode": "default",
+    "effort": null,
+    "model": "gpt-6-luna",
+    "model_provider": "openai",
+    "sandbox": "workspaceWrite"
+   },
+   "seq": 1,
+   "session_id": "01M9G5S7Y5ZS84S9QMA44KWQZK",
+   "session_uid": "01M9G5S7Y5ZS84S9QMA44KWQZK",
+   "source": "codex",
+   "source_event_id": "01a2605c-a383-7ee2-9869-7c0a71ae1ba6:settings:671d18dc-6a5b-4a8d-8dc9-3f987552dc41",
+   "ts": "2026-12-10T14:30:14.140Z"
+  },
+  {
+   "kind": "codex_settings",
+   "payload": {
+    "approval_policy": "never",
+    "collaboration_mode": "default",
+    "effort": null,
+    "model": "gpt-6-luna",
+    "model_provider": "openai",
+    "sandbox": "dangerFullAccess"
+   },
+   "seq": 8,
+   "session_id": "01M9G5S7Y5ZS84S9QMA44KWQZK",
+   "session_uid": "01M9G5S7Y5ZS84S9QMA44KWQZK",
+   "source": "codex",
+   "source_event_id": "01a2605c-a383-7ee2-9869-7c0a71ae1ba6:settings:de3f5a8a-8410-48c4-80d1-13e8e74f1666",
+   "ts": "2026-12-10T14:30:27.072Z"
+  },
+  {
+   "kind": "codex_settings",
+   "payload": {
+    "approval_policy": "never",
+    "collaboration_mode": "plan",
+    "effort": null,
+    "model": "gpt-6-luna",
+    "model_provider": "openai",
+    "sandbox": "dangerFullAccess"
+   },
+   "seq": 9,
+   "session_id": "01M9G5S7Y5ZS84S9QMA44KWQZK",
+   "session_uid": "01M9G5S7Y5ZS84S9QMA44KWQZK",
+   "source": "codex",
+   "source_event_id": "01a2605c-a383-7ee2-9869-7c0a71ae1ba6:settings:22f26a27-71d0-4856-afb3-b64887bcda26",
+   "ts": "2026-12-10T14:30:32.580Z"
+  }
+ ],
+ "session_codex_full_access_then_plan": {
+  "agent": "codex",
+  "blocked_on": [],
+  "codex_link": "subscribed",
+  "codex_thread_id": "01a2605c-a383-7ee2-9869-7c0a71ae1ba6",
+  "created_at": "2026-12-10T14:30:12.677Z",
+  "cwd": "/Users/admin/cc-real/codex/pm2-pf2-t1",
+  "last_seq": 9,
+  "lifecycle": "live",
+  "link": "attached",
+  "menus": {
+   "models": [
+    {
+     "default_effort": "medium",
+     "detail": "Fast and affordable model for easier tasks.",
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ],
+     "label": "GPT-6-Luna",
+     "value": "gpt-6-luna"
+    },
+    {
+     "default_effort": "medium",
+     "detail": "Legacy fast model for simpler tasks.",
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ],
+     "label": "GPT-5.6-Luna",
+     "value": "gpt-5.6-luna"
+    }
+   ],
+   "modes": [
+    {
+     "label": "Default",
+     "value": "auto"
+    },
+    {
+     "label": "Read Only",
+     "value": "read-only"
+    },
+    {
+     "label": "Plan",
+     "value": "plan"
+    },
+    {
+     "confirm": true,
+     "label": "Full Access",
+     "value": "full-access"
+    }
+   ],
+   "selected_model": "gpt-6-luna"
+  },
+  "model": {
+   "seq": 9,
+   "value": "gpt-6-luna"
+  },
+  "permission_mode": {
+   "seq": 9,
+   "value": "full-access"
+  },
+  "project_label": "pm2-pf2-t1",
+  "rewind": {
+   "available": true,
+   "prompts": [
+    4
+   ]
+  },
+  "session_id": "01M9G5S7Y5ZS84S9QMA44KWQZK",
+  "session_uid": "01M9G5S7Y5ZS84S9QMA44KWQZK",
+  "title": "ok",
+  "updated_at": "2026-12-10T14:30:14.140Z"
+ }
+}

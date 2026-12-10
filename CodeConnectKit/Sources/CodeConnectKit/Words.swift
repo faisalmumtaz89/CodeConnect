@@ -316,6 +316,8 @@ public enum SessionWords {
 /// A run's settings, as both apps name them.
 public enum RunSettingWords {
     public static let permissionMode = "Permission mode"
+    /// What marks a Codex run that plans while its mode row reads another mode.
+    public static let planMark = "Plan"
     public static let compactOrClear = "Compact or clear the context"
     /// An Antigravity run's "…": agy has no clear.
     public static let compactOnly = "Compact the context"

@@ -3942,7 +3942,8 @@ public final class AppModel {
             outcome = nil
         }
         return RunSettings.of(
-            summary: summary, confirmed: confirmedModel(for: key)?.name, inFlight: state.inFlight, lastOutcome: outcome)
+            summary: summary, confirmed: confirmedModel(for: key)?.name, inFlight: state.inFlight, lastOutcome: outcome,
+            collaboration: shown(for: key)?.codexCollaboration)
     }
 
     /// A message this device sends to the run ends its settings notice: a change that applies from the

@@ -300,6 +300,13 @@ extension Event {
         return payload["permissionMode"]?.stringValue
     }
 
+    /// The collaboration mode a Codex run's settings report names (`plan` or `default`), the report being the one
+    /// place Codex says it: the run's mode fact reads Full Access in Plan too, since Plan keeps the sandbox it was entered with.
+    public var codexCollaborationChange: String? {
+        guard case .other(let raw) = kind, raw == "codex_settings" else { return nil }
+        return payload["collaboration_mode"]?.stringValue
+    }
+
     /// The transcript's local-command shape, when this user line is one —
     /// see `LocalCommandLine`. Checked before `userText` by the timeline
     /// builder, so command markup never renders as a person's words.
