@@ -993,7 +993,7 @@ always-ask`, a Grok plugin that asks before each shell command), and each lists 
 launches the agent its own no-asking way instead: OpenCode's "Full Access" (`full-access`, every permission allowed),
 Oh My Pi's "Yolo" (`yolo`, its own approval mode) and Grok Build's "Always Approve" (`always-approve`, its own flag). Each is
 marked `confirm`, is chosen at a start and kept when the run is reopened (the relaunch's start names it again), and
-holds for as long as the process runs: a switch into it from another mode, or out of it, is refused by the host, and
+holds for as long as the process runs, which the menu says by `launch: true` on the mode (the apps word its confirmation by it): a switch into it from another mode, or out of it, is refused by the host, and
 a live run's menu lists the modes it can be switched to, the no-asking one alone for a run in it. An ACP agent that
 has no such launch lists none.
 When claude asks permission for a tool call, its host holds the request and ccd shows it as
