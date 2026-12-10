@@ -198,11 +198,14 @@ extension RenderCatalog {
             + (session.map { ["-CC_DEEPLINK", "codeconnect://session/\($0)"] } ?? [])
     }
 
-    /// The start's Agent and model step on `agent`, its Default row chosen, then its Permission menu.
+    /// The start's Agent and model step on `agent`: its Default row is chosen, which closes the step, and Ready's row
+    /// opens it again over that agent, then its Permission menu.
     private static func toPermissionMenu(_ app: XCUIApplication, _ driver: RenderDriver, _ agent: String) throws {
         try toSheet(app, driver)
         try press(app, driver, "agent-model-provider-\(agent)")
         try press(app, driver, "agent-model-row-\(agent)-default")
+        try press(app, driver, "start-place-main")
+        try press(app, driver, "start-summary-Agent and model")
         try press(app, driver, "agent-model-permission")
     }
 
