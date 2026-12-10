@@ -95,7 +95,7 @@ struct HostedSettingsSheet: View {
                 note: { $0 == home ? "This session" : "Starts a new session" },
                 emptyWords: startHere.noAgent,
                 choose: { choice in choose(choice, home: home) },
-                permission: PermissionSetting(
+                permission: live.modes.isEmpty ? nil : PermissionSetting(
                     modes: live.modes, selected: live.selectedMode?.value, choose: { chooseMode($0) })
             )
             .disabled(live.inFlight)

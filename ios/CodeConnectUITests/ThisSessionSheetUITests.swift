@@ -60,6 +60,21 @@ final class ThisSessionSheetUITests: XCTestCase {
         }
     }
 
+    /// An agent that offers no modes (Oh My Pi, `fx-9`) has no Permission row to open.
+    func testAnAgentWithoutModesHasNoPermissionRow() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CC_FIXTURE", "picker", "-CC_DEEPLINK", "codeconnect://session/fx-9",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+        ]
+        app.launch()
+        let chip = app.buttons["session.composer.settings"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 25), "the model chip")
+        chip.tap()
+        XCTAssertTrue(app.textFields["agent-model-search"].waitForExistence(timeout: 10), "the sheet")
+        XCTAssertFalse(app.buttons["agent-model-permission"].exists, "no modes, no row")
+    }
+
     /// A running Claude Code run goes back to its own default effort from a computer at minor 87 (the `picker` fleet's),
     /// and not from an older one (`hostedSettings`'s), where Default is drawn out of reach.
     func testDefaultLeadsTheEffortMenuAndIsOfferedOnlyWhereTheComputerTakesIt() {
