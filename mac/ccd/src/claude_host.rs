@@ -5061,7 +5061,7 @@ mod tests {
     }
 
     /// **An Antigravity run's settings are agy's own** (S1): a live run's menus are its model families with their
-    /// efforts and its four modes, none asking for a confirmation; its model, effort and mode are what agy's settings
+    /// efforts and its four modes, Auto alone asking for a confirmation; its model, effort and mode are what agy's settings
     /// lines name, the model marked chosen. A change is checked against those menus: a mode of agy's reaches the
     /// host and applies; Claude's Bypass permissions and a model agy does not offer are refused, naming Antigravity.
     /// Once the run has ended its model is named by its family's name.
@@ -5108,7 +5108,7 @@ mod tests {
                 .map(|(value, label)| MenuMode {
                     value: value.into(),
                     label: label.into(),
-                    // `auto` runs tools without asking: choosing it is confirmed (the owner's ruling, 12-02).
+                    // `auto` approves on its own what its review clears: choosing it is confirmed.
                     confirm: value == "auto",
                 })
                 .to_vec(),
@@ -6334,8 +6334,8 @@ mod tests {
     /// **Only a Claude run that was not itself started is offered sessions_start** (Release 3): its mail server gets
     /// `--starts`; a run another session started does not, and starts in the mode and effort the person approved;
     /// an Antigravity run never does.
-    /// Antigravity's `auto` mode runs tools without asking, so choosing it asks the person to confirm (decision 214);
-    /// its other modes do not (the owner's ruling, 12-02, matching Orca).
+    /// Antigravity's `auto` mode approves edits and safe commands on its own and asks about what its review leaves
+    /// open, so choosing it asks the person to confirm; its other modes do not.
     #[test]
     fn choosing_antigravity_auto_is_confirmed() {
         let menus = acp_menus(

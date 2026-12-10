@@ -974,9 +974,9 @@ Plan or Read Only made while a turn ran was reported and filed within 4 ms of th
 An Antigravity run takes the same `set_model` and `set_mode`, with agy's own settings. Its
 `menus` are agy's model families (its `model` option: Gemini 4 Neon, Gemini 3.8 Flash and the
 rest), each with the efforts agy runs it at (the last part of agy's own model ids for it,
-`gemini-4-neon-high`), and agy's four modes, "Default", "Accept edits", "Auto" and "Plan", none
-marked `confirm`: none lets agy work without asking (Auto still asks before an irreversible
-action). The host reads them from agy's answer to the session's opening and hands them to ccd on
+`gemini-4-neon-high`), and agy's four modes, "Default", "Accept edits", "Auto" and "Plan", Auto
+alone marked `confirm`: it approves edits and safe commands on its own and still asks about what
+its review leaves open (a risky or irreversible action, a write outside the workspace). The host reads them from agy's answer to the session's opening and hands them to ccd on
 the start's outcome; the start box lists the same families, from a session ccd opens with no
 prompt and closes at once (agy lists it in no history, `session/list`; its conversation file
 and brain folder are removed from the account's folder once agy has ended), kept while agy is

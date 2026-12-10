@@ -63,8 +63,8 @@ pub const SPEC: AcpSpec = AcpSpec {
         use_set_mode_rpc: true,
     },
     // Antigravity's built-in modes all ask before destructive operations; unknown future modes fail closed.
-    // `auto` runs tools without asking: choosing it asks the person to confirm, and every start is put in `default`
-    // (the owner's ruling, 12-02, matching Orca).
+    // `auto` approves edits and safe commands on its own and asks about what its review leaves open (a risky or
+    // irreversible action, a write outside the workspace): choosing it asks the person to confirm.
     safe_modes: &["default", "accept-edits", "plan"],
     start_mode: Some("default"),
     mcp_tool_prefixes: &["mcp_codeconnect_"],
