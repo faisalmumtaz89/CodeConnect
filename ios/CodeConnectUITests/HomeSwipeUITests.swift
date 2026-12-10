@@ -58,7 +58,7 @@ final class HomeSwipeUITests: SwipeToRemoveUITestsBase {
         let closed = NSPredicate { _, _ in cell.exists && abs(cell.frame.minX) < 2 }
         wait(for: [XCTNSPredicateExpectation(predicate: closed, object: nil)], timeout: 5)
         cell.tap()
-        app.buttons["Review"].tap()
+        app.buttons["approval-waiting"].tap()
         let receipt = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", outcome + ", confirmed by your computer"))
         XCTAssertTrue(receipt.firstMatch.waitForExistence(timeout: 5), "the tapped answer reached the fixture computer")
     }

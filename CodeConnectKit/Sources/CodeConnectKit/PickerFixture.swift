@@ -334,6 +334,31 @@
                 + eventLists.joined().compactMap { Fixtures.decode("{\"type\":\"event\",\"event\":\($0.json)}") }
         }
 
+        /// `-CC_FIXTURE_APPROVALS YES`: after its two turns `fx-1` has asked to run its tests, which a Mac allowed, and asks
+        /// to push its branch, which waits.
+        static func approvalFrames(now: Date) -> [ServerMessage] {
+            guard UserDefaults.standard.bool(forKey: "CC_FIXTURE_APPROVALS") else { return [] }
+            let last = UInt64(events(of: fleet[0], now: now).count)
+            func card(_ id: String, _ command: String, risk: String, age: TimeInterval) -> Fixtures.Card {
+                Fixtures.Card(
+                    sessionID: "fx-1", requestID: id, tool: "Bash", input: .object(["command": .string(command)]),
+                    riskClass: risk, matchedPattern: nil, ageSeconds: age)
+            }
+            let allowed = card("req-tests", "swift test --filter FeatureCardTests", risk: "low", age: 130)
+            let waiting = card("req-push", "git push origin fix-untitled-drafts", risk: "medium", age: 20)
+            let answeredAt = Fixtures.rfc3339(now.addingTimeInterval(-120))
+            let resolved = """
+                {"type":"event","event":{"seq":\(last + 2),"session_id":"fx-1","ts":"\(answeredAt)",\
+                "kind":"approval_resolved","source":"daemon","payload":{"request_id":"req-tests","session_id":"fx-1",\
+                "decision":{"type":"allow"},"resolved_by":"phone","answered_on":"mac","applied_via":"hook_return",\
+                "resolved_at":"\(answeredAt)"}}}
+                """
+            return [
+                Fixtures.approvalEventJSON(allowed, seq: last + 1, now: now), resolved,
+                Fixtures.approvalEventJSON(waiting, seq: last + 3, now: now),
+            ].compactMap(Fixtures.decode)
+        }
+
         /// A run's summary, as ccd sends a live hosted run's: its facts at its first event, and its agent's menus.
         private static func sessionJSON(_ entry: Entry, events: [Filed], now: Date) -> String {
             let models = agentModels[entry.agent] ?? .array([])
@@ -385,7 +410,7 @@
             let json: String
         }
 
-        private static func events(of entry: Entry, now: Date) -> [Filed] {
+        static func events(of entry: Entry, now: Date) -> [Filed] {
             let lines = entry.agent == .claude ? claudeTurn(entry) : entry.agent == .codex ? codexTurn(entry) : acpTurn(entry)
             return lines.enumerated().map { index, line in
                 let (ago, kind, source, payload, turn) = line

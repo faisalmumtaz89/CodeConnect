@@ -165,6 +165,7 @@ release build:
 | `-CC_FIXTURE_LONG_REPLY YES` | with `-CC_FIXTURE hostedSettings`, a question and a reply in eight numbered sections on `fx-2` (Claude in Bypass permissions), longer than the screen at every size, so a render can scroll the reply's text to where the settings line stands |
 | `-CC_FIXTURE_NOW <rfc3339>` | debug builds: the fixtures stamp their events against this clock instead of the device's, so a render's clock times read before its status bar's; ages are still drawn against the device's clock, so only a scene with no age on screen takes it (`session-showcase`) |
 | `-CC_FIXTURE_PLAIN_CONVERSATION YES` | debug builds, with `-CC_FIXTURE timeline`: `fx-7` ends on its last finished turn, without the follow-up a Stop cancelled, and its run is a hosted Claude run (Sonnet 5.5, High, asking mode) whose settings line draws; the website's conversation (`session-showcase`) |
+| `-CC_FIXTURE_APPROVALS YES\|LONG\|TWO\|LONGCMD` | debug builds, with `-CC_FIXTURE deck`: `fx-2`'s chat holds the ask, a Write and a command answered from a Mac, a read answered from an iPhone, and an Edit still pending (`approvalsConversationJSON`); `LONG` gives the Edit a path of ninety characters; `TWO` adds a second waiting approval, a `git push`, behind it; `LONGCMD` answers the command under a tool name that is its own long command line |
 | `-CC_FIXTURE_REAL_NAMES YES` | the fixture fleet's first seven projects as `storefront-api`, `ios-app`, `docs-site`, `query-parser`, `web-dashboard`, `auth-service` and `search-indexer` in `/Users/jordan/code`, the folders the start-a-session fixture lists, so a card and its project are one folder |
 | `-CC_FIXTURE_SITE YES` | debug builds: the website's sample, as the design team's Mac pictures hold it: the computer is "Mac Studio", runs 1–7 are in storefront-api, data-pipeline, docs-site, web-dashboard, query-parser, docs-site and query-parser, `fx-7` is titled "Parse ISO dates with offsets", and `stacked` holds five decisions (its four and the MCP card on `fx-5`) |
 | `-CC_FIXTURE_USAGE YES\|limits` | debug builds, on the active fixture: each run uses the added account selected for its agent in `-CC_ACCOUNTS_WIRE` and displays that account's reported limits; with `YES` each run also reports its context (390k of 1M), so the settings line draws the run's usage and its sheet the Usage section |
@@ -685,6 +686,14 @@ The card is answerable only from a daemon that advertises `hook_only_approvals`
 the same cases (`AppModel.decisionMismatch`). Otherwise the card is read-only and
 says why (`DecisionCard.claudeUnanswerableReason`): the Mac's CodeConnect is too
 old, the link to it is down, or the phone can no longer answer it.
+
+On the session screen the oldest waiting call that Allow and Deny answer (`ApprovalDockRule.dockable`) is answered in the
+reply box's place, as on the Mac (`Views/ApprovalDock.swift`): what Claude asks, the whole call, and **Deny** and **Allow**,
+with "N more waiting" on its heading while others queue behind it. Allow is offered only for a call of at most 400
+characters and 6 lines that fits its room (`ApprovalDockRule.offersAllow`, the read gate: the call was on screen before an
+answer that says yes); a longer one says **Review**, which opens the decision card. The conversation holds a line
+"Waiting for you below" for each such call and one quiet line for each answered one (`DecisionCard.record`); a question,
+a message step, an ask to start sessions and a Codex card that names its own options keep their own cards.
 
 A held card offers **Allow**, **Deny** and **Deny with a reason**. Deny with a
 reason is one answer, `{"type":"text","text":…}`, which the daemon returns to the

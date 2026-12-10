@@ -121,6 +121,14 @@ final class NotificationTapUITests: XCTestCase {
             "and leave the session behind, not sit under it")
     }
 
+    /// The fixture's chats each hold a waiting approval, answered where the reply box stands; answering it gives the
+    /// reply box back, which these tests are about.
+    private func answerTheWaitingCard(_ app: XCUIApplication) {
+        let deny = app.buttons["Deny"]
+        XCTAssertTrue(deny.waitForExistence(timeout: 25), "the chat's waiting card")
+        deny.tap()
+    }
+
     /// A link to one session, followed from inside another, replaces the chat
     /// on screen — and is then done with. Back from the chat it opened lands on
     /// the fleet and stays there; a link still waiting to be followed would
@@ -132,12 +140,14 @@ final class NotificationTapUITests: XCTestCase {
         let row = app.descendants(matching: .any)["session-fx-1"]
         XCTAssertTrue(row.waitForExistence(timeout: 25), "fx-1's row")
         row.tap()
+        answerTheWaitingCard(app)
         let first = composer(app, for: "app-1")
         XCTAssertTrue(
             first.waitForExistence(timeout: 25),
             "the run-up: fx-1's chat, opened by a tap, is what the reader is looking at")
 
         XCUIDevice.shared.system.open(URL(string: "codeconnect://session/fx-2")!)
+        answerTheWaitingCard(app)
         XCTAssertTrue(
             composer(app, for: "app-2").waitForExistence(timeout: 25),
             "the link replaces the chat on screen with fx-2's")
@@ -156,12 +166,14 @@ final class NotificationTapUITests: XCTestCase {
     /// session they were never written for.
     func testAChatALinkSwappedInDoesNotInheritTheDraft() {
         let app = launch(showing: "codeconnect://session/fx-1")
+        answerTheWaitingCard(app)
         let first = composer(app, for: "app-1")
         XCTAssertTrue(first.waitForExistence(timeout: 25), "the run-up: fx-1's chat")
         first.tap()
         first.typeText("meant for app-1")
 
         XCUIDevice.shared.system.open(URL(string: "codeconnect://session/fx-2")!)
+        answerTheWaitingCard(app)
         let second = composer(app, for: "app-2")
         XCTAssertTrue(second.waitForExistence(timeout: 25), "the link swaps in fx-2's chat")
         XCTAssertFalse(
@@ -173,6 +185,7 @@ final class NotificationTapUITests: XCTestCase {
     /// chat, opens that decision in the chat it swaps in.
     func testALinkSwappingTheChatOpensTheDecisionItNames() {
         let app = launch(showing: "codeconnect://session/fx-1")
+        answerTheWaitingCard(app)
         XCTAssertTrue(
             composer(app, for: "app-1").waitForExistence(timeout: 25), "the run-up: fx-1's chat")
 
@@ -194,6 +207,7 @@ final class NotificationTapUITests: XCTestCase {
     /// reader's draft included — and is done with: Back stays on the fleet.
     func testALinkToTheChatOnScreenKeepsItsDraft() {
         let app = launch(showing: "codeconnect://session/fx-1")
+        answerTheWaitingCard(app)
         let field = composer(app, for: "app-1")
         XCTAssertTrue(field.waitForExistence(timeout: 25), "the run-up: fx-1's chat")
         field.tap()

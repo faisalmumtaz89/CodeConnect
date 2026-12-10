@@ -247,21 +247,19 @@ struct DecisionBlock: View {
     }
 
     /// An answered card's line: what was decided and where, the call's name (the Run row above already shows its
-    /// command), how long ago, and `›` to open what was asked.
+    /// command) in mono, then at the right how long ago and `›` to open what was asked.
     private func recordLine(_ record: DecisionCard.Record) -> some View {
         Button(action: toggleRecord) {
-            HStack(alignment: .firstTextBaseline, spacing: Theme.size(6)) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.size(9)) {
                 Image(systemName: record.icon).font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
                     .accessibilityHidden(true)
                 Text(record.text).font(Theme.ui(12)).foregroundStyle(Theme.text2).layoutPriority(1)
-                Text("·").font(Theme.ui(12)).foregroundStyle(Theme.text3)
-                Text(approval.card.shownName(agent: summary?.agent).firstLine).font(Theme.ui(12))
-                    .foregroundStyle(Theme.text2).fadingLine()
+                Text(approval.card.shownName(agent: summary?.agent).firstLine).font(Theme.mono(11.5))
+                    .foregroundStyle(Theme.text).fadingLine()
+                Spacer(minLength: Theme.size(8))
                 if let age = record.age {
-                    Text("·").font(Theme.ui(12)).foregroundStyle(Theme.text3)
                     Text(age).font(Theme.ui(12)).foregroundStyle(Theme.text3).fixedSize()
                 }
-                Spacer(minLength: 0)
                 Image(systemName: showRecord ? "chevron.down" : "chevron.right").font(.system(size: Theme.size(9), weight: .semibold))
                     .foregroundStyle(Theme.text3).accessibilityHidden(true)
             }

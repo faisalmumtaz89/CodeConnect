@@ -36,6 +36,7 @@ final class RenderPass: XCTestCase {
         case xxLarge = "UICTContentSizeCategoryXXL"
         case xxxLarge = "UICTContentSizeCategoryXXXL"
         case ax1 = "UICTContentSizeCategoryAccessibilityM"
+        case ax3 = "UICTContentSizeCategoryAccessibilityXL"
         case ax5 = "UICTContentSizeCategoryAccessibilityXXXL"
 
         /// The file suffix, and what `render-screens.sh` names the directory it
@@ -47,6 +48,7 @@ final class RenderPass: XCTestCase {
             case .xxLarge: return "xxl"
             case .xxxLarge: return "xxxl"
             case .ax1: return "ax1"
+            case .ax3: return "ax3"
             case .ax5: return "ax5"
             }
         }
@@ -161,6 +163,13 @@ final class RenderPass: XCTestCase {
 
     /// The no-asking modes of OpenCode, Oh My Pi and Grok Build, and the Plan mark of a Codex run in Full Access.
     func testRendersThePermsAtLarge() throws { try render(at: .large, RenderCatalog.perms) }
+
+    /// The chat's approvals: answered ones as a line, the waiting one in the reply box's place.
+    func testRendersTheApprovalsAtLarge() throws { try render(at: .large, RenderCatalog.approvals) }
+
+    func testRendersTheApprovalsAtAX3() throws { try render(at: .ax3, RenderCatalog.approvals) }
+
+    func testRendersTheApprovalsAtAX5() throws { try render(at: .ax5, RenderCatalog.approvals) }
 
     private static let onboarding = RenderCatalog.all.filter { $0.name == "onboarding" }
 

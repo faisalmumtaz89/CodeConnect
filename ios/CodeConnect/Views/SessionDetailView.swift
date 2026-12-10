@@ -982,6 +982,8 @@ struct SessionDetailView: View {
     /// the screen goes; never on a miss.
     @State private var wantedRequestID: String?
     @State private var barWidth: CGFloat?
+    /// The screen's height: the dock's call takes at most a third of it.
+    @State private var screenHeight: CGFloat = 0
     @State private var showDiff = false
     @State private var showLinkDetail = false
     @State private var confirmingEndRun = false
@@ -1002,6 +1004,12 @@ struct SessionDetailView: View {
     private var key: String { route.key }
     private var shown: SessionState.Shown? { model.shown(for: key) }
     private var summary: SessionSummary? { model.shownSummary(for: key) }
+    /// The waiting approvals answered in the reply box's place, oldest first. None while a message is being edited in
+    /// that place, or for a run that takes no reply, which has no reply box.
+    private var approvalDock: [ApprovalItem] {
+        guard rewindTarget == nil, summary?.takesNoReply != true, model.drafts(for: key) != nil else { return [] }
+        return ApprovalDockRule.waiting(shown?.pendingApprovals ?? [], agent: summary?.agent, model: model)
+    }
     /// What to call this run — see `RunLabel`. The same words the fleet row,
     /// the card and the lock screen use.
     private var label: RunLabel { model.runLabel(for: key) }
@@ -1043,6 +1051,8 @@ struct SessionDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .ccHorizontalBars()
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { screenHeight = $0 }
+        .environment(\.dockedApprovals, Set(approvalDock.map(\.id)))
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -1076,7 +1086,7 @@ struct SessionDetailView: View {
                     // The box writes into the run's drafts, so it is drawn while the screen lists the run, as on
                     // the Mac.
                     if let drafts = model.drafts(for: key) {
-                        SessionComposeBar(
+                        let bar = SessionComposeBar(
                             key: key,
                             text: Bindable(drafts).reply,
                             result: composeResult,
@@ -1088,6 +1098,10 @@ struct SessionDetailView: View {
                             onSettings: { showHostedSettingsSheet = true },
                             onUsage: { showUsageSheet = true },
                             focused: $composerFocused)
+                        ApprovalDockSlot(
+                            approvals: approvalDock, agent: summary?.agent, screenHeight: screenHeight,
+                            onReview: { openApproval = $0 }
+                        ) { bar }
                     }
                 }
             }
@@ -2417,8 +2431,7 @@ private struct SessionComposeBar: View {
     /// send path's.
     private var blockedReason: String? {
         guard phase == .stopTurn else { return model.sendBlockedReason(for: key, draft: text) }
-        if model.codexStop(for: key) == .inFlight { return SessionWords.stopping }
-        return model.codexControls(for: key).isStopGreyed(now: model.now) ? SessionWords.tryAgainInAMoment : nil
+        return model.stopBlockedReason(for: key)
     }
 
     private func act() {

@@ -782,6 +782,8 @@ struct ApprovalRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     /// See `CCToolColumn` — one left edge for every command on this screen.
     @Environment(\.ccToolLabelWidths) private var toolLabelWidths
+    /// Whether this waiting approval is the dock's: answered at the foot of the screen, so its row says where to look.
+    @Environment(\.dockedApprovals) private var dockedApprovals
 
     /// Mirrors `CCStatusDot`'s own ramp and ceiling, so the gutter the dot hangs
     /// in is always exactly the dot plus one 8pt gap.
@@ -821,6 +823,32 @@ struct ApprovalRow: View {
     }
 
     var body: some View {
+        content
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityAddTraits(approval.isPending ? [.isButton] : [])
+            .accessibilityAction { if approval.isPending { onOpen() } }
+            // Restarted whenever the timestamp this row counts from changes — a card
+            // being answered moves it from `requestedAt` to `resolvedDate` and from
+            // seconds to a coarsening age — because the old deadline was computed
+            // from the old anchor and the old resolution.
+            .task(id: clock) { await AgeTick.follow(clock) { lastTick = $0 } }
+    }
+
+    /// An answered approval is one quiet line and a waiting one the dock answers at the foot is a line saying so; every
+    /// other card (a question, a message, an ask, an ending that needs its words, an approval the dock does not answer)
+    /// is drawn whole.
+    @ViewBuilder private var content: some View {
+        if let record = answeredRecord {
+            answeredLine(record)
+        } else if dockedApprovals.contains(approval.id) {
+            waitingBelow
+        } else {
+            card
+        }
+    }
+
+    private var card: some View {
         CCCard(
             border: approval.isPending ? CC.color.warning.opacity(0.45) : CC.color.border
         ) {
@@ -830,15 +858,6 @@ struct ApprovalRow: View {
                 footer
             }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityAddTraits(approval.isPending ? [.isButton] : [])
-        .accessibilityAction { if approval.isPending { onOpen() } }
-        // Restarted whenever the timestamp this row counts from changes — a card
-        // being answered moves it from `requestedAt` to `resolvedDate` and from
-        // seconds to a coarsening age — because the old deadline was computed
-        // from the old anchor and the old resolution.
-        .task(id: clock) { await AgeTick.follow(clock) { lastTick = $0 } }
     }
 
     /// The dot **hangs in the gutter**, the way `CCSectionHeader`'s does: drawn
@@ -1096,6 +1115,79 @@ struct ApprovalRow: View {
         }
         return
             "Pending approval, risk \(risk.label), \(spokenCall), waiting \(Format.spokenDuration(now.timeIntervalSince(approval.requestedAt)))"
+    }
+}
+
+extension ApprovalRow {
+    /// An answered card as Kit's one line (the Mac conversation's own); nil keeps the whole card for every ending that
+    /// needs its words (unconfirmed, retired, a closed ask).
+    private var answeredRecord: DecisionCard.Record? {
+        guard !approval.isPending, startAsk == nil else { return nil }
+        return DecisionCard.record(
+            card: approval.card, attempt: nil, persisted: approval.outcome, codex: approval.codexResolution,
+            isBacked: true, now: now)
+    }
+
+    /// What was decided and where, the call, how long ago; the whole line opens the decision.
+    private func answeredLine(_ record: DecisionCard.Record) -> some View {
+        Button(action: onOpen) {
+            CCAdaptiveStack(horizontalSpacing: CC.space.xs, verticalSpacing: CC.space.xxs) {
+                CCIcon(Self.mark(for: record.icon), size: 14)
+                    .foregroundStyle(CC.text.tertiary)
+                    .accessibilityHidden(true)
+                Text(record.text).ccType(CC.type.footnote).foregroundStyle(CC.text.secondary)
+                    .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: typeSize.isAccessibilitySize)
+                    .layoutPriority(1)
+                if !typeSize.isAccessibilitySize {
+                    Text("·").ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary)
+                }
+                Text(messageHeading ?? approval.card.toolName)
+                    .ccType(CC.type.footnote).foregroundStyle(CC.text.secondary).ccFade()
+                if let age = record.age {
+                    if !typeSize.isAccessibilitySize {
+                        Text("·").ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary)
+                    }
+                    Text(age).ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary).fixedSize()
+                }
+                CCAdaptiveSpacer(minLength: CC.space.xs)
+                if !typeSize.isAccessibilitySize {
+                    CCIcon("caret-right", size: 12).foregroundStyle(CC.text.tertiary).accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, CC.space.sm + CC.space.xs)
+            .frame(minHeight: CC.size.controlSm)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("approval-line")
+    }
+
+    static func mark(for kitIcon: String) -> String {
+        switch kitIcon {
+        case "checkmark.shield": return "check-circle"
+        case "xmark.shield": return "x-circle"
+        default: return "circle-dashed"
+        }
+    }
+
+    /// The conversation's own line while the answer is asked at the foot, as the Mac draws it; the whole line opens the
+    /// decision card, which holds what the dock does not (the whole input, a session grant).
+    private var waitingBelow: some View {
+        Button(action: onOpen) {
+            HStack(spacing: CC.space.xs) {
+                CCIcon("arrow-down", size: 14).foregroundStyle(CC.color.warning).accessibilityHidden(true)
+                Text("Waiting for you below").ccType(CC.type.footnote).foregroundStyle(CC.text.secondary)
+                Spacer(minLength: CC.space.xs)
+                if !typeSize.isAccessibilitySize {
+                    CCIcon("caret-right", size: 12).foregroundStyle(CC.text.tertiary).accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, CC.space.sm + CC.space.xs)
+            .frame(minHeight: CC.size.controlSm)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("approval-waiting")
     }
 }
 

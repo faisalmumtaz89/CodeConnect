@@ -7,7 +7,7 @@ import XCTest
 /// `spoofedCommand` holds one card whose command is `git push origin
 /// <U+202E>niam ecrof--`. Drawn as it arrives, the override reverses the rest
 /// of the line and the screen reads `git push origin --force main`. Every place
-/// the command is shown — the fleet row, the chat's approval row and the
+/// the command is shown — the fleet row, the dock and the
 /// decision card — draws the override as U+FFFD instead, so the screen
 /// reads the bytes in the order they run, and speaks them with U+FFFD where the
 /// override was.
@@ -67,14 +67,14 @@ final class SpoofedCommandUITests: XCTestCase {
         assertShowsTheBytesThatRun(row, spoken: row.label, "the fleet row")
     }
 
-    func testTheChatRowShowsTheCommandThatRuns() {
+    func testTheDockShowsTheCommandThatRuns() {
         let app = launch(deeplink: "codeconnect://session/fx-1")
-        let approval = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label BEGINSWITH 'Pending approval'")
+        let call = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@", spoken)
         ).firstMatch
-        XCTAssertTrue(approval.waitForExistence(timeout: 25), "the chat's approval row")
+        XCTAssertTrue(call.waitForExistence(timeout: 25), "the dock's call")
         sleep(1)
-        assertShowsTheBytesThatRun(approval, spoken: approval.label, "the chat row")
+        assertShowsTheBytesThatRun(call, spoken: call.label, "the dock's call")
     }
 
     /// The card's command block and its "Full tool input" both show the
