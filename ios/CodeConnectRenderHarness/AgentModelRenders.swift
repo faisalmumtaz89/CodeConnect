@@ -155,6 +155,7 @@ extension RenderCatalog {
         RenderScenario(name: "agentmodel-16-default-names-level", purpose: "Agent and model on Codex's GPT-6-Luna: the Effort row reads Default · Medium", arguments: agentModelArguments()) {
             app, driver in
             try toSheet(app, driver)
+            try press(app, driver, "agent-model-provider-codex")
             try press(app, driver, "agent-model-row-codex-gpt-6-luna")
             try press(app, driver, "start-place-main")
             try press(app, driver, "start-summary-Agent and model")
@@ -166,6 +167,7 @@ extension RenderCatalog {
         RenderScenario(name: "agentmodel-17-default-names-level-menu", purpose: "the same Effort menu open: Default · Medium first", arguments: agentModelArguments()) {
             app, driver in
             try toSheet(app, driver)
+            try press(app, driver, "agent-model-provider-codex")
             try press(app, driver, "agent-model-row-codex-gpt-6-luna")
             try press(app, driver, "start-place-main")
             try press(app, driver, "start-summary-Agent and model")
@@ -187,6 +189,63 @@ extension RenderCatalog {
             try driver.requireExists(app.buttons["session.composer.settings"], "the reply box's model chip").tap()
             try driver.requireExists(app.buttons["agent-model-permission"], "Permission")
             try driver.requireExists(app.textFields["agent-model-search"], "the sheet's search")
+        },
+    ]
+
+    /// A start's Permission row and the session's, as the person meets them: the row, its menu, the confirmation a mode
+    /// that works without asking asks first, and Ready's one row once a mode is chosen.
+    static let startMode: [RenderScenario] = [
+        RenderScenario(name: "startmode-1-sheet", purpose: "a start's Agent and model step: Effort and Permission at its foot", arguments: agentModelArguments()) {
+            app, driver in
+            try toSheet(app, driver)
+            try driver.requireExists(app.buttons["agent-model-permission"], "the Permission row")
+        },
+        RenderScenario(name: "startmode-2-menu", purpose: "a start's Permission menu: the modes, the one in force marked", arguments: agentModelArguments()) {
+            app, driver in
+            try toSheet(app, driver)
+            try press(app, driver, "agent-model-permission")
+            try driver.requireExists(app.buttons["agent-model-mode-bypassPermissions"], "a mode of the menu")
+        },
+        RenderScenario(name: "startmode-3-confirm", purpose: "a start's confirmation of a mode that works without asking", arguments: agentModelArguments()) {
+            app, driver in
+            try toSheet(app, driver)
+            try press(app, driver, "agent-model-permission")
+            try press(app, driver, "agent-model-mode-bypassPermissions")
+            try driver.requireExists(app.buttons["start.mode.confirm"], "the confirmation")
+        },
+        RenderScenario(name: "startmode-4-ready", purpose: "Ready's one row for the agent, model, effort and mode", arguments: agentModelArguments()) {
+            app, driver in
+            try toSheet(app, driver)
+            try chooseEffort(app, driver, "high")
+            try press(app, driver, "agent-model-permission")
+            try press(app, driver, "agent-model-mode-acceptEdits")
+            try press(app, driver, "agent-model-row-claude-opus")
+            try press(app, driver, "start-place-main")
+            let row = try driver.requireExists(app.buttons["start-summary-Agent and model"], "the Agent and model row")
+            guard row.label.contains("High"), row.label.contains("Accept edits") else {
+                throw RenderFailure.unreachable("the row naming High and Accept edits: \(row.label)")
+            }
+        },
+        RenderScenario(name: "startmode-5-session-sheet", purpose: "the session's sheet, as the start's is", arguments: agentModelArguments(session: true)) {
+            app, driver in
+            pastLoader()
+            try driver.requireExists(app.buttons["session.composer.settings"], "the reply box's model chip").tap()
+            try driver.requireExists(app.buttons["agent-model-permission"], "Permission")
+        },
+        RenderScenario(name: "startmode-6-session-menu", purpose: "the session's Permission menu", arguments: agentModelArguments(session: true)) {
+            app, driver in
+            pastLoader()
+            try driver.requireExists(app.buttons["session.composer.settings"], "the reply box's model chip").tap()
+            try press(app, driver, "agent-model-permission")
+            try driver.requireExists(app.buttons["agent-model-mode-bypassPermissions"], "a mode of the menu")
+        },
+        RenderScenario(name: "startmode-7-session-confirm", purpose: "the session's confirmation of a mode that works without asking", arguments: agentModelArguments(session: true)) {
+            app, driver in
+            pastLoader()
+            try driver.requireExists(app.buttons["session.composer.settings"], "the reply box's model chip").tap()
+            try press(app, driver, "agent-model-permission")
+            try press(app, driver, "agent-model-mode-bypassPermissions")
+            try driver.requireExists(app.buttons["settings.mode.confirm"], "the confirmation")
         },
     ]
 }

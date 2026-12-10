@@ -156,6 +156,9 @@ final class RenderPass: XCTestCase {
     /// The start flow's Agent and model step and Ready's merged row, over the picker fleet.
     func testRendersTheAgentAndModelAtLarge() throws { try render(at: .large, RenderCatalog.agentModel) }
 
+    /// A start's Permission row, menu, confirmation and Ready's row, beside the session's.
+    func testRendersTheStartModeAtLarge() throws { try render(at: .large, RenderCatalog.startMode) }
+
     private static let onboarding = RenderCatalog.all.filter { $0.name == "onboarding" }
 
     func testRendersTheOnboardingAtLarge() throws { try render(at: .large, Self.onboarding) }

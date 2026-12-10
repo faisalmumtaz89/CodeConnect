@@ -31,10 +31,12 @@ public struct StartContext {
     /// for it in the reply box.
     public func start(
         _ project: StartProject, place: StartPlace = .folder, agent: StartAgent, model choice: String? = nil,
-        effort: String? = nil, prompt: String = "", trust: FolderTrust? = nil, files: [Attachment] = []
+        effort: String? = nil, mode: MenuMode? = nil, prompt: String = "", trust: FolderTrust? = nil,
+        files: [Attachment] = []
     ) -> String {
         model.startSession(
-            project, place: place, agent: agent, model: choice, effort: effort, prompt: prompt, trust: trust, files: files)
+            project, place: place, agent: agent, model: choice, effort: effort, mode: mode, prompt: prompt,
+            trust: trust, files: files)
     }
 
     /// This computer lists a start's efforts and starts at the one a start names (minor 86); a computer below that
@@ -44,6 +46,13 @@ public struct StartContext {
     /// This computer starts an agent in the permission mode a start names (minor 88); a computer below that ignores
     /// it, so a start offers none.
     public var takesStartMode: Bool { model.connection.profile.protocolMinor >= Wire.startModeMinor }
+
+    /// The permission modes a start of `agent` may name, in its own words: those the computer lists for it, and none
+    /// below minor 88, which would ignore the choice.
+    public func modes(_ agent: StartAgent) -> [MenuMode] {
+        guard takesStartMode else { return [] }
+        return starter.agents.first { $0.agent == agent }?.modes ?? []
+    }
 
     /// This computer puts a running Claude Code or Codex run's effort back to its default when it is set to `default`
     /// (minor 87); a computer below that refuses it.

@@ -1603,11 +1603,12 @@ public final class AppModel {
     /// `files` go with the first message: every send of the start uploads them first, under new ids, for no session.
     public func startSession(
         _ project: StartProject, place: StartPlace = .folder, agent: StartAgent, model: String? = nil,
-        effort: String? = nil, prompt: String, trust: FolderTrust? = nil, files: [Attachment] = []
+        effort: String? = nil, mode: MenuMode? = nil, prompt: String, trust: FolderTrust? = nil,
+        files: [Attachment] = []
     ) -> String {
         let requestID = starter.start(
-            project: project, place: place, agent: agent, model: model, effort: effort, prompt: prompt, trust: trust,
-            machineName: machineName ?? HostDevice.current.computer("this computer"), files: files)
+            project: project, place: place, agent: agent, model: model, effort: effort, mode: mode, prompt: prompt,
+            trust: trust, machineName: machineName ?? HostDevice.current.computer("this computer"), files: files)
         #if DEBUG
             if fixturesActive {
                 answerFixtureStart(requestID)
@@ -1649,7 +1650,8 @@ public final class AppModel {
                 .startSession(
                     requestID: requestID, path: start.project.path, agent: start.agent.rawValue,
                     prompt: start.prompt, worktree: start.place, model: start.model, trust: start.trust,
-                    attachments: ids, effort: start.effort))
+                    attachments: ids, effort: start.effort, permissionMode: start.mode?.value,
+                    modeConfirmed: start.mode?.confirm == true))
         }
     }
 

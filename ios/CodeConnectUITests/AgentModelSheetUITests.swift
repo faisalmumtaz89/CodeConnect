@@ -128,6 +128,7 @@ final class AgentModelSheetUITests: XCTestCase {
     func testDefaultNamesTheLevelTheModelStartsAtWhereTheAgentNamesOne() {
         let app = sheet()
         XCTAssertEqual(app.buttons["agent-model-effort"].value as? String, "Default", "Claude Code names no level")
+        tap(app.buttons["agent-model-provider-codex"])
         tap(app.buttons["agent-model-row-codex-gpt-6-luna"])
         tap(app.buttons["start-place-main"])
         tap(app.buttons["start-summary-Agent and model"])
@@ -136,6 +137,75 @@ final class AgentModelSheetUITests: XCTestCase {
         XCTAssertEqual(row.value as? String, "Default · Medium")
         row.tap()
         XCTAssertEqual(app.buttons["agent-model-level-default"].label, "Default · Medium")
+    }
+
+    /// A mode that asks first is chosen under Effort, goes on to Ready's one row, and is the mode the session starts in.
+    func testTheModeChosenGoesOnToReadyAndTheSessionStartsInIt() {
+        let app = sheet()
+        let permission = app.buttons["agent-model-permission"]
+        XCTAssertTrue(permission.waitForExistence(timeout: 10), "the Permission row")
+        XCTAssertEqual(permission.value as? String, "Default", "none chosen")
+        XCTAssertLessThan(app.buttons["agent-model-effort"].frame.minY, permission.frame.minY, "Permission under Effort")
+        tap(permission)
+        tap(app.buttons["agent-model-mode-plan"])
+        XCTAssertEqual(permission.value as? String, "Plan")
+        tap(app.buttons["agent-model-row-claude-opus"])
+        tap(app.buttons["start-place-main"])
+        let summary = app.buttons["start-summary-Agent and model"]
+        XCTAssertTrue(summary.waitForExistence(timeout: 10), "Ready")
+        XCTAssertTrue(summary.label.contains("Plan"), summary.label)
+        tap(app.buttons["start-go"])
+        let chip = app.buttons["session.composer.settings"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 25), "the session the start opened")
+        XCTAssertTrue(chip.label.contains("Plan"), "it started in the mode the request named: \(chip.label)")
+    }
+
+    /// A mode the list marks `confirm` asks the session's question first; cancelling chooses nothing.
+    func testAModeThatWorksWithoutAskingIsChosenOnlyOnceConfirmed() {
+        let app = sheet()
+        let permission = app.buttons["agent-model-permission"]
+        tap(permission)
+        tap(app.buttons["agent-model-mode-bypassPermissions"])
+        tap(app.buttons["start.mode.cancel"])
+        XCTAssertEqual(permission.value as? String, "Default", "cancelled")
+        tap(permission)
+        tap(app.buttons["agent-model-mode-bypassPermissions"])
+        tap(app.buttons["start.mode.confirm"])
+        XCTAssertEqual(permission.value as? String, "Bypass permissions")
+        tap(app.buttons["agent-model-row-claude-opus"])
+        tap(app.buttons["start-place-main"])
+        let summary = app.buttons["start-summary-Agent and model"]
+        XCTAssertTrue(summary.waitForExistence(timeout: 10), "Ready")
+        XCTAssertTrue(summary.label.contains("Bypass permissions"), summary.label)
+    }
+
+    /// A mode is the agent's own: another agent's model starts in that agent's default.
+    func testAnotherAgentStartsInItsOwnMode() {
+        let app = sheet()
+        tap(app.buttons["agent-model-permission"])
+        tap(app.buttons["agent-model-mode-plan"])
+        tap(app.buttons["agent-model-row-codex-default"])
+        tap(app.buttons["start-place-main"])
+        let summary = app.buttons["start-summary-Agent and model"]
+        XCTAssertTrue(summary.waitForExistence(timeout: 10), "Ready")
+        XCTAssertFalse(summary.label.contains("Plan"), summary.label)
+        tap(summary)
+        XCTAssertTrue(app.buttons["agent-model-permission"].waitForExistence(timeout: 10), "Codex's own modes")
+        XCTAssertEqual(app.buttons["agent-model-permission"].value as? String, "Default")
+    }
+
+    /// A computer below minor 88 would ignore the mode, so a start offers none.
+    func testAComputerBelowMinor88OffersNoPermissionRow() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CC_FIXTURE", "hostedSettings", "-CC_START_AGENTS_WIRE", "picker", "-CC_ACCOUNTS_WIRE", Self.book,
+        ]
+        app.launch()
+        tap(app.buttons["start-entry"])
+        tap(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'start-computer-'")).firstMatch)
+        tap(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'start-project-'")).firstMatch)
+        XCTAssertTrue(app.buttons["agent-model-effort"].waitForExistence(timeout: 15), "the sheet")
+        XCTAssertFalse(app.buttons["agent-model-permission"].exists)
     }
 
     func testASignedOutAgentHasARowToAddAnAccountAtTheListsEnd() {

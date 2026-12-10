@@ -972,9 +972,15 @@ enum Fixtures {
         // Claude's summary names no agent, as ccd's does not.
         let agent = start.agent == .claude ? "" : "\"agent\":\"\(start.agent.rawValue)\","
         let cwd = start.folder ?? Self.newWorktreeFolder(start)
+        let mode: String
+        #if DEBUG
+            mode = PickerFixture.startedModeFacts(start)
+        #else
+            mode = ""
+        #endif
         let summary = """
             {"session_uid":"\(uid)","session_id":"\(id)",\(agent)\
-            "cwd":\(quoted(cwd)),"project_label":\(quoted(start.project.name)),\
+            "cwd":\(quoted(cwd)),"project_label":\(quoted(start.project.name)),\(mode)\
             "lifecycle":"live","link":"attached","last_seq":\(start.prompt == nil ? 1 : 2),\
             "created_at":"\(stamp)","updated_at":"\(stamp)","blocked_on":[]}
             """

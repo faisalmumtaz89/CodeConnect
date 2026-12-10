@@ -15,11 +15,11 @@ struct EffortSetting {
     let choose: (EffortChoice) -> Void
 }
 
-/// **The permission control at the foot of a session's `AgentModelSheet`**: the modes the agent offers in its own words,
-/// the one in force, and what choosing one does. A mode that lets the agent work without asking is drawn in red.
+/// **The permission control at the foot of `AgentModelSheet`**: the modes the agent offers in its own words, the one in
+/// force, and what choosing one does. A mode that lets the agent work without asking is drawn in red.
 struct PermissionSetting {
     let modes: [MenuMode]
-    /// The value of the mode in force; nil while the run states none.
+    /// The value of the mode in force; nil while none is stated, which reads Default: the agent's own.
     let selected: String?
     let choose: (MenuMode) -> Void
 }
@@ -27,7 +27,8 @@ struct PermissionSetting {
 /// **"Agent and model", one sheet for a start and for a session**: a search and a chip for All and each provider on top,
 /// one plain list of every model grouped by its agent, a row that adds an account when an agent is signed out, and the
 /// Effort row at the foot, which opens the system menu of the levels the model in force lists: Default first, then the
-/// weakest to the strongest (`EffortScale`). A session's sheet has its Permission row under it, a menu of the same kind.
+/// weakest to the strongest (`EffortScale`). Its Permission row stands under it, a menu of the same kind, where the
+/// agent in force lists modes.
 ///
 /// `choices` are every model on offer, each agent's in its own order; `chosen` is the one in force. Choosing a model is
 /// the caller's: a start moves on, a session sets it or starts another agent's.
@@ -43,7 +44,7 @@ struct AgentModelSheet: View {
     /// Why the list is empty when nothing is typed.
     let emptyWords: String
     let choose: (StartModelChoice) -> Void
-    /// A session's Permission; nil for a start, which has none.
+    /// The Permission row; nil where the agent in force lists no modes.
     var permission: PermissionSetting?
 
     @State private var query = ""
@@ -297,7 +298,7 @@ struct AgentModelSheet: View {
 
     private func permissionRow(_ setting: PermissionSetting) -> some View {
         let current = setting.modes.first { $0.value == setting.selected }
-        let shown = current?.label ?? "Not set"
+        let shown = current?.label ?? "Default"
         return Menu {
             ForEach(setting.modes, id: \.value) { mode in
                 Button(role: mode.confirm ? .destructive : nil) {

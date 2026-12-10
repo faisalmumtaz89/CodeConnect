@@ -255,6 +255,9 @@ public struct StartAgentStatus: Hashable, Sendable {
     public let models: [StartModel]
     /// Nil when not known, and from a daemon below minor 33.
     public let signedIn: Bool?
+    /// The permission modes a start may name, in the agent's own words (minor 88); empty from a daemon below 88, and
+    /// for an agent that has not yet said what it offers.
+    public var modes: [MenuMode] = []
 
     /// As it arrives: the agent's name may be one this build does not know.
     struct Wire: Decodable {
@@ -263,16 +266,18 @@ public struct StartAgentStatus: Hashable, Sendable {
         let detail: String?
         let models: [StartModel]?
         let signedIn: Bool?
+        let modes: [MenuMode]?
 
         enum CodingKeys: String, CodingKey {
-            case agent, available, detail, models
+            case agent, available, detail, models, modes
             case signedIn = "signed_in"
         }
 
         var status: StartAgentStatus? {
             StartAgent(rawValue: agent).map {
                 StartAgentStatus(
-                    agent: $0, available: available, detail: detail, models: models ?? [], signedIn: signedIn)
+                    agent: $0, available: available, detail: detail, models: models ?? [], signedIn: signedIn,
+                    modes: modes ?? [])
             }
         }
     }
@@ -413,6 +418,9 @@ public struct SessionStart: Identifiable, Hashable {
     public let model: String?
     /// The effort the start names (one of the model's listed `efforts`); nil names none.
     public var effort: String?
+    /// The permission mode the start names (one of the agent's listed `modes`), which it starts in; nil names none.
+    /// One the list marks `confirm` is named only once the person confirmed it.
+    public var mode: MenuMode?
     public let prompt: String?
     /// The folder's answer the start carries, sent again with it after a
     /// reconnect; nil carries none.
@@ -584,12 +592,14 @@ public final class SessionStarter {
     @discardableResult
     public func start(
         project: StartProject, place: StartPlace = .folder, agent: StartAgent, model: String? = nil,
-        effort: String? = nil, prompt: String, trust: FolderTrust? = nil, machineName: String, files: [Attachment] = []
+        effort: String? = nil, mode: MenuMode? = nil, prompt: String, trust: FolderTrust? = nil, machineName: String,
+        files: [Attachment] = []
     ) -> String {
         let requestID = UUID().uuidString.lowercased()
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         starts[requestID] = SessionStart(
             requestID: requestID, project: project, place: place, agent: agent, model: model, effort: effort,
+            mode: mode,
             prompt: trimmed.isEmpty ? nil : trimmed, trust: trust, machineName: machineName, sentAt: Date(),
             files: files)
         return requestID

@@ -11,7 +11,7 @@
         /// recorded session (CodeConnect 0.19.62, 2026-12-09), in the agent's own order and words: 172 in all.
         /// Each model also carries the efforts that session offered (`efforts`, and Codex's `default_effort`), as a
         /// daemon of minor 86 lists them for a start.
-        static let agentsJSON = #"""
+        private static let modelLists = #"""
             [
             {"agent":"claude","available":true,"signed_in":true,"models":[
                 {"value":"default","label":"Default (recommended)","detail":"Opus 5.5 · Best for everyday, complex tasks","efforts":["low","medium","high","xhigh","max"]},
@@ -206,6 +206,22 @@
             ]
             """#
 
+        /// `modelLists` with each agent's modes as a daemon of minor 88 lists them for a start (`modesJSON`): an agent
+        /// that lists none, Oh My Pi, has none to choose.
+        static let agentsJSON: String = {
+            let lists = (try? JSONDecoder().decode(JSONValue.self, from: Data(modelLists.utf8)))?.arrayValue ?? []
+            let withModes = lists.map { entry -> JSONValue in
+                guard case .object(var fields) = entry,
+                    let agent = fields["agent"]?.stringValue.flatMap(StartAgent.init),
+                    let modes = (try? JSONDecoder().decode(JSONValue.self, from: Data((modesJSON[agent] ?? "[]").utf8))),
+                    modes != .array([])
+                else { return entry }
+                fields["modes"] = modes
+                return .object(fields)
+            }
+            return JSONValue.array(withModes).canonicalJSONString
+        }()
+
         static var agents: [StartAgentStatus] {
             ((try? JSONDecoder().decode([StartAgentStatus.Wire].self, from: Data(agentsJSON.utf8))) ?? [])
                 .compactMap(\.status)
@@ -247,7 +263,7 @@
 
         /// Each agent's permission modes as ccd sends them: Claude's and Codex's from the fixtures' recorded menus,
         /// Antigravity's from its recorded run, the other ACP agents' from `fixtures/acp`; Oh My Pi offers none.
-        private static let modesJSON: [StartAgent: String] = [
+        static let modesJSON: [StartAgent: String] = [
             .claude: #"[{"value":"default","label":"Ask before edits"},{"value":"acceptEdits","label":"Accept edits"},{"value":"plan","label":"Plan"},{"value":"bypassPermissions","label":"Bypass permissions","confirm":true}]"#,
             .codex: #"[{"value":"auto","label":"Default"},{"value":"read-only","label":"Read Only"},{"value":"plan","label":"Plan"},{"value":"full-access","label":"Full Access","confirm":true}]"#,
             .antigravity: #"[{"value":"default","label":"Default"},{"value":"accept-edits","label":"Accept edits"},{"value":"auto","label":"Auto"},{"value":"plan","label":"Plan"}]"#,
@@ -259,14 +275,22 @@
             .qwenCode: #"[{"value":"default","label":"Default"},{"value":"auto-edit","label":"Auto Edit"},{"value":"auto","label":"Auto"},{"value":"yolo","label":"Yolo"}]"#,
         ]
 
+        /// A started session's summary facts when its start named a mode: it runs in it, as the computer applies it, and
+        /// offers its agent's modes. Empty for a start that names none.
+        static func startedModeFacts(_ start: SessionStart) -> String {
+            guard let mode = start.mode, let modes = modesJSON[start.agent] else { return "" }
+            return "\"permission_mode\":{\"value\":\(Fixtures.quoted(mode.value)),\"seq\":1},"
+                + "\"menus\":{\"models\":[],\"modes\":\(modes)},"
+        }
+
         /// The ack of a computer that hosts all nine agents, the sessions, then each run's events.
         static func frames(now: Date) -> [ServerMessage] {
             var ack = Fixtures.helloAckJSON.replacingOccurrences(
                 of: #""browse_folders":true}"#,
                 with: #""browse_folders":true,"claude_interrupt":true,"codex_compose":true,"codex_interrupt":true,"#
                     + #""stop_run":true,"supported_agents":[\#(StartAgent.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ","))]}"#)
-            // The computer is a current one: it lists each model's efforts, starts at the one a start names and resets a run's.
-            ack = ack.replacingOccurrences(of: #""protocol_minor":14"#, with: #""protocol_minor":\#(Wire.defaultEffortMinor)"#)
+            // The computer is a current one: it lists each model's efforts and each agent's modes, starts at the ones a start names and resets a run's effort.
+            ack = ack.replacingOccurrences(of: #""protocol_minor":14"#, with: #""protocol_minor":\#(Wire.startModeMinor)"#)
             if Fixtures.site { ack = ack.replacingOccurrences(of: "Jordan’s Mac Studio", with: "Mac Studio") }
             let eventLists = fleet.map { events(of: $0, now: now) }
             let sessions = zip(fleet, eventLists).map { entry, events in sessionJSON(entry, events: events, now: now) }
@@ -311,7 +335,7 @@
 
         /// Each agent's models as its run's menu lists them.
         private static let agentModels: [StartAgent: JSONValue] = {
-            let wire = (try? JSONDecoder().decode(JSONValue.self, from: Data(agentsJSON.utf8)))?.arrayValue ?? []
+            let wire = (try? JSONDecoder().decode(JSONValue.self, from: Data(modelLists.utf8)))?.arrayValue ?? []
             return Dictionary(uniqueKeysWithValues: wire.compactMap { entry in
                 guard let agent = entry["agent"]?.stringValue.flatMap(StartAgent.init), let models = entry["models"]
                 else { return nil }

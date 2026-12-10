@@ -17,6 +17,8 @@ struct StartSeed {
     let model: String?
     /// The effort the start named, nil for the model's own.
     let effort: String?
+    /// The permission mode the start named, nil for the agent's own.
+    var mode: MenuMode?
     /// The folder the question is about; nil opens the sheet on Ready, with nothing to ask (a session's settings
     /// starting another agent there).
     let trustPath: String?
@@ -57,6 +59,10 @@ struct StartStepsSheet: View {
     @State private var modelValue: String?
     /// The effort chosen on the Agent and model step, one of the model's `efforts`; nil starts at the model's own.
     @State private var effort: String?
+    /// The permission mode chosen on the Agent and model step, one of the agent's `modes`; nil starts in the agent's own.
+    @State private var mode: MenuMode?
+    /// A mode the list marks `confirm`, tapped and awaiting the person's confirmation before it is chosen.
+    @State private var confirmingMode: MenuMode?
     @State private var place = StartPlace.folder
     @State private var worktreeName = ""
     @State private var showsHidden = false
@@ -95,6 +101,7 @@ struct StartStepsSheet: View {
         _agent = State(initialValue: seed.agent)
         _modelValue = State(initialValue: seed.model)
         _effort = State(initialValue: seed.effort)
+        _mode = State(initialValue: seed.mode)
         _place = State(initialValue: seed.place)
         _trustPath = State(initialValue: seed.trustPath)
         let isRepo = seed.context.git(seed.project.path).map { $0 != nil } ?? seed.context.branchAhead(seed.project)
@@ -469,9 +476,19 @@ struct StartStepsSheet: View {
             AgentModelSheet(
                 choices: context.modelChoices, chosen: current, effort: effortSetting(for: current),
                 addable: context.startAgents.filter(canAddAccountTo), addAccount: signIn,
-                emptyWords: checking ? context.checkingModels : context.noAgent, choose: chooseModel
+                emptyWords: checking ? context.checkingModels : context.noAgent, choose: chooseModel,
+                permission: permissionSetting(for: current)
             )
             .disabled(computer?.accountBook == nil)
+            .ccConfirmation($confirmingMode) { mode in
+                let words = ModeConfirmation.words(for: AgentKind(current?.agent ?? .claude))
+                return CCConfirmation(
+                    title: words.title, message: words.message,
+                    answers: [
+                        .init(title: words.cancel, kind: .cancel, id: "start.mode.cancel"),
+                        .init(title: words.confirm, kind: .destructive, id: "start.mode.confirm") { self.mode = mode },
+                    ])
+            }
         }
     }
 
@@ -495,8 +512,26 @@ struct StartStepsSheet: View {
             chooseDefault: { effort = nil }, choose: { effort = $0.value })
     }
 
+    /// The modes of the agent in force, as the computer lists them; none when it lists none, and the row is not drawn.
+    /// A mode asks first when the list marks it `confirm`, as a session's does.
+    private func permissionSetting(for current: StartModelChoice?) -> PermissionSetting? {
+        let modes = current.map { context.modes($0.agent) } ?? []
+        guard let current, !modes.isEmpty else { return nil }
+        return PermissionSetting(
+            modes: modes, selected: mode(of: current.agent)?.value,
+            choose: { chosen in
+                if chosen.confirm { confirmingMode = chosen } else { mode = chosen }
+            })
+    }
+
+    /// The mode chosen while the agent still lists it: a mode chosen for another agent is none for this one.
+    private func mode(of agent: StartAgent) -> MenuMode? {
+        mode.flatMap { chosen in context.modes(agent).contains(chosen) ? chosen : nil }
+    }
+
     private func chooseModel(_ choice: StartModelChoice) {
         if choice != modelInForce { effort = nil }
+        if choice.agent != modelInForce?.agent { mode = nil }
         modelValue = choice.model
         agent = choice.agent
         if computer?.accountBook?.accounts(for: choice.agent).isEmpty == true {
@@ -512,6 +547,7 @@ struct StartStepsSheet: View {
         if agent != added {
             modelValue = nil
             effort = nil
+            mode = nil
         }
         agent = added
         signInTarget = SignInTarget(agent: added, row: nil)
@@ -716,7 +752,9 @@ struct StartStepsSheet: View {
         guard canStart(agent) else { go(.account); return }
         let chosen = pick(agent)
         onStarted(
-            context.start(project, place: place, agent: agent, model: chosen?.model, effort: chosen?.listed(effort)))
+            context.start(
+                project, place: place, agent: agent, model: chosen?.model, effort: chosen?.listed(effort),
+                mode: mode(of: agent)))
     }
 
     // MARK: Model
@@ -724,8 +762,8 @@ struct StartStepsSheet: View {
     /// The agent and model a start names, as the Mac's model button words them: `Codex · GPT-6-Astra · High`.
     private func agentAndModel(_ agent: StartAgent) -> String {
         guard let pick = pick(agent) else { return agent.displayName }
-        guard let effort = pick.listed(effort) else { return context.title(pick) }
-        return "\(context.title(pick)) · \(EffortChoice(effort).label)"
+        return ([context.title(pick), pick.listed(effort).map { EffortChoice($0).label }, mode(of: agent)?.label]
+            .compactMap { $0 }).joined(separator: " · ")
     }
 
     /// The models this agent offers here, in its order and words.
@@ -759,7 +797,7 @@ struct StartStepsSheet: View {
                     onStarted(
                         context.start(
                             project, place: place, agent: agent, model: pick(agent)?.model,
-                            effort: pick(agent)?.listed(effort), trust: trust))
+                            effort: pick(agent)?.listed(effort), mode: mode(of: agent), trust: trust))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(CC.space.md)
