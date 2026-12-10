@@ -18187,9 +18187,9 @@ mod tests {
         stop(&played.dir);
     }
 
-    /// **A run due to move whose claude ends by itself is an ordinary end** (306 Slice E; decisions 214, 215, 253,
-    /// 308): a run in Bypass permissions due to move, mid-turn, whose claude exits on its own: its end is "its process
-    /// ended", it no longer reads due, and its next message relaunches it at the person's default mode, not Bypass.
+    /// **A run due to move whose claude ends by itself is an ordinary end** (306 Slice E): a run in Bypass
+    /// permissions due to move, mid-turn, whose claude exits on its own: its end is "its process ended", it no longer
+    /// reads due, and its next message relaunches it in the Bypass permissions the person chose for it.
     #[tokio::test]
     async fn a_due_run_whose_claude_dies_is_an_ordinary_end() {
         let _env = crate::ProcessEnvRead::take();
@@ -18247,8 +18247,9 @@ mod tests {
                     panic!("not a start: {:?}", relaunched.start);
                 };
                 assert_eq!(
-                    options.permission_mode, None,
-                    "Bypass is not given back by a crash"
+                    options.permission_mode.as_deref(),
+                    Some("bypassPermissions"),
+                    "Bypass is kept by a crash"
                 );
                 say(
                     &mut relaunched.write,

@@ -24,6 +24,8 @@ public enum Wire {
     static let startEffortMinor: UInt32 = 86
     /// First daemon minor that takes `default` as a running Claude Code or Codex run's way back to its own default effort.
     static let defaultEffortMinor: UInt32 = 87
+    /// First daemon minor that starts an agent in the permission mode a start names.
+    static let startModeMinor: UInt32 = 88
     /// Matches `MAX_CLIENT_MESSAGE_BYTES`; the daemon closes anything larger.
     public static let maxClientMessageBytes = 1024 * 1024
     /// `MAX_COMPOSE_BYTES` (`ws.rs`), enforced at the Mac on `text.len()` —
@@ -2978,9 +2980,13 @@ public enum ClientMessage: Sendable {
     /// `attachments`: this connection's uploads sent with no session (minor 50), for the first message.
     /// `effort` (minor 86) is one of the `efforts` the computer listed for the model; nil names none, and the agent
     /// starts at its own default. A computer below minor 86 ignores it.
+    /// `permissionMode` (minor 88) is one of the modes the agent offers, which it starts in; nil names none, and the
+    /// agent starts in its own default. `modeConfirmed` is the person's confirmation of a mode the agent's menu marks
+    /// `confirm`, which the computer refuses without. A computer below minor 88 ignores both.
     case startSession(
         requestID: String, path: String, agent: String, prompt: String?, worktree: StartPlace = .folder,
-        model: String? = nil, trust: FolderTrust? = nil, attachments: [String] = [], effort: String? = nil)
+        model: String? = nil, trust: FolderTrust? = nil, attachments: [String] = [], effort: String? = nil,
+        permissionMode: String? = nil, modeConfirmed: Bool = false)
     /// Every folder's answer to "trust this folder?", answered `folderTrust`.
     case listFolderTrust(requestID: String)
     /// Change one folder's answer (`path` as the computer gave it), answered
@@ -3061,6 +3067,8 @@ extension ClientMessage: Encodable {
         case effort
         case mode
         case confirmed
+        case permissionMode = "permission_mode"
+        case modeConfirmed = "mode_confirmed"
         case showHidden = "show_hidden"
         case parent
         case name
@@ -3289,7 +3297,8 @@ extension ClientMessage: Encodable {
         case .listProjects:
             try c.encode("list_projects", forKey: .type)
         case .startSession(
-            let requestID, let path, let agent, let prompt, let worktree, let model, let trust, let attachments, let effort):
+            let requestID, let path, let agent, let prompt, let worktree, let model, let trust, let attachments, let effort,
+            let permissionMode, let modeConfirmed):
             try c.encode("start_session", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(path, forKey: .path)
@@ -3307,6 +3316,8 @@ extension ClientMessage: Encodable {
             if !attachments.isEmpty { try c.encode(attachments, forKey: .attachments) }
             try c.encodeIfPresent(trust, forKey: .trust)
             try c.encodeIfPresent(effort, forKey: .effort)
+            try c.encodeIfPresent(permissionMode, forKey: .permissionMode)
+            if modeConfirmed { try c.encode(true, forKey: .modeConfirmed) }
         case .listFolderTrust(let requestID):
             try c.encode("list_folder_trust", forKey: .type)
             try c.encode(requestID, forKey: .requestID)

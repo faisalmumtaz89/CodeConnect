@@ -35,7 +35,7 @@ final class ModeConfirmationTests: XCTestCase {
         XCTAssertEqual(w.title, "Let Antigravity decide what to ask?")
         XCTAssertEqual(
             w.items.map(\.words),
-            ["Edits files and runs safe commands without asking", "Still asks before risky or irreversible actions"])
+            ["Carries out safe commands and edits files without asking", "Still asks before risky or irreversible actions"])
         XCTAssertEqual(w.note, "In this session, until you change the mode back.")
         XCTAssertEqual(w.confirm, "Switch Mode")
         XCTAssertEqual(w.cancel, "Keep Asking")

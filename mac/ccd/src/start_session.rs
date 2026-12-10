@@ -5100,8 +5100,12 @@ mod tests {
             permission_mode: Some(mode.into()),
             mode_confirmed: false,
         };
-        let ServerMessage::StartSessionResult { result, request_id } =
-            super::answer(&rig.daemon, 1, start(AgentKind::Claude, "bypassPermissions")).await
+        let ServerMessage::StartSessionResult { result, request_id } = super::answer(
+            &rig.daemon,
+            1,
+            start(AgentKind::Claude, "bypassPermissions"),
+        )
+        .await
         else {
             panic!("not a start's answer");
         };

@@ -31,7 +31,7 @@ public enum ModeConfirmation {
             return AskWords(
                 title: "Let Antigravity decide what to ask?",
                 items: [
-                    .init(mark: "apple.terminal", words: "Edits files and runs safe commands without asking"),
+                    .init(mark: "apple.terminal", words: "Carries out safe commands and edits files without asking"),
                     .init(mark: "exclamationmark.triangle", words: "Still asks before risky or irreversible actions"),
                 ],
                 note: inThisRun, cancel: "Keep Asking", confirm: "Switch Mode")

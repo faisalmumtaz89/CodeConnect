@@ -101,4 +101,33 @@ final class StartEffortTests: XCTestCase {
         XCTAssertEqual(try wire("max")["effort"] as? String, "max")
         XCTAssertNil(try wire(nil)["effort"])
     }
+
+    /// A start carries its permission mode and the person's confirmation of it (minor 88) only when it names them,
+    /// so a start that names none is the bytes of a start before 88.
+    func testAStartCarriesItsModeAndItsConfirmationOnlyWhenItNamesThem() throws {
+        func wire(_ mode: String?, confirmed: Bool) throws -> [String: Any] {
+            let message = ClientMessage.startSession(
+                requestID: "r1", path: "/p", agent: "codex", prompt: nil, permissionMode: mode, modeConfirmed: confirmed)
+            let data = try JSONEncoder().encode(message)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        let named = try wire("full-access", confirmed: true)
+        XCTAssertEqual(named["permission_mode"] as? String, "full-access")
+        XCTAssertEqual(named["mode_confirmed"] as? Bool, true)
+        let asking = try wire("plan", confirmed: false)
+        XCTAssertEqual(asking["permission_mode"] as? String, "plan")
+        XCTAssertNil(asking["mode_confirmed"])
+        let none = try wire(nil, confirmed: false)
+        XCTAssertNil(none["permission_mode"])
+        XCTAssertNil(none["mode_confirmed"])
+    }
+
+    func testAComputerTakesAStartModeFromMinor88() {
+        let model = AppModel()
+        let context = StartContext(model: model)
+        for (minor, takes) in [(87, false), (88, true)] as [(UInt32, Bool)] {
+            model.connection.simulateCapabilitiesForTesting(Capabilities(), minor: minor)
+            XCTAssertEqual(context.takesStartMode, takes, "minor \(minor)")
+        }
+    }
 }
