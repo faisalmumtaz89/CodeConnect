@@ -2431,8 +2431,7 @@ private struct SessionComposeBar: View {
     /// send path's.
     private var blockedReason: String? {
         guard phase == .stopTurn else { return model.sendBlockedReason(for: key, draft: text) }
-        if model.codexStop(for: key) == .inFlight { return SessionWords.stopping }
-        return model.codexControls(for: key).isStopGreyed(now: model.now) ? SessionWords.tryAgainInAMoment : nil
+        return model.stopBlockedReason(for: key)
     }
 
     private func act() {

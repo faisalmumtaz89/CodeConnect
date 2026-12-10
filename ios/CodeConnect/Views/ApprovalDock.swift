@@ -162,7 +162,17 @@ private struct DockCall: View {
     }
 }
 
-/// Deny and Allow for a waiting call; Review where `ApprovalDockRule` withholds Allow.
+extension AppModel {
+    /// Why the control that stops a turn cannot act now: a stop on its way, or a moment after a turn changes. The reply
+    /// box's circle and the dock's Stop read this one rule.
+    func stopBlockedReason(for key: String) -> String? {
+        if codexStop(for: key) == .inFlight { return SessionWords.stopping }
+        return codexControls(for: key).isStopGreyed(now: now) ? SessionWords.tryAgainInAMoment : nil
+    }
+}
+
+/// Deny and Allow for a waiting call, and the turn's Stop, quiet, while it can be stopped, as the reply box has it;
+/// Review where `ApprovalDockRule` withholds Allow.
 private struct ApprovalAnswers: View {
     let approval: ApprovalItem
     let agent: AgentKind?
@@ -189,6 +199,13 @@ private struct ApprovalAnswers: View {
                 ) { answer(.allow) }
             } else {
                 CCButton("Review", variant: .primary, size: .md, fullWidth: true, action: onReview)
+            }
+            if model.stopUnavailable(for: approval.sessionKey) == nil {
+                CCButton(
+                    "Stop", variant: .ghost, size: .md,
+                    disabledReason: model.stopBlockedReason(for: approval.sessionKey).map(CCDisabledReason.init)
+                ) { Task { await model.stopCodexTurn(sessionKey: approval.sessionKey) } }
+                .accessibilityIdentifier("stop-\(approval.sessionKey)")
             }
         }
     }
