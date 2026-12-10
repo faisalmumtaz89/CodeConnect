@@ -2104,23 +2104,16 @@ const MODES: [(&str, &str, bool); 4] = [
 ];
 
 /// The mode a relaunch names, from the mode the run was in (`kept`, its `permission_mode`
-/// fact): that mode when it is one of [`MODES`] an app sets without the person's confirmation,
-/// since a new claude given none starts in the person's own `defaultMode`, which can be wider
-/// (decision 253); none for Bypass permissions, which comes back at that default and is
-/// turned on again only with a confirmation (decisions 214 and 215), and none for a mode the
-/// apps do not offer. A relaunch by a switch of account keeps the mode whatever it is, Bypass
-/// permissions included (decision 308): the person chose that mode for this session.
-fn relaunch_mode(kept: Option<String>, switched: bool) -> Option<String> {
-    kept.filter(|kept| {
-        MODES
-            .iter()
-            .any(|(mode, _, confirm)| mode == kept && (switched || !confirm))
-    })
+/// fact): that mode when it is one of [`MODES`], whether or not it asks nothing, since the person chose it for
+/// this session and a new claude given none starts in their own `defaultMode`, which can be wider; none for a
+/// mode the apps do not offer.
+fn relaunch_mode(kept: Option<String>) -> Option<String> {
+    kept.filter(|kept| MODES.iter().any(|(mode, _, _)| mode == kept))
 }
 
-/// Keep the current mode across a rewind, including a confirmed Bypass choice.
+/// Keep the current mode across a rewind, as a relaunch does.
 fn rewind_mode(current: Option<String>, started: Option<String>) -> Option<String> {
-    relaunch_mode(current.or(started), true)
+    relaunch_mode(current.or(started))
 }
 
 /// An app's change of a hosted run's settings.
@@ -3043,23 +3036,19 @@ async fn relaunch(
             }
         }
     };
-    // The run goes on with the settings it ended with: its model, its mode (stripping any
-    // non-safe / bypass mode on crash relaunch per decision 214 unless this is an account switch),
-    // and its effort.
+    // The run goes on with the settings it ended with: its model, its mode (an ACP agent's own,
+    // whatever it is; Claude's when the apps offer it) and its effort.
     let (mode, effort) = match daemon.db.session_facts(uid.to_string()).await {
-        Ok(facts) => (
-            match kept.agent {
-                AgentKind::Acp(provider) => {
-                    let safe_modes = provider.spec().safe_modes;
-                    facts
-                        .permission_mode
-                        .map(|fact| fact.value)
-                        .filter(|mode| switching || safe_modes.contains(&mode.as_str()))
-                }
-                _ => relaunch_mode(facts.permission_mode.map(|fact| fact.value), switching),
-            },
-            facts.ended_with.map(|fact| fact.value),
-        ),
+        Ok(facts) => {
+            let mode = facts.permission_mode.map(|fact| fact.value);
+            (
+                match kept.agent {
+                    AgentKind::Acp(_) => mode,
+                    _ => relaunch_mode(mode),
+                },
+                facts.ended_with.map(|fact| fact.value),
+            )
+        }
         Err(err) => {
             crate::log_error!("{uid}: could not read its mode to relaunch it: {err:#}");
             let reason = "This session could not start again (its mode could not be read); \
@@ -16947,8 +16936,9 @@ mod tests {
         )
         .await;
         assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
-        // The settings the run ends with, agy's mode one Claude has none of.
-        let mut settings = agy_settings(4, "gemini-3.8-flash", "low", "accept-edits");
+        // The settings the run ends with, agy's mode one Claude has none of: Auto, which asks only about what its review
+        // leaves open, and which the relaunch keeps.
+        let mut settings = agy_settings(4, "gemini-3.8-flash", "low", "auto");
         settings["turn"] = turn.clone().into();
         say(&mut played.write, settings).await;
         assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 4 }));
@@ -16999,7 +16989,7 @@ mod tests {
                         options.effort.as_deref(),
                         options.permission_mode.as_deref()
                     ),
-                    (Some("gemini-3.8-flash"), Some("low"), Some("accept-edits")),
+                    (Some("gemini-3.8-flash"), Some("low"), Some("auto")),
                     "the run goes on with the settings it ended with"
                 );
                 assert_eq!(prompt, "carry on");
@@ -19662,20 +19652,19 @@ mod tests {
         }
     }
 
-    /// **A relaunch names the mode the run was in, but Bypass permissions** (decision 253): a
-    /// run in Plan, Ask before edits or Accept edits whose claude ended on its own starts again
-    /// in that mode, so a new claude does not start in the person's own default, which can be
-    /// wider; also when that default is Bypass permissions and the person had turned the run
-    /// down from it. A run in Bypass permissions comes back at the person's own default, as a
-    /// start does. The apps then read the mode the new claude reports.
+    /// **A relaunch names the mode the run was in**, Bypass permissions included: a run whose claude ended on
+    /// its own starts again in that mode, so a new claude does not start in the person's own default, which can be
+    /// wider or narrower, also when that default is Bypass permissions and the person had turned the run down from
+    /// it. A mode the apps do not offer is named to no claude. The apps then read the mode the new claude reports.
     #[tokio::test]
-    async fn a_relaunch_names_the_mode_the_run_was_in_but_bypass() {
+    async fn a_relaunch_names_the_mode_the_run_was_in() {
         let _env = crate::ProcessEnvRead::take();
         for (started, kept, named) in [
             (None, "plan", Some("plan")),
             (None, "default", Some("default")),
             (None, "acceptEdits", Some("acceptEdits")),
-            (None, "bypassPermissions", None),
+            (None, "bypassPermissions", Some("bypassPermissions")),
+            (None, "dontAsk", None),
             (Some("bypassPermissions"), "default", Some("default")),
         ] {
             let rig = relaunch_rig();

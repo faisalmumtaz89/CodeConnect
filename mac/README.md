@@ -913,7 +913,7 @@ menu does not list (such as `dontAsk`) carries that mode as its fact, which no m
 matches: neither app checks a mode then, the Mac's mode button reads "Mode", and the person
 can still choose a listed mode. A card already open when Bypass permissions is
 turned on stays open and answerable; the mode applies from claude's next request. A ccd restart keeps the mode the person confirmed for
-the same process; a new claude, whether a fresh run or a relaunch of a run in Bypass permissions, starts in the person's own default. Each part then goes to the host as a
+the same process; a relaunch of a run names the mode the run was in, Bypass permissions included, and a mode the menu does not list names none, so that claude starts in the person's own default. Each part then goes to the host as a
 line of its own, the model before the effort, and the host makes the SDK's own call for it
 (`setModel`, `applyFlagSettings`, `setPermissionMode`), one line at a time. The answer is
 `applied` `now`, as claude takes a model or a mode from its next request, the running turn's
@@ -955,10 +955,9 @@ answer to the run's start and to each resume, and in its report of each change
 that asks nothing reads `full-access`, in Plan too, and a combination none of the four is gives
 no mode. A run whose Codex ccd reconnects to after its own restart is resumed with the
 approval and sandbox Codex last named for it, so the same Codex keeps Full Access; a run whose
-Codex is started again (relaunched) comes back in Read Only or Plan when it was in one of them,
-and is given Default's otherwise, as its start was: a run never gains permissions by restarting,
-beyond the settings Codex last reported, and a new Codex is never given Full Access (the
-owner's decisions 233 and 253). A resume does not carry Plan, so every resume of a run in Plan,
+Codex is started again (relaunched) is resumed with the approval and sandbox Codex last named
+for it, Full Access included: a run never gains permissions by restarting, beyond the settings
+the person chose for it. A resume does not carry Plan, so every resume of a run in Plan,
 a relaunch's, a reconnect's and the follow-up after a turn that ran across a reconnect, sets Plan
 again before the run takes a message; when
 Codex does not take it, a relaunch sends nothing and the person is told, and a reconnected run
@@ -987,7 +986,7 @@ that answers "Authentication required" is listed as not signed in. A model goes 
 `session/set_mode`, answered `applied`, or `refused` with agy's words. The run's model, effort
 and mode are what agy names: its answer to the session's opening and each
 `config_option_update` and `current_mode_update`, filed as `acp_settings`. A relaunch resumes
-the session with the effort and mode the run ended with, agy's own modes included.
+the session with the effort and mode the run ended with, agy's own modes included, whether or not the mode asks nothing.
 When claude asks permission for a tool call, its host holds the request and ccd shows it as
 a card the apps answer: allow, deny, or deny with a reason, and, when claude's request
 suggests an allow rule for the call, "Allow for this session" (`allow_for_session`, minor 36;
