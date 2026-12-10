@@ -191,33 +191,15 @@ struct HostedSettingsButton: View {
                 if settings.selectedModel != nil {
                     EffortPills(
                         levels: settings.efforts,
-                        marked: effortMarked,
-                        chooseDefault: canChooseDefault
-                            ? { choose { _ = await model.setEffort(for: key, effortValue: Self.defaultLevel) } } : nil,
+                        marked: settings.markedEffort,
+                        chooseDefault: settings.canChooseDefault(agent: runAgent, computerResets: context.resetsRunEffort)
+                            ? { choose { _ = await model.setEffort(for: key, effortValue: EffortScale.defaultLevel) } } : nil,
                         firstRow: first,
                         choose: { effort in choose { _ = await model.setEffort(for: key, effortValue: effort.value) } })
                 }
             }
             .disabled(settings.inFlight)
         }
-    }
-
-    /// The level an agent that lists one names its own default by.
-    private static let defaultLevel = "default"
-
-    /// Whether Default can be chosen: an agent that lists a `default` level takes it as any level, and a Claude Code or
-    /// Codex run takes it as its way back to its own default from a computer that resets a run's effort (minor 87).
-    private var canChooseDefault: Bool {
-        settings.efforts.contains { $0.value == Self.defaultLevel }
-            || (runAgent == .claude || runAgent == .codex) && context.resetsRunEffort
-    }
-
-    /// The effort the pills fill: the run's own level, none while it is the agent's default, as that level names it
-    /// or as the run has none.
-    private var effortMarked: String? {
-        guard let level = settings.selectedEffort?.value, level != Self.defaultLevel, !settings.effortIsDefault
-        else { return nil }
-        return level
     }
 
     /// Every agent's models in the Start menu's order, so the rail is the same in every session; the run's own agent's are

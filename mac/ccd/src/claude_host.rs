@@ -2407,7 +2407,7 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
         }
         // `default` is no level of a model's menu: a Claude Code run takes it as its way back to its own default.
         if effort.as_ref().is_some_and(|effort| {
-            !(effort == "default" && acp_provider.is_none())
+            !(effort == protocol::DEFAULT_EFFORT && acp_provider.is_none())
                 && !menus
                     .models
                     .iter()

@@ -187,6 +187,22 @@ public struct HostedSettings: Sendable, Hashable {
     public var standingMode: MenuMode? {
         selectedMode == modes.first ? nil : selectedMode
     }
+
+    /// The effort level an effort control marks: the run's own, and none while it is the agent's default, as that
+    /// level names it (`default`) or as the run has none. Default stands for that none. The one place this rule is
+    /// composed, so the iPhone and the Mac mark the same level.
+    public var markedEffort: String? {
+        guard let level = selectedEffort?.value, level != EffortScale.defaultLevel, !effortIsDefault else { return nil }
+        return level
+    }
+
+    /// Whether Default can be chosen for a run of `agent`: an agent that lists a `default` level takes it as any level,
+    /// and a Claude Code or Codex run takes it as its way back to its own default from a computer that resets a run's
+    /// effort (`computerResets`, minor 87).
+    public func canChooseDefault(agent: StartAgent?, computerResets: Bool) -> Bool {
+        efforts.contains { $0.value == EffortScale.defaultLevel }
+            || (agent == .claude || agent == .codex) && computerResets
+    }
 }
 
 /// One effort choice: the wire `value` a `set_model` carries, and the display name it shows.

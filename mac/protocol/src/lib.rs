@@ -1108,6 +1108,10 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     87 refuses it as an effort the run does not offer.
 pub const PROTOCOL_MINOR: u32 = 87;
 
+/// The effort that stands for an agent's own default (minor 87): no level of a run's menu, but the way back to that
+/// default for a running Claude Code or Codex run ([`ws::ClientMessage::SetModel`] `effort`).
+pub const DEFAULT_EFFORT: &str = "default";
+
 #[cfg(test)]
 mod ledger_tests {
     use super::PROTOCOL_MINOR;

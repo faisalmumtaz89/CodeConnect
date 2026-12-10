@@ -6,11 +6,14 @@ import Foundation
 /// max, ultra. A name with no rank keeps the slot it had among the others, so an unknown level is never moved past a
 /// known one.
 public struct EffortScale: Sendable, Hashable {
+    /// The level an agent names its own default by, and what a run is sent to go back to it (`protocol::DEFAULT_EFFORT`).
+    public static let defaultLevel = "default"
+
     /// The strengths, weakest first.
     public let steps: [EffortChoice]
 
     public init(_ levels: [EffortChoice]) {
-        let strengths = levels.filter { $0.value.lowercased() != "default" }
+        let strengths = levels.filter { $0.value.lowercased() != Self.defaultLevel }
         let ranked = strengths.enumerated()
             .compactMap { at, level in Self.rank(level).map { (rank: $0, at: at, level: level) } }
             .sorted { ($0.rank, $0.at) < ($1.rank, $1.at) }

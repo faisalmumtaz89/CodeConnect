@@ -310,13 +310,10 @@ const SESSION_START_TOOL: &str = "mcp__codeconnect__sessions_start";
 /// How long claude lets a session start wait for the person's answer to ccd's ask: a day.
 const SESSION_START_WAIT_MS: u64 = 86_400_000;
 
-/// The effort that stands for claude's own default: no level of the run's menu, but the run's way back to it.
-const DEFAULT_EFFORT: &str = "default";
-
 /// The flag settings that set claude's effort to `effort`. `default` is claude's own reset: `effortLevel` as `null`,
 /// which puts the effort back to the model's default (`"auto"` leaves it as it was, measured on claude 2.1.337).
 fn effort_flag_settings(effort: &str) -> Value {
-    if effort == DEFAULT_EFFORT {
+    if effort == protocol::DEFAULT_EFFORT {
         json!({ "effortLevel": null })
     } else {
         json!({ "effortLevel": effort })
@@ -334,7 +331,7 @@ fn build_claude_args(options: &StartOptions) -> Vec<String> {
     if let Some(effort) = options
         .effort
         .as_ref()
-        .filter(|effort| *effort != DEFAULT_EFFORT)
+        .filter(|effort| *effort != protocol::DEFAULT_EFFORT)
     {
         args.push(format!("--effort={effort}"));
     }
