@@ -29,8 +29,8 @@ use crate::acp::common::{default_extract_menus, used_percent};
 use crate::acp::elicit::{project_acp_form, validate_unique_labels, ReplyCodec};
 use crate::acp::spec::{
     AccountStatus, AccountUsage, AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, EnvLookupFn,
-    ModelDiscoverySpec, NoAsking, NotTrustedPolicy, NotificationAction, PlanUsage,
-    ProjectedInteraction, RpcError, SettledRequest, UsageEndpoint, UsageSample,
+    ModelDiscoverySpec, NotTrustedPolicy, NotificationAction, PlanUsage, ProjectedInteraction,
+    RpcError, SettledRequest, UsageEndpoint, UsageSample,
 };
 use crate::acp::AcpProvider;
 use crate::host::{InitializeAnswer, PermissionRequest, ASK_USER_QUESTION};
@@ -49,9 +49,9 @@ pub const SPEC: AcpSpec = AcpSpec {
     product_name: "Grok Build",
     binary_name: "grok",
     binary_aliases: &["grok"],
-    // Without the person's choice of Always Approve, every tool approval flows through CodeConnect's card surface.
-    // Grok's own safe list runs read-only commands and `touch`/`mkdir` unasked; the plugin below, loaded for this
-    // process only, asks before every shell command instead.
+    // Never pass `--always-approve`; every tool approval flows through CodeConnect's card surface. Grok's own safe list
+    // runs read-only commands and `touch`/`mkdir` unasked; the plugin below, loaded for this process only, asks before
+    // every shell command instead.
     // `--no-leader`: a shared leader process (the user's `[cli] use_leader`) ignores `--plugin-dir`.
     acp_args: &[
         "agent",
@@ -119,14 +119,6 @@ pub const SPEC: AcpSpec = AcpSpec {
         default_effort_id: "reasoning_effort",
         use_set_mode_rpc: false,
     },
-    // Its own `--always-approve`, which approves every tool execution, in place of the asking plugin.
-    no_asking: Some(NoAsking {
-        mode: "always-approve",
-        label: "Always Approve",
-        acp_args: &["agent", "--no-leader", "--always-approve", "stdio"],
-        env: &[],
-        asking: None,
-    }),
     // `/always-approve` toggles skip-all-permissions inside Grok's shell; withhold from menus.
     withheld_commands: &["always-approve"],
     compact_command: Some("/compact"),

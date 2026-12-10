@@ -181,46 +181,31 @@ pub(super) async fn apply_effort(
 
 /// Apply a permission mode selection via `session/set_mode` or `session/set_config_option`,
 /// translating provider-specific busy-mode errors through `spec.hooks.is_mode_change_busy`.
-/// A provider's no-asking mode is no mode of its own: the process was launched in it or not, for as long as it runs, so
-/// a run is in it already or the switch is refused.
 pub(super) async fn apply_mode(
     state_rc: &Rc<RefCell<HostState>>,
     spec: &'static AcpSpec,
     session_id: &str,
     mode: &str,
 ) -> Result<(), String> {
-    let mode_config_id = {
+    let (mode_config_id, told_agent) = {
         let st = state_rc.borrow();
         let crate::Driver::Acp(drv) = &st.driver else {
             return Err("the session is not taking settings".into());
         };
-        if let Some(no_asking) = &spec.no_asking {
-            let launched = drv.options.permission_mode.as_deref() == Some(no_asking.mode);
-            let asking_launch = no_asking.asking.is_some_and(|(id, _)| id == mode);
-            match (launched, mode == no_asking.mode) {
-                (true, true) => return Ok(()),
-                (false, true) => {
-                    return Err(format!(
-                        "{} is chosen when a session starts; this one keeps asking.",
-                        no_asking.label
-                    ))
-                }
-                (true, false) => {
-                    return Err(format!(
-                        "This session started in {} and keeps it; start another to be asked again.",
-                        no_asking.label
-                    ))
-                }
-                (false, false) if asking_launch => return Ok(()),
-                (false, false) => {}
-            }
-        }
-        if spec.config_ids.use_set_mode_rpc {
+        // Full access, and the asking mode of an agent that lists none, are the host's: it answers the agent's requests or it
+        // does not, and the agent is told nothing.
+        let told_agent =
+            mode != protocol::acp::FULL_ACCESS && !(mode == protocol::acp::ASK && !drv.modes_listed);
+        let config_id = if spec.config_ids.use_set_mode_rpc {
             None
         } else {
             drv.config_state.mode_config_id.clone()
-        }
+        };
+        (config_id, told_agent)
     };
+    if !told_agent {
+        return switched_to(state_rc, mode);
+    }
     let res = if let Some(config_id) = mode_config_id {
         acp_set_raw(
             state_rc,
@@ -240,14 +225,33 @@ pub(super) async fn apply_mode(
         )
         .await
     };
-    res.map(|_| ()).map_err(|(code, msg)| {
+    res.map_err(|(code, msg)| {
         if let (Some(c), Some(check_busy)) = (code, spec.hooks.is_mode_change_busy) {
             if check_busy(c, &msg) {
                 return "mode cannot be changed while a turn is running".to_string();
             }
         }
         msg
-    })
+    })?;
+    switched_to(state_rc, mode)
+}
+
+/// The session is in `mode` from now: in full access the host answers the agent's requests, in any other mode it does not,
+/// and the daemon is told the mode the session is in as the agent's own `current_mode_update` would tell it.
+fn switched_to(state_rc: &Rc<RefCell<HostState>>, mode: &str) -> Result<(), String> {
+    let mut st = state_rc.borrow_mut();
+    let HostState { link, driver, .. } = &mut *st;
+    let crate::Driver::Acp(drv) = driver else {
+        return Err("the session is not taking settings".into());
+    };
+    drv.full_access = mode == protocol::acp::FULL_ACCESS;
+    let sid = drv.session_id.clone().unwrap_or_default();
+    drv.forward_value(
+        link,
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid,
+            "update": {"sessionUpdate": "current_mode_update", "currentModeId": mode}}}),
+    );
+    Ok(())
 }
 
 /// Serialized background task applying queued `SetModel` and `SetMode` commands in FIFO order.

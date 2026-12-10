@@ -15,6 +15,17 @@ pub mod spec;
 
 use spec::AcpSpec;
 
+/// The permission mode in which CodeConnect answers an ACP agent's permission requests itself, so the agent asks no one:
+/// a mode of every ACP agent's menu, chosen at a start or in a running session, in or out of a turn, with no restart.
+pub const FULL_ACCESS: &str = "full-access";
+/// What its menu calls it.
+pub const FULL_ACCESS_LABEL: &str = "Full Access";
+/// The mode of an agent that lists no modes of its own, the one it asks in, so that a session in [`FULL_ACCESS`] has one to
+/// go back to.
+pub const ASK: &str = "ask";
+/// What its menu calls it.
+pub const ASK_LABEL: &str = "Ask";
+
 /// Closed enum of all ACP providers compiled into this build.
 ///
 /// Dispatch is exhaustive via `const fn spec(self) -> &'static AcpSpec` — zero vtables, zero

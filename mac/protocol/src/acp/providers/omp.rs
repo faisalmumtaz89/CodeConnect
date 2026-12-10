@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::acp::common::{content_text, used_percent};
 use crate::acp::spec::{
     AccountStatus, AccountUsage, AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec,
-    ModelDiscoverySpec, NoAsking, NotTrustedPolicy, PlanUsage,
+    ModelDiscoverySpec, NotTrustedPolicy, PlanUsage,
 };
 use crate::acp::AcpProvider;
 use crate::host::StartOptions;
@@ -68,26 +68,36 @@ pub const SPEC: AcpSpec = AcpSpec {
         default_effort_id: "thinking",
         use_set_mode_rpc: false,
     },
-    // OMP lists no modes: CodeConnect's asking launch is its `always-ask` approval mode, and its own `yolo` lets every
-    // tool call through.
-    safe_modes: &["always-ask"],
-    start_mode: Some("always-ask"),
-    no_asking: Some(NoAsking {
-        mode: "yolo",
-        label: "Yolo",
-        acp_args: &["acp", "--approval-mode", "yolo"],
-        env: &[],
-        asking: Some(("always-ask", "Always Ask")),
-    }),
     withheld_commands: &[],
     compact_command: Some("/compact"),
     hooks: AcpHooks {
         build_extra_args: Some(build_extra_args),
         normalize_tool_update: Some(normalize_tool_update),
+        approval_reply: Some(approval_reply),
         ..AcpHooks::NONE
     },
     ..AcpSpec::base(AcpProvider::Omp)
 };
+
+/// OMP asks to write, as it asks to run a command (a permission request), with an `elicitation/create` form of one field
+/// whose choices are `Approve`, `Approve write for this session` and `Deny` (19.4.1, recorded). That form, and no other,
+/// is answered `Approve`.
+fn approval_reply(method: &str, params: &Value) -> Option<Value> {
+    if method != "elicitation/create" {
+        return None;
+    }
+    let properties = params.pointer("/requestedSchema/properties")?.as_object()?;
+    let [(field, schema)] = properties.iter().collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let choices: Vec<&str> = schema["enum"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    (choices == ["Approve", "Approve write for this session", "Deny"])
+        .then(|| serde_json::json!({"action": "accept", "content": {field.as_str(): "Approve"}}))
+}
 
 /// `omp usage accounts --json` names at least one signed-in account (`{"accounts":[…]}`).
 pub const ACCOUNTS: &[&str] = &["usage", "accounts", "--json"];
