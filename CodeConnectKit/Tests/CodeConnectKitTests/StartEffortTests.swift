@@ -123,6 +123,9 @@ final class StartEffortTests: XCTestCase {
     }
 
     func testAComputerTakesAStartModeFromMinor88() {
+        let service = Keychain.service
+        Keychain.service = nil
+        defer { Keychain.service = service }
         let model = AppModel()
         let context = StartContext(model: model)
         for (minor, takes) in [(87, false), (88, true)] as [(UInt32, Bool)] {
