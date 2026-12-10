@@ -821,6 +821,27 @@ struct ApprovalRow: View {
     }
 
     var body: some View {
+        content
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityAddTraits(approval.isPending ? [.isButton] : [])
+            .accessibilityAction { if approval.isPending { onOpen() } }
+            // Restarted whenever the timestamp this row counts from changes — a card
+            // being answered moves it from `requestedAt` to `resolvedDate` and from
+            // seconds to a coarsening age — because the old deadline was computed
+            // from the old anchor and the old resolution.
+            .task(id: clock) { await AgeTick.follow(clock) { lastTick = $0 } }
+    }
+
+    @ViewBuilder private var content: some View {
+        #if DEBUG
+            if let option = ApprovalCardOption.current { optioned(option) } else { card }
+        #else
+            card
+        #endif
+    }
+
+    private var card: some View {
         CCCard(
             border: approval.isPending ? CC.color.warning.opacity(0.45) : CC.color.border
         ) {
@@ -830,15 +851,6 @@ struct ApprovalRow: View {
                 footer
             }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityAddTraits(approval.isPending ? [.isButton] : [])
-        .accessibilityAction { if approval.isPending { onOpen() } }
-        // Restarted whenever the timestamp this row counts from changes — a card
-        // being answered moves it from `requestedAt` to `resolvedDate` and from
-        // seconds to a coarsening age — because the old deadline was computed
-        // from the old anchor and the old resolution.
-        .task(id: clock) { await AgeTick.follow(clock) { lastTick = $0 } }
     }
 
     /// The dot **hangs in the gutter**, the way `CCSectionHeader`'s does: drawn
@@ -1098,6 +1110,138 @@ struct ApprovalRow: View {
             "Pending approval, risk \(risk.label), \(spokenCall), waiting \(Format.spokenDuration(now.timeIntervalSince(approval.requestedAt)))"
     }
 }
+
+#if DEBUG
+    /// `-CC_APPROVAL_OPTION n`: how the chat draws an approval, for choosing between three designs on one fixture
+    /// (`-CC_FIXTURE_APPROVALS`). Absent, the row is today's card.
+    enum ApprovalCardOption: Int {
+        /// Follows Orca and t3code: a pending card shows its whole call and one full-width Review; an answered one is
+        /// a single line with its mark, what was decided and where, the call, its age and a caret.
+        case reference = 1
+        /// A two-line pending card; an answered one is a line of words with no mark and no caret.
+        case compact
+        /// Today's card while pending; an answered one is `reference`'s line.
+        case pendingOnly
+
+        static var current: ApprovalCardOption? {
+            ApprovalCardOption(rawValue: UserDefaults.standard.integer(forKey: "CC_APPROVAL_OPTION"))
+        }
+    }
+
+    extension ApprovalRow {
+        /// An answered card as Kit's one line (the Mac conversation's own); nil keeps the whole card for every ending
+        /// that needs its words (unconfirmed, retired, a closed ask) and at accessibility sizes.
+        private var answeredRecord: DecisionCard.Record? {
+            guard !approval.isPending, startAsk == nil, !typeSize.isAccessibilitySize else { return nil }
+            return DecisionCard.record(
+                card: approval.card, attempt: nil, persisted: approval.outcome, codex: approval.codexResolution,
+                isBacked: true, now: now)
+        }
+
+        @ViewBuilder func optioned(_ option: ApprovalCardOption) -> some View {
+            if let record = answeredRecord {
+                answeredLine(record, plain: option == .compact)
+            } else if approval.isPending, startAsk == nil, messageHeading == nil, !typeSize.isAccessibilitySize {
+                switch option {
+                case .reference: referenceCard
+                case .compact: compactCard
+                case .pendingOnly: card
+                }
+            } else {
+                card
+            }
+        }
+
+        /// What was decided and where, then the call and how long ago; the whole line opens the decision.
+        private func answeredLine(_ record: DecisionCard.Record, plain: Bool) -> some View {
+            Button(action: onOpen) {
+                HStack(spacing: 0) {
+                    Color.clear
+                        .frame(width: CCColumn.content, height: 1)
+                        .overlay(alignment: .leading) {
+                            if !plain {
+                                CCIcon(Self.mark(for: record.icon), size: 14)
+                                    .foregroundStyle(CC.text.tertiary)
+                                    .padding(.leading, CCColumn.markCentre - 7)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                    HStack(spacing: CC.space.xs) {
+                        Text(record.text)
+                            .ccType(CC.type.footnote)
+                            .foregroundStyle(CC.text.secondary)
+                            .fixedSize()
+                        Text(messageHeading ?? approval.card.toolName)
+                            .ccType(CC.type.footnote)
+                            .foregroundStyle(CC.text.tertiary)
+                            .ccFade()
+                        Spacer(minLength: CC.space.xs)
+                        if let outcome = approval.outcome {
+                            Text(Format.age(since: outcome.resolvedDate, now: now))
+                                .ccType(CC.type.monoSmall)
+                                .foregroundStyle(CC.text.tertiary)
+                                .fixedSize()
+                        }
+                        if !plain {
+                            CCIcon("caret-right", size: 12).foregroundStyle(CC.text.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .padding(.trailing, CC.space.md)
+                }
+                .frame(minHeight: CC.size.hitTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+
+        /// The phone's own mark for the shield Kit names: allowed, declined, or nobody's decision.
+        private static func mark(for kitIcon: String) -> String {
+            switch kitIcon {
+            case "checkmark.shield": return "shield-check"
+            case "xmark.shield": return "x-circle"
+            default: return "circle-dashed"
+            }
+        }
+
+        /// The whole call in a block (a path wraps, never cut), and one full-width Review under it.
+        private var referenceCard: some View {
+            CCCard(border: CC.color.warning.opacity(0.45)) {
+                VStack(alignment: .leading, spacing: CC.space.sm) {
+                    headerLine
+                    Text(approval.card.toolName).ccType(CC.type.reading).foregroundStyle(CC.text.primary)
+                    if let argument = approval.card.argumentBesideName {
+                        CCMonoBlock(argument, lineLimit: 3, showsCopy: false, isSmall: true)
+                    }
+                    CCWaitClock(since: approval.requestedAt, now: now, prefix: "waiting")
+                    CCButton("Review", variant: .primary, size: .md, fullWidth: true, action: onOpen)
+                }
+            }
+        }
+
+        /// The call on one line, then how long it has waited, its risk and Review.
+        private var compactCard: some View {
+            CCCard(border: CC.color.warning.opacity(0.45)) {
+                VStack(alignment: .leading, spacing: CC.space.xs) {
+                    callLine
+                    HStack(spacing: CC.space.xs) {
+                        CCWaitClock(since: approval.requestedAt, now: now, prefix: "waiting")
+                            .overlay(alignment: .leading) {
+                                CCStatusDot(
+                                    color: CC.color.warning, size: CCStatusDot.Size.cardHeader.rawValue, pulses: true
+                                )
+                                .offset(x: dotOffset)
+                                .accessibilityHidden(true)
+                            }
+                        CCRiskTag(risk)
+                        Spacer(minLength: CC.space.xs)
+                        CCButton("Review", variant: .primary, size: .sm, action: onOpen)
+                    }
+                }
+            }
+        }
+    }
+#endif
 
 // MARK: - Questions
 
