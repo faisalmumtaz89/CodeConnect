@@ -83,6 +83,7 @@ pub const SPEC: AcpSpec = AcpSpec {
         label: "Full access",
         acp_args: &["acp"],
         env: &[("OPENCODE_CONFIG_CONTENT", r#"{"permission":{"*":"allow"}}"#)],
+        asking: None,
     }),
     withheld_commands: &[],
     compact_command: Some("/compact"),

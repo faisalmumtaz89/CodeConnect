@@ -125,6 +125,7 @@ pub const SPEC: AcpSpec = AcpSpec {
         label: "Always approve",
         acp_args: &["agent", "--no-leader", "--always-approve", "stdio"],
         env: &[],
+        asking: None,
     }),
     // `/always-approve` toggles skip-all-permissions inside Grok's shell; withhold from menus.
     withheld_commands: &["always-approve"],

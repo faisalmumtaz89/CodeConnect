@@ -194,6 +194,7 @@ const NO_ASKING_SPEC: AcpSpec = AcpSpec {
         label: "Yolo",
         acp_args: &["acp", "--yolo"],
         env: &[("SYNTH_ASK", "off")],
+        asking: Some(("ask", "Ask")),
     }),
     ..FULL_FEATURE_SPEC
 };
@@ -2293,6 +2294,8 @@ async fn a_run_is_switched_into_the_no_asking_mode_or_out_of_it_only_by_a_start(
             Some("Yolo is chosen when a session starts; this one keeps asking."),
         ),
         (Some("yolo"), "yolo", None),
+        // The asking launch is no mode the agent has: a run that asks is in it already.
+        (None, "ask", None),
     ] {
         let mut options = base_options(Trust::Trusted);
         options.permission_mode = started.map(str::to_string);

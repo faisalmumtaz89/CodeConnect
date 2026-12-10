@@ -196,6 +196,7 @@ pub(super) async fn apply_mode(
         };
         if let Some(no_asking) = &spec.no_asking {
             let launched = drv.options.permission_mode.as_deref() == Some(no_asking.mode);
+            let asking_launch = no_asking.asking.is_some_and(|(id, _)| id == mode);
             match (launched, mode == no_asking.mode) {
                 (true, true) => return Ok(()),
                 (false, true) => {
@@ -210,6 +211,7 @@ pub(super) async fn apply_mode(
                         no_asking.label
                     ))
                 }
+                (false, false) if asking_launch => return Ok(()),
                 (false, false) => {}
             }
         }

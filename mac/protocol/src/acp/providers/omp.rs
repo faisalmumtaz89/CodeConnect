@@ -68,12 +68,16 @@ pub const SPEC: AcpSpec = AcpSpec {
         default_effort_id: "thinking",
         use_set_mode_rpc: false,
     },
-    // Its own `yolo` approval mode, which lets every tool call through.
+    // OMP lists no modes: CodeConnect's asking launch is its `always-ask` approval mode, and its own `yolo` lets every
+    // tool call through.
+    safe_modes: &["always-ask"],
+    start_mode: Some("always-ask"),
     no_asking: Some(NoAsking {
         mode: "yolo",
         label: "Yolo",
         acp_args: &["acp", "--approval-mode", "yolo"],
         env: &[],
+        asking: Some(("always-ask", "Always ask")),
     }),
     withheld_commands: &[],
     compact_command: Some("/compact"),

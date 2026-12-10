@@ -158,6 +158,9 @@ pub struct NoAsking {
     pub acp_args: &'static [&'static str],
     /// Environment variables set after [`AcpSpec::static_env`], so one of the same name replaces it.
     pub env: &'static [(&'static str, &'static str)],
+    /// The mode (id and name) that is the asking launch, for an agent that lists no modes of its own: listed before
+    /// `mode`, and applied by launching, so the agent is never asked for it.
+    pub asking: Option<(&'static str, &'static str)>,
 }
 
 impl AcpSpec {

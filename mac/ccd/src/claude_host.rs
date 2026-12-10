@@ -2198,19 +2198,29 @@ pub(crate) fn acp_menus(
     modes: &[serde_json::Value],
 ) -> RunMenus {
     let spec = provider.spec();
+    let asking = spec
+        .no_asking
+        .as_ref()
+        .and_then(|no_asking| no_asking.asking)
+        .filter(|_| modes.is_empty())
+        .map(|(value, label)| MenuMode {
+            value: value.to_string(),
+            label: label.to_string(),
+            confirm: false,
+        });
     let no_asking = spec
         .no_asking
         .as_ref()
-        .filter(|_| !modes.is_empty())
+        .filter(|no_asking| no_asking.asking.is_some() || !modes.is_empty())
         .map(|no_asking| MenuMode {
             value: no_asking.mode.to_string(),
             label: no_asking.label.to_string(),
             confirm: true,
         });
     RunMenus {
-        modes: modes
-            .iter()
-            .filter_map(|mode| {
+        modes: asking
+            .into_iter()
+            .chain(modes.iter().filter_map(|mode| {
                 let value = mode["value"].as_str()?.to_string();
                 let confirm = !spec.safe_modes.contains(&value.as_str());
                 Some(MenuMode {
@@ -2218,7 +2228,7 @@ pub(crate) fn acp_menus(
                     value,
                     confirm,
                 })
-            })
+            }))
             .chain(no_asking)
             .collect(),
         ..menus(models)
@@ -6429,13 +6439,21 @@ mod tests {
         );
         assert_eq!(offered(Antigravity, &own(&["default"])).len(), 1);
         assert!(offered(OpenCode, &[]).is_empty());
+        // Oh My Pi lists no mode of its own: its menu is the asking launch and the no-asking one.
+        assert_eq!(
+            offered(Omp, &[]),
+            [
+                ("always-ask".into(), "Always ask".into(), false),
+                ("yolo".into(), "Yolo".into(), true),
+            ]
+        );
     }
 
     /// A live run in a provider's no-asking mode is offered it alone, since the run keeps it; any other run is offered
     /// the others, since it keeps asking; a provider with none is offered all it has.
     #[test]
     fn a_live_run_is_offered_the_modes_it_can_be_switched_to() {
-        use protocol::acp::AcpProvider::{Antigravity, OpenCode};
+        use protocol::acp::AcpProvider::{Antigravity, Omp, OpenCode};
         let own = |values: &[&str]| -> Vec<serde_json::Value> {
             values
                 .iter()
@@ -6464,6 +6482,8 @@ mod tests {
             offered(Antigravity, &["default", "auto"], Some("auto")),
             ["default", "auto"]
         );
+        assert_eq!(offered(Omp, &[], Some("always-ask")), ["always-ask"]);
+        assert_eq!(offered(Omp, &[], Some("yolo")), ["yolo"]);
     }
 
     #[tokio::test]
