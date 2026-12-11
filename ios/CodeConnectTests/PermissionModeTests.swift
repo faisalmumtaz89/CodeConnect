@@ -57,6 +57,13 @@ final class PermissionModeTests: XCTestCase {
             "a run that will never ask must say so")
     }
 
+    /// The notice names the mode as every menu does: Claude's no-asking mode is Full Access.
+    func testTheNoticeNamesTheModeAsTheMenusDo() {
+        XCTAssertEqual(
+            SessionState.silentNotice(permissionMode: "bypassPermissions"),
+            "Full Access - this session decides for itself and will not ask you")
+    }
+
     /// The half that matters more. A notice on a session that *can* still ask
     /// would be a lie told on every screen, and would train the reader to ignore
     /// the one place it is true.

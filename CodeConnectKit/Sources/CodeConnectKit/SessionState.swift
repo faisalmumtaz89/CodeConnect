@@ -328,7 +328,7 @@ public final class SessionState {
 
     public static func silentNotice(permissionMode: String?) -> String? {
         permissionMode == "bypassPermissions"
-            ? "Permissions bypassed - this session decides for itself and will not ask you"
+            ? "Full Access - this session decides for itself and will not ask you"
             : nil
     }
 
