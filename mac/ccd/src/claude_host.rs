@@ -14275,11 +14275,11 @@ mod tests {
                 .rev()
                 .find(|row| row["kind"] == "acp_settings")
                 .expect("the host's report is filed");
-            // The id names the host's run by a random word; the event is the report's own `<run>/settings/<line>`.
+            // The id starts with a random word naming the host's session; the event is the report's own `<session>/settings/<line>`.
             let source_event_id = row["source_event_id"]
                 .as_str()
                 .and_then(|id| id.split_once('/'))
-                .map(|(_, rest)| format!("host-run/{rest}"));
+                .map(|(_, rest)| format!("host/{rest}"));
             let mut event = serde_json::json!({
                 "seq": after["permission_mode"]["seq"], "session_uid": fixed, "session_id": fixed,
                 "ts": "2026-11-15T09:00:00.000Z", "kind": row["kind"], "payload": row["payload"],

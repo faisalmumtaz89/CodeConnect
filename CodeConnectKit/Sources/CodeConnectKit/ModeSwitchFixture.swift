@@ -34,7 +34,7 @@ import Foundation
               "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
               "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
               "source": "acp",
-              "source_event_id": "host-run/settings/7",
+              "source_event_id": "host/settings/7",
               "ts": "2026-11-15T09:00:00.000Z"
             },
             "type": "event"
@@ -49,7 +49,7 @@ import Foundation
               "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
               "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
               "source": "acp",
-              "source_event_id": "host-run/settings/5",
+              "source_event_id": "host/settings/5",
               "ts": "2026-11-15T09:00:00.000Z"
             },
             "type": "event"
