@@ -171,6 +171,12 @@ final class RenderPass: XCTestCase {
 
     func testRendersTheApprovalsAtAX5() throws { try render(at: .ax5, RenderCatalog.approvals) }
 
+    /// A conversation continued with another agent: the picker's words, the summary and what becomes of it, and the lines
+    /// it leaves in both sessions.
+    func testRendersTheProviderHandoffAtLarge() throws { try render(at: .large, RenderCatalog.providerHandoff) }
+
+    func testRendersTheProviderHandoffAtAX3() throws { try render(at: .ax3, RenderCatalog.providerHandoff) }
+
     private static let onboarding = RenderCatalog.all.filter { $0.name == "onboarding" }
 
     func testRendersTheOnboardingAtLarge() throws { try render(at: .large, Self.onboarding) }

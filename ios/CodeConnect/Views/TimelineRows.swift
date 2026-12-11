@@ -83,6 +83,8 @@ struct TimelineRow: View {
                 ReportBox(report: report)
             } else if let startedBy = notice.startedBy {
                 StartedByRow(startedBy: startedBy)
+            } else if let other = notice.continuation {
+                ContinuationRow(title: notice.title, sessionUID: other)
             } else if notice.kind == .sessionStart, let summary {
                 NoticeRow(notice: Self.startLine(notice, summary: summary), date: item.date, agent: summary.agent)
             } else {

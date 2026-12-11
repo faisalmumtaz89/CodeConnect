@@ -344,6 +344,44 @@ struct SentRow: View {
     }
 }
 
+/// Where a conversation went on, or came from (`provider_handoff`, minor 89): the computer's own words, "Continued in
+/// Codex" or "Continued from Claude Code", one quiet line, and a tap opens the other session where it is listed.
+struct ContinuationRow: View {
+    let title: String
+    let sessionUID: String
+    @Environment(Machines.self) private var machines
+    @Environment(\.openSession) private var openSession
+
+    var body: some View {
+        let other = machines.fleet.first { $0.summary.sessionUID == sessionUID }
+        let label = HStack(alignment: .firstTextBaseline, spacing: TimelineSpine.gap) {
+            CCIcon("arrow-elbow-down-right", size: TimelineSpine.mark, weight: .medium, maxSize: CCColumn.markMaxSize)
+                .foregroundStyle(CC.text.tertiary)
+                .ccGutterMark()
+                .ccMark(beside: CC.type.reading)
+            Text(title)
+                .ccType(CC.type.reading)
+                .foregroundStyle(CC.text.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if other != nil {
+                CCIcon("caret-right", size: 12, weight: .semibold)
+                    .foregroundStyle(CC.text.tertiary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(minHeight: 28)
+        if let other {
+            Button { openSession(other.summary.sessionKey) } label: { label.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(title)
+                .accessibilityIdentifier("session.continuation")
+        } else {
+            label.accessibilityElement(children: .combine).accessibilityIdentifier("session.continuation")
+        }
+    }
+}
+
 /// A started session's opening (board 52): who started it, and when you approved the ask, with that one time.
 struct StartedByRow: View {
     let startedBy: NoticeItem.StartedBy
