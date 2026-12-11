@@ -878,6 +878,12 @@ impl Facts {
         self.reading.lock().unwrap().remove(key);
     }
 
+    /// What the last accounts listing said of the account `id`'s sign-in, as the apps' account rows say it; none when
+    /// it was not read yet or its agent could not say.
+    pub(crate) fn signed_in(&self, id: &str) -> Option<bool> {
+        self.signed.lock().unwrap().get(id).copied().flatten()
+    }
+
     /// When the sign-ins are to be read again (never read, read [`FACTS_FRESH`] ago, or a call may have changed one):
     /// the count of such calls the read begins at, for [`Facts::keep_signed`].
     pub(crate) fn signed_stale(&self) -> Option<u64> {

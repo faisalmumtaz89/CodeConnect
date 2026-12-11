@@ -555,7 +555,9 @@ async fn a_failed_start_changes_nothing_and_a_second_confirmation_runs_nothing_a
     };
     assert!(
         detail.starts_with("Codex did not start")
-            && detail.ends_with("This conversation is unchanged."),
+            && detail.ends_with(
+                "A session that failed to start may be left in the list. This conversation is unchanged."
+            ),
         "{detail}"
     );
     assert_eq!(
@@ -727,7 +729,7 @@ async fn the_conversation_is_not_carried_over_when_the_first_turn_fails() {
         };
         assert_eq!(
             detail,
-            "Codex did not take the summary, and nothing was sent again. This conversation is unchanged."
+            "Codex did not take the summary: its new session is in the list with the error, and nothing was sent again. This conversation is unchanged."
         );
         assert_eq!(daemon.store.max_seq(SOURCE).unwrap(), before);
         assert!(notices(&daemon, SOURCE).is_empty() && notices(&daemon, DESTINATION).is_empty());
@@ -796,4 +798,57 @@ async fn a_new_session_that_failed_or_is_silent_does_not_carry_the_conversation_
         .await,
         HandoffResult::Refused { .. }
     ));
+}
+
+/// An agent's or the computer's own words are carried as a sentence: "Internal error" is not left without its stop.
+#[test]
+fn what_an_agent_said_ends_in_a_full_stop() {
+    assert_eq!(sentence("Internal error"), "Internal error.");
+    assert_eq!(sentence(" Internal error \n"), "Internal error.");
+    for ended in ["Add an account.", "Is it signed in?", "Stop!"] {
+        assert_eq!(sentence(ended), ended);
+    }
+}
+
+/// **An agent whose active account is signed out is not offered a preview**, though its list says nothing of its
+/// sign-in (an ACP agent's never does): the account's own sign-in, as the apps' account rows show it, is what refuses;
+/// one not read yet, or not known, is what a start goes ahead on.
+#[tokio::test]
+async fn an_agent_whose_account_is_signed_out_is_not_previewed() {
+    let (daemon, _cwd) = conversation("signedout").await;
+    let account = daemon.store.fixture_account("codex");
+    let asked = |signed_in: Option<bool>| {
+        let mut book = crate::accounts::listing(&daemon.store, None);
+        if let protocol::ws::ServerMessage::Accounts { accounts, .. } = &mut book {
+            for row in accounts.iter_mut().filter(|row| row.id == account.id) {
+                row.signed_in = signed_in;
+            }
+        }
+        daemon
+            .account_facts
+            .keep_signed(&book, daemon.account_facts.signed_stale().unwrap_or(0));
+    };
+    let previewed = || async { preview(&daemon, 1, SOURCE, AgentKind::Codex, "m-1".into()).await };
+    assert!(
+        matches!(previewed().await, HandoffResult::Preview { .. }),
+        "not read yet"
+    );
+    asked(None);
+    assert!(
+        matches!(previewed().await, HandoffResult::Preview { .. }),
+        "not known"
+    );
+    asked(Some(true));
+    assert!(
+        matches!(previewed().await, HandoffResult::Preview { .. }),
+        "signed in"
+    );
+    daemon.account_facts.forget_signed();
+    asked(Some(false));
+    assert_eq!(
+        previewed().await,
+        HandoffResult::Refused {
+            detail: "Codex is signed out on this computer.".into()
+        }
+    );
 }

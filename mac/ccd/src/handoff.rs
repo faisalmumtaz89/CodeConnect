@@ -110,6 +110,16 @@ impl Handoffs {
     }
 }
 
+/// `text`, an agent's or the computer's own words, as a sentence: it ends in a full stop.
+fn sentence(text: &str) -> String {
+    let text = text.trim();
+    if text.ends_with(['.', '!', '?']) {
+        text.to_string()
+    } else {
+        format!("{text}.")
+    }
+}
+
 fn refused(detail: impl Into<String>) -> HandoffResult {
     HandoffResult::Refused {
         detail: detail.into(),
@@ -197,6 +207,20 @@ async fn ready(
     }
     if let Some(detail) = unusable(daemon.agents.latest(agent), agent, model) {
         return Err(detail);
+    }
+    // An ACP agent's list does not say whether it is signed in; its active account's own sign-in does. Not known is
+    // what a start goes ahead on, so it is here.
+    let signed_out = daemon
+        .store
+        .active_account(agent.as_str())
+        .ok()
+        .flatten()
+        .is_some_and(|account| daemon.account_facts.signed_in(&account.id) == Some(false));
+    if signed_out {
+        return Err(format!(
+            "{} is signed out on this computer.",
+            agent.display_name()
+        ));
     }
     let folder = std::fs::canonicalize(&row.cwd)
         .map_err(|_| format!("The folder {} is not there any more.", row.cwd))?;
@@ -368,12 +392,13 @@ async fn carry_out(daemon: &Arc<Daemon>, connection: u64, review: &Review) -> Ha
             ..
         } => {
             return refused(format!(
-                "{name} did not start: {detail} This conversation is unchanged."
+                "{name} did not start: {} A session that failed to start may be left in the list. This conversation is unchanged.",
+                sentence(&detail)
             ))
         }
         _ => {
             return refused(format!(
-                "{name} did not start, so this conversation is unchanged."
+                "{name} did not start. A session that failed to start may be left in the list. This conversation is unchanged."
             ))
         }
     };
@@ -400,7 +425,7 @@ async fn finish(
             }
         }
         Some(false) => refused(format!(
-            "{name} did not take the summary, and nothing was sent again. This conversation is unchanged."
+            "{name} did not take the summary: its new session is in the list with the error, and nothing was sent again. This conversation is unchanged."
         )),
         None => HandoffResult::Uncertain {
             session_uid: destination,
