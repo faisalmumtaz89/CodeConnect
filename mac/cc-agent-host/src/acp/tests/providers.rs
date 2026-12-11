@@ -772,7 +772,7 @@ async fn hermes_decision_cards_spoof_blocks_busy_mode_withheld_commands_and_reop
     assert_eq!(ev[0].payload["auth_required"], true);
 
     // 3. End-to-end: `reopen_moves_session` paginates `session/list` to reopen in listed folder,
-    //    `edit_approval_policy` busy mode returns refusal, `model-confirm-*` Decline picks
+    //    `edit_approval_policy` busy mode is taken at the turn's end, `model-confirm-*` Decline picks
     //    `reject_once`, and `compress`/`reset` commands are withheld.
     let mut resume_opts = base_options(Trust::Trusted);
     resume_opts.cwd = "/tmp/other-worktree".into();
@@ -905,6 +905,13 @@ async fn hermes_decision_cards_spoof_blocks_busy_mode_withheld_commands_and_reop
             agent
                 .write_json(&json!({ "jsonrpc": "2.0", "id": prompt["id"], "result": { "stopReason": "end_turn" } }))
                 .await;
+            // The turn is over: the mode the agent refused while it ran is given again, and taken.
+            let again = agent.read_json().await.unwrap();
+            assert_eq!(again["method"], "session/set_config_option", "{again}");
+            assert_eq!(again["params"]["configId"], "edit_approval_policy");
+            agent
+                .write_json(&json!({ "jsonrpc": "2.0", "id": again["id"], "result": {} }))
+                .await;
             agent.exit(Some(0), None).await;
         },
         |host| async move {
@@ -943,9 +950,21 @@ async fn hermes_decision_cards_spoof_blocks_busy_mode_withheld_commands_and_reop
 
     assert!(frames.iter().any(|f| matches!(
         f,
-        FromHost::Outcome { uuid, status: OutcomeStatus::Refused, detail: Some(d), .. }
-            if uuid == "mode-1" && d == "mode cannot be changed while a turn is running"
+        FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "mode-1"
     )));
+    let told = frames.iter().rev().find_map(|f| match f {
+        FromHost::Acp { message, .. }
+            if message["params"]["update"]["sessionUpdate"] == "current_mode_update" =>
+        {
+            message["params"]["update"]["currentModeId"].as_str()
+        }
+        _ => None,
+    });
+    assert_eq!(
+        told,
+        Some("workspace_session"),
+        "the daemon is told the mode once the agent has taken it"
+    );
     let cmds = frames
         .iter()
         .find_map(|f| match f {

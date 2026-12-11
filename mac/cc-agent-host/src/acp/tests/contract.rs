@@ -932,7 +932,7 @@ async fn config_option_update_during_session_load_and_mid_session_updates_dynami
                 .write_json(&json!({ "jsonrpc": "2.0", "id": eff2["id"], "result": {} }))
                 .await;
 
-            // Busy mode change returns provider -32603 -> translated to friendly error.
+            // A mode change the provider refuses as busy (-32603) is given again once no turn runs, and taken.
             let mode2 = agent.read_json().await.expect("busy mode");
             agent
                 .write_json(&json!({
@@ -940,6 +940,11 @@ async fn config_option_update_during_session_load_and_mid_session_updates_dynami
                     "id": mode2["id"],
                     "error": { "code": -32603, "message": "server busy processing turn" }
                 }))
+                .await;
+            let mode3 = agent.read_json().await.expect("the mode again");
+            assert_eq!(mode3["params"], mode2["params"]);
+            agent
+                .write_json(&json!({ "jsonrpc": "2.0", "id": mode3["id"], "result": {} }))
                 .await;
 
             agent.exit(Some(0), None).await;
@@ -964,10 +969,9 @@ async fn config_option_update_during_session_load_and_mid_session_updates_dynami
             assert!(matches!(
                 out,
                 FromHost::Outcome {
-                    status: OutcomeStatus::Refused,
-                    detail: Some(ref d),
+                    status: OutcomeStatus::Done,
                     ..
-                } if d == "mode cannot be changed while a turn is running"
+                }
             ));
         },
     )

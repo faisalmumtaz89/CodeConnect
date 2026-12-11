@@ -179,6 +179,9 @@ pub(super) async fn apply_effort(
     .map_err(|(_, msg)| msg)
 }
 
+/// What [`apply_mode`] answers when the agent takes a mode only between turns.
+const MODE_BUSY: &str = "mode cannot be changed while a turn is running";
+
 /// Apply a permission mode selection via `session/set_mode` or `session/set_config_option`,
 /// translating provider-specific busy-mode errors through `spec.hooks.is_mode_change_busy`.
 pub(super) async fn apply_mode(
@@ -236,9 +239,7 @@ pub(super) async fn apply_mode(
             drv.full_access = was_full_access;
         }
         return Err(match (code, spec.hooks.is_mode_change_busy) {
-            (Some(c), Some(check_busy)) if check_busy(c, &msg) => {
-                "mode cannot be changed while a turn is running".to_string()
-            }
+            (Some(c), Some(check_busy)) if check_busy(c, &msg) => MODE_BUSY.to_string(),
             _ => msg,
         });
     }
@@ -315,7 +316,25 @@ pub(super) async fn run_acp_settings(
         };
         let uuid = cmd.uuid().to_string();
         let res = match cmd {
-            SettingCommand::SetMode { mode, .. } => apply_mode(&state_rc, spec, &sid, &mode).await,
+            SettingCommand::SetMode { mode, .. } => {
+                let res = apply_mode(&state_rc, spec, &sid, &mode).await;
+                if res.as_ref().err().map(String::as_str) != Some(MODE_BUSY) {
+                    res
+                } else {
+                    // The agent takes a mode only between turns: the choice is taken as made, which the daemon words as
+                    // applying from the next turn, and the agent is given it when the turn ends. If the agent then
+                    // refuses it, the mode the session reports stays the one it is in.
+                    state_rc
+                        .borrow_mut()
+                        .link
+                        .send(Outgoing::outcome_done(uuid.clone()));
+                    while turn_runs(&state_rc) {
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                    let _ = apply_mode(&state_rc, spec, &sid, &mode).await;
+                    continue;
+                }
+            }
             SettingCommand::SetModel {
                 model: None,
                 effort: None,
@@ -340,4 +359,10 @@ pub(super) async fn run_acp_settings(
             Err(detail) => st.link.send(Outgoing::outcome_refused(uuid, detail)),
         }
     }
+}
+
+/// Whether a turn runs on a session that can still end it.
+fn turn_runs(state_rc: &Rc<RefCell<HostState>>) -> bool {
+    matches!(&state_rc.borrow().driver, crate::Driver::Acp(drv)
+        if drv.running_turn.is_some() && drv.phase != AcpPhase::Ended && !drv.stop_requested && !drv.stdin_closed)
 }
