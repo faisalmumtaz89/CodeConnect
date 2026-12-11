@@ -7,7 +7,9 @@ import SwiftUI
 /// "Agent and model" sheet (`AgentModelSheet`) over every agent on this computer, this session's agent first, with
 /// the Effort row of the model in use and the Permission row (the agent's own names, a mode that lets the agent work
 /// without asking in red, confirmed first) at its foot. Choosing another agent's model starts a new session: the
-/// Start sheet opens on this computer and folder with that agent and model, ready to send (`onStartNew`). One outcome
+/// Start sheet opens on this computer and folder with that agent and model, ready to send (`onStartNew`); where the
+/// conversation has something to carry and the computer can continue it, it opens the summary for the person to read
+/// and confirm instead (`ProviderHandoffPage`), and the new session opens when it has taken it. One outcome
 /// line — reached from `/model` and `/effort` too, because a run
 /// CodeConnect started offers all three as structured menus the daemon validates, not as typed
 /// commands. `SessionDetailView` sends every run's `/model` and `/effort` here.
@@ -23,12 +25,16 @@ struct HostedSettingsSheet: View {
     var onLanded: () -> Void = {}
     /// Start a new session with another agent's model, from the Start sheet seeded with it.
     var onStartNew: (StartSeed) -> Void = { _ in }
+    /// Open another session by its key: the one a conversation went on in.
+    var onOpenSession: (String) -> Void = { _ in }
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
     /// A mode the menu marks `confirm`, tapped and awaiting the person's confirmation before it is sent.
     @State private var confirmingMode: MenuMode?
+    /// Another agent's model, picked in a conversation that goes on with it: the summary being read, or what became of it.
+    @State private var handoff: ProviderHandoffFlow?
 
     private var settings: RunSettings { model.runSettings(for: sessionKey) }
 
@@ -44,11 +50,23 @@ struct HostedSettingsSheet: View {
     }
 
     var body: some View {
-        CCSheetChrome("Agent and model", subtitle: current, onClose: { dismiss() }) {
+        CCSheetChrome(
+            handoff.map { HandoffWords.title($0.choice.agent.displayName) } ?? "Agent and model",
+            subtitle: handoff == nil ? current : nil, onClose: { dismiss() }
+        ) {
             VStack(spacing: 0) {
                 switch settings {
                 case .hostedLive(let live):
-                    picker(live)
+                    if let handoff {
+                        ProviderHandoffPage(
+                            flow: handoff, sentence: handoffSentence(for: handoff.choice), back: { self.handoff = nil },
+                            openNew: { uid in
+                                dismiss()
+                                onOpenSession(uid)
+                            })
+                    } else {
+                        picker(live)
+                    }
                 case .hostedReadOnly(let modelFact):
                     scrolled { readOnly(modelFact) }
                 case .deferToOtherPath:
@@ -84,6 +102,7 @@ struct HostedSettingsSheet: View {
         if let home = StartAgent(rawValue: agent.rawValue) {
             let choices = live.models.map { StartModelChoice(running: home, model: $0) }
                 + startHere.modelChoices.filter { $0.agent != home }
+            let continues = model.continuesConversation(sessionKey)
             AgentModelSheet(
                 choices: choices,
                 chosen: choices.first { $0.agent == home && $0.model == live.selectedModel?.value },
@@ -92,7 +111,7 @@ struct HostedSettingsSheet: View {
                     chooseDefault: live.canChooseDefault(agent: home, computerResets: startHere.resetsRunEffort)
                         ? { setEffort(EffortScale.defaultLevel) } : nil,
                     choose: { setEffort($0.value) }),
-                note: { $0 == home ? "This session" : "Starts a new session" },
+                note: { $0 == home ? "This session" : continues ? HandoffWords.note : "Starts a new session" },
                 emptyWords: startHere.noAgent,
                 choose: { choice in choose(choice, home: home) },
                 permission: live.modes.isEmpty ? nil : PermissionSetting(
@@ -120,11 +139,23 @@ struct HostedSettingsSheet: View {
     private func choose(_ choice: StartModelChoice, home: StartAgent) {
         if choice.agent == home, let value = choice.model {
             run { await model.setModel(for: sessionKey, modelValue: value) }
+        } else if model.continuesConversation(sessionKey), let flow = model.continueConversation(sessionKey, with: choice) {
+            handoff = flow
+            Task { await flow.begin() }
         } else if let folder {
             dismiss()
             onStartNew(StartSeed(
                 context: startHere, project: startHere.project(at: folder), place: .folder,
                 agent: choice.agent, model: choice.model, effort: nil, trustPath: nil))
+        }
+    }
+
+    /// What the confirmation says it will do: the agent and model it starts, and the mode the computer starts it in, in
+    /// the words a start's own menu has for it.
+    private func handoffSentence(for choice: StartModelChoice) -> (ProviderHandoffFlow.Preview) -> String {
+        { shown in
+            let mode = shown.mode.flatMap { value in startHere.modes(choice.agent).first { $0.value == value }?.label }
+            return HandoffWords.sentence(agent: choice.agent.displayName, model: choice.name, mode: mode)
         }
     }
 

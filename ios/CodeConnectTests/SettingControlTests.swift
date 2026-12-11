@@ -153,8 +153,8 @@ final class SettingControlTests: XCTestCase {
         }
     }
 
-    private static let lowFromTheNextMessage = SettingOutcome(
-        text: "Effort changes to Low from your next message.", tone: .neutral)
+    private static let lowNoLaterThanTheNextMessage = SettingOutcome(
+        text: "Effort changes to Low no later than your next message.", tone: .neutral)
 
     /// A Codex run's effort set during a turn applies from the next message, and Codex reports the
     /// thread's new settings at the change itself: the note still says so after that report has moved
@@ -170,7 +170,7 @@ final class SettingControlTests: XCTestCase {
                     refiled: ["model", "permission_mode"])
             ]))
         await settle(model)
-        XCTAssertEqual(try XCTUnwrap(live(model, key)).lastOutcome, Self.lowFromTheNextMessage)
+        XCTAssertEqual(try XCTUnwrap(live(model, key)).lastOutcome, Self.lowNoLaterThanTheNextMessage)
     }
 
     /// A Claude run's effort set during a turn: ccd files claude's `model_set` notice for it before the
@@ -182,7 +182,7 @@ final class SettingControlTests: XCTestCase {
         model.connection.injectForTesting(
             .sessions([try reported("session_hosted_live", in: "minor-39-wire", effort: "low", seq: 8, refiled: [])]))
         await settle(model)
-        XCTAssertEqual(try XCTUnwrap(live(model, key)).lastOutcome, Self.lowFromTheNextMessage)
+        XCTAssertEqual(try XCTUnwrap(live(model, key)).lastOutcome, Self.lowNoLaterThanTheNextMessage)
     }
 
     /// The next message this app sends to the Claude run is the one the change applies from: the note
@@ -191,7 +191,7 @@ final class SettingControlTests: XCTestCase {
         let (model, key) = try await liveModel()
         answerSettings(model, .nextTurn)
         _ = await model.setEffort(for: key, effortValue: "low")
-        XCTAssertEqual(try XCTUnwrap(live(model, key)).lastOutcome, Self.lowFromTheNextMessage)
+        XCTAssertEqual(try XCTUnwrap(live(model, key)).lastOutcome, Self.lowNoLaterThanTheNextMessage)
         model.connection.sendTextStub = { _, _ in .sent(matched: "❯") }
         let attempt = await model.send(text: "go on", to: key)
         XCTAssertEqual(attempt, .sent(matched: "❯"))
@@ -210,7 +210,7 @@ final class SettingControlTests: XCTestCase {
 
         answerSettings(model, .nextTurn)
         _ = await model.setEffort(for: key, effortValue: "low")
-        XCTAssertEqual(try XCTUnwrap(live(model, key)).lastOutcome, Self.lowFromTheNextMessage)
+        XCTAssertEqual(try XCTUnwrap(live(model, key)).lastOutcome, Self.lowNoLaterThanTheNextMessage)
         model.connection.sendStub = composed
         let result = await model.composeToCodex(sessionKey: key, text: "go on")
         guard case .started? = result else { return XCTFail("the message did not go: \(String(describing: result))") }
@@ -218,7 +218,7 @@ final class SettingControlTests: XCTestCase {
 
         answerSettings(model, .nextTurn)
         _ = await model.setEffort(for: key, effortValue: "low")
-        XCTAssertEqual(try XCTUnwrap(live(model, key)).lastOutcome, Self.lowFromTheNextMessage)
+        XCTAssertEqual(try XCTUnwrap(live(model, key)).lastOutcome, Self.lowNoLaterThanTheNextMessage)
         model.connection.sendStub = composed
         let attempt = await model.send(text: "src/a.swift:3: and here", to: key)
         guard case .sent = attempt else { return XCTFail("the comment did not go: \(attempt)") }

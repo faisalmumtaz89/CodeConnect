@@ -235,6 +235,8 @@ pub struct Daemon {
     actuation_gates: Mutex<HashMap<String, Arc<tokio::sync::RwLock<()>>>>,
     /// The phone's session starts, by request id.
     pub(crate) starts: crate::start_session::Starts,
+    /// The conversations' summaries a person may confirm ([`crate::handoff`]).
+    pub(crate) handoffs: crate::handoff::Handoffs,
     /// Files sent for runs' agents, by upload id ([`crate::uploads`]).
     pub(crate) uploads: crate::uploads::Uploads,
     /// The runs' shells (`run_terminal`).
@@ -692,6 +694,7 @@ impl Daemon {
             mail_notices: tokio::sync::Mutex::new(()),
             actuation_gates: Mutex::new(HashMap::new()),
             starts: crate::start_session::Starts::default(),
+            handoffs: crate::handoff::Handoffs::default(),
             uploads: crate::uploads::Uploads::default(),
             terminals: crate::terminal::Terminals::default(),
             agents: Arc::default(),

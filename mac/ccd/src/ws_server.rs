@@ -434,6 +434,8 @@ where
     // Bound concurrent off-loop rewind tasks per connection so a noisy client cannot spawn
     // unbounded provider RPC tasks on the daemon.
     let rewind_permits = Arc::new(tokio::sync::Semaphore::new(8));
+    // A confirmed summary holds its permit while the new session answers: one at a time per connection.
+    let handoff_permits = Arc::new(tokio::sync::Semaphore::new(1));
     let mut keepalive = tokio::time::interval(KEEPALIVE);
     keepalive.tick().await; // the first tick completes immediately
                             // The `peers` frame this connection last sent, and the re-reads that keep it
@@ -871,6 +873,64 @@ where
                             request_id,
                             result,
                         });
+                    });
+                    continue;
+                }
+
+                // A cancel is answered here, not behind the one handoff a connection carries: the handoff it ends is
+                // that one, waiting.
+                if let ClientMessage::CancelHandoff { request_id, token } = &parsed {
+                    let (session_id, result) = if device_id.is_some() && private_transport {
+                        crate::handoff::cancel(&daemon, connection.id, token)
+                    } else {
+                        (
+                            String::new(),
+                            protocol::ws::HandoffResult::Refused { detail: HANDOFF_NOT_ALLOWED.to_string() },
+                        )
+                    };
+                    send(&mut sink, &ServerMessage::HandoffResult {
+                        session_id,
+                        request_id: request_id.clone(),
+                        result,
+                    }).await?;
+                    continue;
+                }
+
+                // Continuing a conversation with another agent: off the loop (the new session's first answer takes
+                // seconds, or a running reply's whole length), for a paired device on a transport nothing on the path
+                // can read, since the brief is the conversation's own text.
+                if let ClientMessage::PreviewHandoff { session_id, request_id, .. }
+                | ClientMessage::ConfirmHandoff { session_id, request_id, .. } = &parsed
+                {
+                    let (session_id, request_id) = (session_id.clone(), request_id.clone());
+                    let allowed = device_id.is_some() && private_transport;
+                    let permit = Arc::clone(&handoff_permits).try_acquire_owned().ok();
+                    let (Some(permit), true) = (permit, allowed) else {
+                        let detail = if allowed {
+                            "Another summary is being carried over on this connection."
+                        } else {
+                            HANDOFF_NOT_ALLOWED
+                        };
+                        send(&mut sink, &ServerMessage::HandoffResult {
+                            session_id,
+                            request_id,
+                            result: protocol::ws::HandoffResult::Refused { detail: detail.to_string() },
+                        }).await?;
+                        continue;
+                    };
+                    let daemon = daemon.clone();
+                    let replies = replies_tx.clone();
+                    let connection = connection.id;
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let result = match parsed {
+                            ClientMessage::PreviewHandoff { session_id, agent, model, .. } =>
+                                crate::handoff::preview(&daemon, connection, &session_id, agent, model).await,
+                            ClientMessage::ConfirmHandoff { session_id, agent, model, token, brief, .. } =>
+                                crate::handoff::confirm(&daemon, connection, &session_id, agent, model, token, brief).await,
+                            _ => unreachable!(),
+                        };
+                        let _ = replies.send(ServerMessage::HandoffResult { session_id, request_id, result });
                     });
                     continue;
                 }
@@ -1386,6 +1446,9 @@ where
         | ClientMessage::RemoveAccount { .. }
         | ClientMessage::SubmitAccountLoginCode { .. }
         | ClientMessage::CancelAccountLogin { .. }
+        | ClientMessage::PreviewHandoff { .. }
+        | ClientMessage::ConfirmHandoff { .. }
+        | ClientMessage::CancelHandoff { .. }
         | ClientMessage::GetMachineStats => {}
         ClientMessage::RegisterPush {
             token,
@@ -1889,6 +1952,10 @@ where
     }
     Ok(())
 }
+
+/// Why a summary asked for by a device that is not paired, or over a transport the path can read, is refused.
+const HANDOFF_NOT_ALLOWED: &str =
+    "Only a paired device on a private connection may continue a conversation with another agent.";
 
 /// Why a rewind from a device that is not paired is refused.
 const REWIND_UNPAIRED: &str = "only a paired device may rewind a session";
@@ -2711,6 +2778,8 @@ pub(crate) fn capabilities(
         // Conversation rewind, offered to paired devices only.
         rewind: paired,
         rewind_files: paired,
+        // The brief a conversation carries is its own text: paired, over a transport nothing on the path can read.
+        provider_handoff: paired && private_transport,
     }
 }
 
@@ -7490,6 +7559,82 @@ mod tests {
         phone.send(open).await.unwrap();
         let refused = next_json(&mut phone).await.unwrap();
         assert_eq!(refused["reason"], "not_authorised", "{refused}");
+    }
+
+    /// **A conversation is continued with another agent only for a paired device on a private transport**: the brief
+    /// is the conversation's own text, so the bootstrap token and the plaintext LAN the operator allowed are refused,
+    /// and are not told it is offered; a paired device is, and its request for a run the computer does not have is
+    /// answered in the person's words, and so is a cancel of a summary it does not hold.
+    #[tokio::test]
+    async fn a_conversation_is_continued_only_for_a_paired_device_on_a_private_transport() {
+        let preview = Message::Text(
+            r#"{"type":"preview_handoff","session_id":"01NOSUCHRUN","request_id":"h1","agent":"codex","model":"m"}"#
+                .into(),
+        );
+        let offered = |ack: &serde_json::Value| {
+            ack["capabilities"]["provider_handoff"]
+                .as_bool()
+                .unwrap_or(false)
+        };
+        let refusal = |frame: &serde_json::Value| {
+            frame["result"]["detail"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        };
+        let (server, _) = live_server(protocol::config::Config::default()).await;
+        let (mut bootstrap, ack) = server.hello(protocol::PROTOCOL_VERSION, None).await;
+        assert!(!offered(&ack), "{ack}");
+        bootstrap.send(preview.clone()).await.unwrap();
+        let refused = next_json(&mut bootstrap).await.unwrap();
+        assert_eq!(refused["type"], "handoff_result", "{refused}");
+        assert_eq!(refused["request_id"], "h1", "{refused}");
+        assert_eq!(refusal(&refused), HANDOFF_NOT_ALLOWED, "{refused}");
+        let (mut phone, ack) = server
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        assert!(offered(&ack), "{ack}");
+        phone.send(preview.clone()).await.unwrap();
+        let unknown = next_json(&mut phone).await.unwrap();
+        assert_eq!(
+            refusal(&unknown),
+            "There is no such session on this computer.",
+            "{unknown}"
+        );
+        let cancel = Message::Text(
+            r#"{"type":"cancel_handoff","request_id":"c1","token":"no-such-token"}"#.into(),
+        );
+        phone.send(cancel.clone()).await.unwrap();
+        let unheld = next_json(&mut phone).await.unwrap();
+        assert_eq!(unheld["type"], "handoff_result", "{unheld}");
+        assert_eq!(unheld["request_id"], "c1", "{unheld}");
+        assert_eq!(unheld["session_id"], "", "{unheld}");
+        assert_eq!(unheld["result"]["status"], "refused", "{unheld}");
+        assert_eq!(
+            refusal(&unheld),
+            "That summary is out of date. Look at the conversation again.",
+            "{unheld}"
+        );
+        bootstrap.send(cancel.clone()).await.unwrap();
+        let refused = next_json(&mut bootstrap).await.unwrap();
+        assert_eq!(refusal(&refused), HANDOFF_NOT_ALLOWED, "{refused}");
+
+        let (lan, _) = live_server_on(
+            protocol::config::Config::default(),
+            Arc::new(crate::apns::LoggingPushSender::new()),
+            PlaintextTrust::OperatorAllowed,
+        )
+        .await;
+        let (mut phone, ack) = lan
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        assert!(!offered(&ack), "{ack}");
+        phone.send(preview).await.unwrap();
+        let refused = next_json(&mut phone).await.unwrap();
+        assert_eq!(refusal(&refused), HANDOFF_NOT_ALLOWED, "{refused}");
+        phone.send(cancel).await.unwrap();
+        let refused = next_json(&mut phone).await.unwrap();
+        assert_eq!(refusal(&refused), HANDOFF_NOT_ALLOWED, "{refused}");
     }
 
     /// A stub claude for a list test, signed out, and a live server whose check asks

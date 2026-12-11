@@ -344,6 +344,7 @@ public final class DaemonConnection {
     private var putFileWaiters: [String: [Waiter<PutFileResult>]] = [:]
     private var settingWaiters: [String: [Waiter<SettingResult>]] = [:]
     private var rewindWaiters: [String: [Waiter<RewindResult>]] = [:]
+    private var handoffWaiters: [String: [Waiter<HandoffResult>]] = [:]
     /// Which session each in-flight mutation was sent for, so the echoed
     /// `session_id` on its result can be checked rather than trusted.
     private var mutationSessions: [String: String] = [:]
@@ -355,6 +356,8 @@ public final class DaemonConnection {
     private static let requestTimeout: Duration = .seconds(20)
     /// A rewind can stop and relaunch an agent's host before it answers.
     private static let rewindTimeout: Duration = .seconds(90)
+    /// A summary is made and answered within this.
+    static var handoffTimeout: Duration = .seconds(100)
     /// How long a commit is waited for: the computer gives staging and the commit 120 s each, for the repository's
     /// hooks, then names and counts it.
     static let commitTimeout: Duration = .seconds(300)
@@ -1568,18 +1571,63 @@ public final class DaemonConnection {
             expectedSession: session)
     }
 
+    // MARK: - Continuing a conversation with another agent (minor 89)
+
+    /// The brief that `session`'s conversation would carry to `agent`'s `model`: nothing is started or sent.
+    public func previewHandoff(session: String, agent: AgentKind, model: String) async throws -> HandoffResult {
+        try requireHandoff()
+        let id = UUID().uuidString
+        return try await request(
+            key: id, store: \.handoffWaiters,
+            send: .previewHandoff(session: session, requestID: id, agent: agent.rawValue, model: model),
+            timeout: Self.handoffTimeout, expectedSession: session)
+    }
+
+    /// Continue `session`'s conversation with `agent`'s `model`: starts it in the same folder with exactly `brief`, the
+    /// text the preview named by `token` returned, as its first message. The answer comes when the reply it waits for has
+    /// ended and the new session has taken the summary, which may be minutes; only the connection's loss ends the wait
+    /// without it.
+    public func confirmHandoff(
+        session: String, agent: AgentKind, model: String, token: String, brief: String
+    ) async throws -> HandoffResult {
+        try requireHandoff()
+        let id = UUID().uuidString
+        return try await request(
+            key: id, store: \.handoffWaiters,
+            send: .confirmHandoff(
+                session: session, requestID: id, agent: agent.rawValue, model: model, token: token, brief: brief),
+            timeout: nil, expectedSession: session)
+    }
+
+    /// Gives up on the confirmation `token` names while it waits for its conversation's reply to end; the computer says at
+    /// once whether it could.
+    public func cancelHandoff(token: String) async throws -> HandoffResult {
+        try requireHandoff()
+        let id = UUID().uuidString
+        return try await request(key: id, store: \.handoffWaiters, send: .cancelHandoff(requestID: id, token: token))
+    }
+
+    private func requireHandoff() throws {
+        guard capabilities?.supportsProviderHandoff == true else {
+            throw ConnectionError.incompatible(
+                "\(HostDevice.current.computer("This computer", named: helloAck?.machineName)) cannot continue a conversation with another agent here. Update CodeConnect on it and use a private connection, then try again."
+            )
+        }
+    }
+
     private typealias WaiterTable<T> = ReferenceWritableKeyPath<
         DaemonConnection, [String: [Waiter<T>]]
     >
 
     /// FIFO correlation. `answer_result` carries a `request_id` and
     /// `send_text_result` carries only a `session_id`, so in both
-    /// cases replies for one key arrive in the order the requests were sent.
+    /// cases replies for one key arrive in the order the requests were sent. With no `timeout` the request waits for
+    /// its answer for as long as the connection stays up.
     private func request<T: Sendable>(
         key: String,
         store: WaiterTable<T>,
         send message: ClientMessage,
-        timeout: Duration = requestTimeout,
+        timeout: Duration? = requestTimeout,
         expectedSession: String? = nil
     ) async throws -> T {
         guard phase.isConnected else { throw ConnectionError.notConnected }
@@ -1609,6 +1657,7 @@ public final class DaemonConnection {
                         store: store, key: key, ticket: ticket, with: error, keepTombstone: false)
                     return
                 }
+                guard let timeout else { return }
                 try? await Task.sleep(for: timeout)
                 // Sent but unanswered: a late reply must not be misread as the
                 // next request's — and the *caller* must not report this as
@@ -1759,6 +1808,10 @@ public final class DaemonConnection {
         let rewinds = rewindWaiters
         rewindWaiters = [:]
         for queue in rewinds.values { for w in queue { w.continuation?.resume(throwing: error) } }
+
+        let handoffs = handoffWaiters
+        handoffWaiters = [:]
+        for queue in handoffs.values { for w in queue { w.continuation?.resume(throwing: error) } }
 
     }
 
@@ -1924,6 +1977,15 @@ public final class DaemonConnection {
             deliverChecked(
                 store: \.rewindWaiters, key: requestID, sessionID: sessionID,
                 payloadSessionUID: payloadUID, kind: "rewind", value: result)
+        case .handoffResult(let sessionID, let requestID, let result):
+            // A cancel names no session, and its answer names the old session's, or none when the computer holds no
+            // such summary: only a request that expects no session takes either.
+            if handoffWaiters[requestID]?.first?.expectedSession == nil {
+                deliver(store: \.handoffWaiters, key: requestID, value: result)
+            } else {
+                deliverChecked(
+                    store: \.handoffWaiters, key: requestID, sessionID: sessionID, kind: "handoff", value: result)
+            }
         case .error(let code, let message):
             lastErrorMessage = "\(message) (\(code))"
             lastErrorAt = Date()

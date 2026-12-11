@@ -11,7 +11,8 @@ enum SettingsPanel {
 /// A Claude or Codex run started from the app: its settings as the reply box's controls, built from the run's own menus
 /// (Kit's `HostedSettings`). The model button, with the run's agent mark and the setting's name, opens the model picker
 /// (`ModelPickerCard`) over every agent's models, opening on All, and the selected model's
-/// efforts as pills (`EffortPills`). A model of another agent starts a new session with it. The mode button names the run's mode at all
+/// efforts as pills (`EffortPills`). A model of another agent continues the conversation with it when it has
+/// something to carry and the computer can make the summary (`continueWith`), else starts a new session with it. The mode button names the run's mode at all
 /// times, a mode the menu marks `confirm` (one that lets the agent work without asking) in red; its list draws such a
 /// mode in red and asks first in the reply box's confirmation. On a Claude run "⋯" holds Compact and
 /// Clear, which type Claude Code's commands; a Codex run takes neither and has no "⋯". One panel is open at a time,
@@ -33,6 +34,8 @@ struct HostedSettingsButton: View {
     let clear: () -> Void
     /// A mode the menu marks `confirm` was chosen: nothing is sent until the reply box's confirmation is.
     let confirmMode: (MenuMode) -> Void
+    /// Another agent's model was chosen in a conversation that goes on with it: the summary is read and confirmed first.
+    let continueWith: (StartModelChoice) -> Void
     /// The reply box's content, in these controls' coordinates: no panel reaches past its sides. Empty until measured.
     let box: CGRect
 
@@ -198,7 +201,7 @@ struct HostedSettingsButton: View {
             ModelPickerCard(
                 choices: pickerChoices(own: own),
                 chosen: { $0.agent == own && $0.model == settings.selectedModel?.value },
-                startsNew: { $0 != own },
+                note: { $0 == own ? nil : model.continuesConversation(key) ? HandoffWords.note : "Starts a new session" },
                 id: {
                     $0.agent == own
                         ? "session.composer.model.\($0.model ?? "default")"
@@ -232,10 +235,14 @@ struct HostedSettingsButton: View {
         }
     }
 
-    /// A model of the run's own agent is set on the run; another agent's starts a new session with it.
+    /// A model of the run's own agent is set on the run; another agent's continues the conversation with it, or starts a
+    /// new session with it where there is nothing to carry.
     private func pickModel(_ choice: StartModelChoice) {
         if let value = choice.model, choice.agent == runAgent {
             choose { _ = await model.setModel(for: key, modelValue: value) }
+        } else if model.continuesConversation(key) {
+            open = nil
+            continueWith(choice)
         } else {
             open = nil
             startsNewSession(choice, on: context.id)

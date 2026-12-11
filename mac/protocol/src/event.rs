@@ -173,6 +173,10 @@ pub mod notice {
     /// This run's conversation was rewound to an earlier prompt (`{op_id, target_prompt_seq, rewind_epoch, cut}`,
     /// minor 77). No file on disk changes.
     pub const REWOUND: &str = "rewound";
+    /// This conversation went on with another agent (`{message, direction, session_uid, agent}`, minor 89): in the
+    /// old session `direction` is `to` ("Continued in Codex"), in the new one `from` ("Continued from Claude Code");
+    /// `session_uid` and `agent` name the other session. `message` is the line in words.
+    pub const PROVIDER_HANDOFF: &str = "provider_handoff";
 }
 
 /// Where a message a run sent stands (minor 74), as the apps say it: the `state` of

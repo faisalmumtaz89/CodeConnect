@@ -1968,6 +1968,65 @@ impl Store {
         Ok(seq as u64)
     }
 
+    /// The messages of the run `session_uid`'s conversation, oldest first, as a brief carries them
+    /// ([`crate::handoff`]): its newest 200 `user_message` and `agent_message` rows no rewind has cut, each with
+    /// its kind and payload, and the `seq` of the newest.
+    pub fn conversation(
+        &self,
+        session_uid: &str,
+    ) -> Result<(u64, Vec<(String, serde_json::Value)>)> {
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached(
+            "SELECT e.seq, e.kind, e.payload FROM events e
+              WHERE e.session_uid = ?1 AND e.kind IN ('user_message', 'agent_message')
+                AND NOT EXISTS (SELECT 1 FROM session_rewind_cuts c
+                                 WHERE c.session_uid = e.session_uid AND e.seq BETWEEN c.from_seq AND c.through_seq)
+              ORDER BY e.seq DESC LIMIT 200",
+        )?;
+        let mut rows = stmt
+            .query_map(params![session_uid], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let through = rows.first().map_or(0, |(seq, _, _)| *seq as u64);
+        rows.reverse();
+        let rows = rows
+            .into_iter()
+            .map(|(_, kind, payload)| (kind, serde_json::from_str(&payload).unwrap_or_default()))
+            .collect();
+        Ok((through, rows))
+    }
+
+    /// How the run `session_uid`'s first turn ended: `None` while it has not; `Some(true)` when its first
+    /// `turn_complete` came with no error before it and none in it, `Some(false)` when an `error` came first or the
+    /// turn ended failed, stopped or interrupted ([`crate::handoff`]).
+    pub fn first_turn_clean(&self, session_uid: &str) -> Result<Option<bool>> {
+        let conn = self.read();
+        let first = conn
+            .query_row(
+                "SELECT kind, payload FROM events
+                  WHERE session_uid = ?1 AND kind IN ('turn_complete', 'error') ORDER BY seq LIMIT 1",
+                params![session_uid],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        Ok(first.map(|(kind, payload)| {
+            let payload: serde_json::Value = serde_json::from_str(&payload).unwrap_or_default();
+            let text = |key: &str| payload[key].as_str().unwrap_or_default();
+            kind == "turn_complete"
+                && payload["failed"].is_null()
+                && payload["error"].is_null()
+                && payload["is_error"] != true
+                && !matches!(text("stop_reason"), "error" | "cancelled")
+                && !matches!(text("status"), "failed" | "interrupted")
+                && !text("subtype").starts_with("error")
+        }))
+    }
+
     /// Each run's title, by its uid, for the runs that have one ([`run_title`]): kept as the run's first such
     /// message is filed, so the fleet listing reads it without reading any run's history.
     pub fn run_titles(&self) -> Result<std::collections::HashMap<String, String>> {

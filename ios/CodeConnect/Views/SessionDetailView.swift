@@ -1123,7 +1123,7 @@ struct SessionDetailView: View {
         // A new handshake is the link back: the unanswered send is asked again.
         .onChange(of: model.connection.generation) { _, _ in askUnansweredAgain() }
         .sheet(isPresented: $showHostedSettingsSheet) {
-            HostedSettingsSheet(sessionKey: key, onLanded: consumeDraft, onStartNew: onStartNew)
+            HostedSettingsSheet(sessionKey: key, onLanded: consumeDraft, onStartNew: onStartNew, onOpenSession: onOpenSession)
                 .environment(model)
                 .ccConfirmationHost()
                 .ccTallSheet()

@@ -748,6 +748,41 @@ pub enum ClientMessage {
         prompt_seq: u64,
         expected_epoch: u64,
     },
+    /// **The brief a conversation would carry to another agent** (minor 89, `provider_handoff`), answered with
+    /// [`ServerMessage::HandoffResult`] `preview`: the text of `session_id`'s recorded messages that
+    /// [`ClientMessage::ConfirmHandoff`] would send to `agent`'s `model` as its first message, and the mode it starts in.
+    /// Nothing is started and nothing is sent.
+    PreviewHandoff {
+        session_id: String,
+        request_id: String,
+        agent: crate::agent::AgentKind,
+        model: String,
+    },
+    /// **Continue `session_id`'s conversation with `agent`'s `model`** (minor 89), answered with
+    /// [`ServerMessage::HandoffResult`]: starts a session of `agent` in the same folder whose first message is exactly
+    /// `brief`, the text the preview named by `token` returned and the person confirmed. A `brief` that differs, a
+    /// `token` that is spent or another connection's, or a summary made between turns of a conversation that has
+    /// since had anything filed to it, is refused and nothing is started. While the conversation's reply runs the
+    /// answer is held until the reply has ended (its turn's end, however it ended, or the run's end), and then the
+    /// handoff runs; what the conversation files meanwhile does not stop it. Idempotent per `token`.
+    ConfirmHandoff {
+        session_id: String,
+        request_id: String,
+        agent: crate::agent::AgentKind,
+        model: String,
+        token: String,
+        brief: String,
+    },
+    /// **Give up on the confirmation `token` names** (minor 89), answered with [`ServerMessage::HandoffResult`]
+    /// `refused`: a confirmation still waiting for its conversation's reply to end is then answered `refused` too,
+    /// "Cancelled. This conversation is unchanged.", and nothing is started. One whose new session has begun to start
+    /// is not stopped and the answer says "Too late to cancel: the new session has started."; a `token` that is
+    /// unknown, out of date or another connection's is answered as an out-of-date summary. The answer's `session_id`
+    /// is the old session's, and empty when the `token` is not one this connection holds.
+    CancelHandoff {
+        request_id: String,
+        token: String,
+    },
 
     Ping,
 }
@@ -1137,6 +1172,13 @@ pub enum ServerMessage {
         request_id: String,
         result: crate::rewind::RewindResult,
     },
+    /// The answer to [`ClientMessage::PreviewHandoff`], [`ClientMessage::ConfirmHandoff`] and
+    /// [`ClientMessage::CancelHandoff`] (minor 89).
+    HandoffResult {
+        session_id: String,
+        request_id: String,
+        result: HandoffResult,
+    },
 
     Pong,
 }
@@ -1315,6 +1357,36 @@ pub struct AgentModel {
     /// the agent names none, as Claude Code's is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_effort: Option<String>,
+}
+
+/// What became of a [`ClientMessage::PreviewHandoff`], [`ClientMessage::ConfirmHandoff`] or
+/// [`ClientMessage::CancelHandoff`] (minor 89).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum HandoffResult {
+    /// The brief the conversation would carry, to be confirmed with `token` (good for five minutes, for the
+    /// connection that asked): `mode` is the permission mode the new session starts in, absent when the agent has no
+    /// asking mode to name; `omitted` says older messages did not fit.
+    Preview {
+        token: String,
+        brief: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+        omitted: bool,
+    },
+    /// The new session took the brief and answered it: the conversation went on in `session_uid`, and the old session
+    /// was stopped (it stays an ordinary session that a message wakes again).
+    Started {
+        session_uid: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+    },
+    /// The new session `session_uid` exists, but its first answer was not seen in time: the brief may or may not have
+    /// reached it. Nothing was resent and the old session was not touched.
+    Uncertain { session_uid: String, detail: String },
+    /// Nothing was started, or the new session did not take the brief; the old session was not touched, and
+    /// `detail` says why in the person's words.
+    Refused { detail: String },
 }
 
 /// What became of a [`ClientMessage::StartSession`].
@@ -2195,6 +2267,11 @@ pub struct Capabilities {
     pub rewind: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rewind_files: bool,
+    /// **This daemon continues a conversation with another agent** ([`ClientMessage::PreviewHandoff`], minor 89),
+    /// for a paired device on a transport nothing on the path can read: the brief it carries is the conversation's
+    /// own text. Absent decodes `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub provider_handoff: bool,
 }
 
 /// What became of a message a Stop cancelled ([`ClientMessage::SettleNotSent`]).
@@ -3444,10 +3521,14 @@ mod tests {
             crate::PROTOCOL_MINOR >= 87,
             "a running run's way back to its default effort (`default` on `set_model`) is minor 87"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 88,
+            "a start's permission mode (`permission_mode` on `start_session`, and the `modes` an agent's availability lists) is minor 88"
+        );
         assert_eq!(
             crate::PROTOCOL_MINOR,
-            88,
-            "a start's permission mode (`permission_mode` on `start_session`, and the `modes` an agent's availability lists) is minor 88"
+            89,
+            "continuing a conversation with another agent (`preview_handoff`, `confirm_handoff`, `cancel_handoff`, `provider_handoff`) is minor 89"
         );
     }
 
@@ -4173,6 +4254,7 @@ mod tests {
             agents: Vec::new(),
             rewind: false,
             rewind_files: false,
+            provider_handoff: false,
         }
     }
 

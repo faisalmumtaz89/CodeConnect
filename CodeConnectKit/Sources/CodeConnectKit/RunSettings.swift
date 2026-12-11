@@ -268,7 +268,7 @@ public struct SettingOutcome: Sendable, Hashable {
             return SettingOutcome(text: "\(setting.noun) set to \(label).", tone: .success)
         case .applied(.nextTurn), .applied(.unknown):
             return SettingOutcome(
-                text: "\(setting.noun) changes to \(label) from your next message.", tone: .neutral)
+                text: "\(setting.noun) changes to \(label) no later than your next message.", tone: .neutral)
         case .refused(let reason), .indeterminate(let reason):
             return SettingOutcome(text: reason, tone: .warning)
         case .unknown:
