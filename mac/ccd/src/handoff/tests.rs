@@ -264,7 +264,7 @@ fn every_agent_is_a_destination_when_it_is_signed_in_and_offers_the_model() {
             Some("default"),
             None,
             Some("ask"),
-            Some("always-ask"),
+            None,
             None,
             None,
             Some("default"),

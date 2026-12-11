@@ -201,7 +201,7 @@ fn refused(detail: impl Into<String>) -> HandoffResult {
 
 /// The permission mode a session started for a handoff is in, as the preview names it: Claude Code's asking mode,
 /// and the one an ACP agent is put in when none is chosen. Codex asks as its own default does and names none; an
-/// ACP agent without one (Copilot, Grok, OpenCode) starts in its own default.
+/// ACP agent without one (Copilot, Grok, OpenCode, Oh My Pi) starts in its own default, which asks.
 fn start_mode(agent: &AgentKind) -> Option<&'static str> {
     match agent {
         AgentKind::Claude => Some("default"),
