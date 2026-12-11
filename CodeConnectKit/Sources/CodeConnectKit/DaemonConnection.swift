@@ -1475,6 +1475,9 @@ public final class DaemonConnection {
     public func setModel(session: String, requestID: String, model: String?, effort: String?)
         async throws -> SettingResult
     {
+        #if DEBUG
+            if let modelStub { return modelStub() }
+        #endif
         mutationSessions[requestID] = session
         defer { mutationSessions.removeValue(forKey: requestID) }
         return try await request(
@@ -2133,6 +2136,8 @@ public final class DaemonConnection {
         /// Test seam: answer `setMode` locally, as `-CC_FIXTURE_SETTING` says (`Fixtures.settingResult`), given the run's
         /// session and the mode asked for.
         public var modeStub: ((String, String) -> SettingResult)?
+        /// Test seam: answer `setModel` locally, as `-CC_FIXTURE_SETTING` says.
+        public var modelStub: (() -> SettingResult)?
         /// Test seam: answer `testPush` locally.
         var testPushStub: ((String) async throws -> TestPushResult)?
         /// Uids passed to `deleteSession`, in order, whether stubbed or not.

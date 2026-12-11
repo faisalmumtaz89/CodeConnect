@@ -1084,13 +1084,14 @@ public final class AppModel {
             if let sendMode = UserDefaults.standard.string(forKey: "cc.debug.sendText") {
                 connection.sendTextStub = { _, _ in Fixtures.sendTextResult(mode: sendMode) }
             }
-            // `-CC_FIXTURE_SETTING now|next_turn` answers a permission change as ccd does, in or out of a turn.
+            // `-CC_FIXTURE_SETTING now|next_turn` answers a permission or model change as ccd does, in or out of a turn.
             if let applies = UserDefaults.standard.string(forKey: "CC_FIXTURE_SETTING") {
                 connection.modeStub = { [weak self] session, mode in
                     // The daemon answers, then the host's report of the mode reaches the app, as it does on a live link.
                     Task { @MainActor in self?.fixtureReportsMode(session: session, mode: mode) }
                     return Fixtures.settingResult(applies: applies)
                 }
+                connection.modelStub = { Fixtures.settingResult(applies: applies) }
             }
             connection.simulateConnectedForTesting()
             // **`-CC_FIXTURE_LATE_APPROVALS YES` is a socket still catching
