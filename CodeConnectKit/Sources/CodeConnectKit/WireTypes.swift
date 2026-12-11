@@ -3046,6 +3046,10 @@ public enum ClientMessage: Sendable {
     /// Start `agent`'s `model` in `session`'s folder with exactly `brief` as its first message, the text the preview
     /// named by `token` returned (minor 89); answered `handoffResult`.
     case confirmHandoff(session: String, requestID: String, agent: String, model: String, token: String, brief: String)
+    /// Give up on the confirmation `token` names while it waits for its conversation's reply to end (minor 89),
+    /// answered `handoffResult`: `refused` "Cancelled. This conversation is unchanged." when nothing was started, and
+    /// "Too late to cancel: the new session has started." when it was.
+    case cancelHandoff(requestID: String, token: String)
     case ping
 }
 
@@ -3437,6 +3441,10 @@ extension ClientMessage: Encodable {
             try c.encode(model, forKey: .model)
             try c.encode(token, forKey: .token)
             try c.encode(brief, forKey: .brief)
+        case .cancelHandoff(let requestID, let token):
+            try c.encode("cancel_handoff", forKey: .type)
+            try c.encode(requestID, forKey: .requestID)
+            try c.encode(token, forKey: .token)
         case .ping:
             try c.encode("ping", forKey: .type)
         }
@@ -3742,7 +3750,7 @@ public enum ServerMessage: Sendable {
     case peers(PeerDirectory)
     /// The answer to `rewind` (minor 77).
     case rewindResult(sessionID: String, requestID: String, result: RewindResult)
-    /// The answer to `preview_handoff` and `confirm_handoff` (minor 89).
+    /// The answer to `preview_handoff`, `confirm_handoff` and `cancel_handoff` (minor 89).
     case handoffResult(sessionID: String, requestID: String, result: HandoffResult)
     case error(code: String, message: String)
     case pong

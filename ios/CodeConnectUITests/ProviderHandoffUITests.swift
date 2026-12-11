@@ -4,6 +4,8 @@ import XCTest
 /// Code run with a whole turn, the computer offers Codex's models under the words "Continues this conversation"; picking
 /// one opens the summary to read, which Continue sends only once its end has been on screen, and Cancel sends nothing.
 /// Once the new session has taken it, it opens, and each session carries one line saying where the conversation went.
+/// While the conversation's reply runs the summary opens all the same, Continue waits for that reply to end, and Cancel
+/// gives the wait up.
 final class ProviderHandoffUITests: XCTestCase {
 
     override func setUpWithError() throws {
@@ -13,7 +15,8 @@ final class ProviderHandoffUITests: XCTestCase {
     private static let largest = "UICTContentSizeCategoryAccessibilityXXXL"
 
     private func launch(
-        _ variant: String, session: String = "fx-1", size: String = "UICTContentSizeCategoryL"
+        _ variant: String, session: String = "fx-1", size: String = "UICTContentSizeCategoryL",
+        signals: FixtureSignals? = nil
     ) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
@@ -21,6 +24,7 @@ final class ProviderHandoffUITests: XCTestCase {
             "-CC_DEEPLINK", "codeconnect://session/\(session)",
             "-UIPreferredContentSizeCategoryName", size,
         ]
+        signals?.arm(app)
         app.launch()
         return app
     }
@@ -164,8 +168,66 @@ final class ProviderHandoffUITests: XCTestCase {
     func testTheComputersRefusalIsShownInItsWordsWithNothingToContinue() {
         let app = launch("refused")
         openCodexModels(app).tap()
-        XCTAssertTrue(app.staticTexts["Available when this reply is finished."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Answer the card that is waiting first."].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["handoff.continue"].exists)
+    }
+
+    private static let runningSentence =
+        "The reply that is running is not in this summary, which is sent when that reply ends."
+
+    /// The summary opens while the reply runs and says what it lacks; Continue is accepted and waits, with Cancel, until
+    /// the reply ends (the test's `handoff` signal), and then the new session opens.
+    func testWhileTheReplyRunsContinueWaitsForItAndThenOpensTheNewSession() {
+        let signals = FixtureSignals()
+        let app = launch("running", signals: signals)
+        openCodexModels(app).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["handoff.page"].waitForExistence(timeout: 10), "the summary page")
+        XCTAssertTrue(app.staticTexts[Self.runningSentence].waitForExistence(timeout: 10), "the sentence")
+        let go = app.buttons["handoff.continue"]
+        XCTAssertTrue(go.waitForExistence(timeout: 10), "Continue")
+        XCTAssertTrue(go.isEnabled, "a summary that fits is read")
+        go.tap()
+        let wait = app.descendants(matching: .any)["handoff.status"]
+        XCTAssertTrue(wait.waitForExistence(timeout: 10), "the wait")
+        XCTAssertEqual(wait.label, "Waiting for Codex to take the summary")
+        XCTAssertTrue(app.staticTexts[Self.runningSentence].exists, "the sentence stays while the reply runs")
+        XCTAssertTrue(app.buttons["handoff.cancel"].exists, "Cancel while it waits")
+        XCTAssertFalse(app.buttons["session.continuation"].exists, "nothing opens while the reply runs")
+        signals.send("handoff")
+        let line = app.buttons["session.continuation"]
+        XCTAssertTrue(line.waitForExistence(timeout: 20), "the new session opens once the reply has ended")
+        XCTAssertEqual(line.label, "Continued from Claude Code")
+    }
+
+    /// Cancel in the wait gives it up: the page goes back to the models, and the conversation is as it was.
+    func testCancelInTheWaitForTheReplyReturnsAndStartsNothing() {
+        let app = launch("running", signals: FixtureSignals())
+        openCodexModels(app).tap()
+        let go = app.buttons["handoff.continue"]
+        XCTAssertTrue(go.waitForExistence(timeout: 10), "Continue")
+        go.tap()
+        let cancel = app.buttons["handoff.cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10), "Cancel while it waits")
+        cancel.tap()
+        XCTAssertTrue(app.textFields["agent-model-search"].waitForExistence(timeout: 10), "back to the models")
+        XCTAssertFalse(app.staticTexts[Self.runningSentence].exists)
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["session.composer.settings"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["session.continuation"].exists, "no line: nothing went anywhere")
+    }
+
+    /// The sentence is plain text above the summary, and at the largest text size the page keeps its layout: Continue
+    /// still comes after the summary.
+    func testAtTheLargestTextSizeTheRunningSentenceStandsAboveTheSummary() {
+        let app = launch("running", size: Self.largest, signals: FixtureSignals())
+        findCodexModel(app).tap()
+        let sentence = app.staticTexts[Self.runningSentence]
+        XCTAssertTrue(sentence.waitForExistence(timeout: 10), "the sentence")
+        XCTAssertTrue(sentence.isHittable, "it is on screen")
+        let brief = app.descendants(matching: .any)["handoff.brief"]
+        XCTAssertTrue(brief.exists, "the summary")
+        XCTAssertLessThan(sentence.frame.maxY, brief.frame.minY, "above the summary")
+        XCTAssertFalse(app.buttons["handoff.continue"].isHittable, "Continue is below the summary, not pinned over it")
     }
 
     func testTheOldSessionsLineOpensTheSessionItWentOnIn() {

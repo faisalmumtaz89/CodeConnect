@@ -25,7 +25,7 @@ struct ProviderHandoffPage: View {
             case .ready(let shown):
                 reading(shown) { choices }
             case .sending(let shown):
-                reading(shown, dimmed: true) { statusLine(HandoffWords.sending(agent), busy: true) }
+                reading(shown, dimmed: true) { waiting }
             case .refused(let detail):
                 status(detail, busy: false)
                 CCActionBar { CCButton(HandoffWords.cancel, variant: .secondary, fullWidth: true, action: back) }
@@ -41,10 +41,21 @@ struct ProviderHandoffPage: View {
             case .started(let uid):
                 status(HandoffWords.sending(agent), busy: true)
                     .task { openNew(uid) }
+            case .cancelled:
+                Color.clear.task { back() }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("handoff.page")
+    }
+
+    /// The wait for the new agent to take the summary; while the conversation's reply runs, Cancel gives it up.
+    @ViewBuilder private var waiting: some View {
+        statusLine(HandoffWords.sending(agent), busy: true)
+        if flow.canCancel {
+            CCButton(HandoffWords.cancel, variant: .secondary, fullWidth: true) { Task { await flow.cancelWaiting() } }
+                .accessibilityIdentifier("handoff.cancel")
+        }
     }
 
     /// Cancel and Continue: side by side, and one above the other at the accessibility sizes, where a half-width
@@ -77,6 +88,13 @@ struct ProviderHandoffPage: View {
         return VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: CC.space.md) {
+                    if flow.replyRunning {
+                        Text(HandoffWords.replyRunning)
+                            .ccType(CC.type.reading)
+                            .foregroundStyle(CC.text.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("handoff.running")
+                    }
                     VStack(alignment: .leading, spacing: CC.space.md) {
                         Text(sentence(shown))
                             .ccType(CC.type.reading)

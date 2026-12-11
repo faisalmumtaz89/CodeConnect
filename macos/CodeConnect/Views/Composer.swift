@@ -269,9 +269,15 @@ private struct Composer: View {
         // The summary another agent would be sent, read to its end and confirmed; Cancel and Esc send nothing.
         .confirmation($handoff, returnsKeyboard: takeKeyboardBack, handoffAsk)
         .onChange(of: handoff?.step) {
-            guard case .started(let uid)? = handoff?.step else { return }
-            handoff = nil
-            openSession(uid)
+            switch handoff?.step {
+            case .started(let uid)?:
+                handoff = nil
+                openSession(uid)
+            case .cancelled?:
+                handoff = nil
+            default:
+                break
+            }
         }
         // Kit's words for the run's agent; Keep Asking and Esc send nothing, and the mode stays as it was.
         .confirmation($confirmingMode, returnsKeyboard: takeKeyboardBack) { mode in
@@ -301,14 +307,23 @@ private struct Composer: View {
             let mode = shown.mode.flatMap { value in
                 StartContext(model: model).modes(flow.choice.agent).first { $0.value == value }?.label
             }
+            let running = flow.replyRunning ? [HandoffWords.replyRunning] : []
+            let said =
+                sending
+                ? [HandoffWords.sending(agent)]
+                : [HandoffWords.sentence(agent: agent, model: flow.choice.name, mode: mode), HandoffWords.size(shown.brief)]
+                    + (flow.canContinue ? [] : [HandoffWords.scrollFirst])
             return Confirmation(
                 title: title,
-                message: sending
-                    ? HandoffWords.sending(agent)
-                    : HandoffWords.sentence(agent: agent, model: flow.choice.name, mode: mode)
-                        + " " + HandoffWords.size(shown.brief) + (flow.canContinue ? "" : " " + HandoffWords.scrollFirst),
+                message: (running + said).joined(separator: " "),
                 answers: sending
-                    ? [close("Close")]
+                    ? [
+                        flow.canCancel
+                            ? .init(
+                                title: HandoffWords.cancel, kind: .cancel, id: "handoff.cancel", staysUp: true
+                            ) { Task { await flow.cancelWaiting() } }
+                            : close("Close")
+                    ]
                     : [
                         close(),
                         .init(
@@ -333,6 +348,8 @@ private struct Composer: View {
                     } ?? []))
         case .started:
             return Confirmation(title: title, message: HandoffWords.sending(agent), answers: [close("Close")])
+        case .cancelled:
+            return Confirmation(title: title, message: HandoffWords.cancelled, answers: [close("Close")])
         }
     }
 

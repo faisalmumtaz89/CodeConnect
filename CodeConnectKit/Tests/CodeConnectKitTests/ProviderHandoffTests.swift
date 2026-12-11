@@ -22,6 +22,12 @@ final class ProviderHandoffTests: XCTestCase {
             ])
     }
 
+    func testTheCancelIsSentAsTheComputerReadsIt() throws {
+        XCTAssertEqual(
+            try json(.cancelHandoff(requestID: "r3", token: "t")),
+            ["type": "cancel_handoff", "request_id": "r3", "token": "t"])
+    }
+
     func testAResultIsReadByItsStatus() throws {
         func result(_ body: String) throws -> HandoffResult {
             try JSONDecoder().decode(HandoffResult.self, from: Data(body.utf8))
@@ -78,5 +84,63 @@ final class ProviderHandoffTests: XCTestCase {
         try answer(session: "s1", request: id)
         let result = try await asked.value
         XCTAssertEqual(result, .refused(detail: "why"))
+    }
+
+    @MainActor
+    private func connected() -> DaemonConnection {
+        let connection = DaemonConnection()
+        connection.simulateCapabilitiesForTesting(Capabilities(extra: ["provider_handoff": .bool(true)]), minor: 89)
+        connection.simulateConnectedForTesting()
+        return connection
+    }
+
+    @MainActor
+    private func answer(_ connection: DaemonConnection, session: String, request: String, detail: String) throws {
+        let body =
+            #"{"type":"handoff_result","session_id":"\#(session)","request_id":"\#(request)","result":{"status":"refused","detail":"\#(detail)"}}"#
+        connection.injectForTesting(try JSONDecoder().decode(ServerMessage.self, from: Data(body.utf8)))
+    }
+
+    /// A cancel names no session; the computer answers it with the old session's, or with none when it holds no such
+    /// summary.
+    @MainActor
+    func testACancelIsAnsweredWhateverSessionTheComputerNamesOrNone() async throws {
+        let connection = connected()
+        var sent: [ClientMessage] = []
+        connection.sendStub = { sent.append($0) }
+        for (index, session) in ["s1", ""].enumerated() {
+            let asked = Task { try await connection.cancelHandoff(token: "t") }
+            while sent.count <= index { await Task.yield() }
+            guard case .cancelHandoff(let id, "t") = sent[index] else { return XCTFail("\(sent)") }
+            try answer(connection, session: session, request: id, detail: "Cancelled.")
+            let result = try await asked.value
+            XCTAssertEqual(result, .refused(detail: "Cancelled."))
+        }
+    }
+
+    /// A summary is asked for and answered quickly; a confirmed one waits as long as its reply runs.
+    @MainActor
+    func testAConfirmationWaitsForItsAnswerWhereASummaryAskedForDoesNot() async throws {
+        let shortened = DaemonConnection.handoffTimeout
+        DaemonConnection.handoffTimeout = .milliseconds(100)
+        defer { DaemonConnection.handoffTimeout = shortened }
+        let connection = connected()
+        var sent: [ClientMessage] = []
+        connection.sendStub = { sent.append($0) }
+        let previewing = Task { try await connection.previewHandoff(session: "s1", agent: .codex, model: "m") }
+        do {
+            _ = try await previewing.value
+            XCTFail("a summary nobody answers is given up")
+        } catch ConnectionError.sentButUnanswered {}
+        sent = []
+        let confirming = Task {
+            try await connection.confirmHandoff(session: "s1", agent: .codex, model: "m", token: "t", brief: "b")
+        }
+        while sent.isEmpty { await Task.yield() }
+        guard case .confirmHandoff(_, let id, _, _, _, _) = sent[0] else { return XCTFail("\(sent)") }
+        try await Task.sleep(for: .milliseconds(600))
+        try answer(connection, session: "s1", request: id, detail: "Cancelled.")
+        let result = try await confirming.value
+        XCTAssertEqual(result, .refused(detail: "Cancelled."))
     }
 }

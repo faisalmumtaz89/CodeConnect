@@ -2,7 +2,8 @@ import XCTest
 
 /// Continuing `fx-1`'s conversation with another agent on the `picker` fleet (`-CC_FIXTURE_HANDOFF`): the picker's
 /// Codex models and the words under them, the summary to read (short, and long with its end reached), the computer's
-/// refusal, the wait for the new agent and the answer that is not known, and each session's line once it has gone on.
+/// refusal, the wait for the new agent and the answer that is not known, the same while the conversation's reply
+/// runs, and each session's line once it has gone on.
 extension RenderCatalog {
     private static func arguments(_ variant: String, session: String = "fx-1") -> [String] {
         [
@@ -60,12 +61,12 @@ extension RenderCatalog {
             try driver.scrollUntil(app, "the summary's end", attempts: 150) { app.buttons["handoff.continue"].isEnabled }
         },
         RenderScenario(
-            name: "handoff-refused", purpose: "the computer's refusal, in its words, while a turn runs",
+            name: "handoff-refused", purpose: "the computer's refusal, in its words, while a card waits",
             arguments: arguments("refused")
         ) { app, driver in
             try codexModels(app, driver)
             app.buttons["agent-model-row-codex-gpt-6-luna"].tap()
-            try driver.require(driver.element(containing: "Available when this reply is finished", in: app), "the refusal")
+            try driver.require(driver.element(containing: "Answer the card that is waiting first", in: app), "the refusal")
         },
         RenderScenario(
             name: "handoff-waiting", purpose: "the summary sent, the new agent not yet answered",
@@ -74,6 +75,23 @@ extension RenderCatalog {
             try summaryPage(app, driver)
             try pressContinue(app, driver)
             try driver.require(driver.element(containing: "Waiting for Codex", in: app), "the wait")
+        },
+        RenderScenario(
+            name: "handoff-running", purpose: "the summary while the conversation's reply runs: the sentence above it",
+            arguments: arguments("running"), signals: FixtureSignals()
+        ) { app, driver in
+            try summaryPage(app, driver)
+            try driver.require(
+                driver.element(containing: "The reply that is running is not in this summary", in: app), "the sentence")
+        },
+        RenderScenario(
+            name: "handoff-running-waiting", purpose: "the summary sent while the reply runs: the wait, with Cancel",
+            arguments: arguments("running"), signals: FixtureSignals()
+        ) { app, driver in
+            try summaryPage(app, driver)
+            try pressContinue(app, driver)
+            try driver.require(driver.element(containing: "Waiting for Codex", in: app), "the wait")
+            try driver.requireExists(app.buttons["handoff.cancel"], "Cancel")
         },
         RenderScenario(
             name: "handoff-uncertain", purpose: "the new session may or may not have the summary",

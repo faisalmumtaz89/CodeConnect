@@ -31,8 +31,16 @@ Picking a model opens "Continue with <agent>": one sentence naming the agent, th
 that only the summary below is sent, then the summary itself, whole, in code type, with its size. Continue can be
 pressed once the end of the summary has been on screen; Cancel and Esc send nothing. While the new session answers the
 card says so; when it has, the new session opens. A refusal is shown in the computer's words, and an answer that did
-not come in time says that nothing is sent again and offers the new session. Each session then carries one quiet line,
-"Continued in <agent>" in the old one and "Continued from <agent>" in the new, which opens the other.
+not come in time, or a connection that is lost while the answer is awaited, says that it is not known whether the new
+session took the summary and that nothing is sent again, and offers the new session if there is one. Each session then
+carries one quiet line, "Continued in <agent>" in the old one and "Continued from <agent>" in the new, which opens the
+other.
+
+While the conversation's reply runs, the page opens all the same and says above the summary: "The reply that is running
+is not in this summary, which is sent when that reply ends." Continue is accepted and the page waits as it does for the
+new session, with Cancel enabled; the app does not time that wait out, it ends with the computer's answer or with the
+connection. Cancel sends `cancel_handoff` and closes the page (the picker on the iPhone, the card on the Mac); when the
+computer says it is too late the wait goes on and nothing is shown as an error. The sentence goes when the reply ends.
 
 ## When it is offered
 

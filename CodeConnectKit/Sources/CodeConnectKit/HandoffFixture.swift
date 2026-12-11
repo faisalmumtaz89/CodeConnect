@@ -1,17 +1,18 @@
 #if DEBUG
     import Foundation
 
-    /// **`-CC_FIXTURE_HANDOFF short|long|refused|uncertain|slow|done`**, with `-CC_FIXTURE picker`: the computer's answers
-    /// to a request to continue `fx-1`'s conversation with another agent. `short` and `long` make a summary of a few lines
-    /// or of eight kilobytes and take it; `refused` refuses the preview ("Available when this reply is finished.");
-    /// `uncertain` takes the summary and reports the new session unanswered; `slow` waits for the test's `handoff` signal
-    /// before it answers; `done` stages the conversation after the switch, `fx-1` and the Codex run it went on in, each
-    /// with its line.
+    /// **`-CC_FIXTURE_HANDOFF short|long|refused|uncertain|slow|running|done`**, with `-CC_FIXTURE picker`: the computer's
+    /// answers to a request to continue `fx-1`'s conversation with another agent. `short` and `long` make a summary of a
+    /// few lines or of eight kilobytes and take it; `refused` refuses the preview ("Answer the card that is waiting
+    /// first."); `uncertain` takes the summary and reports the new session unanswered; `slow` waits for the test's
+    /// `handoff` signal before it answers; `running` has the conversation's reply running, so the confirmation waits for
+    /// it: the test's `handoff` signal ends the reply, and the summary is taken; `done` stages the conversation after the
+    /// switch, `fx-1` and the Codex run it went on in, each with its line.
     enum HandoffFixture {
         static var variant: String { UserDefaults.standard.string(forKey: "CC_FIXTURE_HANDOFF") ?? "short" }
         static let newID = "fx-10"
 
-        static let refusal = "Available when this reply is finished."
+        static let refusal = "Answer the card that is waiting first."
 
         static let shortBrief = """
             Handoff from Claude Code
@@ -56,11 +57,18 @@
             }
         }
 
+        /// Whether the fixture's conversation has a reply running.
+        @MainActor @Observable final class Reply {
+            var running: Bool
+            init(running: Bool) { self.running = running }
+        }
+
         @MainActor
         static func flow(_ model: AppModel, from key: String, choice: StartModelChoice) -> ProviderHandoffFlow {
             let kind = variant
+            let reply = Reply(running: kind == "running")
             return ProviderHandoffFlow(
-                choice: choice,
+                choice: choice, replyIsRunning: { reply.running },
                 preview: {
                     if kind == "refused" { return .refused(detail: refusal) }
                     return .preview(
@@ -68,12 +76,14 @@
                         omitted: kind == "long")
                 },
                 confirm: { _ in
-                    if kind == "slow" { await FixtureSignal.wait("handoff") }
+                    if kind == "slow" || kind == "running" { await FixtureSignal.wait("handoff") }
+                    reply.running = false
                     let cwd = model.stageContinuation(from: key, to: choice)
                     return kind == "uncertain"
                         ? .uncertain(sessionUID: newID, detail: "Codex has not answered yet, so it may not have the summary. Nothing is sent again.")
                         : .started(sessionUID: newID, cwd: cwd)
-                })
+                },
+                cancel: { _ in .refused(detail: HandoffWords.cancelled) })
         }
     }
 
