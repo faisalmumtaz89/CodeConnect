@@ -271,7 +271,10 @@ impl AcpDriver {
         rx
     }
 
-    pub(super) fn forward_value(&mut self, link: &mut crate::link::Link, message: Value) {
+    pub(super) fn forward_value(&mut self, link: &mut crate::link::Link, mut message: Value) {
+        if self.full_access && !without_agent_mode(&mut message) {
+            return;
+        }
         if let Some(buf) = self.early_acp.as_mut() {
             buf.push(message);
         } else {
@@ -553,6 +556,39 @@ pub fn spawn_acp(state_rc: Rc<RefCell<HostState>>) {
             std::process::exit(0);
         }
     });
+}
+
+/// While the host holds full access the session is in full access, whatever mode the agent says it is in (it was never told
+/// full access), and the daemon files an agent's report of its mode as the run's. So none goes on: not a `current_mode_update`
+/// (the frame is dropped: `false`), not the `mode` option of a `config_option_update` or of a reply's `configOptions`, not a
+/// reply's `modes.currentModeId`. The rest of the frame (the model, the effort) goes on, and so does the host's own report of
+/// full access.
+pub(super) fn without_agent_mode(message: &mut Value) -> bool {
+    let without_mode_options = |options: Option<&mut Value>| {
+        if let Some(options) = options.and_then(Value::as_array_mut) {
+            options.retain(|option| option["category"] != "mode");
+        }
+    };
+    if message["method"] == "session/update" {
+        if let Some(update) = message.pointer_mut("/params/update") {
+            match update["sessionUpdate"].as_str() {
+                Some("current_mode_update") => {
+                    return update["currentModeId"] == protocol::acp::FULL_ACCESS
+                }
+                Some("config_option_update") => {
+                    without_mode_options(update.get_mut("configOptions"))
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(result) = message.get_mut("result") {
+        without_mode_options(result.get_mut("configOptions"));
+        if let Some(modes) = result.get_mut("modes").and_then(Value::as_object_mut) {
+            modes.remove("currentModeId");
+        }
+    }
+    true
 }
 
 fn refuse_before_spawn(state_rc: &Rc<RefCell<HostState>>, start_uuid: String, detail: String) {
@@ -929,6 +965,10 @@ async fn run_acp_prompts(
                 .and_then(|r| r.get("stopReason"))
                 .and_then(Value::as_str)
                 .map(str::to_string);
+            let mut reply = reply;
+            if drv.full_access {
+                without_agent_mode(&mut reply);
+            }
             link.send(Outgoing::Acp {
                 turn: Some(prompt.uuid),
                 message: reply,

@@ -2281,6 +2281,137 @@ async fn a_run_in_full_access_answers_the_agents_requests_itself_until_it_leaves
     );
 }
 
+/// The modes a frame to the daemon reports: a `current_mode_update`, the `mode` option of a `config_option_update` or of a reply's
+/// `configOptions`, a reply's `modes.currentModeId`.
+fn reported_modes(message: &serde_json::Value) -> Vec<String> {
+    let options = |options: &serde_json::Value| -> Vec<String> {
+        options
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|o| o["category"] == "mode")
+            .filter_map(|o| o["currentValue"].as_str().map(str::to_string))
+            .collect()
+    };
+    let mut modes = Vec::new();
+    modes.extend(
+        message
+            .pointer("/params/update/currentModeId")
+            .and_then(|m| m.as_str())
+            .map(str::to_string),
+    );
+    modes.extend(options(&message["params"]["update"]["configOptions"]));
+    modes.extend(options(&message["result"]["configOptions"]));
+    modes.extend(
+        message
+            .pointer("/result/modes/currentModeId")
+            .and_then(|m| m.as_str())
+            .map(str::to_string),
+    );
+    modes
+}
+
+/// While the host holds full access, the session is in full access whatever mode the agent says it is in (the agent was never told
+/// full access), and the daemon files an agent's report of its mode as the run's: so the agent's `config_option_update`, its
+/// `current_mode_update` and the settings in its turn's reply reach the daemon without the mode, and with the rest (the model).
+/// The session's own reports of its mode, and the agent's after the session leaves full access, go on.
+#[tokio::test]
+async fn an_agents_own_mode_report_does_not_replace_full_access_until_the_session_leaves_it() {
+    let own = |mode: &str| {
+        json!([{"id": "mode", "category": "mode", "currentValue": mode},
+                                  {"id": "model", "category": "model", "currentValue": "m-1"}])
+    };
+    let update = |update: serde_json::Value| json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-mode", "update": update}});
+    let mut options = base_options(Trust::Trusted);
+    options.permission_mode = Some("full-access".into());
+    let frames = run_scripted(
+        &FULL_FEATURE_SPEC,
+        options,
+        "go",
+        move |mut agent| async move {
+            open_in_auto(&mut agent).await;
+            let prompt = agent.read_json().await.expect("no mode was asked for first");
+            assert_eq!(prompt["method"], "session/prompt");
+            agent
+                .write_json(&update(json!({"sessionUpdate": "config_option_update", "configOptions": own("auto")})))
+                .await;
+            agent
+                .write_json(&update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "auto"})))
+                .await;
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": prompt["id"], "result": {"stopReason": "end_turn",
+                    "configOptions": own("auto"), "modes": {"currentModeId": "auto"}}}))
+                .await;
+            // The person leaves full access: the agent is put in its mode and reports it.
+            let mode = agent.read_json().await.expect("the mode the person chose");
+            assert_eq!(mode["params"]["value"], "ask", "{mode}");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": mode["id"], "result": {}}))
+                .await;
+            agent
+                .write_json(&update(json!({"sessionUpdate": "config_option_update", "configOptions": own("ask")})))
+                .await;
+            while agent.read_json().await.is_some() {}
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "start-1"))
+                .await;
+            host.wait_for(|f| matches!(f, FromHost::Acp { message, .. } if message["result"]["stopReason"] == "end_turn"))
+                .await;
+            host.setting(SettingCommand::SetMode {
+                uuid: "leave".into(),
+                mode: "ask".into(),
+            });
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "leave"))
+                .await;
+            host.wait_for(|f| matches!(f, FromHost::Acp { message, .. }
+                if message["params"]["update"]["sessionUpdate"] == "config_option_update"
+                    && reported_modes(message) == ["ask"]))
+                .await;
+            host.stop();
+        },
+    )
+    .await;
+    let reported: Vec<String> = frames
+        .iter()
+        .filter_map(|f| match f {
+            FromHost::Acp { message, .. } => Some(reported_modes(message)),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    // The session's opening reply reports the agent's mode before the host puts the session in full access.
+    let from_full_access: Vec<&String> = reported
+        .iter()
+        .skip_while(|mode| mode.as_str() != "full-access")
+        .collect();
+    assert!(
+        !from_full_access.is_empty(),
+        "the session was put in full access: {reported:?}"
+    );
+    assert!(
+        !from_full_access.iter().any(|mode| mode.as_str() == "auto"),
+        "the agent's own mode reached the daemon in full access: {reported:?}"
+    );
+    assert!(
+        from_full_access.iter().any(|mode| mode.as_str() == "ask"),
+        "{reported:?}"
+    );
+    let kept_model = frames.iter().any(|f| match f {
+        FromHost::Acp { message, .. } => {
+            reported_modes(message).is_empty()
+                && (message["params"]["update"]["configOptions"][0]["currentValue"] == "m-1"
+                    || message["result"]["configOptions"][0]["currentValue"] == "m-1")
+        }
+        _ => false,
+    });
+    assert!(
+        kept_model,
+        "the rest of the agent's report (its model) went on"
+    );
+}
+
 /// Full access, and the asking mode of an agent that lists no mode, are the host's: the agent is asked for neither.
 #[tokio::test]
 async fn full_access_and_the_asking_mode_of_an_agent_with_no_modes_are_not_sent_to_the_agent() {

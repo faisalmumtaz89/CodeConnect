@@ -997,6 +997,10 @@ run, in a turn or between turns, and takes effect at once, with no restart. A ch
 answered `applies: now`: the host starts or stops answering at once. The exception is an agent that takes a mode only
 between turns (Hermes, `is_mode_change_busy`): its host keeps answering until the turn ends, so its way out is `next_turn`.
 A change from one of an agent's own modes to another, in a turn, is `next_turn`: the agent takes it when it likes.
+While a run is in full access, the host passes on none of the agent's own reports of its mode (a `current_mode_update`, the
+`mode` option of a `config_option_update` or of a reply's `configOptions`, a reply's `modes.currentModeId`), since the daemon
+files them as the run's mode and the agent was never told full access (Copilot reports its own mode at the start of each turn);
+the rest of such a report goes on, and so does the host's own report of full access.
 An agent that lists no mode of its own (Grok Build) begins with "Ask" (`ask-first`), the host's own entry, to go back to.
 When claude asks permission for a tool call, its host holds the request and ccd shows it as
 a card the apps answer: allow, deny, or deny with a reason, and, when claude's request
