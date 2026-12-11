@@ -146,7 +146,7 @@ final class ProviderHandoffUITests: XCTestCase {
         XCTAssertTrue(sentence.isHittable, "the sentence above the summary is on screen")
     }
 
-    func testAtTheLargestTextSizeContinueWaitsForTheEndAndThenSendsOnce() {
+    func testAtTheLargestTextSizeContinueWaitsForTheEndAndThenOpensTheNewSession() {
         let app = launch("short", size: Self.largest)
         findCodexModel(app).tap()
         let go = app.buttons["handoff.continue"]
