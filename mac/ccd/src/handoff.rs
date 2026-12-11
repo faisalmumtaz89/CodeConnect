@@ -3,8 +3,12 @@
 //! The person picks a model of another agent while a conversation is open. [`preview`] reads the conversation's own
 //! messages from ccd's log (no agent is asked, no model is called) and returns the brief they make: the text the new
 //! session would get as its first message, with a token that names it. [`confirm`] starts the other agent in the same
-//! folder with exactly that text as its first message, once, and only if the conversation has not moved on since.
+//! folder with exactly that text as its first message, once, and only if the person has sent no message since.
 //! Only the text the person confirmed is ever sent.
+//!
+//! A conversation whose reply is running can be previewed and confirmed. The confirmation is held, unanswered, until
+//! the old session is quiet, however the reply ends (it finishes, fails or is stopped), and then runs. The old
+//! session's control gate is not held meanwhile: the reply's own Stop and a card's answer need it.
 //!
 //! The new session has taken the brief when its first turn has ended with no error ([`Store::first_turn_clean`]): a
 //! started session has not, an agent's first row has not (Hermes files its billing error as an assistant message
@@ -13,8 +17,8 @@
 //! A start that fails, or whose first turn ends with an error, leaves the old session as it was and sends nothing
 //! again; one whose answer is not seen in time is reported as uncertain, never resent.
 //!
-//! The old session's exclusive control gate is held from the confirmation to its stop, so no message, mail wake or
-//! Stop of that session can fall in between.
+//! The old session's exclusive control gate is held from the moment it is quiet to its stop, so no message, mail wake
+//! or Stop of that session can fall in between.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -66,8 +70,8 @@ struct Review {
     source: String,
     agent: AgentKind,
     model: String,
-    /// The `seq` of the conversation's newest message when the brief was made.
-    through: u64,
+    /// How many messages the person had sent when the brief was made.
+    users: u64,
     brief: String,
     made: Instant,
     /// What the confirmation came to, kept so that a second one answers the same and starts nothing.
@@ -163,27 +167,23 @@ fn unusable(listed: Option<AgentAvailability>, agent: &AgentKind, model: &str) -
     None
 }
 
-/// Why a conversation cannot be carried now, when a card waits on an answer or its session is running a turn that is
-/// not certainly over.
-fn waiting(card: bool, running: bool) -> Result<(), String> {
+/// Why a conversation cannot be carried now, when a card waits on an answer.
+fn waiting(card: bool) -> Result<(), String> {
     if card {
         return Err("Answer the card that is waiting first.".into());
-    }
-    if running {
-        return Err("Available when this reply is finished.".into());
     }
     Ok(())
 }
 
-/// [`waiting`] for the session `uid`, as it is now.
-async fn between_turns(daemon: &Arc<Daemon>, uid: &str) -> Result<(), String> {
-    let running = daemon.has_host_link(uid).await
-        && !daemon
+/// Whether the session `uid` is between turns: it has no host link, or what ccd has filed of it says it is certainly
+/// quiet.
+async fn quiet(daemon: &Arc<Daemon>, uid: &str) -> bool {
+    !daemon.has_host_link(uid).await
+        || daemon
             .db
             .certainly_quiet(uid.to_string(), String::new())
             .await
-            .unwrap_or(false);
-    waiting(daemon.has_pending_card(uid).await, running)
+            .unwrap_or(false)
 }
 
 /// Why `row`'s conversation cannot be carried to `agent`'s `model`, or the mode the new session starts in.
@@ -242,7 +242,7 @@ async fn ready(
             ))
         }
     }
-    between_turns(daemon, &row.session_uid).await?;
+    waiting(daemon.has_pending_card(&row.session_uid).await)?;
     Ok(start_mode(agent))
 }
 
@@ -266,7 +266,7 @@ pub(crate) async fn preview(
         Ok(mode) => mode,
         Err(detail) => return refused(detail),
     };
-    let (through, messages) = match daemon.db.conversation(row.session_uid.clone()).await {
+    let (users, messages) = match daemon.db.conversation(row.session_uid.clone()).await {
         Ok(read) => read,
         Err(err) => {
             crate::log_error!(
@@ -292,7 +292,7 @@ pub(crate) async fn preview(
         source: row.session_uid,
         agent,
         model,
-        through,
+        users,
         brief: brief.clone(),
         made: Instant::now(),
         outcome: OnceCell::new(),
@@ -340,28 +340,64 @@ pub(crate) async fn confirm(
         .clone()
 }
 
-/// The one carrying out of a confirmed preview.
+/// The old session's row, or the refusal that says why its conversation cannot be carried to the review's agent now.
+async fn checked(daemon: &Arc<Daemon>, review: &Review) -> Result<SessionRow, HandoffResult> {
+    let row = match daemon.db.get_session(review.source.clone()).await {
+        Ok(Some(row)) => row,
+        _ => return Err(refused("This conversation is no longer on this computer.")),
+    };
+    ready(daemon, &row, &review.agent, &review.model)
+        .await
+        .map_err(refused)?;
+    Ok(row)
+}
+
+/// The refusal that says the person has sent a message since the preview, when they have. The reply's own messages are
+/// not theirs.
+async fn moved_on(daemon: &Arc<Daemon>, review: &Review) -> Result<(), HandoffResult> {
+    match daemon.db.conversation(review.source.clone()).await {
+        Ok((users, _)) if users == review.users => Ok(()),
+        Ok(_) => Err(refused(MOVED_ON)),
+        Err(err) => {
+            crate::log_error!(
+                "{}: handoff could not read its messages: {err:#}",
+                review.source
+            );
+            Err(refused("This computer could not read this conversation."))
+        }
+    }
+}
+
+/// The one carrying out of a confirmed preview: what could not be carried at all is refused at once; then the old
+/// session's reply, if one runs, is waited for, however it ends, while a message the person sends ends the wait; and
+/// once the session is quiet it is held while the new session starts.
 async fn carry_out(daemon: &Arc<Daemon>, connection: u64, review: &Review) -> HandoffResult {
     let source = review.source.as_str();
-    let _control = daemon
-        .session_control_gate(source)
-        .await
-        .write_owned()
-        .await;
-    let row = match daemon.db.get_session(source.to_string()).await {
-        Ok(Some(row)) => row,
-        _ => return refused("This conversation is no longer on this computer."),
-    };
-    if let Err(detail) = ready(daemon, &row, &review.agent, &review.model).await {
-        return refused(detail);
+    if let Err(result) = checked(daemon, review).await {
+        return result;
     }
-    match daemon.db.conversation(source.to_string()).await {
-        Ok((through, _)) if through == review.through => {}
-        Ok(_) => return refused(MOVED_ON),
-        Err(err) => {
-            crate::log_error!("{source}: handoff could not read its messages: {err:#}");
-            return refused("This computer could not read this conversation.");
+    let _control = loop {
+        if let Err(result) = moved_on(daemon, review).await {
+            return result;
         }
+        if quiet(daemon, source).await {
+            let control = daemon
+                .session_control_gate(source)
+                .await
+                .write_owned()
+                .await;
+            if quiet(daemon, source).await {
+                break control;
+            }
+        }
+        tokio::time::sleep(POLL).await;
+    };
+    let row = match checked(daemon, review).await {
+        Ok(row) => row,
+        Err(result) => return result,
+    };
+    if let Err(result) = moved_on(daemon, review).await {
+        return result;
     }
     let name = review.agent.display_name();
     let started = crate::start_session::answer(

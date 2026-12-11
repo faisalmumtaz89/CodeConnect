@@ -272,23 +272,6 @@ fn every_agent_is_a_destination_when_it_is_signed_in_and_offers_the_model() {
     );
 }
 
-#[test]
-fn a_waiting_card_or_a_running_turn_holds_the_switch_back() {
-    assert_eq!(waiting(false, false), Ok(()));
-    assert_eq!(
-        waiting(true, false),
-        Err("Answer the card that is waiting first.".into())
-    );
-    assert_eq!(
-        waiting(true, true),
-        Err("Answer the card that is waiting first.".into())
-    );
-    assert_eq!(
-        waiting(false, true),
-        Err("Available when this reply is finished.".into())
-    );
-}
-
 fn daemon(label: &str) -> Arc<Daemon> {
     Daemon::new(
         protocol::config::Config::default(),
@@ -634,7 +617,7 @@ fn review(brief: &str) -> Review {
         source: SOURCE.into(),
         agent: AgentKind::Codex,
         model: "m-1".into(),
-        through: 2,
+        users: 1,
         brief: brief.into(),
         made: Instant::now(),
         outcome: OnceCell::new(),
@@ -889,5 +872,315 @@ async fn an_agent_whose_account_is_signed_out_is_not_previewed() {
         HandoffResult::Refused {
             detail: "Codex is signed out on this computer.".into()
         }
+    );
+}
+
+/// The source's reply begins: its host is linked and its turn has begun and not ended, so it is not certainly quiet.
+/// The returned receiver keeps the link's far end open.
+async fn reply_begins(
+    daemon: &Arc<Daemon>,
+) -> tokio::sync::mpsc::UnboundedReceiver<protocol::host::ToHost> {
+    let (link, commands) = tokio::sync::mpsc::unbounded_channel();
+    daemon
+        .host_link_attached(SOURCE, crate::state::HostLink::Claude(link))
+        .await;
+    file(daemon, SOURCE, EventKind::SessionStart, json!({})).await;
+    commands
+}
+
+/// The source's reply says more, then its turn ends as `ended` says.
+async fn reply_ends(daemon: &Arc<Daemon>, ended: Value) {
+    file(
+        daemon,
+        SOURCE,
+        EventKind::AgentMessage,
+        json!({"text": "and one more thing"}),
+    )
+    .await;
+    file(daemon, SOURCE, EventKind::TurnComplete, ended).await;
+}
+
+fn succeeded() -> Value {
+    json!({"is_error": false, "subtype": "success"})
+}
+
+/// The destination session that a start for `token`'s request id finds already begun, its first turn answered: a
+/// handoff that gets as far as starting is seen to.
+async fn destination_answers(daemon: &Arc<Daemon>, cwd: &str, token: &str) {
+    daemon
+        .store
+        .begin_run(
+            &row(DESTINATION, cwd, AgentKind::Codex, Lifecycle::Live),
+            &format!("handoff-{token}"),
+            None,
+            None,
+        )
+        .unwrap();
+    for (kind, payload) in [
+        (EventKind::UserMessage, json!({"text": "the brief"})),
+        (EventKind::AgentMessage, json!({"text": "ready"})),
+        (
+            EventKind::TurnComplete,
+            json!({"status": "completed", "error": null}),
+        ),
+    ] {
+        file(daemon, DESTINATION, kind, payload).await;
+    }
+}
+
+type Confirmed = tokio::task::JoinHandle<HandoffResult>;
+
+fn confirming(daemon: &Arc<Daemon>, token: &str, brief: &str) -> Confirmed {
+    let (daemon, token, brief) = (daemon.clone(), token.to_string(), brief.to_string());
+    tokio::spawn(async move {
+        confirm(
+            &daemon,
+            1,
+            SOURCE,
+            AgentKind::Codex,
+            "m-1".into(),
+            token,
+            brief,
+        )
+        .await
+    })
+}
+
+/// How long a confirmation that waits is watched: more than two polls.
+const WATCHED: Duration = Duration::from_millis(700);
+
+/// What a confirmation says once it is done.
+async fn answer_of(confirmed: Confirmed) -> HandoffResult {
+    tokio::time::timeout(Duration::from_secs(10), confirmed)
+        .await
+        .expect("the confirmation was answered")
+        .unwrap()
+}
+
+/// A conversation whose reply is running, previewed and confirmed: the confirmation waits, and `destination` says
+/// whether the new session is there for a start to find.
+struct Held {
+    daemon: Arc<Daemon>,
+    cwd: String,
+    token: String,
+    brief: String,
+    confirmed: Confirmed,
+    _link: tokio::sync::mpsc::UnboundedReceiver<protocol::host::ToHost>,
+}
+
+async fn held(label: &str, destination: bool) -> Held {
+    let (daemon, cwd) = conversation(label).await;
+    let link = reply_begins(&daemon).await;
+    let (token, brief) = previewed(&daemon).await;
+    if destination {
+        destination_answers(&daemon, &cwd, &token).await;
+    }
+    let confirmed = confirming(&daemon, &token, &brief);
+    tokio::time::sleep(WATCHED).await;
+    Held {
+        daemon,
+        cwd,
+        token,
+        brief,
+        confirmed,
+        _link: link,
+    }
+}
+
+/// **A reply that is running does not stop a preview**: the summary is the conversation so far.
+#[tokio::test]
+async fn a_preview_is_made_while_a_reply_runs() {
+    let (daemon, _cwd) = conversation("previewrunning").await;
+    let _link = reply_begins(&daemon).await;
+    let HandoffResult::Preview { brief, .. } =
+        preview(&daemon, 1, SOURCE, AgentKind::Codex, "m-1".into()).await
+    else {
+        panic!("a preview while a reply runs")
+    };
+    assert!(
+        brief.contains("User: my codeword is PINEAPPLE-7"),
+        "{brief}"
+    );
+}
+
+/// **A confirmation while a reply runs starts nothing until the reply ends**, then the handoff runs: the new session
+/// is linked, and the old one is ended.
+#[tokio::test]
+async fn a_confirmation_waits_for_the_reply_and_then_carries_the_conversation_over() {
+    let held = held("waits", true).await;
+    assert!(!held.confirmed.is_finished(), "answered during the reply");
+    let gate = held.daemon.session_control_gate(SOURCE).await;
+    assert!(
+        gate.try_write_owned().is_ok(),
+        "the wait holds the session's control gate, which its Stop and its card's answer need"
+    );
+    assert!(notices(&held.daemon, SOURCE).is_empty());
+    assert!(notices(&held.daemon, DESTINATION).is_empty());
+    reply_ends(&held.daemon, succeeded()).await;
+    assert_eq!(
+        answer_of(held.confirmed).await,
+        HandoffResult::Started {
+            session_uid: DESTINATION.into(),
+            cwd: Some(held.cwd.clone())
+        }
+    );
+    assert_eq!(notices(&held.daemon, SOURCE).len(), 1);
+    assert_eq!(notices(&held.daemon, DESTINATION).len(), 1);
+}
+
+/// **However the reply ends, the confirmed handoff runs**: with an error, with a Stop of its turn, and with its run
+/// ended.
+#[tokio::test]
+async fn a_reply_that_ends_in_an_error_or_a_stop_still_lets_the_handoff_run() {
+    for label in ["error", "stop", "ended"] {
+        let held = held(label, true).await;
+        match label {
+            "error" => {
+                file(
+                    &held.daemon,
+                    SOURCE,
+                    EventKind::Error,
+                    json!({"message": "overloaded"}),
+                )
+                .await;
+                reply_ends(&held.daemon, json!({"is_error": true, "subtype": "error"})).await;
+            }
+            "stop" => reply_ends(&held.daemon, json!({"stop_reason": "cancelled"})).await,
+            _ => {
+                file(&held.daemon, SOURCE, EventKind::SessionEnd, json!({})).await;
+                held.daemon.host_link_detached(SOURCE).await;
+            }
+        }
+        let result = answer_of(held.confirmed).await;
+        assert!(
+            matches!(result, HandoffResult::Started { .. }),
+            "{label}: {result:?}"
+        );
+        assert_eq!(notices(&held.daemon, SOURCE).len(), 1, "{label}");
+    }
+}
+
+/// **A second confirmation while the first waits is the first's answer**, and carries nothing over twice.
+#[tokio::test]
+async fn a_second_confirmation_while_the_first_waits_runs_nothing_again() {
+    let held = held("twice", true).await;
+    let second = confirming(&held.daemon, &held.token, &held.brief);
+    tokio::time::sleep(WATCHED).await;
+    assert!(!held.confirmed.is_finished() && !second.is_finished());
+    reply_ends(&held.daemon, succeeded()).await;
+    let first = answer_of(held.confirmed).await;
+    assert!(matches!(first, HandoffResult::Started { .. }), "{first:?}");
+    assert_eq!(answer_of(second).await, first);
+    assert_eq!(notices(&held.daemon, SOURCE).len(), 1);
+}
+
+/// **A message the person sends while the confirmation waits moves the conversation on**: nothing is started, and
+/// the answer comes at once, not when that message's reply has ended. The running reply's own messages do not move
+/// it on.
+#[tokio::test]
+async fn a_new_message_during_the_wait_moves_the_conversation_on_but_the_replys_own_do_not() {
+    let held = held("moves", true).await;
+    file(
+        &held.daemon,
+        SOURCE,
+        EventKind::AgentMessage,
+        json!({"text": "the reply goes on"}),
+    )
+    .await;
+    tokio::time::sleep(WATCHED).await;
+    assert!(
+        !held.confirmed.is_finished(),
+        "the reply's own message moved it on"
+    );
+    file(
+        &held.daemon,
+        SOURCE,
+        EventKind::UserMessage,
+        json!({"text": "one more thing"}),
+    )
+    .await;
+    assert_eq!(
+        answer_of(held.confirmed).await,
+        HandoffResult::Refused {
+            detail: MOVED_ON.into()
+        }
+    );
+    assert!(notices(&held.daemon, SOURCE).is_empty());
+    assert!(notices(&held.daemon, DESTINATION).is_empty());
+}
+
+/// **A destination that does not start after the wait leaves the old session as it was.**
+#[tokio::test]
+async fn a_destination_that_fails_after_the_wait_leaves_the_old_session_as_it_was() {
+    let _env = crate::ProcessEnvRead::take();
+    let held = held("failsafter", false).await;
+    reply_ends(&held.daemon, succeeded()).await;
+    let ended = held.daemon.store.max_seq(SOURCE).unwrap();
+    let HandoffResult::Refused { detail } = answer_of(held.confirmed).await else {
+        panic!("a refusal")
+    };
+    assert!(
+        detail.starts_with("Codex did not start")
+            && detail.ends_with("This conversation is unchanged."),
+        "{detail}"
+    );
+    assert_eq!(held.daemon.store.max_seq(SOURCE).unwrap(), ended);
+    assert!(notices(&held.daemon, SOURCE).is_empty());
+    let source = held
+        .daemon
+        .db
+        .get_session(SOURCE.into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(source.lifecycle, Lifecycle::Exited);
+}
+
+/// A card waiting for an answer still holds the switch back, at the preview and at the confirmation, whether or not a
+/// reply runs.
+#[tokio::test]
+async fn a_card_that_waits_holds_the_switch_back_at_preview_and_confirmation() {
+    let (daemon, _cwd) = conversation("card").await;
+    let (token, brief) = previewed(&daemon).await;
+    let (token_running, brief_running) = previewed(&daemon).await;
+    let approval = crate::codex_approval::Approval::read(
+        crate::codex_approval::Family::Command,
+        &json!({
+            "threadId": "th-1", "turnId": "tu-1", "itemId": "it-1", "environmentId": "local",
+            "command": "/bin/zsh -lc 'touch /tmp/a'", "cwd": "/work",
+            "availableDecisions": ["accept", "cancel"],
+        }),
+        None,
+    )
+    .expect("a command approval");
+    let card = approval.card("card-1".into(), 1);
+    assert!(
+        daemon
+            .raise_codex_approval(
+                &SessionKey::new(SOURCE, SOURCE),
+                card,
+                &approval.thread_id,
+                &approval.turn_id,
+                &approval.item_id,
+                "commandExecution",
+            )
+            .await
+    );
+    let card_first = HandoffResult::Refused {
+        detail: "Answer the card that is waiting first.".into(),
+    };
+    assert_eq!(
+        preview(&daemon, 1, SOURCE, AgentKind::Codex, "m-1".into()).await,
+        card_first
+    );
+    assert_eq!(
+        answer_of(confirming(&daemon, &token, &brief)).await,
+        card_first
+    );
+    let _link = reply_begins(&daemon).await;
+    assert_eq!(
+        answer_of(confirming(&daemon, &token_running, &brief_running)).await,
+        card_first,
+        "a reply that runs does not make the confirmation wait on a card"
     );
 }

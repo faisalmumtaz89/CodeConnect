@@ -18,7 +18,8 @@ so what was said keeps travelling for as long as it is among the newest that fit
 
 The person sees exactly that text before anything starts, and only that text is sent. The preview's token names it:
 it belongs to the connection that asked, lasts five minutes, and is refused for another agent, model or text, and once
-the conversation has moved on. Confirming twice starts one session.
+the person has sent a message to the conversation since. The reply's own messages are not the person's, so a reply that
+is still running does not make the summary out of date. Confirming twice starts one session.
 
 ## What the apps show
 
@@ -33,10 +34,27 @@ not come in time says that nothing is sent again and offers the new session. Eac
 
 ## When it is offered
 
-The conversation must be between turns with no card waiting (a running turn answers "Available when this reply is
-finished"). The other agent must be signed in, installed, and offer the model by its own name (never its default). The
-folder must already have a trust answer, as the old session's does. The brief is the conversation's own text, so the
-computer answers only a paired device on a private connection (`provider_handoff`).
+No card may be waiting for an answer ("Answer the card that is waiting first."). A reply that is running does not
+hold the switch back: see "While a reply runs". The other agent must be signed in, installed, and offer the model by
+its own name (never its default). The folder must already have a trust answer, as the old session's does. The brief is
+the conversation's own text, so the computer answers only a paired device on a private connection
+(`provider_handoff`).
+
+## While a reply runs
+
+The summary is the conversation so far; the running reply is not in it. A confirmation sent while the reply runs is
+held on the computer, not in the app, with no answer yet, and the handoff runs when the old session is between turns
+(no host link, or certainly quiet by what the computer has filed of it). The reply may finish, fail or be stopped: the
+handoff runs in each case, because the person confirmed that text for that agent, the text does not depend on how the
+reply ended, and the old session is ended only after the new one has answered, so nothing is lost if it does not. A
+card that appears meanwhile keeps the reply from ending, and the wait goes on. There is no limit to the wait other
+than the computer staying up.
+
+The old session's control gate is not held while waiting, so its Stop and its card's answer still work; it is taken
+once the session is quiet. If the person sends a message to the old session meanwhile, the wait ends at once with
+"This conversation has moved on since the summary was made. Look at it again." and nothing is started. If the computer
+stops during the wait nothing was started and the answer never comes. If the app's connection closes during the wait,
+the handoff still runs and its answer is lost: the new session is in the list.
 
 ## What happens
 
@@ -53,5 +71,4 @@ One that has not answered within 80 s is reported as uncertain, never resent.
 
 ## Not built
 
-Editing the brief, adding earlier excerpts to it, queueing a pick made during a running turn, and an old session made
-read-only after the switch.
+Editing the brief, adding earlier excerpts to it, and an old session made read-only after the switch.
