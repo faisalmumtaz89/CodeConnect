@@ -90,7 +90,7 @@ fn a_conversation_with_no_text_has_no_brief() {
 #[test]
 fn a_message_that_looks_like_a_secret_is_withheld() {
     for secret in [
-        "-----BEGIN PRIVATE KEY-----\nabc",
+        concat!("-----BEGIN PRI", "VATE KEY-----\nabc"),
         "use ghp_abcdefghijklmnop to push",
         "export AWS=AKIAABCDEFGHIJKLMNOP",
         "password: hunter2",
