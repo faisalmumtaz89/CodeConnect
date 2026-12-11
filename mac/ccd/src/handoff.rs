@@ -598,12 +598,16 @@ fn shortened(text: &str, limit: usize) -> String {
     format!("{}{SHORTENED}", &text[..end])
 }
 
-/// The lines of an earlier brief carried in `text`: its messages, as they were filed, none of its frame. A message
-/// that looks like a secret is withheld here as in any message, for a person can type one that begins like a brief.
-fn carried(text: &str) -> Vec<String> {
+/// The lines of an earlier brief carried in `text`: its messages, as they were filed, none of its frame, and whether
+/// it said that older ones are not shown. A message that looks like a secret is withheld here as in any message, for
+/// a person can type one that begins like a brief.
+fn carried(text: &str) -> (Vec<String>, bool) {
     let mut lines: Vec<String> = Vec::new();
+    let mut omitted = false;
     for part in text.lines().skip(1) {
-        if part.starts_with("User: ") || part.starts_with("Assistant: ") {
+        if part == OMITTED {
+            omitted = true;
+        } else if part.starts_with("User: ") || part.starts_with("Assistant: ") {
             lines.push(part.to_string());
         } else if part.starts_with("  ") {
             if let Some(last) = lines.last_mut() {
@@ -618,23 +622,26 @@ fn carried(text: &str) -> Vec<String> {
             *line = format!("{who}: {WITHHELD}");
         }
     }
-    lines
+    (lines, omitted)
 }
 
-/// The brief for a conversation's `messages` (kind and payload, oldest first), and whether older ones did not fit:
+/// The brief for a conversation's `messages` (kind and payload, oldest first), and whether older ones are not shown:
 /// `None` when there is nothing to say. Its frame names the agent the conversation was with. The newest messages are
 /// kept within [`BRIEF_BYTES`], each shortened to [`MESSAGE_BYTES`]; a message that is itself an earlier brief gives
 /// its messages whole, so what an earlier conversation held travels on through a chain of switches for as long as
-/// the newest fit.
+/// the newest fit, and its notice that older ones are not shown with it.
 fn build(source: &str, messages: &[(String, Value)]) -> Option<(String, bool)> {
     let mut lines: Vec<String> = Vec::new();
+    let mut earlier_omitted = false;
     for (kind, payload) in messages {
         let Some(text) = message_text(payload) else {
             continue;
         };
         let user = kind == "user_message";
         if user && text.starts_with(HEADER) {
-            lines.extend(carried(&text));
+            let (kept, omitted) = carried(&text);
+            lines.extend(kept);
+            earlier_omitted |= omitted;
             continue;
         }
         let who = if user { "User" } else { "Assistant" };
@@ -654,7 +661,7 @@ fn build(source: &str, messages: &[(String, Value)]) -> Option<(String, bool)> {
         first -= 1;
         room -= lines[first].len() + 1;
     }
-    let omitted = first > 0;
+    let omitted = first > 0 || earlier_omitted;
     let mut brief = format!("{HEADER}{source}. {INTRO}\n\n");
     if omitted {
         brief.push_str(OMITTED);

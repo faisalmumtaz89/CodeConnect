@@ -13,8 +13,8 @@ credential) is replaced by a line saying it was withheld. No agent is asked and 
 The brief is at most 8 KiB. The newest messages are kept, each cut to 1200 bytes; when older ones do not fit, the brief
 says so. It opens with a line naming the agent the conversation was with, says it is background and not a request, and
 ends by asking for one word, so the new session's first turn is short. When the conversation is itself the continuation
-of an earlier one, the earlier brief's messages are carried whole, so what was said keeps travelling for as long as it is
-among the newest that fit.
+of an earlier one, the earlier brief's messages are carried whole, and its note that older ones are not shown with them,
+so what was said keeps travelling for as long as it is among the newest that fit.
 
 The person sees exactly that text before anything starts, and only that text is sent. The preview's token names it:
 it belongs to the connection that asked, lasts five minutes, and is refused for another agent, model or text, and once

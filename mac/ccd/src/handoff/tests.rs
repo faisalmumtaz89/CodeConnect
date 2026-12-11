@@ -187,6 +187,20 @@ fn a_message_that_begins_like_a_brief_is_checked_for_secrets() {
     assert!(second.contains("Assistant: noted"));
 }
 
+/// **The notice that older messages are not shown survives a second switch**: the earlier brief's notice is carried
+/// into the new brief even when every carried line then fits.
+#[test]
+fn the_notice_that_older_messages_are_not_shown_survives_a_second_switch() {
+    let messages: Vec<_> = (0..9)
+        .map(|n| said(&format!("message {n} {}", "x".repeat(1000))))
+        .collect();
+    let (first, omitted) = build("Codex", &messages).unwrap();
+    assert!(omitted && first.contains(OMITTED) && first.contains("message 8"));
+    let (second, omitted) = build("Claude", &[user(&first), said("ready")]).unwrap();
+    assert!(omitted, "{second}");
+    assert_eq!(second.matches(OMITTED).count(), 1, "{second}");
+}
+
 fn listed(agent: &AgentKind, available: bool, signed_in: Option<bool>) -> AgentAvailability {
     AgentAvailability {
         agent: agent.clone(),
