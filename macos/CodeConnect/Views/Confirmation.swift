@@ -15,6 +15,13 @@ struct Confirmation {
     /// A name to type, for an ask that makes something: it has the keyboard, Return gives the plain answer, and
     /// while it is blank only the safe answer can be given.
     var field: Field?
+    /// Text to read before answering, whole, in a block the card scrolls.
+    var block: Block?
+
+    /// What the card draws and answers with: when any of it changes while the card is up, the card is drawn again.
+    var shown: [String] {
+        [title, message, block?.text ?? ""] + items.map(\.words) + answers.map { "\($0.title)\($0.enabled)" }
+    }
 
     struct Answer {
         enum Kind {
@@ -32,7 +39,17 @@ struct Confirmation {
         let kind: Kind
         /// What a driver finds it by.
         let id: String
+        /// The answer cannot be given yet; the reason is the block's.
+        var enabled = true
+        /// The card stays up after this answer, for what it starts to say how it ended.
+        var staysUp = false
         var perform: () -> Void = {}
+    }
+
+    /// Text the card shows whole, scrolled; `measured` is told where its end stands against the foot of what is visible.
+    struct Block {
+        let text: String
+        let measured: (_ bottom: CGFloat, _ visibleBottom: CGFloat) -> Void
     }
 
     struct Field {
@@ -101,7 +118,7 @@ private struct Confirms: ViewModifier {
                 }
             }
             // Its lines changed while it is up (what an End reports, read live): drawn again in its place.
-            .onChange(of: asking?.items) {
+            .onChange(of: asking?.shown) {
                 guard let asking, let at = queue.shown.firstIndex(where: { $0.owner == owner }) else { return }
                 queue.shown[at] = .init(
                     owner: owner, confirmation: asking, returnsKeyboard: returnsKeyboard, close: close)
@@ -125,6 +142,10 @@ private struct ConfirmationHost: ViewModifier {
                         ConfirmationCard(
                             confirmation: shown.confirmation, typed: shown.confirmation.field?.text ?? .constant("")
                         ) { answer in
+                            if answer.staysUp {
+                                answer.perform()
+                                return
+                            }
                             queue.shown.removeAll { $0.owner == shown.owner }
                             shown.close()
                             answer.perform()
@@ -181,6 +202,7 @@ struct ConfirmationCard: View {
             Text(unwidowed(confirmation.message)).font(Theme.ui(12)).foregroundStyle(Theme.text3)
                 .lineHeight(.exact(points: Theme.size(14.5)))
                 .fixedSize(horizontal: false, vertical: true)
+            if let block = confirmation.block { BlockView(block: block).padding(.top, Theme.size(12)) }
             if let field = confirmation.field {
                 TextField("", text: field.text, prompt: Text(field.placeholder).foregroundStyle(Theme.text3))
                     .accessibilityLabel(field.placeholder)
@@ -266,7 +288,7 @@ struct ConfirmationCard: View {
             title: each.title, key: key, prominent: takesReturn, destructive: each.kind == .destructive,
             id: each.id
         ) { answer(each) }
-        .disabled(blank && each.kind != .cancel)
+        .disabled((blank && each.kind != .cancel) || !each.enabled)
         if each.kind == .cancel {
             face.keyboardShortcut(.cancelAction)
         } else if takesReturn {
@@ -274,5 +296,34 @@ struct ConfirmationCard: View {
         } else {
             face
         }
+    }
+}
+
+/// A card's text to read, whole and in code type, in a block that scrolls; where its end stands against the foot of the
+/// block is reported as it scrolls, so an answer can wait for the end to have been on screen.
+private struct BlockView: View {
+    let block: Confirmation.Block
+    @State private var viewport: CGFloat = 0
+    private nonisolated static let space = "confirmation.block"
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(block.text).font(Theme.code(12)).foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Color.clear.frame(height: 1)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).maxY } action: {
+                        block.measured($0, viewport)
+                    }
+            }
+            .padding(Theme.size(10))
+        }
+        .coordinateSpace(.named(Self.space))
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewport = $0 }
+        .frame(maxHeight: Theme.size(240))
+        .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
+        .accessibilityIdentifier("confirmation.block")
     }
 }

@@ -1,0 +1,198 @@
+import XCTest
+
+@testable import CodeConnectKit
+
+@MainActor
+final class ProviderHandoffFlowTests: XCTestCase {
+    private let codex = StartModelChoice(agent: .codex, model: "gpt-6-luna", label: "GPT-6-Luna", detail: nil)
+    private let ready = HandoffResult.preview(token: "t1", brief: "Handoff from Claude Code\nUser: hi", mode: "default", omitted: false)
+
+    /// A flow whose computer answers `previewed`, then each confirmation with the next of `confirmed`, and which says what
+    /// it was asked to confirm.
+    private func flow(
+        previewed: HandoffResult, confirmed: [Result<HandoffResult, Error>] = [], sent: Box = Box()
+    ) -> ProviderHandoffFlow {
+        var answers = confirmed
+        return ProviderHandoffFlow(
+            choice: codex, preview: { previewed },
+            confirm: { shown in
+                sent.confirmed.append((shown.token, shown.brief))
+                return try answers.removeFirst().get()
+            })
+    }
+
+    final class Box { var confirmed: [(String, String)] = [] }
+
+    private func read(_ flow: ProviderHandoffFlow) { flow.briefMeasured(bottom: 300, visibleBottom: 400) }
+
+    func testTheSummaryCannotBeConfirmedUntilItsEndHasBeenOnScreen() async {
+        let sent = Box()
+        let flow = flow(previewed: ready, confirmed: [.success(.started(sessionUID: "u2", cwd: nil))], sent: sent)
+        await flow.begin()
+        XCTAssertFalse(flow.canContinue)
+        await flow.continueWithBrief()
+        XCTAssertTrue(sent.confirmed.isEmpty, "a summary nobody has read to its end is not sent")
+        flow.briefMeasured(bottom: 900, visibleBottom: 400)
+        XCTAssertFalse(flow.canContinue, "its end below the visible edge is not read")
+        flow.briefMeasured(bottom: nil, visibleBottom: 400)
+        XCTAssertFalse(flow.canContinue, "an unmeasured end is not read")
+        read(flow)
+        XCTAssertTrue(flow.canContinue)
+        flow.briefMeasured(bottom: 900, visibleBottom: 400)
+        XCTAssertTrue(flow.canContinue, "scrolling back up does not unread it")
+    }
+
+    func testContinueSendsExactlyTheTextAndTokenShownAndOnlyOnce() async {
+        let sent = Box()
+        let flow = flow(previewed: ready, confirmed: [.success(.started(sessionUID: "u2", cwd: nil))], sent: sent)
+        await flow.begin()
+        read(flow)
+        await flow.continueWithBrief()
+        await flow.continueWithBrief()
+        XCTAssertEqual(sent.confirmed.count, 1)
+        XCTAssertEqual(sent.confirmed[0].0, "t1")
+        XCTAssertEqual(sent.confirmed[0].1, "Handoff from Claude Code\nUser: hi")
+        XCTAssertEqual(flow.step, .started(sessionUID: "u2"))
+    }
+
+    func testAFlowNobodyConfirmsSendsNothing() async {
+        let sent = Box()
+        let flow = flow(previewed: ready, sent: sent)
+        await flow.begin()
+        read(flow)
+        XCTAssertTrue(sent.confirmed.isEmpty, "the preview and its reading send nothing")
+        guard case .ready = flow.step else { return XCTFail("\(flow.step)") }
+    }
+
+    func testTheComputersRefusalIsShownInItsWordsAndNothingCanBeConfirmed() async {
+        let sent = Box()
+        let flow = flow(previewed: .refused(detail: "Available when this reply is finished."), sent: sent)
+        await flow.begin()
+        XCTAssertEqual(flow.step, .refused("Available when this reply is finished."))
+        read(flow)
+        await flow.continueWithBrief()
+        XCTAssertTrue(sent.confirmed.isEmpty)
+    }
+
+    func testALinkThatCannotAskIsARefusalInItsOwnWords() async {
+        let flow = ProviderHandoffFlow(
+            choice: codex, preview: { throw ConnectionError.notConnected }, confirm: { _ in .unknown(status: "x") })
+        await flow.begin()
+        XCTAssertEqual(flow.step, .refused(ConnectionError.notConnected.localizedDescription))
+    }
+
+    func testAnswersAfterTheConfirmationAreEachShownAsWhatTheyAre() async {
+        for (answer, expected) in [
+            (Result<HandoffResult, Error>.success(.uncertain(sessionUID: "u2", detail: "Not answered yet.")),
+                ProviderHandoffFlow.Step.uncertain(sessionUID: "u2", detail: "Not answered yet.")),
+            (.success(.refused(detail: "Codex is signed out.")), .refused("Codex is signed out.")),
+            (.failure(ConnectionError.sentButUnanswered), .uncertain(sessionUID: nil, detail: HandoffWords.unanswered)),
+            (.failure(ConnectionError.notConnected), .refused(ConnectionError.notConnected.localizedDescription)),
+            (.success(.unknown(status: "later")), .refused(HandoffWords.unknownAnswer)),
+        ] {
+            let flow = flow(previewed: ready, confirmed: [answer])
+            await flow.begin()
+            read(flow)
+            await flow.continueWithBrief()
+            XCTAssertEqual(flow.step, expected)
+        }
+    }
+
+    func testTheConfirmationNamesTheAgentTheModelAndTheModeAndSaysOnlyTheSummaryIsSent() {
+        XCTAssertEqual(HandoffWords.title("Codex"), "Continue with Codex")
+        XCTAssertEqual(
+            HandoffWords.sentence(agent: "Codex", model: "GPT-6-Luna", mode: "Ask before edits"),
+            "Codex starts in this folder with GPT-6-Luna, set to Ask before edits. Only the summary below is sent.")
+        XCTAssertEqual(
+            HandoffWords.sentence(agent: "Copilot", model: "GPT-6", mode: nil),
+            "Copilot starts in this folder with GPT-6. Only the summary below is sent.")
+    }
+
+    // MARK: The conversation and its notices
+
+    private func event(_ seq: Int, kind: String, payload: String) throws -> Event {
+        try JSONDecoder().decode(
+            Event.self,
+            from: Data(
+                #"{"kind":"\#(kind)","payload":\#(payload),"seq":\#(seq),"session_id":"s1","session_uid":"s1","source":"daemon","ts":"2026-12-11T10:00:0\#(seq).000Z"}"#
+                    .utf8))
+    }
+
+    func testTheComputersNoticeIsALineThatPointsToTheOtherSession() throws {
+        let to = try event(
+            1, kind: "notification",
+            payload:
+                #"{"message":"Continued in Codex","notification_type":"provider_handoff","direction":"to","session_uid":"u2","agent":"codex"}"#
+        )
+        let from = try event(
+            2, kind: "notification",
+            payload:
+                #"{"message":"Continued from Claude Code","notification_type":"provider_handoff","direction":"from","session_uid":"u0","agent":"claude"}"#
+        )
+        let lines = TimelineBuilder.build([to, from]).compactMap { item -> (String, String?)? in
+            if case .notice(let notice) = item.content { (notice.title, notice.continuation) } else { nil }
+        }
+        XCTAssertEqual(lines.map(\.0), ["Continued in Codex", "Continued from Claude Code"])
+        XCTAssertEqual(lines.map(\.1), ["u2", "u0"])
+    }
+
+    func testANoticeThatNamesNoSessionIsDrawnAsAnyOtherNotice() throws {
+        let broken = try event(
+            1, kind: "notification",
+            payload: #"{"message":"Continued in Codex","notification_type":"provider_handoff"}"#)
+        let lines = TimelineBuilder.build([broken]).compactMap { item -> String? in
+            if case .notice(let notice) = item.content, notice.continuation == nil { notice.title } else { nil }
+        }
+        XCTAssertEqual(lines, ["Provider Handoff"])
+    }
+
+    // MARK: The conversation the picker asks about
+
+    private func staged() async -> AppModel {
+        let service = Keychain.service
+        Keychain.service = nil
+        defer { Keychain.service = service }
+        let model = AppModel()
+        model.connection.simulateCapabilitiesForTesting(Capabilities(extra: ["provider_handoff": .bool(true)]), minor: 89)
+        model.connection.simulateConnectedForTesting()
+        for frame in Fixtures.frames(variant: .picker) { model.connection.injectForTesting(frame) }
+        for _ in 0..<250 where model.shown(for: "fx-1")?.timeline.isEmpty != false { try? await Task.sleep(for: .milliseconds(20)) }
+        return model
+    }
+
+    func testAConversationHasSomethingToCarryOnceItsHistoryHoldsAMessage() async {
+        let model = await staged()
+        XCTAssertTrue(model.hasConversation("fx-1"), "a run with a finished turn")
+        XCTAssertFalse(model.hasConversation("nothing-here"), "a run this app holds no history of")
+    }
+
+    func testAPickContinuesTheConversationOnlyWhereThereIsOneAndTheComputerCanMakeTheSummary() async {
+        let model = await staged()
+        XCTAssertTrue(model.continuesConversation("fx-1"))
+        XCTAssertFalse(model.continuesConversation("nothing-here"), "nothing to carry: a new session, as before")
+        model.connection.simulateCapabilitiesForTesting(Capabilities(), minor: 88)
+        XCTAssertFalse(model.continuesConversation("fx-1"), "a computer that cannot make the summary: a new session")
+    }
+
+    func testTheSummaryIsAskedForByTheSessionsOwnNameTheAgentAndTheModel() async throws {
+        let model = await staged()
+        var sent: [ClientMessage] = []
+        model.connection.sendStub = { sent.append($0) }
+        let uid = try XCTUnwrap(model.summary(for: "fx-1")?.sessionUID)
+        let flow = try XCTUnwrap(model.continueConversation("fx-1", with: codex))
+        let asked = Task { await flow.begin() }
+        while sent.isEmpty { await Task.yield() }
+        guard case .previewHandoff(let session, _, let agent, let modelName) = sent[0] else { return XCTFail("\(sent)") }
+        XCTAssertEqual([session, agent, modelName], [uid, "codex", "gpt-6-luna"])
+        asked.cancel()
+        let anyDefault = StartModelChoice(agent: .codex, model: nil, label: "Default", detail: nil)
+        sent = []
+        let second = try XCTUnwrap(model.continueConversation("fx-1", with: anyDefault))
+        let again = Task { await second.begin() }
+        while sent.isEmpty { await Task.yield() }
+        guard case .previewHandoff(_, _, _, let none) = sent[0] else { return XCTFail("\(sent)") }
+        XCTAssertEqual(none, "default", "a Default names no model; the computer says so in its words")
+        again.cancel()
+        XCTAssertNil(model.continueConversation("nothing-here", with: codex))
+    }
+}

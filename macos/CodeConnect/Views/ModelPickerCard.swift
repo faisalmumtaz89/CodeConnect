@@ -20,11 +20,11 @@ enum ModelPickerMetrics {
 /// chosen taking the list to its agent. ↑ ↓ light a model and ↩ chooses it (with none lit, the first); ← and → move
 /// between the list and the rail, where ↑ ↓ choose the mark; Esc closes. Under the list, `footer` (a run's efforts) is
 /// given the number of the list's rows.
-/// `choices` are every agent's, in the menu's order; `startsNew` names an agent whose choice starts a new session.
+/// `choices` are every agent's, in the menu's order; `note` says under an agent's name what choosing its model does.
 struct ModelPickerCard<Footer: View>: View {
     let choices: [StartModelChoice]
     let chosen: (StartModelChoice) -> Bool
-    var startsNew: (StartAgent) -> Bool = { _ in false }
+    var note: (StartAgent) -> String? = { _ in nil }
     let id: (StartModelChoice) -> String
     let width: CGFloat
     /// The most the field and the list stand, before the list scrolls.
@@ -228,13 +228,13 @@ struct ModelPickerCard<Footer: View>: View {
         }
     }
 
-    /// The agent's name and mark over its models, and where its choice starts a new session, said.
+    /// The agent's name and mark over its models, and what choosing one of them does, said.
     private func header(_ agent: StartAgent) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             MenuHeader(text: agent.displayName, agent: AgentKind(agent))
             Spacer(minLength: 0)
-            if startsNew(agent) {
-                Text("Starts a new session").font(Theme.ui(11)).foregroundStyle(Theme.text3)
+            if let words = note(agent) {
+                Text(words).font(Theme.ui(11)).foregroundStyle(Theme.text3)
                     .padding(.trailing, Theme.size(10))
             }
         }

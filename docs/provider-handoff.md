@@ -20,6 +20,17 @@ The person sees exactly that text before anything starts, and only that text is 
 it belongs to the connection that asked, lasts five minutes, and is refused for another agent, model or text, and once
 the conversation has moved on. Confirming twice starts one session.
 
+## What the apps show
+
+The picker says "Continues this conversation" under another agent's models while the conversation has a message to
+carry and the computer can make the summary; otherwise it says "Starts a new session" and a pick starts one, as before.
+Picking a model opens "Continue with <agent>": one sentence naming the agent, the model and the mode it starts in, and
+that only the summary below is sent, then the summary itself, whole, in code type, with its size. Continue can be
+pressed once the end of the summary has been on screen; Cancel and Esc send nothing. While the new session answers the
+card says so; when it has, the new session opens. A refusal is shown in the computer's words, and an answer that did
+not come in time says that nothing is sent again and offers the new session. Each session then carries one quiet line,
+"Continued in <agent>" in the old one and "Continued from <agent>" in the new, which opens the other.
+
 ## When it is offered
 
 The conversation must be between turns with no card waiting (a running turn answers "Available when this reply is

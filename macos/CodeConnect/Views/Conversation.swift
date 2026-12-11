@@ -234,6 +234,8 @@ struct ConversationRow: View {
                     ReportBox(report: report)
                 } else if let startedBy = notice.startedBy {
                     StartedByLine(startedBy: startedBy)
+                } else if let other = notice.continuation {
+                    ContinuationLine(title: notice.title, sessionUID: other)
                 } else if notice.kind == .sessionStart, let summary = model.shownSummary(for: key) {
                     let shown = model.shown(for: key)
                     let firstMessage = shown?.opening?.id == item.id
