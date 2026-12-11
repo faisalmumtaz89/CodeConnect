@@ -3,12 +3,16 @@
 //! The person picks a model of another agent while a conversation is open. [`preview`] reads the conversation's own
 //! messages from ccd's log (no agent is asked, no model is called) and returns the brief they make: the text the new
 //! session would get as its first message, with a token that names it. [`confirm`] starts the other agent in the same
-//! folder with exactly that text as its first message, once, and only if the person has sent no message since.
-//! Only the text the person confirmed is ever sent.
+//! folder with exactly that text as its first message, once. Only the text the person confirmed is ever sent.
 //!
-//! A conversation whose reply is running can be previewed and confirmed. The confirmation is held, unanswered, until
-//! the old session is quiet, however the reply ends (it finishes, fails or is stopped), and then runs. The old
-//! session's control gate is not held meanwhile: the reply's own Stop and a card's answer need it.
+//! A summary made between turns is out of date once anything has been filed to the conversation since. A
+//! conversation whose reply is running can be previewed and confirmed too: its summary leaves that reply out, and
+//! the person confirmed that text, so what the conversation files meanwhile (the reply's own messages, a Stop's
+//! interruption, a command's output, a mail nudge) does not make it out of date. The confirmation is held,
+//! unanswered, until the reply has ended as the apps read it (a turn's end, however it ends: it finishes, fails or is
+//! stopped; a shell it started that is still going does not keep it running), and then runs. A message the person
+//! sends to the old session meanwhile is not in the summary, and does not stop the handoff. The old session's
+//! control gate is not held while waiting: the reply's own Stop and a card's answer need it.
 //!
 //! The new session has taken the brief when its first turn has ended with no error ([`Store::first_turn_clean`]): a
 //! started session has not, an agent's first row has not (Hermes files its billing error as an assistant message
@@ -17,15 +21,15 @@
 //! A start that fails, or whose first turn ends with an error, leaves the old session as it was and sends nothing
 //! again; one whose answer is not seen in time is reported as uncertain, never resent.
 //!
-//! The old session's exclusive control gate is held from the moment it is quiet to its stop, so no message, mail wake
-//! or Stop of that session can fall in between.
+//! The old session's exclusive control gate is held from the moment its reply has ended to its stop, so no message,
+//! mail wake or Stop of that session can fall in between.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use protocol::agent::AgentKind;
-use protocol::event::{EventKind, PendingEvent, SessionKey, Source};
+use protocol::event::{EventKind, Lifecycle, PendingEvent, SessionKey, Source};
 use protocol::ws::{
     AgentAvailability, ClientMessage, HandoffResult, ServerMessage, StartSessionResult,
 };
@@ -88,8 +92,10 @@ struct Review {
     source: String,
     agent: AgentKind,
     model: String,
-    /// How many messages the person had sent when the brief was made.
-    users: u64,
+    /// The `seq` of the conversation's newest message when the brief was made.
+    through: u64,
+    /// Whether the old session's reply was running then, which the brief leaves out.
+    during_reply: bool,
     brief: String,
     made: Instant,
     phase: Mutex<Phase>,
@@ -238,15 +244,23 @@ fn waiting(card: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the session `uid` is between turns: it has no host link, or what ccd has filed of it says it is certainly
-/// quiet.
-async fn quiet(daemon: &Arc<Daemon>, uid: &str) -> bool {
-    !daemon.has_host_link(uid).await
-        || daemon
-            .db
-            .certainly_quiet(uid.to_string(), String::new())
-            .await
-            .unwrap_or(false)
+/// Whether the session `uid`'s reply is running, as the apps read it: a live run is in a turn from the turn's start to
+/// its end (each agent's own markers), and one that is starting or stopping is not yet at rest. A turn that has ended
+/// has ended though a shell or a scheduled prompt it began is still going, as the apps show it done.
+async fn reply_running(daemon: &Arc<Daemon>, uid: &str) -> bool {
+    let Ok(Some(row)) = daemon.db.get_session(uid.to_string()).await else {
+        return false;
+    };
+    let turn = match (row.lifecycle, &row.agent) {
+        (Lifecycle::Starting | Lifecycle::Stopping | Lifecycle::Unknown, _) => return true,
+        (Lifecycle::Exited | Lifecycle::Failed, _) | (_, AgentKind::Unsupported(_)) => {
+            return false
+        }
+        (Lifecycle::Live, AgentKind::Claude) => daemon.db.turn_running(row.session_uid).await,
+        (Lifecycle::Live, AgentKind::Codex) => daemon.db.codex_turn_running(row.session_uid).await,
+        (Lifecycle::Live, AgentKind::Acp(_)) => daemon.db.acp_turn_running(row.session_uid).await,
+    };
+    turn.unwrap_or(true)
 }
 
 /// Why `row`'s conversation cannot be carried to `agent`'s `model`, or the mode the new session starts in.
@@ -329,7 +343,8 @@ pub(crate) async fn preview(
         Ok(mode) => mode,
         Err(detail) => return refused(detail),
     };
-    let (users, messages) = match daemon.db.conversation(row.session_uid.clone()).await {
+    let during_reply = reply_running(daemon, &row.session_uid).await;
+    let (through, messages) = match daemon.db.conversation(row.session_uid.clone()).await {
         Ok(read) => read,
         Err(err) => {
             crate::log_error!(
@@ -355,7 +370,8 @@ pub(crate) async fn preview(
         source: row.session_uid,
         agent,
         model,
-        users,
+        through,
+        during_reply,
         brief: brief.clone(),
         made: Instant::now(),
         phase: Mutex::new(Phase::Previewed),
@@ -431,11 +447,14 @@ async fn checked(daemon: &Arc<Daemon>, review: &Review) -> Result<SessionRow, Ha
     Ok(row)
 }
 
-/// The refusal that says the person has sent a message since the preview, when they have. The reply's own messages are
-/// not theirs.
+/// The refusal that says the conversation has moved on since a summary made between turns. A summary made during a
+/// reply is not out of date by what the conversation files after it.
 async fn moved_on(daemon: &Arc<Daemon>, review: &Review) -> Result<(), HandoffResult> {
+    if review.during_reply {
+        return Ok(());
+    }
     match daemon.db.conversation(review.source.clone()).await {
-        Ok((users, _)) if users == review.users => Ok(()),
+        Ok((through, _)) if through == review.through => Ok(()),
         Ok(_) => Err(refused(MOVED_ON)),
         Err(err) => {
             crate::log_error!(
@@ -448,8 +467,8 @@ async fn moved_on(daemon: &Arc<Daemon>, review: &Review) -> Result<(), HandoffRe
 }
 
 /// The one carrying out of a confirmed preview: what could not be carried at all is refused at once; then the old
-/// session's reply, if one runs, is waited for, however it ends, until the person cancels or sends a message; and once
-/// the session is quiet it is held while the new session starts.
+/// session's reply, if one runs, is waited for, however it ends, until the person cancels; and once the reply has
+/// ended the session is held while the new session starts.
 async fn carry_out(daemon: &Arc<Daemon>, connection: u64, review: &Review) -> HandoffResult {
     let source = review.source.as_str();
     review.hold();
@@ -463,14 +482,12 @@ async fn carry_out(daemon: &Arc<Daemon>, connection: u64, review: &Review) -> Ha
         if let Err(result) = moved_on(daemon, review).await {
             return result;
         }
-        if quiet(daemon, source).await {
-            let control = daemon
-                .session_control_gate(source)
-                .await
-                .write_owned()
-                .await;
-            if quiet(daemon, source).await {
-                break control;
+        // The gate is tried, not waited for, so a cancel is seen while a message or an answer in flight holds it.
+        if !reply_running(daemon, source).await {
+            if let Ok(control) = daemon.session_control_gate(source).await.try_write_owned() {
+                if !reply_running(daemon, source).await {
+                    break control;
+                }
             }
         }
         tokio::time::sleep(POLL).await;

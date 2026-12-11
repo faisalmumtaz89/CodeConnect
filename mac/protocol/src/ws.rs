@@ -761,9 +761,10 @@ pub enum ClientMessage {
     /// **Continue `session_id`'s conversation with `agent`'s `model`** (minor 89), answered with
     /// [`ServerMessage::HandoffResult`]: starts a session of `agent` in the same folder whose first message is exactly
     /// `brief`, the text the preview named by `token` returned and the person confirmed. A `brief` that differs, a
-    /// `token` that is spent or another connection's, or a conversation the person has sent a message to since the
-    /// preview is refused and nothing is started. While the conversation's reply runs the answer is held until the
-    /// reply has ended, however it ended, and then the handoff runs. Idempotent per `token`.
+    /// `token` that is spent or another connection's, or a summary made between turns of a conversation that has
+    /// since had anything filed to it, is refused and nothing is started. While the conversation's reply runs the
+    /// answer is held until the reply has ended (its turn's end, however it ended, or the run's end), and then the
+    /// handoff runs; what the conversation files meanwhile does not stop it. Idempotent per `token`.
     ConfirmHandoff {
         session_id: String,
         request_id: String,

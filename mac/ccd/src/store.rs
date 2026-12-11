@@ -1970,21 +1970,12 @@ impl Store {
 
     /// The messages of the run `session_uid`'s conversation, oldest first, as a brief carries them
     /// ([`crate::handoff`]): its newest 200 `user_message` and `agent_message` rows no rewind has cut, each with
-    /// its kind and payload, and how many `user_message` rows the whole conversation has, which a message the person
-    /// sends later raises and a rewind lowers.
+    /// its kind and payload, and the `seq` of the newest.
     pub fn conversation(
         &self,
         session_uid: &str,
     ) -> Result<(u64, Vec<(String, serde_json::Value)>)> {
         let conn = self.read();
-        let users: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM events e
-              WHERE e.session_uid = ?1 AND e.kind = 'user_message'
-                AND NOT EXISTS (SELECT 1 FROM session_rewind_cuts c
-                                 WHERE c.session_uid = e.session_uid AND e.seq BETWEEN c.from_seq AND c.through_seq)",
-            params![session_uid],
-            |row| row.get(0),
-        )?;
         let mut stmt = conn.prepare_cached(
             "SELECT e.seq, e.kind, e.payload FROM events e
               WHERE e.session_uid = ?1 AND e.kind IN ('user_message', 'agent_message')
@@ -2001,12 +1992,13 @@ impl Store {
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let through = rows.first().map_or(0, |(seq, _, _)| *seq as u64);
         rows.reverse();
         let rows = rows
             .into_iter()
             .map(|(_, kind, payload)| (kind, serde_json::from_str(&payload).unwrap_or_default()))
             .collect();
-        Ok((users as u64, rows))
+        Ok((through, rows))
     }
 
     /// How the run `session_uid`'s first turn ended: `None` while it has not; `Some(true)` when its first

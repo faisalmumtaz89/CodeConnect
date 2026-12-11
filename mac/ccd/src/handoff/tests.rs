@@ -617,7 +617,8 @@ fn review(brief: &str) -> Review {
         source: SOURCE.into(),
         agent: AgentKind::Codex,
         model: "m-1".into(),
-        users: 1,
+        through: 2,
+        during_reply: false,
         brief: brief.into(),
         made: Instant::now(),
         phase: Mutex::new(Phase::Previewed),
@@ -882,6 +883,11 @@ async fn reply_begins(
     daemon: &Arc<Daemon>,
 ) -> tokio::sync::mpsc::UnboundedReceiver<protocol::host::ToHost> {
     let (link, commands) = tokio::sync::mpsc::unbounded_channel();
+    assert!(daemon
+        .db
+        .advance_lifecycle(SOURCE.into(), Lifecycle::Exited, Lifecycle::Live)
+        .await
+        .unwrap());
     daemon
         .host_link_attached(SOURCE, crate::state::HostLink::Claude(link))
         .await;
@@ -1027,6 +1033,18 @@ async fn a_confirmation_waits_for_the_reply_and_then_carries_the_conversation_ov
     );
     assert_eq!(notices(&held.daemon, SOURCE).len(), 1);
     assert_eq!(notices(&held.daemon, DESTINATION).len(), 1);
+    let source = held
+        .daemon
+        .db
+        .get_session(SOURCE.into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        source.lifecycle,
+        Lifecycle::Stopping,
+        "the old session is ended"
+    );
 }
 
 /// **However the reply ends, the confirmed handoff runs**: with an error, with a Stop of its turn, and with its run
@@ -1050,6 +1068,12 @@ async fn a_reply_that_ends_in_an_error_or_a_stop_still_lets_the_handoff_run() {
             _ => {
                 file(&held.daemon, SOURCE, EventKind::SessionEnd, json!({})).await;
                 held.daemon.host_link_detached(SOURCE).await;
+                assert!(held
+                    .daemon
+                    .db
+                    .advance_lifecycle(SOURCE.into(), Lifecycle::Live, Lifecycle::Exited)
+                    .await
+                    .unwrap());
             }
         }
         let result = answer_of(held.confirmed).await;
@@ -1075,11 +1099,11 @@ async fn a_second_confirmation_while_the_first_waits_runs_nothing_again() {
     assert_eq!(notices(&held.daemon, SOURCE).len(), 1);
 }
 
-/// **A message the person sends while the confirmation waits moves the conversation on**: nothing is started, and
-/// the answer comes at once, not when that message's reply has ended. The running reply's own messages do not move
-/// it on.
+/// **What the conversation files while a held confirmation waits does not make its summary out of date**: the
+/// reply's own messages, the interruption line claude files when the person presses Stop (a real capture), a
+/// command's output, and a message the person sends (which is not in the summary, and does not stop the handoff).
 #[tokio::test]
-async fn a_new_message_during_the_wait_moves_the_conversation_on_but_the_replys_own_do_not() {
+async fn what_the_conversation_files_during_the_wait_does_not_move_it_on() {
     let held = held("moves", true).await;
     file(
         &held.daemon,
@@ -1088,26 +1112,220 @@ async fn a_new_message_during_the_wait_moves_the_conversation_on_but_the_replys_
         json!({"text": "the reply goes on"}),
     )
     .await;
+    let line: Value = serde_json::from_str(
+        include_str!("../../../../fixtures/claude/sdk-session-0.3.322.jsonl")
+            .lines()
+            .nth(94)
+            .unwrap(),
+    )
+    .unwrap();
+    for event in protocol::sdk_map::map(&SessionKey::new(SOURCE, SOURCE), Some("t1"), &line).events
+    {
+        held.daemon.ingest(event).await.unwrap();
+    }
+    for text in [
+        "<local-command-stdout>Set effort</local-command-stdout>",
+        "one more thing",
+    ] {
+        file(
+            &held.daemon,
+            SOURCE,
+            EventKind::UserMessage,
+            json!({"text": text}),
+        )
+        .await;
+    }
     tokio::time::sleep(WATCHED).await;
-    assert!(
-        !held.confirmed.is_finished(),
-        "the reply's own message moved it on"
-    );
-    file(
+    assert!(!held.confirmed.is_finished(), "a filing ended the wait");
+    reply_ends(
         &held.daemon,
+        json!({"is_error": true, "terminal_reason": "aborted_streaming"}),
+    )
+    .await;
+    let result = answer_of(held.confirmed).await;
+    assert!(
+        matches!(result, HandoffResult::Started { .. }),
+        "{result:?}"
+    );
+}
+
+/// **A summary made between turns is out of date once the conversation moved on**, also when the new message's reply
+/// is what the confirmation would have to wait for: the answer comes at once.
+#[tokio::test]
+async fn a_summary_made_between_turns_is_out_of_date_when_a_message_starts_a_reply() {
+    let (daemon, _cwd) = conversation("movedrunning").await;
+    let (token, brief) = previewed(&daemon).await;
+    file(
+        &daemon,
         SOURCE,
         EventKind::UserMessage,
         json!({"text": "one more thing"}),
     )
     .await;
+    let _link = reply_begins(&daemon).await;
     assert_eq!(
-        answer_of(held.confirmed).await,
+        answer_of(confirming(&daemon, &token, &brief)).await,
         HandoffResult::Refused {
             detail: MOVED_ON.into()
         }
     );
-    assert!(notices(&held.daemon, SOURCE).is_empty());
-    assert!(notices(&held.daemon, DESTINATION).is_empty());
+}
+
+/// **A reply that ran a shell has ended when its turn ends**, as the apps show it: `certainly_quiet` reads such a
+/// session as not quiet until a later turn, which would hold the confirmation for ever.
+#[tokio::test]
+async fn a_reply_that_ran_a_shell_has_ended_when_its_turn_ends() {
+    let held = held("shell", true).await;
+    file(
+        &held.daemon,
+        SOURCE,
+        EventKind::AgentMessage,
+        json!({"message": {"model": "claude-opus-5-5", "content": [
+            {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "ls"}}]}}),
+    )
+    .await;
+    reply_ends(&held.daemon, succeeded()).await;
+    assert!(
+        !held
+            .daemon
+            .db
+            .certainly_quiet(SOURCE.into(), String::new())
+            .await
+            .unwrap(),
+        "the session is not certainly quiet, as the attack found"
+    );
+    let result = answer_of(held.confirmed).await;
+    assert!(
+        matches!(result, HandoffResult::Started { .. }),
+        "{result:?}"
+    );
+}
+
+/// **A host link that is lost while the reply still runs does not end the wait**: the turn has not ended.
+#[tokio::test]
+async fn a_link_lost_while_the_reply_runs_does_not_end_the_wait() {
+    let held = held("linklost", true).await;
+    held.daemon.host_link_detached(SOURCE).await;
+    tokio::time::sleep(WATCHED).await;
+    assert!(!held.confirmed.is_finished(), "the handoff ran mid-reply");
+    reply_ends(&held.daemon, succeeded()).await;
+    let result = answer_of(held.confirmed).await;
+    assert!(
+        matches!(result, HandoffResult::Started { .. }),
+        "{result:?}"
+    );
+}
+
+/// **A Codex mail nudge and the reply's own filings do not stop a held handoff of a Codex conversation.**
+#[tokio::test]
+async fn a_mail_nudge_during_a_codex_reply_does_not_stop_a_held_handoff() {
+    let daemon = daemon("nudge");
+    let cwd = folder("nudge");
+    daemon
+        .store
+        .begin_run(
+            &row(SOURCE, &cwd, AgentKind::Codex, Lifecycle::Live),
+            SOURCE,
+            None,
+            None,
+        )
+        .unwrap();
+    daemon
+        .db
+        .set_folder_trust(cwd.clone(), Trust::Trusted)
+        .await
+        .unwrap();
+    file(
+        &daemon,
+        SOURCE,
+        EventKind::UserMessage,
+        json!({"text": "hello"}),
+    )
+    .await;
+    file(
+        &daemon,
+        SOURCE,
+        EventKind::AgentMessage,
+        json!({"text": "hi"}),
+    )
+    .await;
+    daemon.agents.set(
+        Vec::new(),
+        vec![listed(&AgentKind::Claude, true, Some(true))],
+    );
+    let HandoffResult::Preview { token, brief, .. } =
+        preview(&daemon, 1, SOURCE, AgentKind::Claude, "m-1".into()).await
+    else {
+        panic!("a preview while the Codex turn runs")
+    };
+    daemon
+        .store
+        .begin_run(
+            &row(DESTINATION, &cwd, AgentKind::Claude, Lifecycle::Live),
+            &format!("handoff-{token}"),
+            None,
+            None,
+        )
+        .unwrap();
+    for (kind, payload) in [
+        (EventKind::UserMessage, json!({"text": "the brief"})),
+        (EventKind::AgentMessage, json!({"text": "ready"})),
+        (EventKind::TurnComplete, succeeded()),
+    ] {
+        file(&daemon, DESTINATION, kind, payload).await;
+    }
+    let confirmed = {
+        let (daemon, token, brief) = (daemon.clone(), token.clone(), brief.clone());
+        tokio::spawn(async move {
+            confirm(
+                &daemon,
+                1,
+                SOURCE,
+                AgentKind::Claude,
+                "m-1".into(),
+                token,
+                brief,
+            )
+            .await
+        })
+    };
+    file(
+        &daemon,
+        SOURCE,
+        EventKind::UserMessage,
+        json!({"text": protocol::ipc::MAIL_NUDGE_ACT}),
+    )
+    .await;
+    tokio::time::sleep(WATCHED).await;
+    assert!(!confirmed.is_finished(), "the Codex turn is still running");
+    file(
+        &daemon,
+        SOURCE,
+        EventKind::TurnComplete,
+        json!({"status": "completed", "error": null}),
+    )
+    .await;
+    let result = answer_of(confirmed).await;
+    assert!(
+        matches!(result, HandoffResult::Started { .. }),
+        "{result:?}"
+    );
+}
+
+/// **A cancel is seen while a message or an answer in flight holds the control gate.**
+#[tokio::test]
+async fn a_cancel_is_seen_while_something_in_flight_holds_the_control_gate() {
+    let held = held("gatereader", true).await;
+    let gate = held.daemon.session_control_gate(SOURCE).await;
+    let _reader = gate.clone().read_owned().await;
+    reply_ends(&held.daemon, succeeded()).await;
+    tokio::time::sleep(WATCHED).await;
+    assert!(!held.confirmed.is_finished());
+    assert_eq!(
+        cancel(&held.daemon, 1, &held.token),
+        (SOURCE.to_string(), cancelled())
+    );
+    assert_eq!(answer_of(held.confirmed).await, cancelled());
 }
 
 /// **A destination that does not start after the wait leaves the old session as it was.**
@@ -1134,7 +1352,7 @@ async fn a_destination_that_fails_after_the_wait_leaves_the_old_session_as_it_wa
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(source.lifecycle, Lifecycle::Exited);
+    assert_eq!(source.lifecycle, Lifecycle::Live);
 }
 
 /// A card waiting for an answer still holds the switch back, at the preview and at the confirmation, whether or not a

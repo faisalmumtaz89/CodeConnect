@@ -1276,9 +1276,11 @@ agent, any of the nine as the old session and as the new one: `preview_handoff {
 answered `handoff_result` `preview {token, brief, mode?, omitted}`, the brief the session's own messages make (no agent is
 asked), and `confirm_handoff {session_id, request_id, agent, model, token, brief}` starts that agent in the same folder
 with exactly that text as its first message. A token is the connection's, good for five minutes, and refused for another
-agent, model or text, or once the person has sent a message to the conversation since the preview. No card may be
-waiting. A preview is made, and a confirmation accepted, while the conversation's reply runs: the answer to the
-confirmation then comes when the reply has ended, however it ended, and the handoff runs only then. `cancel_handoff
+agent, model or text, or, for a summary made between turns, once anything has been filed to the conversation since the
+preview. No card may be waiting. A preview is made, and a confirmation accepted, while the conversation's reply runs: the answer to the
+confirmation then comes when the reply has ended as the apps read it (its turn's end, however it ended, or the run's end),
+and the handoff runs only then; what the conversation files meanwhile, a message the person sends included, does not stop
+it. `cancel_handoff
 {request_id, token}` gives up on a confirmation that still waits, answered `handoff_result` `refused` "Cancelled. This
 conversation is unchanged." (the waiting confirmation is answered the same), or, once the new session has begun to start,
 `refused` "Too late to cancel: the new session has started."; a token the connection does not hold is answered as out

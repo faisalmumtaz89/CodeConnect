@@ -111,7 +111,7 @@ db_ops! {
     fn append_event(pending: PendingEvent) -> Option<Event>;
     fn merge_receipt(session_uid: String, outcome: String) -> Option<String>;
     fn max_seq(session_uid: String) -> u64;
-    /// A run's messages for a brief, and how many of them the person sent ([`Store::conversation`]).
+    /// A run's messages for a brief ([`Store::conversation`]).
     fn conversation(session_uid: String) -> (u64, Vec<(String, serde_json::Value)>);
     /// How a run's first turn ended ([`Store::first_turn_clean`]).
     fn first_turn_clean(session_uid: String) -> Option<bool>;
