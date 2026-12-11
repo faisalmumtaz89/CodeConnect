@@ -114,6 +114,32 @@ struct StartedByLine: View {
     }
 }
 
+/// Where a conversation went on, or came from (`provider_handoff`, minor 89): the computer's own words, "Continued in
+/// Codex" or "Continued from Claude Code", one quiet line, a click opening the other session where it is listed.
+struct ContinuationLine: View {
+    let title: String
+    let sessionUID: String
+    @Environment(Machines.self) private var machines
+    @Environment(\.openSession) private var openSession
+
+    var body: some View {
+        let listed = machines.title(ofSession: sessionUID) != nil
+        let line = HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
+            Image(systemName: "arrow.turn.down.right").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
+                .frame(width: Theme.size(14)).accessibilityHidden(true)
+            Text(title).font(Theme.ui(12.5)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+        }
+        if listed {
+            Button { openSession(sessionUID) } label: { line }
+                .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: "session.continuation"))
+                .accessibilityLabel(title)
+                .accessibilityIdentifier("session.continuation")
+        } else {
+            line.accessibilityElement(children: .combine).accessibilityIdentifier("session.continuation")
+        }
+    }
+}
+
 extension Machines {
     /// What a session is called in the list, by its uid; nil when it is not in the fleet.
     func title(ofSession uid: String) -> String? { fleet.first { $0.summary.sessionUID == uid }?.title }

@@ -121,6 +121,9 @@ private struct Composer: View {
     @State private var clearing = false
     /// A mode the run's menu marks `confirm`, chosen and waiting on its confirmation.
     @State private var confirmingMode: MenuMode?
+    /// Another agent's model chosen in this conversation: the summary it would be sent, and what became of it.
+    @State private var handoff: ProviderHandoffFlow?
+    @Environment(\.openSession) private var openSession
     /// The draft that opened the list, the dialog or the confirmation: a command that lands consumes it, if it is
     /// still the draft.
     @State private var opener: String?
@@ -263,6 +266,13 @@ private struct Composer: View {
                 ClearConfirmation.ask, cancelID: "session.composer.clear.cancel",
                 confirmID: "session.composer.clear.confirm", perform: performClear)
         }
+        // The summary another agent would be sent, read to its end and confirmed; Cancel and Esc send nothing.
+        .confirmation($handoff, returnsKeyboard: takeKeyboardBack, handoffAsk)
+        .onChange(of: handoff?.step) {
+            guard case .started(let uid)? = handoff?.step else { return }
+            handoff = nil
+            openSession(uid)
+        }
         // Kit's words for the run's agent; Keep Asking and Esc send nothing, and the mode stays as it was.
         .confirmation($confirmingMode, returnsKeyboard: takeKeyboardBack) { mode in
             Confirmation(
@@ -272,6 +282,57 @@ private struct Composer: View {
                 takeOpener()
                 Task { _ = await model.setMode(for: key, modeValue: mode.value, confirmed: true) }
             }
+        }
+    }
+
+    /// The card for `flow`, as its step stands: waiting for the summary, the summary to read, the wait for the new agent,
+    /// or what became of it.
+    private func handoffAsk(_ flow: ProviderHandoffFlow) -> Confirmation {
+        let agent = flow.choice.agent.displayName
+        let title = HandoffWords.title(agent)
+        func close(_ title: String = HandoffWords.cancel) -> Confirmation.Answer {
+            .init(title: title, kind: .cancel, id: "handoff.cancel") { handoff = nil }
+        }
+        switch flow.step {
+        case .previewing:
+            return Confirmation(title: title, message: HandoffWords.previewing, answers: [close()])
+        case .ready(let shown), .sending(let shown):
+            let sending: Bool = { if case .sending = flow.step { true } else { false } }()
+            let mode = shown.mode.flatMap { value in
+                StartContext(model: model).modes(flow.choice.agent).first { $0.value == value }?.label
+            }
+            return Confirmation(
+                title: title,
+                message: sending
+                    ? HandoffWords.sending(agent)
+                    : HandoffWords.sentence(agent: agent, model: flow.choice.name, mode: mode)
+                        + " " + HandoffWords.size(shown.brief) + (flow.canContinue ? "" : " " + HandoffWords.scrollFirst),
+                answers: sending
+                    ? [close("Close")]
+                    : [
+                        close(),
+                        .init(
+                            title: HandoffWords.continue, kind: .plain, id: "handoff.continue", enabled: flow.canContinue,
+                            staysUp: true
+                        ) { Task { await flow.continueWithBrief() } },
+                    ],
+                block: .init(text: shown.brief) { flow.briefMeasured(bottom: $0, visibleBottom: $1) })
+        case .refused(let detail):
+            return Confirmation(
+                title: title, message: detail,
+                answers: [.init(title: "OK", kind: .ok, id: "handoff.ok") { handoff = nil }])
+        case .uncertain(let uid, let detail):
+            return Confirmation(
+                title: title, message: detail,
+                answers: [close("Close")]
+                    + (uid.map { uid in
+                        [Confirmation.Answer(title: HandoffWords.openNew, kind: .plain, id: "handoff.open") {
+                            handoff = nil
+                            openSession(uid)
+                        }]
+                    } ?? []))
+        case .started:
+            return Confirmation(title: title, message: HandoffWords.sending(agent), answers: [close("Close")])
         }
     }
 
@@ -355,6 +416,11 @@ private struct Composer: View {
                         clearing = true
                     },
                     confirmMode: { confirmingMode = $0 },
+                    continueWith: { choice in
+                        guard let flow = model.continueConversation(key, with: choice) else { return }
+                        handoff = flow
+                        Task { await flow.begin() }
+                    },
                     box: CGRect(x: InputBoxLayout.barInset - controls.minX, y: 0, width: rowWidth, height: 0))
                 .disabled(runBlocked != nil || busy)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { controls = $0 }
@@ -363,6 +429,14 @@ private struct Composer: View {
                         switch RenderWindow.confirm {
                         case "clear": clearing = true
                         case "mode": confirmingMode = settings.modes.first(where: \.confirm)
+                        case "handoff":
+                            let codex = StartContext(model: model).modelChoices.first {
+                                $0.agent == .codex && $0.model == "gpt-6-luna"
+                            }
+                            if let codex, let flow = model.continueConversation(key, with: codex) {
+                                handoff = flow
+                                Task { await flow.begin() }
+                            }
                         default: break
                         }
                     }
