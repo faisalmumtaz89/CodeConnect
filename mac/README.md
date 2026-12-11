@@ -993,8 +993,11 @@ always-ask`, a Grok plugin that asks before each shell command). Every ACP agent
 (`full-access`, marked `confirm`), which the agent knows nothing of: while a run is in it, its host answers each of the
 agent's permission requests itself with the agent's allow option (Oh My Pi's write approval, which it asks as an
 `elicitation/create` form, with its `Approve`), and any other mode ends that. It is chosen at a start or in a running
-run, in a turn or between turns, and takes effect at once, with no restart. An agent that lists no mode of its own (Grok
-Build) begins with "Ask" (`ask-first`), the host's own entry, to go back to.
+run, in a turn or between turns, and takes effect at once, with no restart. A change into it or out of it, in a turn, is
+answered `applies: now`: the host starts or stops answering at once. The exception is an agent that takes a mode only
+between turns (Hermes, `is_mode_change_busy`): its host keeps answering until the turn ends, so its way out is `next_turn`.
+A change from one of an agent's own modes to another, in a turn, is `next_turn`: the agent takes it when it likes.
+An agent that lists no mode of its own (Grok Build) begins with "Ask" (`ask-first`), the host's own entry, to go back to.
 When claude asks permission for a tool call, its host holds the request and ccd shows it as
 a card the apps answer: allow, deny, or deny with a reason, and, when claude's request
 suggests an allow rule for the call, "Allow for this session" (`allow_for_session`, minor 36;

@@ -2235,6 +2235,19 @@ fn host_puts_in(mode: &str) -> bool {
     mode == protocol::acp::FULL_ACCESS || mode == protocol::acp::ASK
 }
 
+/// Whether a change of an ACP run to `mode` takes effect at once, in a turn as between turns, because the host alone makes
+/// it: the host puts the run in `mode` ([`host_puts_in`]), or the run is in full access and the host stops answering the
+/// agent's requests before the agent is told. An agent that takes a mode only between turns is the exception: its host
+/// keeps answering until the turn ends, so its way out of full access is the agent's. A change from one of the agent's own
+/// modes to another is the agent's to take, whenever it does.
+fn host_takes_at_once(
+    provider: protocol::acp::AcpProvider,
+    in_full_access: bool,
+    mode: &str,
+) -> bool {
+    host_puts_in(mode) || (in_full_access && provider.spec().hooks.is_mode_change_busy.is_none())
+}
+
 /// The model id the entry `value` of `models` (the start's answer) runs: its `resolvedModel`, or
 /// the value itself when claude gives none. None when no entry has that value.
 pub(crate) fn entry_model_id(models: &[serde_json::Value], value: &str) -> Option<String> {
@@ -2345,9 +2358,10 @@ enum Told {
 /// part refused ends the change with claude's reason, saying so when the model was changed
 /// and the effort was not. `applied` reads `now` for a model or, on a Claude Code run, a mode:
 /// claude takes either from its next request, the running turn's next step included (measured on
-/// Claude Code, 3 of 3). A change holding an effort, or a mode of an ACP agent, reads `next_turn`
-/// while a turn runs, since nothing shows that claude applies an effort to the running turn and
-/// Antigravity measurably keeps the turn's old mode, as Codex does; a change of a model and an
+/// Claude Code, 3 of 3). A change holding an effort reads `next_turn` while a turn runs, since nothing
+/// shows that claude applies an effort to the running turn; so does a mode of an ACP agent unless the host
+/// alone takes it ([`host_takes_at_once`]: into full access, or out of it), since Antigravity measurably
+/// keeps the turn's old mode when its own modes change, as Codex does; a change of a model and an
 /// effort together, which no app sends, is answered by its effort.
 /// An effort taken is filed as the run's ([`apply_setting_outcome`]). Nothing is kept per
 /// request: a retry applies the change again.
@@ -2466,11 +2480,22 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
             }
         }
     }
+    let in_full_access = acp_provider.is_some()
+        && match daemon.db.session_facts(uid.to_string()).await {
+            Ok(facts) => facts
+                .permission_mode
+                .is_some_and(|fact| fact.value == protocol::acp::FULL_ACCESS),
+            Err(err) => {
+                crate::log_error!("{uid}: could not read its facts: {err:#}");
+                return refused("This computer could not read the session.");
+            }
+        };
     let from_next_turn = parts.iter().any(|(_, effort, mode)| {
         effort.is_some()
-            || mode
-                .as_deref()
-                .is_some_and(|mode| acp_provider.is_some() && !host_puts_in(mode))
+            || mode.as_deref().is_some_and(|mode| {
+                acp_provider
+                    .is_some_and(|provider| !host_takes_at_once(provider, in_full_access, mode))
+            })
     });
     let mut model_changed = false;
     for (model, effort, mode) in parts {
@@ -4979,21 +5004,22 @@ mod tests {
     /// A live Antigravity run on a stand-in host: its uid, and the host's side, its start's
     /// outcome `done` (message 2, with agy's menus) acknowledged.
     async fn antigravity_run(rig: &Rig) -> (String, Played) {
+        acp_run(rig, AgentKind::ANTIGRAVITY).await
+    }
+
+    /// As [`antigravity_run`], for any ACP agent: the stand-in host answers with agy's menus.
+    async fn acp_run(rig: &Rig, agent: AgentKind) -> (String, Played) {
         let host = stub_host(rig, HOST_PROTOCOL_VERSION, None);
         let cwd = rig.root.to_str().unwrap().to_string();
         let daemon = Arc::clone(&rig.daemon);
-        let agy = crate::accounts::AccountEnv::active(
-            &rig.daemon.store,
-            &rig.root,
-            &AgentKind::ANTIGRAVITY,
-        )
-        .unwrap();
+        let account =
+            crate::accounts::AccountEnv::active(&rig.daemon.store, &rig.root, &agent).unwrap();
         let (result, played) = tokio::join!(
             start(
                 &daemon,
                 Run {
-                    agent: AgentKind::ANTIGRAVITY,
-                    account: agy.as_ref(),
+                    agent,
+                    account: account.as_ref(),
                     claude_path: "/nonexistent/agy",
                     ..run(rig, "req-agy", &cwd, &host)
                 }
@@ -5279,6 +5305,70 @@ mod tests {
             }
         );
         stop(&played.dir);
+    }
+
+    /// **Full access is the host's, so a switch into it or out of it while a turn runs is answered `now`, unless the agent takes
+    /// modes only between turns** (measured on the daemon on ccvm: Copilot, Oh My Pi, Antigravity, OpenCode and Qwen Code
+    /// asked again for both actions of the turn after a switch out of full access answered `next_turn`). Hermes refuses a mode
+    /// change mid-turn, so its host keeps answering until the turn ends: its way out is `next_turn`, as it was measured.
+    /// An agent's own mode to another of its own is still `next_turn`.
+    #[tokio::test]
+    async fn a_switch_into_or_out_of_full_access_applies_now_but_where_the_agent_holds_it_to_the_turns_end(
+    ) {
+        let mode = |mode: &str| Setting::Mode {
+            mode: mode.into(),
+            confirmed: true,
+        };
+        for (agent, leaving) in [
+            (AgentKind::ANTIGRAVITY, Applies::Now),
+            (
+                AgentKind::Acp(protocol::acp::AcpProvider::Hermes),
+                Applies::NextTurn,
+            ),
+        ] {
+            let rig = rig();
+            let (uid, mut played) = acp_run(&rig, agent.clone()).await;
+            say(
+                &mut played.write,
+                agy_settings(3, "gemini-4-neon", "high", "default"),
+            )
+            .await;
+            assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+            let mut seq = 4;
+            for (to, applies) in [
+                ("full-access", Applies::Now),
+                ("default", leaving),
+                ("accept-edits", Applies::NextTurn),
+            ] {
+                let (result, _) = tokio::join!(
+                    rig.daemon.set_setting(&uid, mode(to)),
+                    host_answers_setting(&mut played, seq, "done", None)
+                );
+                assert_eq!(
+                    result,
+                    SettingResult::Applied { applies },
+                    "{agent:?} to {to} while a turn runs"
+                );
+                // The host reports the mode the run is in, as `switched_to` does; an agent that holds the change to
+                // the turn's end reports it then, so for it the run stays in full access.
+                let held = agent != AgentKind::ANTIGRAVITY && to == "default";
+                if !held {
+                    say(
+                        &mut played.write,
+                        serde_json::json!({"type": "acp", "seq": seq + 1, "message": {"jsonrpc": "2.0",
+                            "method": "session/update", "params": {"sessionId": "sess-7",
+                            "update": {"sessionUpdate": "current_mode_update", "currentModeId": to}}}}),
+                    )
+                    .await;
+                    assert_eq!(
+                        next(&mut played.lines).await,
+                        Some(ToHost::Ack { seq: seq + 1 })
+                    );
+                }
+                seq += 2;
+            }
+            stop(&played.dir);
+        }
     }
 
     /// An Antigravity run is a hosted run: its start names its agent and its agy, its row is

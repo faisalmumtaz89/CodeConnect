@@ -2739,8 +2739,10 @@ pub enum Applies {
     /// From the agent's next request: between turns, the next turn; during one, the running
     /// turn's next step (a Claude run's model or mode).
     Now,
-    /// A turn was running and the change holds an effort, or a permission mode of a Codex or an
-    /// ACP run: from the next message that starts a turn.
+    /// A turn was running and the change holds an effort, a permission mode of a Codex run, or a permission mode of an
+    /// ACP run that the agent takes (a change between its own modes, or out of full access on an agent that takes a
+    /// mode only between turns): from the next message that starts a turn. A change into full access or out of it is
+    /// the host's, and `Now`.
     NextTurn,
 }
 
