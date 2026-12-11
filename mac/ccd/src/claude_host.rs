@@ -2485,9 +2485,9 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
             }
         }
     }
-    let from_next_turn = parts
-        .iter()
-        .any(|(_, effort, mode)| effort.is_some() || mode.is_some() && acp_provider.is_some());
+    let from_next_turn = parts.iter().any(|(model, effort, mode)| {
+        effort.is_some() || (model.is_some() || mode.is_some()) && acp_provider.is_some()
+    });
     let mut model_changed = false;
     for (model, effort, mode) in parts {
         let is_model = model.is_some();
@@ -5285,6 +5285,52 @@ mod tests {
         assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 5 }));
         let (between, _) = tokio::join!(
             rig.daemon.set_setting(&uid, mode("plan")),
+            host_answers_setting(&mut played, 6, "done", None)
+        );
+        assert_eq!(
+            between,
+            SettingResult::Applied {
+                applies: Applies::Now
+            }
+        );
+        stop(&played.dir);
+    }
+
+    /// **A model change to an Antigravity run is answered `next_turn` while its turn runs and `now` between turns**:
+    /// the running turn goes on with the model it began on (a Hermes run says so itself: "applies from your next
+    /// message"), so the answer says "from your next message", as a mode change's does.
+    #[tokio::test]
+    async fn a_model_change_to_an_antigravity_run_applies_from_its_next_turn_while_one_runs() {
+        let rig = rig();
+        let (uid, mut played) = antigravity_run(&rig).await;
+        let turn = played.start_uuid();
+        say(
+            &mut played.write,
+            agy_settings(3, "gemini-4-neon", "high", "default"),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+        let (during, _) = tokio::join!(
+            rig.daemon
+                .set_setting(&uid, set_model(Some("gemini-3.8-flash"), None)),
+            host_answers_setting(&mut played, 4, "done", None)
+        );
+        assert_eq!(
+            during,
+            SettingResult::Applied {
+                applies: Applies::NextTurn
+            }
+        );
+        say(
+            &mut played.write,
+            serde_json::json!({"type": "acp", "seq": 5, "turn": turn, "message": {
+                "jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}}),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 5 }));
+        let (between, _) = tokio::join!(
+            rig.daemon
+                .set_setting(&uid, set_model(Some("gemini-4-neon"), None)),
             host_answers_setting(&mut played, 6, "done", None)
         );
         assert_eq!(
