@@ -475,6 +475,8 @@ public enum TimelineBuilder {
         /// The run was moved to another account and has not started again yet: the start that follows is that
         /// restart, which says nothing to the reader.
         var switched = false
+        // The conversation went on in another agent's session: the stop that followed was the computer's, not the person's.
+        var continuedAway = false
         var stoppedTurns: Set<String> = []
         // Older Claude transcripts can carry an interrupt marker without a turn id.
         var unmatchedMarker: Event?
@@ -728,6 +730,7 @@ public enum TimelineBuilder {
                 guard let notice = notice(for: event, accountName: accountName) else {
                     break
                 }
+                if notice.continuation != nil, event.payload["direction"]?.stringValue == "to" { continuedAway = true }
                 items.append(event.item(.notice(notice)))
 
             case .sessionEnd:
@@ -745,7 +748,7 @@ public enum TimelineBuilder {
                 }
                 switched = false
                 runEnded = true
-                items.append(event.item(.notice(endNotice(for: event, keepsWorktree: keepsWorktree))))
+                items.append(event.item(.notice(endNotice(for: event, keepsWorktree: keepsWorktree, continuedAway: continuedAway))))
 
             case .turnComplete:
                 defer { unmatchedMarker = nil }
@@ -1279,8 +1282,10 @@ public enum TimelineBuilder {
         }
     }
 
-    private static func endNotice(for event: Event, keepsWorktree: Bool = false) -> NoticeItem {
-        if event.endedByPerson {
+    private static func endNotice(for event: Event, keepsWorktree: Bool = false, continuedAway: Bool = false)
+        -> NoticeItem
+    {
+        if event.endedByPerson, !continuedAway {
             return NoticeItem(
                 kind: .sessionEnded, symbol: "power",
                 title: SessionWords.ended(byPerson: true, inWorktree: keepsWorktree), detail: nil, severity: .info)

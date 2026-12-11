@@ -24,7 +24,7 @@ public enum HandoffWords {
         return (mode.map { start + ", set to \($0)." } ?? start + ".") + " Only the summary below is sent."
     }
 
-    public static func size(_ brief: String) -> String { Attachment.sizeText(brief.utf8.count) }
+    public static func size(_ brief: String) -> String { "The summary is \(Attachment.sizeText(brief.utf8.count))." }
 
     public static func sending(_ agent: String) -> String { "Waiting for \(agent) to take the summary" }
 }
