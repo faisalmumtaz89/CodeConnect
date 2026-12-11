@@ -5102,7 +5102,7 @@ mod tests {
     }
 
     /// **An Antigravity run's settings are agy's own** (S1): a live run's menus are its model families with their
-    /// efforts and its four modes, Auto alone asking for a confirmation; its model, effort and mode are what agy's settings
+    /// efforts and its four modes and Full Access, Auto and Full Access asking for a confirmation; its model, effort and mode are what agy's settings
     /// lines name, the model marked chosen. A change is checked against those menus: a mode of agy's reaches the
     /// host and applies; Claude's Bypass permissions and a model agy does not offer are refused, naming Antigravity.
     /// Once the run has ended its model is named by its family's name.
@@ -5144,13 +5144,15 @@ mod tests {
                     ("default", "Default"),
                     ("accept-edits", "Accept edits"),
                     ("auto", "Auto"),
-                    ("plan", "Plan")
+                    ("plan", "Plan"),
+                    ("full-access", "Full Access")
                 ]
                 .map(|(value, label)| MenuMode {
                     value: value.into(),
                     label: label.into(),
-                    // `auto` approves on its own what its review clears: choosing it is confirmed.
-                    confirm: value == "auto",
+                    // `auto` approves on its own what its review clears, and Full Access answers every request itself:
+                    // choosing either is confirmed.
+                    confirm: value == "auto" || value == "full-access",
                 })
                 .to_vec(),
                 selected_model: Some("gemini-4-neon".into()),

@@ -153,7 +153,12 @@
         "product_name": "Oh My Pi",
         "protocol": "acp",
         "safe_modes": [
-          "always-ask"
+          "default",
+          "ask",
+          "plan",
+          "read-only",
+          "accept-edits",
+          "normal"
         ],
         "supports_accounts": true,
         "supports_mcp_bridge": true

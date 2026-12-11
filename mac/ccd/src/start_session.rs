@@ -9282,7 +9282,8 @@ esac"#;
             [
                 ("default", "Default", false),
                 ("auto", "Auto", true),
-                ("plan", "Plan", false)
+                ("plan", "Plan", false),
+                ("full-access", "Full Access", true)
             ]
         );
     }
