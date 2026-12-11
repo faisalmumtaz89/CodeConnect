@@ -5250,7 +5250,7 @@ mod tests {
 
     /// **A mode change to an Antigravity run is answered `next_turn` while its turn runs and `now` between turns**:
     /// agy keeps the running turn's old mode (measured: the commands left in that turn still asked after agy
-    /// took `set_mode`), so the answer says "from your next message", as Codex's does.
+    /// took `set_mode`), so the answer says "no later than your next message", as Codex's does.
     #[tokio::test]
     async fn a_mode_change_to_an_antigravity_run_applies_from_its_next_turn_while_one_runs() {
         let rig = rig();
@@ -5297,8 +5297,9 @@ mod tests {
     }
 
     /// **A model change to an Antigravity run is answered `next_turn` while its turn runs and `now` between turns**:
-    /// the running turn goes on with the model it began on (a Hermes run says so itself: "applies from your next
-    /// message"), so the answer says "from your next message", as a mode change's does.
+    /// the new model holds no later than the person's next message (some agents take it inside the running turn, a
+    /// Hermes run says it applies from the next one), so the answer says "no later than your next message", as a mode
+    /// change's does.
     #[tokio::test]
     async fn a_model_change_to_an_antigravity_run_applies_from_its_next_turn_while_one_runs() {
         let rig = rig();

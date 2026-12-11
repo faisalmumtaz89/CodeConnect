@@ -160,7 +160,7 @@ final class RunSettingsTests: XCTestCase {
             SettingOutcome(text: "Mode set to Plan.", tone: .success))
         XCTAssertEqual(
             SettingOutcome.of(setting: .effort, label: "High", result: try result("applied_effort")),
-            SettingOutcome(text: "Effort changes to High from your next message.", tone: .neutral))
+            SettingOutcome(text: "Effort changes to High no later than your next message.", tone: .neutral))
         // Refusals and indeterminate: the agent's sentence, verbatim, as a warning.
         XCTAssertEqual(
             SettingOutcome.of(setting: .mode, label: "Plan", result: try result("refused_bypass")),

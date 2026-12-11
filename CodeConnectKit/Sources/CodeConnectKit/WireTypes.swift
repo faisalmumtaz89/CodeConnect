@@ -2244,7 +2244,7 @@ public enum SettingResult: Decodable, Sendable, Hashable {
 public enum SettingApplies: Sendable, Hashable {
     /// The turn running now already reflects it.
     case now
-    /// It applies from the next message.
+    /// It applies no later than the next message: the running turn may or may not have it.
     case nextTurn
     /// A value this build has never seen.
     case unknown(String)

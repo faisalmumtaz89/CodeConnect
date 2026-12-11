@@ -1119,8 +1119,8 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     old one is stopped, and each session's own history carries one `provider_handoff` notice naming the other.
 ///     A confirmation made while the conversation's reply runs is answered when that reply has ended, and
 ///     [`ws::ClientMessage::CancelHandoff`] gives up on one that is still waiting.
-///     A model change to an agent that keeps its running turn's model is answered `next_turn` while a turn runs, for
-///     every ACP agent.
+///     A model change to an ACP agent while a turn runs is answered `next_turn`: the new model holds no later than
+///     the next message, and the running turn may or may not have it.
 pub const PROTOCOL_MINOR: u32 = 89;
 
 /// The effort that stands for an agent's own default (minor 87): no level of a run's menu, but the way back to that
