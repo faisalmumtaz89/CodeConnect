@@ -1001,6 +1001,18 @@ public final class AppModel {
         /// Link health is measured from when a frame last *arrived*, so a
         /// fixture run needs frames to keep arriving or the link correctly goes
         /// stale mid-render and disables every action.
+        /// What the stubbed daemon does after it answers a switch of an ACP run's mode (`-CC_FIXTURE_SETTING`): the host's report
+        /// of the mode reaches the app as an event, and the list it then asks for carries it (`Fixtures.acpModeReport`, the
+        /// daemon's own frames). A run that is not an ACP agent's gets neither, as before.
+        private func fixtureReportsMode(session: String, mode: String) {
+            guard let held = summaries.first(where: { $0.sessionUID == session || $0.sessionID == session }),
+                let report = Fixtures.acpModeReport(of: held, mode: mode)
+            else { return }
+            connection.injectForTesting(.event(report.event))
+            connection.injectForTesting(
+                .sessions(summaries.map { $0.sessionUID == held.sessionUID ? report.summary : $0 }))
+        }
+
         private func keepFixtureLinkFresh() {
             Task { [weak self] in
                 while !Task.isCancelled {
@@ -1074,7 +1086,11 @@ public final class AppModel {
             }
             // `-CC_FIXTURE_SETTING now|next_turn` answers a permission change as ccd does, in or out of a turn.
             if let applies = UserDefaults.standard.string(forKey: "CC_FIXTURE_SETTING") {
-                connection.modeStub = { _ in Fixtures.settingResult(applies: applies) }
+                connection.modeStub = { [weak self] session, mode in
+                    // The daemon answers, then the host's report of the mode reaches the app, as it does on a live link.
+                    Task { @MainActor in self?.fixtureReportsMode(session: session, mode: mode) }
+                    return Fixtures.settingResult(applies: applies)
+                }
             }
             connection.simulateConnectedForTesting()
             // **`-CC_FIXTURE_LATE_APPROVALS YES` is a socket still catching
@@ -2772,8 +2788,10 @@ public final class AppModel {
             // the fact already exists when the pull goes out — no race with a setting's reply. The model
             // fact is also read off session_start, which carries the current model at every turn init, not
             // a change; it is excluded so a streaming turn is not a poll storm, leaving the /model receipt
-            // (a `.userMessage`). Mode and effort never advance on session_start.
+            // (a `.userMessage`). Mode and effort never advance on session_start. An ACP agent's report of its
+            // mode (`reportsRunMode`) moves no seq here, since the list alone carries that mode, so it asks too.
             let settingFactMoved = sessionState.permissionModeSeq != modeSeqBefore
+                || event.reportsRunMode
                 || sessionState.lastConfirmedEffortSeq != effortSeqBefore
                 || (event.kind != .sessionStart && sessionState.lastConfirmedModelSeq != modelSeqBefore)
             if event.kind == .linkState || event.isSessionExit || settingFactMoved,

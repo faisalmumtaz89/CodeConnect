@@ -222,6 +222,17 @@ extension RenderCatalog {
         if confirming { try press(app, driver, "settings.mode.confirm") }
     }
 
+    /// The sheet's Permission row reads `value` within a few seconds: the mode the run is in, as the daemon's report of it said.
+    private static func expectPermissionRow(_ app: XCUIApplication, _ value: String) throws {
+        let row = app.buttons["agent-model-permission"]
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if (row.value as? String)?.contains(value) == true { return }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        throw RenderFailure.unreachable("the Permission row reads \(value): \(String(describing: row.value))")
+    }
+
     private static func toSessionSheet(_ app: XCUIApplication, _ driver: RenderDriver) throws {
         pastLoader()
         try driver.requireExists(app.buttons["session.composer.settings"], "the reply box's model chip").tap()
@@ -268,17 +279,20 @@ extension RenderCatalog {
             try press(app, driver, "agent-model-permission")
             try driver.requireExists(app.buttons["agent-model-mode-build"], "a mode to go back to")
         },
-        RenderScenario(name: "perms-10-opencode-switch-between-turns", purpose: "an idle OpenCode run switched to Full Access: ccd answers `now`", arguments: permsArguments(session: "fx-4", idle: true, answer: "now")) {
+        RenderScenario(name: "perms-10-opencode-switch-between-turns", purpose: "an idle OpenCode run switched to Full Access: ccd answers `now` and the Permission row reads Full Access", arguments: permsArguments(session: "fx-4", idle: true, answer: "now")) {
             app, driver in
             try switchTo(app, driver, "full-access", confirming: true)
+            try expectPermissionRow(app, "Full Access")
         },
-        RenderScenario(name: "perms-11-opencode-switch-mid-turn-to-full-access", purpose: "an OpenCode run in the middle of a turn switched to Full Access: ccd answers `now`, the host answers from then", arguments: permsArguments(session: "fx-4", answer: "now")) {
+        RenderScenario(name: "perms-11-opencode-switch-mid-turn-to-full-access", purpose: "an OpenCode run in the middle of a turn switched to Full Access: ccd answers `now`, the host answers from then, and the Permission row reads Full Access", arguments: permsArguments(session: "fx-4", answer: "now")) {
             app, driver in
             try switchTo(app, driver, "full-access", confirming: true)
+            try expectPermissionRow(app, "Full Access")
         },
-        RenderScenario(name: "perms-12-opencode-switch-mid-turn-back", purpose: "an OpenCode run in Full Access, in the middle of a turn, switched back to build: ccd answers `next_turn`", arguments: permsArguments(session: "fx-4", fullAccess: true, answer: "next_turn")) {
+        RenderScenario(name: "perms-12-opencode-switch-mid-turn-back", purpose: "an OpenCode run in Full Access, in the middle of a turn, switched back to build: ccd answers `now` (the host stops answering at once) and the Permission row reads build", arguments: permsArguments(session: "fx-4", fullAccess: true, answer: "now")) {
             app, driver in
             try switchTo(app, driver, "build", confirming: false)
+            try expectPermissionRow(app, "build")
         },
         RenderScenario(name: "perms-8-codex-plan-mark-sheet", purpose: "a Codex run in Full Access put in Plan: the Permission row reads Full Access with a Plan mark", arguments: permsArguments(session: "fx-2", codexPlan: true)) {
             app, driver in

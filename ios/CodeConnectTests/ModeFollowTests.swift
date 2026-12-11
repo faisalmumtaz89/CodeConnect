@@ -164,6 +164,59 @@ final class ModeFollowTests: XCTestCase {
         XCTAssertEqual(selectedMode(model), "bypassPermissions", "the later mode event moves it")
     }
 
+    // MARK: Mode of an ACP run (the frames the daemon emits for an OpenCode run put in Full Access mid-turn)
+
+    private func acpWire(_ name: String) throws -> JSONValue {
+        try XCTUnwrap(try wire("acp-mode-switch-wire")[name])
+    }
+    private func acpSummary(_ name: String) throws -> SessionSummary { try decoded(try acpWire(name)) }
+    private func acpEvent(_ name: String) throws -> Event {
+        try event(try XCTUnwrap(try acpWire(name).objectValue?["event"]).canonicalJSONString)
+    }
+
+    /// An ACP agent reports its run's mode as an `acp_settings` event; the apps draw the mode chip from the list's
+    /// fact, and the daemon sends a list only when asked, so the report must ask for it, as a Claude run's mode event
+    /// does. Without that the chip kept the old mode until the next timed refresh (measured on the real app: 9 to 13 s
+    /// after the daemon had the new mode).
+    func testAnAcpRunsModeCheckFollowsItsReportBeforeTheReply() async throws {
+        let model = try await live(initial: try acpSummary("session_asking"), after: try acpSummary("session_full_access"))
+        XCTAssertEqual(selectedMode(model), "build")
+        model.connection.injectForTesting(.event(try acpEvent("event_full_access")))
+        await settle(model)
+        XCTAssertEqual(selectedMode(model), "full-access", "the report moves the check")
+        _ = await model.setMode(for: key, modeValue: "full-access", confirmed: true)
+        XCTAssertEqual(selectedMode(model), "full-access")
+    }
+
+    func testAnAcpRunsModeCheckFollowsItsReportAfterTheReply() async throws {
+        let model = try await live(initial: try acpSummary("session_asking"), after: try acpSummary("session_full_access"))
+        _ = await model.setMode(for: key, modeValue: "full-access", confirmed: true)
+        XCTAssertEqual(selectedMode(model), "build", "the reply alone does not move the check")
+        model.connection.injectForTesting(.event(try acpEvent("event_full_access")))
+        await settle(model)
+        XCTAssertEqual(selectedMode(model), "full-access", "the later report moves it")
+    }
+
+    /// And back: the report of the asking mode moves the check off Full Access.
+    func testAnAcpRunsModeCheckFollowsItsReportBackToTheAskingMode() async throws {
+        let model = try await live(initial: try acpSummary("session_full_access"), after: try acpSummary("session_asking_again"))
+        XCTAssertEqual(selectedMode(model), "full-access")
+        model.connection.injectForTesting(.event(try acpEvent("event_asking_again")))
+        await settle(model)
+        XCTAssertEqual(selectedMode(model), "build", "the report moves the check back")
+    }
+
+    /// An agent's report that names no mode (its model or effort alone) is no reason to ask: no poll storm.
+    func testAnAcpReportWithoutAModeCausesNoFleetAsk() async throws {
+        let model = try await live(initial: try acpSummary("session_asking"), after: try acpSummary("session_full_access"))
+        var asks = 0
+        model.connection.sendStub = { message in if case .sessions = message { asks += 1 } }
+        let json = #"{"seq":300,"session_uid":"01K1B3XQ8ZC0DE5FGH7JKMNPQR","session_id":"01K1B3XQ8ZC0DE5FGH7JKMNPQR","ts":"2026-11-15T09:00:00.000Z","kind":"acp_settings","payload":{"effort":"low"},"source":"acp"}"#
+        model.connection.injectForTesting(.event(try event(json)))
+        await settle(model)
+        XCTAssertEqual(asks, 0, "a report without a mode causes no fleet ask")
+    }
+
     // MARK: Model (receipt-shaped; merges 108/109)
 
     func testModelCheckFollowsTheDaemonSelectionBeforeTheReply() async throws {

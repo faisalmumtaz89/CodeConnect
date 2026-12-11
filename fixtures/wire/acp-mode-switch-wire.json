@@ -1,0 +1,270 @@
+{
+  "applied_back": {
+    "request_id": "mode-2",
+    "result": {
+      "applies": "now",
+      "status": "applied"
+    },
+    "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
+    "type": "setting_result"
+  },
+  "applied_into_full_access": {
+    "request_id": "mode-1",
+    "result": {
+      "applies": "now",
+      "status": "applied"
+    },
+    "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
+    "type": "setting_result"
+  },
+  "event_asking_again": {
+    "event": {
+      "kind": "acp_settings",
+      "payload": {
+        "mode": "build"
+      },
+      "seq": 5,
+      "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
+      "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
+      "source": "acp",
+      "source_event_id": "host-run/settings/7",
+      "ts": "2026-11-15T09:00:00.000Z"
+    },
+    "type": "event"
+  },
+  "event_full_access": {
+    "event": {
+      "kind": "acp_settings",
+      "payload": {
+        "mode": "full-access"
+      },
+      "seq": 4,
+      "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
+      "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
+      "source": "acp",
+      "source_event_id": "host-run/settings/5",
+      "ts": "2026-11-15T09:00:00.000Z"
+    },
+    "type": "event"
+  },
+  "session_asking": {
+    "agent": "opencode",
+    "blocked_on": [],
+    "codex_link": "none",
+    "created_at": "2026-11-15T09:00:00.000Z",
+    "cwd": "/tmp/cc-rig",
+    "effort": {
+      "seq": 3,
+      "value": "high"
+    },
+    "last_seq": 3,
+    "lifecycle": "live",
+    "link": "attached",
+    "menus": {
+      "models": [
+        {
+          "efforts": [
+            "high",
+            "xhigh",
+            "medium",
+            "low"
+          ],
+          "label": "Gemini 4 Neon",
+          "value": "gemini-4-neon"
+        },
+        {
+          "efforts": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "label": "Gemini 3.8 Flash",
+          "value": "gemini-3.8-flash"
+        }
+      ],
+      "modes": [
+        {
+          "label": "build",
+          "value": "build"
+        },
+        {
+          "label": "plan",
+          "value": "plan"
+        },
+        {
+          "confirm": true,
+          "label": "Full Access",
+          "value": "full-access"
+        }
+      ],
+      "selected_model": "gemini-4-neon"
+    },
+    "model": {
+      "seq": 3,
+      "value": "gemini-4-neon"
+    },
+    "permission_mode": {
+      "seq": 3,
+      "value": "build"
+    },
+    "project_label": "cc-rig",
+    "rewind": {
+      "available": false
+    },
+    "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
+    "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
+    "title": "fix the tests",
+    "updated_at": "2026-11-15T09:00:00.000Z"
+  },
+  "session_asking_again": {
+    "agent": "opencode",
+    "blocked_on": [],
+    "codex_link": "none",
+    "created_at": "2026-11-15T09:00:00.000Z",
+    "cwd": "/tmp/cc-rig",
+    "effort": {
+      "seq": 3,
+      "value": "high"
+    },
+    "last_seq": 5,
+    "lifecycle": "live",
+    "link": "attached",
+    "menus": {
+      "models": [
+        {
+          "efforts": [
+            "high",
+            "xhigh",
+            "medium",
+            "low"
+          ],
+          "label": "Gemini 4 Neon",
+          "value": "gemini-4-neon"
+        },
+        {
+          "efforts": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "label": "Gemini 3.8 Flash",
+          "value": "gemini-3.8-flash"
+        }
+      ],
+      "modes": [
+        {
+          "label": "build",
+          "value": "build"
+        },
+        {
+          "label": "plan",
+          "value": "plan"
+        },
+        {
+          "confirm": true,
+          "label": "Full Access",
+          "value": "full-access"
+        }
+      ],
+      "selected_model": "gemini-4-neon"
+    },
+    "model": {
+      "seq": 3,
+      "value": "gemini-4-neon"
+    },
+    "permission_mode": {
+      "seq": 5,
+      "value": "build"
+    },
+    "project_label": "cc-rig",
+    "rewind": {
+      "available": false
+    },
+    "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
+    "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
+    "title": "fix the tests",
+    "updated_at": "2026-11-15T09:00:00.000Z"
+  },
+  "session_full_access": {
+    "agent": "opencode",
+    "blocked_on": [],
+    "codex_link": "none",
+    "created_at": "2026-11-15T09:00:00.000Z",
+    "cwd": "/tmp/cc-rig",
+    "effort": {
+      "seq": 3,
+      "value": "high"
+    },
+    "last_seq": 4,
+    "lifecycle": "live",
+    "link": "attached",
+    "menus": {
+      "models": [
+        {
+          "efforts": [
+            "high",
+            "xhigh",
+            "medium",
+            "low"
+          ],
+          "label": "Gemini 4 Neon",
+          "value": "gemini-4-neon"
+        },
+        {
+          "efforts": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "label": "Gemini 3.8 Flash",
+          "value": "gemini-3.8-flash"
+        }
+      ],
+      "modes": [
+        {
+          "label": "build",
+          "value": "build"
+        },
+        {
+          "label": "plan",
+          "value": "plan"
+        },
+        {
+          "confirm": true,
+          "label": "Full Access",
+          "value": "full-access"
+        }
+      ],
+      "selected_model": "gemini-4-neon"
+    },
+    "model": {
+      "seq": 3,
+      "value": "gemini-4-neon"
+    },
+    "permission_mode": {
+      "seq": 4,
+      "value": "full-access"
+    },
+    "project_label": "cc-rig",
+    "rewind": {
+      "available": false
+    },
+    "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
+    "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
+    "title": "fix the tests",
+    "updated_at": "2026-11-15T09:00:00.000Z"
+  },
+  "set_mode_back_request": {
+    "mode": "build",
+    "request_id": "mode-2",
+    "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
+    "type": "set_mode"
+  },
+  "set_mode_into_full_access_request": {
+    "confirmed": true,
+    "mode": "full-access",
+    "request_id": "mode-1",
+    "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
+    "type": "set_mode"
+  }
+}

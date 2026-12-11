@@ -5018,6 +5018,15 @@ mod tests {
 
     /// As [`antigravity_run`], for any ACP agent: the stand-in host answers with agy's menus.
     async fn acp_run(rig: &Rig, agent: AgentKind) -> (String, Played) {
+        acp_run_with_menus(rig, agent, agy_menus()).await
+    }
+
+    /// As [`acp_run`], the stand-in host answering with `menus` (its start's `initialize`).
+    async fn acp_run_with_menus(
+        rig: &Rig,
+        agent: AgentKind,
+        menus: serde_json::Value,
+    ) -> (String, Played) {
         let host = stub_host(rig, HOST_PROTOCOL_VERSION, None);
         let cwd = rig.root.to_str().unwrap().to_string();
         let daemon = Arc::clone(&rig.daemon);
@@ -5039,7 +5048,7 @@ mod tests {
                 say(
                     &mut played.write,
                     serde_json::json!({"type": "outcome", "seq": 2, "uuid": uuid, "status": "done",
-                                       "initialize": agy_menus()}),
+                                       "initialize": menus}),
                 )
                 .await;
                 assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 2 }));
@@ -14199,6 +14208,136 @@ mod tests {
             "session_hosted_live_init": hosted_init,
             "session_hosted_live_minor_38": older,
         })
+    }
+
+    /// The menus of an OpenCode run, as its host's start answer lists them: the agent's own two modes.
+    fn opencode_menus() -> serde_json::Value {
+        let mut menus = agy_menus();
+        menus["modes"] = serde_json::json!([
+            {"value": "build", "label": "build"}, {"value": "plan", "label": "plan"}]);
+        menus
+    }
+
+    /// **What an app reads when an ACP run, mid-turn, is put in Full Access and taken out of it again, as the daemon emits it**:
+    /// an OpenCode run on a stand-in host; the app's `set_mode` and the daemon's `setting_result` for each switch, the
+    /// `acp_settings` event the daemon files when the host reports the mode (the frame a subscribed app is sent), and the
+    /// run's summary before and after each switch, whose `permission_mode` fact is what the apps draw their mode chip from.
+    async fn derived_acp_mode_switch_wire() -> serde_json::Value {
+        let rig = rig();
+        let fixed = "01K1B3XQ8ZC0DE5FGH7JKMNPQR";
+        let (uid, mut played) = acp_run_with_menus(
+            &rig,
+            AgentKind::Acp(protocol::acp::AcpProvider::OpenCode),
+            opencode_menus(),
+        )
+        .await;
+        say(
+            &mut played.write,
+            agy_settings(3, "gemini-4-neon", "high", "build"),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+        let before = pinned_summary(&summary(&rig.daemon, &uid).await, &uid, fixed, &rig.root);
+        let mut shown = Vec::new();
+        let mut answers = Vec::new();
+        for (seq, to, confirmed) in [(4, "full-access", true), (6, "build", false)] {
+            let (result, _) = tokio::join!(
+                rig.daemon.set_setting(
+                    &uid,
+                    Setting::Mode {
+                        mode: to.into(),
+                        confirmed
+                    }
+                ),
+                host_answers_setting(&mut played, seq, "done", None)
+            );
+            // The host reports the mode the session is in, as it does after each switch.
+            say(
+                &mut played.write,
+                serde_json::json!({"type": "acp", "seq": seq + 1, "message": {"jsonrpc": "2.0",
+                    "method": "session/update", "params": {"sessionId": "sess-7",
+                    "update": {"sessionUpdate": "current_mode_update", "currentModeId": to}}}}),
+            )
+            .await;
+            assert_eq!(
+                next(&mut played.lines).await,
+                Some(ToHost::Ack { seq: seq + 1 })
+            );
+            let after = pinned_summary(&summary(&rig.daemon, &uid).await, &uid, fixed, &rig.root);
+            let row = stored(&rig, &uid)
+                .into_iter()
+                .rev()
+                .find(|row| row["kind"] == "acp_settings")
+                .expect("the host's report is filed");
+            // The id names the host's run by a random word; the event is the report's own `<run>/settings/<line>`.
+            let source_event_id = row["source_event_id"]
+                .as_str()
+                .and_then(|id| id.split_once('/'))
+                .map(|(_, rest)| format!("host-run/{rest}"));
+            let mut event = serde_json::json!({
+                "seq": after["permission_mode"]["seq"], "session_uid": fixed, "session_id": fixed,
+                "ts": "2026-11-15T09:00:00.000Z", "kind": row["kind"], "payload": row["payload"],
+                "source": row["source"], "source_event_id": source_event_id});
+            for key in ["turn_id", "item_id"] {
+                if !row[key].is_null() {
+                    event[key] = row[key].clone();
+                }
+            }
+            shown.push((serde_json::json!({"type": "event", "event": event}), after));
+            answers.push(result);
+        }
+        stop(&played.dir);
+        let [(event_in, in_full_access), (event_back, back)] = <[_; 2]>::try_from(shown).unwrap();
+        let [into, out] = <[_; 2]>::try_from(answers).unwrap();
+        let answer = |request_id: &str, result: SettingResult| {
+            serde_json::to_value(protocol::ws::ServerMessage::SettingResult {
+                session_id: fixed.into(),
+                request_id: request_id.into(),
+                result,
+            })
+            .unwrap()
+        };
+        let request = |message: protocol::ws::ClientMessage| serde_json::to_value(message).unwrap();
+        serde_json::json!({
+            "set_mode_into_full_access_request": request(protocol::ws::ClientMessage::SetMode {
+                session_id: fixed.into(), request_id: "mode-1".into(), mode: "full-access".into(), confirmed: true}),
+            "set_mode_back_request": request(protocol::ws::ClientMessage::SetMode {
+                session_id: fixed.into(), request_id: "mode-2".into(), mode: "build".into(), confirmed: false}),
+            "applied_into_full_access": answer("mode-1", into),
+            "applied_back": answer("mode-2", out),
+            "session_asking": before,
+            "event_full_access": event_in,
+            "session_full_access": in_full_access,
+            "event_asking_again": event_back,
+            "session_asking_again": back,
+        })
+    }
+
+    #[tokio::test]
+    async fn the_acp_mode_switch_wire_fixture_is_what_this_build_emits() {
+        const FIXTURE: &str = include_str!("../../../fixtures/wire/acp-mode-switch-wire.json");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(FIXTURE).unwrap(),
+            derived_acp_mode_switch_wire().await,
+            "the committed ACP mode switch wire fixture no longer matches what this build emits. \
+             Regenerate it with cargo test -p ccd --bin ccd -- --ignored \
+             regenerate_the_acp_mode_switch_wire_fixture, then copy it over any copy under ios/"
+        );
+    }
+
+    /// Rewrite `fixtures/wire/acp-mode-switch-wire.json` with what this build emits.
+    #[tokio::test]
+    #[ignore = "generator, not a gate"]
+    async fn regenerate_the_acp_mode_switch_wire_fixture() {
+        let wire = serde_json::to_string_pretty(&derived_acp_mode_switch_wire().await).unwrap();
+        std::fs::write(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/wire/acp-mode-switch-wire.json"
+            ),
+            wire + "\n",
+        )
+        .unwrap();
     }
 
     /// **B6 G11: a request too large to show** is refused at once: the host is answered

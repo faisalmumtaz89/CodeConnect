@@ -300,6 +300,14 @@ extension Event {
         return payload["permissionMode"]?.stringValue
     }
 
+    /// Whether this event is an ACP agent's report of its run's mode (`acp_settings` naming one), which the daemon files as
+    /// the run's mode fact. The apps draw such a run's mode from the list, not from the events (`permissionModeChange`
+    /// is Claude's alone), so the list is asked for when one is newer than the list held.
+    public var reportsRunMode: Bool {
+        guard case .other(let raw) = kind, raw == "acp_settings" else { return false }
+        return payload["mode"]?.stringValue != nil
+    }
+
     /// The collaboration mode a Codex run's settings report names (`plan` or `default`), the report being the one
     /// place Codex says it: the run's mode fact reads Full Access in Plan too, since Plan keeps the sandbox it was entered with.
     public var codexCollaborationChange: String? {

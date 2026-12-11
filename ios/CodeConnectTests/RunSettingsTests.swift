@@ -41,6 +41,35 @@ final class RunSettingsTests: XCTestCase {
             try result("applied_plan_during_a_turn", in: "codex-settings-wire"))
     }
 
+    /// What the renders' stubbed daemon sends after it answers a switch of an ACP run (`Fixtures.acpModeReport`) is the daemon's own:
+    /// the Kit's copy of `acp-mode-switch-wire.json` is the file, and the event and the list the stub builds, for the switch into
+    /// Full Access and the one back, are the daemon's `event_*` and `session_*` frames, in a turn and out of one alike (the answers
+    /// are `now` both ways).
+    func testTheFixtureModeReportIsTheDaemonsOwnFrames() throws {
+        let name = "acp-mode-switch-wire"
+        XCTAssertEqual(
+            try JSONDecoder().decode(JSONValue.self, from: Data(Fixtures.acpModeSwitchWireJSON.utf8)),
+            try JSONDecoder().decode(
+                JSONValue.self,
+                from: Data(
+                    contentsOf: XCTUnwrap(Bundle(for: type(of: self)).url(forResource: name, withExtension: "json")))))
+        XCTAssertEqual(try result("applied_into_full_access", in: name), .applied(applies: .now))
+        XCTAssertEqual(try result("applied_back", in: name), .applied(applies: .now))
+        func event(_ key: String) throws -> Event {
+            let frame = try XCTUnwrap(try wire(name)[key]?.objectValue?["event"])
+            return try JSONDecoder().decode(Event.self, from: Data(frame.canonicalJSONString.utf8))
+        }
+        let asking = try summary("session_asking", in: name)
+        let into = try XCTUnwrap(Fixtures.acpModeReport(of: asking, mode: "full-access"))
+        XCTAssertEqual(into.event, try event("event_full_access"))
+        XCTAssertEqual(into.summary, try summary("session_full_access", in: name))
+        let back = try XCTUnwrap(Fixtures.acpModeReport(of: into.summary, mode: "build"))
+        XCTAssertEqual(back.event.seq, try event("event_asking_again").seq)
+        XCTAssertEqual(back.event.payload, try event("event_asking_again").payload)
+        XCTAssertEqual(back.summary, try summary("session_asking_again", in: name))
+        XCTAssertNil(Fixtures.acpModeReport(of: try summary("session_hosted_live"), mode: "plan"), "a Claude run gets none")
+    }
+
     /// A live hosted run draws its menus, the selection its facts pick, and the display names — the
     /// matched model label, the labelled efforts of that model, the mode by its own label.
     func testALiveHostedRunDrawsItsMenusSelectionAndNames() throws {
