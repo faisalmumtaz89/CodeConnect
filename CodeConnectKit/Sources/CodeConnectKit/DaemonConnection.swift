@@ -344,6 +344,7 @@ public final class DaemonConnection {
     private var putFileWaiters: [String: [Waiter<PutFileResult>]] = [:]
     private var settingWaiters: [String: [Waiter<SettingResult>]] = [:]
     private var rewindWaiters: [String: [Waiter<RewindResult>]] = [:]
+    private var handoffWaiters: [String: [Waiter<HandoffResult>]] = [:]
     /// Which session each in-flight mutation was sent for, so the echoed
     /// `session_id` on its result can be checked rather than trusted.
     private var mutationSessions: [String: String] = [:]
@@ -355,6 +356,8 @@ public final class DaemonConnection {
     private static let requestTimeout: Duration = .seconds(20)
     /// A rewind can stop and relaunch an agent's host before it answers.
     private static let rewindTimeout: Duration = .seconds(90)
+    /// A confirmed handoff waits for the new session's first answer, which the computer gives 80 s.
+    private static let handoffTimeout: Duration = .seconds(100)
     /// How long a commit is waited for: the computer gives staging and the commit 120 s each, for the repository's
     /// hooks, then names and counts it.
     static let commitTimeout: Duration = .seconds(300)
@@ -1565,6 +1568,40 @@ public final class DaemonConnection {
             expectedSession: session)
     }
 
+    // MARK: - Continuing a conversation with another agent (minor 89)
+
+    /// The brief that `session`'s conversation would carry to `agent`'s `model`: nothing is started or sent.
+    public func previewHandoff(session: String, agent: AgentKind, model: String) async throws -> HandoffResult {
+        try requireHandoff()
+        let id = UUID().uuidString
+        return try await request(
+            key: id, store: \.handoffWaiters,
+            send: .previewHandoff(session: session, requestID: id, agent: agent.rawValue, model: model),
+            timeout: Self.handoffTimeout, expectedSession: session)
+    }
+
+    /// Continue `session`'s conversation with `agent`'s `model`: starts it in the same folder with exactly `brief`, the
+    /// text the preview named by `token` returned, as its first message.
+    public func confirmHandoff(
+        session: String, agent: AgentKind, model: String, token: String, brief: String
+    ) async throws -> HandoffResult {
+        try requireHandoff()
+        let id = UUID().uuidString
+        return try await request(
+            key: id, store: \.handoffWaiters,
+            send: .confirmHandoff(
+                session: session, requestID: id, agent: agent.rawValue, model: model, token: token, brief: brief),
+            timeout: Self.handoffTimeout, expectedSession: session)
+    }
+
+    private func requireHandoff() throws {
+        guard capabilities?.supportsProviderHandoff == true else {
+            throw ConnectionError.incompatible(
+                "\(HostDevice.current.computer("This computer", named: helloAck?.machineName)) cannot continue a conversation with another agent here. Update CodeConnect on it and use a private connection, then try again."
+            )
+        }
+    }
+
     private typealias WaiterTable<T> = ReferenceWritableKeyPath<
         DaemonConnection, [String: [Waiter<T>]]
     >
@@ -1757,6 +1794,10 @@ public final class DaemonConnection {
         rewindWaiters = [:]
         for queue in rewinds.values { for w in queue { w.continuation?.resume(throwing: error) } }
 
+        let handoffs = handoffWaiters
+        handoffWaiters = [:]
+        for queue in handoffs.values { for w in queue { w.continuation?.resume(throwing: error) } }
+
     }
 
     /// Why this `hello_ack` cannot be accepted, or `nil` when it can. Pure,
@@ -1921,6 +1962,9 @@ public final class DaemonConnection {
             deliverChecked(
                 store: \.rewindWaiters, key: requestID, sessionID: sessionID,
                 payloadSessionUID: payloadUID, kind: "rewind", value: result)
+        case .handoffResult(let sessionID, let requestID, let result):
+            deliverChecked(
+                store: \.handoffWaiters, key: requestID, sessionID: sessionID, kind: "handoff", value: result)
         case .error(let code, let message):
             lastErrorMessage = "\(message) (\(code))"
             lastErrorAt = Date()

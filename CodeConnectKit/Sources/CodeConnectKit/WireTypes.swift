@@ -1482,6 +1482,9 @@ public struct Capabilities: Codable, Sendable, Hashable {
     /// Absent is false: an older daemon answers rewind messages with `bad_request`.
     public var supportsRewindFiles: Bool { advertises(["rewind_files"]) }
     public var supportsRewind: Bool { advertises(["rewind"]) }
+    /// This daemon continues a conversation with another agent (`provider_handoff`, minor 89), for a paired device on
+    /// a private connection. Absent is false.
+    public var supportsProviderHandoff: Bool { advertises(["provider_handoff"]) }
     /// Which agents this daemon hosts. **Omitted entirely while it would only
     /// name Claude** (`ws.rs`), so empty and absent both read as `["claude"]`.
     var supportedAgents: [String] {
@@ -3034,6 +3037,12 @@ public enum ClientMessage: Sendable {
     /// fenced by `expectedEpoch`. Idempotent per `(session, requestID)`.
     case rewind(session: String, requestID: String, promptSeq: UInt64, editedPrompt: String, expectedEpoch: UInt64, restoreFiles: RewindFiles? = nil)
     case previewRewind(session: String, requestID: String, promptSeq: UInt64, expectedEpoch: UInt64)
+    /// The brief `session`'s conversation would carry to `agent`'s `model` (minor 89, `provider_handoff`), answered
+    /// `handoffResult`; nothing is started or sent.
+    case previewHandoff(session: String, requestID: String, agent: String, model: String)
+    /// Start `agent`'s `model` in `session`'s folder with exactly `brief` as its first message, the text the preview
+    /// named by `token` returned (minor 89); answered `handoffResult`.
+    case confirmHandoff(session: String, requestID: String, agent: String, model: String, token: String, brief: String)
     case ping
 }
 
@@ -3101,6 +3110,7 @@ extension ClientMessage: Encodable {
         case restoreFiles = "restore_files"
         case editedPrompt = "edited_prompt"
         case expectedEpoch = "expected_epoch"
+        case brief
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -3410,6 +3420,20 @@ extension ClientMessage: Encodable {
             try c.encode(promptSeq, forKey: .promptSeq)
             try c.encode(expectedEpoch, forKey: .expectedEpoch)
             try c.encode(editedPrompt, forKey: .editedPrompt)
+        case .previewHandoff(let session, let requestID, let agent, let model):
+            try c.encode("preview_handoff", forKey: .type)
+            try c.encode(session, forKey: .sessionID)
+            try c.encode(requestID, forKey: .requestID)
+            try c.encode(agent, forKey: .agent)
+            try c.encode(model, forKey: .model)
+        case .confirmHandoff(let session, let requestID, let agent, let model, let token, let brief):
+            try c.encode("confirm_handoff", forKey: .type)
+            try c.encode(session, forKey: .sessionID)
+            try c.encode(requestID, forKey: .requestID)
+            try c.encode(agent, forKey: .agent)
+            try c.encode(model, forKey: .model)
+            try c.encode(token, forKey: .token)
+            try c.encode(brief, forKey: .brief)
         case .ping:
             try c.encode("ping", forKey: .type)
         }
@@ -3715,6 +3739,8 @@ public enum ServerMessage: Sendable {
     case peers(PeerDirectory)
     /// The answer to `rewind` (minor 77).
     case rewindResult(sessionID: String, requestID: String, result: RewindResult)
+    /// The answer to `preview_handoff` and `confirm_handoff` (minor 89).
+    case handoffResult(sessionID: String, requestID: String, result: HandoffResult)
     case error(code: String, message: String)
     case pong
     /// A message type this build does not know. Kept rather than thrown away so
@@ -3972,6 +3998,11 @@ extension ServerMessage: Decodable {
                 sessionID: try c.decode(String.self, forKey: .sessionID),
                 requestID: try c.decode(String.self, forKey: .requestID),
                 result: try c.decode(RewindResult.self, forKey: .result))
+        case "handoff_result":
+            self = .handoffResult(
+                sessionID: try c.decode(String.self, forKey: .sessionID),
+                requestID: try c.decode(String.self, forKey: .requestID),
+                result: try c.decode(HandoffResult.self, forKey: .result))
         case "pong":
             self = .pong
         case let other:
