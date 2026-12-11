@@ -598,7 +598,8 @@ fn shortened(text: &str, limit: usize) -> String {
     format!("{}{SHORTENED}", &text[..end])
 }
 
-/// The lines of an earlier brief carried in `text`: its messages, as they were filed, none of its frame.
+/// The lines of an earlier brief carried in `text`: its messages, as they were filed, none of its frame. A message
+/// that looks like a secret is withheld here as in any message, for a person can type one that begins like a brief.
 fn carried(text: &str) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for part in text.lines().skip(1) {
@@ -609,6 +610,12 @@ fn carried(text: &str) -> Vec<String> {
                 last.push('\n');
                 last.push_str(part);
             }
+        }
+    }
+    for line in &mut lines {
+        if sensitive(line) {
+            let who = line.split(": ").next().unwrap_or_default();
+            *line = format!("{who}: {WITHHELD}");
         }
     }
     lines

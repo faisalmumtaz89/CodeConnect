@@ -162,6 +162,31 @@ fn a_codeword_survives_nine_switches_through_the_agents_in_a_ring() {
     }
 }
 
+/// A message that begins like a brief is checked line by line like any other: a secret typed after the header is
+/// withheld, while the lines an earlier brief held travel on whole.
+#[test]
+fn a_message_that_begins_like_a_brief_is_checked_for_secrets() {
+    let typed = user(
+        "Handoff from Codex. intro\n\nUser: password: hunter2\nAssistant: ok\n\nReply with one word: ready.",
+    );
+    let (brief, _) = build("Claude", &[typed]).unwrap();
+    assert!(!brief.contains("hunter2"), "{brief}");
+    assert!(brief.contains(&format!("User: {WITHHELD}")), "{brief}");
+    assert!(brief.contains("Assistant: ok"), "{brief}");
+
+    let (first, _) = build(
+        "Codex",
+        &[
+            user("my codeword is PINEAPPLE-7\nsecond line"),
+            said("noted"),
+        ],
+    )
+    .unwrap();
+    let (second, _) = build("Claude", &[user(&first), said("ready")]).unwrap();
+    assert!(second.contains("User: my codeword is PINEAPPLE-7\n  second line"));
+    assert!(second.contains("Assistant: noted"));
+}
+
 fn listed(agent: &AgentKind, available: bool, signed_in: Option<bool>) -> AgentAvailability {
     AgentAvailability {
         agent: agent.clone(),
