@@ -193,9 +193,13 @@ extension RenderCatalog {
     ]
 
     /// The session run `session` of the picker fleet, with `-CC_PICKER_CODEX_PLAN YES` where `codexPlan` and `-CC_PICKER_FULL_ACCESS YES` where `fullAccess`.
-    private static func permsArguments(session: String? = nil, codexPlan: Bool = false, fullAccess: Bool = false) -> [String] {
+    private static func permsArguments(
+        session: String? = nil, codexPlan: Bool = false, fullAccess: Bool = false, idle: Bool = false, answer: String? = nil
+    ) -> [String] {
         agentModelArguments() + (codexPlan ? ["-CC_PICKER_CODEX_PLAN", "YES"] : [])
             + (fullAccess ? ["-CC_PICKER_FULL_ACCESS", "YES"] : [])
+            + (answer == nil || idle ? [] : ["-CC_PICKER_WORKING", "YES"])
+            + (answer.map { ["-CC_FIXTURE_SETTING", $0] } ?? [])
             + (session.map { ["-CC_DEEPLINK", "codeconnect://session/\($0)"] } ?? [])
     }
 
@@ -208,6 +212,14 @@ extension RenderCatalog {
         try press(app, driver, "start-place-main")
         try press(app, driver, "start-summary-Agent and model")
         try press(app, driver, "agent-model-permission")
+    }
+
+    /// The session's sheet, its Permission menu, `mode` and, where it asks, the confirmation's Switch Mode: the sheet reads what ccd answered.
+    private static func switchTo(_ app: XCUIApplication, _ driver: RenderDriver, _ mode: String, confirming: Bool) throws {
+        try toSessionSheet(app, driver)
+        try press(app, driver, "agent-model-permission")
+        try press(app, driver, "agent-model-mode-\(mode)")
+        if confirming { try press(app, driver, "settings.mode.confirm") }
     }
 
     private static func toSessionSheet(_ app: XCUIApplication, _ driver: RenderDriver) throws {
@@ -255,6 +267,18 @@ extension RenderCatalog {
             try toSessionSheet(app, driver)
             try press(app, driver, "agent-model-permission")
             try driver.requireExists(app.buttons["agent-model-mode-build"], "a mode to go back to")
+        },
+        RenderScenario(name: "perms-10-opencode-switch-between-turns", purpose: "an idle OpenCode run switched to Full Access: ccd answers `now`", arguments: permsArguments(session: "fx-4", idle: true, answer: "now")) {
+            app, driver in
+            try switchTo(app, driver, "full-access", confirming: true)
+        },
+        RenderScenario(name: "perms-11-opencode-switch-mid-turn-to-full-access", purpose: "an OpenCode run in the middle of a turn switched to Full Access: ccd answers `now`, the host answers from then", arguments: permsArguments(session: "fx-4", answer: "now")) {
+            app, driver in
+            try switchTo(app, driver, "full-access", confirming: true)
+        },
+        RenderScenario(name: "perms-12-opencode-switch-mid-turn-back", purpose: "an OpenCode run in Full Access, in the middle of a turn, switched back to build: ccd answers `next_turn`", arguments: permsArguments(session: "fx-4", fullAccess: true, answer: "next_turn")) {
+            app, driver in
+            try switchTo(app, driver, "build", confirming: false)
         },
         RenderScenario(name: "perms-8-codex-plan-mark-sheet", purpose: "a Codex run in Full Access put in Plan: the Permission row reads Full Access with a Plan mark", arguments: permsArguments(session: "fx-2", codexPlan: true)) {
             app, driver in

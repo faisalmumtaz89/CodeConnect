@@ -74,6 +74,11 @@ struct HostedSettingsButton: View {
         .onChange(of: open) { _, panel in if panel == .model { context.load() } }
         #if DEBUG
             .task {
+                if let mode = RenderWindow.switchesSessionMode {
+                    try? await Task.sleep(for: .seconds(1))
+                    _ = await model.setMode(for: key, modeValue: mode, confirmed: true)
+                    return
+                }
                 // Opened once the render has sized its window: a resize closes an open panel.
                 guard RenderWindow.opensSessionModelMenu || RenderWindow.opensSessionModeMenu else { return }
                 try? await Task.sleep(for: .seconds(1))

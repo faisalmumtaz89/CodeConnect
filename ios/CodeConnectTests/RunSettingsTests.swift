@@ -23,13 +23,22 @@ final class RunSettingsTests: XCTestCase {
             SessionSummary.self, from: Data(try XCTUnwrap(try wire(name)[key]).canonicalJSONString.utf8))
     }
 
-    private func result(_ key: String) throws -> SettingResult {
+    private func result(_ key: String, in name: String = "minor-39-wire") throws -> SettingResult {
         let frame = try JSONDecoder().decode(
-            ServerMessage.self, from: Data(try XCTUnwrap(try wire()[key]).canonicalJSONString.utf8))
+            ServerMessage.self, from: Data(try XCTUnwrap(try wire(name)[key]).canonicalJSONString.utf8))
         guard case .settingResult(_, _, let result) = frame else {
             throw XCTSkip("\(key) is not a setting_result")
         }
         return result
+    }
+
+    /// What the renders' stubbed daemon answers to a permission change (`-CC_FIXTURE_SETTING`) is the daemon's own
+    /// `setting_result`, in a turn and out of one.
+    func testTheFixtureSettingAnswersAreTheDaemonsRecordedOnes() throws {
+        XCTAssertEqual(Fixtures.settingResult(applies: "now"), try result("applied_now"))
+        XCTAssertEqual(
+            Fixtures.settingResult(applies: "next_turn"),
+            try result("applied_plan_during_a_turn", in: "codex-settings-wire"))
     }
 
     /// A live hosted run draws its menus, the selection its facts pick, and the display names — the

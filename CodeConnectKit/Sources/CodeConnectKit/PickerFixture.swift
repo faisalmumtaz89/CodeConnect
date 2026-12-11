@@ -354,7 +354,7 @@
             if !entry.mode.isEmpty { facts += "\"permission_mode\":{\"value\":\"\(entry.mode)\",\"seq\":1}," }
             if entry.agent == .codex { facts += "\"codex_link\":\"subscribed\",\"codex_thread_id\":\"thr-picker-2\"," }
             if let branch = entry.branch { facts += "\"git_branch\":\(Fixtures.quoted(branch)),\(diffStat(entry.id))" }
-            return "{\"session_id\":\"\(entry.id)\",\"agent\":\"\(entry.agent.rawValue)\",\"title\":\(Fixtures.quoted(entry.title)),"
+            return "{\"session_id\":\"\(entry.id)\",\"session_uid\":\"\(entry.id)\",\"agent\":\"\(entry.agent.rawValue)\",\"title\":\(Fixtures.quoted(entry.title)),"
                 + facts + "\"menus\":\(menus),"
                 + "\"cwd\":\"/Users/jordan/code/\(entry.project)\",\"project_label\":\"\(entry.project)\","
                 + "\"lifecycle\":\"live\",\"link\":\"attached\",\"last_seq\":\(events.count),"
@@ -390,8 +390,13 @@
             let json: String
         }
 
+        /// `-CC_PICKER_WORKING YES`: the ACP runs are in the middle of a turn: its last line, the end of the turn, is not
+        /// there yet.
+        private static var working: Bool { UserDefaults.standard.bool(forKey: "CC_PICKER_WORKING") }
+
         static func events(of entry: Entry, now: Date) -> [Filed] {
-            let lines = entry.agent == .claude ? claudeTurn(entry) : entry.agent == .codex ? codexTurn(entry) : acpTurn(entry)
+            var lines = entry.agent == .claude ? claudeTurn(entry) : entry.agent == .codex ? codexTurn(entry) : acpTurn(entry)
+            if working, ![.claude, .codex].contains(entry.agent) { lines.removeLast() }
             return lines.enumerated().map { index, line in
                 let (ago, kind, source, payload, turn) = line
                 let turnID = turn.map { ",\"turn_id\":\"\($0)\"" } ?? ""

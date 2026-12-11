@@ -908,6 +908,15 @@ enum Fixtures {
         "device_name":"iPhone"}
         """
 
+    /// `-CC_FIXTURE_SETTING <applies>` — what the stubbed daemon answers to a permission change: the `result` of a
+    /// `setting_result` as ccd emits it (`fixtures/claude/minor-39-wire.json`'s `applied_now`, `now`, and
+    /// `fixtures/codex/codex-settings-wire.json`'s `applied_plan_during_a_turn`, `next_turn`; a test holds both to those).
+    static func settingResult(applies: String) -> SettingResult {
+        let value = applies == "next_turn" ? "next_turn" : "now"
+        return try! JSONDecoder().decode(
+            SettingResult.self, from: Data(#"{"applies":"\#(value)","status":"applied"}"#.utf8))
+    }
+
     /// `-cc.debug.sendText <mode>` — what the stubbed daemon says to any
     /// send.
     static func sendTextResult(mode: String) -> SendTextResult {

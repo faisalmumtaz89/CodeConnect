@@ -1485,6 +1485,9 @@ public final class DaemonConnection {
     public func setMode(session: String, requestID: String, mode: String, confirmed: Bool = false)
         async throws -> SettingResult
     {
+        #if DEBUG
+            if let modeStub { return modeStub(requestID) }
+        #endif
         mutationSessions[requestID] = session
         defer { mutationSessions.removeValue(forKey: requestID) }
         return try await request(
@@ -2065,6 +2068,8 @@ public final class DaemonConnection {
         public var runGitStub: ((String) async throws -> RunGitReply)?
         /// Test seam: answer `archiveRun` locally, so a fixture can archive a run, or refuse to.
         public var archiveStub: ((String) async throws -> GitActionResult)?
+        /// Test seam: answer `setMode` locally, as `-CC_FIXTURE_SETTING` says (`Fixtures.settingResult`).
+        public var modeStub: ((String) -> SettingResult)?
         /// Test seam: answer `testPush` locally.
         var testPushStub: ((String) async throws -> TestPushResult)?
         /// Uids passed to `deleteSession`, in order, whether stubbed or not.

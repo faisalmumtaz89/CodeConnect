@@ -1072,6 +1072,10 @@ public final class AppModel {
             if let sendMode = UserDefaults.standard.string(forKey: "cc.debug.sendText") {
                 connection.sendTextStub = { _, _ in Fixtures.sendTextResult(mode: sendMode) }
             }
+            // `-CC_FIXTURE_SETTING now|next_turn` answers a permission change as ccd does, in or out of a turn.
+            if let applies = UserDefaults.standard.string(forKey: "CC_FIXTURE_SETTING") {
+                connection.modeStub = { _ in Fixtures.settingResult(applies: applies) }
+            }
             connection.simulateConnectedForTesting()
             // **`-CC_FIXTURE_LATE_APPROVALS YES` is a socket still catching
             // up.** A cold launch from a notification tap consumes its deep
