@@ -1117,7 +1117,8 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     [`ws::ClientMessage::ConfirmHandoff`] starts the other agent in the same folder with exactly that brief as
 ///     its first message, answered by [`ws::ServerMessage::HandoffResult`]; when the new session has answered it, the
 ///     old one is stopped, and each session's own history carries one `provider_handoff` notice naming the other.
-///     A confirmation made while the conversation's reply runs is answered when that reply has ended.
+///     A confirmation made while the conversation's reply runs is answered when that reply has ended, and
+///     [`ws::ClientMessage::CancelHandoff`] gives up on one that is still waiting.
 ///     A model change to an agent that keeps its running turn's model is answered `next_turn` while a turn runs, for
 ///     every ACP agent.
 pub const PROTOCOL_MINOR: u32 = 89;

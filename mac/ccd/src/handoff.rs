@@ -36,7 +36,10 @@ use crate::state::Daemon;
 use crate::store::SessionRow;
 
 /// How long a preview's token may be confirmed.
+#[cfg(not(test))]
 const REVIEW_FOR: Duration = Duration::from_secs(300);
+#[cfg(test)]
+const REVIEW_FOR: Duration = Duration::from_millis(2500);
 /// The previews kept at once: the oldest go first.
 const REVIEWS: usize = 32;
 /// How long the new session has, from its start, to answer the brief.
@@ -62,6 +65,21 @@ const MOVED_ON: &str =
     "This conversation has moved on since the summary was made. Look at it again.";
 const OUT_OF_DATE: &str = "That summary is out of date. Look at the conversation again.";
 const NOTHING: &str = "There is nothing in this conversation to continue yet.";
+const CANCELLED: &str = "Cancelled. This conversation is unchanged.";
+const TOO_LATE: &str = "Too late to cancel: the new session has started.";
+
+/// Where a preview is on its way to a new session.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Made, not yet confirmed.
+    Previewed,
+    /// Confirmed, and waiting for the old session to be quiet.
+    Waiting,
+    /// Given up on by the person; nothing is started.
+    Cancelled,
+    /// The new session's start has begun, which a cancel cannot stop.
+    Begun,
+}
 
 /// One preview a person may confirm.
 struct Review {
@@ -74,8 +92,56 @@ struct Review {
     users: u64,
     brief: String,
     made: Instant,
+    phase: Mutex<Phase>,
     /// What the confirmation came to, kept so that a second one answers the same and starts nothing.
     outcome: OnceCell<HandoffResult>,
+}
+
+impl Review {
+    fn phase(&self) -> std::sync::MutexGuard<'_, Phase> {
+        self.phase
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Still there to be confirmed or cancelled: within [`REVIEW_FOR`] of its making, or confirmed and not yet
+    /// answered, however long the old session's reply takes.
+    fn live(&self) -> bool {
+        self.made.elapsed() < REVIEW_FOR
+            || (matches!(*self.phase(), Phase::Waiting | Phase::Begun)
+                && self.outcome.get().is_none())
+    }
+
+    /// The confirmation was accepted: it now waits, unless the person cancelled first.
+    fn hold(&self) {
+        let mut phase = self.phase();
+        if *phase == Phase::Previewed {
+            *phase = Phase::Waiting;
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        *self.phase() == Phase::Cancelled
+    }
+
+    /// The person gives up: whether that holds, which it does until the new session's start has begun.
+    fn cancel(&self) -> bool {
+        let mut phase = self.phase();
+        if *phase != Phase::Begun {
+            *phase = Phase::Cancelled;
+        }
+        *phase == Phase::Cancelled
+    }
+
+    /// The new session's start begins now, unless the person cancelled first.
+    fn begin(&self) -> bool {
+        let mut phase = self.phase();
+        if *phase == Phase::Cancelled {
+            return false;
+        }
+        *phase = Phase::Begun;
+        true
+    }
 }
 
 /// The previews not yet out of date, by token.
@@ -88,7 +154,7 @@ impl Handoffs {
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        reviews.retain(|_, kept| kept.made.elapsed() < REVIEW_FOR);
+        reviews.retain(|_, kept| kept.live());
         while reviews.len() >= REVIEWS {
             let Some(oldest) = reviews
                 .iter()
@@ -107,10 +173,7 @@ impl Handoffs {
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        reviews
-            .get(token)
-            .filter(|kept| kept.made.elapsed() < REVIEW_FOR)
-            .cloned()
+        reviews.get(token).filter(|kept| kept.live()).cloned()
     }
 }
 
@@ -295,6 +358,7 @@ pub(crate) async fn preview(
         users,
         brief: brief.clone(),
         made: Instant::now(),
+        phase: Mutex::new(Phase::Previewed),
         outcome: OnceCell::new(),
     });
     HandoffResult::Preview {
@@ -340,6 +404,21 @@ pub(crate) async fn confirm(
         .clone()
 }
 
+/// [`ClientMessage::CancelHandoff`]: give up on the confirmation `token` names, which holds until the new session's
+/// start has begun. The answer is for the old session the token names, and for no session when the token is not one
+/// this `connection` holds.
+pub(crate) fn cancel(daemon: &Daemon, connection: u64, token: &str) -> (String, HandoffResult) {
+    let Some(review) = daemon
+        .handoffs
+        .get(token)
+        .filter(|review| review.connection == connection)
+    else {
+        return (String::new(), refused(OUT_OF_DATE));
+    };
+    let detail = if review.cancel() { CANCELLED } else { TOO_LATE };
+    (review.source.clone(), refused(detail))
+}
+
 /// The old session's row, or the refusal that says why its conversation cannot be carried to the review's agent now.
 async fn checked(daemon: &Arc<Daemon>, review: &Review) -> Result<SessionRow, HandoffResult> {
     let row = match daemon.db.get_session(review.source.clone()).await {
@@ -369,14 +448,18 @@ async fn moved_on(daemon: &Arc<Daemon>, review: &Review) -> Result<(), HandoffRe
 }
 
 /// The one carrying out of a confirmed preview: what could not be carried at all is refused at once; then the old
-/// session's reply, if one runs, is waited for, however it ends, while a message the person sends ends the wait; and
-/// once the session is quiet it is held while the new session starts.
+/// session's reply, if one runs, is waited for, however it ends, until the person cancels or sends a message; and once
+/// the session is quiet it is held while the new session starts.
 async fn carry_out(daemon: &Arc<Daemon>, connection: u64, review: &Review) -> HandoffResult {
     let source = review.source.as_str();
+    review.hold();
     if let Err(result) = checked(daemon, review).await {
         return result;
     }
     let _control = loop {
+        if review.cancelled() {
+            return refused(CANCELLED);
+        }
         if let Err(result) = moved_on(daemon, review).await {
             return result;
         }
@@ -398,6 +481,9 @@ async fn carry_out(daemon: &Arc<Daemon>, connection: u64, review: &Review) -> Ha
     };
     if let Err(result) = moved_on(daemon, review).await {
         return result;
+    }
+    if !review.begin() {
+        return refused(CANCELLED);
     }
     let name = review.agent.display_name();
     let started = crate::start_session::answer(

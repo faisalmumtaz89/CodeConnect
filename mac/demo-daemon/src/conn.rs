@@ -567,6 +567,20 @@ where
             )
             .await?
         }
+        ClientMessage::CancelHandoff { request_id, .. } => {
+            send(
+                sink,
+                &ServerMessage::HandoffResult {
+                    session_id: String::new(),
+                    request_id,
+                    result: protocol::ws::HandoffResult::Refused {
+                        detail: "this demonstration daemon does not continue conversations with another agent"
+                            .into(),
+                    },
+                },
+            )
+            .await?
+        }
     }
     Ok(())
 }

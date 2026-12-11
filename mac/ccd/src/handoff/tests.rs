@@ -620,6 +620,7 @@ fn review(brief: &str) -> Review {
         users: 1,
         brief: brief.into(),
         made: Instant::now(),
+        phase: Mutex::new(Phase::Previewed),
         outcome: OnceCell::new(),
     }
 }
@@ -1183,4 +1184,76 @@ async fn a_card_that_waits_holds_the_switch_back_at_preview_and_confirmation() {
         card_first,
         "a reply that runs does not make the confirmation wait on a card"
     );
+}
+
+fn cancelled() -> HandoffResult {
+    refused("Cancelled. This conversation is unchanged.")
+}
+
+/// **A cancel while the confirmation waits ends the wait and starts nothing**: both answers say so, though the reply
+/// still runs, and when it ends nothing is carried over.
+#[tokio::test]
+async fn a_cancel_while_the_confirmation_waits_starts_nothing_and_says_so() {
+    let held = held("cancelled", true).await;
+    for _ in 0..2 {
+        assert_eq!(
+            cancel(&held.daemon, 1, &held.token),
+            (SOURCE.to_string(), cancelled()),
+            "a second cancel says the same"
+        );
+    }
+    assert_eq!(answer_of(held.confirmed).await, cancelled());
+    reply_ends(&held.daemon, succeeded()).await;
+    tokio::time::sleep(WATCHED).await;
+    assert!(notices(&held.daemon, SOURCE).is_empty());
+    assert!(notices(&held.daemon, DESTINATION).is_empty());
+}
+
+/// **A cancel that comes after the new session began to start cannot stop it**, and says so; it changes nothing.
+#[tokio::test]
+async fn a_cancel_after_the_new_session_started_is_too_late_and_changes_nothing() {
+    let (daemon, cwd) = conversation("toolate").await;
+    let (token, brief) = previewed(&daemon).await;
+    destination_answers(&daemon, &cwd, &token).await;
+    let started = answer_of(confirming(&daemon, &token, &brief)).await;
+    assert!(
+        matches!(started, HandoffResult::Started { .. }),
+        "{started:?}"
+    );
+    assert_eq!(
+        cancel(&daemon, 1, &token),
+        (
+            SOURCE.to_string(),
+            refused("Too late to cancel: the new session has started.")
+        )
+    );
+    assert_eq!(notices(&daemon, SOURCE).len(), 1);
+}
+
+/// **A cancel for a token this connection does not hold is out of date**: an unknown one, and another connection's,
+/// which also leaves that connection's confirmation waiting.
+#[tokio::test]
+async fn a_cancel_for_a_token_that_is_not_the_connections_is_out_of_date() {
+    let held = held("strangers", true).await;
+    let out_of_date = (String::new(), refused(OUT_OF_DATE));
+    assert_eq!(cancel(&held.daemon, 1, "not-a-token"), out_of_date);
+    assert_eq!(cancel(&held.daemon, 2, &held.token), out_of_date);
+    tokio::time::sleep(WATCHED).await;
+    assert!(
+        !held.confirmed.is_finished(),
+        "another's cancel ended the wait"
+    );
+}
+
+/// **A confirmation that waits longer than a preview lasts can still be cancelled**: the reply may run for minutes.
+#[tokio::test]
+async fn a_cancel_after_the_previews_time_still_ends_a_wait_that_began_in_it() {
+    let held = held("longwait", true).await;
+    tokio::time::sleep(REVIEW_FOR).await;
+    previewed(&held.daemon).await;
+    assert_eq!(
+        cancel(&held.daemon, 1, &held.token),
+        (SOURCE.to_string(), cancelled())
+    );
+    assert_eq!(answer_of(held.confirmed).await, cancelled());
 }

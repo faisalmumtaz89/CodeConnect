@@ -1278,7 +1278,11 @@ asked), and `confirm_handoff {session_id, request_id, agent, model, token, brief
 with exactly that text as its first message. A token is the connection's, good for five minutes, and refused for another
 agent, model or text, or once the person has sent a message to the conversation since the preview. No card may be
 waiting. A preview is made, and a confirmation accepted, while the conversation's reply runs: the answer to the
-confirmation then comes when the reply has ended, however it ended, and the handoff runs only then. The
+confirmation then comes when the reply has ended, however it ended, and the handoff runs only then. `cancel_handoff
+{request_id, token}` gives up on a confirmation that still waits, answered `handoff_result` `refused` "Cancelled. This
+conversation is unchanged." (the waiting confirmation is answered the same), or, once the new session has begun to start,
+`refused` "Too late to cancel: the new session has started."; a token the connection does not hold is answered as out
+of date, with an empty `session_id`. The
 old session is stopped, and each session's history gets one `provider_handoff` notice naming the other, only once the new
 session's first turn has ended with no error; a start that fails or ends in error leaves the old session as it was
 (`refused`), and one not answered within 80 s is `uncertain`. Nothing is sent twice. The mode in `preview` is the asking

@@ -53,7 +53,14 @@ than the computer staying up.
 The old session's control gate is not held while waiting, so its Stop and its card's answer still work; it is taken
 once the session is quiet. If the person sends a message to the old session meanwhile, the wait ends at once with
 "This conversation has moved on since the summary was made. Look at it again." and nothing is started. If the computer
-stops during the wait nothing was started and the answer never comes. If the app's connection closes during the wait,
+stops during the wait nothing was started and the answer never comes.
+
+The person can cancel the wait (`cancel_handoff {request_id, token}`, which is answered at once and does not queue
+behind the waiting confirmation). The waiting confirmation is then answered "Cancelled. This conversation is
+unchanged." and so is the cancel; nothing is started. Once the new session's start has begun a cancel cannot stop it,
+and says "Too late to cancel: the new session has started."; a token the connection does not hold is answered as an
+out-of-date summary. A confirmed summary stays cancellable for as long as it waits, past the five minutes a summary
+lasts before it is confirmed. If the app's connection closes during the wait,
 the handoff still runs and its answer is lost: the new session is in the list.
 
 ## What happens

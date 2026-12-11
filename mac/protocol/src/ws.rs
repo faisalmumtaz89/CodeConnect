@@ -772,6 +772,16 @@ pub enum ClientMessage {
         token: String,
         brief: String,
     },
+    /// **Give up on the confirmation `token` names** (minor 89), answered with [`ServerMessage::HandoffResult`]
+    /// `refused`: a confirmation still waiting for its conversation's reply to end is then answered `refused` too,
+    /// "Cancelled. This conversation is unchanged.", and nothing is started. One whose new session has begun to start
+    /// is not stopped and the answer says "Too late to cancel: the new session has started."; a `token` that is
+    /// unknown, out of date or another connection's is answered as an out-of-date summary. The answer's `session_id`
+    /// is the old session's, and empty when the `token` is not one this connection holds.
+    CancelHandoff {
+        request_id: String,
+        token: String,
+    },
 
     Ping,
 }
@@ -1161,7 +1171,8 @@ pub enum ServerMessage {
         request_id: String,
         result: crate::rewind::RewindResult,
     },
-    /// The answer to [`ClientMessage::PreviewHandoff`] and [`ClientMessage::ConfirmHandoff`] (minor 89).
+    /// The answer to [`ClientMessage::PreviewHandoff`], [`ClientMessage::ConfirmHandoff`] and
+    /// [`ClientMessage::CancelHandoff`] (minor 89).
     HandoffResult {
         session_id: String,
         request_id: String,
@@ -1347,7 +1358,8 @@ pub struct AgentModel {
     pub default_effort: Option<String>,
 }
 
-/// What became of a [`ClientMessage::PreviewHandoff`] or [`ClientMessage::ConfirmHandoff`] (minor 89).
+/// What became of a [`ClientMessage::PreviewHandoff`], [`ClientMessage::ConfirmHandoff`] or
+/// [`ClientMessage::CancelHandoff`] (minor 89).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum HandoffResult {
@@ -3513,7 +3525,7 @@ mod tests {
         assert_eq!(
             crate::PROTOCOL_MINOR,
             89,
-            "continuing a conversation with another agent (`preview_handoff`, `confirm_handoff`, `provider_handoff`) is minor 89"
+            "continuing a conversation with another agent (`preview_handoff`, `confirm_handoff`, `cancel_handoff`, `provider_handoff`) is minor 89"
         );
     }
 

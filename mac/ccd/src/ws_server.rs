@@ -877,9 +877,28 @@ where
                     continue;
                 }
 
+                // A cancel is answered here, not behind the one handoff a connection carries: the handoff it ends is
+                // that one, waiting.
+                if let ClientMessage::CancelHandoff { request_id, token } = &parsed {
+                    let (session_id, result) = if device_id.is_some() && private_transport {
+                        crate::handoff::cancel(&daemon, connection.id, token)
+                    } else {
+                        (
+                            String::new(),
+                            protocol::ws::HandoffResult::Refused { detail: HANDOFF_NOT_ALLOWED.to_string() },
+                        )
+                    };
+                    send(&mut sink, &ServerMessage::HandoffResult {
+                        session_id,
+                        request_id: request_id.clone(),
+                        result,
+                    }).await?;
+                    continue;
+                }
+
                 // Continuing a conversation with another agent: off the loop (the new session's first answer takes
-                // seconds), for a paired device on a transport nothing on the path can read, since the brief is the
-                // conversation's own text.
+                // seconds, or a running reply's whole length), for a paired device on a transport nothing on the path
+                // can read, since the brief is the conversation's own text.
                 if let ClientMessage::PreviewHandoff { session_id, request_id, .. }
                 | ClientMessage::ConfirmHandoff { session_id, request_id, .. } = &parsed
                 {
@@ -1429,6 +1448,7 @@ where
         | ClientMessage::CancelAccountLogin { .. }
         | ClientMessage::PreviewHandoff { .. }
         | ClientMessage::ConfirmHandoff { .. }
+        | ClientMessage::CancelHandoff { .. }
         | ClientMessage::GetMachineStats => {}
         ClientMessage::RegisterPush {
             token,
@@ -7544,7 +7564,7 @@ mod tests {
     /// **A conversation is continued with another agent only for a paired device on a private transport**: the brief
     /// is the conversation's own text, so the bootstrap token and the plaintext LAN the operator allowed are refused,
     /// and are not told it is offered; a paired device is, and its request for a run the computer does not have is
-    /// answered in the person's words.
+    /// answered in the person's words, and so is a cancel of a summary it does not hold.
     #[tokio::test]
     async fn a_conversation_is_continued_only_for_a_paired_device_on_a_private_transport() {
         let preview = Message::Text(
@@ -7581,6 +7601,23 @@ mod tests {
             "There is no such session on this computer.",
             "{unknown}"
         );
+        let cancel = Message::Text(
+            r#"{"type":"cancel_handoff","request_id":"c1","token":"no-such-token"}"#.into(),
+        );
+        phone.send(cancel.clone()).await.unwrap();
+        let unheld = next_json(&mut phone).await.unwrap();
+        assert_eq!(unheld["type"], "handoff_result", "{unheld}");
+        assert_eq!(unheld["request_id"], "c1", "{unheld}");
+        assert_eq!(unheld["session_id"], "", "{unheld}");
+        assert_eq!(unheld["result"]["status"], "refused", "{unheld}");
+        assert_eq!(
+            refusal(&unheld),
+            "That summary is out of date. Look at the conversation again.",
+            "{unheld}"
+        );
+        bootstrap.send(cancel.clone()).await.unwrap();
+        let refused = next_json(&mut bootstrap).await.unwrap();
+        assert_eq!(refusal(&refused), HANDOFF_NOT_ALLOWED, "{refused}");
 
         let (lan, _) = live_server_on(
             protocol::config::Config::default(),
@@ -7593,6 +7630,9 @@ mod tests {
             .await;
         assert!(!offered(&ack), "{ack}");
         phone.send(preview).await.unwrap();
+        let refused = next_json(&mut phone).await.unwrap();
+        assert_eq!(refusal(&refused), HANDOFF_NOT_ALLOWED, "{refused}");
+        phone.send(cancel).await.unwrap();
         let refused = next_json(&mut phone).await.unwrap();
         assert_eq!(refusal(&refused), HANDOFF_NOT_ALLOWED, "{refused}");
     }
