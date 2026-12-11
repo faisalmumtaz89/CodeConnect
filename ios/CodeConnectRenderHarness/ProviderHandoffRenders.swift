@@ -25,6 +25,14 @@ extension RenderCatalog {
         try driver.requireExists(app.descendants(matching: .any)["handoff.page"], "the summary page")
     }
 
+    /// Continue, where the page puts it: pinned below the summary, and at the accessibility sizes after it, where the
+    /// summary has to be scrolled through first.
+    private static func pressContinue(_ app: XCUIApplication, _ driver: RenderDriver) throws {
+        let go = try driver.requireExists(app.buttons["handoff.continue"], "Continue")
+        try driver.scrollUntil(app, "Continue", attempts: 150) { go.isEnabled && go.isHittable }
+        go.tap()
+    }
+
     static let providerHandoff: [RenderScenario] = [
         RenderScenario(
             name: "handoff-picker", purpose: "Codex's models in a conversation that goes on with them: the words under the agent",
@@ -49,7 +57,7 @@ extension RenderCatalog {
             arguments: arguments("long")
         ) { app, driver in
             try summaryPage(app, driver)
-            try driver.scrollUntil(app, "the summary's end") { app.buttons["handoff.continue"].isEnabled }
+            try driver.scrollUntil(app, "the summary's end", attempts: 150) { app.buttons["handoff.continue"].isEnabled }
         },
         RenderScenario(
             name: "handoff-refused", purpose: "the computer's refusal, in its words, while a turn runs",
@@ -64,7 +72,7 @@ extension RenderCatalog {
             arguments: arguments("slow"), signals: FixtureSignals()
         ) { app, driver in
             try summaryPage(app, driver)
-            try driver.requireExists(app.buttons["handoff.continue"], "Continue").tap()
+            try pressContinue(app, driver)
             try driver.require(driver.element(containing: "Waiting for Codex", in: app), "the wait")
         },
         RenderScenario(
@@ -72,7 +80,7 @@ extension RenderCatalog {
             arguments: arguments("uncertain")
         ) { app, driver in
             try summaryPage(app, driver)
-            try driver.requireExists(app.buttons["handoff.continue"], "Continue").tap()
+            try pressContinue(app, driver)
             try driver.requireExists(app.buttons["handoff.open"], "Open the new session")
         },
         RenderScenario(

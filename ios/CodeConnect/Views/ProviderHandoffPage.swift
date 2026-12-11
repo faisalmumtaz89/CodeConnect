@@ -11,6 +11,7 @@ struct ProviderHandoffPage: View {
     let back: () -> Void
     let openNew: (String) -> Void
 
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var viewport: CGFloat = 0
     private static let space = "handoff.read"
 
@@ -22,21 +23,9 @@ struct ProviderHandoffPage: View {
             case .previewing:
                 status(HandoffWords.previewing, busy: true)
             case .ready(let shown):
-                reading(shown)
-                CCActionBar {
-                    HStack(spacing: CC.space.sm) {
-                        CCButton(HandoffWords.cancel, variant: .secondary, fullWidth: true, action: back)
-                            .accessibilityIdentifier("handoff.cancel")
-                        CCButton(
-                            HandoffWords.continue, fullWidth: true,
-                            disabledReason: flow.canContinue ? nil : CCDisabledReason(HandoffWords.scrollFirst)
-                        ) { Task { await flow.continueWithBrief() } }
-                        .accessibilityIdentifier("handoff.continue")
-                    }
-                }
+                reading(shown) { choices }
             case .sending(let shown):
-                reading(shown).opacity(0.5)
-                CCActionBar { statusLine(HandoffWords.sending(agent), busy: true) }
+                reading(shown, dimmed: true) { statusLine(HandoffWords.sending(agent), busy: true) }
             case .refused(let detail):
                 status(detail, busy: false)
                 CCActionBar { CCButton(HandoffWords.cancel, variant: .secondary, fullWidth: true, action: back) }
@@ -58,35 +47,67 @@ struct ProviderHandoffPage: View {
         .accessibilityIdentifier("handoff.page")
     }
 
-    /// The sentence, then the summary whole in the mono block, which the page scrolls: its end measured against the
-    /// foot of what is visible, as the decision card measures its command.
-    private func reading(_ shown: ProviderHandoffFlow.Preview) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: CC.space.md) {
-                Text(sentence(shown))
-                    .ccType(CC.type.reading)
-                    .foregroundStyle(CC.text.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                CCMonoBlock(shown.brief, showsCopy: false)
-                    .accessibilityIdentifier("handoff.brief")
-                Text(HandoffWords.size(shown.brief))
-                    .ccType(CC.type.footnote)
-                    .foregroundStyle(CC.text.tertiary)
-                Color.clear.frame(height: 1)
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).maxY } action: {
-                        flow.briefMeasured(bottom: $0, visibleBottom: viewport)
-                    }
-            }
-            .padding(CC.space.md)
+    /// Cancel and Continue: side by side, and one above the other at the accessibility sizes, where a half-width
+    /// column would break the reason Continue waits into pieces of words.
+    @ViewBuilder private var choices: some View {
+        let cancel = CCButton(HandoffWords.cancel, variant: .secondary, fullWidth: true, action: back)
+            .accessibilityIdentifier("handoff.cancel")
+        let go = CCButton(
+            HandoffWords.continue, fullWidth: true,
+            disabledReason: flow.canContinue ? nil : CCDisabledReason(HandoffWords.scrollFirst)
+        ) { Task { await flow.continueWithBrief() } }
+        .accessibilityIdentifier("handoff.continue")
+        if typeSize.isAccessibilitySize {
+            VStack(spacing: CC.space.sm) { go; cancel }
+        } else {
+            HStack(spacing: CC.space.sm) { cancel; go }
         }
-        .coordinateSpace(.named(Self.space))
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewport = $0 }
-        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    /// The sentence, then the summary whole in the mono block, which the page scrolls. The summary is prose in a
+    /// monospaced face, so its lines break at the spaces, and its block stands on the page's edge, in line with the
+    /// sentence. Its end is measured against the foot of what is visible, as the decision card measures its command.
+    /// The foot is the pinned action bar; at the accessibility sizes it would leave the summary a sliver, so it joins
+    /// the page's own scroll after the summary.
+    private func reading<Foot: View>(
+        _ shown: ProviderHandoffFlow.Preview, dimmed: Bool = false, @ViewBuilder foot: () -> Foot
+    ) -> some View {
+        let tail = foot()
+        let inline = typeSize.isAccessibilitySize
+        return VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: CC.space.md) {
+                    VStack(alignment: .leading, spacing: CC.space.md) {
+                        Text(sentence(shown))
+                            .ccType(CC.type.reading)
+                            .foregroundStyle(CC.text.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        CCMonoBlock(shown.brief, showsCopy: false, wraps: true)
+                            .onContainerEdge()
+                            .accessibilityIdentifier("handoff.brief")
+                        Text(HandoffWords.size(shown.brief))
+                            .ccType(CC.type.footnote)
+                            .foregroundStyle(CC.text.tertiary)
+                    }
+                    .opacity(dimmed ? 0.5 : 1)
+                    Color.clear.frame(height: 1)
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).maxY } action: {
+                            flow.briefMeasured(bottom: $0, visibleBottom: viewport)
+                        }
+                    if inline { tail }
+                }
+                .padding(CC.space.md)
+            }
+            .coordinateSpace(.named(Self.space))
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewport = $0 }
+            .scrollBounceBehavior(.basedOnSize)
+            if !inline { CCActionBar { tail } }
+        }
     }
 
     private func status(_ words: String, busy: Bool) -> some View {
-        VStack { statusLine(words, busy: busy).padding(CC.space.md) }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        ScrollView { statusLine(words, busy: busy).padding(CC.space.md) }
+            .scrollBounceBehavior(.basedOnSize)
     }
 
     private func statusLine(_ words: String, busy: Bool) -> some View {

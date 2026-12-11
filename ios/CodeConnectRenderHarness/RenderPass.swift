@@ -177,6 +177,8 @@ final class RenderPass: XCTestCase {
 
     func testRendersTheProviderHandoffAtAX3() throws { try render(at: .ax3, RenderCatalog.providerHandoff) }
 
+    func testRendersTheProviderHandoffAtAX5() throws { try render(at: .ax5, RenderCatalog.providerHandoff) }
+
     private static let onboarding = RenderCatalog.all.filter { $0.name == "onboarding" }
 
     func testRendersTheOnboardingAtLarge() throws { try render(at: .large, Self.onboarding) }
