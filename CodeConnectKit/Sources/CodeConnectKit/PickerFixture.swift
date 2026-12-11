@@ -243,9 +243,13 @@
         /// `-CC_PICKER_CODEX_PLAN YES`: the Codex run is in Full Access and has been put in Plan.
         private static var codexPlan: Bool { UserDefaults.standard.bool(forKey: "CC_PICKER_CODEX_PLAN") }
 
+        /// `-CC_PICKER_FULL_ACCESS YES`: the OpenCode, Grok Build and Oh My Pi runs are in Full Access.
+        private static var acpFullAccess: Bool { UserDefaults.standard.bool(forKey: "CC_PICKER_FULL_ACCESS") }
+
         static var fleet: [Entry] {
             baseFleet.map { entry in
-                guard codexPlan, entry.agent == .codex else { return entry }
+                let inFullAccess = entry.agent == .codex ? codexPlan : acpFullAccess && [.opencode, .grok, .omp].contains(entry.agent)
+                guard inFullAccess else { return entry }
                 return Entry(id: entry.id, agent: entry.agent, project: entry.project, title: entry.title,
                     branch: entry.branch, model: entry.model, effort: entry.effort, mode: "full-access")
             }

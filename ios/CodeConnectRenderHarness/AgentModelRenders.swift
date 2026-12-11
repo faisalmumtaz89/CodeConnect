@@ -192,9 +192,10 @@ extension RenderCatalog {
         },
     ]
 
-    /// The session run `session` of the picker fleet, with `-CC_PICKER_CODEX_PLAN YES` where `codexPlan`.
-    private static func permsArguments(session: String? = nil, codexPlan: Bool = false) -> [String] {
+    /// The session run `session` of the picker fleet, with `-CC_PICKER_CODEX_PLAN YES` where `codexPlan` and `-CC_PICKER_FULL_ACCESS YES` where `fullAccess`.
+    private static func permsArguments(session: String? = nil, codexPlan: Bool = false, fullAccess: Bool = false) -> [String] {
         agentModelArguments() + (codexPlan ? ["-CC_PICKER_CODEX_PLAN", "YES"] : [])
+            + (fullAccess ? ["-CC_PICKER_FULL_ACCESS", "YES"] : [])
             + (session.map { ["-CC_DEEPLINK", "codeconnect://session/\($0)"] } ?? [])
     }
 
@@ -244,6 +245,16 @@ extension RenderCatalog {
             try toSessionSheet(app, driver)
             try press(app, driver, "agent-model-permission")
             try driver.requireExists(app.buttons["agent-model-mode-full-access"], "a mode of the menu")
+        },
+        RenderScenario(name: "perms-6-opencode-full-access-session-sheet", purpose: "an OpenCode run switched to Full Access: the Permission row reads Full Access", arguments: permsArguments(session: "fx-4", fullAccess: true)) {
+            app, driver in
+            try toSessionSheet(app, driver)
+        },
+        RenderScenario(name: "perms-7-opencode-full-access-session-menu", purpose: "that run's Permission menu: Full Access marked, the others there to go back to", arguments: permsArguments(session: "fx-4", fullAccess: true)) {
+            app, driver in
+            try toSessionSheet(app, driver)
+            try press(app, driver, "agent-model-permission")
+            try driver.requireExists(app.buttons["agent-model-mode-build"], "a mode to go back to")
         },
         RenderScenario(name: "perms-8-codex-plan-mark-sheet", purpose: "a Codex run in Full Access put in Plan: the Permission row reads Full Access with a Plan mark", arguments: permsArguments(session: "fx-2", codexPlan: true)) {
             app, driver in
