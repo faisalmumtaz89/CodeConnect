@@ -184,6 +184,9 @@ public struct NoticeItem: Sendable, Hashable {
     public var sentMail: SentMail?
     /// A message this session read (`mail_received`, minor 74).
     public var receivedMail: MailFact?
+    /// The session this conversation went on in, or came from (`provider_handoff`, minor 89): its uid. The title says
+    /// which, in the computer's words ("Continued in Codex", "Continued from Claude Code").
+    public var continuation: String?
     /// A later state of a message this session sent (`mail_state`): folded into that message's row, never drawn.
     var mailState: MailStateChange?
 
@@ -995,6 +998,18 @@ public enum TimelineBuilder {
         return notice
     }
 
+    /// The line a conversation's other session leaves in this one (`provider_handoff`): the computer's own words, and
+    /// the session they point to. Nil for one missing either, which is drawn as any other notice.
+    private static func continuationNotice(_ event: Event) -> NoticeItem? {
+        guard let message = event.notificationMessage, let uid = event.payload["session_uid"]?.stringValue,
+            !uid.isEmpty
+        else { return nil }
+        var notice = NoticeItem(
+            kind: .other, symbol: "arrow-elbow-down-right", title: message, detail: nil, severity: .info)
+        notice.continuation = uid
+        return notice
+    }
+
     /// A started session's report on its main (51): its title is the fleet's, so the row is named where it is drawn; the
     /// notice's own title names no one. Nil for one missing its fields, which is drawn as any other notice.
     private static func reportNotice(_ event: Event) -> NoticeItem? {
@@ -1185,6 +1200,7 @@ public enum TimelineBuilder {
         if type == EngineNotice.sessionsStarted, let started = startedNotice(event) { return started }
         if type == EngineNotice.report, let report = reportNotice(event) { return report }
         if type == EngineNotice.startedBy, let startedBy = startedByNotice(event) { return startedBy }
+        if type == EngineNotice.providerHandoff, let continued = continuationNotice(event) { return continued }
         if type == EngineNotice.mailSent, let sent = sentMailNotice(event) { return sent }
         if type == EngineNotice.mailState, let change = mailStateNotice(event) { return change }
         if type == EngineNotice.mailReceived, let fact = event.payload.decoded(MailFact.self) {

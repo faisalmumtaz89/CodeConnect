@@ -1143,6 +1143,7 @@ public final class AppModel {
                 connection.injectForTesting(message)
             }
             #if DEBUG
+                stageHandoffIfAsked()
                 applyGapFixture()
             #endif
             applyFixtureDiff()

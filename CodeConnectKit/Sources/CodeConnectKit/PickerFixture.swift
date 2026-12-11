@@ -324,7 +324,7 @@
             var ack = Fixtures.helloAckJSON.replacingOccurrences(
                 of: #""browse_folders":true}"#,
                 with: #""browse_folders":true,"claude_interrupt":true,"codex_compose":true,"codex_interrupt":true,"#
-                    + #""stop_run":true,"supported_agents":[\#(StartAgent.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ","))]}"#)
+                    + #""stop_run":true,"provider_handoff":true,"supported_agents":[\#(StartAgent.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ","))]}"#)
             // The computer is a current one: it lists each model's efforts and each agent's modes, starts at the ones a start names and resets a run's effort.
             ack = ack.replacingOccurrences(of: #""protocol_minor":14"#, with: #""protocol_minor":\#(Wire.startModeMinor)"#)
             if Fixtures.site { ack = ack.replacingOccurrences(of: "Jordan’s Mac Studio", with: "Mac Studio") }
@@ -374,7 +374,7 @@
             if !entry.mode.isEmpty { facts += "\"permission_mode\":{\"value\":\"\(entry.mode)\",\"seq\":1}," }
             if entry.agent == .codex { facts += "\"codex_link\":\"subscribed\",\"codex_thread_id\":\"thr-picker-2\"," }
             if let branch = entry.branch { facts += "\"git_branch\":\(Fixtures.quoted(branch)),\(diffStat(entry.id))" }
-            return "{\"session_id\":\"\(entry.id)\",\"agent\":\"\(entry.agent.rawValue)\",\"title\":\(Fixtures.quoted(entry.title)),"
+            return "{\"session_uid\":\"\(entry.id)\",\"session_id\":\"\(entry.id)\",\"agent\":\"\(entry.agent.rawValue)\",\"title\":\(Fixtures.quoted(entry.title)),"
                 + facts + "\"menus\":\(menus),"
                 + "\"cwd\":\"/Users/jordan/code/\(entry.project)\",\"project_label\":\"\(entry.project)\","
                 + "\"lifecycle\":\"live\",\"link\":\"attached\",\"last_seq\":\(events.count),"
