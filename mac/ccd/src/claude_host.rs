@@ -13180,11 +13180,17 @@ mod tests {
                 "Claude doesn’t offer that effort in this session; nothing was changed.",
             ),
             (
-                Setting::Mode { mode: "bypassPermissions".into(), confirmed: false },
+                Setting::Mode {
+                    mode: "bypassPermissions".into(),
+                    confirmed: false,
+                },
                 "Turning on Full Access needs your confirmation in the app; nothing was changed.",
             ),
             (
-                Setting::Mode { mode: "dontAsk".into(), confirmed: false },
+                Setting::Mode {
+                    mode: "dontAsk".into(),
+                    confirmed: false,
+                },
                 "That permission mode isn’t offered in this session; nothing was changed.",
             ),
         ] {

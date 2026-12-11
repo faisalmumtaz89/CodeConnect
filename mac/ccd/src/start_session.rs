@@ -5123,7 +5123,11 @@ mod tests {
             ),
         ] {
             // Claude's mode is named as its menu names it, not by the value claude takes.
-            let named = if agent == AgentKind::Claude { "Full Access" } else { mode };
+            let named = if agent == AgentKind::Claude {
+                "Full Access"
+            } else {
+                mode
+            };
             assert_eq!(
                 refusal(&agent, mode, false),
                 format!(
