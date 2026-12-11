@@ -548,6 +548,25 @@ where
             )
             .await?
         }
+        ClientMessage::PreviewHandoff { session_id, request_id, .. }
+        | ClientMessage::ConfirmHandoff {
+            session_id,
+            request_id,
+            ..
+        } => {
+            send(
+                sink,
+                &ServerMessage::HandoffResult {
+                    session_id,
+                    request_id,
+                    result: protocol::ws::HandoffResult::Refused {
+                        detail: "this demonstration daemon does not continue conversations with another agent"
+                            .into(),
+                    },
+                },
+            )
+            .await?
+        }
     }
     Ok(())
 }
@@ -613,6 +632,7 @@ fn capabilities() -> Capabilities {
         agents: Vec::new(),
         rewind: false,
         rewind_files: false,
+        provider_handoff: false,
     }
 }
 

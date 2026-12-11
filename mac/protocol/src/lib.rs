@@ -1112,7 +1112,14 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     their `confirm`. A daemon below 88 ignores both and the agent starts in its own default. A mode set
 ///     while a turn runs is answered `next_turn` for every agent, not only Codex, and a relaunched run goes on in
 ///     the mode it was in, whether or not that mode asks nothing.
-pub const PROTOCOL_MINOR: u32 = 88;
+///   * `89` — A conversation continues with another agent when `capabilities.provider_handoff`:
+///     [`ws::ClientMessage::PreviewHandoff`] answers with the brief the conversation's own messages make, and
+///     [`ws::ClientMessage::ConfirmHandoff`] starts the other agent in the same folder with exactly that brief as
+///     its first message, answered by [`ws::ServerMessage::HandoffResult`]; when the new session has answered it, the
+///     old one is stopped, and each session's own history carries one `provider_handoff` notice naming the other.
+///     A model change to an agent that keeps its running turn's model is answered `next_turn` while a turn runs, for
+///     every ACP agent.
+pub const PROTOCOL_MINOR: u32 = 89;
 
 /// The effort that stands for an agent's own default (minor 87): no level of a run's menu, but the way back to that
 /// default for a running Claude Code or Codex run ([`ws::ClientMessage::SetModel`] `effort`).

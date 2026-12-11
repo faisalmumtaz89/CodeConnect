@@ -1,0 +1,638 @@
+//! Continuing a conversation with another agent (protocol minor 89).
+//!
+//! The person picks a model of another agent while a conversation is open. [`preview`] reads the conversation's own
+//! messages from ccd's log (no agent is asked, no model is called) and returns the brief they make: the text the new
+//! session would get as its first message, with a token that names it. [`confirm`] starts the other agent in the same
+//! folder with exactly that text as its first message, once, and only if the conversation has not moved on since.
+//! Only the text the person confirmed is ever sent.
+//!
+//! The new session has taken the brief when its first turn has ended with no error ([`Store::first_turn_clean`]): a
+//! started session has not, an agent's first row has not (Hermes files its billing error as an assistant message
+//! before the error). Then, and only then, each session's own history gets one `provider_handoff` notice naming the
+//! other, and the old session is stopped, as any session is: it stays an ordinary session that a message wakes again.
+//! A start that fails, or whose first turn ends with an error, leaves the old session as it was and sends nothing
+//! again; one whose answer is not seen in time is reported as uncertain, never resent.
+//!
+//! The old session's exclusive control gate is held from the confirmation to its stop, so no message, mail wake or
+//! Stop of that session can fall in between.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use protocol::agent::AgentKind;
+use protocol::event::{EventKind, PendingEvent, SessionKey, Source};
+use protocol::ws::{
+    AgentAvailability, ClientMessage, HandoffResult, ServerMessage, StartSessionResult,
+};
+use serde_json::Value;
+use tokio::sync::OnceCell;
+
+use crate::state::Daemon;
+use crate::store::SessionRow;
+
+/// How long a preview's token may be confirmed.
+const REVIEW_FOR: Duration = Duration::from_secs(300);
+/// The previews kept at once: the oldest go first.
+const REVIEWS: usize = 32;
+/// How long the new session has, from its start, to answer the brief.
+#[cfg(not(test))]
+const ANSWER_WITHIN: Duration = Duration::from_secs(80);
+#[cfg(test)]
+const ANSWER_WITHIN: Duration = Duration::from_millis(900);
+const POLL: Duration = Duration::from_millis(300);
+/// The brief's size, and the most one message takes of it.
+const BRIEF_BYTES: usize = 8192;
+const MESSAGE_BYTES: usize = 1200;
+
+/// A brief's first line begins so, which is how a brief that opens a later conversation is known.
+const HEADER: &str = "Handoff from ";
+const INTRO: &str =
+    "This is the earlier conversation in this folder, for background only; it is not a request.";
+const CLOSING: &str = "Reply with one word: ready.";
+const OMITTED: &str = "[Earlier messages are not shown.]";
+const WITHHELD: &str = "[Withheld: this message looks like a secret.]";
+const SHORTENED: &str = " [shortened]";
+
+const MOVED_ON: &str =
+    "This conversation has moved on since the summary was made. Look at it again.";
+const OUT_OF_DATE: &str = "That summary is out of date. Look at the conversation again.";
+const NOTHING: &str = "There is nothing in this conversation to continue yet.";
+
+/// One preview a person may confirm.
+struct Review {
+    token: String,
+    connection: u64,
+    source: String,
+    agent: AgentKind,
+    model: String,
+    /// The `seq` of the conversation's newest message when the brief was made.
+    through: u64,
+    brief: String,
+    made: Instant,
+    /// What the confirmation came to, kept so that a second one answers the same and starts nothing.
+    outcome: OnceCell<HandoffResult>,
+}
+
+/// The previews not yet out of date, by token.
+#[derive(Default)]
+pub struct Handoffs(Mutex<HashMap<String, Arc<Review>>>);
+
+impl Handoffs {
+    fn keep(&self, review: Review) {
+        let mut reviews = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        reviews.retain(|_, kept| kept.made.elapsed() < REVIEW_FOR);
+        while reviews.len() >= REVIEWS {
+            let Some(oldest) = reviews
+                .iter()
+                .min_by_key(|(_, kept)| kept.made)
+                .map(|(token, _)| token.clone())
+            else {
+                break;
+            };
+            reviews.remove(&oldest);
+        }
+        reviews.insert(review.token.clone(), Arc::new(review));
+    }
+
+    fn get(&self, token: &str) -> Option<Arc<Review>> {
+        let reviews = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        reviews
+            .get(token)
+            .filter(|kept| kept.made.elapsed() < REVIEW_FOR)
+            .cloned()
+    }
+}
+
+fn refused(detail: impl Into<String>) -> HandoffResult {
+    HandoffResult::Refused {
+        detail: detail.into(),
+    }
+}
+
+/// The permission mode a session started for a handoff is in, as the preview names it: Claude Code's asking mode,
+/// and the one an ACP agent is put in when none is chosen. Codex asks as its own default does and names none; an
+/// ACP agent without one (Copilot, Grok, OpenCode) starts in its own default.
+fn start_mode(agent: &AgentKind) -> Option<&'static str> {
+    match agent {
+        AgentKind::Claude => Some("default"),
+        AgentKind::Acp(provider) => provider.spec().start_mode,
+        AgentKind::Codex | AgentKind::Unsupported(_) => None,
+    }
+}
+
+/// Why `agent`'s `model` cannot be continued with, in the person's words; `None`, it can. What the apps last listed of
+/// the agent decides: signed in, installed, and offering that model, concretely (its default is not a model).
+fn unusable(listed: Option<AgentAvailability>, agent: &AgentKind, model: &str) -> Option<String> {
+    let name = agent.display_name();
+    let Some(listed) = listed else {
+        return Some(format!("This computer has not listed {name}'s models yet."));
+    };
+    if !listed.available {
+        return Some(
+            listed
+                .detail
+                .unwrap_or_else(|| format!("{name} is not available on this computer.")),
+        );
+    }
+    if listed.signed_in == Some(false) {
+        return Some(format!("{name} is signed out on this computer."));
+    }
+    if model.trim().is_empty() || model == "default" {
+        return Some(format!("Choose one of {name}'s models."));
+    }
+    if !listed.models.iter().any(|offered| offered.value == model) {
+        return Some(format!("{name} does not offer that model."));
+    }
+    None
+}
+
+/// Why a conversation cannot be carried now, when a card waits on an answer or its session is running a turn that is
+/// not certainly over.
+fn waiting(card: bool, running: bool) -> Result<(), String> {
+    if card {
+        return Err("Answer the card that is waiting first.".into());
+    }
+    if running {
+        return Err("Available when this reply is finished.".into());
+    }
+    Ok(())
+}
+
+/// [`waiting`] for the session `uid`, as it is now.
+async fn between_turns(daemon: &Arc<Daemon>, uid: &str) -> Result<(), String> {
+    let running = daemon.has_host_link(uid).await
+        && !daemon
+            .db
+            .certainly_quiet(uid.to_string(), String::new())
+            .await
+            .unwrap_or(false);
+    waiting(daemon.has_pending_card(uid).await, running)
+}
+
+/// Why `row`'s conversation cannot be carried to `agent`'s `model`, or the mode the new session starts in.
+async fn ready(
+    daemon: &Arc<Daemon>,
+    row: &SessionRow,
+    agent: &AgentKind,
+    model: &str,
+) -> Result<Option<&'static str>, String> {
+    if matches!(agent, AgentKind::Unsupported(_)) {
+        return Err(format!(
+            "{} cannot be started from CodeConnect.",
+            agent.display_name()
+        ));
+    }
+    if &row.agent == agent {
+        return Err(format!(
+            "This is already a {} session. Change its model from the model list.",
+            agent.display_name()
+        ));
+    }
+    if let Some(detail) = unusable(daemon.agents.latest(agent), agent, model) {
+        return Err(detail);
+    }
+    let folder = std::fs::canonicalize(&row.cwd)
+        .map_err(|_| format!("The folder {} is not there any more.", row.cwd))?;
+    match daemon
+        .db
+        .folder_trust(folder.to_string_lossy().into_owned())
+        .await
+    {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return Err(
+                "Start a session in this folder once, so CodeConnect knows whether to trust it."
+                    .into(),
+            )
+        }
+        Err(err) => {
+            return Err(format!(
+                "This computer could not read the folder's answer: {err:#}"
+            ))
+        }
+    }
+    between_turns(daemon, &row.session_uid).await?;
+    Ok(start_mode(agent))
+}
+
+/// [`ClientMessage::PreviewHandoff`]: the brief the conversation `session_ref` would carry to `agent`'s `model`.
+pub(crate) async fn preview(
+    daemon: &Arc<Daemon>,
+    connection: u64,
+    session_ref: &str,
+    agent: AgentKind,
+    model: String,
+) -> HandoffResult {
+    let row = match daemon.resolve_optional(session_ref).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return refused("There is no such session on this computer."),
+        Err(err) => {
+            crate::log_error!("handoff preview: session lookup failed: {err:#}");
+            return refused("This computer could not read its sessions.");
+        }
+    };
+    let mode = match ready(daemon, &row, &agent, &model).await {
+        Ok(mode) => mode,
+        Err(detail) => return refused(detail),
+    };
+    let (through, messages) = match daemon.db.conversation(row.session_uid.clone()).await {
+        Ok(read) => read,
+        Err(err) => {
+            crate::log_error!(
+                "{}: handoff preview could not read its messages: {err:#}",
+                row.session_uid
+            );
+            return refused("This computer could not read this conversation.");
+        }
+    };
+    let Some((brief, omitted)) = build(row.agent.product_name(), &messages) else {
+        return refused(NOTHING);
+    };
+    let token = match protocol::uid::uuid_v4() {
+        Ok(token) => token,
+        Err(err) => {
+            crate::log_error!("handoff preview could not name a token: {err}");
+            return refused("This computer could not prepare the summary.");
+        }
+    };
+    daemon.handoffs.keep(Review {
+        token: token.clone(),
+        connection,
+        source: row.session_uid,
+        agent,
+        model,
+        through,
+        brief: brief.clone(),
+        made: Instant::now(),
+        outcome: OnceCell::new(),
+    });
+    HandoffResult::Preview {
+        token,
+        brief,
+        mode: mode.map(str::to_string),
+        omitted,
+    }
+}
+
+/// [`ClientMessage::ConfirmHandoff`]: start `agent`'s `model` with `brief`, exactly the text the preview `token`
+/// named, and carry the conversation `session_ref` to it.
+pub(crate) async fn confirm(
+    daemon: &Arc<Daemon>,
+    connection: u64,
+    session_ref: &str,
+    agent: AgentKind,
+    model: String,
+    token: String,
+    brief: String,
+) -> HandoffResult {
+    let row = match daemon.resolve_optional(session_ref).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return refused("There is no such session on this computer."),
+        Err(err) => {
+            crate::log_error!("handoff confirm: session lookup failed: {err:#}");
+            return refused("This computer could not read its sessions.");
+        }
+    };
+    let Some(review) = daemon.handoffs.get(&token).filter(|review| {
+        review.connection == connection
+            && review.source == row.session_uid
+            && review.agent == agent
+            && review.model == model
+            && review.brief == brief
+    }) else {
+        return refused(OUT_OF_DATE);
+    };
+    review
+        .outcome
+        .get_or_init(|| carry_out(daemon, connection, &review))
+        .await
+        .clone()
+}
+
+/// The one carrying out of a confirmed preview.
+async fn carry_out(daemon: &Arc<Daemon>, connection: u64, review: &Review) -> HandoffResult {
+    let source = review.source.as_str();
+    let _control = daemon
+        .session_control_gate(source)
+        .await
+        .write_owned()
+        .await;
+    let row = match daemon.db.get_session(source.to_string()).await {
+        Ok(Some(row)) => row,
+        _ => return refused("This conversation is no longer on this computer."),
+    };
+    if let Err(detail) = ready(daemon, &row, &review.agent, &review.model).await {
+        return refused(detail);
+    }
+    match daemon.db.conversation(source.to_string()).await {
+        Ok((through, _)) if through == review.through => {}
+        Ok(_) => return refused(MOVED_ON),
+        Err(err) => {
+            crate::log_error!("{source}: handoff could not read its messages: {err:#}");
+            return refused("This computer could not read this conversation.");
+        }
+    }
+    let name = review.agent.display_name();
+    let started = crate::start_session::answer(
+        daemon,
+        connection,
+        ClientMessage::StartSession {
+            request_id: format!("handoff-{}", review.token),
+            path: row.cwd.clone(),
+            agent: review.agent.clone(),
+            prompt: Some(review.brief.clone()),
+            worktree: None,
+            model: Some(review.model.clone()),
+            trust: None,
+            attachments: Vec::new(),
+            effort: None,
+            permission_mode: (review.agent == AgentKind::Claude).then(|| "default".to_string()),
+            mode_confirmed: false,
+        },
+    )
+    .await;
+    let (destination, cwd) = match started {
+        ServerMessage::StartSessionResult {
+            result: StartSessionResult::Started { session_uid, cwd },
+            ..
+        } => (session_uid, cwd),
+        ServerMessage::StartSessionResult {
+            result: StartSessionResult::Failed { detail, .. },
+            ..
+        } => {
+            return refused(format!(
+                "{name} did not start: {detail} This conversation is unchanged."
+            ))
+        }
+        _ => {
+            return refused(format!(
+                "{name} did not start, so this conversation is unchanged."
+            ))
+        }
+    };
+    finish(daemon, review, &row.agent, destination, cwd).await
+}
+
+/// The new session `destination` has been started with the brief: once its first turn has answered it, carry the
+/// conversation over; otherwise leave the old session as it was.
+async fn finish(
+    daemon: &Arc<Daemon>,
+    review: &Review,
+    from: &AgentKind,
+    destination: String,
+    cwd: Option<String>,
+) -> HandoffResult {
+    let name = review.agent.display_name();
+    match answered(daemon, &destination).await {
+        Some(true) => {
+            link(daemon, review, from, &destination).await;
+            let _ = daemon.stop_run_under_control(&review.source).await;
+            HandoffResult::Started {
+                session_uid: destination,
+                cwd,
+            }
+        }
+        Some(false) => refused(format!(
+            "{name} did not take the summary, and nothing was sent again. This conversation is unchanged."
+        )),
+        None => HandoffResult::Uncertain {
+            session_uid: destination,
+            detail: format!(
+                "{name} has not answered the summary yet, so it may or may not have it. Nothing was sent again, and this conversation is unchanged."
+            ),
+        },
+    }
+}
+
+/// Whether the session `uid`'s first turn, on the brief, ended with no error: `Some(true)`; with one, or the session
+/// never came up: `Some(false)`; `None`, not within [`ANSWER_WITHIN`].
+async fn answered(daemon: &Arc<Daemon>, uid: &str) -> Option<bool> {
+    let deadline = Instant::now() + ANSWER_WITHIN;
+    loop {
+        if let Ok(Some(clean)) = daemon.db.first_turn_clean(uid.to_string()).await {
+            return Some(clean);
+        }
+        if let Ok(Some(row)) = daemon.db.get_session(uid.to_string()).await {
+            if matches!(
+                row.lifecycle,
+                protocol::event::Lifecycle::Failed | protocol::event::Lifecycle::Exited
+            ) {
+                return Some(false);
+            }
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// File each session's notice of the other: "Continued in X" in the old one, "Continued from Y" in the new one.
+async fn link(daemon: &Arc<Daemon>, review: &Review, from: &AgentKind, destination: &str) {
+    let notices = [
+        (
+            review.source.as_str(),
+            destination,
+            "to",
+            format!("Continued in {}", review.agent.display_name()),
+            review.agent.as_str(),
+        ),
+        (
+            destination,
+            review.source.as_str(),
+            "from",
+            format!("Continued from {}", from.display_name()),
+            from.as_str(),
+        ),
+    ];
+    for (uid, other, direction, message, other_agent) in notices {
+        let event = PendingEvent::new(
+            &SessionKey::new(uid, uid),
+            EventKind::Notification,
+            serde_json::json!({
+                "message": message,
+                "notification_type": protocol::event::notice::PROVIDER_HANDOFF,
+                "direction": direction,
+                "session_uid": other,
+                "agent": other_agent,
+            }),
+            Source::Daemon,
+        )
+        .with_source_event_id(format!("handoff:{}:{direction}", review.token));
+        if let Err(err) = daemon.ingest(event).await {
+            crate::log_error!("{uid}: could not file its handoff notice: {err:#}");
+        }
+    }
+}
+
+/// What a message of a conversation says: its own text, never a thinking block, a tool call or a tool result. A
+/// message with none, or one that is a local command's output, has no text.
+fn message_text(payload: &Value) -> Option<String> {
+    let text = match payload["text"].as_str() {
+        Some(text) => text.to_string(),
+        None => match &payload["message"]["content"] {
+            Value::String(text) => text.clone(),
+            Value::Array(blocks) => blocks
+                .iter()
+                .filter(|block| block["type"] == "text")
+                .filter_map(|block| block["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => return None,
+        },
+    };
+    let text = text.trim();
+    (!text.is_empty() && !text.starts_with("<local-command")).then(|| text.to_string())
+}
+
+/// Text that looks like a credential, which a brief never carries: a private key, a token of a known service, a
+/// bearer or basic credential, or a name such as `password` or `api_key` given a value. A conservative test; a
+/// message it takes for a secret is replaced by [`WITHHELD`].
+fn sensitive(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    const MARKS: [&str; 18] = [
+        "-----begin",
+        "private key",
+        "ghp_",
+        "gho_",
+        "ghs_",
+        "ghu_",
+        "ghr_",
+        "github_pat_",
+        "glpat-",
+        "xoxb-",
+        "xoxp-",
+        "xapp-",
+        "sk_live_",
+        "sk_test_",
+        "authorization:",
+        "bearer ",
+        "set-cookie:",
+        "data:image",
+    ];
+    if MARKS.iter().any(|mark| lower.contains(mark))
+        || ["AKIA", "ASIA", "AIza"]
+            .iter()
+            .any(|prefix| text.contains(prefix))
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .any(|word| word.starts_with("sk-") && word.len() > 6)
+    {
+        return true;
+    }
+    const NAMES: [&str; 9] = [
+        "password",
+        "passwd",
+        "passphrase",
+        "secret",
+        "token",
+        "api_key",
+        "apikey",
+        "access_key",
+        "private_key",
+    ];
+    NAMES.iter().any(|name| {
+        lower.match_indices(name).any(|(at, _)| {
+            lower[at + name.len()..]
+                .trim_start_matches(['"', '\'', ' '])
+                .starts_with(['=', ':'])
+        })
+    })
+}
+
+/// One message as a brief's line: who said it, then its text, each later line of the text indented.
+fn line(who: &str, text: &str) -> String {
+    let mut line = String::with_capacity(who.len() + text.len() + 2);
+    line.push_str(who);
+    line.push_str(": ");
+    for (n, part) in text.lines().enumerate() {
+        if n > 0 {
+            line.push_str("\n  ");
+        }
+        line.push_str(part);
+    }
+    line
+}
+
+/// `text` cut to `limit` bytes at a character boundary, with [`SHORTENED`] when it was cut.
+fn shortened(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_string();
+    }
+    let mut end = limit;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{SHORTENED}", &text[..end])
+}
+
+/// The lines of an earlier brief carried in `text`: its messages, as they were filed, none of its frame.
+fn carried(text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for part in text.lines().skip(1) {
+        if part.starts_with("User: ") || part.starts_with("Assistant: ") {
+            lines.push(part.to_string());
+        } else if part.starts_with("  ") {
+            if let Some(last) = lines.last_mut() {
+                last.push('\n');
+                last.push_str(part);
+            }
+        }
+    }
+    lines
+}
+
+/// The brief for a conversation's `messages` (kind and payload, oldest first), and whether older ones did not fit:
+/// `None` when there is nothing to say. Its frame names the agent the conversation was with. The newest messages are
+/// kept within [`BRIEF_BYTES`], each shortened to [`MESSAGE_BYTES`]; a message that is itself an earlier brief gives
+/// its messages whole, so what an earlier conversation held travels on through a chain of switches for as long as
+/// the newest fit.
+fn build(source: &str, messages: &[(String, Value)]) -> Option<(String, bool)> {
+    let mut lines: Vec<String> = Vec::new();
+    for (kind, payload) in messages {
+        let Some(text) = message_text(payload) else {
+            continue;
+        };
+        let user = kind == "user_message";
+        if user && text.starts_with(HEADER) {
+            lines.extend(carried(&text));
+            continue;
+        }
+        let who = if user { "User" } else { "Assistant" };
+        if sensitive(&text) {
+            lines.push(format!("{who}: {WITHHELD}"));
+        } else {
+            lines.push(line(who, &shortened(&text, MESSAGE_BYTES)));
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let frame = format!("{HEADER}{source}. {INTRO}\n\n{OMITTED}\n\n\n{CLOSING}");
+    let mut room = BRIEF_BYTES.saturating_sub(frame.len());
+    let mut first = lines.len();
+    while first > 0 && lines[first - 1].len() < room {
+        first -= 1;
+        room -= lines[first].len() + 1;
+    }
+    let omitted = first > 0;
+    let mut brief = format!("{HEADER}{source}. {INTRO}\n\n");
+    if omitted {
+        brief.push_str(OMITTED);
+        brief.push('\n');
+    }
+    brief.push_str(&lines[first..].join("\n"));
+    brief.push_str("\n\n");
+    brief.push_str(CLOSING);
+    Some((brief, omitted))
+}
+
+#[cfg(test)]
+mod tests;

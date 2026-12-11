@@ -790,6 +790,16 @@ impl KnownAgents {
             .map(|(_, agents)| agents.clone())
     }
 
+    /// What the last list said of `agent`: the list the apps read their pickers from.
+    pub(crate) fn latest(&self, agent: &AgentKind) -> Option<AgentAvailability> {
+        let last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        last.as_ref()?
+            .1
+            .iter()
+            .find(|listed| &listed.agent == agent)
+            .cloned()
+    }
+
     pub(crate) fn set(&self, selections: Selections, agents: Vec<AgentAvailability>) {
         *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some((selections, agents));
     }

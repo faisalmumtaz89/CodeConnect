@@ -1271,6 +1271,17 @@ own mode call after the handshake. A mode marked `confirm` in a run's menus is r
 agent's `modes` are those its newest run on this computer reported, so an agent that has not run here lists none,
 and a mode it then refuses fails the start. Absent, the agent starts as before, and a daemon below 88 ignores both
 fields.
+`>= 89` with `capabilities.provider_handoff` (a paired device on a private connection) continues a conversation with another
+agent, any of the nine as the old session and as the new one: `preview_handoff {session_id, request_id, agent, model}` is
+answered `handoff_result` `preview {token, brief, mode?, omitted}`, the brief the session's own messages make (no agent is
+asked), and `confirm_handoff {session_id, request_id, agent, model, token, brief}` starts that agent in the same folder
+with exactly that text as its first message. A token is the connection's, good for five minutes, and refused for another
+agent, model or text, or once the conversation has moved on. The session must be between turns with no card waiting. The
+old session is stopped, and each session's history gets one `provider_handoff` notice naming the other, only once the new
+session's first turn has ended with no error; a start that fails or ends in error leaves the old session as it was
+(`refused`), and one not answered within 80 s is `uncertain`. Nothing is sent twice. The mode in `preview` is the asking
+one the new session starts in; Codex, Copilot, Grok and OpenCode name none and start in their own default. Details in
+`docs/provider-handoff.md`.
 `>= 86` lets a start pick the effort the agent starts at: each of an agent's `models` (below) also carries
 `efforts`, the levels it takes in the agent's own order (Claude Code's `supportedEffortLevels`, Codex's
 `supportedReasoningEfforts`; none for an ACP agent, which lists none at a list), and Codex's own `default_effort`;

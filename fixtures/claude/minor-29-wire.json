@@ -161,6 +161,7 @@
     "machine_stats": true,
     "private_transport": true,
     "prompt_identity": true,
+    "provider_handoff": true,
     "push": false,
     "push_relay": false,
     "question_card": true,
