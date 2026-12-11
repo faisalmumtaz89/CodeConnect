@@ -300,12 +300,20 @@ extension Event {
         return payload["permissionMode"]?.stringValue
     }
 
-    /// Whether this event is an ACP agent's report of its run's mode (`acp_settings` naming one), which the daemon files as
-    /// the run's mode fact. The apps draw such a run's mode from the list, not from the events (`permissionModeChange`
-    /// is Claude's alone), so the list is asked for when one is newer than the list held.
+    /// Whether this event is an agent's report of its run's mode, which the daemon files as the run's mode fact: an ACP
+    /// agent's (`acp_settings` naming one) or a Codex run's settings (`codex_settings` naming its approval policy, sandbox
+    /// and collaboration mode). The apps draw such a run's mode from the list, not from the events
+    /// (`permissionModeChange` is Claude's alone), so the list is asked for when one is newer than the list held.
     public var reportsRunMode: Bool {
-        guard case .other(let raw) = kind, raw == "acp_settings" else { return false }
-        return payload["mode"]?.stringValue != nil
+        guard case .other(let raw) = kind else { return false }
+        switch raw {
+        case "acp_settings":
+            return payload["mode"]?.stringValue != nil
+        case "codex_settings":
+            return ["approval_policy", "sandbox", "collaboration_mode"].allSatisfy { payload[$0]?.stringValue != nil }
+        default:
+            return false
+        }
     }
 
     /// The collaboration mode a Codex run's settings report names (`plan` or `default`), the report being the one

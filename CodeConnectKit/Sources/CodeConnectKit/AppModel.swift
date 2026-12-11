@@ -2789,8 +2789,8 @@ public final class AppModel {
             // the fact already exists when the pull goes out — no race with a setting's reply. The model
             // fact is also read off session_start, which carries the current model at every turn init, not
             // a change; it is excluded so a streaming turn is not a poll storm, leaving the /model receipt
-            // (a `.userMessage`). Mode and effort never advance on session_start. An ACP agent's report of its
-            // mode (`reportsRunMode`) moves no seq here, since the list alone carries that mode, so it asks too.
+            // (a `.userMessage`). Mode and effort never advance on session_start. An ACP agent's or Codex's
+            // report of its mode (`reportsRunMode`) moves no seq here, since the list alone carries that mode, so it asks too.
             let settingFactMoved = sessionState.permissionModeSeq != modeSeqBefore
                 || event.reportsRunMode
                 || sessionState.lastConfirmedEffortSeq != effortSeqBefore

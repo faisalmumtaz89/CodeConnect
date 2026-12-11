@@ -217,6 +217,46 @@ final class ModeFollowTests: XCTestCase {
         XCTAssertEqual(asks, 0, "a report without a mode causes no fleet ask")
     }
 
+    // MARK: Mode of a Codex run (the settings reports a real Codex run on ccvm gave when it was put in Full Access)
+
+    /// A Codex run's mode is the one its settings report names: the report is filed as the run's mode fact, which only
+    /// the list carries to the apps, so a report that names a mode must ask for the list. Without that the chip kept
+    /// the old mode until the next timed refresh (measured on the combined app on ccvm: 7 to 13 s after the daemon had
+    /// the new mode, in every one of six switches).
+    private func codexReport(_ index: Int, seq: Int) throws -> Event {
+        let url = try XCTUnwrap(
+            Bundle(for: type(of: self)).url(forResource: "codex-plan-after-full-access-wire", withExtension: "json"))
+        let file = try XCTUnwrap(try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: url)).objectValue)
+        var object = try XCTUnwrap(
+            try JSONSerialization.jsonObject(
+                with: Data(try XCTUnwrap(file["codex_settings_events"]?.arrayValue?[index]).canonicalJSONString.utf8))
+                as? [String: Any])
+        object["session_uid"] = key
+        object["session_id"] = key
+        object["seq"] = seq
+        return try JSONDecoder().decode(Event.self, from: JSONSerialization.data(withJSONObject: object))
+    }
+
+    func testACodexRunsSettingsReportThatNamesAModeAsksForTheList() async throws {
+        let model = try await live(initial: try summary(liveObject()), after: try summary(liveObject()))
+        var asks = 0
+        model.connection.sendStub = { message in if case .sessions = message { asks += 1 } }
+        model.connection.injectForTesting(.event(try codexReport(1, seq: 900)))
+        await settle(model)
+        XCTAssertGreaterThan(asks, 0, "a Codex settings report that names the run's mode asks for the list")
+    }
+
+    /// A report that names no mode (the model or effort alone) is no reason to ask: no poll storm.
+    func testACodexReportWithoutAModeCausesNoFleetAsk() async throws {
+        let model = try await live(initial: try summary(liveObject()), after: try summary(liveObject()))
+        var asks = 0
+        model.connection.sendStub = { message in if case .sessions = message { asks += 1 } }
+        let json = #"{"seq":901,"session_uid":"01K1B3XQ8ZC0DE5FGH7JKMNPQR","session_id":"01K1B3XQ8ZC0DE5FGH7JKMNPQR","ts":"2026-11-15T09:00:00.000Z","kind":"codex_settings","payload":{"model":"gpt-6-luna","effort":"low"},"source":"codex"}"#
+        model.connection.injectForTesting(.event(try event(json)))
+        await settle(model)
+        XCTAssertEqual(asks, 0, "a report without a mode causes no fleet ask")
+    }
+
     // MARK: Model (receipt-shaped; merges 108/109)
 
     func testModelCheckFollowsTheDaemonSelectionBeforeTheReply() async throws {
