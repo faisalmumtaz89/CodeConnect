@@ -5,7 +5,7 @@ import XCTest
 @MainActor
 final class StartModeTests: XCTestCase {
     private let plan = MenuMode(value: "plan", label: "Plan")
-    private let bypass = MenuMode(value: "bypassPermissions", label: "Bypass permissions", confirm: true)
+    private let bypass = MenuMode(value: "bypassPermissions", label: "Full Access", confirm: true)
 
     private func decoded(_ json: String) throws -> StartAgentStatus {
         try XCTUnwrap(JSONDecoder().decode(StartAgentStatus.Wire.self, from: Data(json.utf8)).status)
@@ -14,7 +14,7 @@ final class StartModeTests: XCTestCase {
     func testAnAgentListsItsModesAsTheComputerSendsThemAndNoneBelowMinor88() throws {
         let listed = try decoded(
             #"{"agent":"claude","available":true,"modes":[{"value":"plan","label":"Plan"},"#
-                + #"{"value":"bypassPermissions","label":"Bypass permissions","confirm":true}]}"#)
+                + #"{"value":"bypassPermissions","label":"Full Access","confirm":true}]}"#)
         XCTAssertEqual(listed.modes, [plan, bypass])
         let old = try decoded(#"{"agent":"claude","available":true}"#)
         XCTAssertEqual(old.modes, [])

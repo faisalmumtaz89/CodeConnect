@@ -84,7 +84,7 @@ final class StartAskTests: XCTestCase {
             {"value":"sonnet","label":"Sonnet","efforts":["low","medium","high"],"detail":"Sonnet 5.5 · Efficient for routine tasks","resolved_model":"claude-sonnet-5-5"},\
             {"value":"haiku","label":"Haiku","efforts":["low"],"detail":"Haiku 5.5 · Fastest for quick answers","resolved_model":"claude-haiku-5-5"}],\
             "modes":[{"value":"default","label":"Ask before edits"},{"value":"acceptEdits","label":"Accept edits"},\
-            {"value":"bypassPermissions","label":"Bypass permissions","confirm":true}]}}
+            {"value":"bypassPermissions","label":"Full Access","confirm":true}]}}
             """
         return try JSONDecoder().decode(SessionSummary.self, from: Data(json.utf8))
     }
@@ -97,7 +97,7 @@ final class StartAskTests: XCTestCase {
             StartAsk.Chips(model: "Opus 5.5", modelChanged: false, effort: "High", effortChanged: false, mode: "Accept edits", modeChanged: false, danger: false))
     }
 
-    /// A changed model or mode is white; Bypass permissions is red, chosen or inherited.
+    /// A changed model or mode is white; Full Access is red, chosen or inherited.
     func testAChangedRowIsWhiteAndBypassIsRed() throws {
         var row = try ask("card_with_commit_trail").rows[0]
         row.model = "sonnet"
@@ -108,7 +108,7 @@ final class StartAskTests: XCTestCase {
         row.mode = "bypassPermissions"
         XCTAssertTrue(StartAsk.chips(row, session: try session()).danger)
         let inherited = StartAsk.chips(try ask("card_with_commit_trail").rows[0], session: try session(mode: "bypassPermissions"))
-        XCTAssertEqual(inherited.mode, "Bypass permissions")
+        XCTAssertEqual(inherited.mode, "Full Access")
         XCTAssertFalse(inherited.modeChanged)
         XCTAssertTrue(inherited.danger)
     }

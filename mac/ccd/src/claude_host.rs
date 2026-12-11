@@ -2095,13 +2095,22 @@ pub(crate) const NOT_FROM_THE_APP: &str = "This session’s settings can’t be 
 /// The permission modes an app may choose for such a run, with the names it shows, and
 /// whether the mode asks nothing and so needs the person's confirmation in the app
 /// (decisions 214 and 215): `bypassPermissions`, which every hosted claude can take, since
-/// its host starts it with the SDK's guard for it set. Not claude's other modes.
+/// its host starts it with the SDK's guard for it set. Not claude's other modes. The mode that asks
+/// nothing is named "Full Access", as it is on every agent; `bypassPermissions` is only the value claude takes.
 const MODES: [(&str, &str, bool); 4] = [
     ("default", "Ask before edits", false),
     ("acceptEdits", "Accept edits", false),
     ("plan", "Plan", false),
-    ("bypassPermissions", "Bypass permissions", true),
+    ("bypassPermissions", "Full Access", true),
 ];
+
+/// The name an app shows for Claude's mode `mode`: its menu's label.
+pub(crate) fn claude_mode_label(mode: &str) -> Option<&'static str> {
+    MODES
+        .iter()
+        .find(|(value, _, _)| *value == mode)
+        .map(|(_, label, _)| *label)
+}
 
 /// Whether the agent's mode `mode` works without asking and so needs the person's confirmation: none when the agent
 /// offers no such mode. Claude's and Codex's modes are their fixed menus; an ACP agent's are its own, which a start
@@ -2897,7 +2906,7 @@ pub(crate) const STILL_ENDING: &str =
 /// kept folder answer, lowered when the folder has since been answered not trusted; the mode
 /// the run was in when it is one an app may choose without the person's confirmation
 /// ([`relaunch_mode`]), so a run never gains
-/// permissions by starting again, and none otherwise, so a run in Bypass permissions comes
+/// permissions by starting again, and none otherwise, so a run in Full Access comes
 /// back in the person's own default (a run moved by a switch of account keeps even that, [`relaunch_mode`]); and the message as its prompt under the send's uuid. One write moves the
 /// run `exited` → `starting`, its host cleared, its cursor zeroed and that start line kept
 /// ([`crate::store::Store::begin_claude_relaunch`]), so a second message meets `starting`.
@@ -5130,7 +5139,7 @@ mod tests {
     /// **An Antigravity run's settings are agy's own** (S1): a live run's menus are its model families with their
     /// efforts and its four modes and Full Access, Auto and Full Access asking for a confirmation; its model, effort and mode are what agy's settings
     /// lines name, the model marked chosen. A change is checked against those menus: a mode of agy's reaches the
-    /// host and applies; Claude's Bypass permissions and a model agy does not offer are refused, naming Antigravity.
+    /// host and applies; Claude's Full Access and a model agy does not offer are refused, naming Antigravity.
     /// Once the run has ended its model is named by its family's name.
     #[tokio::test]
     async fn an_antigravity_runs_settings_are_agys_own() {
@@ -13163,7 +13172,7 @@ mod tests {
             ),
             (
                 Setting::Mode { mode: "bypassPermissions".into(), confirmed: false },
-                "Turning on Bypass permissions needs your confirmation in the app; nothing was changed.",
+                "Turning on Full Access needs your confirmation in the app; nothing was changed.",
             ),
             (
                 Setting::Mode { mode: "dontAsk".into(), confirmed: false },
@@ -13232,7 +13241,7 @@ mod tests {
         stop(&played.dir);
     }
 
-    /// **215 G2: Bypass permissions, confirmed in the app, reaches the host.** With the
+    /// **215 G2: Full Access, confirmed in the app, reaches the host.** With the
     /// person's confirmation the host reads `set_mode bypassPermissions`, and the app is told
     /// what claude answered: applied.
     #[tokio::test]
@@ -13266,7 +13275,7 @@ mod tests {
         stop(&played.dir);
     }
 
-    /// **215 G6: a confirmed Bypass permissions lasts as long as its process, and no start
+    /// **215 G6: a confirmed Full Access lasts as long as its process, and no start
     /// names a mode.** Across a ccd restart the host and its claude carry on as the same
     /// process: the restarted daemon reads the run's mode from the store, as claude reported
     /// it, and sends the host no `set_mode`. A start, the line ccd keeps to send again, names
@@ -13541,7 +13550,7 @@ mod tests {
                     ("default", "Ask before edits", false),
                     ("acceptEdits", "Accept edits", false),
                     ("plan", "Plan", false),
-                    ("bypassPermissions", "Bypass permissions", true),
+                    ("bypassPermissions", "Full Access", true),
                 ]
                 .map(|(value, label, confirm)| MenuMode {
                     value: value.into(),
@@ -13877,7 +13886,7 @@ mod tests {
     /// 40).** `fixtures/claude/minor-40-wire.json` is the apps' pin: the run's menu modes with
     /// `bypassPermissions` alone marked `confirm`, its `set_mode` sent bare (no `confirmed` on
     /// the wire) and refused, and sent `confirmed` and applied; and a run that starts in the
-    /// person's own Bypass permissions, its mode fact saying so from its first turn, so the
+    /// person's own Full Access, its mode fact saying so from its first turn, so the
     /// apps explain it. Gate one reads the committed file; gate two re-derives it and requires
     /// the same JSON.
     #[tokio::test]
@@ -13905,7 +13914,7 @@ mod tests {
         assert_eq!(
             committed["session_hosted_started_in_bypass"]["permission_mode"]["value"],
             "bypassPermissions",
-            "a run that starts in the person's own Bypass permissions says so from its first turn"
+            "a run that starts in the person's own Full Access says so from its first turn"
         );
         assert_eq!(
             derived_minor_40_wire().await,
@@ -13980,7 +13989,7 @@ mod tests {
             })
             .unwrap()
         };
-        // A start whose claude reports Bypass permissions at its first init, as claude does
+        // A start whose claude reports Full Access at its first init, as claude does
         // for a person whose own settings default to it: the run's mode says so from then on.
         let in_bypass = self::rig();
         let mut begun = live_run(&in_bypass).await;
@@ -15519,7 +15528,7 @@ mod tests {
         (rig, uid, host_pid)
     }
 
-    /// **215 G4 and G4b: Bypass permissions on a real claude, confirmed from the app**
+    /// **215 G4 and G4b: Full Access on a real claude, confirmed from the app**
     /// (app-qa's rig, two prompts). Printed (`G4:`, `G4b:`): the run's mode at its start, which
     /// is the person's own default since no start names a mode; prompt 1 asks for a command that
     /// writes, so a card is open, and the app's confirmed switch is sent while it is: its answer,
@@ -15626,7 +15635,7 @@ mod tests {
         );
     }
 
-    /// **215 G4's veto: a claude whose settings disable Bypass permissions refuses the switch,
+    /// **215 G4's veto: a claude whose settings disable Full Access refuses the switch,
     /// and its reason reaches the app** (app-qa's rig, one prompt). The run's folder is trusted
     /// and its own settings say `permissions.disableBypassPermissionsMode: "disable"`; after a
     /// turn that writes nothing, the app's confirmed switch is answered with claude's refusal.
@@ -17706,9 +17715,9 @@ mod tests {
     }
 
     /// **A quiet run moves with the person's next message, reading live and offering its settings throughout** (306,
-    /// decision 311 v4; gates 2 and 7): a run on A at High effort in Bypass permissions, its turn over, is due once B
+    /// decision 311 v4; gates 2 and 7): a run on A at High effort in Full Access, its turn over, is due once B
     /// is chosen; the next message stops it, its end filed typed as a switch to B, and is the prompt of its relaunch
-    /// on B, filed once, resuming claude's same session at High in Bypass permissions; live, it is no longer
+    /// on B, filed once, resuming claude's same session at High in Full Access; live, it is no longer
     /// switching and records B. Every listing across it reads live, linked and with its menus.
     #[tokio::test]
     async fn a_quiet_run_moves_with_the_next_message() {
@@ -17749,7 +17758,7 @@ mod tests {
             rig.daemon.set_setting(&uid, set_model(None, Some("high"))),
             host_answers_setting(&mut played, 4, "done", None)
         );
-        // The person had put the session in Bypass permissions (decision 308: a switch keeps it).
+        // The person had put the session in Full Access (decision 308: a switch keeps it).
         sdk(
             &mut played.write,
             5,
@@ -18351,7 +18360,7 @@ mod tests {
 
     /// **A run due to move whose claude ends by itself is an ordinary end** (306 Slice E): a run in Bypass
     /// permissions due to move, mid-turn, whose claude exits on its own: its end is "its process ended", it no longer
-    /// reads due, and its next message relaunches it in the Bypass permissions the person chose for it.
+    /// reads due, and its next message relaunches it in the Full Access the person chose for it.
     #[tokio::test]
     async fn a_due_run_whose_claude_dies_is_an_ordinary_end() {
         let _env = crate::ProcessEnvRead::take();
@@ -19882,9 +19891,9 @@ mod tests {
         }
     }
 
-    /// **A relaunch names the mode the run was in**, Bypass permissions included: a run whose claude ended on
+    /// **A relaunch names the mode the run was in**, Full Access included: a run whose claude ended on
     /// its own starts again in that mode, so a new claude does not start in the person's own default, which can be
-    /// wider or narrower, also when that default is Bypass permissions and the person had turned the run down from
+    /// wider or narrower, also when that default is Full Access and the person had turned the run down from
     /// it. A mode the apps do not offer is named to no claude. The apps then read the mode the new claude reports.
     #[tokio::test]
     async fn a_relaunch_names_the_mode_the_run_was_in() {

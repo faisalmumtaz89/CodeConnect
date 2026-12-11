@@ -1,6 +1,6 @@
 /// The words of the confirmation a run's mode asks for before it works without asking (decisions 214/215).
 ///
-/// Claude's "Bypass permissions", Codex's "Full Access" and an ACP agent's own such mode each let the agent run
+/// Full Access (Claude's `bypassPermissions`, Codex's `full-access`) and an ACP agent's own such mode each let the agent run
 /// commands or edit files without asking first; Antigravity's "Auto" lets it do so for what its own review clears.
 /// Each holds for this run until the mode is changed back. The confirmation is shown from a live run's mode list for the entry the daemon marks `confirm`, and
 /// nothing is sent until the confirm button — Escape and cancel send nothing.

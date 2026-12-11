@@ -45,7 +45,7 @@ public struct StartAsk: Sendable, Hashable {
     public let trail: Trail
 
     /// A row's model, effort and mode as its chips show them, against the session that asks: grey while they are that
-    /// session's own, white once changed; a mode that asks for confirmation (Bypass permissions, Full Access) red,
+    /// session's own, white once changed; a mode that asks for confirmation (Full Access) red,
     /// inherited or chosen.
     public struct Chips: Equatable, Sendable {
         public let model: String?

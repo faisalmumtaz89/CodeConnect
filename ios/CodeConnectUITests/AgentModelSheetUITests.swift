@@ -172,12 +172,12 @@ final class AgentModelSheetUITests: XCTestCase {
         tap(permission)
         tap(app.buttons["agent-model-mode-bypassPermissions"])
         tap(app.buttons["start.mode.confirm"])
-        XCTAssertEqual(permission.value as? String, "Bypass permissions")
+        XCTAssertEqual(permission.value as? String, "Full Access")
         tap(app.buttons["agent-model-row-claude-opus"])
         tap(app.buttons["start-place-main"])
         let summary = app.buttons["start-summary-Agent and model"]
         XCTAssertTrue(summary.waitForExistence(timeout: 10), "Ready")
-        XCTAssertTrue(summary.label.contains("Bypass permissions"), summary.label)
+        XCTAssertTrue(summary.label.contains("Full Access"), summary.label)
     }
 
     /// A mode is the agent's own: another agent's model starts in that agent's default.

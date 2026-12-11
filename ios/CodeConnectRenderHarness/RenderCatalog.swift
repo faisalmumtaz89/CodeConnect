@@ -771,7 +771,7 @@ enum RenderCatalog {
             reach: { app, driver in
                 try driver.openPaletteRow(app, fragment: "/m", row: "/model")
                 try driver.requireExists(app.buttons["agent-model-permission"], "the Permission row").tap()
-                try driver.requireExists(app.buttons["agent-model-mode-bypassPermissions"], "the Bypass permissions mode").tap()
+                try driver.requireExists(app.buttons["agent-model-mode-bypassPermissions"], "the Full Access mode").tap()
                 try driver.requireExists(app.buttons["settings.mode.confirm"], "the card's confirm")
             }),
         RenderScenario(
@@ -1028,13 +1028,13 @@ enum RenderCatalog {
             }),
         RenderScenario(
             name: "session-settings-claude-bypass",
-            purpose: "the reply box's model chip — Claude in Bypass permissions: the chip in red",
+            purpose: "the reply box's model chip — Claude in Full Access: the chip in red",
             arguments: ["-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-2"],
             reach: { app, driver in
                 try driver.require(
                     app.buttons["session.composer.settings"], "the composer settings control")
             }),
-        // **The run's usage on its settings line**: Claude in Bypass permissions with its context and two windows of
+        // **The run's usage on its settings line**: Claude in Full Access with its context and two windows of
         // its account, the fullest full.
         RenderScenario(
             name: "session-usage-bypass-100",
@@ -1174,7 +1174,7 @@ enum RenderCatalog {
         RenderScenario(
             name: "session-settings-over-a-long-reply",
             purpose:
-                "Claude in Bypass permissions under a reply scrolled back a little, so its text runs where the "
+                "Claude in Full Access under a reply scrolled back a little, so its text runs where the "
                 + "settings line stands: the line and the reply box are one block on the page's ground",
             arguments: [
                 "-CC_FIXTURE", "hostedSettings", "-CC_FIXTURE_LONG_REPLY", "YES",

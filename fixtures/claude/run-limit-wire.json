@@ -62,7 +62,7 @@
           },
           {
             "confirm": true,
-            "label": "Bypass permissions",
+            "label": "Full Access",
             "value": "bypassPermissions"
           }
         ],

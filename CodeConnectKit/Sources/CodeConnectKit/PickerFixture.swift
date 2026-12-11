@@ -280,7 +280,7 @@
         /// menus, Antigravity's from its recorded run, the other ACP agents' from `fixtures/acp`; every ACP agent's ends
         /// with Full Access, and Grok Build, which lists none of its own, begins with Ask.
         static let modesJSON: [StartAgent: String] = [
-            .claude: #"[{"value":"default","label":"Ask before edits"},{"value":"acceptEdits","label":"Accept edits"},{"value":"plan","label":"Plan"},{"value":"bypassPermissions","label":"Bypass permissions","confirm":true}]"#,
+            .claude: #"[{"value":"default","label":"Ask before edits"},{"value":"acceptEdits","label":"Accept edits"},{"value":"plan","label":"Plan"},{"value":"bypassPermissions","label":"Full Access","confirm":true}]"#,
             .codex: #"[{"value":"auto","label":"Default"},{"value":"read-only","label":"Read Only"},{"value":"plan","label":"Plan"},{"value":"full-access","label":"Full Access","confirm":true}]"#,
             .antigravity: #"[{"value":"default","label":"Default"},{"value":"accept-edits","label":"Accept edits"},{"value":"auto","label":"Auto"},{"value":"plan","label":"Plan"},{"value":"full-access","label":"Full Access","confirm":true}]"#,
             .opencode: #"[{"value":"build","label":"build"},{"value":"plan","label":"plan"},{"value":"full-access","label":"Full Access","confirm":true}]"#,

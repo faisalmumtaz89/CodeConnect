@@ -865,7 +865,7 @@ host in the run's folder resumes claude's session in the folder claude ran in, w
 message as its first words: the run's model as its menu marks it chosen, the folder answer it
 started with (lowered if the folder has since been answered not trusted), and the mode the
 run was in when it is "Ask before edits", "Accept edits" or "Plan", so such a run does not gain
-permissions by starting again (the owner's decision 253); a run in Bypass permissions, or in a
+permissions by starting again (the owner's decision 253); a run in Full Access, or in a
 mode the menu does not list (such as `dontAsk`), is given none, so the new claude starts in the
 person's own default, which can be wider than an unlisted mode; a mode that cannot be read
 refuses the message, nothing sent. The mode is the one claude last reported: a change claude
@@ -898,11 +898,11 @@ An app changes such a run's model, its effort or its permission mode with `set_m
 `set_mode` (minor 39), each answered with a `setting_result`. Each value must be one the run's
 `menus` offer (its summary's while it is live: the models of its start's answer, each with
 the efforts claude lists for it, and four modes, the agent's asking default first: "Ask
-before edits", "Accept edits", "Plan" and "Bypass permissions"), checked before anything is
-sent. Bypass permissions asks nothing,
+before edits", "Accept edits", "Plan" and "Full Access"), checked before anything is
+sent. Full Access asks nothing,
 so its menu entry is marked `confirm` (minor 40): an app sends it with `confirmed` once the
 person has confirmed it in the app, and ccd refuses it without, nothing sent ("Turning on
-Bypass permissions needs your confirmation in the app; nothing was changed."). Every hosted
+Full Access needs your confirmation in the app; nothing was changed."). Every hosted
 claude starts with the SDK's guard for that mode set (`allowDangerouslySkipPermissions`),
 which names no mode: a start takes the person's own `defaultMode`, so a person whose own
 settings default to `bypassPermissions` now gets it on a run started from the app without
@@ -911,9 +911,9 @@ set it (claude drops an escalating `defaultMode` from repo-committed settings); 
 mode fact says so from its first turn. A start the person's own settings put in a mode the
 menu does not list (such as `dontAsk`) carries that mode as its fact, which no menu row
 matches: neither app checks a mode then, the Mac's mode button reads "Mode", and the person
-can still choose a listed mode. A card already open when Bypass permissions is
+can still choose a listed mode. A card already open when Full Access is
 turned on stays open and answerable. A ccd restart keeps the mode the person confirmed for
-the same process; a relaunch of a run names the mode the run was in, Bypass permissions included, and a mode the menu does not list names none, so that claude starts in the person's own default. Each part then goes to the host as a
+the same process; a relaunch of a run names the mode the run was in, Full Access included, and a mode the menu does not list names none, so that claude starts in the person's own default. Each part then goes to the host as a
 line of its own, the model before the effort, and the host makes the SDK's own call for it
 (`setModel`, `applyFlagSettings`, `setPermissionMode`), one line at a time. The answer is
 `applied` `now`, as claude takes a model from its next request, the running turn's
@@ -943,7 +943,7 @@ since Codex names none for it; and
 four modes, the asking default first, an order that is CodeConnect's and not Codex's: "Default"
 (`auto`: approval on request, workspace-write sandbox), "Read Only", "Plan" and "Full Access"
 (`full-access`: approval never, no sandbox), marked `confirm` and refused without it as
-Bypass permissions is. Each change goes to Codex as one `thread/settings/update` on the run's
+Claude's Full Access is. Each change goes to Codex as one `thread/settings/update` on the run's
 link, answered `applied` (`now` with no turn running, `next_turn` while one runs, as Codex
 takes a change from its next request), `refused` with Codex's words when it answers with an
 error, or `indeterminate` when it does not answer within 10 s. Plan keeps the run's approval

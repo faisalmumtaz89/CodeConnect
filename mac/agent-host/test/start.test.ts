@@ -41,7 +41,7 @@ const addDirs = (argv: string[]) =>
   argv.flatMap((arg, i) => (arg === '--add-dir' ? [argv[i + 1]] : arg.startsWith('--add-dir=') ? [arg.slice('--add-dir='.length)] : []));
 const noUnexpected = (log: any[]) => expect(log.filter((event) => event.unexpected)).toStrictEqual([]);
 
-test("a trusted folder's options reach claude: no mode when none is named, the SDK's guard for Bypass permissions, the worktree, the mail server, listing sessions allowed, the echo, and the SDK's own setting sources", async () => {
+test("a trusted folder's options reach claude: no mode when none is named, the SDK's guard for Full Access, the worktree, the mail server, listing sessions allowed, the echo, and the SDK's own setting sources", async () => {
   const { start, stub } = await run(trustedStart);
   const argv = argvOf(stub());
   expect(start.options.permission_mode).toBeUndefined();

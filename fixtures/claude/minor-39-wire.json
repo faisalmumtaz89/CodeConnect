@@ -225,7 +225,7 @@
   "refused_bypass": {
     "request_id": "mode-2",
     "result": {
-      "reason": "Turning on Bypass permissions needs your confirmation in the app; nothing was changed.",
+      "reason": "Turning on Full Access needs your confirmation in the app; nothing was changed.",
       "status": "refused"
     },
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
@@ -302,7 +302,7 @@
         },
         {
           "confirm": true,
-          "label": "Bypass permissions",
+          "label": "Full Access",
           "value": "bypassPermissions"
         }
       ],
@@ -387,7 +387,7 @@
         },
         {
           "confirm": true,
-          "label": "Bypass permissions",
+          "label": "Full Access",
           "value": "bypassPermissions"
         }
       ],

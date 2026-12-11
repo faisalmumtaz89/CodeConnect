@@ -25,7 +25,7 @@ final class Minor40ConfirmTests: XCTestCase {
     func testTheMenuMarksOnlyTheConfirmMode() throws {
         let modes = try XCTUnwrap(try wire()["menus_modes"]?.decoded([MenuMode].self))
         XCTAssertEqual(modes.map(\.value), ["default", "acceptEdits", "plan", "bypassPermissions"])
-        XCTAssertEqual(modes.map(\.confirm), [false, false, false, true], "only Bypass permissions is marked")
+        XCTAssertEqual(modes.map(\.confirm), [false, false, false, true], "only Full Access is marked")
     }
 
     func testSetModeCarriesConfirmedOnlyWhenConfirmed() throws {

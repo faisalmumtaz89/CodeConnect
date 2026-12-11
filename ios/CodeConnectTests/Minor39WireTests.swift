@@ -41,7 +41,7 @@ final class Minor39WireTests: XCTestCase {
         XCTAssertEqual(menus.models.map(\.label), ["Default (recommended)", "Sonnet"])
         XCTAssertEqual(menus.models.first?.efforts, ["low", "medium", "high", "xhigh", "max"])
         XCTAssertEqual(menus.modes.map(\.value), ["default", "acceptEdits", "plan", "bypassPermissions"])
-        XCTAssertEqual(menus.modes.map(\.label), ["Ask before edits", "Accept edits", "Plan", "Bypass permissions"])
+        XCTAssertEqual(menus.modes.map(\.label), ["Ask before edits", "Accept edits", "Plan", "Full Access"])
         XCTAssertEqual(menus.selectedModel, "sonnet", "the daemon states the chosen model (minor 39)")
         XCTAssertEqual(s.effort?.value, "high")
         // After an app's change the fact is the chosen entry's id (minor 45), never claude's receipt.
@@ -67,7 +67,7 @@ final class Minor39WireTests: XCTestCase {
             ("indeterminate", "mode-3",
                 .indeterminate(reason: "Claude didn’t answer, so the change may or may not have been made.")),
             ("refused_bypass", "mode-2",
-                .refused(reason: "Turning on Bypass permissions needs your confirmation in the app; nothing was changed.")),
+                .refused(reason: "Turning on Full Access needs your confirmation in the app; nothing was changed.")),
             ("refused_partial", "model-2",
                 .refused(reason: "The model was changed; the effort was not: Invalid effort level")),
         ]

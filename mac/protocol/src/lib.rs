@@ -793,7 +793,7 @@ pub const PROTOCOL_MISMATCH: &str =
 ///
 ///     Additive:
 ///       - [`event::MenuMode`]'s `confirm` (left out when false), set on a Claude run's
-///         `bypassPermissions` ("Bypass permissions"), which its menus now list.
+///         `bypassPermissions` ("Full Access"), which its menus now list.
 ///       - [`ws::ClientMessage::SetMode`]'s `confirmed` (left out when false). A mode marked
 ///         `confirm` is refused without it, nothing sent; every other mode is as before. A
 ///         daemon below 40 lists no such mode and refuses `bypassPermissions` as not offered.

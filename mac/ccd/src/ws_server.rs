@@ -7391,7 +7391,7 @@ mod tests {
         assert_eq!(answer["request_id"], "mode-1", "{answer}");
         assert_eq!(
             answer["result"]["reason"],
-            "Turning on Bypass permissions needs your confirmation in the app; nothing was changed.",
+            "Turning on Full Access needs your confirmation in the app; nothing was changed.",
             "{answer}"
         );
     }

@@ -1928,9 +1928,14 @@ impl<'a> Started<'a> {
                     ))
                 }
                 Some(true) if !confirmed => {
+                    let named = match agent {
+                        AgentKind::Claude => crate::claude_host::claude_mode_label(mode),
+                        _ => None,
+                    }
+                    .unwrap_or(mode);
                     return Err(format!(
-                        "Starting in the {mode} mode needs your confirmation in the app; nothing was started."
-                    ))
+                        "Starting in the {named} mode needs your confirmation in the app; nothing was started."
+                    ));
                 }
                 Some(_) => {}
             }
@@ -5093,7 +5098,7 @@ mod tests {
     }
 
     /// **A start never turns on a mode that works without asking, or one the agent does not offer, on its own**:
-    /// Claude's Bypass permissions, Codex's Full Access and an ACP agent's mode outside its safe ones are refused
+    /// Claude's and Codex's Full Access and an ACP agent's mode outside its safe ones are refused
     /// without the confirmation, and a mode Claude or Codex does not list is refused with it, each naming the
     /// agent; nothing is started.
     #[test]
@@ -5117,10 +5122,12 @@ mod tests {
                 "always-approve",
             ),
         ] {
+            // Claude's mode is named as its menu names it, not by the value claude takes.
+            let named = if agent == AgentKind::Claude { "Full Access" } else { mode };
             assert_eq!(
                 refusal(&agent, mode, false),
                 format!(
-                    "Starting in the {mode} mode needs your confirmation in the app; nothing was started."
+                    "Starting in the {named} mode needs your confirmation in the app; nothing was started."
                 )
             );
         }
@@ -5166,7 +5173,7 @@ mod tests {
             result,
             failed(
                 StartFailure::LaunchFailed,
-                "Starting in the bypassPermissions mode needs your confirmation in the app; nothing was started."
+                "Starting in the Full Access mode needs your confirmation in the app; nothing was started."
                     .into()
             )
         );

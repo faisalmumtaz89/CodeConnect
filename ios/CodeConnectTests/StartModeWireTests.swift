@@ -46,7 +46,7 @@ final class StartModeWireTests: XCTestCase {
                     agent: .claude, available: true, detail: nil, models: [], signedIn: true,
                     modes: [
                         MenuMode(value: "default", label: "Ask before edits"), MenuMode(value: "plan", label: "Plan"),
-                        MenuMode(value: "bypassPermissions", label: "Bypass permissions", confirm: true),
+                        MenuMode(value: "bypassPermissions", label: "Full Access", confirm: true),
                     ])
             ])
         let project = StartProject(
@@ -67,7 +67,7 @@ final class StartModeWireTests: XCTestCase {
     }
 
     func testAModeTheListMarksConfirmIsSentConfirmed() async throws {
-        let sent = try await sentStart(MenuMode(value: "bypassPermissions", label: "Bypass permissions", confirm: true))
+        let sent = try await sentStart(MenuMode(value: "bypassPermissions", label: "Full Access", confirm: true))
         XCTAssertEqual(sent["permission_mode"] as? String, "bypassPermissions")
         XCTAssertEqual(sent["mode_confirmed"] as? Bool, true)
     }
