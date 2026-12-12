@@ -91,11 +91,11 @@ import Foundation
               ],
               "modes": [
                 {
-                  "label": "build",
+                  "label": "Build",
                   "value": "build"
                 },
                 {
-                  "label": "plan",
+                  "label": "Plan",
                   "value": "plan"
                 },
                 {
@@ -160,11 +160,11 @@ import Foundation
               ],
               "modes": [
                 {
-                  "label": "build",
+                  "label": "Build",
                   "value": "build"
                 },
                 {
-                  "label": "plan",
+                  "label": "Plan",
                   "value": "plan"
                 },
                 {
@@ -229,11 +229,11 @@ import Foundation
               ],
               "modes": [
                 {
-                  "label": "build",
+                  "label": "Build",
                   "value": "build"
                 },
                 {
-                  "label": "plan",
+                  "label": "Plan",
                   "value": "plan"
                 },
                 {
