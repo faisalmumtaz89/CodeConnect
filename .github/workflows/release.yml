@@ -127,6 +127,23 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "$tag is $sha"
 
+      # The release's page is docs/releases/<tag>.md (RELEASING.md, step 2),
+      # published as the release's body. One still holding the previous
+      # release's closing link would describe the wrong release.
+      - name: Refuse a release with no page of its own
+        env:
+          TAG: ${{ steps.pin.outputs.tag }}
+        run: |
+          page="docs/releases/$TAG.md"
+          if [ ! -f "$page" ]; then
+            echo "::error::$page does not exist; write the release's page (RELEASING.md, step 2)"
+            exit 1
+          fi
+          if ! grep -q "^\*\*Full Changelog\*\*: .*\.\.\.$TAG\$" "$page"; then
+            echo "::error::$page does not end in the Full Changelog link to $TAG"
+            exit 1
+          fi
+
       # "A tag goes on a commit every gate has passed" (RELEASING.md), held
       # here. The newest push run of ci.yml for this exact commit must have
       # finished and passed: a red, cancelled or still running one, or none,
@@ -713,6 +730,18 @@ jobs:
           VERSION: ${{ needs.pin.outputs.version }}
           PROMOTING: "false"
         run: .github/workflows/release-draft.sh
+
+      # The page is written again on every run, so a draft adopted from an
+      # earlier run holds this commit's page, not whatever it held. Publication
+      # promotes the draft unchanged, so what is written here is what is read.
+      - name: Write the release page
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+          TAG: ${{ needs.pin.outputs.tag }}
+        run: |
+          jq -Rs '{body: .}' "docs/releases/$TAG.md" |
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --input - --silent
 
       - name: Attach the assets
         env:

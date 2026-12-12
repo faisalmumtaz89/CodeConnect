@@ -42,8 +42,7 @@ case "$count" in
       exit 1
     fi
     id="$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
-      -f tag_name="$TAG" -F draft=true -F generate_release_notes=true \
-      -f name="CodeConnect $VERSION" --jq .id)"
+      -f tag_name="$TAG" -F draft=true -f name="CodeConnect $VERSION" --jq .id)"
     ;;
   1)
     if [ "$(jq -r '.[0].draft' <<<"$matches")" != "true" ] &&
