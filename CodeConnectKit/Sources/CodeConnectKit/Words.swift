@@ -203,10 +203,13 @@ public enum SessionWords {
     /// "Working" with no clock.
     public static func working(since: Date?, now: Date) -> String {
         guard let since else { return "Working" }
+        return "Working \(clock(since: since, now: now))"
+    }
+    /// How long since `since`, as a clock: "0:04", "1:12", "1:02:03".
+    static func clock(since: Date, now: Date) -> String {
         let seconds = max(0, Int(now.timeIntervalSince(since)))
         let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60)
-        let clock = h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
-        return "Working \(clock)"
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
     }
     /// What VoiceOver says of that line, once: the ticking digits are not read.
     public static let workingSpoken = "Working"

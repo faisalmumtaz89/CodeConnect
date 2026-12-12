@@ -827,10 +827,14 @@ public enum Format {
         return "\(age(now.timeIntervalSince(date))) ago"
     }
 
-    public static func duration(ms: Int) -> String {
-        if ms < 1000 { return "\(ms)ms" }
-        if ms < 60000 { return String(format: "%.1fs", Double(ms) / 1000) }
-        return "\(ms / 60000)m \((ms % 60000) / 1000)s"
+    /// How long a call took, as a call's line reads it: "0.2s", "4.2s", "1m 12s". Nil for a time that rounds to nothing:
+    /// a call of 0 ms has no time to show.
+    public static func duration(ms: Int) -> String? {
+        let tenths = (ms + 50) / 100
+        guard ms > 0, tenths > 0 else { return nil }
+        if tenths < 600 { return "\(tenths / 10).\(tenths % 10)s" }
+        let seconds = (ms + 500) / 1000
+        return "\(seconds / 60)m \(seconds % 60)s"
     }
 
     /// When something happened, out loud: "1 minute ago".

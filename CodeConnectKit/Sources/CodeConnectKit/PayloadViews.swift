@@ -596,9 +596,10 @@ public enum ToolSummary {
         switch tool {
         case "Bash", "BashOutput":
             return input.firstString("command")
-        // Antigravity's file tools name the file `Path` (its read_file, its write_file), which ccd files as it comes.
+        // Antigravity's file tools name the file `Path` (its read_file, its write_file) and OpenCode's `filePath`,
+        // which ccd files as they come.
         case "Read", "Write", "Edit", "NotebookEdit", "NotebookRead":
-            return input.firstString("file_path", "notebook_path", "Path")
+            return input.firstString("file_path", "notebook_path", "Path", "filePath")
         case "Glob", "Grep":
             let pattern = input.firstString("pattern") ?? ""
             if let path = input.firstString("path") { return "\(pattern)  in \(path)" }
@@ -634,7 +635,7 @@ public enum ToolSummary {
         // Antigravity's cards are titled by agy, so they land here: its command in `CommandLine`, its file in `Path`.
         default:
             return input.firstString(
-                "command", "CommandLine", "file_path", "path", "Path", "pattern", "url", "query", "description",
+                "command", "CommandLine", "file_path", "filePath", "path", "Path", "pattern", "url", "query", "description",
                 "summary", "title", "target")
         }
     }

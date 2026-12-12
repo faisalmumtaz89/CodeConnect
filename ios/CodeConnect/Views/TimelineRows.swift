@@ -608,8 +608,8 @@ struct ToolRow: View {
 
     private var statusView: some View {
         HStack(alignment: .firstTextBaseline, spacing: CC.space.xs) {
-            if let duration = tool.durationMS {
-                Text(Format.duration(ms: duration))
+            if let duration = tool.durationMS.flatMap(Format.duration(ms:)) {
+                Text(duration)
                     .ccType(CC.type.monoSmall)
                     .foregroundStyle(CC.text.tertiary)
             }
@@ -626,7 +626,7 @@ struct ToolRow: View {
         var parts = ["\(tool.name) tool call"]
         if let argument = tool.argument { parts.append(argument.firstLine) }
         parts.append(tool.status.label)
-        if let duration = tool.durationMS { parts.append("took \(Format.duration(ms: duration))") }
+        if let duration = tool.durationMS.flatMap(Format.duration(ms:)) { parts.append("took \(duration)") }
         return parts.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }

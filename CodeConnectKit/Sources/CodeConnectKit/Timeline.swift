@@ -26,6 +26,8 @@ public struct ToolItem: Sendable, Hashable {
     /// was never seen). A start is never guessed.
     public var startedAt: Date?
     public var endedAt: Date?
+    /// The family that sent the call; nil for an item built by hand.
+    public var source: EventSource?
 
     /// The call or its result was cut short by the computer.
     public var isCutShort: Bool { isTruncated || isOutputTruncated }
@@ -636,7 +638,8 @@ public enum TimelineBuilder {
                         isOutputTruncated: outcome?.isTruncated ?? false,
                         details: outcome?.details,
                         startedAt: event.time,
-                        endedAt: outcome?.endedAt)
+                        endedAt: outcome?.endedAt,
+                        source: event.source)
                     // One assistant turn can announce several tool uses, so the
                     // event id alone would not be unique.
                     items.append(event.item(.tool(tool), suffix: "#\(use.id)"))
@@ -670,7 +673,8 @@ public enum TimelineBuilder {
                                 isOutputTruncated: outcome?.isTruncated ?? false,
                                 details: outcome?.details,
                                 startedAt: event.time,
-                                endedAt: outcome?.endedAt))))
+                                endedAt: outcome?.endedAt,
+                                source: event.source))))
 
             case .toolResult:
                 // Folded into its call above, the hook's or the transcript's,
@@ -700,7 +704,8 @@ public enum TimelineBuilder {
                                 callSeen: false,
                                 isOutputTruncated: outcome?.isTruncated ?? false,
                                 details: outcome?.details,
-                                endedAt: outcome?.endedAt))))
+                                endedAt: outcome?.endedAt,
+                                source: event.source))))
 
             case .other("codex_mcpToolCall"):
                 // A Codex MCP call (msg_read/msg_send) is call+result in one event, filed as
@@ -721,7 +726,8 @@ public enum TimelineBuilder {
                                 output: call.output,
                                 isTruncated: event.isTruncated,
                                 category: .mcp,
-                                isOutputTruncated: event.isTruncated))))
+                                isOutputTruncated: event.isTruncated,
+                                source: event.source))))
 
             case .other("codex_plan"):
                 // Codex's plan, filed as Other by ccd, is the turn's reply in Plan mode: drawn as the agent's

@@ -371,13 +371,7 @@ private struct ToolLine: View {
             .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
-    private var duration: String? {
-        guard let ms = tool.durationMS else { return nil }
-        if ms > 0 && ms < 100 { return "\(ms)ms" }
-        if ms >= 60_000 { return Format.duration(ms: ms) }
-        let seconds = Double(ms) / 1000
-        return seconds.formatted(.number.precision(.fractionLength(0...1))) + "s"
-    }
+    private var duration: String? { tool.durationMS.flatMap(Format.duration(ms:)) }
 
     private func line(opens: Bool) -> some View {
         HStack(spacing: Theme.size(7)) {
