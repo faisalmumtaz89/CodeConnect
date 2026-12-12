@@ -2,7 +2,8 @@ import CodeConnectKit
 import SwiftUI
 
 /// A run's conversation as a reading column, oldest at the top, opened at the newest: your words, the agent's prose
-/// and code, each tool call folded to one line with its output under it, a decision where it was made, and the run's
+/// and code, each run of tool calls folded into its sentence with one line per call under it once opened, a lone call
+/// as its line with its output under it, a decision where it was made, and the run's
 /// notices, less a "Turn complete" that something on screen already ends (`TimelineBuilder.drawn`, as the iPhone draws
 /// them), and less a `sessions_start` call, which its ask stands in for; a request still waiting on you keeps its place
 /// as one line and is read and answered at the pane's foot. A table the
@@ -215,7 +216,7 @@ struct ConversationRow: View {
         case .agentMessage(let text, let isInterrupted):
             Prose(text: text, isInterrupted: isInterrupted)
         case .tool(let tool):
-            ToolLine(tool: tool, id: item.id)
+            CallLine(tool: tool, id: item.id)
         case .approval(let approval):
             RequestBlock(approval: approval, model: model)
         case .notice(let notice):
@@ -303,114 +304,6 @@ private struct Prompt: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.raised, in: shape)
             .overlay(shape.strokeBorder(Theme.hairline, lineWidth: Theme.promptStroke))
-    }
-}
-
-/// A tool call folded to one line: how it ended, its name, what it was given and how long it took. One with what it was
-/// sent or what came back opens to show them, in that order, as the iPhone does.
-private struct ToolLine: View {
-    let tool: ToolItem
-    let id: String
-    @State private var ownOpen = false
-    @Environment(RowOpenings.self) private var openings: RowOpenings?
-    @Environment(\.conversationTail) private var tail
-
-    private var open: Bool { openings?.tool ?? ownOpen }
-
-    /// What it was sent, what came back, or that the computer cut it short: something to open.
-    private var opens: Bool { tool.input?.isNull == false || tool.output?.isEmpty == false || tool.isCutShort }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Theme.size(8)) {
-            if opens {
-                Button { toggle() } label: { line(opens: true) }
-                    // The row spans the column: its fill ends on both of its edges.
-                    .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: "session.tool.\(id)"))
-                    .accessibilityLabel(spoken)
-                    .accessibilityIdentifier("session.tool.\(id)")
-                    .accessibilityValue(open ? "open" : "closed")
-                if open {
-                    if let input = tool.input, !input.isNull { CodeBlock(text: input.prettyJSONString) }
-                    if let output = tool.output, !output.isEmpty { CodeBlock(text: output) }
-                    // Kit marks the call or its result cut whole by the computer (`isCutShort`).
-                    if tool.isCutShort {
-                        Text(SessionWords.cutShort)
-                            .font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
-                    }
-                }
-            } else {
-                // One element either way, found by the same id; its name starts with how the call stands.
-                line(opens: false)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(spoken)
-                    .accessibilityIdentifier("session.tool.\(id)")
-            }
-        }
-    }
-
-    /// Opening the row is choosing to read it: the follow hears first, before the row grows.
-    private func toggle() {
-        if !open { tail?.leave() }
-        if let openings { openings.tool.toggle() } else { ownOpen.toggle() }
-    }
-
-    /// Codex supplies the parsed action beside the shell command. Keep a compound command whole.
-    private var action: (name: String, argument: String?) {
-        if tool.name == "command", tool.category == .read,
-            let actions = tool.input?["command_actions"]?.arrayValue, actions.count == 1,
-            let path = actions[0]["path"]?.stringValue, !path.isEmpty
-        {
-            return ("Read", path.displaySafe)
-        }
-        return (tool.name, tool.argument)
-    }
-
-    /// How the call reads aloud: how it stands, the tool, what it was given and how long it took.
-    private var spoken: String {
-        [tool.status.label, action.name, action.argument ?? "", duration ?? ""]
-            .filter { !$0.isEmpty }.joined(separator: ", ")
-    }
-
-    private var duration: String? { tool.durationMS.flatMap(Format.duration(ms:)) }
-
-    private func line(opens: Bool) -> some View {
-        HStack(spacing: Theme.size(7)) {
-            Image(systemName: Self.symbol(tool.status))
-                .font(.system(size: Theme.size(11)))
-                .foregroundStyle(tool.status == .failed ? Theme.red : Theme.text3)
-                .frame(width: Theme.size(14))
-                // Hidden: a checkmark symbol in a button's label marks the button selected; the name carries the word.
-                .accessibilityHidden(true)
-            // A long name keeps its end, the tool, in view.
-            Text(action.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text2).fadingLine(start: true)
-            if let argument = action.argument, !argument.isEmpty {
-                // A command reads from its start; any other argument, a path most often, keeps its end in view.
-                Fading(start: !isCommandTool(action.name)) {
-                    Text(argument.oneLine).font(Theme.mono(11.5)).foregroundStyle(Theme.text3)
-                }
-            }
-            if let duration {
-                Text(duration).font(Theme.mono(11)).foregroundStyle(Theme.text3)
-            }
-            if opens {
-                Image(systemName: open ? "chevron.down" : "chevron.right")
-                    .font(.system(size: Theme.size(8.5), weight: .semibold))
-                    .foregroundStyle(Theme.text3)
-                    .accessibilityHidden(true)
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    static func symbol(_ status: ToolStatus) -> String {
-        switch status {
-        case .running: "circle.dotted"
-        case .succeeded: "checkmark.circle"
-        case .failed: "xmark.circle"
-        case .interrupted: "stop.circle"
-        case .denied: "hand.raised"
-        case .unresolved: "questionmark.circle"
-        }
     }
 }
 

@@ -1677,11 +1677,13 @@ struct RowMark: View {
 }
 
 /// A running session's title: a soft band of the brightest ink, white at its middle in a dark theme, about a third of
-/// the title wide, sweeps across the title from left to right every 2.4 s, easing in and out. With Reduce Motion, or
-/// `on` false, the title stands still: in the brightest ink while running, else in `base`; while the list is out of
-/// sight (`agentsShown`), it stands still too, so no animation runs unseen.
+/// the title wide, sweeps across the title from left to right every `period` (2.4 s), easing in and out, or `linear`.
+/// With Reduce Motion, or `on` false, the title stands still: in the brightest ink while running, else in `base`; while
+/// the list is out of sight (`agentsShown`), it stands still too, so no animation runs unseen.
 struct Shimmer<Label: View>: View {
     let on: Bool
+    var period = 2.4
+    var linear = false
     @ViewBuilder let label: () -> Label
     let base: () -> Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1695,7 +1697,7 @@ struct Shimmer<Label: View>: View {
                     SweepBand(
                         // The board's stops: the title's own ink at both ends, so the band fades into it.
                         colors: [base(), Theme.text, Theme.palette.isDark ? .white : Theme.text, Theme.text, base()],
-                        still: Self.drawnStill
+                        period: period, linear: linear, still: Self.drawnStill
                     )
                     .mask { label() }
                     .allowsHitTesting(false)
@@ -1717,21 +1719,25 @@ struct Shimmer<Label: View>: View {
 }
 
 /// A running title's band, drawn and moved by Core Animation: its sweep runs in the render server, so the row is never
-/// redrawn for it. 44% of the title wide, from just off its leading edge to just past its trailing one every 2.4 s,
-/// easing in and out; `still`, it stands where the board draws it, mid-sweep.
+/// redrawn for it. 44% of the title wide, from just off its leading edge to just past its trailing one every `period`,
+/// easing in and out, or `linear`; `still`, it stands where the board draws it, mid-sweep.
 private struct SweepBand: NSViewRepresentable {
     let colors: [Color]
+    let period: Double
+    let linear: Bool
     let still: Bool
 
     func makeNSView(context: Context) -> SweepView { SweepView() }
 
     func updateNSView(_ view: SweepView, context: Context) {
-        view.set(colors: colors.map { NSColor($0).cgColor }, still: still)
+        view.set(colors: colors.map { NSColor($0).cgColor }, period: period, linear: linear, still: still)
     }
 
     final class SweepView: NSView {
         private let band = CAGradientLayer()
         private var still = false
+        private var period = 2.4
+        private var linear = false
         /// The width the running sweep was set for; a new width sets it again.
         private var swept: CGFloat = 0
 
@@ -1748,10 +1754,12 @@ private struct SweepBand: NSViewRepresentable {
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-        func set(colors: [CGColor], still: Bool) {
+        func set(colors: [CGColor], period: Double, linear: Bool, still: Bool) {
             band.colors = colors
-            guard still != self.still else { return }
+            guard still != self.still || period != self.period || linear != self.linear else { return }
             self.still = still
+            self.period = period
+            self.linear = linear
             swept = 0
             needsLayout = true
         }
@@ -1770,8 +1778,8 @@ private struct SweepBand: NSViewRepresentable {
             let sweep = CABasicAnimation(keyPath: "position.x")
             sweep.fromValue = -wide / 2
             sweep.toValue = width + wide / 2
-            sweep.duration = 2.4
-            sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            sweep.duration = period
+            sweep.timingFunction = CAMediaTimingFunction(name: linear ? .linear : .easeInEaseOut)
             sweep.repeatCount = .infinity
             band.add(sweep, forKey: "sweep")
         }

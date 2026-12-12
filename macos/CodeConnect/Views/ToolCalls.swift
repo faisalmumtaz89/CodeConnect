@@ -1,0 +1,466 @@
+import AppKit
+import CodeConnectKit
+import SwiftUI
+
+// A tool call as the Mac conversation draws it: one quiet line per call (`CallLine`), the run of calls folded into its
+// sentence (`GroupLine`) with the row that widens its list (`WindowLine`). Kit decides every word, count and state
+// (`ToolLine`, `ConversationRows`); these views only draw them.
+
+/// Whether the pointer or the keyboard is on a line, which shows its chevron; set by `LineButtonStyle` for the label.
+private extension EnvironmentValues {
+    @Entry var lineIsActive = false
+}
+
+/// The look of every line that opens: a fill while the pointer is on it, a stronger one while pressed, a 2 pt ring in
+/// the link colour while the keyboard is on it, and the pointing hand over the whole line.
+private struct LineButtonStyle: ButtonStyle {
+    var id: String
+
+    func makeBody(configuration: Configuration) -> some View {
+        Face(configuration: configuration, id: id)
+    }
+
+    private struct Face: View {
+        let configuration: Configuration
+        let id: String
+        @State private var hovering = false
+        @Environment(\.isFocused) private var isFocused
+
+        var body: some View {
+            let focused = isFocused || HoverButtonStyle.forcedState(id, "focused")
+            let lit = hovering || HoverButtonStyle.forced(id)
+            let pressed = configuration.isPressed || HoverButtonStyle.forcedState(id, "pressed")
+            let plate = RoundedRectangle(cornerRadius: Theme.size(6))
+            configuration.label
+                .environment(\.lineIsActive, lit || focused)
+                .background(pressed ? Theme.text.opacity(Theme.palette.isDark ? 0.11 : 0.10) : lit ? Theme.hover : .clear, in: plate)
+                .overlay { if focused { plate.strokeBorder(Theme.link, lineWidth: Theme.size(2)) } }
+                .contentShape(plate)
+                .onHover { hovering = $0 }
+                .pointerStyle(.link)
+        }
+    }
+}
+
+// MARK: Marks and motion
+
+/// The turning arc of a call at work: a quarter of a ring turning once each 0.9 s, drawn and moved by Core Animation so
+/// the row is never redrawn for it, and gone with the row when it leaves the screen; a still half ring under Reduce
+/// Motion.
+private struct Spinner: NSViewRepresentable {
+    var size: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeNSView(context: Context) -> SpinnerView { SpinnerView() }
+
+    func updateNSView(_ view: SpinnerView, context: Context) {
+        view.set(color: NSColor(Theme.text2), line: Theme.size(1.6), still: reduceMotion)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: SpinnerView, context: Context) -> CGSize? {
+        CGSize(width: size, height: size)
+    }
+
+    final class SpinnerView: NSView {
+        private let track = CAShapeLayer()
+        private let arc = CAShapeLayer()
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            for ring in [track, arc] {
+                ring.fillColor = nil
+                ring.lineCap = .round
+                layer?.addSublayer(ring)
+            }
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func layout() {
+            super.layout()
+            let ring = bounds.insetBy(dx: bounds.width * 0.15, dy: bounds.height * 0.15)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for layer in [track, arc] {
+                layer.frame = bounds
+                layer.path = CGPath(ellipseIn: ring.offsetBy(dx: -bounds.minX, dy: -bounds.minY), transform: nil)
+            }
+            CATransaction.commit()
+        }
+
+        func set(color: NSColor, line: CGFloat, still: Bool) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            track.strokeColor = color.withAlphaComponent(0.25).cgColor
+            arc.strokeColor = color.cgColor
+            track.lineWidth = line
+            arc.lineWidth = line
+            arc.strokeEnd = still ? 0.5 : 0.25
+            CATransaction.commit()
+            if still {
+                arc.removeAnimation(forKey: "turn")
+            } else if arc.animation(forKey: "turn") == nil {
+                let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+                turn.fromValue = 0
+                turn.toValue = -2 * Double.pi
+                turn.duration = 0.9
+                turn.repeatCount = .infinity
+                arc.add(turn, forKey: "turn")
+            }
+        }
+    }
+}
+
+/// Words of the call at work, swept by the fleet's shimmer at the board's pace: one linear pass each 1.6 s while they
+/// are on screen; with Reduce Motion they stay still, in the first text colour at weight 500. Words the line has no
+/// room for fade over their last 24 pt.
+private struct RunningWords: View {
+    let text: String
+    var font: Font
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            words
+            words.frame(maxWidth: .infinity, alignment: .leading).clipped().mask(
+                HStack(spacing: 0) {
+                    Rectangle()
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: Theme.size(24))
+                })
+        }
+    }
+
+    private var words: some View {
+        Shimmer(on: true, period: 1.6, linear: true) {
+            Text(text).font(reduceMotion ? font.weight(.medium) : font).lineLimit(1).fixedSize()
+        } base: {
+            Theme.text2
+        }
+    }
+}
+
+/// A running call's time so far, "0:04": the one view of its line that reads the clock, once a second while it is on
+/// screen, so a tick redraws these digits and nothing else. VoiceOver is told the time when the line is read, not each
+/// second.
+private struct LineTimer: View {
+    let since: Date
+    @State private var onScreen = false
+
+    var body: some View {
+        Group {
+            if onScreen {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(ToolLine.timer(since: since, now: context.date))
+                }
+            } else {
+                Text(ToolLine.timer(since: since, now: .now))
+            }
+        }
+        .font(Theme.mono(11))
+        .foregroundStyle(Theme.text3)
+        .monospacedDigit()
+        .lineLimit(1)
+        .onAppear { onScreen = true }
+        .onDisappear { onScreen = false }
+        .accessibilityHidden(true)
+    }
+}
+
+/// The fixed slot at a line's right edge, so costs and timers keep one edge whether or not a chevron shows.
+private struct ChevronSlot: View {
+    var symbol: String?
+    @Environment(\.lineIsActive) private var active
+
+    var body: some View {
+        Image(systemName: symbol ?? "chevron.right")
+            .font(.system(size: Theme.size(8.5), weight: .semibold))
+            .foregroundStyle(Theme.text3)
+            .opacity(symbol == nil || !active && !isOpen ? 0 : 1)
+            .frame(width: Theme.size(10))
+            .accessibilityHidden(true)
+    }
+
+    private var isOpen: Bool { symbol == "chevron.down" }
+}
+
+// MARK: Call line
+
+private extension ToolLine.Kind {
+    var symbol: String {
+        switch self {
+        case .read: "doc"
+        case .search: "magnifyingglass"
+        case .list: "folder"
+        case .command: "terminal"
+        case .edit: "pencil"
+        case .create: "doc.badge.plus"
+        case .webSearch: "globe"
+        case .fetch: "arrow.down.to.line"
+        case .mcp: "powerplug"
+        case .subagent: "arrow.triangle.branch"
+        case .plan: "checklist"
+        case .other: "wrench"
+        }
+    }
+}
+
+/// What stands in the line's icon slot: the kind's icon once done, a red cross, a stop mark, a no-entry mark or a dash
+/// for a call that did not simply finish, the spinner while it runs.
+private struct CallMark: View {
+    let line: ToolLine
+
+    var body: some View {
+        Group {
+            switch line.state {
+            case .running: Spinner(size: Theme.size(13))
+            case .failed: mark("xmark", color: Theme.red)
+            case .stopped: mark("square", size: 8)
+            case .denied: mark("nosign")
+            case .noResult: mark("minus")
+            case .done: mark(line.kind.symbol)
+            }
+        }
+        .frame(width: Theme.size(13), height: Theme.size(13))
+        .accessibilityHidden(true)
+    }
+
+    private func mark(_ name: String, color: Color = Theme.text3, size: CGFloat = 11) -> some View {
+        Image(systemName: name).font(.system(size: Theme.size(size), weight: .regular)).foregroundStyle(color)
+    }
+}
+
+/// A call's target as its kind draws it: a file's folder in the third colour trimmed from its front, its name in the
+/// link colour whole while the folder has room; a command or a query in the first; a web page's address in the link
+/// colour; an integration's name and its tool.
+private struct CallTarget: View {
+    let line: ToolLine
+
+    var body: some View {
+        switch line.target {
+        case .file(let folder, let name)?:
+            if !folder.isEmpty {
+                Fading(start: true) { Text(leftToRight(folder)).font(Theme.mono(11.5)).foregroundStyle(Theme.text3) }
+                    .layoutPriority(-1)
+            }
+            Fading { Text(leftToRight(name)).font(Theme.mono(11.5)).foregroundStyle(Theme.link) }
+        case .text(let text)?:
+            switch line.kind {
+            case .fetch: mono(text, Theme.link)
+            case .webSearch: mono("\u{201C}\(text)\u{201D}", Theme.text)
+            case .subagent: Fading { Text("\u{201C}\(text.oneLine)\u{201D}").font(Theme.ui(12.5)).foregroundStyle(Theme.text) }
+            default: mono(text, Theme.text)
+            }
+        case .query(let query, let folder)?:
+            mono("\u{201C}\(query)\u{201D}", Theme.text)
+            if let folder {
+                Text("in").font(Theme.ui(12.5)).foregroundStyle(Theme.text2).fixedSize()
+                Fading(start: true) { Text(folder).font(Theme.mono(11.5)).foregroundStyle(Theme.text3) }
+            }
+        case .mcp(let server, let tool)?:
+            Text(server).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fixedSize()
+            Text("\u{00B7}").foregroundStyle(Theme.text3).fixedSize()
+            mono(tool, Theme.text)
+        case nil:
+            EmptyView()
+        }
+    }
+
+    /// A path reads left to right whatever script its names are in: a right-to-left name keeps its extension after it.
+    private func leftToRight(_ path: String) -> String { "\u{2066}\(path)\u{2069}" }
+
+    private func mono(_ text: String, _ color: Color) -> some View {
+        Fading { Text(text.oneLine).font(Theme.mono(11.5)).foregroundStyle(color) }
+    }
+}
+
+/// What a line shows at its edge: the time so far while it runs, then the call's cost; a failure's word in red then its
+/// time; the other states' words with their time, as Kit reads them.
+private struct CallEdge: View {
+    let line: ToolLine
+
+    var body: some View {
+        switch line.state {
+        case .running(let since?):
+            LineTimer(since: since)
+        case .running(nil):
+            EmptyView()
+        case .failed:
+            Text(line.stateWord ?? "").font(Theme.ui(11, .semibold)).foregroundStyle(Theme.red).fixedSize()
+            if let time = line.time { measure(time) }
+        case .done where !line.allowed:
+            if line.addedWords != nil || line.removedWords != nil {
+                if let added = line.addedWords { measure(added, Theme.green) }
+                if let removed = line.removedWords { measure(removed, Theme.red) }
+            } else if let cost = line.cost {
+                measure(cost)
+            }
+        case .done, .stopped, .denied, .noResult:
+            if let edge = line.edge { Text(edge).font(Theme.ui(11)).foregroundStyle(Theme.text3).fixedSize() }
+        }
+    }
+
+    private func measure(_ text: String, _ color: Color = Theme.text3) -> some View {
+        Text(text).font(Theme.mono(11)).foregroundStyle(color).fixedSize()
+    }
+}
+
+/// One call's line, 24 pt tall: its mark, verb, target and edge, and the fixed chevron slot.
+private struct CallFace: View {
+    let line: ToolLine
+    /// Open or closed when the call has something to open; nil when it has not.
+    let open: Bool?
+
+    var body: some View {
+        HStack(spacing: Theme.size(7)) {
+            CallMark(line: line)
+            if case .running = line.state {
+                RunningWords(text: line.verb, font: Theme.ui(12.5))
+            } else {
+                Text(line.verb).font(Theme.ui(12.5)).foregroundStyle(Theme.text2).lineLimit(1).fixedSize()
+            }
+            CallTarget(line: line)
+            Spacer(minLength: Theme.size(6))
+            CallEdge(line: line)
+            ChevronSlot(symbol: open.map { $0 ? "chevron.down" : "chevron.right" })
+        }
+        .padding(.horizontal, Theme.size(8))
+        .frame(height: Theme.size(24))
+        .opacity(line.state == .denied || line.state == .noResult ? 0.75 : 1)
+    }
+}
+
+/// A tool call as one line. One with what it was sent or what came back opens, in place, to show them.
+struct CallLine: View {
+    let tool: ToolItem
+    let id: String
+    @State private var ownOpen = false
+    @Environment(RowOpenings.self) private var openings: RowOpenings?
+    @Environment(\.conversationTail) private var tail
+
+    private var open: Bool { openings?.tool ?? ownOpen }
+
+    /// What it was sent, what came back, or that the computer cut it short: something to open.
+    private var opens: Bool { tool.input?.isNull == false || tool.output?.isEmpty == false || tool.isCutShort }
+
+    var body: some View {
+        let line = ToolLine(tool)
+        VStack(alignment: .leading, spacing: Theme.size(8)) {
+            if opens {
+                Button { toggle() } label: { CallFace(line: line, open: open) }
+                    .buttonStyle(LineButtonStyle(id: "session.tool.\(id)"))
+                    .accessibilityLabel(line.spoken(now: .now))
+                    .accessibilityValue(SessionWords.disclosure(open: open))
+                    .accessibilityIdentifier("session.tool.\(id)")
+                if open {
+                    if let input = tool.input, !input.isNull { CodeBlock(text: input.prettyJSONString) }
+                    if let output = tool.output, !output.isEmpty { CodeBlock(text: output) }
+                    // Kit marks the call or its result cut whole by the computer (`isCutShort`).
+                    if tool.isCutShort {
+                        Text(SessionWords.cutShort)
+                            .font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
+                    }
+                }
+            } else {
+                CallFace(line: line, open: nil)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(line.spoken(now: .now))
+                    .accessibilityIdentifier("session.tool.\(id)")
+            }
+        }
+    }
+
+    /// Opening the row is choosing to read it: the follow hears first, before the row grows.
+    private func toggle() {
+        if !open { tail?.leave() }
+        if let openings { openings.tool.toggle() } else { ownOpen.toggle() }
+    }
+}
+
+// MARK: Group line
+
+/// A run of calls as its sentence: "Read 9 files, searched 2 times, ran 3 commands, and edited 5 files", ", 1 failed" in
+/// red after it, a chevron before it that points down while the calls are listed. While the run works, the sentence is
+/// in the present tense, a spinner takes the chevron's place, its latest call is named after a dot and its time so far
+/// stands at the cost edge.
+struct GroupLine: View {
+    let group: ConversationRows.ToolRun
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: Theme.size(7)) {
+                Group {
+                    if group.isLive {
+                        Spinner(size: Theme.size(13))
+                    } else {
+                        Image(systemName: group.isOpen ? "chevron.down" : "chevron.right")
+                            .font(.system(size: Theme.size(9), weight: .semibold))
+                            .foregroundStyle(Theme.text3)
+                    }
+                }
+                .frame(width: Theme.size(13))
+                .accessibilityHidden(true)
+                Fading { sentence }
+                if group.isLive, let latest = group.tools.last.map(ToolLine.init), let name = latest.named {
+                    Text("\u{00B7}").font(Theme.ui(12.5)).foregroundStyle(Theme.text3).fixedSize()
+                    RunningWords(text: name.oneLine, font: Theme.mono(11.5))
+                }
+                Spacer(minLength: Theme.size(6))
+                if group.isLive, let since = group.since { LineTimer(since: since) }
+                Color.clear.frame(width: Theme.size(10), height: 1)
+            }
+            .padding(.horizontal, Theme.size(8))
+            .frame(height: Theme.size(24))
+        }
+        .buttonStyle(LineButtonStyle(id: "session.group.\(group.place)"))
+        .accessibilityLabel(group.spoken)
+        .accessibilityValue(SessionWords.disclosure(open: group.isOpen))
+        .accessibilityIdentifier("session.group.\(group.place)")
+    }
+
+    private var sentence: Text {
+        let words = Text(group.words).font(Theme.ui(12.5)).foregroundColor(Theme.text2)
+        guard let failed = group.failedWords else { return words }
+        return words + Text(", \(failed)").font(Theme.ui(12.5, .medium)).foregroundColor(Theme.red)
+    }
+}
+
+/// The row of an open run that lists more calls than its window: "Show all 19 calls", then "Show fewer" in the same
+/// place.
+struct WindowLine: View {
+    let window: ConversationRows.Window
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: Theme.size(6)) {
+                Image(systemName: window.expands ? "chevron.up" : "chevron.down")
+                    .font(.system(size: Theme.size(9), weight: .semibold))
+                    .foregroundStyle(Theme.text3)
+                    .accessibilityHidden(true)
+                Text(window.words).font(Theme.ui(12)).foregroundStyle(Theme.text2).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Theme.size(8))
+            .frame(height: Theme.size(22))
+        }
+        .buttonStyle(LineButtonStyle(id: "session.group.\(window.place)"))
+        .accessibilityLabel(window.words)
+        .accessibilityIdentifier("session.group.\(window.place)")
+    }
+}
+
+/// The calls of an open run stand indented 20, along a 1 pt guide.
+struct GroupGuide: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.leading, Theme.size(20))
+            .overlay(alignment: .leading) {
+                Rectangle().fill(Theme.hairline).frame(width: 1).padding(.leading, Theme.size(18))
+            }
+    }
+}

@@ -1,6 +1,6 @@
 import Foundation
 
-/// The rows a conversation draws from its drawn items, with each run of tool calls folded under one row, Orca's way:
+/// The rows a conversation draws from its drawn items, with each run of tool calls folded under one row:
 /// "Read 3 files and ran 2 commands", closed until the reader opens it. Display only: the items themselves are
 /// unchanged, and every rule that reads the timeline (the fleet's status, the mail and turn filters) reads them as they
 /// were.
@@ -47,6 +47,10 @@ public enum ConversationRows {
         /// any other row, after it settle it.
         public let isLive: Bool
         public var words: String { SessionWords.run(tools, live: isLive) }
+        /// When its first call began, for the live timer; nil where no start was seen.
+        public var since: Date? { tools.first?.startedAt }
+        /// How VoiceOver reads the row: its words, and "1 failed" after them when any call failed.
+        public var spoken: String { [words, failedWords].compactMap { $0 }.joined(separator: ", ") }
         /// All its calls, those not drawn among them.
         public var calls: Int { tools.count }
         /// Calls that failed, a denied one among them (it never ran).

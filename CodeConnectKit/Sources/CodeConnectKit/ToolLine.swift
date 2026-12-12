@@ -89,12 +89,27 @@ public struct ToolLine: Sendable, Hashable {
     public let state: State
     private let measure: Measure?
     private let ms: Int?
-    /// The call ran with the person's approval. A call that failed or was stopped reads as that, never as allowed.
-    private let allowed: Bool
+    /// The call ran with the person's approval and finished well. A call that failed or was stopped reads as that, never
+    /// as allowed; its edge is words ("Allowed · 0.2s"), not a measure.
+    public let allowed: Bool
 
     /// What a settled call shows at the line's edge: "7 lines", "+4 −2", "+22", "1 call", or a command's or MCP call's
     /// time. Nil when its source is not exact.
     public var cost: String? { measure?.text }
+
+    /// The line counts of a cost made of them, drawn apart from each other: "+4" and "\u{2212}2" for an edit, "+48" for a
+    /// created file (no removed count). Nil for any other cost, and for an edge that is words.
+    public var addedWords: String? {
+        switch measure {
+        case .changed(let added, _)?, .added(let added)?: allowed ? nil : "+\(added)"
+        default: nil
+        }
+    }
+
+    public var removedWords: String? {
+        guard case .changed(_, let removed)? = measure, !allowed else { return nil }
+        return "\u{2212}\(removed)"
+    }
 
     /// How long a call that ran took: "2.3s". Nil when it was not measured, and for a call that never ran.
     public var time: String? { ms.flatMap(Format.duration(ms:)) }
@@ -166,6 +181,13 @@ public struct ToolLine: Sendable, Hashable {
         case .denied, .noResult: parts = [stateWord, lowered]
         }
         return parts.compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// What the call is named by in one line of words, where a row names its latest call: a file's name, a command or a
+    /// query as sent, "Linear · create_issue" for a tool of an integration. Nil for a call with no target.
+    public var named: String? {
+        if case .mcp(let server, let tool)? = target { return "\(server) \u{00B7} \(tool)" }
+        return spokenTarget
     }
 
     private var spokenTarget: String? {

@@ -18,20 +18,14 @@ struct ConversationActions {
             model: model, key: "session", tail: Tail(), latest: Latest(), metricsVersion: 0,
             agentsShown: true, isDark: true, increasedContrast: false)
         defer { column.detach() }
-        let calls = (1...6).map { index in
-            let path = "file-\(index)"
-            let tool = ToolItem(
-                toolUseID: "use-\(index)", name: "Read", argument: path, status: .succeeded, durationMS: 100,
-                input: .object(["file_path": .string(path)]), output: "contents", isTruncated: false, category: .read)
-            return TimelineItem(id: "call-\(index)", seq: UInt64(index), date: .now, content: .tool(tool))
-        }
-        column.show(
-            calls, drawnThrough: 6, gap: nil, working: nil, model: model, machines: Machines(holding: model),
-            folder: nil, openSession: OpenSession { _ in }, rowMenu: RowMenu(), edit: nil)
+        NSApp.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
         let table = column.scroll.documentView as! NSTableView
-        let actions = table.numberOfRows - 2 // The paging row and the tail surround the calls.
-        print("\(actions) action rows for \(calls.count) calls")
-        if actions != calls.count { exit(EXIT_FAILURE) }
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 804, height: 800), styleMask: .borderless, backing: .buffered,
+            defer: true)
+        window.contentView = column.scroll
+        column.scroll.layoutSubtreeIfNeeded()
+        try checkFolding(column: column, table: table, model: model)
 
         let earlier = MacColumnLayout.Row(place: "earlier", height: 1, isTimeline: false)
         let row = MacColumnLayout.Row(place: "read", height: 40)
@@ -48,8 +42,6 @@ struct ConversationActions {
         checkReplyWrapping()
         checkReplySpacing()
         checkMessageSpacing(model: model)
-        column.scroll.frame = CGRect(x: 0, y: 0, width: 804, height: 600)
-        column.scroll.layoutSubtreeIfNeeded()
         let messages = [
             TimelineItem(id: "prompt", seq: 7, date: .now, content: .userMessage("Hello")),
             TimelineItem(id: "reply", seq: 8, date: .now, content: .agentMessage("Hello")),
@@ -120,6 +112,94 @@ struct ConversationActions {
             exit(EXIT_FAILURE)
         }
         print("PASS: the second comment stays open when the first lands")
+    }
+
+    private static func calls(_ count: Int) -> [TimelineItem] {
+        (1...count).map { index in
+            let path = "file-\(index)"
+            let tool = ToolItem(
+                toolUseID: "use-\(index)", name: "Read", argument: path, status: .succeeded, durationMS: 100,
+                input: .object(["file_path": .string(path)]), output: "contents", isTruncated: false, category: .read)
+            return TimelineItem(id: "call-\(index)", seq: UInt64(index), date: .now, content: .tool(tool))
+        }
+    }
+
+    @MainActor private static func press(_ id: String, in table: NSTableView) {
+        guard let element = ToolCallMeasure.elements(in: table)[id] else {
+            print("No control \(id)")
+            exit(EXIT_FAILURE)
+        }
+        _ = element.perform(NSSelectorFromString("accessibilityPerformPress"))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    }
+
+    /// The rows between the paging row and the tail, and the controls they draw.
+    @MainActor private static func state(_ table: NSTableView) -> (rows: Int, ids: Set<String>) {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        // Opening a run grows the column below the reader, who scrolls down to read it.
+        if let scroll = table.enclosingScrollView {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, table.frame.height - scroll.contentView.bounds.height)))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        table.layoutSubtreeIfNeeded()
+        return (table.numberOfRows - 2, Set(ToolCallMeasure.elements(in: table).keys))
+    }
+
+    @MainActor private static func expect(_ what: String, _ ok: Bool, _ ids: Set<String> = []) {
+        print("\(ok ? "ok  " : "FAIL") \(what)")
+        if !ok, !ids.isEmpty { print(ids.sorted()) }
+        if !ok { exit(EXIT_FAILURE) }
+    }
+
+    @MainActor private static func checkFolding(column: ConversationColumn, table: NSTableView, model: AppModel) throws {
+        func show(_ items: [TimelineItem]) {
+            column.show(
+                items, drawnThrough: UInt64(items.count), gap: nil, working: nil, model: model,
+                machines: Machines(holding: model), folder: nil, openSession: OpenSession { _ in }, rowMenu: RowMenu(),
+                edit: nil)
+        }
+        let group = "session.group.fold.tool.use-1", more = "session.group.more.fold.tool.use-1"
+        show(calls(6))
+        var now = state(table)
+        expect("six consecutive Read calls draw one row (\(now.rows))", now.rows == 1 && now.ids.contains(group))
+        press(group, in: table)
+        now = state(table)
+        expect("opened, six calls list their latest five under Show all 6 calls (\(now.rows))",
+            now.rows == 7 && now.ids.contains(more) && now.ids.contains("session.tool.call-2")
+                && !now.ids.contains("session.tool.call-1"), now.ids)
+        press(group, in: table)
+        expect("closed again, one row", state(table).rows == 1)
+
+        show(calls(5))
+        press(group, in: table)
+        now = state(table)
+        expect("five calls open to all five and no Show all row (\(now.rows))",
+            now.rows == 6 && !now.ids.contains(more) && now.ids.contains("session.tool.call-1"), now.ids)
+        press(group, in: table)
+
+        show(calls(19))
+        press(group, in: table)
+        now = state(table)
+        expect("nineteen calls open to a group row, Show all 19 calls and the latest five (\(now.rows))",
+            now.rows == 7 && now.ids.contains(more) && now.ids.contains("session.tool.call-15")
+                && !now.ids.contains("session.tool.call-14"))
+        expect("the window row says Show all 19 calls", label(of: more, in: table) == "Show all 19 calls")
+        press(more, in: table)
+        now = state(table)
+        expect("Show all lists the nineteen (\(now.rows))", now.rows == 21 && now.ids.contains("session.tool.call-1"))
+        expect("the window row says Show fewer", label(of: more, in: table) == "Show fewer")
+        press(group, in: table)
+        press(group, in: table)
+        now = state(table)
+        expect("closing and opening resets to the latest five (\(now.rows))",
+            now.rows == 7 && label(of: more, in: table) == "Show all 19 calls")
+        press(group, in: table)
+        show([])
+    }
+
+    @MainActor private static func label(of id: String, in table: NSTableView) -> String? {
+        ToolCallMeasure.elements(in: table)[id].flatMap { ToolCallMeasure.attribute($0, "accessibilityLabel") as? String }
     }
 
     @MainActor private static func checkOpeningNotices() throws {

@@ -217,7 +217,9 @@ public enum SessionWords {
     /// goes back to the latest (`ConversationRows.Window`).
     public static func showAllCalls(_ count: Int) -> String { "Show all \(count) calls" }
     public static let showFewerCalls = "Show fewer"
-    /// A folded run of calls (`ConversationRows`) in Orca's words: one clause per kind of call, in the order the kinds
+    /// What VoiceOver reads of a row that opens: a folded run's row, and a call with something to show.
+    public static func disclosure(open: Bool) -> String { open ? "Open" : "Collapsed" }
+    /// A folded run of calls (`ConversationRows`) as a sentence: one clause per kind of call, in the order the kinds
     /// were first used, counted by calls; past tense once settled, present while live, in the same shape so the row
     /// changes in place. "Read 3 files", "Read 3 files and ran 2 commands", "Reading 3 files, running 2 commands, and
     /// editing 1 file". One search reads "searched once", more "searched 2 times".

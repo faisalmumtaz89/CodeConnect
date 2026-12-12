@@ -53,6 +53,20 @@ public struct MacColumnLayout: Sendable, Equatable {
         }
     }
 
+    /// What a table is told when its rows go from the places `old` to `new`: the rows after their common head and
+    /// before their common tail, removed, and the rows that stand in their place, inserted (indices in `old` and `new`).
+    /// Nil when the places are the same. A page above, a row below, a fold opening or closing and a call landing in the
+    /// middle are each one such edit.
+    public static func replacement(from old: [String], to new: [String]) -> (removed: Range<Int>, inserted: Range<Int>)? {
+        guard old != new else { return nil }
+        let shortest = min(old.count, new.count)
+        var head = 0
+        while head < shortest, old[head] == new[head] { head += 1 }
+        var tail = 0
+        while tail < shortest - head, old[old.count - 1 - tail] == new[new.count - 1 - tail] { tail += 1 }
+        return (head..<(old.count - tail), head..<(new.count - tail))
+    }
+
     /// Within this of the end, the reader has reached the end.
     public static let endSlack: CGFloat = 32
 
