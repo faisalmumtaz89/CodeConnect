@@ -96,6 +96,7 @@ final class ProviderHandoffUITests: XCTestCase {
         let line = app.buttons["session.continuation"]
         XCTAssertTrue(line.waitForExistence(timeout: 20), "the new session opens with its line")
         XCTAssertEqual(line.label, "Continued from Claude Code")
+        XCTAssertGreaterThanOrEqual(line.frame.height, 44)
         line.tap()
         let back = app.buttons["session.continuation"]
         XCTAssertTrue(back.waitForExistence(timeout: 20), "the old session, with its line")
