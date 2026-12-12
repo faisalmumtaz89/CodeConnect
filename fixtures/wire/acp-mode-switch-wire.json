@@ -84,11 +84,11 @@
       ],
       "modes": [
         {
-          "label": "build",
+          "label": "Build",
           "value": "build"
         },
         {
-          "label": "plan",
+          "label": "Plan",
           "value": "plan"
         },
         {
@@ -153,11 +153,11 @@
       ],
       "modes": [
         {
-          "label": "build",
+          "label": "Build",
           "value": "build"
         },
         {
-          "label": "plan",
+          "label": "Plan",
           "value": "plan"
         },
         {
@@ -222,11 +222,11 @@
       ],
       "modes": [
         {
-          "label": "build",
+          "label": "Build",
           "value": "build"
         },
         {
-          "label": "plan",
+          "label": "Plan",
           "value": "plan"
         },
         {

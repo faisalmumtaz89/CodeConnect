@@ -2226,8 +2226,12 @@ pub(crate) fn acp_menus(
             .chain(modes.iter().filter_map(|mode| {
                 let value = mode["value"].as_str()?.to_string();
                 let confirm = !safe_modes.contains(&value.as_str());
+                let mut label = mode["label"].as_str().unwrap_or(&value).to_string();
+                if !label.is_empty() && label.bytes().all(|b| b.is_ascii_lowercase()) {
+                    label[..1].make_ascii_uppercase();
+                }
                 Some(MenuMode {
-                    label: mode["label"].as_str().unwrap_or(&value).to_string(),
+                    label,
                     value,
                     confirm,
                 })
@@ -6548,6 +6552,35 @@ mod tests {
         let confirm = |v: &str| menus.modes.iter().find(|m| m.value == v).unwrap().confirm;
         assert!(confirm("auto"));
         assert!(!confirm("default"));
+    }
+
+    #[test]
+    fn acp_mode_labels_capitalize_lowercase_words_and_keep_provider_casing() {
+        let menu = acp_menus(
+            protocol::acp::AcpProvider::OpenCode,
+            &[],
+            &[
+                serde_json::json!({"value": "build", "label": "build"}),
+                serde_json::json!({"value": "plan", "label": "plan"}),
+                serde_json::json!({"value": "default", "label": "default"}),
+                serde_json::json!({"value": "auto-edit", "label": "Auto Edit"}),
+                serde_json::json!({"value": "yolo", "label": "YOLO"}),
+            ],
+        );
+        assert_eq!(
+            menu.modes
+                .iter()
+                .map(|m| (m.value.as_str(), m.label.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("build", "Build"),
+                ("plan", "Plan"),
+                ("default", "Default"),
+                ("auto-edit", "Auto Edit"),
+                ("yolo", "YOLO"),
+                ("full-access", "Full Access"),
+            ]
+        );
     }
 
     /// Every ACP agent's menu ends with Full Access, confirmed; an agent that lists no mode of its own begins with Ask,
