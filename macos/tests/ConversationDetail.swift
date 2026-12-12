@@ -89,6 +89,14 @@ struct ConversationDetail {
         func place(of id: String) -> CGFloat { table.rect(ofRow: row(of: id)).minY - clip.bounds.origin.y }
         func height(of id: String) -> CGFloat { table.rect(ofRow: row(of: id)).height }
         let scale = Theme.size(1)
+        /// The text views a drag can select in below the element `id`: what `.textSelection(.enabled)` puts there.
+        func selectable(in id: String) -> Int {
+            func count(_ object: NSObject) -> Int {
+                let own = String(describing: type(of: object)).contains("TextInteraction") ? 1 : 0
+                return own + (ToolCallMeasure.attribute(object, "accessibilityChildren") as? [NSObject] ?? []).reduce(0) { $0 + count($1) }
+            }
+            return element(id).map(count) ?? 0
+        }
 
         let call = "session.tool.large-edit", more = "session.tool.more.large-edit", raw = "session.tool.raw.large-edit"
         let detail = "session.tool.detail.large-edit"
@@ -104,6 +112,8 @@ struct ConversationDetail {
         let placed = place(of: call)
         press(call)
         let opened = height(of: call)
+        expect("the opened call's lines are selectable text, the call line is not (\(selectable(in: detail)) text views)",
+               selectable(in: detail) >= 40 && selectable(in: call) == 0)
         expect("opening shows the detail, Show 498 more lines and Raw input as three controls",
                attribute(call, "accessibilityValue") == "Open" && element(detail) != nil
                    && attribute(more, "accessibilityLabel") == "Show 498 more lines"
@@ -121,6 +131,7 @@ struct ConversationDetail {
                abs(place(of: call) - placed) < 0.5)
 
         press(raw)
+        expect("the raw input's lines are selectable text too (\(selectable(in: detail)) text views)", selectable(in: detail) > 0)
         expect("Raw input shows the call's input in place of its lines, with its own heading",
                element(raw) == nil && element(more) == nil && labels().contains("Raw input")
                    && height(of: call) < opened)

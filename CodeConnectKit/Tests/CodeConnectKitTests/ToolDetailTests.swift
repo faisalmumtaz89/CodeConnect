@@ -221,11 +221,11 @@ final class ToolDetailTests: XCTestCase {
         XCTAssertNil(detail.time)
     }
 
-    func testAFailedClaudeCommandCarriesItsErrorAsItsOutput() throws {
+    func testAFailedClaudeCommandShowsItsErrorWithoutItsCommand() throws {
         let tool = try claude("Bash", nth: 1)
         XCTAssertEqual(tool.status, .failed)
         let detail = ToolDetail(tool)
-        XCTAssertEqual(detail.all.first?.kind, .command)
+        XCTAssertFalse(kinds(detail.all).contains(.command), "the command is on the call's line")
         XCTAssertEqual(detail.all.last, ToolDetail.Line(kind: .plain, number: nil, text: "Keep notes.txt: the release notes live there."))
     }
 
@@ -300,13 +300,13 @@ final class ToolDetailTests: XCTestCase {
         XCTAssertEqual(raw.footer, "/work/ \u{00B7} new file")
     }
 
-    func testCodexCommandThatFailedWithNoOutputShowsItsCommandAndItsExit() throws {
+    func testCodexCommandThatFailedWithNoOutputShowsOnlyItsExit() throws {
         let tool = try resumedCommand(exit: 6)
         XCTAssertEqual(tool.status, .failed)
         XCTAssertNil(tool.output)
         XCTAssertEqual(tool.details?.exitCode, 6)
         let detail = ToolDetail(tool)
-        XCTAssertEqual(detail.all, [ToolDetail.Line(kind: .command, number: nil, text: "curl -sI https://example.org")])
+        XCTAssertTrue(detail.all.isEmpty, "no output and no command line")
         XCTAssertEqual(detail.footer, "/work/proj/ \u{00B7} exit 6")
         XCTAssertNil(detail.time, "a measured 0 ms is no time")
     }
@@ -360,7 +360,7 @@ final class ToolDetailTests: XCTestCase {
             extra: ["exit_code": 3])
         XCTAssertEqual(tool.details?.exitCode, 3)
         let detail = ToolDetail(tool)
-        XCTAssertEqual(texts(detail.all), ["cargo test", "boom"])
+        XCTAssertEqual(texts(detail.all), ["boom"])
         XCTAssertEqual(detail.footer, "/w/proj/ \u{00B7} exit 3")
     }
 

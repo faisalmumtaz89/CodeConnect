@@ -7,6 +7,8 @@ import Foundation
 /// `ToolLine` holds one, so nothing is parsed while calls are built, folded or drawn. The text is `displaySafe`, split
 /// at its own lines, and every line is cut at `maxLineLength` (the apps fade it, never wrap it).
 ///
+/// A failed command shows its error and its exit code, not its command, which is on the call's line.
+///
 /// A value whose source is not exact is left out: a call cut short has no body derived from the cut part, a result
 /// the computer sent no details for draws no line numbers, and a diff of another shape than a hunk is not read.
 public struct ToolDetail: Sendable, Hashable {
@@ -70,7 +72,7 @@ public struct ToolDetail: Sendable, Hashable {
                 lines = Self.created(tool)
                 notes.append("new file")
             case .command:
-                if !tool.isTruncated, case .text(let command)? = line.target {
+                if line.state != .failed, !tool.isTruncated, case .text(let command)? = line.target {
                     lines = Self.text(command, as: .command)
                 }
                 lines += Self.text(tool.output)

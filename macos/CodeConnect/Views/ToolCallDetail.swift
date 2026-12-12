@@ -111,6 +111,7 @@ private struct RawInput: View {
                     .frame(height: Theme.size(17)).padding(.horizontal, Theme.size(12))
             }
         }
+        .textSelection(.enabled)
         if lines.count > shown.count {
             MoreLines(words: SessionWords.showMoreLines(lines.count - shown.count), id: id) {
                 reveal()
@@ -149,6 +150,7 @@ private struct DetailLines: View {
                     .padding(.top, gap(before: index))
             }
         }
+        .textSelection(.enabled)
     }
 
     /// The space a line keeps from the one above: a command's output from its command, a heading from the block above.

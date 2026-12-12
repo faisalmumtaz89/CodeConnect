@@ -236,12 +236,12 @@ final class ToolCallBoardsTests: XCTestCase {
         XCTAssertNotNil(detail.rawInput)
     }
 
-    func testTheOpenedFailureShowsItsCommandItsErrorAndItsExit() {
+    func testTheOpenedFailureShowsItsErrorAndItsExitWithoutItsCommand() {
         let tool = ToolCallBoards.openedOthers[4]
         let detail = ToolDetail(tool)
         XCTAssertEqual(ToolLine(tool).state, .failed)
-        XCTAssertEqual(detail.all.map(\.kind), [.command, .plain, .plain, .plain])
-        XCTAssertEqual(lines(detail)[1], "FAIL  src/sidebar.test.ts")
+        XCTAssertEqual(detail.all.map(\.kind), [.plain, .plain, .plain])
+        XCTAssertEqual(lines(detail)[0], "FAIL  src/sidebar.test.ts")
         XCTAssertEqual(detail.footer, "exit 1")
     }
 
@@ -265,6 +265,6 @@ final class ToolCallBoardsTests: XCTestCase {
         XCTAssertEqual(ToolDetail(edit).all.map(\.number), [41, nil, 42, 43, 44, nil, 45, 46])
         let failure = ToolDetail(calls.first { $0.toolUseID == "n-17" }!)
         XCTAssertEqual(failure.footer, "exit 1")
-        XCTAssertEqual(failure.all.count, 3)
+        XCTAssertEqual(failure.all.count, 2)
     }
 }
