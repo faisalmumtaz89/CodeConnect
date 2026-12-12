@@ -185,7 +185,7 @@ final class ProviderHandoffUITests: XCTestCase {
     private static let runningSentence =
         "This summary includes what the running reply has said so far, and is sent when that reply ends."
 
-    /// The summary opens while the reply runs and says what it lacks; Continue is accepted and waits, with Cancel, until
+    /// The summary opens while the reply runs and says it includes the reply so far; Continue is accepted and waits, with Cancel, until
     /// the reply ends (the test's `handoff` signal), and then the new session opens.
     func testWhileTheReplyRunsContinueWaitsForItAndThenOpensTheNewSession() {
         let signals = FixtureSignals()
