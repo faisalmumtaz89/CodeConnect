@@ -16,7 +16,7 @@ final class ProviderHandoffUITests: XCTestCase {
 
     private func launch(
         _ variant: String, session: String = "fx-1", size: String = "UICTContentSizeCategoryL",
-        signals: FixtureSignals? = nil
+        signals: FixtureSignals? = nil, arguments: [String] = []
     ) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
@@ -24,6 +24,7 @@ final class ProviderHandoffUITests: XCTestCase {
             "-CC_DEEPLINK", "codeconnect://session/\(session)",
             "-UIPreferredContentSizeCategoryName", size,
         ]
+        app.launchArguments += arguments
         signals?.arm(app)
         app.launch()
         return app
@@ -252,6 +253,13 @@ final class ProviderHandoffUITests: XCTestCase {
         let next = app.buttons["session.continuation"]
         XCTAssertTrue(next.waitForExistence(timeout: 20), "the new session's line")
         XCTAssertEqual(next.label, "Continued from Claude Code")
+    }
+
+    func testTheComposerMarksPlanAlongsideFullAccess() {
+        let app = launch("short", session: "fx-2", arguments: ["-CC_PICKER_CODEX_PLAN", "YES"])
+        let chip = app.buttons["session.composer.settings"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 25))
+        XCTAssertTrue(chip.label.contains("Full Access, Plan"), chip.label)
     }
 
     func testCancelWhileReadingTheConversationReturnsToTheModels() {

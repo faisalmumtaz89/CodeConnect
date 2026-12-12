@@ -97,21 +97,22 @@ struct ReplyBoxBar<Leading: View, Trailing: View>: View {
             let warn = settings.standingMode?.confirm == true
             Button(action: onSettings) {
                 chipLabel(name, model: modelName, mono: settings.modelDisplayReported && !settings.modelDisplay.isEmpty,
-                          opens: true, warn: warn)
+                          opens: true, warn: warn, plan: settings.planMark)
             }
             .buttonStyle(.plain)
             .foregroundStyle(warn ? CC.color.danger : CC.text.secondary)
             .disabled(model.settingsHeld(key))
             .accessibilityIdentifier("session.composer.settings")
             .accessibilityLabel(
-                [modelName, effort.map { "\($0) effort" }, settings.standingMode?.label]
+                [modelName, effort.map { "\($0) effort" }, settings.standingMode?.label,
+                 settings.planMark ? RunSettingWords.planMark : nil]
                     .compactMap { $0 }.joined(separator: ", "))
         }
     }
 
     /// The mark, the name as `name` allows, and ▾ where the chip opens the sheet.
     private func chipLabel(
-        _ name: Name, model modelName: String?, mono: Bool, opens: Bool, warn: Bool, nameID: String = ""
+        _ name: Name, model modelName: String?, mono: Bool, opens: Bool, warn: Bool, plan: Bool = false, nameID: String = ""
     ) -> some View {
         HStack(spacing: 6) {
             mark(warn: warn)
@@ -131,6 +132,7 @@ struct ReplyBoxBar<Leading: View, Trailing: View>: View {
                         .frame(minWidth: 24, idealWidth: 24, maxWidth: .infinity, alignment: .leading)
                 }
             }
+            if plan { PlanMark().fixedSize() }
             if opens {
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                     .accessibilityHidden(true)

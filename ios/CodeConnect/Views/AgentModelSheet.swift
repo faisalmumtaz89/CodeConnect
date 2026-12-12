@@ -330,11 +330,7 @@ struct AgentModelSheet: View {
                 Text(shown).ccType(CC.type.callout)
                     .foregroundStyle(current?.confirm == true ? CC.color.danger : CC.text.secondary)
                 if setting.planMark {
-                    Text(RunSettingWords.planMark).ccType(CC.type.footnote)
-                        .foregroundStyle(CC.text.secondary)
-                        .padding(.horizontal, CC.space.xs)
-                        .overlay(Capsule().strokeBorder(CC.color.border, lineWidth: CC.stroke.hairline))
-                        .accessibilityHidden(true)
+                    PlanMark()
                 }
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(CC.text.tertiary)
@@ -361,5 +357,15 @@ struct AgentModelSheet: View {
             }
         }
         .accessibilityIdentifier("agent-model-level-\(level.value)")
+    }
+}
+
+struct PlanMark: View {
+    var body: some View {
+        Text(RunSettingWords.planMark).ccType(CC.type.footnote)
+            .foregroundStyle(CC.text.secondary)
+            .padding(.horizontal, CC.space.xs)
+            .overlay(Capsule().strokeBorder(CC.color.border, lineWidth: CC.stroke.hairline))
+            .accessibilityHidden(true)
     }
 }
