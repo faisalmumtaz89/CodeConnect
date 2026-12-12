@@ -41,6 +41,19 @@ final class PairingSubmissionTests: XCTestCase {
             .token(DaemonEndpoint(host: "box", port: 9000, credential: .token(token), useTLS: false)))
     }
 
+    @MainActor func testATypedEncryptedAddressWithACodeDialsEncryptedFromTheFirstAttempt() throws {
+        for address in ["wss://studio.tail1234.ts.net:8787", "https://studio.tail1234.ts.net", "wss://192.168.1.20:8787"] {
+            guard case .pairingCode(let payload) = PairingCredentialInput.submission(address: address, code: "ABCD-2345")
+            else { return XCTFail("\(address) is a pairing code submission") }
+            XCTAssertTrue(payload.endpoint.useTLS, address)
+            XCTAssertTrue(DaemonConnection.resolveTLS(for: payload.endpoint, alternate: false), address)
+        }
+        guard case .pairingCode(let plain) = PairingCredentialInput.submission(address: "studio.tail1234.ts.net", code: "ABCD-2345")
+        else { return XCTFail("a pairing code submission") }
+        XCTAssertFalse(plain.endpoint.useTLS)
+        XCTAssertFalse(PairingQRPayload(host: "studio.tail1234.ts.net", port: 8787, code: "ABCD2345").endpoint.useTLS)
+    }
+
     /// A paired computer's address is shown as its host alone, on its own screen
     /// and in Link health: the scheme and the port are how the phone dials it.
     func testAPairedAddressShowsTheHostAlone() {

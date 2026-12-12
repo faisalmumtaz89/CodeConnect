@@ -180,11 +180,14 @@ public struct PairingQRPayload: Sendable, Hashable {
     var host: String
     var port: Int
     var code: String
+    /// A typed `wss://` or `https://` address asked for TLS; a scanned QR never does.
+    var useTLS: Bool
 
-    public init(host: String, port: Int, code: String) {
+    public init(host: String, port: Int, code: String, useTLS: Bool = false) {
         self.host = host
         self.port = port
         self.code = code
+        self.useTLS = useTLS
     }
 
     static let supportedVersion = 1
@@ -318,13 +321,14 @@ public struct PairingQRPayload: Sendable, Hashable {
 
     /// The endpoint to open while exchanging the code for a device token.
     ///
-    /// Always starts on `ws://`: whether the daemon has a certificate is a fact
+    /// A scanned QR starts on `ws://`: whether the daemon has a certificate is a fact
     /// it reports in `hello_ack`, and guessing `wss://` at a daemon without one
     /// would fail the handshake with a TLS error that says nothing useful about
     /// what is wrong. An advertised certificate starts a probe. Only a successful
-    /// acknowledgement over TLS commits the upgrade.
+    /// acknowledgement over TLS commits the upgrade. A typed `wss://` address
+    /// asked for TLS, and keeps it.
     public var endpoint: DaemonEndpoint {
-        DaemonEndpoint(host: host, port: port, credential: .pairingCode(code), useTLS: false)
+        DaemonEndpoint(host: host, port: port, credential: .pairingCode(code), useTLS: useTLS)
     }
 
     /// The link a pairing QR carries, written as the daemon writes it (`protocol::pairing` `to_link`): the four
@@ -405,7 +409,7 @@ public enum PairingCredentialInput {
         // A typed code is the same one-shot exchange the QR performs; it must
         // not be stored, so it goes through the pairing path.
         if case .pairingCode(let code) = credential {
-            return .pairingCode(PairingQRPayload(host: endpoint.host, port: endpoint.port, code: code))
+            return .pairingCode(PairingQRPayload(host: endpoint.host, port: endpoint.port, code: code, useTLS: endpoint.useTLS))
         }
         return .token(endpoint)
     }
