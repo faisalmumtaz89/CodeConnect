@@ -211,7 +211,7 @@ public final class DaemonConnection {
     public var onDisconnected: (() -> Void)?
 
     /// Whether the *current* attempt is `wss://`. Reported, never assumed: the
-    /// pairing's stored preference is only a starting point.
+    /// pairing can still be probing TLS before it is required.
     public private(set) var usingTLS = false
 
     /// Why the last dial of this `start` failed, typed — the stable fact the
@@ -462,7 +462,7 @@ public final class DaemonConnection {
                 phase = .failed(reason: ConnectionError.invalidEndpoint.localizedDescription)
                 return
             }
-            let tls = resolveTLS(for: endpoint)
+            let tls = Self.resolveTLS(for: endpoint, alternate: schemeAlternate)
             guard let url = endpoint.url(useTLS: tls) else {
                 phase = .failed(reason: ConnectionError.invalidEndpoint.localizedDescription)
                 return
@@ -541,7 +541,7 @@ public final class DaemonConnection {
             // minutes; for a typed token, one that will never reach a daemon
             // that isn't at that address. No error, ever.
             //
-            // Both schemes are still tried, because the ws/wss alternation above
+            // Until TLS is required, both schemes are tried: the alternation
             // is how a TLS mismatch corrects itself and giving up before it has
             // swapped once would turn a recoverable setup into a dead end.
             if dialIsForPairing, ledger.attempts >= Self.pairingAttemptLimit {
@@ -555,8 +555,8 @@ public final class DaemonConnection {
             helloAck = nil
             reconnectCount += 1
 
-            // Two consecutive *TLS-eligible* failures on one scheme, then try
-            // the other.
+            // Until TLS is required, two consecutive scheme-eligible failures
+            // on one scheme try the other.
             //
             // A daemon that turns TLS on stops speaking `ws://` on that port
             // altogether — nothing arrives to *tell* the app to switch, because
@@ -568,7 +568,7 @@ public final class DaemonConnection {
             // scheme is not implicated — alternating on them would both narrate
             // a switch that cannot help and let a stack of stale DNS attempts
             // flip the scheme on the first real failure after DNS recovers.
-            if ledger.takeAlternation() {
+            if ledger.takeAlternation(), self.endpoint?.useTLS == false {
                 schemeAlternate.toggle()
             }
 
@@ -582,7 +582,7 @@ public final class DaemonConnection {
 
     /// How many failed attempts end a pairing exchange.
     ///
-    /// Four: enough for the `ws`/`wss` alternation to have tried both schemes
+    /// Four: enough for a pairing still probing TLS to try both schemes
     /// when the failures are scheme-eligible (DNS failures never advance the
     /// alternation — no TCP happened, so the scheme is not implicated), and
     /// short enough to finish well inside the code's five-minute life so the
@@ -601,12 +601,11 @@ public final class DaemonConnection {
     /// A `tailscale cert` certificate carries a DNS SAN, so TLS against a
     /// literal address can never validate no matter how willing both ends are.
     /// Spending attempts on it would only produce a confusing certificate
-    /// error, so an IP-literal pairing stays on `ws://` (the tailnet still
+    /// error, so an IP literal without a TLS requirement stays on `ws://` (the tailnet still
     /// carries the encryption) and Settings explains how to get the encrypted
     /// one.
-    private func resolveTLS(for endpoint: DaemonEndpoint) -> Bool {
-        if endpoint.hostIsIPLiteral { return false }
-        return schemeAlternate ? !endpoint.useTLS : endpoint.useTLS
+    static func resolveTLS(for endpoint: DaemonEndpoint, alternate: Bool) -> Bool {
+        endpoint.useTLS || (alternate && !endpoint.hostIsIPLiteral)
     }
 
     /// The retry counters, owned together because their invariant is shared:
@@ -1868,12 +1867,12 @@ public final class DaemonConnection {
             lastErrorMessage = nil
             lastErrorAt = nil
             // This scheme worked, so it is no longer "the alternate" — it is the
-            // answer. Persisting it means the next launch starts on the right
-            // one instead of paying for the ladder again.
+            // answer. A successful TLS handshake makes TLS mandatory on every
+            // later dial of this pairing, including after relaunch.
             schemeAlternate = false
-            if endpoint?.useTLS != usingTLS {
-                endpoint?.useTLS = usingTLS
-                onTransportSettled?(usingTLS)
+            if usingTLS, endpoint?.useTLS == false {
+                endpoint?.useTLS = true
+                onTransportSettled?(true)
             }
             // **A pairing code is dead the instant the daemon answers with a
             // token, so this connection stops holding one.**
@@ -1903,8 +1902,7 @@ public final class DaemonConnection {
                 lastErrorMessage =
                     "\(HostDevice.current.computer("Your computer")) can encrypt this connection; reconnecting with encryption."
                 lastErrorAt = Date()
-                endpoint?.useTLS = true
-                onTransportSettled?(true)
+                schemeAlternate = true
                 socket?.cancel(with: .goingAway, reason: nil)
             }
         case .answerResult(let requestID, let result):

@@ -459,12 +459,12 @@ public final class AppModel {
         }
         connection.onDeviceToken = { [weak self] token in self?.adopt(deviceToken: token) }
         connection.onTransportSettled = { [weak self] useTLS in
-            // A pairing's link is not yet the saved one, whose transport this
-            // would rewrite.
-            guard let self, self.pendingPairing == nil, let machineID = self.machineID else {
-                return
+            guard let self, let machineID = self.machineID else { return }
+            if self.pendingPairing != nil {
+                self.pendingPairing?.useTLS = useTLS
+            } else {
+                self.pairing.noteTransport(useTLS: useTLS, id: machineID)
             }
-            self.pairing.noteTransport(useTLS: useTLS, id: machineID)
         }
         installPushWiring()
     }

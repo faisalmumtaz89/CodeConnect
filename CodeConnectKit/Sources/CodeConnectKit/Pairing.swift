@@ -14,8 +14,7 @@ public struct DaemonEndpoint: Codable, Sendable, Hashable {
     public var host: String
     public var port: Int
     public var credential: HelloCredential
-    /// Whether to speak `wss://`. Set from `hello_ack.capabilities.tls` rather
-    /// than assumed — see `PairingStore.noteTLS`.
+    /// TLS was requested explicitly or this pairing received a hello acknowledgement over TLS.
     var useTLS: Bool
 
     public static let defaultPort = 8787
@@ -322,8 +321,8 @@ public struct PairingQRPayload: Sendable, Hashable {
     /// Always starts on `ws://`: whether the daemon has a certificate is a fact
     /// it reports in `hello_ack`, and guessing `wss://` at a daemon without one
     /// would fail the handshake with a TLS error that says nothing useful about
-    /// what is wrong. `PairingStore.noteTLS` upgrades the moment the daemon says
-    /// it can.
+    /// what is wrong. An advertised certificate starts a probe. Only a successful
+    /// acknowledgement over TLS commits the upgrade.
     public var endpoint: DaemonEndpoint {
         DaemonEndpoint(host: host, port: port, credential: .pairingCode(code), useTLS: false)
     }
@@ -566,7 +565,8 @@ public final class PairingStore {
         guard let index = machines.firstIndex(where: { $0.id == id }) else { return }
         var next = machines
         let old = next[index].endpoint
-        let moved = DaemonEndpoint(host: host, port: port, credential: old.credential, useTLS: useTLS)
+        var moved = DaemonEndpoint(host: host, port: port, credential: old.credential, useTLS: old.useTLS)
+        if useTLS, !moved.hostIsIPLiteral { moved.useTLS = true }
         guard !moved.isSameAddress(as: old) || moved.useTLS != old.useTLS else { return }
         next[index].endpoint = moved
         if persist(next) { machines = next }
@@ -600,11 +600,9 @@ public final class PairingStore {
         save(durable, id: id)
     }
 
-    /// Remember the transport that actually completed a handshake with this
-    /// machine, so the next launch starts on it instead of paying for the
-    /// fallback ladder again.
+    /// A settled TLS transport stays with the pairing until the person replaces it.
     public func noteTransport(useTLS: Bool, id: String) {
-        guard let endpoint = machine(id: id)?.endpoint, endpoint.useTLS != useTLS,
+        guard useTLS, let endpoint = machine(id: id)?.endpoint, !endpoint.useTLS,
             !endpoint.isPairingCode
         else { return }
         update(id) { $0.endpoint.useTLS = useTLS }

@@ -22,15 +22,60 @@ import XCTest
 @MainActor
 final class PairingUpgradeTests: XCTestCase {
 
-    private func helloAck(deviceToken: String?) throws -> ServerMessage {
+    private func helloAck(deviceToken: String?, tls: Bool = false) throws -> ServerMessage {
         let token = deviceToken.map { "\"device_token\":\"\($0)\"," } ?? ""
         return try JSONDecoder().decode(
             ServerMessage.self,
             from: Data(
                 """
                 {"type":"hello_ack",\(token)"protocol_version":1,"protocol_minor":6,
-                 "capabilities":{"answer_path":"hook_return","tls":false}}
+                 "capabilities":{"answer_path":"hook_return","tls":\(tls)}}
                 """.utf8))
+    }
+
+    func testTLSRequirementSurvivesReconnectAndRelaunch() throws {
+        let store = PairingStore(ephemeral: true)
+        let endpoint = DaemonEndpoint(host: "studio.invalid", port: 8787, credential: .token("fixture"), useTLS: false)
+        store.save(endpoint, id: "studio")
+        XCTAssertFalse(DaemonConnection.resolveTLS(for: endpoint, alternate: false))
+        XCTAssertTrue(DaemonConnection.resolveTLS(for: endpoint, alternate: true))
+        store.noteTransport(useTLS: true, id: "studio")
+        let data = try JSONEncoder().encode(XCTUnwrap(store.machine(id: "studio")).endpoint)
+        let saved = try JSONDecoder().decode(DaemonEndpoint.self, from: data)
+        XCTAssertTrue(DaemonConnection.resolveTLS(for: saved, alternate: true))
+        store.noteTransport(useTLS: false, id: "studio")
+        XCTAssertTrue(try XCTUnwrap(store.machine(id: "studio")).endpoint.useTLS)
+        store.readdress("studio", host: "new.invalid", port: 8787, useTLS: false)
+        XCTAssertTrue(try XCTUnwrap(store.machine(id: "studio")).endpoint.useTLS)
+        var literal = endpoint
+        literal.host = "127.0.0.1"
+        XCTAssertFalse(DaemonConnection.resolveTLS(for: literal, alternate: true))
+        literal.useTLS = true
+        XCTAssertTrue(DaemonConnection.resolveTLS(for: literal, alternate: false))
+    }
+
+    func testPairingSavesTheTransportThatAnswered() throws {
+        for qr in [true, false] {
+            let store = PairingStore(ephemeral: true)
+            let model = AppModel(machineID: "studio", pairing: store)
+            defer { model.connection.stop() }
+            if qr {
+                model.pair(withQR: PairingQRPayload(host: "studio.invalid", port: 8787, code: "ABCD2345"))
+            } else {
+                model.pair(with: DaemonEndpoint(host: "studio.invalid", port: 8787, credential: .token("fixture"), useTLS: false))
+            }
+            model.connection.onTransportSettled?(true)
+            model.connection.injectForTesting(try helloAck(deviceToken: qr ? "fixture" : nil))
+            XCTAssertTrue(try XCTUnwrap(store.machine(id: "studio")).endpoint.useTLS)
+        }
+    }
+
+    func testCertificateAnnouncementOnlyRequestsAProbe() throws {
+        let connection = DaemonConnection()
+        connection.start(endpoint: DaemonEndpoint(host: "studio.invalid", port: 8787, credential: .token("fixture"), useTLS: false))
+        defer { connection.stop() }
+        connection.onTransportSettled = { _ in XCTFail("No TLS handshake has succeeded") }
+        connection.injectForTesting(try helloAck(deviceToken: nil, tls: true))
     }
 
     func testARedeemedPairingCodeIsNoLongerHeld() throws {
