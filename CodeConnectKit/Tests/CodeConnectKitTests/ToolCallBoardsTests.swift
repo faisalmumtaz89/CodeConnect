@@ -53,9 +53,9 @@ final class ToolCallBoardsTests: XCTestCase {
         var rows = folding.fold(items, places: places, latest: 5).rows
         guard case .run(let closed) = rows[0] else { return XCTFail("one row") }
         XCTAssertEqual(rows.count, 1)
-        XCTAssertEqual(closed.words, "Read 9 files, searched 2 times, edited 5 files, and ran 3 commands")
+        XCTAssertEqual(closed.words, "Read 9 files, searched 2 times, ran 3 commands, and edited 5 files")
         XCTAssertEqual(closed.failedWords, "1 failed")
-        XCTAssertEqual(closed.spoken, "Read 9 files, searched 2 times, edited 5 files, and ran 3 commands, 1 failed")
+        XCTAssertEqual(closed.spoken, "Read 9 files, searched 2 times, ran 3 commands, and edited 5 files, 1 failed")
         folding.toggle(closed.place)
         rows = folding.fold(items, places: places, latest: 5).rows
         XCTAssertEqual(rows.count, 7)
@@ -78,7 +78,7 @@ final class ToolCallBoardsTests: XCTestCase {
         }
         XCTAssertEqual(runs.map(\.words), [
             "Read 1 file and searched once",
-            "Read 9 files, searched 2 times, edited 5 files, and ran 3 commands",
+            "Read 9 files, searched 2 times, ran 3 commands, and edited 5 files",
         ])
         let alone = rows.compactMap { row -> ToolLine? in
             if case .item(let item, _) = row, case .tool(let tool) = item.content { return ToolLine(tool) }
@@ -97,7 +97,7 @@ final class ToolCallBoardsTests: XCTestCase {
         let rows = folding.fold(items, places: TimelineItem.places(items), turnRunning: true, latest: 5).rows
         guard case .run(let run) = rows[0] else { return XCTFail("one row") }
         XCTAssertTrue(run.isLive)
-        XCTAssertEqual(run.words, "Reading 5 files, searching once, editing 1 file, and running 1 command")
+        XCTAssertEqual(run.words, "Reading 5 files, searching once, running 1 command, and editing 1 file")
         XCTAssertEqual(run.since.map { ToolLine.timer(since: $0, now: now) }, "1:12")
         guard let last = run.tools.last else { return XCTFail("calls") }
         let line = ToolLine(last)

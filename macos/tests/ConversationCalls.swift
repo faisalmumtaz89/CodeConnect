@@ -56,7 +56,7 @@ struct ConversationCalls {
         }
         settle()
         expect("the group is a control named by its sentence and failure, collapsed",
-               label(group) == "Read 9 files, searched 2 times, edited 5 files, and ran 3 commands, 1 failed"
+               label(group) == "Read 9 files, searched 2 times, ran 3 commands, and edited 5 files, 1 failed"
                    && value(group) == "Collapsed")
         press(group)
         expect("the open group says Open", value(group) == "Open")

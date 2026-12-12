@@ -12,7 +12,7 @@ public struct ToolItem: Sendable, Hashable {
     public var output: String?
     /// The call's input was cut short by the computer. A result cut short is `isOutputTruncated`.
     public var isTruncated: Bool
-    /// What kind of call it is, as Orca names it (`Category`): its run's words count calls by it (`SessionWords.run`).
+    /// What kind of call it is (`Category`): its run's words count calls by it (`SessionWords.run`).
     public var category: Category = .other
     /// False for a row built from a result alone, its call never seen (a resumed Codex history, a call on a page not
     /// loaded): it stands alone and ends a run (`ConversationRows`).
@@ -45,13 +45,13 @@ public struct ToolItem: Sendable, Hashable {
         return Int(((endedAt.timeIntervalSince(startedAt) - wait) * 1000).rounded())
     }
 
-    /// Orca's tool categories (its `native-chat-tool-icon.ts`), less its own browser.
-    public enum Category: Sendable, Hashable {
+    /// The kinds of call. The declaration order is the order a run's sentence names them (`SessionWords.run`).
+    public enum Category: Sendable, Hashable, CaseIterable {
         case read, search, list, command, edit, web, mcp, agent, plan, other
 
         /// Antigravity by the kind its agent gave the call, never by its name, which for a call of no known kind is
-        /// only its title. A Codex command by the actions Codex parsed from it (`command_actions`), as Orca reads them:
-        /// one kind for all it names, else a command. Every other call by its name, as Orca's word table reads it.
+        /// only its title. A Codex command by the actions Codex parsed from it (`command_actions`): one kind for all it
+        /// names, else a command. Every other call by its name.
         static func of(name: String, source: EventSource, acpKind: String?, input: JSONValue?) -> Category {
             if source == .acp {
                 switch acpKind {

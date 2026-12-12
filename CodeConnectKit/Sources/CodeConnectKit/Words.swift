@@ -219,18 +219,15 @@ public enum SessionWords {
     public static let showFewerCalls = "Show fewer"
     /// What VoiceOver reads of a row that opens: a folded run's row, and a call with something to show.
     public static func disclosure(open: Bool) -> String { open ? "Open" : "Collapsed" }
-    /// A folded run of calls (`ConversationRows`) as a sentence: one clause per kind of call, in the order the kinds
-    /// were first used, counted by calls; past tense once settled, present while live, in the same shape so the row
-    /// changes in place. "Read 3 files", "Read 3 files and ran 2 commands", "Reading 3 files, running 2 commands, and
-    /// editing 1 file". One search reads "searched once", more "searched 2 times".
+    /// A folded run of calls (`ConversationRows`) as a sentence: one clause per kind of call present, always in the
+    /// order of `ToolItem.Category` (read, searched, listed, ran, edited, then the rest), whichever was used first,
+    /// counted by calls; past tense once settled, present while live, in the same shape so the row changes in place.
+    /// "Read 3 files", "Read 3 files and ran 2 commands", "Reading 3 files, running 2 commands, and editing 1 file".
+    /// One search reads "searched once", more "searched 2 times".
     public static func run(_ tools: [ToolItem], live: Bool) -> String {
-        var order: [ToolItem.Category] = []
         var counts: [ToolItem.Category: Int] = [:]
-        for tool in tools {
-            if counts[tool.category] == nil { order.append(tool.category) }
-            counts[tool.category, default: 0] += 1
-        }
-        let clauses = order.enumerated().map { index, category in
+        for tool in tools { counts[tool.category, default: 0] += 1 }
+        let clauses = ToolItem.Category.allCases.filter { counts[$0] != nil }.enumerated().map { index, category in
             let clause = runClause(category, counts[category] ?? 0, live: live)
             return index == 0 ? clause : clause.prefix(1).lowercased() + clause.dropFirst()
         }

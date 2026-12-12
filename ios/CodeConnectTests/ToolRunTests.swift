@@ -2,7 +2,7 @@ import XCTest
 
 @testable import CodeConnectKit
 
-/// Runs of tool calls fold into one row, Orca's way ("Read 3 files and ran 2 commands"), on both apps
+/// Runs of tool calls fold into one row ("Read 3 files and ran 2 commands"), on both apps
 /// (`ConversationRows`, `ToolItem.category`, `SessionWords.run`).
 final class ToolRunTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
@@ -24,7 +24,7 @@ final class ToolRunTests: XCTestCase {
         }
     }
 
-    func testClaudesToolsAreKnownByNameAsOrcasWordTableReadsThem() throws {
+    func testClaudesToolsAreKnownByName() throws {
         var events: [Event] = []
         for (index, (name, input)) in [
             ("Read", #"{"file_path":"/w/a.swift"}"#), ("Grep", #"{"pattern":"TODO"}"#), ("Glob", #"{"pattern":"*.md"}"#),
@@ -82,7 +82,7 @@ final class ToolRunTests: XCTestCase {
         XCTAssertEqual(tools.map(\.category), [.read])
     }
 
-    /// Orca's rule: the actions Codex parsed name the kind when they all agree, an action of no known kind skipped.
+    /// The actions Codex parsed name the kind when they all agree, an action of no known kind skipped.
     func testACodexCommandTakesTheKindItsParsedActionsAgreeOn() throws {
         let events = [
             try event(1, "tool_call", "codex",
@@ -263,8 +263,8 @@ final class ToolRunTests: XCTestCase {
             ["tool.a", "fold.tool.b"])
     }
 
-    /// Orca's copy (`chat.toolRun`, its `native-chat-tool-run-sentence.ts`): counted by calls, kinds in first-use order,
-    /// its joiners.
+    /// Counted by calls, the kinds always in the order read, searched, listed, ran, edited, then the rest, with the
+    /// sentence's joiners.
     func testTheWords() {
         func words(_ list: [ToolItem.Category], live: Bool = false) -> String {
             SessionWords.run(list.enumerated().map { index, category in
@@ -275,8 +275,8 @@ final class ToolRunTests: XCTestCase {
         XCTAssertEqual(words([.read, .read, .read]), "Read 3 files", "calls counted, the same file or not")
         XCTAssertEqual(words([.search, .search]), "Searched 2 times")
         XCTAssertEqual(words([.search]), "Searched once")
-        XCTAssertEqual(words([.list, .read]), "Listed 1 directory and read 1 file")
-        XCTAssertEqual(words([.command, .read, .command, .edit]), "Ran 2 commands, read 1 file, and edited 1 file")
+        XCTAssertEqual(words([.list, .read]), "Read 1 file and listed 1 directory")
+        XCTAssertEqual(words([.command, .read, .command, .edit]), "Read 1 file, ran 2 commands, and edited 1 file")
         XCTAssertEqual(words([.web, .mcp, .agent]), "Searched the web 1 time, used 1 integration, and ran 1 agent")
         XCTAssertEqual(words([.plan, .plan, .other]), "Updated the plan 2 times and used 1 tool")
         XCTAssertEqual(words([.plan]), "Updated the plan")

@@ -65,18 +65,50 @@ final class ToolRunWindowTests: XCTestCase {
 
     // MARK: The sentence
 
-    func testTheBoardsSentences() {
+    func testTheBoardsSentencesSettledAndLiveWithAnEditBeforeTheFirstCommand() {
+        let edited = Array(repeating: ToolItem.Category.edit, count: 5)
+        let ran = Array(repeating: ToolItem.Category.command, count: 3)
         XCTAssertEqual(
-            words([.read, .read, .read, .read, .read, .search, .command, .edit], live: true),
+            words(Array(repeating: .read, count: 9) + [.search] + edited + [.search] + ran),
+            "Read 9 files, searched 2 times, ran 3 commands, and edited 5 files")
+        XCTAssertEqual(
+            words([.read, .read, .read, .read, .read, .search, .edit, .command], live: true),
             "Reading 5 files, searching once, running 1 command, and editing 1 file")
         XCTAssertEqual(
-            words(Array(repeating: .read, count: 9) + [.search, .search] + Array(repeating: .command, count: 3)
-                + Array(repeating: .edit, count: 5)),
-            "Read 9 files, searched 2 times, ran 3 commands, and edited 5 files")
+            words([.read, .search, .edit, .command]), "Read 1 file, searched once, ran 1 command, and edited 1 file")
+    }
+
+    func testTheKindsComeInTheBoardsOrderWhicheverWasUsedFirst() {
+        XCTAssertEqual(words([.edit, .command]), "Ran 1 command and edited 1 file")
+        XCTAssertEqual(words([.other, .plan, .agent, .mcp, .web, .edit, .command, .list, .search, .read]),
+            "Read 1 file, searched once, listed 1 directory, ran 1 command, edited 1 file, searched the web 1 time, "
+                + "used 1 integration, ran 1 agent, updated the plan, and used 1 tool")
+        XCTAssertEqual(words([.other, .plan, .agent, .mcp, .web, .edit, .command, .list, .search, .read], live: true),
+            "Reading 1 file, searching once, listing 1 directory, running 1 command, editing 1 file, "
+                + "searching the web 1 time, using 1 integration, running 1 agent, updating the plan, and using 1 tool")
+    }
+
+    func testEachKindsClauseForOneAndForMany() {
+        let ones: [(ToolItem.Category, String, String)] = [
+            (.read, "Read 1 file", "Read 2 files"),
+            (.search, "Searched once", "Searched 2 times"),
+            (.list, "Listed 1 directory", "Listed 2 directories"),
+            (.command, "Ran 1 command", "Ran 2 commands"),
+            (.edit, "Edited 1 file", "Edited 2 files"),
+            (.web, "Searched the web 1 time", "Searched the web 2 times"),
+            (.mcp, "Used 1 integration", "Used 2 integrations"),
+            (.agent, "Ran 1 agent", "Ran 2 agents"),
+            (.plan, "Updated the plan", "Updated the plan 2 times"),
+            (.other, "Used 1 tool", "Used 2 tools"),
+        ]
+        for (category, one, many) in ones {
+            XCTAssertEqual(words([category]), one)
+            XCTAssertEqual(words([category, category]), many)
+        }
     }
 
     func testOneSearchReadsOnceAndMoreReadTimes() {
-        XCTAssertEqual(words([.search, .read]), "Searched once and read 1 file")
+        XCTAssertEqual(words([.search, .read]), "Read 1 file and searched once")
         XCTAssertEqual(words([.read, .search], live: true), "Reading 1 file and searching once")
         XCTAssertEqual(words([.search, .search, .search]), "Searched 3 times")
         XCTAssertEqual(words([.search, .search], live: true), "Searching 2 times")
@@ -84,7 +116,7 @@ final class ToolRunWindowTests: XCTestCase {
 
     func testTheOtherKindsKeepTheirWords() {
         XCTAssertEqual(words([.web, .mcp, .agent]), "Searched the web 1 time, used 1 integration, and ran 1 agent")
-        XCTAssertEqual(words([.plan, .plan, .other, .list]), "Updated the plan 2 times, used 1 tool, and listed 1 directory")
+        XCTAssertEqual(words([.plan, .plan, .other, .list]), "Listed 1 directory, updated the plan 2 times, and used 1 tool")
     }
 
     func testFailedWordsStandApartFromTheSentenceAndCountDeniedNotInterrupted() throws {
