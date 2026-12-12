@@ -188,7 +188,6 @@ struct ModelPickerCard<Footer: View>: View {
             .frame(height: MenuMetrics.rowHeight)
             .background(isOn ? Theme.selected : .clear, in: shape)
             .overlay(shape.strokeBorder(isOn ? Theme.selectedBorder : .clear))
-            .opacity(kept ? 1 : Theme.disabledOpacity)
         }
         .buttonStyle(.hover(radius: MenuMetrics.rowRadius, id: "picker.rail.\(tag)"))
         .disabled(!kept)
