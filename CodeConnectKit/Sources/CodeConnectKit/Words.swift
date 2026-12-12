@@ -291,6 +291,8 @@ public enum SessionWords {
     public static var cutShort: String {
         "Cut short by \(HostDevice.current.computer("your computer")). This is not the whole output."
     }
+    /// Under an opened call's first lines, for the lines it holds past them.
+    public static func showMoreLines(_ count: Int) -> String { "Show \(count) more line\(count == 1 ? "" : "s")" }
     public static let nothingLiveYet = "Nothing live has arrived for this session yet."
     /// In a run's place while a catch-up holds it: the computer's list names the run and its conversation has not
     /// arrived yet.
