@@ -870,13 +870,13 @@ public enum ChangesWords {
     /// Which file and lines a comment on a hunk is about, so the agent reads it against the code: the lowest and
     /// highest line numbers in the hunk, new ones where a line has one.
     public static func commentAnchor(file: UnifiedDiff.FileDiff, hunk: UnifiedDiff.Hunk) -> String {
-        guard let lines = commentLines(hunk) else { return "In `\(file.displayPath)`" }
-        return "In `\(file.displayPath)` \(lines)"
+        guard let lines = commentLines(hunk) else { return "In `\(file.actionPath)`" }
+        return "In `\(file.actionPath)` \(lines)"
     }
     /// The same place as the comment field shows it, over the field: the path, then its lines.
     public static func commentPlace(file: UnifiedDiff.FileDiff, hunk: UnifiedDiff.Hunk) -> String {
-        guard let lines = commentLines(hunk) else { return file.displayPath }
-        return "\(file.displayPath) · \(lines)"
+        guard let lines = commentLines(hunk) else { return file.actionPath }
+        return "\(file.actionPath) · \(lines)"
     }
     /// "line 7" or "lines 12–14": the lowest and highest line numbers in the hunk, new ones where a line has one; nil
     /// when it numbers none.

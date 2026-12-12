@@ -45,7 +45,7 @@ import SwiftUI
         items.append(RowMenu.Item(
             id: "\(id).copyPath", title: "Copy File Path", symbol: "doc", destructive: false
         ) {
-            copyToPasteboard(file.displayPath)
+            copyToPasteboard(file.actionPath)
         })
         return items
     }
