@@ -114,6 +114,13 @@ final class RenderPass: XCTestCase {
 
     func testRendersTheSettingsLineAtLarge() throws { try render(at: .large, Self.settingsLine) }
 
+    /// Claude Code's no-asking mode, named as every agent's is: its confirmation, and a run in it.
+    func testRendersClaudeInFullAccessAtLarge() throws {
+        try render(
+            at: .large,
+            RenderCatalog.all.filter { ["startmode-6-session-menu", "startmode-7-session-confirm", "session-settings-claude-bypass"].contains($0.name) })
+    }
+
     func testRendersTheSettingsLineAtAX5() throws { try render(at: .ax5, Self.settingsLine) }
 
     /// A run moved to another account, from the daemon's recordings.
