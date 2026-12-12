@@ -3,6 +3,13 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.67
+
+- A computer the app has reached over TLS, or one paired with a `wss://` or `https://` address, is always reached over TLS again, so its credentials are never sent unencrypted.
+- The hand-off summary leaves out what came before the conversation was last cleared, and says that it includes what a running reply has said so far.
+- On the iPhone, the note that a message may not have arrived stays with the session when you leave it and come back, as on the Mac.
+- On the Mac, a comment on one part of a diff closes only that part's comment box, and opening a session you just started from the list leaves New Session empty for the next one.
+
 ## CodeConnect 0.19.66
 
 - On the Mac, the pointing hand shows on every control of the model picker, the mode menu and the hand-off card where they sit over a reply's text.
