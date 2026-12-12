@@ -215,6 +215,9 @@ final class ProviderHandoffUITests: XCTestCase {
         let go = app.buttons["handoff.continue"]
         XCTAssertTrue(go.waitForExistence(timeout: 10), "Continue")
         go.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["handoff.status"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Close"].firstMatch.exists)
+        app.descendants(matching: .any)["handoff.page"].swipeDown()
         let cancel = app.buttons["handoff.cancel"]
         XCTAssertTrue(cancel.waitForExistence(timeout: 10), "Cancel while it waits")
         cancel.tap()
@@ -244,9 +247,20 @@ final class ProviderHandoffUITests: XCTestCase {
         let line = app.buttons["session.continuation"]
         XCTAssertTrue(line.waitForExistence(timeout: 25), "the old session's line")
         XCTAssertEqual(line.label, "Continued in Codex")
+        XCTAssertGreaterThanOrEqual(line.frame.height, 44)
         line.tap()
         let next = app.buttons["session.continuation"]
         XCTAssertTrue(next.waitForExistence(timeout: 20), "the new session's line")
         XCTAssertEqual(next.label, "Continued from Claude Code")
+    }
+
+    func testCancelWhileReadingTheConversationReturnsToTheModels() {
+        let app = launch("preparing", signals: FixtureSignals())
+        openCodexModels(app).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["handoff.status"].waitForExistence(timeout: 10))
+        let cancel = app.buttons["handoff.cancel"]
+        XCTAssertTrue(cancel.isHittable)
+        cancel.tap()
+        XCTAssertTrue(app.textFields["agent-model-search"].waitForExistence(timeout: 10))
     }
 }
