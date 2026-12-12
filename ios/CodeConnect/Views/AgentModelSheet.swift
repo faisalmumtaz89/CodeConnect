@@ -30,6 +30,25 @@ struct PermissionSetting {
     var current: MenuMode? { modes.first { $0.value == selected } ?? modes.first }
 }
 
+struct NoAskWarning: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: CC.space.xs) {
+            CCIcon("warning", size: 13, weight: .semibold, relativeTo: .footnote)
+                .foregroundStyle(CC.color.warning)
+            Text(text)
+                .ccType(CC.type.footnote)
+                .foregroundStyle(CC.text.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, CC.space.md)
+        .padding(.vertical, CC.space.sm)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// **"Agent and model", one sheet for a start and for a session**: a search and a chip for All and each provider on top,
 /// one plain list of every model grouped by its agent, a row that adds an account when an agent is signed out, and the
 /// Effort row at the foot, which opens the system menu of the levels the model in force lists: Default first, then the
@@ -172,7 +191,7 @@ struct AgentModelSheet: View {
             .padding(.horizontal, CC.space.md)
     }
 
-    private func heading(_ agent: StartAgent) -> some View {
+    @ViewBuilder private func heading(_ agent: StartAgent) -> some View {
         HStack(spacing: 6) {
             AgentIcon(AgentKind(agent), size: 13)
             Text(agent.displayName).ccType(CC.type.footnote)
@@ -186,6 +205,7 @@ struct AgentModelSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
+        if let warning = agent.runsWithoutAsking { NoAskWarning(text: warning) }
     }
 
     private func subtitle(_ choice: StartModelChoice) -> String {

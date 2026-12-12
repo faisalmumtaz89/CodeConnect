@@ -7,7 +7,7 @@ final class AgentModelSheetUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
     private static let book: String = {
-        let agents = ["claude", "codex"]
+        let agents = ["claude", "codex", "hermes"]
         let rows = agents.map { #"{"agent":"\#($0)","id":"main","label":"Main","signed_in":true}"# }
         let active = agents.map { #"{"agent":"\#($0)","account_id":"main"}"# }
         return #"{"type":"accounts","accounts":[\#(rows.joined(separator: ","))],"active":[\#(active.joined(separator: ","))]}"#
@@ -129,6 +129,21 @@ final class AgentModelSheetUITests: XCTestCase {
         field.typeText("codex")
         XCTAssertTrue(app.buttons["agent-model-row-codex-gpt-6-luna"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["agent-model-provider-all"].isSelected)
+    }
+
+    func testHermesWarnsUnderItsHeadingBeforeTheModels() {
+        let app = sheet()
+        let field = app.textFields["agent-model-search"]
+        field.tap()
+        field.typeText("hermes")
+        let model = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'agent-model-row-hermes-'")).firstMatch
+        XCTAssertTrue(model.waitForExistence(timeout: 10))
+        let heading = app.staticTexts["Hermes"].firstMatch
+        let warning = app.staticTexts["Runs commands without asking"].firstMatch
+        XCTAssertTrue(heading.exists)
+        XCTAssertTrue(warning.exists)
+        XCTAssertGreaterThanOrEqual(warning.frame.minY, heading.frame.maxY)
+        XCTAssertLessThanOrEqual(warning.frame.maxY, model.frame.minY)
     }
 
     func testTheAgentsNameFindsItsModels() {

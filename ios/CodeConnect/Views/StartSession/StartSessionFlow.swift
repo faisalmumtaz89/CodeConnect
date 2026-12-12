@@ -735,7 +735,9 @@ struct StartStepsSheet: View {
                         summary("Account", prefs.spread ? "Spread usage" : active?.displayName
                                 ?? (book.accounts(for: agent).isEmpty ? "Add Account" : "Choose account"), .account)
                     }
-                    if let sentence = agent.runsWithoutAskingSentence { noAsk(sentence) }
+                    if let sentence = agent.runsWithoutAskingSentence {
+                        NoAskWarning(text: sentence).accessibilityIdentifier("start-no-ask")
+                    }
                     if git != nil {
                         summary(
                             StartWords.branch, startPlaceSummary(place, agent: agent, project: project, git: git), .branch,
@@ -814,23 +816,6 @@ struct StartStepsSheet: View {
 
     /// One choice made, named, and a tap back to the screen that made it.
     /// `oneLine` for a path, cut from the front; every other value wraps.
-    /// For an agent that runs commands without asking: one line under its Agent.
-    private func noAsk(_ sentence: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: CC.space.xs) {
-            CCIcon("warning", size: 13, weight: .semibold, relativeTo: .footnote)
-                .foregroundStyle(CC.color.warning)
-            Text(sentence)
-                .ccType(CC.type.footnote)
-                .foregroundStyle(CC.text.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, CC.space.md)
-        .padding(.vertical, CC.space.sm)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("start-no-ask")
-    }
-
     private func summary(
         _ label: String, _ value: String, _ step: Screen, mono: Bool = false, oneLine: Bool = false,
         mode: MenuMode? = nil
