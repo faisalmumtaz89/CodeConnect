@@ -27,6 +27,8 @@ nudge, or a message the person sends. Confirming twice starts one session.
 
 The picker says "Continues this conversation" under another agent's models while the conversation has a message to
 carry and the computer can make the summary; otherwise it says "Starts a new session" and a pick starts one, as before.
+Where the conversation continues, another agent's Default row is not offered: a hand-off names the model the new session
+starts with.
 Picking a model opens "Continue with <agent>": one sentence naming the agent, the model and the mode it starts in, and
 that only the summary below is sent, then the summary itself, whole, in code type, with its size. Continue can be
 pressed once the end of the summary has been on screen; Cancel and Esc send nothing. While the new session answers the

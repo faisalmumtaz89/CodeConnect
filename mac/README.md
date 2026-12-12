@@ -996,7 +996,8 @@ agent's permission requests itself with the agent's allow option (Oh My Pi's wri
 run, in a turn or between turns, and takes effect at once, with no restart. A change into it or out of it, in a turn, is
 answered `applies: now`: the host starts or stops answering at once. The exception is an agent that takes a mode only
 between turns (Hermes, `is_mode_change_busy`): its host keeps answering until the turn ends, so its way out is `next_turn`;
-when the turn has ended the agent is given the mode, and if it then refuses or errors, the host ends full access all the same
+the host keeps the mode, and gives it to the agent when the turn has ended, before the next prompt starts; a model or effort chosen
+in the same turn is not held up behind it. If the agent then refuses or errors, the host ends full access all the same
 (its next request is a card) and the session reports the mode asked for.
 A change from one of an agent's own modes to another, in a turn, is `next_turn`: the agent takes it when it likes.
 While a run is in full access, the host passes on none of the agent's own reports of its mode (a `current_mode_update`, the
