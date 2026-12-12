@@ -378,7 +378,7 @@ final class AttachmentTests: XCTestCase {
 
     // MARK: The start box
 
-    private func startModel() -> (AppModel, Wire, StartProject) {
+    private func startModel(askTrust: Bool = false) -> (AppModel, Wire, StartProject) {
         let model = AppModel(cache: EventCache())
         model.connection.simulateConnectedForTesting()
         model.connection.simulateCapabilitiesForTesting(
@@ -397,6 +397,11 @@ final class AttachmentTests: XCTestCase {
             case .startSession(let requestID, _, _, _, _, _, _, let ids, _, _, _):
                 // The first start is refused, as ccd refuses one naming uploads it cannot take; the next starts.
                 let first = wire.frames.filter { if case .startSession = $0 { true } else { false } }.count == 1
+                if first && askTrust {
+                    model?.connection.injectForTesting(
+                        .startSessionResult(requestID: requestID, outcome: .needsTrust(path: "/work")))
+                    return
+                }
                 model?.connection.injectForTesting(
                     .startSessionResult(
                         requestID: requestID,
@@ -469,6 +474,28 @@ final class AttachmentTests: XCTestCase {
         draft.didOpen()
         XCTAssertEqual(draft.message, "")
         XCTAssertTrue(draft.files.isEmpty)
+    }
+
+    func testFolderAnswerReleasesOriginalUploads() async throws {
+        let (model, wire, project) = startModel(askTrust: true)
+        let context = StartContext(model: model)
+        let draft = StartDraft()
+        let bytes = Data("hello".utf8)
+        draft.attach(name: "notes.md", size: bytes.count) { bytes }
+        let id = context.start(project, agent: .claude, files: draft.files)
+        guard case .needsTrust = await outcome(model, id) else { return XCTFail("Expected the folder question") }
+        let asked = try XCTUnwrap(model.starter.starts[id])
+        XCTAssertEqual(asked.files.first?.data, bytes)
+        let answer = context.answer(asked, trust: .trusted)
+        guard case .started = await outcome(model, answer) else { return XCTFail("Expected a started session") }
+        draft.didOpen()
+        let ids = startedIDs(wire)
+        XCTAssertEqual(ids.map(\.count), [1, 1])
+        XCTAssertEqual(Set(ids.flatMap { $0 }).count, 2)
+        for request in [id, answer] {
+            let start = try XCTUnwrap(model.starter.starts[request])
+            XCTAssertTrue(start.files.allSatisfy { $0.data == nil }, "Completed start still holds upload bytes")
+        }
     }
 
     /// An answered start lets its files' bytes go: starts are kept for the app's life.

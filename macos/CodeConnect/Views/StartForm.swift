@@ -421,10 +421,7 @@ struct StartForm: View {
     private func answer(_ asked: SessionStart, _ trust: FolderTrust, in context: StartContext) {
         guard accountProblem(asked.agent, on: sentStart?.owner) == nil else { backToForm(from: asked); return }
         guard let ask = draft.sent?.ask, draft.sent?.requestID == asked.requestID else { return }
-        let requestID = context.start(
-            asked.project, place: asked.place, agent: asked.agent, model: asked.model, effort: asked.effort,
-            mode: asked.mode, prompt: asked.prompt ?? "", trust: trust, files: asked.files)
-        draft.didSend(requestID, asking: ask)
+        draft.didSend(context.answer(asked, trust: trust), asking: ask)
     }
 
     // MARK: Computer

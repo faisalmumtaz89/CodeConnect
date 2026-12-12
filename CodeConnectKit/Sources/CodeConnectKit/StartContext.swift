@@ -41,6 +41,15 @@ public struct StartContext {
             files: files)
     }
 
+    /// The answer owns the uploads once the new start has taken them.
+    public func answer(_ asked: SessionStart, trust: FolderTrust) -> String {
+        let requestID = start(
+            asked.project, place: asked.place, agent: asked.agent, model: asked.model, effort: asked.effort,
+            mode: asked.mode, prompt: asked.prompt ?? "", trust: trust, files: asked.files)
+        starter.setFiles([], of: asked.requestID)
+        return requestID
+    }
+
     /// This computer lists a start's efforts and starts at the one a start names (minor 86); a computer below that
     /// would ignore the choice, so a start offers none.
     public var takesStartEffort: Bool { model.connection.profile.protocolMinor >= Wire.startEffortMinor }
