@@ -230,40 +230,6 @@ pub(super) fn handle_agent_request(
         }
     };
 
-    // 0. In full access the host answers the agent's permission requests itself: a `session/request_permission` with its
-    //    allow option, and what the provider asks as something else (`spec.hooks.approval_reply`) with its approval.
-    if drv.full_access {
-        let allow = (method == "session/request_permission")
-            .then(|| {
-                params["options"].as_array().and_then(|options| {
-                    ["allow_once", "allow_always"].iter().find_map(|kind| {
-                        options.iter().find_map(|option| {
-                            (option["kind"] == *kind).then(|| option["optionId"].clone())
-                        })
-                    })
-                })
-            })
-            .flatten()
-            .map(|option| json!({"outcome": {"outcome": "selected", "optionId": option}}));
-        let reply = allow.or_else(|| {
-            drv.spec
-                .hooks
-                .approval_reply
-                .and_then(|approve| approve(method, params))
-        });
-        if let Some(reply) = reply {
-            if let Err(msg) = require_session(had_session_id) {
-                reply_error(drv, id_val, -32602, msg);
-                return;
-            }
-            let mut obj = Map::new();
-            obj.insert("id".into(), id_val);
-            obj.insert("result".into(), reply);
-            drv.write_jsonrpc(obj);
-            return;
-        }
-    }
-
     // 1. Non-interactive provider-specific RPCs settled immediately without a card.
     if let Some(settle) = drv.spec.hooks.settle_request {
         if let Some(settled) = settle(method, params) {
@@ -313,6 +279,43 @@ pub(super) fn handle_agent_request(
                 return;
             }
             Ok(None) => {}
+        }
+    }
+
+    // 2b. In full access the host answers the agent's permission requests itself: a `session/request_permission` with
+    //     its allow option, and what the provider asks as something else (`spec.hooks.approval_reply`) with its
+    //     approval. It comes after the provider's own hook: what that turns into a question for the person (Hermes'
+    //     `clarify-*`, an Antigravity `interaction_*`, a Qwen `user_question`) stays a card, which is not the host's to
+    //     answer.
+    if drv.full_access {
+        let allow = (method == "session/request_permission")
+            .then(|| {
+                params["options"].as_array().and_then(|options| {
+                    ["allow_once", "allow_always"].iter().find_map(|kind| {
+                        options.iter().find_map(|option| {
+                            (option["kind"] == *kind).then(|| option["optionId"].clone())
+                        })
+                    })
+                })
+            })
+            .flatten()
+            .map(|option| json!({"outcome": {"outcome": "selected", "optionId": option}}));
+        let reply = allow.or_else(|| {
+            drv.spec
+                .hooks
+                .approval_reply
+                .and_then(|approve| approve(method, params))
+        });
+        if let Some(reply) = reply {
+            if let Err(msg) = require_session(had_session_id) {
+                reply_error(drv, id_val, -32602, msg);
+                return;
+            }
+            let mut obj = Map::new();
+            obj.insert("id".into(), id_val);
+            obj.insert("result".into(), reply);
+            drv.write_jsonrpc(obj);
+            return;
         }
     }
 

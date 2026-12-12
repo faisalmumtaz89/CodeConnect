@@ -2281,6 +2281,112 @@ async fn a_run_in_full_access_answers_the_agents_requests_itself_until_it_leaves
     );
 }
 
+/// In full access the host answers an agent's permission requests, but not what the agent asks the person: a request the provider
+/// turns into a question (Hermes' `clarify-*` and `model-confirm-*`, Antigravity's `interaction_*`, Qwen Code's `user_question`) is a
+/// card in full access as it is outside it, a plain tool permission is answered, and Oh My Pi's write form is still approved.
+#[test]
+fn full_access_answers_tool_permissions_but_leaves_the_agents_questions_to_the_person() {
+    let permission = |tool_call: Value| {
+        json!({"jsonrpc": "2.0", "id": 51, "method": "session/request_permission", "params": {
+            "sessionId": "s-1", "toolCall": tool_call,
+            "options": [{"optionId": "dev", "kind": "allow_once", "name": "Dev"},
+                        {"optionId": "cancel", "kind": "reject_once", "name": "Cancel"}]}})
+        .to_string()
+    };
+    let qwen_question = json!({"toolCallId": "q-1", "title": "Ask", "_meta": {
+        "qwenInteractionKind": "user_question",
+        "qwenQuestions": [{"question": "Which branch?", "header": "Branch",
+                           "options": [{"label": "main"}, {"label": "dev"}]}]}});
+    let omp_write = json!({"jsonrpc": "2.0", "id": 52, "method": "elicitation/create", "params": {
+        "sessionId": "s-1", "message": "Write file?",
+        "requestedSchema": {"type": "object", "properties": {"choice": {
+            "type": "string",
+            "enum": ["Approve", "Approve write for this session", "Deny"]}}}}})
+    .to_string();
+    let in_full_access = |provider: AcpProvider, line: String| {
+        let state = running_state(provider.spec(), Trust::Trusted);
+        if let Driver::Acp(drv) = &mut state.borrow_mut().driver {
+            drv.full_access = true;
+        }
+        handle_acp_line(&state, &line);
+        state
+    };
+    let questions = [
+        (
+            AcpProvider::Hermes,
+            json!({"toolCallId": "clarify-7", "title": "Which branch?"}),
+        ),
+        (
+            AcpProvider::Hermes,
+            json!({"toolCallId": "model-confirm-3", "title": "Switch model?"}),
+        ),
+        (
+            AcpProvider::Antigravity,
+            json!({"toolCallId": "interaction_9", "title": "Which?"}),
+        ),
+        (AcpProvider::QwenCode, qwen_question),
+    ];
+    for (provider, tool_call) in questions {
+        let state = in_full_access(provider, permission(tool_call.clone()));
+        let st = state.borrow();
+        let Driver::Acp(drv) = &st.driver else {
+            panic!()
+        };
+        assert!(
+            drv.held.contains_key("start-1/51"),
+            "{provider:?} {tool_call}: the question is a card in full access"
+        );
+        assert!(
+            drv.stdin_writes.is_empty(),
+            "{provider:?}: the host answered the person's question"
+        );
+    }
+    // A plain tool permission, for the same providers, is answered by the host with its allow option.
+    for provider in [
+        AcpProvider::Hermes,
+        AcpProvider::Antigravity,
+        AcpProvider::QwenCode,
+    ] {
+        let state = in_full_access(
+            provider,
+            permission(json!({"toolCallId": "tool-1", "title": "touch x", "kind": "execute"})),
+        );
+        let st = state.borrow();
+        let Driver::Acp(drv) = &st.driver else {
+            panic!()
+        };
+        assert!(
+            drv.held.is_empty(),
+            "{provider:?}: a tool permission raises no card in full access"
+        );
+        let StdinWrite::Line { text, .. } = drv.stdin_writes.back().expect("the host's answer")
+        else {
+            panic!()
+        };
+        assert!(
+            text.contains("\"optionId\":\"dev\"") && text.contains("selected"),
+            "{provider:?}: {text}"
+        );
+    }
+    // Oh My Pi's write approval, which it asks as a form, is still approved by the host.
+    let state = in_full_access(AcpProvider::Omp, omp_write);
+    let st = state.borrow();
+    let Driver::Acp(drv) = &st.driver else {
+        panic!()
+    };
+    assert!(
+        drv.held.is_empty(),
+        "Oh My Pi's write form raises no card in full access"
+    );
+    let StdinWrite::Line { text, .. } = drv.stdin_writes.back().expect("the host's answer") else {
+        panic!()
+    };
+    assert!(
+        text.contains("\"action\":\"accept\"") && text.contains("Approve"),
+        "{text}"
+    );
+}
+
 /// A switch out of full access that an agent takes only between turns is given to it when the turn ends. If it then errors, the host
 /// still ends full access: the agent's next request is a card, and the daemon is told the mode the host now holds, not full access.
 #[tokio::test]
