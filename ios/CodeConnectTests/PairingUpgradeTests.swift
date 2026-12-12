@@ -39,11 +39,10 @@ final class PairingUpgradeTests: XCTestCase {
         store.save(endpoint, id: "studio")
         XCTAssertFalse(DaemonConnection.resolveTLS(for: endpoint, alternate: false))
         XCTAssertTrue(DaemonConnection.resolveTLS(for: endpoint, alternate: true))
-        store.noteTransport(useTLS: true, id: "studio")
+        store.noteTransport(id: "studio")
         let data = try JSONEncoder().encode(XCTUnwrap(store.machine(id: "studio")).endpoint)
         let saved = try JSONDecoder().decode(DaemonEndpoint.self, from: data)
         XCTAssertTrue(DaemonConnection.resolveTLS(for: saved, alternate: true))
-        store.noteTransport(useTLS: false, id: "studio")
         XCTAssertTrue(try XCTUnwrap(store.machine(id: "studio")).endpoint.useTLS)
         store.readdress("studio", host: "new.invalid", port: 8787, useTLS: false)
         XCTAssertTrue(try XCTUnwrap(store.machine(id: "studio")).endpoint.useTLS)
@@ -64,7 +63,7 @@ final class PairingUpgradeTests: XCTestCase {
             } else {
                 model.pair(with: DaemonEndpoint(host: "studio.invalid", port: 8787, credential: .token("fixture"), useTLS: false))
             }
-            model.connection.onTransportSettled?(true)
+            model.connection.onTransportSettled?()
             model.connection.injectForTesting(try helloAck(deviceToken: qr ? "fixture" : nil))
             XCTAssertTrue(try XCTUnwrap(store.machine(id: "studio")).endpoint.useTLS)
         }
@@ -74,7 +73,7 @@ final class PairingUpgradeTests: XCTestCase {
         let connection = DaemonConnection()
         connection.start(endpoint: DaemonEndpoint(host: "studio.invalid", port: 8787, credential: .token("fixture"), useTLS: false))
         defer { connection.stop() }
-        connection.onTransportSettled = { _ in XCTFail("No TLS handshake has succeeded") }
+        connection.onTransportSettled = { XCTFail("No TLS handshake has succeeded") }
         connection.injectForTesting(try helloAck(deviceToken: nil, tls: true))
     }
 

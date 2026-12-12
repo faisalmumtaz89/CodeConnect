@@ -458,12 +458,12 @@ public final class AppModel {
             Task { await self.loadAccounts() }
         }
         connection.onDeviceToken = { [weak self] token in self?.adopt(deviceToken: token) }
-        connection.onTransportSettled = { [weak self] useTLS in
+        connection.onTransportSettled = { [weak self] in
             guard let self, let machineID = self.machineID else { return }
             if self.pendingPairing != nil {
-                self.pendingPairing?.useTLS = useTLS
+                self.pendingPairing?.useTLS = true
             } else {
-                self.pairing.noteTransport(useTLS: useTLS, id: machineID)
+                self.pairing.noteTransport(id: machineID)
             }
         }
         installPushWiring()

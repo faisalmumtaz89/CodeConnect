@@ -203,9 +203,9 @@ public final class DaemonConnection {
     /// Fired when a `hello_ack` carries a device token — the durable credential
     /// a pairing code is exchanged for. Exactly once per successful pairing.
     public var onDeviceToken: ((String) -> Void)?
-    /// Fired when the transport that actually worked is not the one that was
-    /// stored, so the pairing can remember it.
-    public var onTransportSettled: ((Bool) -> Void)?
+    /// Fired when a `hello_ack` arrives over TLS on a pairing that was not yet
+    /// stored as TLS, so the pairing can remember it.
+    public var onTransportSettled: (() -> Void)?
     /// Fired when a connection that was up goes down, so what was read over it
     /// stops being shown as current.
     public var onDisconnected: (() -> Void)?
@@ -1872,7 +1872,7 @@ public final class DaemonConnection {
             schemeAlternate = false
             if usingTLS, endpoint?.useTLS == false {
                 endpoint?.useTLS = true
-                onTransportSettled?(true)
+                onTransportSettled?()
             }
             // **A pairing code is dead the instant the daemon answers with a
             // token, so this connection stops holding one.**

@@ -605,11 +605,10 @@ public final class PairingStore {
     }
 
     /// A settled TLS transport stays with the pairing until the person replaces it.
-    public func noteTransport(useTLS: Bool, id: String) {
-        guard useTLS, let endpoint = machine(id: id)?.endpoint, !endpoint.useTLS,
-            !endpoint.isPairingCode
+    public func noteTransport(id: String) {
+        guard let endpoint = machine(id: id)?.endpoint, !endpoint.useTLS, !endpoint.isPairingCode
         else { return }
-        update(id) { $0.endpoint.useTLS = useTLS }
+        update(id) { $0.endpoint.useTLS = true }
     }
 
     /// Keep what this machine's daemon says it is, for when it is not
