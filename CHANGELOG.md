@@ -11,7 +11,7 @@ User-facing changes, newest first. Mac releases are cut per
 - Permission menus show Build, Default and Plan for agents that name their modes in lowercase.
 - Choosing the mode a Codex run is planning under takes it out of Plan, on the Mac and the iPhone, and the iPhone's composer shows Plan while Codex plans in Full Access.
 - The answer that cancels a mode change says Cancel, and Keep Asking only where the session asks as it stands.
-- While a hand-off waits for the other agent, the card keeps saying where the conversation goes and the summary's size; on the iPhone, Cancel stays available while it prepares and waits.
+- While a hand-off waits for the other agent, the card keeps saying where the conversation goes and the summary's size; on the iPhone, Cancel is there while it prepares the summary and while it waits for a reply that is still running to end.
 - On the iPhone, a search in the model picker that matches only another agent's models shows them under All, agent chips and the link to a continued conversation are easier to tap, and Ready to start shows Full Access in red.
 
 ## CodeConnect 0.19.65
