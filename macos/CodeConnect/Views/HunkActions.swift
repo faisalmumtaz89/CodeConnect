@@ -236,7 +236,7 @@ struct HunkCommentField: View {
             }
             sending = false
             guard landed else { return }
-            actions.commenting = nil
+            if actions.commenting == hunkID { actions.commenting = nil }
             actions.sent = hunkID
             try? await Task.sleep(for: .seconds(4))
             if actions.sent == hunkID { actions.sent = nil }

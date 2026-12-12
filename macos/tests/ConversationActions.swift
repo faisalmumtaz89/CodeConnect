@@ -43,6 +43,7 @@ struct ConversationActions {
         print("Original row at \(screenY) after activity, expected 160")
         guard screenY == 160, !layout.following else { exit(EXIT_FAILURE) }
 
+        checkCommentAcknowledgement(model: model)
         try checkOpeningNotices()
         checkReplyWrapping()
         checkReplySpacing()
@@ -60,6 +61,65 @@ struct ConversationActions {
         let reply = table.rect(ofRow: 2).height - 14
         print("User bubble and one-line reply heights: \(prompt), \(reply)")
         guard abs(prompt - 38.85) < 0.01, abs(reply - 20.15) < 0.01 else { exit(EXIT_FAILURE) }
+    }
+
+    @MainActor private static func checkCommentAcknowledgement(model: AppModel) {
+        let file = UnifiedDiff.parse("""
+            diff --git a/file b/file
+            --- a/file
+            +++ b/file
+            @@ -1 +1 @@
+            -old
+            +new
+            @@ -20 +20 @@
+            -one
+            +two
+            """).files[0]
+        let actions = HunkActions(model: model, key: "comment")
+        let ids = file.hunks.map { HunkActions.id(file: file, hunk: $0) }
+        model.connection.simulateConnectedForTesting()
+        model.connection.simulateCapabilitiesForTesting(Capabilities(canApproveReliably: true, sendText: true), minor: 89)
+        var answer: CheckedContinuation<SendTextResult, Never>?
+        model.connection.sendTextStub = { _, _ in await withCheckedContinuation { answer = $0 } }
+        actions.commenting = ids[0]
+        let view = FileDiffView(file: file).environment(actions).environment(RowMenu()).frame(width: 640, height: 560)
+        let host = NSHostingView(rootView: ThemeRoot(content: view))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 640, height: 560),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        func settle() {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
+        }
+        func editor(_ view: NSView) -> NSTextView? {
+            if let field = view as? NSTextView, field.isEditable { return field }
+            return view.subviews.lazy.compactMap { editor($0) }.first
+        }
+        settle()
+        let field = editor(host)!
+        window.makeFirstResponder(field)
+        field.insertText("First", replacementRange: NSRange(location: 0, length: 0))
+        settle()
+        let enter = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                    windowNumber: window.windowNumber, context: nil, characters: "\r",
+                                    charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
+        window.sendEvent(enter)
+        settle()
+        precondition(answer != nil)
+        actions.commenting = ids[1]
+        settle()
+        editor(host)?.insertText("Second", replacementRange: NSRange(location: 0, length: 0))
+        settle()
+        precondition(editor(host)?.string == "Second")
+        answer?.resume(returning: .sent(matched: "ok"))
+        settle()
+        guard actions.sent == ids[0], actions.commenting == ids[1], editor(host)?.string == "Second",
+              model.connection.sendTextIdentities.count == 1 else {
+            print("FAIL: first comment acknowledged, second field lost")
+            exit(EXIT_FAILURE)
+        }
+        print("PASS: the second comment stays open when the first lands")
     }
 
     @MainActor private static func checkOpeningNotices() throws {
