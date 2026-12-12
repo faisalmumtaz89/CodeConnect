@@ -482,7 +482,7 @@ struct ToolRow: View {
     }
 
     private var hasDetail: Bool {
-        (tool.input?.isNull == false) || !(tool.output ?? "").isEmpty || tool.isTruncated
+        (tool.input?.isNull == false) || !(tool.output ?? "").isEmpty || tool.isCutShort
     }
 
     var body: some View {
@@ -596,7 +596,7 @@ struct ToolRow: View {
             CCMonoBlock(
                 output, lineLimit: FoldWords.lineLimit, tone: tool.status == .failed ? .danger : .neutral)
         }
-        if tool.isTruncated {
+        if tool.isCutShort {
             // Verbatim. This sentence is the honest description of a payload cap
             // and it must survive every redesign.
             Text(SessionWords.cutShort)

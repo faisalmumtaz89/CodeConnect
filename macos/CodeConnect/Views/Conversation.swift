@@ -318,7 +318,7 @@ private struct ToolLine: View {
     private var open: Bool { openings?.tool ?? ownOpen }
 
     /// What it was sent, what came back, or that the computer cut it short: something to open.
-    private var opens: Bool { tool.input?.isNull == false || tool.output?.isEmpty == false || tool.isTruncated }
+    private var opens: Bool { tool.input?.isNull == false || tool.output?.isEmpty == false || tool.isCutShort }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.size(8)) {
@@ -332,8 +332,8 @@ private struct ToolLine: View {
                 if open {
                     if let input = tool.input, !input.isNull { CodeBlock(text: input.prettyJSONString) }
                     if let output = tool.output, !output.isEmpty { CodeBlock(text: output) }
-                    // Kit marks the call or its result cut whole by the computer: which one, the row cannot tell.
-                    if tool.isTruncated {
+                    // Kit marks the call or its result cut whole by the computer (`isCutShort`).
+                    if tool.isCutShort {
                         Text(SessionWords.cutShort)
                             .font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
                     }

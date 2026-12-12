@@ -114,7 +114,8 @@ final class ToolRunTests: XCTestCase {
             return nil
         }
         XCTAssertEqual(tools.map(\.category), [.read])
-        XCTAssertEqual(tools.map(\.isTruncated), [false], "the row's own cut-short mark is as it was")
+        XCTAssertEqual(tools.map(\.isTruncated), [false], "its call's input was whole")
+        XCTAssertEqual(tools.map(\.isOutputTruncated), [true])
         XCTAssertEqual(tools.map(\.status), [.succeeded])
         // A hosted run's failure cut short still reads as a failure.
         let failed = [

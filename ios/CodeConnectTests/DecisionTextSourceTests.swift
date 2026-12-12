@@ -53,7 +53,7 @@ final class DecisionTextSourceTests: XCTestCase {
         // rendering.
         Rule(pattern: #"\btool\.input\b"#, sites: [
             ("TimelineRows.swift", [
-                "(tool.input?.isNull == false) || !(tool.output ?? \"\").isEmpty || tool.isTruncated",
+                "(tool.input?.isNull == false) || !(tool.output ?? \"\").isEmpty || tool.isCutShort",
             ]),
             ("TimelineRows.swift", [
                 "if let input = tool.input, !input.isNull {",

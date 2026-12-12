@@ -10,12 +10,33 @@ public struct ToolItem: Sendable, Hashable {
     public var durationMS: Int?
     public var input: JSONValue?
     public var output: String?
+    /// The call's input was cut short by the computer. A result cut short is `isOutputTruncated`.
     public var isTruncated: Bool
     /// What kind of call it is, as Orca names it (`Category`): its run's words count calls by it (`SessionWords.run`).
     public var category: Category = .other
     /// False for a row built from a result alone, its call never seen (a resumed Codex history, a call on a page not
     /// loaded): it stands alone and ends a run (`ConversationRows`).
     public var callSeen = true
+    /// The result's output was cut short by the computer: `output` is nil, and nothing is counted from it. What the
+    /// computer kept of the result (its status, whether it was interrupted) still says how the call ended.
+    public var isOutputTruncated = false
+    /// What the result says beyond its text; nil from a computer that sends none, and for a result cut short.
+    public var details: ToolResultDetails?
+    /// When the call's own event and its result's were filed; nil where there is no such event (a result whose call
+    /// was never seen). A start is never guessed.
+    public var startedAt: Date?
+    public var endedAt: Date?
+
+    /// The call or its result was cut short by the computer.
+    public var isCutShort: Bool { isTruncated || isOutputTruncated }
+
+    /// The call's measured milliseconds: the provider's own duration when it gave one, else the time from its call to
+    /// its result; nil when either is missing or the result is dated before the call.
+    public var measuredMS: Int? {
+        if let durationMS { return durationMS }
+        guard let startedAt, let endedAt, endedAt >= startedAt else { return nil }
+        return Int((endedAt.timeIntervalSince(startedAt) * 1000).rounded())
+    }
 
     /// Orca's tool categories (its `native-chat-tool-icon.ts`), less its own browser.
     public enum Category: Sendable, Hashable {
@@ -611,7 +632,11 @@ public enum TimelineBuilder {
                         input: use.input,
                         output: outcome?.text,
                         isTruncated: event.isTruncated,
-                        category: .of(name: use.name, source: event.source, acpKind: nil, input: use.input))
+                        category: .of(name: use.name, source: event.source, acpKind: nil, input: use.input),
+                        isOutputTruncated: outcome?.isTruncated ?? false,
+                        details: outcome?.details,
+                        startedAt: event.time,
+                        endedAt: outcome?.endedAt)
                     // One assistant turn can announce several tool uses, so the
                     // event id alone would not be unique.
                     items.append(event.item(.tool(tool), suffix: "#\(use.id)"))
@@ -641,7 +666,11 @@ public enum TimelineBuilder {
                                 category: .of(
                                     name: name, source: event.source,
                                     acpKind: event.payload["kind"]?.stringValue ?? outcome?.kind,
-                                    input: event.toolInput)))))
+                                    input: event.toolInput),
+                                isOutputTruncated: outcome?.isTruncated ?? false,
+                                details: outcome?.details,
+                                startedAt: event.time,
+                                endedAt: outcome?.endedAt))))
 
             case .toolResult:
                 // Folded into its call above, the hook's or the transcript's,
@@ -664,10 +693,14 @@ public enum TimelineBuilder {
                                 // What the result says its call was given, never the outcome as if it were the input.
                                 input: event.callInput,
                                 output: outcome?.text,
-                                isTruncated: event.isTruncated,
+                                // The result is all there is: its call's input is absent, not cut.
+                                isTruncated: false,
                                 category: .of(
                                     name: name, source: event.source, acpKind: outcome?.kind, input: event.callInput),
-                                callSeen: false))))
+                                callSeen: false,
+                                isOutputTruncated: outcome?.isTruncated ?? false,
+                                details: outcome?.details,
+                                endedAt: outcome?.endedAt))))
 
             case .other("codex_mcpToolCall"):
                 // A Codex MCP call (msg_read/msg_send) is call+result in one event, filed as
@@ -687,7 +720,8 @@ public enum TimelineBuilder {
                                 input: call.input,
                                 output: call.output,
                                 isTruncated: event.isTruncated,
-                                category: .mcp))))
+                                category: .mcp,
+                                isOutputTruncated: event.isTruncated))))
 
             case .other("codex_plan"):
                 // Codex's plan, filed as Other by ccd, is the turn's reply in Plan mode: drawn as the agent's
@@ -881,6 +915,12 @@ public enum TimelineBuilder {
         var status: ToolStatus
         var durationMS: Int?
         var text: String?
+        /// A result the computer cut short has been seen and no whole one yet: `text` is nil.
+        var isTruncated = false
+        var sawWhole = false
+        var details: ToolResultDetails?
+        /// When the first result for the call was filed.
+        var endedAt: Date?
         /// An Antigravity result's ACP kind (`tool`), which names what its call did.
         var kind: String?
     }
@@ -917,10 +957,16 @@ public enum TimelineBuilder {
             if outcome.text == nil { outcome.text = transcript.text }
         }
         if event.isTruncated {
-            outcome.text = "(output too large; \(HostDevice.current.computer("the computer")) cut it short)"
-            // The block it replaced said the call failed (ccd keeps that much).
+            // A whole result is never undone by a cut copy of it. What ccd kept of the replaced result (the block's
+            // `is_error`; the `status`, `exit_code` and `interrupted` read above) still says how the call ended.
+            if !outcome.sawWhole { outcome.isTruncated = true }
             if event.payload["is_error"]?.boolValue == true { outcome.status = .failed }
+        } else {
+            outcome.sawWhole = true
+            outcome.isTruncated = false
+            if let details = event.resultDetails { outcome.details = details }
         }
+        if let at = event.time, outcome.endedAt.map({ at < $0 }) ?? true { outcome.endedAt = at }
         if event.source == .acp, let kind = event.payload["tool"]?.stringValue { outcome.kind = kind }
 
         table[id] = outcome
@@ -1335,6 +1381,9 @@ public enum TimelineBuilder {
 // MARK: - Helpers
 
 extension Event {
+    /// When the event was filed; nil where its time does not read.
+    fileprivate var time: Date? { ISO8601.parse(ts) }
+
     fileprivate func item(_ content: TimelineItem.Content, suffix: String = "", notSent: Bool = false)
         -> TimelineItem
     {

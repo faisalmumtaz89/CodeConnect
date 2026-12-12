@@ -68,6 +68,7 @@ extension Event {
     /// under `tool_input`. A Codex result carries its call's own fields beside the ones a result adds, so it is the
     /// payload without those: a command's line, a file change's changes. Nil for a result that carries neither.
     public var callInput: JSONValue? {
+        if isTruncated { return nil }
         if let input = payload["tool_input"] { return input }
         guard payload["tool"] != nil, case .object(let fields) = payload else { return nil }
         return .object(fields.filter { !Self.codexResultFields.contains($0.key) })
@@ -81,6 +82,13 @@ extension Event {
         return itemID
     }
     public var toolResponse: JSONValue? { payload["tool_response"] }
+
+    /// What a whole tool result sends beside its text (`ToolResultDetails`); nil from a daemon that sends none, and
+    /// for a result the daemon cut short, whose payload it replaced.
+    public var resultDetails: ToolResultDetails? {
+        guard kind == .toolResult, !isTruncated else { return nil }
+        return ToolResultDetails(payload: payload)
+    }
 
     /// **What a Codex `tool_result` says became of the call.**
     ///
