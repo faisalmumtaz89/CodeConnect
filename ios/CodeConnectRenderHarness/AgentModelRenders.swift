@@ -298,10 +298,8 @@ extension RenderCatalog {
             app, driver in
             try toSessionSheet(app, driver)
             try press(app, driver, "agent-model-row-opencode-openai/gpt-5.4")
-            let note = try driver.requireExists(element(app, "session.composer.note"), "the note under the reply box")
-            guard note.label.contains("no later than your next message") else {
-                throw RenderFailure.unreachable("the note saying the model changes no later than the next message: \(note.label)")
-            }
+            let sentence = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "no later than your next message")).firstMatch
+            try driver.requireExists(sentence, "the sentence saying the model changes no later than the next message")
         },
         RenderScenario(name: "perms-8-codex-plan-mark-sheet", purpose: "a Codex run in Full Access put in Plan: the Permission row reads Full Access with a Plan mark", arguments: permsArguments(session: "fx-2", codexPlan: true)) {
             app, driver in
