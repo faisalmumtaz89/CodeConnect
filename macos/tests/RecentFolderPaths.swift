@@ -82,7 +82,8 @@ struct RecentFolderPaths {
         let context = StartContext(model: model)
         context.load()
         guard let project = context.projects.first, let pick = context.defaultChoice(for: project),
-              let row = machines.fleet.first else { return "Missing start fixture" }
+              let row = machines.fleet.first, let elsewhere = machines.fleet.dropFirst().first?.id
+        else { return "Missing start fixture" }
         let draft = StartDraft()
         draft.computerID = context.id
         draft.chooseFolder(project.path, on: context.id)
@@ -112,6 +113,9 @@ struct RecentFolderPaths {
             if withdrawn {
                 model.starter.stopRetrying(id)
                 draft.withdraw()
+                // Another session is open, so no form is up when the withdrawn start begins after all.
+                selection.opened = elsewhere
+                settle()
             }
             if edited {
                 draft.message = "Document the migration"
@@ -124,6 +128,7 @@ struct RecentFolderPaths {
             if !withdrawn && draft.sent != nil { return "Ordinary start was not consumed" }
             selection.opened = nil
             settle()
+            if selection.opened != nil { return "New Session opened the withdrawn start's session again" }
             if edited {
                 guard draft.message == "Document the migration", draft.files == files else {
                     return "Opening the withdrawn session erased the edited message or file"
@@ -132,9 +137,39 @@ struct RecentFolderPaths {
                 return "The unchanged start was not consumed on returning to the form"
             }
             print("PASS start withdrawn=\(withdrawn) edited=\(edited)")
-            selection.opened = nil
-            settle()
         }
+        return checkNewSessionInAnotherFolder(model: model, draft: draft, context: context, project: project, pick: pick,
+                                              row: row, elsewhere: elsewhere, selection: selection, settle: settle)
+    }
+
+    /// An unedited withdrawn start whose session was opened from the list leaves nothing in the next form, whichever
+    /// folder New Session is asked for.
+    @MainActor private static func checkNewSessionInAnotherFolder(
+        model: AppModel, draft: StartDraft, context: StartContext, project: StartProject, pick: StartModelChoice,
+        row: FleetRow, elsewhere: String, selection: Selection, settle: () -> Void
+    ) -> String? {
+        guard let other = context.projects.first(where: { $0.path != project.path }) else { return "Missing second folder" }
+        draft.message = "Review tests"
+        draft.attach(name: "notes.md", size: 5) { Data("hello".utf8) }
+        let ask = StartDraft.Ask(computerID: context.id, folderPath: project.path, place: nil,
+                                 agent: pick.agent, model: pick.model, message: draft.message)
+        let id = model.starter.start(project: project, agent: pick.agent, prompt: draft.message, machineName: "Mac")
+        draft.didSend(id, asking: ask)
+        model.starter.stopRetrying(id)
+        draft.withdraw()
+        selection.opened = elsewhere
+        settle()
+        model.starter.resolve(id, .started(sessionUID: row.id))
+        selection.opened = row.id
+        settle()
+        draft.chooseFolder(other.path, on: context.id)
+        selection.opened = nil
+        settle()
+        if selection.opened != nil { return "New Session in another folder opened the withdrawn start's session again" }
+        guard draft.message.isEmpty, draft.files.isEmpty else {
+            return "The started session's message or file stayed in the next form"
+        }
+        print("PASS new session in another folder after a withdrawn start")
         return nil
     }
 }

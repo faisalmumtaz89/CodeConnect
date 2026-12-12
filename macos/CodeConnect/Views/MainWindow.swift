@@ -239,9 +239,8 @@ struct MainWindow: View {
             if opened != nil { runHidden = false } else { listHidden = false }
             // The start's own run, opened from the list as it launches: the start is done, so New Session shows a fresh
             // form rather than the start's progress opening it again.
-            // The form reconciles withdrawn starts with the current draft when it returns.
-            if let opened, let sent = startDraft.sent, !sent.withdrawn,
-                case .started(let uid, _)? = machines.models.lazy.compactMap({ $0.starter.starts[sent.requestID] }).first?.outcome,
+            if let opened, let id = startDraft.sent?.requestID,
+                case .started(let uid, _)? = machines.models.lazy.compactMap({ $0.starter.starts[id] }).first?.outcome,
                 uid == opened
             {
                 startDraft.didOpen()

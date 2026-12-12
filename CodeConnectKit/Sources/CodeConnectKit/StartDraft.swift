@@ -104,8 +104,8 @@ public final class StartDraft {
     }
 
     /// The computer chosen, by id; nil leaves it to the form (the one used last).
-    public var computerID: String?
-    public var message = ""
+    public var computerID: String? { didSet { if computerID != oldValue { letGoOfWithdrawn() } } }
+    public var message = "" { didSet { if message != oldValue { letGoOfWithdrawn() } } }
     /// The files going with the first message, in order. They go to the computer with the start, and again with every
     /// send of it (`AppModel.startSession`): a start's files are spent once it is sent.
     public private(set) var files: [Attachment] = []
@@ -123,9 +123,20 @@ public final class StartDraft {
         // Nothing is sent until Start: a file within the limits waits as one that arrived.
         if case .uploading = file.state { file.state = .arrived }
         files.append(file)
+        letGoOfWithdrawn()
     }
 
-    public func removeFile(_ id: String) { files.removeAll { $0.id == id } }
+    public func removeFile(_ id: String) {
+        guard files.contains(where: { $0.id == id }) else { return }
+        files.removeAll { $0.id == id }
+        letGoOfWithdrawn()
+    }
+
+    /// A withdrawn start asks what the draft held when it was sent: once the draft holds anything else the start is
+    /// let go, so a run it begins after all is a run in the list like any other and never takes the draft over.
+    private func letGoOfWithdrawn() {
+        if sent?.withdrawn == true { sent = nil }
+    }
 
     /// Why the files hold the start back: a file over a limit, in its own words.
     public var filesBlockedReason: String? {
@@ -137,9 +148,11 @@ public final class StartDraft {
 
     /// A change to one computer's choices; the others are untouched.
     public func edit(on computer: String, _ change: (inout Choices) -> Void) {
-        var each = choices(on: computer)
+        let before = choices(on: computer)
+        var each = before
         change(&each)
         choices[computer] = each
+        if each != before { letGoOfWithdrawn() }
     }
 
     /// A folder the person picks has no place in it chosen, until they choose one. The same folder again changes

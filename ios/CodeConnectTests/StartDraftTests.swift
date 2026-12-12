@@ -163,6 +163,47 @@ final class StartDraftTests: XCTestCase {
         XCTAssertEqual(draft.phase(outcome: nil, asking: ask(message: "Fix the lexer."), computerKnown: true), .composing)
     }
 
+    /// A withdrawn start is let go by any change to what the draft holds (message, files, computer, choices), and by
+    /// nothing else: a change to the same value, and a start still being sent, are left alone.
+    func testAWithdrawnStartIsLetGoByAnyChangeToTheDraftAndNothingElse() {
+        func withdrawn() -> StartDraft {
+            let draft = StartDraft()
+            draft.chooseFolder("/w/query-parser", on: "a")
+            draft.message = "Fix the parser."
+            draft.didSend("r1", asking: ask())
+            draft.withdraw()
+            return draft
+        }
+        let draft = withdrawn()
+        draft.message = "Fix the parser."
+        draft.computerID = nil
+        draft.chooseFolder("/w/query-parser", on: "a")
+        draft.edit(on: "a") { $0.place = nil }
+        XCTAssertEqual(draft.sent?.requestID, "r1", "nothing changed")
+        let edits: [(StartDraft) -> Void] = [
+            { $0.message = "Fix the lexer." },
+            { $0.computerID = "b" },
+            { $0.chooseFolder("/w/other", on: "a") },
+            { $0.edit(on: "a") { $0.place = .branch("feature/strict-mode") } },
+            { $0.attach(name: "notes.md", size: 5) { Data("hello".utf8) } },
+        ]
+        for edit in edits {
+            let draft = withdrawn()
+            edit(draft)
+            XCTAssertNil(draft.sent)
+        }
+        let withFile = withdrawn()
+        withFile.attach(name: "notes.md", size: 5) { Data("hello".utf8) }
+        withFile.didSend("r2", asking: ask())
+        withFile.withdraw()
+        withFile.removeFile(withFile.files[0].id)
+        XCTAssertNil(withFile.sent)
+        let sending = StartDraft()
+        sending.didSend("r1", asking: ask())
+        sending.message = "Fix the lexer."
+        XCTAssertEqual(sending.sent?.requestID, "r1", "a start being sent is the form's page, not a withdrawn one")
+    }
+
     /// The sending computer removed: its start is let go, and Start makes a new one.
     func testAStartWhoseComputerIsRemovedIsLetGo() {
         let draft = StartDraft()
