@@ -330,7 +330,7 @@ private struct Rows: View {
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         let rep = ToolCallMeasure.snapshot(host)
-        let ring = NSColor(Theme.link).usingColorSpace(.sRGB)!
+        let ring = NSColor(ToolCallTokens.link.color(isDark: dark)).usingColorSpace(.sRGB)!
         let mid = rep.pixelsHigh / 2
         let probe = (0..<4).map { rep.colorAt(x: $0, y: mid)?.usingColorSpace(.sRGB) }
         let inked = probe.map { color in color.map { abs($0.redComponent - ring.redComponent) + abs($0.blueComponent - ring.blueComponent) < 0.12 } ?? false }

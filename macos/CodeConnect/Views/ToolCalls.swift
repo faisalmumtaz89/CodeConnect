@@ -6,6 +6,21 @@ import SwiftUI
 // sentence (`GroupLine`) with the row that widens its list (`WindowLine`). Kit decides every word, count and state
 // (`ToolLine`, `ConversationRows`); these views only draw them.
 
+/// The colours of every tool-call view, the boards' own; the app's themes do not tint these lines, only its dark or light
+/// reaches them.
+@MainActor private enum Ink {
+    private static func color(_ token: ToolCallToken) -> Color { token.color(isDark: Theme.palette.isDark) }
+    static var t1: Color { color(ToolCallTokens.macText1) }
+    static var t2: Color { color(ToolCallTokens.macText2) }
+    static var t3: Color { color(ToolCallTokens.macText3) }
+    static var link: Color { color(ToolCallTokens.link) }
+    static var red: Color { color(ToolCallTokens.red) }
+    static var green: Color { color(ToolCallTokens.green) }
+    static var hair: Color { color(ToolCallTokens.detailHair) }
+    static var hover: Color { color(ToolCallTokens.hover) }
+    static var pressed: Color { color(ToolCallTokens.pressed) }
+}
+
 /// Whether the pointer or the keyboard is on a line, which shows its chevron; set by `LineButtonStyle` for the label.
 private extension EnvironmentValues {
     @Entry var lineIsActive = false
@@ -33,8 +48,8 @@ private struct LineButtonStyle: ButtonStyle {
             let plate = RoundedRectangle(cornerRadius: Theme.size(6))
             configuration.label
                 .environment(\.lineIsActive, lit || focused)
-                .background(pressed ? Theme.text.opacity(Theme.palette.isDark ? 0.11 : 0.10) : lit ? Theme.hover : .clear, in: plate)
-                .overlay { if focused { plate.strokeBorder(Theme.link, lineWidth: Theme.size(2)) } }
+                .background(pressed ? Ink.pressed : lit ? Ink.hover : .clear, in: plate)
+                .overlay { if focused { plate.strokeBorder(Ink.link, lineWidth: Theme.size(ToolCallTokens.focusRingWidth)) } }
                 .contentShape(plate)
                 .onHover { hovering = $0 }
                 .pointerStyle(.link)
@@ -54,7 +69,7 @@ private struct Spinner: NSViewRepresentable {
     func makeNSView(context: Context) -> SpinnerView { SpinnerView() }
 
     func updateNSView(_ view: SpinnerView, context: Context) {
-        view.set(color: NSColor(Theme.text2), line: Theme.size(1.6), still: reduceMotion)
+        view.set(color: NSColor(Ink.t2), line: Theme.size(1.6), still: reduceMotion)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: SpinnerView, context: Context) -> CGSize? {
@@ -135,10 +150,10 @@ private struct RunningWords: View {
     }
 
     private var words: some View {
-        Shimmer(on: true, period: 1.6, linear: true) {
+        Shimmer(on: true, period: 1.6, linear: true, bright: Ink.t1) {
             Text(text).font(reduceMotion ? font.weight(.medium) : font).lineLimit(1).fixedSize()
         } base: {
-            Theme.text2
+            Ink.t2
         }
     }
 }
@@ -161,7 +176,7 @@ private struct LineTimer: View {
             }
         }
         .font(Theme.mono(11))
-        .foregroundStyle(Theme.text3)
+        .foregroundStyle(Ink.t3)
         .monospacedDigit()
         .lineLimit(1)
         .onAppear { onScreen = true }
@@ -178,7 +193,7 @@ private struct ChevronSlot: View {
     var body: some View {
         Image(systemName: symbol ?? "chevron.right")
             .font(.system(size: Theme.size(8.5), weight: .semibold))
-            .foregroundStyle(Theme.text3)
+            .foregroundStyle(Ink.t3)
             .opacity(symbol == nil || !active && !isOpen ? 0 : 1)
             .frame(width: Theme.size(10))
             .accessibilityHidden(true)
@@ -217,7 +232,7 @@ private struct CallMark: View {
         Group {
             switch line.state {
             case .running: Spinner(size: Theme.size(13))
-            case .failed: mark("xmark", color: Theme.red)
+            case .failed: mark("xmark", color: Ink.red)
             case .stopped: mark("square", size: 8)
             case .denied: mark("nosign")
             case .noResult: mark("minus")
@@ -228,7 +243,7 @@ private struct CallMark: View {
         .accessibilityHidden(true)
     }
 
-    private func mark(_ name: String, color: Color = Theme.text3, size: CGFloat = 11) -> some View {
+    private func mark(_ name: String, color: Color = Ink.t3, size: CGFloat = 11) -> some View {
         Image(systemName: name).font(.system(size: Theme.size(size), weight: .regular)).foregroundStyle(color)
     }
 }
@@ -243,27 +258,27 @@ private struct CallTarget: View {
         switch line.target {
         case .file(let folder, let name)?:
             if !folder.isEmpty {
-                Fading(start: true) { Text(leftToRight(folder)).font(Theme.mono(11.5)).foregroundStyle(Theme.text3) }
+                Fading(start: true) { Text(leftToRight(folder)).font(Theme.mono(11.5)).foregroundStyle(Ink.t3) }
                     .layoutPriority(-1)
             }
-            Fading { Text(leftToRight(name)).font(Theme.mono(11.5)).foregroundStyle(Theme.link) }
+            Fading { Text(leftToRight(name)).font(Theme.mono(11.5)).foregroundStyle(Ink.link) }
         case .text(let text)?:
             switch line.kind {
-            case .fetch: mono(text, Theme.link)
-            case .webSearch: mono("\u{201C}\(text)\u{201D}", Theme.text)
-            case .subagent: Fading { Text("\u{201C}\(text.oneLine)\u{201D}").font(Theme.ui(12.5)).foregroundStyle(Theme.text) }
-            default: mono(text, Theme.text)
+            case .fetch: mono(text, Ink.link)
+            case .webSearch: mono("\u{201C}\(text)\u{201D}", Ink.t1)
+            case .subagent: Fading { Text("\u{201C}\(text.oneLine)\u{201D}").font(Theme.ui(12.5)).foregroundStyle(Ink.t1) }
+            default: mono(text, Ink.t1)
             }
         case .query(let query, let folder)?:
-            mono("\u{201C}\(query)\u{201D}", Theme.text)
+            mono("\u{201C}\(query)\u{201D}", Ink.t1)
             if let folder {
-                Text("in").font(Theme.ui(12.5)).foregroundStyle(Theme.text2).fixedSize()
-                Fading(start: true) { Text(folder).font(Theme.mono(11.5)).foregroundStyle(Theme.text3) }
+                Text("in").font(Theme.ui(12.5)).foregroundStyle(Ink.t2).fixedSize()
+                Fading(start: true) { Text(folder).font(Theme.mono(11.5)).foregroundStyle(Ink.t3) }
             }
         case .mcp(let server, let tool)?:
-            Text(server).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fixedSize()
-            Text("\u{00B7}").foregroundStyle(Theme.text3).fixedSize()
-            mono(tool, Theme.text)
+            Text(server).font(Theme.ui(12.5)).foregroundStyle(Ink.t1).fixedSize()
+            Text("\u{00B7}").foregroundStyle(Ink.t3).fixedSize()
+            mono(tool, Ink.t1)
         case nil:
             EmptyView()
         }
@@ -289,21 +304,21 @@ private struct CallEdge: View {
         case .running(nil):
             EmptyView()
         case .failed:
-            Text(line.stateWord ?? "").font(Theme.ui(11, .semibold)).foregroundStyle(Theme.red).fixedSize()
+            Text(line.stateWord ?? "").font(Theme.ui(11, .semibold)).foregroundStyle(Ink.red).fixedSize()
             if let time = line.time { measure(time) }
         case .done where !line.allowed:
             if line.addedWords != nil || line.removedWords != nil {
-                if let added = line.addedWords { measure(added, Theme.green) }
-                if let removed = line.removedWords { measure(removed, Theme.red) }
+                if let added = line.addedWords { measure(added, Ink.green) }
+                if let removed = line.removedWords { measure(removed, Ink.red) }
             } else if let cost = line.cost {
                 measure(cost)
             }
         case .done, .stopped, .denied, .noResult:
-            if let edge = line.edge { Text(edge).font(Theme.ui(11)).foregroundStyle(Theme.text3).fixedSize() }
+            if let edge = line.edge { Text(edge).font(Theme.ui(11)).foregroundStyle(Ink.t3).fixedSize() }
         }
     }
 
-    private func measure(_ text: String, _ color: Color = Theme.text3) -> some View {
+    private func measure(_ text: String, _ color: Color = Ink.t3) -> some View {
         Text(text).font(Theme.mono(11)).foregroundStyle(color).fixedSize()
     }
 }
@@ -320,7 +335,7 @@ private struct CallFace: View {
             if case .running = line.state {
                 RunningWords(text: line.verb, font: Theme.ui(12.5))
             } else {
-                Text(line.verb).font(Theme.ui(12.5)).foregroundStyle(Theme.text2).lineLimit(1).fixedSize()
+                Text(line.verb).font(Theme.ui(12.5)).foregroundStyle(Ink.t2).lineLimit(1).fixedSize()
             }
             CallTarget(line: line)
             Spacer(minLength: Theme.size(6))
@@ -361,7 +376,7 @@ struct CallLine: View {
                     // Kit marks the call or its result cut whole by the computer (`isCutShort`).
                     if tool.isCutShort {
                         Text(SessionWords.cutShort)
-                            .font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
+                            .font(Theme.ui(11.5)).foregroundStyle(Ink.t3)
                     }
                 }
             } else {
@@ -399,14 +414,14 @@ struct GroupLine: View {
                     } else {
                         Image(systemName: group.isOpen ? "chevron.down" : "chevron.right")
                             .font(.system(size: Theme.size(9), weight: .semibold))
-                            .foregroundStyle(Theme.text3)
+                            .foregroundStyle(Ink.t3)
                     }
                 }
                 .frame(width: Theme.size(13))
                 .accessibilityHidden(true)
                 Fading { sentence }
                 if group.isLive, let latest = group.tools.last.map(ToolLine.init), let name = latest.named {
-                    Text("\u{00B7}").font(Theme.ui(12.5)).foregroundStyle(Theme.text3).fixedSize()
+                    Text("\u{00B7}").font(Theme.ui(12.5)).foregroundStyle(Ink.t3).fixedSize()
                     RunningWords(text: name.oneLine, font: Theme.mono(11.5))
                 }
                 Spacer(minLength: Theme.size(6))
@@ -423,9 +438,9 @@ struct GroupLine: View {
     }
 
     private var sentence: Text {
-        let words = Text(group.words).font(Theme.ui(12.5)).foregroundColor(Theme.text2)
+        let words = Text(group.words).font(Theme.ui(12.5)).foregroundColor(Ink.t2)
         guard let failed = group.failedWords else { return words }
-        return words + Text(", \(failed)").font(Theme.ui(12.5, .medium)).foregroundColor(Theme.red)
+        return words + Text(", \(failed)").font(Theme.ui(12.5, .medium)).foregroundColor(Ink.red)
     }
 }
 
@@ -440,9 +455,9 @@ struct WindowLine: View {
             HStack(spacing: Theme.size(6)) {
                 Image(systemName: window.expands ? "chevron.up" : "chevron.down")
                     .font(.system(size: Theme.size(9), weight: .semibold))
-                    .foregroundStyle(Theme.text3)
+                    .foregroundStyle(Ink.t3)
                     .accessibilityHidden(true)
-                Text(window.words).font(Theme.ui(12)).foregroundStyle(Theme.text2).lineLimit(1)
+                Text(window.words).font(Theme.ui(12)).foregroundStyle(Ink.t2).lineLimit(1)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, Theme.size(8))
@@ -460,7 +475,7 @@ struct GroupGuide: ViewModifier {
         content
             .padding(.leading, Theme.size(20))
             .overlay(alignment: .leading) {
-                Rectangle().fill(Theme.hairline).frame(width: 1).padding(.leading, Theme.size(18))
+                Rectangle().fill(Ink.hair).frame(width: 1).padding(.leading, Theme.size(18))
             }
     }
 }

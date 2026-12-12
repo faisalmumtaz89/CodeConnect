@@ -1678,17 +1678,21 @@ struct RowMark: View {
 
 /// A running session's title: a soft band of the brightest ink, white at its middle in a dark theme, about a third of
 /// the title wide, sweeps across the title from left to right every `period` (2.4 s), easing in and out, or `linear`.
+/// A `bright` ink replaces the theme's, and the white middle, wherever the title is drawn in the brightest ink.
 /// With Reduce Motion, or `on` false, the title stands still: in the brightest ink while running, else in `base`; while
 /// the list is out of sight (`agentsShown`), it stands still too, so no animation runs unseen.
 struct Shimmer<Label: View>: View {
     let on: Bool
     var period = 2.4
     var linear = false
+    var bright: Color?
     @ViewBuilder let label: () -> Label
     let base: () -> Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The list is on screen: not under Settings, nor under search's results.
     @Environment(\.agentsShown) private var shown
+
+    private var brightest: Color { bright ?? Theme.text }
 
     var body: some View {
         if on && !reduceMotion && shown {
@@ -1696,14 +1700,14 @@ struct Shimmer<Label: View>: View {
                 .overlay {
                     SweepBand(
                         // The board's stops: the title's own ink at both ends, so the band fades into it.
-                        colors: [base(), Theme.text, Theme.palette.isDark ? .white : Theme.text, Theme.text, base()],
+                        colors: [base(), brightest, bright ?? (Theme.palette.isDark ? .white : Theme.text), brightest, base()],
                         period: period, linear: linear, still: Self.drawnStill
                     )
                     .mask { label() }
                     .allowsHitTesting(false)
                 }
         } else {
-            label().foregroundStyle(on ? Theme.text : base())
+            label().foregroundStyle(on ? brightest : base())
         }
     }
 
