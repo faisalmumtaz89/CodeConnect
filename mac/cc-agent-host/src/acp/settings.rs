@@ -322,22 +322,23 @@ pub(super) async fn run_acp_settings(
                     res
                 } else {
                     // The agent takes a mode only between turns: the choice is taken as made, which the daemon words as
-                    // applying from the next turn, and the agent is given it when the turn ends. If the agent then
-                    // refuses it, an agent's own mode stays the one it is in; full access, which the host holds, is
-                    // ended all the same: the host stops answering for the agent, so its next request is a card, and
-                    // the session reports the mode asked for, which is what the host now does.
-                    state_rc
-                        .borrow_mut()
-                        .link
-                        .send(Outgoing::outcome_done(uuid.clone()));
-                    while turn_runs(&state_rc) {
-                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                    }
-                    if let Err(refusal) = apply_mode(&state_rc, spec, &sid, &mode).await {
-                        eprintln!("the agent refused the mode {mode} at the turn's end: {refusal}");
-                        if holds_full_access(&state_rc) {
-                            let _ = switched_to(&state_rc, &mode);
+                    // applying from the next turn, and the host gives it to the agent when the turn ends, before the next
+                    // prompt starts (`apply_deferred_mode`). Settings that follow in the same turn do not wait for it. When
+                    // no turn runs after all, it is given now.
+                    let now = {
+                        let mut st = state_rc.borrow_mut();
+                        let HostState { link, driver, .. } = &mut *st;
+                        link.send(Outgoing::outcome_done(uuid.clone()));
+                        match driver {
+                            crate::Driver::Acp(drv) if drv.running_turn.is_some() => {
+                                drv.deferred_mode = Some(mode);
+                                None
+                            }
+                            _ => Some(mode),
                         }
+                    };
+                    if let Some(mode) = now {
+                        apply_deferred_mode(&state_rc, spec, &sid, &mode).await;
                     }
                     continue;
                 }
@@ -368,13 +369,24 @@ pub(super) async fn run_acp_settings(
     }
 }
 
+/// Give the agent the mode it could not take during the turn, now that the turn has ended. If it then refuses it, an agent's
+/// own mode stays the one it is in; full access, which the host holds, is ended all the same: the host stops answering for
+/// the agent, so its next request is a card, and the session reports the mode asked for, which is what the host now does.
+pub(super) async fn apply_deferred_mode(
+    state_rc: &Rc<RefCell<HostState>>,
+    spec: &'static AcpSpec,
+    session_id: &str,
+    mode: &str,
+) {
+    if let Err(refusal) = apply_mode(state_rc, spec, session_id, mode).await {
+        eprintln!("the agent refused the mode {mode} at the turn's end: {refusal}");
+        if holds_full_access(state_rc) {
+            let _ = switched_to(state_rc, mode);
+        }
+    }
+}
+
 /// Whether the host holds the session in full access, answering the agent's requests itself.
 fn holds_full_access(state_rc: &Rc<RefCell<HostState>>) -> bool {
     matches!(&state_rc.borrow().driver, crate::Driver::Acp(drv) if drv.full_access)
-}
-
-/// Whether a turn runs on a session that can still end it.
-fn turn_runs(state_rc: &Rc<RefCell<HostState>>) -> bool {
-    matches!(&state_rc.borrow().driver, crate::Driver::Acp(drv)
-        if drv.running_turn.is_some() && drv.phase != AcpPhase::Ended && !drv.stop_requested && !drv.stdin_closed)
 }

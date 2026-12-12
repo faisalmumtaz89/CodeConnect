@@ -2387,6 +2387,64 @@ fn full_access_answers_tool_permissions_but_leaves_the_agents_questions_to_the_p
     );
 }
 
+/// A mode an agent takes only between turns waits for the turn's end without holding up what comes after it: a model chosen in the
+/// same busy turn reaches the agent at once, and the mode is given to the agent when the turn has ended.
+#[tokio::test]
+async fn a_mode_held_to_the_turns_end_does_not_hold_up_a_model_chosen_in_the_same_turn() {
+    run_scripted(
+        &FULL_FEATURE_SPEC,
+        base_options(Trust::Trusted),
+        "go",
+        |mut agent| async move {
+            open_in_auto(&mut agent).await;
+            let prompt = agent.read_json().await.expect("the prompt");
+            assert_eq!(prompt["method"], "session/prompt");
+            let mode = agent.read_json().await.expect("the mode the person chose");
+            assert_eq!(mode["params"]["value"], "ask", "{mode}");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": mode["id"],
+                    "error": {"code": -32603, "message": "server busy processing turn"}}))
+                .await;
+            // The model is asked for while the turn still runs, behind the mode that waits.
+            let model = agent.read_json().await.expect("the model, in the same turn");
+            assert!(model["params"].to_string().contains("m2"), "{model}");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": model["id"], "result": {}}))
+                .await;
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": prompt["id"], "result": {"stopReason": "end_turn"}}))
+                .await;
+            let again = agent.read_json().await.expect("the mode, when the turn has ended");
+            assert_eq!(again["params"], mode["params"]);
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": again["id"], "result": {}}))
+                .await;
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "start-1"))
+                .await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            host.setting(SettingCommand::SetMode {
+                uuid: "mode".into(),
+                mode: "ask".into(),
+            });
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "mode"))
+                .await;
+            host.setting(SettingCommand::SetModel {
+                uuid: "model".into(),
+                model: Some("m2".into()),
+                effort: None,
+            });
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "model"))
+                .await;
+            host.wait_for(|f| matches!(f, FromHost::Acp { message, .. } if message["params"]["update"]["currentModeId"] == "ask"))
+                .await;
+        },
+    )
+    .await;
+}
+
 /// A switch out of full access that an agent takes only between turns is given to it when the turn ends. If it then errors, the host
 /// still ends full access: the agent's next request is a card, and the daemon is told the mode the host now holds, not full access.
 #[tokio::test]

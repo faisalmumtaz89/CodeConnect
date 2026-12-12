@@ -117,6 +117,8 @@ pub struct AcpDriver {
     pub(super) queued_settings: VecDeque<SettingCommand>,
     /// The session is in [`protocol::acp::FULL_ACCESS`]: the host answers each permission request itself.
     pub(super) full_access: bool,
+    /// A mode the agent could not take during a turn, given to it when the turn has ended; a newer one replaces it.
+    pub(super) deferred_mode: Option<String>,
     pub(super) stdin_writes: VecDeque<StdinWrite>,
     /// Ack UUID currently being written by `run_acp_stdin_writer` (tracked on the driver so child
     /// exit / timeout can never drop an in-flight answer outcome).
@@ -173,6 +175,7 @@ impl AcpDriver {
             queued_prompts: VecDeque::new(),
             queued_settings: VecDeque::new(),
             full_access: false,
+            deferred_mode: None,
             stdin_writes: VecDeque::new(),
             in_flight_stdin_ack: None,
             held_order: Vec::new(),
@@ -851,6 +854,24 @@ async fn run_acp_prompts(
     notify: Rc<Notify>,
 ) {
     loop {
+        let deferred = {
+            let mut st = state_rc.borrow_mut();
+            match &mut st.driver {
+                crate::Driver::Acp(drv)
+                    if drv.early_acp.is_none()
+                        && drv.running_turn.is_none()
+                        && drv.phase != AcpPhase::Ended
+                        && !drv.stop_requested
+                        && !drv.stdin_closed =>
+                {
+                    drv.deferred_mode.take().zip(drv.session_id.clone())
+                }
+                _ => None,
+            }
+        };
+        if let Some((mode, sid)) = deferred {
+            super::settings::apply_deferred_mode(&state_rc, spec, &sid, &mode).await;
+        }
         let next = {
             let mut st = state_rc.borrow_mut();
             match &mut st.driver {
