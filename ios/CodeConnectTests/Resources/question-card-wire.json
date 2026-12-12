@@ -18,6 +18,7 @@
       },
       {
         "event": {
+          "item_id": "call_1",
           "kind": "approval_request",
           "payload": {
             "card": {
@@ -111,6 +112,7 @@
       },
       {
         "event": {
+          "item_id": "call_1",
           "kind": "approval_request",
           "payload": {
             "card": {

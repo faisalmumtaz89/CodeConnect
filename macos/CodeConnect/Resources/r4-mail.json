@@ -142,6 +142,7 @@
       "ts": "2026-11-29T16:13:00.000Z"
     },
     "codex_msg_read": {
+      "item_id": "item-codex_msg_read",
       "kind": "approval_request",
       "payload": {
         "card": {
@@ -195,6 +196,7 @@
       "turn_id": "01a1d9fc-baf5-7ab0-8277-ad1408734d7b"
     },
     "codex_msg_send": {
+      "item_id": "item-codex_msg_send",
       "kind": "approval_request",
       "payload": {
         "card": {
@@ -241,6 +243,7 @@
       "turn_id": "01a1d9fc-baf5-7ab0-8277-ad1408734d7b"
     },
     "codex_msg_send_no_session": {
+      "item_id": "item-codex_msg_send_no_session",
       "kind": "approval_request",
       "payload": {
         "card": {

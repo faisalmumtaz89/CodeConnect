@@ -1328,7 +1328,7 @@ async fn request(
             approval.card(id.clone(), 0),
             &approval.thread_id,
             &approval.turn_id,
-            &item,
+            &approval.item_id,
             family.as_str(),
         )
         .await;
@@ -4968,6 +4968,9 @@ mod tests {
 
     /// A Codex turn with a command, as codex sent it (fixtures/codex/command-execution.jsonl).
     const LIVE_FRAMES: &str = include_str!("../../../fixtures/codex/command-execution.jsonl");
+    /// A command approval and its call, as codex sent them, each frame wrapped with its connection
+    /// (fixtures/codex/approval-0.153.jsonl).
+    const APPROVAL_FRAMES: &str = include_str!("../../../fixtures/codex/approval-0.153.jsonl");
     /// A turn a resume found running, and the answers before and after its end, as codex
     /// sent them (fixtures/codex/resume-follow-up-turn-0.164.0.json).
     const FOLLOW_UP: &str =
@@ -5523,6 +5526,85 @@ mod tests {
         );
         drop(ws);
         end_run(&rig, &uid).await;
+    }
+
+    /// **A command approval's request event names the item its call started with**
+    /// (`fixtures/codex/approval-0.153.jsonl` lines 8 and 9: the `item/started` of
+    /// `exec-d2700ed3-...` and its `requestApproval`), so an app can tell the call and its card
+    /// are one. An MCP tool's request names no item, so its event names none, and the id the
+    /// card is keyed by stays the request's, in the event's card and in the stored row.
+    #[tokio::test]
+    async fn an_approval_request_names_the_item_codex_gave_it() {
+        let rig = rig();
+        let lines: Vec<serde_json::Value> = APPROVAL_FRAMES
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["frame"].clone())
+            .collect();
+        let (started, request) = (&lines[7], &lines[8]);
+        let thread = request["params"]["threadId"].as_str().unwrap();
+        let turn = request["params"]["turnId"].as_str().unwrap();
+        let (uid, mut ws) = engine_run(&rig, "req-item", thread, turn).await;
+        tell(&mut ws, started).await;
+        tell(&mut ws, request).await;
+        let (events, stored) = approval_filed(&rig, &uid).await;
+        let item = request["params"]["itemId"].as_str().unwrap();
+        assert_eq!(item_of(&events, EventKind::ToolCall).as_deref(), Some(item));
+        assert_eq!(
+            item_of(&events, EventKind::ApprovalRequest).as_deref(),
+            Some(item)
+        );
+        assert_eq!(stored.item_id, item);
+        drop(ws);
+        end_run(&rig, &uid).await;
+
+        let mail: serde_json::Value = serde_json::from_str(MAIL_APPROVAL).unwrap();
+        let thread = mail["params"]["threadId"].as_str().unwrap();
+        let turn = mail["params"]["turnId"].as_str().unwrap();
+        let (uid, mut ws) = engine_run(&rig, "req-mail-item", thread, turn).await;
+        tell(&mut ws, &mail).await;
+        let (events, stored) = approval_filed(&rig, &uid).await;
+        assert_eq!(item_of(&events, EventKind::ApprovalRequest), None);
+        assert_eq!(
+            stored.item_id, stored.request_id,
+            "the card's key is as it was"
+        );
+        drop(ws);
+        end_run(&rig, &uid).await;
+    }
+
+    /// The run's events and its one stored card, once the card's request event is filed.
+    async fn approval_filed(
+        rig: &Rig,
+        uid: &str,
+    ) -> (
+        Vec<protocol::event::Event>,
+        crate::store::CodexPendingApprovalRow,
+    ) {
+        let cards = cards_of(&rig.daemon, uid, 1).await;
+        filed_until(&rig.daemon, uid, &format!("perm:{}", cards[0].request_id)).await;
+        let events = rig
+            .daemon
+            .db
+            .events_after(uid.to_string(), 0, 10_000)
+            .await
+            .unwrap();
+        let rows = rig
+            .daemon
+            .db
+            .codex_pending_approvals(uid.to_string())
+            .await
+            .unwrap();
+        (events, rows.into_iter().next().expect("the stored card"))
+    }
+
+    /// The `item_id` of the first of the `events` of `kind`.
+    fn item_of(events: &[protocol::event::Event], kind: EventKind) -> Option<String> {
+        events
+            .iter()
+            .find(|event| event.kind == kind)
+            .expect("the event was filed")
+            .item_id
+            .clone()
     }
 
     /// **G1f (X7a): a file-change card carries the changes its item started with.** The

@@ -1798,6 +1798,9 @@ impl Daemon {
     /// nothing behind** — no event, no in-memory card, no ring — because an
     /// approval this daemon cannot mirror honestly is one the operator is still
     /// being asked at the keyboard.
+    ///
+    /// `item_id` is the item Codex gave the request, empty when it gave none: the request event
+    /// names it, and the stored card is keyed by it, or by the request's own id when there is none.
     pub(crate) async fn raise_codex_approval(
         self: &Arc<Self>,
         session: &SessionKey,
@@ -1886,10 +1889,15 @@ impl Daemon {
         // unreachable from the one production caller — it is here because an empty
         // string is not a turn any interrupt could name, and a `Some("")` on the
         // wire would hand the phone a Stop button that cannot work.
+        //
+        // **The item Codex gave the request, and only that**, so an app can tell the call it asks about
+        // from the card: a request Codex gave no item (an MCP tool's) is keyed by its own id, and that
+        // key is never published as an item.
         let pending =
             PendingEvent::new(session, EventKind::ApprovalRequest, payload, Source::Daemon)
                 .with_source_event_id(format!("perm:{request_id}"))
-                .with_turn_id((!turn_id.is_empty()).then(|| turn_id.to_string()));
+                .with_turn_id((!turn_id.is_empty()).then(|| turn_id.to_string()))
+                .with_item_id((!item_id.is_empty()).then(|| item_id.to_string()));
 
         let encoded = match serde_json::to_string(&card) {
             Ok(encoded) => encoded,
@@ -1907,7 +1915,11 @@ impl Daemon {
             created_ms,
             thread_id: thread_id.to_string(),
             turn_id: turn_id.to_string(),
-            item_id: item_id.to_string(),
+            item_id: if item_id.is_empty() {
+                request_id.clone()
+            } else {
+                item_id.to_string()
+            },
             family: family.to_string(),
         };
 
@@ -20001,6 +20013,54 @@ mod tests {
                 "commandExecution",
             )
             .await
+    }
+
+    /// **A Codex request's event names an item only when Codex gave one.** A request that names none
+    /// (an MCP tool's) is keyed by its own id, and that key is never published as the item: the
+    /// event carries no `item_id`, while the stored card keeps the key it always had.
+    #[tokio::test]
+    async fn a_codex_request_with_no_item_names_none_and_is_keyed_as_it_was() {
+        let daemon = test_daemon();
+        let uid = TEST_UID;
+        seed_codex_session(&daemon, uid, "cc-1");
+        let session = SessionKey::new(uid, "cc-1");
+        for (request, item, named) in [
+            ("rq-named", "exec-1", Some("exec-1")),
+            ("rq-bare", "", None),
+        ] {
+            let approval = crate::codex_approval::Approval::read(
+                crate::codex_approval::Family::Command,
+                &json!({"threadId": "th-1", "turnId": "tu-1", "itemId": "exec-1", "environmentId": "local",
+                    "command": "touch a", "cwd": "/work", "availableDecisions": ["accept"]}),
+                None,
+            )
+            .expect("a command approval");
+            assert!(
+                daemon
+                    .raise_codex_approval(
+                        &session,
+                        approval.card(request.to_string(), 1),
+                        "th-1",
+                        "tu-1",
+                        item,
+                        "commandExecution",
+                    )
+                    .await
+            );
+            let raised = approval_events(&daemon, uid, EventKind::ApprovalRequest);
+            let event = raised
+                .iter()
+                .find(|event| event.source_event_id.as_deref() == Some(&format!("perm:{request}")))
+                .expect("the request event");
+            assert_eq!(event.item_id.as_deref(), named, "{request}");
+            let rows = daemon
+                .db
+                .codex_pending_approvals(uid.to_string())
+                .await
+                .unwrap();
+            let row = rows.iter().find(|row| row.request_id == request).unwrap();
+            assert_eq!(row.item_id, if named.is_some() { item } else { request });
+        }
     }
 
     /// **A Codex approval's two events carry what the phone needs to act on the
