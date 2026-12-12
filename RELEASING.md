@@ -86,7 +86,7 @@ Each block starts from the repository root.
    CI's hygiene job runs on push; do not tag a commit until it is green there
    too.
 
-2. **Notes, with each merge.** Nothing is written at release time. A merge
+2. **Notes, with each merge.** A merge
    that changes what a user sees adds its line to `CHANGELOG.md` under the
    open version's heading (the first such merge after a release writes it,
    `## CodeConnect X.Y.Z, with the iPhone app A.B.C`, from `mac/Cargo.toml`
@@ -96,7 +96,7 @@ Each block starts from the repository root.
    paragraph on everything since the last release. The release's pin job
    refuses notes that are still the last release's.
 
-   **The release's page is the one note written at release time.** The GitHub
+   **The release's page is the one note written at release time, not with a merge.** The GitHub
    release's body is `docs/releases/vX.Y.Z.md`, written once from the
    release's `CHANGELOG.md` section and merged to `main` before the tag
    (step 3). `CHANGELOG.md` stays the ledger the merges write;
@@ -104,7 +104,8 @@ Each block starts from the repository root.
    the only text GitHub shows. The draft run writes the page into the draft
    and the publish run promotes it unchanged, so what is published is the file
    at the tagged commit. The pin job refuses a tag with no page, or a page
-   whose last line does not link to this tag. The shape, plain words and no
+   whose last line is not this repository's compare link from an older
+   version to this tag. The shape, plain words and no
    emoji, as in `docs/releases/v0.19.66.md`:
 
    * `## Headline` naming the release's main changes, then one intro paragraph.
