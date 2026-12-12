@@ -256,7 +256,8 @@ struct ModelPickerCard<Footer: View>: View {
             }
         }
         .buttonStyle(.panelRow)
-        .panelRow(index, id: rowID, choose: act)
+        // The model already chosen is the run's fact: not lit, no pointing hand, not reached by the keys; a click only closes.
+        .panelRow(index, id: rowID, choosable: !marked, choose: act)
         .accessibilityIdentifier(rowID)
         .accessibilityAddTraits(marked ? .isSelected : [])
     }
