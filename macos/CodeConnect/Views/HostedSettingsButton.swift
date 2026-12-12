@@ -254,7 +254,7 @@ struct HostedSettingsButton: View {
     private var modeRows: some View {
         ForEach(Array(settings.modes.enumerated()), id: \.element.value) { index, mode in
             if mode.confirm, index > 0, !settings.modes[index - 1].confirm { divider }
-            row(index, mode.label, marked: mode == inForce,
+            row(index, mode.label, marked: mode == inForce, leavesPlan: mode == inForce && settings.planMark,
                 id: "session.composer.mode.\(mode.value)", asksFirst: mode.confirm) {
                 if mode.confirm {
                     confirmMode(mode)
@@ -303,18 +303,20 @@ struct HostedSettingsButton: View {
     }
 
     /// Choice `index` of its panel. The checked one is the run's fact already: drawn in full with its check, never lit or
-    /// reached by the keys, and a click on it only closes the panel. One that asks first (`asksFirst`) is drawn in red, as
-    /// every act that asks is.
+    /// reached by the keys, and a click on it only closes the panel, unless choosing it changes the run (`leavesPlan`: a
+    /// Codex run that plans while its row reads this mode leaves Plan by choosing it). One that asks first (`asksFirst`)
+    /// is drawn in red, as every act that asks is.
     private func row(
-        _ index: Int, _ title: String, marked: Bool, id: String, asksFirst: Bool = false,
+        _ index: Int, _ title: String, marked: Bool, leavesPlan: Bool = false, id: String, asksFirst: Bool = false,
         set: @escaping () async -> Void
     ) -> some View {
-        let act = { if marked { open = nil } else { choose(asksFirst: asksFirst, set) } }
+        let unchanged = marked && !leavesPlan
+        let act = { if unchanged { open = nil } else { choose(asksFirst: asksFirst, set) } }
         return Button(action: act) {
             rowLabel(title, marked: marked, red: asksFirst)
         }
         .buttonStyle(.panelRow)
-        .panelRow(index, id: id, choosable: !marked, gap: index > 0 && !asksFirst ? MenuMetrics.rowGap : 0, choose: act)
+        .panelRow(index, id: id, choosable: !unchanged, gap: index > 0 && !asksFirst ? MenuMetrics.rowGap : 0, choose: act)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(id)
         .accessibilityAddTraits(marked ? .isSelected : [])

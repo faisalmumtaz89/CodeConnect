@@ -305,7 +305,8 @@ struct AgentModelSheet: View {
         return Menu {
             ForEach(setting.modes, id: \.value) { mode in
                 Button(role: mode.confirm ? .destructive : nil) {
-                    if mode.value != current?.value { setting.choose(mode) }
+                    // The mode in force is chosen again when the run plans under it: that leaves Plan.
+                    if mode.value != current?.value || setting.planMark { setting.choose(mode) }
                 } label: {
                     if mode.value == current?.value {
                         Label(mode.label, systemImage: "checkmark")
