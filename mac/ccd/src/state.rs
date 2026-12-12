@@ -5322,6 +5322,7 @@ impl Daemon {
             .ok_or_else(|| anyhow::anyhow!("session {uid} not found"))?
             .agent;
         let request_id = request.tool_use_id;
+        let call = request.tool_call_id.filter(|call| !call.is_empty());
         let option = |key: &str| request.options.get(key).filter(|value| !value.is_null());
         let suggestions = (option("suppressAlwaysAllowRule")
             != Some(&serde_json::Value::Bool(true)))
@@ -5407,7 +5408,8 @@ impl Daemon {
             payload,
             Source::Daemon,
         )
-        .with_source_event_id(format!("perm:{request_id}"));
+        .with_source_event_id(format!("perm:{request_id}"))
+        .with_item_id(call);
         let encoded = serde_json::to_string(&card)?;
         let filed = match self
             .commit_host_card(
@@ -15628,11 +15630,46 @@ mod tests {
             tool_name: tool_name.into(),
             input,
             options,
+            tool_call_id: None,
         };
         assert!(
             daemon.host_card_asked(uid, HOST, seq, asked).await.unwrap(),
             "the card is filed"
         );
+    }
+
+    /// **A card's request event names the call its agent gave it, and only that.** The `tool_call_id` a host
+    /// relays is the event's `item_id`; a request that carries none, or an empty one, files none, and the
+    /// request's own id (`tool_use_id`) is never filed as the item.
+    #[tokio::test]
+    async fn a_host_card_names_the_call_its_agent_gave_it() {
+        let daemon = test_daemon();
+        let uid = TEST_UID;
+        hosted_run(&daemon, uid, "/tmp");
+        for (seq, request_id, call) in [
+            (1, "start-1/1", Some("call_oc_1")),
+            (2, "start-1/2", None),
+            (3, "start-1/3", Some("")),
+        ] {
+            let asked = protocol::host::PermissionRequest {
+                tool_use_id: request_id.into(),
+                tool_name: "bash".into(),
+                input: json!({"command": "ls"}),
+                options: json!([]),
+                tool_call_id: call.map(str::to_string),
+            };
+            assert!(daemon.host_card_asked(uid, HOST, seq, asked).await.unwrap());
+            let raised = approval_events(&daemon, uid, EventKind::ApprovalRequest);
+            let event = raised
+                .iter()
+                .find(|event| {
+                    event.source_event_id.as_deref() == Some(&format!("perm:{request_id}"))
+                })
+                .expect("the request event");
+            let named = call.filter(|call| !call.is_empty());
+            assert_eq!(event.item_id.as_deref(), named, "{request_id}");
+            assert_eq!(event.payload["card"]["request_id"], request_id);
+        }
     }
 
     /// **A read card too large to show gives its messages back**: refused for the payload limit, it is never raised,
@@ -22082,6 +22119,7 @@ mod tests {
                 }]
             }),
             options: json!({}),
+            tool_call_id: None,
         };
         // Missing session row MUST fail closed (Err), never fall back to AgentKind::Claude.
         assert!(daemon

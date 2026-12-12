@@ -432,6 +432,7 @@ fn custom_request(
                 tool_name: ASK_USER_QUESTION.to_string(),
                 input: json!({ "questions": card_questions }),
                 options: json!({}),
+                tool_call_id: None,
             },
             codec: ReplyCodec::Custom {
                 metadata: json!({ "questions": meta_questions }),

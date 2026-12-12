@@ -1396,6 +1396,7 @@ fn handle_claude_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
                         tool_name,
                         input,
                         options,
+                        tool_call_id: None,
                     };
                     if !drv.open_perms.contains_key(&tool_use_id) {
                         drv.open_perms_order.push(tool_use_id.clone());

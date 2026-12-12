@@ -112,6 +112,7 @@ fn synth_custom_request(
                     }]
                 }),
                 options: Value::Array(Vec::new()),
+                tool_call_id: None,
             },
             codec: ReplyCodec::Custom {
                 metadata: json!({ "choices": ["main", "dev"] }),
@@ -670,6 +671,7 @@ async fn elicitation_form_round_trip_accept_decline_cancel_and_secret_rejection(
                 .await;
             let FromHost::Permission { request, .. } = p11 else { unreachable!() };
             assert_eq!(request.tool_name, ASK_USER_QUESTION);
+            assert_eq!(request.tool_call_id, None, "a form asks about no call");
             host.answer(
                 "ans-11",
                 "start-1/11",
@@ -2222,6 +2224,68 @@ async fn a_start_mode_the_agent_refuses_fails_the_start() {
         f,
         FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "start-1"
     )));
+}
+
+/// A permission request carries the id the agent gave the call it asks about (OpenCode's `toolCallId`), beside the
+/// request's own id, which is what it always was; a request whose call has no id, or an empty one, carries none.
+#[tokio::test]
+async fn a_permission_request_carries_the_agents_own_call_id() {
+    let request = |id: u64, tool_call: Value| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+            "sessionId": "s-mode", "toolCall": tool_call,
+            "options": [{"optionId": "reject", "kind": "reject_once", "name": "Reject"},
+                        {"optionId": "allow", "kind": "allow_once", "name": "Allow"}]}})
+    };
+    let frames = run_scripted(
+        &FULL_FEATURE_SPEC,
+        base_options(Trust::Trusted),
+        "go",
+        move |mut agent| async move {
+            open_in_auto(&mut agent).await;
+            let prompt = agent.read_json().await.expect("the prompt");
+            assert_eq!(prompt["method"], "session/prompt");
+            agent
+                .write_json(&request(
+                    51,
+                    json!({"toolCallId": "call_8f2a", "title": "bash", "kind": "execute",
+                        "rawInput": {"command": "ls fx", "cwd": "/w"}}),
+                ))
+                .await;
+            agent
+                .write_json(&request(52, json!({"title": "touch x", "kind": "execute"})))
+                .await;
+            agent
+                .write_json(&request(53, json!({"toolCallId": "", "title": "touch y", "kind": "execute"})))
+                .await;
+            while agent.read_json().await.is_some() {}
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            for id in ["start-1/51", "start-1/52", "start-1/53"] {
+                host.wait_for(|f| matches!(f, FromHost::Permission { request, .. } if request.tool_use_id == id))
+                    .await;
+            }
+            host.stop();
+        },
+    )
+    .await;
+    let asked = |id: &str| {
+        frames
+            .iter()
+            .find_map(|f| match f {
+                FromHost::Permission { request, .. } if request.tool_use_id == id => {
+                    Some(request.clone())
+                }
+                _ => None,
+            })
+            .expect("the request")
+    };
+    assert_eq!(
+        asked("start-1/51").tool_call_id.as_deref(),
+        Some("call_8f2a")
+    );
+    assert_eq!(asked("start-1/52").tool_call_id, None);
+    assert_eq!(asked("start-1/53").tool_call_id, None);
 }
 
 /// A request the agent makes in full access is answered by the host, with the agent's allow option and no card; the

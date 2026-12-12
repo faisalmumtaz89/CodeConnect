@@ -408,6 +408,7 @@ pub fn project_permission_question(
                 }]
             }),
             options: json!({}),
+            tool_call_id: None,
         },
         codec: ReplyCodec::SinglePermissionOption {
             option_ids,
@@ -658,6 +659,7 @@ pub fn project_acp_form(
             tool_name: ASK_USER_QUESTION.to_string(),
             input: json!({ "questions": ui_questions }),
             options: json!({}),
+            tool_call_id: None,
         },
         codec: ReplyCodec::AcpForm {
             fields,

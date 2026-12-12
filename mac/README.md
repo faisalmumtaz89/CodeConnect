@@ -1612,10 +1612,11 @@ to probe credentials.
   (`protocol::event::ENRICHMENT_MAX_BYTES`; a recorded Edit takes 201 bytes, a 538-line patch about 24 KB)
   a result carries none, and an event that is over the size limit loses them before it loses anything else.
   A daemon without this sends none, and an app draws the call without them.
-* **`EventKind::ApprovalRequest`** of a Codex run carries `item_id`, the item Codex named on the request: the
-  `item_id` of the `tool_call` the card asks about. A request Codex named no item on (an MCP tool's, keyed by
-  its own id) carries none; the request's own id is never filed as an item. A daemon without this sends none, and
-  an app keeps the card as a card.
+* **`EventKind::ApprovalRequest`** of a Codex or an ACP run carries `item_id`, the id the agent gave the call the
+  card asks about: Codex's `itemId`, or an ACP agent's `toolCall.toolCallId` (the host relays it as the
+  request's `tool_call_id`), which is the `tool_use_id` of the call's `tool_call` event. A request the agent named
+  no call on (an MCP tool's, a form's, an ACP call with no id) carries none; the request's own id, which keys the
+  card, is never filed as an item. A daemon without this sends none, and an app keeps the card as a card.
 * **`EventKind::ToolResult`** of an ACP run carries `exit_code` when the agent gave the command's (the
   `rawOutput.exitCode` its provider's hook leaves: Grok, Qwen Code, Copilot, Hermes, OpenCode, Oh My Pi), and
   `diffs` when the result holds diff blocks: `[{path, old_text, new_text}]`, `old_text` `null` for a file the

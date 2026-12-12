@@ -299,13 +299,17 @@ pub enum FromHost {
 
 /// A `canUseTool` call. `input` is the one the card's hash covers. `options` is the
 /// call's options object as the SDK gives it, without its abort signal, its tool-use id
-/// and its control request id: an answer goes by `tool_use_id` alone.
+/// and its control request id: an answer goes by `tool_use_id` alone. `tool_call_id` is the id the agent itself gave
+/// the call the request asks about (an ACP agent's `toolCall.toolCallId`), only when it gave one: the id of its own
+/// `tool_call` event, which an app joins the card to. It names the call and is never the request's identity.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PermissionRequest {
     pub tool_use_id: String,
     pub tool_name: String,
     pub input: Value,
     pub options: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
 }
 
 /// The tool whose permission request is a question to the person, not a
@@ -413,6 +417,7 @@ mod tests {
             tool_name: "Bash".into(),
             input: json!({"command": "cargo test", "description": "Run the tests"}),
             options: json!({"title": "Claude wants to run cargo test", "displayName": "Run command"}),
+            tool_call_id: None,
         }
     }
 

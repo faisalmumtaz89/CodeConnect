@@ -429,6 +429,11 @@ pub(super) fn handle_agent_request(
             tool_name,
             input,
             options: options_val,
+            tool_call_id: update
+                .and_then(|u| u.get("toolCallId"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string),
         };
         hold_interaction(
             drv,
