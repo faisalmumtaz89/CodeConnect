@@ -62,6 +62,19 @@ struct ReplyText: NSViewRepresentable {
 final class ReplyTextView: NSTextView {
     var recipient: String?
 
+    /// A panel or card drawn over the conversation (the model picker, a mode menu, the hand-off card) is SwiftUI in the
+    /// same window, so AppKit still counts the pointer as inside this text view, and TextKit sets its I-beam on every move
+    /// over the panel's own pointing hand. The text takes the pointer only where it is what a click would land on.
+    override func mouseMoved(with event: NSEvent) { if isUnderPointer(event) { super.mouseMoved(with: event) } }
+
+    override func mouseEntered(with event: NSEvent) { if isUnderPointer(event) { super.mouseEntered(with: event) } }
+
+    private func isUnderPointer(_ event: NSEvent) -> Bool {
+        guard let content = window?.contentView, let frame = content.superview else { return true }
+        let hit = content.hitTest(frame.convert(event.locationInWindow, from: nil))
+        return hit === self || hit?.isDescendant(of: self) == true
+    }
+
     var openSession: OpenSession?
     private var followedLink = false
 
