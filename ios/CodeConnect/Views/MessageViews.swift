@@ -456,6 +456,7 @@ enum PhoneRows {
         return rows.compactMap { row in
             switch row {
             case .item(let item, _): return item
+            case .window: return nil
             case .run(let run):
                 return places.firstIndex(of: run.memberPlaces[0]).map { index in
                     let first = items[index]

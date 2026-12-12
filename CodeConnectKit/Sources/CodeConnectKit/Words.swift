@@ -211,7 +211,7 @@ public enum SessionWords {
     /// What VoiceOver says of that line, once: the ticking digits are not read.
     public static let workingSpoken = "Working"
     /// The row above an opened run's latest calls that lists all of them, and, once all are listed, the same row that
-    /// goes back to the latest (`ConversationRows.ToolRun.windowWords`).
+    /// goes back to the latest (`ConversationRows.Window`).
     public static func showAllCalls(_ count: Int) -> String { "Show all \(count) calls" }
     public static let showFewerCalls = "Show fewer"
     /// A folded run of calls (`ConversationRows`) in Orca's words: one clause per kind of call, in the order the kinds

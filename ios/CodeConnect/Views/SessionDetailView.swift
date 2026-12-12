@@ -1827,6 +1827,9 @@ private struct SessionTimeline: View {
                                 case .run(let run):
                                     RunRow(run: run) { toggle(run) }
                                         .padding(.top, topSpacing(at: index, in: rows))
+                                case .window:
+                                    // The list names no window, so a run lists all its calls and has no such row.
+                                    EmptyView()
                                 case .item(let item, let place):
                                     TimelineRow(
                                         item: item, profile: model.daemonProfile,
@@ -2050,13 +2053,14 @@ private struct SessionTimeline: View {
     private func topSpacing(at index: Int, in rows: [ConversationRows.Row]) -> CGFloat {
         guard index > 0 else { return CC.space.xs }
         // A folded run spaces as the calls it stands for.
-        func content(_ row: ConversationRows.Row) -> TimelineItem.Content {
+        func content(_ row: ConversationRows.Row) -> TimelineItem.Content? {
             switch row {
             case .item(let item, _): return item.content
             case .run(let run): return .tool(run.tools[0])
+            case .window: return nil
             }
         }
-        let this = content(rows[index]), before = content(rows[index - 1])
+        guard let this = content(rows[index]), let before = content(rows[index - 1]) else { return CC.space.xs }
         if case .userMessage = this { return CC.space.lg }
         if case .notice(let notice) = before {
             switch notice.kind {

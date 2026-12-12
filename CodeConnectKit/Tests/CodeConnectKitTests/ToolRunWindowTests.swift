@@ -45,6 +45,24 @@ final class ToolRunWindowTests: XCTestCase {
         return try XCTUnwrap(runs.first)
     }
 
+    private func window(_ folded: ConversationRows.Folding.Folded) -> ConversationRows.Window? {
+        folded.rows.lazy.compactMap { row -> ConversationRows.Window? in
+            if case .window(let window) = row { return window } else { return nil }
+        }.first
+    }
+
+    /// The places of the calls listed under a run, in order.
+    private func listed(_ folded: ConversationRows.Folding.Folded) -> [String] {
+        folded.rows.compactMap { row in
+            if case .item(_, let place) = row { return place } else { return nil }
+        }
+    }
+
+    private func calls(_ range: Range<Int>) -> [String] { range.map { "tool.c\($0)" } }
+
+    private let run0 = "fold.tool.c0"
+    private let more0 = "more.fold.tool.c0"
+
     // MARK: The sentence
 
     func testTheBoardsSentences() {
@@ -83,119 +101,221 @@ final class ToolRunWindowTests: XCTestCase {
 
     // MARK: The window
 
-    func testAnOpenRunListsItsLatestFiveWithShowAllAbove() throws {
+    func testAnOpenRunListsItsLatestFiveWithShowAllBetweenItsRowAndItsCalls() throws {
         var folding = ConversationRows.Folding()
         _ = fold(&folding, reads(19))
-        folding.toggle("fold.tool.c0")
+        folding.toggle(run0)
         let folded = fold(&folding, reads(19))
-        XCTAssertEqual(folded.rows.map(\.place), ["fold.tool.c0"] + (14..<19).map { "tool.c\($0)" })
-        let run = try runRow(folded)
-        XCTAssertEqual(run.calls, 19)
-        XCTAssertEqual(run.hidden, 14)
-        XCTAssertFalse(run.isShowingAll)
-        XCTAssertEqual(run.windowWords, "Show all 19 calls")
-        XCTAssertEqual(run.tools.count, 19)
+        XCTAssertEqual(folded.rows.map(\.place), [run0, more0] + calls(14..<19))
+        XCTAssertEqual(try runRow(folded).calls, 19)
+        XCTAssertEqual(try runRow(folded).tools.count, 19)
+        let more = try XCTUnwrap(window(folded))
+        XCTAssertEqual(more.words, "Show all 19 calls")
+        XCTAssertTrue(more.expands)
+        XCTAssertEqual(more.runPlace, run0)
     }
 
-    func testShowAllListsEveryCallAndOffersShowFewerInTheSamePlace() throws {
+    func testShowAllListsEveryCallAndTheSameRowOffersShowFewer() throws {
         var folding = ConversationRows.Folding()
         _ = fold(&folding, reads(19))
-        folding.toggle("fold.tool.c0")
-        folding.toggleAll("fold.tool.c0")
+        folding.toggle(run0)
+        folding.toggleAll(run0)
         let all = fold(&folding, reads(19))
-        XCTAssertEqual(all.rows.map(\.place), ["fold.tool.c0"] + (0..<19).map { "tool.c\($0)" })
-        let run = try runRow(all)
-        XCTAssertEqual(run.hidden, 0)
-        XCTAssertTrue(run.isShowingAll)
-        XCTAssertEqual(run.windowWords, "Show fewer")
-        folding.toggleAll("fold.tool.c0")
-        XCTAssertEqual(fold(&folding, reads(19)).rows.count, 6)
+        XCTAssertEqual(all.rows.map(\.place), [run0, more0] + calls(0..<19))
+        let more = try XCTUnwrap(window(all))
+        XCTAssertEqual(more.words, "Show fewer")
+        XCTAssertFalse(more.expands)
+        folding.toggleAll(run0)
+        XCTAssertEqual(fold(&folding, reads(19)).rows.count, 7)
     }
 
-    func testFiveOrFewerCallsJustOpen() throws {
+    func testFiveOrFewerCallsJustOpenWithNoWindowRow() throws {
         var folding = ConversationRows.Folding()
         _ = fold(&folding, reads(5))
-        folding.toggle("fold.tool.c0")
+        folding.toggle(run0)
         let folded = fold(&folding, reads(5))
-        XCTAssertEqual(folded.rows.map(\.place), ["fold.tool.c0"] + (0..<5).map { "tool.c\($0)" })
-        let run = try runRow(folded)
-        XCTAssertEqual(run.hidden, 0)
-        XCTAssertNil(run.windowWords)
-        folding.toggleAll("fold.tool.c0")
-        XCTAssertNil(try runRow(fold(&folding, reads(5))).windowWords)
+        XCTAssertEqual(folded.rows.map(\.place), [run0] + calls(0..<5))
+        XCTAssertNil(window(folded))
+        folding.toggleAll(run0)
+        XCTAssertNil(window(fold(&folding, reads(5))), "asking for all of five lists them and offers nothing")
+        XCTAssertEqual(window(fold(&folding, reads(6)))?.words, "Show fewer", "a sixth call is a window")
     }
 
     func testAClosedRunHasNoWindowAndClosingResetsToFive() throws {
         var folding = ConversationRows.Folding()
-        let closed = try runRow(fold(&folding, reads(19)))
-        XCTAssertEqual(closed.hidden, 0)
-        XCTAssertNil(closed.windowWords)
-        folding.toggle("fold.tool.c0")
-        folding.toggleAll("fold.tool.c0")
-        XCTAssertTrue(try runRow(fold(&folding, reads(19))).isShowingAll)
-        folding.toggle("fold.tool.c0")
-        XCTAssertFalse(try runRow(fold(&folding, reads(19))).isOpen)
-        folding.toggle("fold.tool.c0")
-        let reopened = try runRow(fold(&folding, reads(19)))
-        XCTAssertEqual(reopened.hidden, 14, "closing reset the window to the latest five")
-        XCTAssertFalse(reopened.isShowingAll)
+        let closed = fold(&folding, reads(19))
+        XCTAssertEqual(closed.rows.map(\.place), [run0])
+        folding.toggle(run0)
+        folding.toggleAll(run0)
+        XCTAssertEqual(window(fold(&folding, reads(19)))?.words, "Show fewer")
+        folding.toggle(run0)
+        XCTAssertEqual(fold(&folding, reads(19)).rows.map(\.place), [run0])
+        folding.toggle(run0)
+        let reopened = fold(&folding, reads(19))
+        XCTAssertEqual(reopened.rows.map(\.place), [run0, more0] + calls(14..<19), "closing reset the window")
     }
 
     func testNoWindowAsksForEveryCall() throws {
         var folding = ConversationRows.Folding()
         _ = fold(&folding, reads(19), latest: nil)
-        folding.toggle("fold.tool.c0")
+        folding.toggle(run0)
         let folded = fold(&folding, reads(19), latest: nil)
         XCTAssertEqual(folded.rows.count, 20)
-        XCTAssertNil(try runRow(folded).windowWords)
+        XCTAssertNil(window(folded))
     }
 
     func testALiveRunsWindowFollowsItsLatestCalls() throws {
         var folding = ConversationRows.Folding()
         _ = fold(&folding, reads(8), turnRunning: true)
-        folding.toggle("fold.tool.c0")
+        folding.toggle(run0)
         XCTAssertEqual(
-            fold(&folding, reads(8), turnRunning: true).rows.map(\.place),
-            ["fold.tool.c0", "tool.c3", "tool.c4", "tool.c5", "tool.c6", "tool.c7"])
+            fold(&folding, reads(8), turnRunning: true).rows.map(\.place), [run0, more0] + calls(3..<8))
         let grown = fold(&folding, reads(9), turnRunning: true)
-        XCTAssertEqual(grown.rows.map(\.place), ["fold.tool.c0", "tool.c4", "tool.c5", "tool.c6", "tool.c7", "tool.c8"])
-        let run = try runRow(grown)
-        XCTAssertTrue(run.isLive)
-        XCTAssertEqual(run.windowWords, "Show all 9 calls")
-        XCTAssertEqual(run.words, "Reading 9 files")
+        XCTAssertEqual(grown.rows.map(\.place), [run0, more0] + calls(4..<9))
+        XCTAssertTrue(try runRow(grown).isLive)
+        XCTAssertEqual(window(grown)?.words, "Show all 9 calls")
+        XCTAssertEqual(try runRow(grown).words, "Reading 9 files")
     }
 
-    func testACallTheReaderOpenedThatTheWindowWouldHideMakesTheRunShowAll() throws {
+    // MARK: Consecutive-call workloads
+
+    func testWorkloadsOf1_2_5_6_22And100Calls() throws {
+        for count in [1, 2, 5, 6, 22, 100] {
+            var folding = ConversationRows.Folding()
+            let closed = fold(&folding, reads(count))
+            guard count > 1 else {
+                XCTAssertEqual(closed.rows.map(\.place), ["tool.c0"], "one call stands alone")
+                continue
+            }
+            XCTAssertEqual(closed.rows.map(\.place), [run0], "\(count) calls fold into one row")
+            XCTAssertEqual(try runRow(closed).calls, count)
+            XCTAssertEqual(try runRow(closed).words, "Read \(count) files")
+
+            folding.toggle(run0)
+            let latest = fold(&folding, reads(count))
+            let shown = min(count, 5)
+            XCTAssertEqual(listed(latest), calls((count - shown)..<count), "\(count): the latest five")
+            XCTAssertEqual(window(latest) != nil, count > 5, "\(count): a window row only past five")
+            if count > 5 {
+                XCTAssertEqual(window(latest)?.place, more0)
+                XCTAssertEqual(window(latest)?.words, "Show all \(count) calls")
+                XCTAssertEqual(latest.rows.map(\.place), [run0, more0] + calls((count - 5)..<count))
+            }
+
+            folding.toggleAll(run0)
+            let all = fold(&folding, reads(count))
+            if count > 5 {
+                XCTAssertEqual(listed(all), calls(0..<count), "\(count): show all")
+                XCTAssertEqual(window(all)?.words, "Show fewer")
+                XCTAssertEqual(window(all)?.place, more0, "the same place whichever window")
+                folding.toggleAll(run0)
+                XCTAssertEqual(listed(fold(&folding, reads(count))), listed(latest), "\(count): show fewer")
+            }
+            folding.toggle(run0)
+            folding.toggle(run0)
+            XCTAssertEqual(
+                fold(&folding, reads(count)).rows.map(\.place), latest.rows.map(\.place),
+                "\(count): closing resets to five")
+        }
+    }
+
+    func testAMemberCallKeepsItsPlaceAsItsRowWhicheverWindowListsIt() throws {
+        var folding = ConversationRows.Folding()
+        _ = fold(&folding, reads(22))
+        folding.toggle(run0)
+        let latest = fold(&folding, reads(22))
+        folding.toggleAll(run0)
+        let all = fold(&folding, reads(22))
+        folding.toggleAll(run0)
+        let fewer = fold(&folding, reads(22))
+        for place in calls(17..<22) {
+            let row = { (folded: ConversationRows.Folding.Folded) in folded.rows.first { $0.place == place } }
+            XCTAssertNotNil(row(latest))
+            XCTAssertEqual(row(latest), row(all), "\(place) is the same row after Show all")
+            XCTAssertEqual(row(latest), row(fewer), "\(place) is the same row after Show fewer")
+        }
+        XCTAssertEqual(Set(latest.rows.map(\.place)).subtracting(all.rows.map(\.place)), [])
+    }
+
+    // MARK: Opened details
+
+    func testACallTheReaderOpenedThatTheWindowWouldHideMakesTheRunListEveryCall() throws {
         var folding = ConversationRows.Folding()
         _ = fold(&folding, reads(5))
-        folding.toggle("fold.tool.c0")
+        folding.toggle(run0)
         _ = fold(&folding, reads(5))
         let grown = fold(&folding, reads(6), callOpen: { $0 == "tool.c0" })
-        XCTAssertEqual(grown.rows.count, 7, "the call being read stays on screen")
-        XCTAssertTrue(try runRow(grown).isShowingAll)
+        XCTAssertEqual(grown.rows.map(\.place), [run0, more0] + calls(0..<6), "the call being read stays on screen")
+        XCTAssertEqual(window(grown)?.words, "Show fewer")
         let later = fold(&folding, reads(6))
-        XCTAssertTrue(try runRow(later).isShowingAll, "and stays so once it is no longer reported")
-        XCTAssertEqual(fold(&folding, reads(6), callOpen: { $0 == "tool.c5" }).rows.count, 7)
+        XCTAssertEqual(listed(later), calls(0..<6), "and stays so once it is no longer reported")
+        XCTAssertEqual(listed(fold(&folding, reads(6), callOpen: { $0 == "tool.c5" })), calls(0..<6))
+    }
+
+    func testShowFewerIsHonouredWhileAHiddenCallStaysOpenAndShowAllBringsItBackOpen() throws {
+        var folding = ConversationRows.Folding()
+        let open: (String) -> Bool = { $0 == "tool.c0" }
+        _ = fold(&folding, reads(8))
+        folding.toggle(run0)
+        XCTAssertEqual(listed(fold(&folding, reads(8), callOpen: open)), calls(0..<8))
+        folding.toggleAll(run0)
+        let fewer = fold(&folding, reads(8), callOpen: open)
+        XCTAssertEqual(listed(fewer), calls(3..<8), "Show fewer drops the older calls")
+        XCTAssertEqual(window(fewer)?.words, "Show all 8 calls")
+        XCTAssertEqual(listed(fold(&folding, reads(9), callOpen: open)), calls(4..<9), "and a new call does not undo it")
+        XCTAssertEqual(listed(fold(&folding, reads(9), callOpen: open)), calls(4..<9))
+        folding.toggleAll(run0)
+        XCTAssertEqual(listed(fold(&folding, reads(9), callOpen: open)), calls(0..<9), "Show all lists the open call again")
+        XCTAssertTrue(open("tool.c0"), "the reader's open call is the caller's, untouched by the window")
+    }
+
+    func testShowFewerWithNothingHiddenOpenDoesNotStopAnOpenCallStayingOnScreen() throws {
+        var folding = ConversationRows.Folding()
+        _ = fold(&folding, reads(8))
+        folding.toggle(run0)
+        folding.toggleAll(run0)
+        _ = fold(&folding, reads(8))
+        folding.toggleAll(run0)
+        _ = fold(&folding, reads(8))
+        let grown = fold(&folding, reads(9), callOpen: { $0 == "tool.c3" })
+        XCTAssertEqual(listed(grown), calls(0..<9), "an open call pushed out by a new call keeps the run showing all")
     }
 
     func testAnOpenCallInAClosedRunDoesNotOpenIt() throws {
         var folding = ConversationRows.Folding()
         _ = fold(&folding, reads(8))
         let folded = fold(&folding, reads(8), callOpen: { $0 == "tool.c0" })
-        XCTAssertEqual(folded.rows.map(\.place), ["fold.tool.c0"])
+        XCTAssertEqual(folded.rows.map(\.place), [run0])
     }
 
-    func testTheWindowKeepsTheRunsIdentityAndRenames() throws {
+    // MARK: Identity
+
+    func testTheWindowRowKeepsTheRunsIdentityAndRenamesWithIt() throws {
         var folding = ConversationRows.Folding()
         let early = Array(reads(8).dropFirst())
         _ = fold(&folding, early)
         folding.toggle("fold.tool.c1")
+        let before = fold(&folding, early)
+        XCTAssertEqual(window(before)?.place, "more.fold.tool.c1")
         folding.toggleAll("fold.tool.c1")
         let paged = fold(&folding, reads(8))
-        XCTAssertEqual(paged.renamed["fold.tool.c1"], "fold.tool.c0")
-        XCTAssertEqual(paged.renamed["tool.c7"], "fold.tool.c0", "a call the window hides stands for its run")
-        XCTAssertEqual(folding.open, ["fold.tool.c0"])
-        XCTAssertEqual(paged.rows.count, 9, "showing all follows the run to its new place")
-        XCTAssertTrue(try runRow(paged).isShowingAll)
+        XCTAssertEqual(paged.renamed["fold.tool.c1"], run0)
+        XCTAssertEqual(paged.renamed["more.fold.tool.c1"], more0)
+        XCTAssertEqual(paged.renamed["tool.c7"], run0, "a call the window hides stands for its run")
+        XCTAssertEqual(folding.open, [run0])
+        XCTAssertEqual(paged.rows.map(\.place), [run0, more0] + calls(0..<8), "showing all follows the run to its new place")
+    }
+
+    func testTwoRunsMergingRenameTheOldWindowRowToo() throws {
+        var folding = ConversationRows.Folding()
+        let all = reads(9)
+        let apart = Array(all.prefix(3)) + [.userMessage("x")] + Array(all.suffix(6))
+        _ = fold(&folding, apart)
+        folding.toggle("fold.tool.c3")
+        XCTAssertEqual(window(fold(&folding, apart))?.place, "more.fold.tool.c3")
+        let merged = fold(&folding, all)
+        XCTAssertEqual(merged.renamed["fold.tool.c3"], run0)
+        XCTAssertEqual(merged.renamed["more.fold.tool.c3"], more0)
+        XCTAssertEqual(merged.rows.map(\.place), [run0, more0] + calls(4..<9))
     }
 }
