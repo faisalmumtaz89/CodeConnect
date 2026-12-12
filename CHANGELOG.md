@@ -3,6 +3,17 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.66
+
+- On the Mac, the pointing hand shows on every control of the model picker, the mode menu and the hand-off card where they sit over a reply's text.
+- In the Mac's model picker, Return chooses the row that is lit after a search, the picker stays inside a short window, the model already chosen stays dark and out of the arrow keys, as in the other menus, an agent with no match is dimmed once, an effort level that cannot be sent is off, the current agent says This session, and Hermes's note that it runs commands without asking is under its name.
+- A Mac session in Full Access says so under its header, as on the iPhone, and its permission and More menus grow with the interface size.
+- Permission menus show Build, Default and Plan for agents that name their modes in lowercase.
+- Choosing the mode a Codex run is planning under takes it out of Plan, on the Mac and the iPhone, and the iPhone's composer shows Plan while Codex plans in Full Access.
+- The answer that cancels a mode change says Cancel, and Keep Asking only where the session asks as it stands.
+- While a hand-off waits for the other agent, the card keeps saying where the conversation goes and the summary's size; on the iPhone, Cancel stays available while it prepares and waits.
+- On the iPhone, a search in the model picker that matches only another agent's models shows them under All, agent chips and the link to a continued conversation are easier to tap, and Ready to start shows Full Access in red.
+
 ## CodeConnect 0.19.65
 
 - The model menu of a new session and of a running session is one picker: a search above a column of agent icons and the models of the chosen agent. It opens on all agents together, typing an agent's name lists its models, and the arrow keys move through it.
