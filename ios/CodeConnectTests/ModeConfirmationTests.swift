@@ -48,6 +48,20 @@ final class ModeConfirmationTests: XCTestCase {
         XCTAssertEqual(w.items.map(\.words), ["May run commands or edit files without asking"])
     }
 
+    // Not going on keeps the session asking only if it asks now: from a mode that is itself marked to be confirmed
+    // (Full Access, Auto) the answer is Cancel, and from one that asks it is Keep Asking.
+    func testTheCancelAnswerIsNamedForWhatItDoes() {
+        let asking = MenuMode(value: "default", label: "Default", confirm: false)
+        let fullAccess = MenuMode(value: "full-access", label: "Full Access", confirm: true)
+        let auto = MenuMode(value: "auto", label: "Auto", confirm: true)
+        XCTAssertEqual(ModeConfirmation.words(for: .antigravity, mode: "auto", from: fullAccess).cancel, "Cancel")
+        XCTAssertEqual(ModeConfirmation.words(for: .antigravity, mode: "full-access", from: auto).cancel, "Cancel")
+        XCTAssertEqual(ModeConfirmation.words(for: .codex, mode: "full-access", from: fullAccess).cancel, "Cancel")
+        XCTAssertEqual(ModeConfirmation.words(for: .claude, mode: "bypassPermissions", from: fullAccess).cancel, "Cancel")
+        XCTAssertEqual(ModeConfirmation.words(for: .antigravity, mode: "auto", from: asking).cancel, "Keep Asking")
+        XCTAssertEqual(ModeConfirmation.words(for: .antigravity, mode: "auto", from: nil).cancel, "Keep Asking")
+    }
+
     // OpenCode, Oh My Pi and Grok Build have no words of their own: their no-asking modes are asked for with the words
     // every other agent's are, at a start and in a session alike.
     func testTheNoAskingModesOfOpenCodeOhMyPiAndGrokAreAskedForInTheCommonWords() {

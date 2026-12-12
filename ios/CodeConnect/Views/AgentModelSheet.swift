@@ -25,6 +25,9 @@ struct PermissionSetting {
     let choose: (MenuMode) -> Void
     /// A run that plans while its mode reads another (`HostedSettings.planMark`): "Plan" is marked beside the mode.
     var planMark = false
+
+    /// The mode in force: the one chosen or stated, else the first the agent lists.
+    var current: MenuMode? { modes.first { $0.value == selected } ?? modes.first }
 }
 
 /// **"Agent and model", one sheet for a start and for a session**: a search and a chip for All and each provider on top,
@@ -300,7 +303,7 @@ struct AgentModelSheet: View {
     }
 
     private func permissionRow(_ setting: PermissionSetting) -> some View {
-        let current = setting.modes.first { $0.value == setting.selected } ?? setting.modes.first
+        let current = setting.current
         let shown = current?.label ?? ""
         return Menu {
             ForEach(setting.modes, id: \.value) { mode in

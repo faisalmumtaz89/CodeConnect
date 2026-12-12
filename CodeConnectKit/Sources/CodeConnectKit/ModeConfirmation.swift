@@ -8,9 +8,12 @@
 /// Read by both apps so the words are identical. Only what is true is stated (97): no claim about safety, and the mode
 /// only turns off the agent's prompts, for this run until the mode is changed back.
 public enum ModeConfirmation {
-    /// The ask for the agent whose mode `mode` (the value of its menu entry) is being confirmed. Full Access is asked for in
-    /// the same words on every agent; Antigravity's Auto, the one other mode of its that asks, has its own.
-    public static func words(for agent: AgentKind, mode: String) -> AskWords {
+    /// The ask for the agent whose mode `mode` (the value of its menu entry) is being confirmed, from the mode it is in
+    /// (`current`). Full Access is asked for in the same words on every agent; Antigravity's Auto, the one other mode of its
+    /// that asks, has its own. Not going on keeps the session asking only if it asks now: from a mode that is itself marked
+    /// `confirm` (Full Access, Auto) it is Cancel.
+    public static func words(for agent: AgentKind, mode: String, from current: MenuMode? = nil) -> AskWords {
+        let cancel = current?.confirm == true ? "Cancel" : "Keep Asking"
         let withoutAsking = AskWords.Item(mark: "apple.terminal", words: "Runs commands and edits files without asking")
         // The mode is the run's own: the note says so, and until when (decision 221).
         let inThisRun = "In this session, until you change the mode back."
@@ -25,7 +28,7 @@ public enum ModeConfirmation {
                     .init(mark: "folder", words: "Works outside this project’s folder"),
                     .init(mark: "globe", words: "Uses the network"),
                 ],
-                note: inThisRun, cancel: "Keep Asking", confirm: "Give Full Access")
+                note: inThisRun, cancel: cancel, confirm: "Give Full Access")
         case .antigravity where mode != "full-access":
             // Its one own mode that needs this ask is Auto, which approves edits and safe commands on its own and
             // still asks about what its review leaves open (measured on agy 1.5.27).
@@ -35,7 +38,7 @@ public enum ModeConfirmation {
                     .init(mark: "apple.terminal", words: "Carries out safe commands and edits files without asking"),
                     .init(mark: "exclamationmark.triangle", words: "Still asks before risky or irreversible actions"),
                 ],
-                note: inThisRun, cancel: "Keep Asking", confirm: "Switch Mode")
+                note: inThisRun, cancel: cancel, confirm: "Switch Mode")
         case .claude, .acp, .unsupported:
             // Promise nothing about a sandbox: the mode only turns off the agent's permission prompts. "May … or":
             // some such modes stop asking only about edits (Qwen Code's Auto Edit, Hermes' session). The button
@@ -43,7 +46,7 @@ public enum ModeConfirmation {
             return AskWords(
                 title: "Let \(agent.displayName) work without asking?",
                 items: [.init(mark: "apple.terminal", words: "May run commands or edit files without asking")],
-                note: inThisRun, cancel: "Keep Asking", confirm: "Switch Mode")
+                note: inThisRun, cancel: cancel, confirm: "Switch Mode")
         }
     }
 }

@@ -77,7 +77,8 @@ struct HostedSettingsSheet: View {
                 outcomeBar
             }
             .ccConfirmation($confirmingMode) { mode in
-                let words = ModeConfirmation.words(for: agent, mode: mode.value)
+                let from: MenuMode? = { if case .hostedLive(let live) = settings { live.selectedMode ?? live.modes.first } else { nil } }()
+                let words = ModeConfirmation.words(for: agent, mode: mode.value, from: from)
                 return CCConfirmation(
                     title: words.title, message: words.message,
                     answers: [
