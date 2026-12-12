@@ -13,6 +13,18 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use crate::store::{lifecycle_str, parse_lifecycle, Store};
 
+// The newest clear in the caller's session and sequence range, or zero before any clear.
+macro_rules! last_clear {
+    ($scope:literal) => {
+        concat!(
+            "COALESCE((SELECT MAX(seq) FROM events WHERE ",
+            $scope,
+            " AND kind = 'notification' AND json_extract(payload,'$.notification_type') = 'conversation_cleared'), 0)"
+        )
+    };
+}
+pub(crate) use last_clear;
+
 /// Convert a `u64` into SQLite's signed 64-bit integer space without silent wraparound.
 fn to_sql_i64(value: u64, label: &str) -> Result<i64> {
     i64::try_from(value).with_context(|| format!("{label} ({value}) exceeds SQLite i64::MAX"))
@@ -747,15 +759,15 @@ impl Store {
     /// Eligible prompt sequences, in timeline order, for one session or the whole fleet.
     pub fn editable_prompts(&self, uid: Option<&str>) -> Result<HashMap<String, Vec<u64>>> {
         let conn = self.read();
-        let mut stmt = conn.prepare_cached(
+        let mut stmt = conn.prepare_cached(concat!(
             "SELECT p.session_uid, p.prompt_seq FROM prompt_checkpoints p
              JOIN all_sessions s ON s.session_uid = p.session_uid
              WHERE (?1 IS NULL OR p.session_uid = ?1)
                AND NOT EXISTS (SELECT 1 FROM session_rewind_cuts c WHERE c.session_uid = p.session_uid
                    AND p.prompt_seq BETWEEN c.from_seq AND c.through_seq)
-               AND p.prompt_seq > COALESCE((SELECT MAX(seq) FROM events e WHERE e.session_uid = p.session_uid
-                   AND kind = 'notification' AND json_extract(payload,'$.notification_type') = 'conversation_cleared'), 0)
-               AND ((p.codex_turn_id IS NOT NULL AND NOT EXISTS (
+               AND p.prompt_seq > ",
+            last_clear!("session_uid = p.session_uid"),
+            " AND ((p.codex_turn_id IS NOT NULL AND NOT EXISTS (
                    SELECT 1 FROM prompt_checkpoints earlier WHERE earlier.session_uid = p.session_uid
                     AND earlier.codex_turn_id = p.codex_turn_id AND earlier.prompt_seq < p.prompt_seq))
                    OR (s.agent = 'claude' AND NOT EXISTS (
@@ -767,7 +779,8 @@ impl Store {
                     AND NOT EXISTS (SELECT 1 FROM session_rewind_cuts c WHERE c.session_uid = p.session_uid
                         AND earlier.prompt_seq BETWEEN c.from_seq AND c.through_seq)
                )))
-             ORDER BY p.session_uid, p.prompt_seq")?;
+             ORDER BY p.session_uid, p.prompt_seq"
+        ))?;
         let mut out = HashMap::<_, Vec<_>>::new();
         let mut rows = stmt.query([uid])?;
         while let Some(row) = rows.next()? {
@@ -901,21 +914,21 @@ impl Store {
         };
         let conn = self.read();
         let exists: bool = conn
-            .prepare_cached(
+            .prepare_cached(concat!(
                 "SELECT EXISTS(
                      SELECT 1 FROM events e
                       WHERE e.session_uid = ?1
                         AND e.seq < ?2
                         AND e.kind = 'user_message'
-                        AND e.seq > COALESCE((SELECT MAX(seq) FROM events WHERE session_uid = ?1 AND seq < ?2
-                            AND kind = 'notification' AND json_extract(payload,'$.notification_type') = 'conversation_cleared'), 0)
-                        AND NOT EXISTS (
+                        AND e.seq > ",
+                last_clear!("session_uid = ?1 AND seq < ?2"),
+                " AND NOT EXISTS (
                             SELECT 1 FROM session_rewind_cuts c
                              WHERE c.session_uid = e.session_uid
                                AND e.seq BETWEEN c.from_seq AND c.through_seq
                         )
-                 )",
-            )?
+                 )"
+            ))?
             .query_row(params![session_uid, before_sql], |r| r.get(0))?;
         Ok(exists)
     }

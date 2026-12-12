@@ -1969,20 +1969,22 @@ impl Store {
     }
 
     /// The messages of the run `session_uid`'s conversation, oldest first, as a brief carries them
-    /// ([`crate::handoff`]): its newest 200 `user_message` and `agent_message` rows no rewind has cut, each with
-    /// its kind and payload, and the `seq` of the newest.
+    /// ([`crate::handoff`]): the newest 200 visible user and agent messages since the last clear,
+    /// with each kind and payload and the newest message's `seq`.
     pub fn conversation(
         &self,
         session_uid: &str,
     ) -> Result<(u64, Vec<(String, serde_json::Value)>)> {
         let conn = self.read();
-        let mut stmt = conn.prepare_cached(
+        let mut stmt = conn.prepare_cached(concat!(
             "SELECT e.seq, e.kind, e.payload FROM events e
               WHERE e.session_uid = ?1 AND e.kind IN ('user_message', 'agent_message')
-                AND NOT EXISTS (SELECT 1 FROM session_rewind_cuts c
+                AND e.seq > ",
+            crate::store_rewind::last_clear!("session_uid = ?1"),
+            " AND NOT EXISTS (SELECT 1 FROM session_rewind_cuts c
                                  WHERE c.session_uid = e.session_uid AND e.seq BETWEEN c.from_seq AND c.through_seq)
-              ORDER BY e.seq DESC LIMIT 200",
-        )?;
+              ORDER BY e.seq DESC LIMIT 200"
+        ))?;
         let mut rows = stmt
             .query_map(params![session_uid], |row| {
                 Ok((

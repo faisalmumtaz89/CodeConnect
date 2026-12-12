@@ -1475,3 +1475,40 @@ async fn a_cancel_after_the_previews_time_still_ends_a_wait_that_began_in_it() {
     );
     assert_eq!(answer_of(held.confirmed).await, cancelled());
 }
+
+#[tokio::test]
+async fn preview_starts_after_the_last_clear() {
+    let (daemon, _) = conversation("cleared").await;
+    for task in ["obsolete task", "draft a launch note"] {
+        file(
+            &daemon,
+            SOURCE,
+            EventKind::Notification,
+            json!({"notification_type": "conversation_cleared"}),
+        )
+        .await;
+        let (through, messages) = daemon.store.conversation(SOURCE).unwrap();
+        assert!(
+            messages.is_empty(),
+            "a cleared conversation still has messages"
+        );
+        assert_eq!(through, 0);
+        file(
+            &daemon,
+            SOURCE,
+            EventKind::UserMessage,
+            json!({"text": task}),
+        )
+        .await;
+    }
+    file(
+        &daemon,
+        SOURCE,
+        EventKind::AgentMessage,
+        json!({"text": "here is the note"}),
+    )
+    .await;
+    let (_, brief) = previewed(&daemon).await;
+    assert!(!brief.contains("PINEAPPLE") && !brief.contains("obsolete task"));
+    assert!(brief.find("draft a launch note").unwrap() < brief.find("here is the note").unwrap());
+}

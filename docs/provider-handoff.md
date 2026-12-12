@@ -5,7 +5,8 @@ session's own agent changes in place, as before; nothing here applies to it.
 
 ## What is sent
 
-CodeConnect builds a brief from the conversation's own messages in its log: who said each (User or Assistant) and the
+CodeConnect builds a brief from the messages logged since the last conversation clear, or from the beginning if
+there has been no clear. It includes who said each (User or Assistant) and the
 text, nothing else. Thinking, tool calls, tool results and a local command's output are not carried. A message that
 looks like a credential (a private key, a known service's token, a password or key given a value, a bearer or basic
 credential) is replaced by a line saying it was withheld. No agent is asked and no model is called.
