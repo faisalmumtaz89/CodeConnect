@@ -89,6 +89,8 @@ public struct ToolLine: Sendable, Hashable {
     public let state: State
     private let measure: Measure?
     private let ms: Int?
+    /// The call ran with the person's approval. A call that failed or was stopped reads as that, never as allowed.
+    private let allowed: Bool
 
     /// What a settled call shows at the line's edge: "7 lines", "+4 −2", "+22", "1 call", or a command's or MCP call's
     /// time. Nil when its source is not exact.
@@ -121,7 +123,7 @@ public struct ToolLine: Sendable, Hashable {
     public var edge: String? {
         switch state {
         case .running: nil
-        case .done: cost
+        case .done: allowed ? ["Allowed", time].compactMap { $0 }.joined(separator: " \u{00B7} ") : cost
         case .failed, .stopped: [stateWord, time].compactMap { $0 }.joined(separator: " \u{00B7} ")
         case .denied, .noResult: stateWord
         }
@@ -144,6 +146,7 @@ public struct ToolLine: Sendable, Hashable {
         case .running, .denied, .noResult: ms = nil
         }
         measure = state == .done ? Self.measure(of: tool, kind: kind, ms: ms) : nil
+        allowed = state == .done && tool.approval?.verdict == .allowed
     }
 
     /// The live timer's text, "0:04", "1:12", "1:02:03". The apps call it from one clock.
@@ -158,7 +161,7 @@ public struct ToolLine: Sendable, Hashable {
         switch state {
         case .running(let since):
             parts = [verb, spokenTarget, since.map { "\(Format.spokenDuration(now.timeIntervalSince($0))) so far" }]
-        case .done: parts = [action, measure?.spoken]
+        case .done: parts = allowed ? [action, "allowed", ms.map(Self.spokenTime)] : [action, measure?.spoken]
         case .failed, .stopped: parts = [stateWord, lowered, ms.map(Self.spokenTime)]
         case .denied, .noResult: parts = [stateWord, lowered]
         }

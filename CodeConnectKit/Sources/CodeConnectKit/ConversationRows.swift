@@ -8,8 +8,9 @@ import Foundation
 /// A run is two or more tool calls in a row, in the order given, whatever each did and however it ended. Any other row
 /// ends it, and every turn's end is one (the person's message, the agent's words, "Turn complete", "Stopped"), so a
 /// run never crosses a turn. A row built from a result whose call was never seen (`ToolItem.callSeen`) stands alone
-/// and ends one too, and so does a break the caller names (where its missed-events notice sits). A call alone stays its
-/// own row, with the words that row has always had.
+/// and ends one too, as does a call with an answered approval (`ToolItem.approval`), which is drawn on its own line
+/// and still counts among the calls; so does a break the caller names (where its missed-events notice sits). A call
+/// alone stays its own row, with the words that row has always had.
 ///
 /// A run's row is placed by its first call (`fold.<place>`); open, it is followed by each listed call's own row at the
 /// call's own place, so a reader's place in an open run is kept by the call they are reading, whichever calls the
@@ -79,7 +80,7 @@ public enum ConversationRows {
             start = nil
         }
         for (index, item) in items.enumerated() {
-            if case .tool(let tool) = item.content, tool.callSeen {
+            if case .tool(let tool) = item.content, tool.callSeen, tool.approval == nil {
                 if start == nil { start = index }
             } else {
                 close(index)

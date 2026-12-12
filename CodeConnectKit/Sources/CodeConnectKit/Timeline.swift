@@ -28,16 +28,21 @@ public struct ToolItem: Sendable, Hashable {
     public var endedAt: Date?
     /// The family that sent the call; nil for an item built by hand.
     public var source: EventSource?
+    /// The answered approval its line carries ("Ran … · Allowed"); nil for a call with none, or whose approval is not
+    /// joined to it (`ApprovalJoin`). A call with one is drawn on its own line and ends a run (`ConversationRows.runs`).
+    public var approval: ToolApproval?
 
     /// The call or its result was cut short by the computer.
     public var isCutShort: Bool { isTruncated || isOutputTruncated }
 
-    /// The call's measured milliseconds: the provider's own duration when it gave one, else the time from its call to
-    /// its result; nil when either is missing or the result is dated before the call.
+    /// The call's measured milliseconds: the provider's own duration when it gave one (a Codex duration leaves the
+    /// wait out already), else the time from its call to its result less the wait for its approval, when that wait lies
+    /// inside the call; nil when either end is missing or the result is dated before the call.
     public var measuredMS: Int? {
         if let durationMS { return durationMS }
         guard let startedAt, let endedAt, endedAt >= startedAt else { return nil }
-        return Int((endedAt.timeIntervalSince(startedAt) * 1000).rounded())
+        let wait = approval?.wait(from: startedAt, to: endedAt) ?? 0
+        return Int(((endedAt.timeIntervalSince(startedAt) - wait) * 1000).rounded())
     }
 
     /// Orca's tool categories (its `native-chat-tool-icon.ts`), less its own browser.
@@ -124,6 +129,10 @@ public struct ApprovalItem: Sendable, Hashable, Identifiable {
     /// Whether the phone can answer this card now: the card's own
     /// `question_hold`. Nil from a daemon below minor 21.
     public var questionHold: QuestionHold? = nil
+    /// An answered card that its call's own line carries (`ToolItem.approval`). The timeline keeps it, for what reads a
+    /// card by its id after the answer (the open decision sheet, `AppModel.resolution(of:)`); `TimelineBuilder.drawn`
+    /// leaves it out.
+    public var onItsCall = false
 
     /// Whether this card is still waiting on a human. **Either** ending
     /// retires it: a card the Mac already answered is not pending just because
@@ -390,6 +399,8 @@ public enum TimelineBuilder {
             if !keepingMail, case .notice(let notice) = item.content, notice.sentMail != nil || notice.receivedMail != nil {
                 return nil
             }
+            // An answered card its call's line carries draws no row of its own.
+            if case .approval(let card) = item.content, card.onItsCall { return nil }
             // An ask that started its sessions draws nothing: the started notice and its block stand there (50).
             if case .approval(let ask) = item.content, ask.card.toolName == StartAsk.toolName, let outcome = ask.outcome,
                 case .start = outcome.decision, outcome.detail == nil
@@ -424,6 +435,7 @@ public enum TimelineBuilder {
         var resultsByToolUse: [String: ToolOutcome] = [:]
         var outcomesByRequest: [String: AnswerOutcome] = [:]
         var codexResolutionsByRequest: [String: CodexResolution] = [:]
+        var codexAnsweredAtByRequest: [String: Date] = [:]
         var hookToolCallIDs: Set<String> = []
         // Where Claude's transcript puts each call. The hook files a call when
         // Claude runs it, which for a prompt queued during a turn can be before
@@ -464,6 +476,7 @@ public enum TimelineBuilder {
                     // `AnswerOutcome`, and none of that struct's other required
                     // fields) and lands here.
                     codexResolutionsByRequest[requestID] = resolution
+                    codexAnsweredAtByRequest[requestID] = ISO8601.parse(event.ts)
                 }
             case .approvalRequest:
                 if let card = event.approvalCard, card.toolName == QuestionCard.toolName {
@@ -485,6 +498,9 @@ public enum TimelineBuilder {
 
         var items: [TimelineItem] = []
         items.reserveCapacity(events.count)
+        // The cards and the calls an answered card may be joined to (`ApprovalJoin`), by their items' ids.
+        var joinCards: [ApprovalJoin.Card] = []
+        var joinCalls: [ApprovalJoin.Call] = []
         /// Whether the link has been anything but attached. Until then an
         /// `attached` is the agent host registering at spawn, which says
         /// nothing to the reader; after it, `attached` is the recovery.
@@ -642,7 +658,10 @@ public enum TimelineBuilder {
                         source: event.source)
                     // One assistant turn can announce several tool uses, so the
                     // event id alone would not be unique.
-                    items.append(event.item(.tool(tool), suffix: "#\(use.id)"))
+                    let item = event.item(.tool(tool), suffix: "#\(use.id)")
+                    joinCalls.append(.init(
+                        item: item.id, sessionKey: event.sessionKey, id: use.id, turnID: event.turnID, source: event.source))
+                    items.append(item)
                 }
 
             case .toolCall:
@@ -650,6 +669,10 @@ public enum TimelineBuilder {
                 if let id, questionToolUseIDs.contains(id) { break }
                 let outcome = id.flatMap { resultsByToolUse[$0] }
                 let name = event.toolName ?? "tool"
+                if let id {
+                    joinCalls.append(.init(
+                        item: event.id, sessionKey: event.sessionKey, id: id, turnID: event.turnID, source: event.source))
+                }
                 items.append(
                     event.item(
                         .tool(
@@ -747,6 +770,11 @@ public enum TimelineBuilder {
                                     detail: "\(HostDevice.current.computer("The computer")) sent a card this app couldn’t read.",
                                     severity: .warning))))
                     break
+                }
+                if ApprovalJoin.approvesACall(card) {
+                    joinCards.append(.init(
+                        item: event.id, sessionKey: event.sessionKey, requestID: card.requestID, itemID: event.itemID,
+                        turnID: event.turnID))
                 }
                 items.append(
                     event.item(
@@ -859,6 +887,7 @@ public enum TimelineBuilder {
             if at < brief { items.insert(items.remove(at: brief), at: at + 1) } else { items.insert(items.remove(at: at), at: brief) }
         }
 
+        joinApprovals(in: &items, cards: joinCards, calls: joinCalls, codexAnsweredAt: codexAnsweredAtByRequest)
         items = foldingMailStates(items)
 
         // A started notice's block reads each session's latest report, wherever on the timeline it came.
@@ -872,6 +901,31 @@ public enum TimelineBuilder {
             }
         }
         return items
+    }
+
+    /// Each answered card that belongs to a call (`ApprovalJoin`) is marked as on it, and its call carries the approval.
+    private static func joinApprovals(
+        in items: inout [TimelineItem], cards: [ApprovalJoin.Card], calls: [ApprovalJoin.Call],
+        codexAnsweredAt: [String: Date]
+    ) {
+        let joined = ApprovalJoin.calls(of: cards, among: calls)
+        guard !joined.isEmpty else { return }
+        let places = Dictionary(items.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for (cardID, callID) in joined {
+            guard let cardItem = places[cardID], let callItem = places[callID],
+                case .approval(var card) = items[cardItem].content, !card.isPending,
+                case .tool(var tool) = items[callItem].content
+            else { continue }
+            card.onItsCall = true
+            tool.approval = ToolApproval(
+                verdict: ToolApproval.verdict(outcome: card.outcome, resolution: card.codexResolution),
+                requestedAt: card.requestedAt,
+                answeredAt: card.outcome.flatMap { ISO8601.parse($0.resolvedAt) } ?? codexAnsweredAt[card.card.requestID])
+            for (index, content) in [(cardItem, TimelineItem.Content.approval(card)), (callItem, .tool(tool))] {
+                let item = items[index]
+                items[index] = TimelineItem(id: item.id, seq: item.seq, date: item.date, content: content, notSent: item.notSent)
+            }
+        }
     }
 
     /// What a start that draws a row says, by what Claude Code reports started
