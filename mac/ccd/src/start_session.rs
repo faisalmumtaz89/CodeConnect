@@ -1100,14 +1100,16 @@ impl AgentCheck<'_> {
             AgentKind::Claude => crate::claude_host::menus(&[]).modes,
             AgentKind::Codex => crate::codex_host::menus(&[]).modes,
             AgentKind::Acp(provider) => {
-                let reported = self
+                // None while no run has reported; an agent that lists no mode of its own reports an empty list, and is
+                // offered Ask and Full Access as its run's menu is.
+                let Some(reported) = self
                     .daemon
                     .store
                     .observed_modes(self.agent)
-                    .unwrap_or_default();
-                if reported.is_empty() {
+                    .unwrap_or_default()
+                else {
                     return Vec::new();
-                }
+                };
                 crate::claude_host::acp_menus(*provider, &[], &reported).modes
             }
             AgentKind::Unsupported(_) => Vec::new(),
@@ -9306,6 +9308,47 @@ esac"#;
                 ("plan", "Plan", false),
                 ("full-access", "Full Access", true)
             ]
+        );
+    }
+
+    /// **An ACP agent that lists no mode of its own (Oh My Pi, Grok Build) offers Ask and Full Access at a start once it has run
+    /// here**, as its run's menu does, and none before it has run.
+    #[tokio::test]
+    async fn an_acp_agent_that_lists_no_mode_offers_ask_and_full_access_once_it_has_run() {
+        let rig = Rig::new("acp-start-modes-none", ANSWERING);
+        let agent = AgentKind::Acp(protocol::acp::AcpProvider::Omp);
+        let check = AgentCheck {
+            daemon: &rig.daemon,
+            agent: &agent,
+            environment: &rig.env,
+            login_path: None,
+            launcher: None,
+            discover: false,
+        };
+        assert!(check.modes().is_empty(), "no run here yet");
+        let uid = "01M97DWZCZGXV8SZEW3CV2P1B3";
+        {
+            let conn = rig.daemon.store.write();
+            conn.execute(
+                "INSERT INTO codex_sessions(session_uid, session_id, cwd, lifecycle, created_at, updated_at, agent)
+                 VALUES (?1, ?1, '/', 'live', '2026-12-02T00:00:00Z', '2026-12-02T00:00:00Z', ?2)",
+                (uid, agent.as_str()),
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO run_hosts(session_uid, request_id, initialize)
+                 VALUES (?1, ?1, json_object('modes', json('[]')))",
+                [uid],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            check
+                .modes()
+                .iter()
+                .map(|mode| (mode.value.as_str(), mode.confirm))
+                .collect::<Vec<_>>(),
+            [("ask-first", false), ("full-access", true)]
         );
     }
 

@@ -80,8 +80,8 @@ the handoff still runs and its answer is lost: the new session is in the list.
 
 The new session starts in the same folder with the brief as its first message, in the asking mode the preview names:
 Claude Code `default`, and the mode an ACP agent is put in when none is chosen (Antigravity `default`, Hermes `ask`,
-Oh My Pi `always-ask`, Qwen Code `default`). Codex starts as its own default does, which asks outside its sandbox only.
-Copilot, Grok and OpenCode have no asking mode to name and start in their own default.
+Qwen Code `default`). Codex starts as its own default does, which asks outside its sandbox only. Copilot, Grok, Oh My Pi
+and OpenCode have no asking mode to name and start in their own default, which asks.
 
 The new session has taken the brief when its first turn ends with no error: an agent's first row says nothing about
 that (Hermes files its billing error as an assistant message before the error). Then each session's history gets one

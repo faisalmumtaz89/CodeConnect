@@ -52,8 +52,7 @@
             case .claude: "default"
             case .antigravity, .qwenCode: "default"
             case .hermes: "ask"
-            case .omp: "always-ask"
-            case .codex, .copilot, .grok, .opencode: nil
+            case .codex, .copilot, .grok, .omp, .opencode: nil
             }
         }
 
