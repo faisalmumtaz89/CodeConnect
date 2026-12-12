@@ -506,16 +506,23 @@ is enforced.
 
 ## Transport
 
-The app starts on the scheme the pairing remembers and **alternates after two
-consecutive failures**. A daemon that turns TLS on stops speaking `ws://` on that
-port altogether, so nothing arrives to announce the change — the handshake simply
-never completes. Alternating self-corrects in both directions for the price of at
-most one extra attempt, and the scheme that works is remembered.
+A pairing made with `wss://`, or one that has received a hello acknowledgement
+over TLS, keeps using TLS on every retry and after relaunch: it never goes back
+to `ws://`, so its credential is never sent in plaintext. A computer that used
+TLS and now accepts only plaintext stays disconnected until TLS is restored or
+the computer is paired again.
 
-A pairing made against an IP literal never tries `wss://`: a `tailscale cert`
-certificate carries a DNS SAN and can never validate against `100.x.y.z`.
-Settings says so and points at re-pairing from a fresh QR, which carries the
-MagicDNS name.
+A pairing that neither asked for `wss://` nor received a hello acknowledgement
+over TLS starts on `ws://`. When the computer then says it holds a certificate,
+the app tries `wss://`, and the scheme is kept only once a hello acknowledgement
+has come back over it. Until then, two consecutive failures on one scheme try
+the other, which is how a daemon that has just turned TLS on is found: it stops
+speaking `ws://` on that port, so nothing arrives to announce it.
+
+A pairing made against an IP literal stays on `ws://` unless `wss://` was typed:
+a `tailscale cert` certificate carries a DNS SAN and can never validate against
+`100.x.y.z`. Settings says so and points at re-pairing from a fresh QR, which
+carries the MagicDNS name.
 
 `capabilities.tls` ("the daemon holds a certificate") and `capabilities.tls_active`
 ("this connection is encrypted") are different facts and are shown separately.
