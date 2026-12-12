@@ -2281,6 +2281,84 @@ async fn a_run_in_full_access_answers_the_agents_requests_itself_until_it_leaves
     );
 }
 
+/// A switch out of full access that an agent takes only between turns is given to it when the turn ends. If it then errors, the host
+/// still ends full access: the agent's next request is a card, and the daemon is told the mode the host now holds, not full access.
+#[tokio::test]
+async fn a_deferred_switch_out_of_full_access_the_agent_refuses_still_ends_full_access() {
+    let request = |id: u64| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+            "sessionId": "s-mode",
+            "toolCall": {"toolCallId": format!("c{id}"), "title": "touch x", "kind": "execute"},
+            "options": [{"optionId": "reject", "kind": "reject_once", "name": "Reject"},
+                        {"optionId": "allow", "kind": "allow_once", "name": "Allow"}]}})
+    };
+    let mut options = base_options(Trust::Trusted);
+    options.permission_mode = Some("full-access".into());
+    let frames = run_scripted(
+        &FULL_FEATURE_SPEC,
+        options,
+        "go",
+        move |mut agent| async move {
+            open_in_auto(&mut agent).await;
+            let prompt = agent.read_json().await.expect("no mode was asked for first");
+            assert_eq!(prompt["method"], "session/prompt");
+            agent.write_json(&request(41)).await;
+            let reply = agent.read_json().await.expect("the host's answer");
+            assert_eq!(reply["result"]["outcome"]["optionId"], "allow", "{reply}");
+            // The person leaves full access mid-turn; the agent takes a mode only between turns.
+            let mode = agent.read_json().await.expect("the mode the person chose");
+            assert_eq!(mode["params"]["value"], "ask", "{mode}");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": mode["id"],
+                    "error": {"code": -32603, "message": "server busy processing turn"}}))
+                .await;
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": prompt["id"], "result": {"stopReason": "end_turn"}}))
+                .await;
+            // Given again when the turn has ended, it errors.
+            let again = agent.read_json().await.expect("the mode again");
+            assert_eq!(again["params"], mode["params"]);
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": again["id"],
+                    "error": {"code": -32603, "message": "Internal error"}}))
+                .await;
+            let second = agent.read_json().await.expect("the second turn");
+            assert_eq!(second["method"], "session/prompt");
+            agent.write_json(&request(42)).await;
+            let late = agent.read_json().await.expect("the held request is answered at the stop");
+            assert_eq!(
+                (late["id"].clone(), late["result"]["outcome"]["outcome"].clone()),
+                (json!(42), json!("cancelled")),
+                "{late}"
+            );
+            while agent.read_json().await.is_some() {}
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "start-1"))
+                .await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            host.setting(SettingCommand::SetMode {
+                uuid: "leave".into(),
+                mode: "ask".into(),
+            });
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "leave"))
+                .await;
+            host.wait_for(|f| matches!(f, FromHost::Acp { message, .. } if message["params"]["update"]["currentModeId"] == "ask"))
+                .await;
+            host.say("turn-2", "again");
+            host.wait_for(|f| matches!(f, FromHost::Permission { request, .. } if request.tool_use_id == "start-1/42"))
+                .await;
+            host.stop();
+        },
+    )
+    .await;
+    assert!(
+        !frames.iter().any(|f| matches!(f, FromHost::Permission { request, .. } if request.tool_use_id == "start-1/41")),
+        "the request in full access raised no card"
+    );
+}
+
 /// The modes a frame to the daemon reports: a `current_mode_update`, the `mode` option of a `config_option_update` or of a reply's
 /// `configOptions`, a reply's `modes.currentModeId`.
 fn reported_modes(message: &serde_json::Value) -> Vec<String> {

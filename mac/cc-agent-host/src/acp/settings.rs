@@ -323,7 +323,9 @@ pub(super) async fn run_acp_settings(
                 } else {
                     // The agent takes a mode only between turns: the choice is taken as made, which the daemon words as
                     // applying from the next turn, and the agent is given it when the turn ends. If the agent then
-                    // refuses it, the mode the session reports stays the one it is in.
+                    // refuses it, an agent's own mode stays the one it is in; full access, which the host holds, is
+                    // ended all the same: the host stops answering for the agent, so its next request is a card, and
+                    // the session reports the mode asked for, which is what the host now does.
                     state_rc
                         .borrow_mut()
                         .link
@@ -331,7 +333,11 @@ pub(super) async fn run_acp_settings(
                     while turn_runs(&state_rc) {
                         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     }
-                    let _ = apply_mode(&state_rc, spec, &sid, &mode).await;
+                    if apply_mode(&state_rc, spec, &sid, &mode).await.is_err()
+                        && holds_full_access(&state_rc)
+                    {
+                        let _ = switched_to(&state_rc, &mode);
+                    }
                     continue;
                 }
             }
@@ -359,6 +365,11 @@ pub(super) async fn run_acp_settings(
             Err(detail) => st.link.send(Outgoing::outcome_refused(uuid, detail)),
         }
     }
+}
+
+/// Whether the host holds the session in full access, answering the agent's requests itself.
+fn holds_full_access(state_rc: &Rc<RefCell<HostState>>) -> bool {
+    matches!(&state_rc.borrow().driver, crate::Driver::Acp(drv) if drv.full_access)
 }
 
 /// Whether a turn runs on a session that can still end it.
