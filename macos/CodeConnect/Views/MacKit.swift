@@ -594,9 +594,20 @@ private struct PanelRow: ViewModifier {
                 register()
                 if active && HoverButtonStyle.forced(id) { light?.enter(index) }
             }
-            .onChange(of: active) { register() }
+            .onChange(of: Registration(index: index, id: id, active: active)) { old, _ in
+                if old.index != index { light?.remove(old.index, id: old.id) }
+                register()
+            }
             .onDisappear { light?.remove(index, id: id) }
             .id(index)
+    }
+
+    /// What `register` records: a row keeps its view while a list is filtered under it, so a change of any of these
+    /// registers it again.
+    private struct Registration: Equatable {
+        let index: Int
+        let id: String
+        let active: Bool
     }
 
     private func register() {

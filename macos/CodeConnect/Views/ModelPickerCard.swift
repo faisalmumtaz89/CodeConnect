@@ -188,7 +188,6 @@ struct ModelPickerCard<Footer: View>: View {
             .frame(height: MenuMetrics.rowHeight)
             .background(isOn ? Theme.selected : .clear, in: shape)
             .overlay(shape.strokeBorder(isOn ? Theme.selectedBorder : .clear))
-            .opacity(kept ? 1 : Theme.disabledOpacity)
         }
         .buttonStyle(.hover(radius: MenuMetrics.rowRadius, id: "picker.rail.\(tag)"))
         .disabled(!kept)
@@ -228,15 +227,19 @@ struct ModelPickerCard<Footer: View>: View {
         }
     }
 
-    /// The agent's name and mark over its models, and what choosing one of them does, said.
+    /// The agent's name and mark over its models, and what choosing one of them does, said; an agent that runs commands
+    /// without asking says so under its name, as wherever the agent is chosen (`StartAgent.runsWithoutAsking`).
     private func header(_ agent: StartAgent) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 0) {
-            MenuHeader(text: agent.displayName, agent: AgentKind(agent))
-            Spacer(minLength: 0)
-            if let words = note(agent) {
-                Text(words).font(Theme.ui(11)).foregroundStyle(Theme.text3)
-                    .padding(.trailing, Theme.size(10))
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                MenuHeader(text: agent.displayName, agent: AgentKind(agent))
+                Spacer(minLength: 0)
+                if let words = note(agent) {
+                    Text(words).font(Theme.ui(11)).foregroundStyle(Theme.text3)
+                        .padding(.trailing, Theme.size(10))
+                }
             }
+            if let warning = agent.runsWithoutAsking { NoAskWarning(text: warning) }
         }
     }
 
@@ -252,7 +255,8 @@ struct ModelPickerCard<Footer: View>: View {
             }
         }
         .buttonStyle(.panelRow)
-        .panelRow(index, id: rowID, choose: act)
+        // The model already chosen is the run's fact: not lit, no pointing hand, not reached by the keys; a click only closes.
+        .panelRow(index, id: rowID, choosable: !marked, choose: act)
         .accessibilityIdentifier(rowID)
         .accessibilityAddTraits(marked ? .isSelected : [])
     }

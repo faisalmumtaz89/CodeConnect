@@ -18,6 +18,8 @@ struct ModelButton: View {
     @Environment(\.startBox) private var startBox
     /// The button, in `StartForm.space`.
     @State private var chip: CGRect = .zero
+    /// The effort footer of the open picker, which stands under the field and the list within the height they are given.
+    @State private var footerHeight: CGFloat = 0
     /// The menu, the picker's width or the box's, its trailing edge on the button's and inside the box.
     private var placed: (x: CGFloat, width: CGFloat) {
         let widest = ModelPickerMetrics.width
@@ -66,8 +68,10 @@ struct ModelButton: View {
             choices: context.modelChoices, chosen: { $0 == pick },
             id: { "start.model.\($0.agent.rawValue).\($0.isDefault ? "default" : $0.model ?? "default")" },
             width: placed.width,
-            // Its top 8 pt inside the pane (before the button is measured, its tallest).
-            most: chip.minY > 0 ? min(Theme.size(360), chip.minY - Theme.panelGap - PanelPlace.margin) : Theme.size(360),
+            // Its top 8 pt inside the pane (before the button is measured, its tallest), the effort footer's height under
+            // the field and the list.
+            most: chip.minY > 0
+                ? min(Theme.size(360), chip.minY - Theme.panelGap - PanelPlace.margin - footerHeight) : Theme.size(360),
             choose: { choice in
                 choose(choice)
                 open = false
@@ -86,7 +90,10 @@ struct ModelButton: View {
                     choose: { level in
                         chooseEffort(level.value)
                         open = false
-                    })
+                    }
+                )
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
+                .onDisappear { footerHeight = 0 }
             }
         }
     }
@@ -130,7 +137,7 @@ struct StartModelSections: View {
             ForEach(Array(shownAgents.enumerated()), id: \.element) { index, agent in
                 if index > 0 { MenuDivider().padding(.vertical, Theme.size(5)) }
                 MenuHeader(text: agent.displayName, agent: isStartAsk ? nil : AgentKind(agent))
-                if let warning = agent.runsWithoutAsking { warn(warning) }
+                if let warning = agent.runsWithoutAsking { NoAskWarning(text: warning) }
                 if context.models(agent) == .checking {
                     note(StartContext.checkingTitle)
                 } else {
@@ -140,18 +147,6 @@ struct StartModelSections: View {
                 }
             }
         }
-    }
-
-    /// Under the agent's header, for an agent that runs commands without asking.
-    private func warn(_ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.size(5)) {
-            Image(systemName: "exclamationmark.triangle").font(.system(size: Theme.size(10.5))).foregroundStyle(Theme.amber)
-                .accessibilityHidden(true)
-            Text(text).font(Theme.ui(12)).foregroundStyle(Theme.text2)
-        }
-        .padding(.horizontal, Theme.size(12))
-        .padding(.bottom, Theme.size(3))
-        .accessibilityIdentifier("model.menu.no-ask")
     }
 
     private func note(_ text: String) -> some View {
@@ -178,5 +173,21 @@ struct StartModelSections: View {
         .panelRow(index, id: rowID, choose: select)
         .accessibilityIdentifier(rowID)
         .accessibilityAddTraits(marked ? .isSelected : [])
+    }
+}
+
+/// Under an agent's header, for an agent that runs commands without asking.
+struct NoAskWarning: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.size(5)) {
+            Image(systemName: "exclamationmark.triangle").font(.system(size: Theme.size(10.5))).foregroundStyle(Theme.amber)
+                .accessibilityHidden(true)
+            Text(text).font(Theme.ui(12)).foregroundStyle(Theme.text2)
+        }
+        .padding(.horizontal, Theme.size(12))
+        .padding(.bottom, Theme.size(3))
+        .accessibilityIdentifier("model.menu.no-ask")
     }
 }

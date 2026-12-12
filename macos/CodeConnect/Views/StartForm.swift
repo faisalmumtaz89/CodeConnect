@@ -299,10 +299,11 @@ struct StartForm: View {
         // once, whether the form was there before the request or comes with it.
         .onAppear { takeKeyboard(formShown: false) }
         .onChange(of: draft.wantsKeyboard) { takeKeyboard(formShown: true) }
-        // Kit's words for the agent held; Keep Asking and Esc choose nothing, and the mode stays as it was.
+        // Kit's words for the agent held; the cancel answer and Esc choose nothing, and the mode stays as it was.
         .confirmation($confirmingMode, returnsKeyboard: { giveKeyboard($messageFocused) }) { mode in
             Confirmation(
-                ModeConfirmation.words(for: pick.map { AgentKind($0.agent) } ?? .claude, mode: mode.value), cancelID: "start.mode.cancel",
+                ModeConfirmation.words(for: pick.map { AgentKind($0.agent) } ?? .claude, mode: mode.value, from: self.mode),
+                cancelID: "start.mode.cancel",
                 confirmID: "start.mode.confirm"
             ) {
                 choose(mode: mode)

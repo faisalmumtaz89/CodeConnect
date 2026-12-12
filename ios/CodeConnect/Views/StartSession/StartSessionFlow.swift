@@ -481,7 +481,8 @@ struct StartStepsSheet: View {
             )
             .disabled(computer?.accountBook == nil)
             .ccConfirmation($confirmingMode) { mode in
-                let words = ModeConfirmation.words(for: AgentKind(current?.agent ?? .claude), mode: mode.value)
+                let words = ModeConfirmation.words(
+                    for: AgentKind(current?.agent ?? .claude), mode: mode.value, from: permissionSetting(for: current)?.current)
                 return CCConfirmation(
                     title: words.title, message: words.message,
                     answers: [

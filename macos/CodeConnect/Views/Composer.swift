@@ -279,16 +279,22 @@ private struct Composer: View {
                 break
             }
         }
-        // Kit's words for the run's agent; Keep Asking and Esc send nothing, and the mode stays as it was.
+        // Kit's words for the run's agent; the cancel answer and Esc send nothing, and the mode stays as it was.
         .confirmation($confirmingMode, returnsKeyboard: takeKeyboardBack) { mode in
             Confirmation(
-                ModeConfirmation.words(for: summary?.agent ?? .claude, mode: mode.value), cancelID: "session.composer.mode.cancel",
+                ModeConfirmation.words(for: summary?.agent ?? .claude, mode: mode.value, from: modeInForce),
+                cancelID: "session.composer.mode.cancel",
                 confirmID: "session.composer.mode.confirm"
             ) {
                 takeOpener()
                 Task { _ = await model.setMode(for: key, modeValue: mode.value, confirmed: true) }
             }
         }
+    }
+
+    /// The mode the run is in, as its menu says: what a confirmation of another mode is asked from.
+    private var modeInForce: MenuMode? {
+        if case .hostedLive(let settings) = model.runSettings(for: key) { settings.selectedMode ?? settings.modes.first } else { nil }
     }
 
     /// The card for `flow`, as its step stands: waiting for the summary, the summary to read, the wait for the new agent,
@@ -308,11 +314,10 @@ private struct Composer: View {
                 StartContext(model: model).modes(flow.choice.agent).first { $0.value == value }?.label
             }
             let running = flow.replyRunning ? [HandoffWords.replyRunning] : []
+            // The destination and the summary's size stay while the wait is on; the wait is said after them.
             let said =
-                sending
-                ? [HandoffWords.sending(agent)]
-                : [HandoffWords.sentence(agent: agent, model: flow.choice.name, mode: mode), HandoffWords.size(shown.brief)]
-                    + (flow.canContinue ? [] : [HandoffWords.scrollFirst])
+                [HandoffWords.sentence(agent: agent, model: flow.choice.name, mode: mode), HandoffWords.size(shown.brief)]
+                + (sending ? [HandoffWords.sending(agent)] : flow.canContinue ? [] : [HandoffWords.scrollFirst])
             return Confirmation(
                 title: title,
                 message: (running + said).joined(separator: " "),
@@ -331,7 +336,8 @@ private struct Composer: View {
                             staysUp: true
                         ) { Task { await flow.continueWithBrief() } },
                     ],
-                block: .init(text: shown.brief, end: { flow.briefEnd($0) }, viewport: { flow.briefViewport($0) }))
+                block: .init(
+                    text: shown.brief, dimmed: sending, end: { flow.briefEnd($0) }, viewport: { flow.briefViewport($0) }))
         case .refused(let detail):
             return Confirmation(
                 title: title, message: detail,

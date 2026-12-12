@@ -84,6 +84,8 @@ private struct EffortPill: View {
         }
         .buttonStyle(.panelRow)
         .panelRow(row, id: id, choosable: offered, lifts: true, choose: choose)
+        // A level that is not the one in force and cannot be sent (Default of an agent that cannot go back to it) is off.
+        .disabled(!chosen && !offered)
         .accessibilityIdentifier(id)
         .accessibilityAddTraits(chosen ? .isSelected : [])
     }

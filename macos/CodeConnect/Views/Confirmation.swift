@@ -50,6 +50,8 @@ struct Confirmation {
     /// each as it is measured.
     struct Block {
         let text: String
+        /// The text has been read and is not what the card asks of the person now: drawn dimmed.
+        var dimmed = false
         let end: (_ bottom: CGFloat) -> Void
         let viewport: (_ visibleBottom: CGFloat) -> Void
     }
@@ -325,6 +327,7 @@ private struct BlockView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { block.viewport($0) }
         .frame(maxHeight: Theme.size(240))
         .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
+        .opacity(block.dimmed ? Theme.disabledOpacity : 1)
         .accessibilityIdentifier("confirmation.block")
     }
 }
