@@ -12,7 +12,6 @@ struct ProviderHandoffPage: View {
     let openNew: (String) -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var viewport: CGFloat = 0
     private static let space = "handoff.read"
 
     private var agent: String { flow.choice.agent.displayName }
@@ -110,14 +109,14 @@ struct ProviderHandoffPage: View {
                     .opacity(dimmed ? 0.5 : 1)
                     Color.clear.frame(height: 1)
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).maxY } action: {
-                            flow.briefMeasured(bottom: $0, visibleBottom: viewport)
+                            flow.briefEnd($0)
                         }
                     if inline { tail }
                 }
                 .padding(CC.space.md)
             }
             .coordinateSpace(.named(Self.space))
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewport = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { flow.briefViewport($0) }
             .scrollBounceBehavior(.basedOnSize)
             if !inline { CCActionBar { tail } }
         }

@@ -331,7 +331,7 @@ private struct Composer: View {
                             staysUp: true
                         ) { Task { await flow.continueWithBrief() } },
                     ],
-                block: .init(text: shown.brief) { flow.briefMeasured(bottom: $0, visibleBottom: $1) })
+                block: .init(text: shown.brief, end: { flow.briefEnd($0) }, viewport: { flow.briefViewport($0) }))
         case .refused(let detail):
             return Confirmation(
                 title: title, message: detail,

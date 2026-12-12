@@ -46,10 +46,12 @@ struct Confirmation {
         var perform: () -> Void = {}
     }
 
-    /// Text the card shows whole, scrolled; `measured` is told where its end stands against the foot of what is visible.
+    /// Text the card shows whole, scrolled; `end` is told where its end stands, `viewport` where what is visible ends,
+    /// each as it is measured.
     struct Block {
         let text: String
-        let measured: (_ bottom: CGFloat, _ visibleBottom: CGFloat) -> Void
+        let end: (_ bottom: CGFloat) -> Void
+        let viewport: (_ visibleBottom: CGFloat) -> Void
     }
 
     struct Field {
@@ -299,11 +301,10 @@ struct ConfirmationCard: View {
     }
 }
 
-/// A card's text to read, whole and in code type, in a block that scrolls; where its end stands against the foot of the
-/// block is reported as it scrolls, so an answer can wait for the end to have been on screen.
+/// A card's text to read, whole and in code type, in a block that scrolls; where its end stands and where the block's
+/// visible part ends are reported as each is measured, so an answer can wait for the end to have been on screen.
 private struct BlockView: View {
     let block: Confirmation.Block
-    @State private var viewport: CGFloat = 0
     private nonisolated static let space = "confirmation.block"
 
     var body: some View {
@@ -315,13 +316,13 @@ private struct BlockView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Color.clear.frame(height: 1)
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).maxY } action: {
-                        block.measured($0, viewport)
+                        block.end($0)
                     }
             }
             .padding(Theme.size(10))
         }
         .coordinateSpace(.named(Self.space))
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewport = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { block.viewport($0) }
         .frame(maxHeight: Theme.size(240))
         .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
         .accessibilityIdentifier("confirmation.block")

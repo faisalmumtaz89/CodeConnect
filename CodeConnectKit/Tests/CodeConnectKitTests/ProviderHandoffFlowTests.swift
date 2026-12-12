@@ -62,7 +62,10 @@ final class ProviderHandoffFlowTests: XCTestCase {
         return pressed
     }
 
-    private func read(_ flow: ProviderHandoffFlow) { flow.briefMeasured(bottom: 300, visibleBottom: 400) }
+    private func read(_ flow: ProviderHandoffFlow) {
+        flow.briefViewport(400)
+        flow.briefEnd(300)
+    }
 
     func testTheSummaryCannotBeConfirmedUntilItsEndHasBeenOnScreen() async {
         let sent = Box()
@@ -71,14 +74,49 @@ final class ProviderHandoffFlowTests: XCTestCase {
         XCTAssertFalse(flow.canContinue)
         await flow.continueWithBrief()
         XCTAssertTrue(sent.confirmed.isEmpty, "a summary nobody has read to its end is not sent")
-        flow.briefMeasured(bottom: 900, visibleBottom: 400)
-        XCTAssertFalse(flow.canContinue, "its end below the visible edge is not read")
-        flow.briefMeasured(bottom: nil, visibleBottom: 400)
+        flow.briefViewport(400)
         XCTAssertFalse(flow.canContinue, "an unmeasured end is not read")
-        read(flow)
+        flow.briefEnd(900)
+        XCTAssertFalse(flow.canContinue, "its end below the visible edge is not read")
+        flow.briefEnd(300)
         XCTAssertTrue(flow.canContinue)
-        flow.briefMeasured(bottom: 900, visibleBottom: 400)
+        flow.briefEnd(900)
         XCTAssertTrue(flow.canContinue, "scrolling back up does not unread it")
+    }
+
+    /// A summary that fits in the card is read to its end whichever of its two measurements arrives first: the Mac's card
+    /// measured the end before it knew its own height and never judged again, so Continue stayed disabled for any summary
+    /// that did not scroll (measured on the real app, 403 bytes).
+    func testASummaryThatFitsIsReadWhicheverEdgeArrivesFirst() async {
+        let endFirst = flow(previewed: ready, confirmed: [])
+        await endFirst.begin()
+        endFirst.briefEnd(300)
+        XCTAssertFalse(endFirst.canContinue, "its height is not known yet")
+        endFirst.briefViewport(400)
+        XCTAssertTrue(endFirst.canContinue, "the height arrived after the end: it fits, so it is read")
+
+        let heightFirst = flow(previewed: ready, confirmed: [])
+        await heightFirst.begin()
+        heightFirst.briefViewport(400)
+        heightFirst.briefEnd(300)
+        XCTAssertTrue(heightFirst.canContinue)
+
+        let none = flow(previewed: ready, confirmed: [])
+        await none.begin()
+        none.briefViewport(0)
+        none.briefEnd(300)
+        XCTAssertFalse(none.canContinue, "a layout that has not happened reads nothing")
+    }
+
+    /// A long summary stays unread until its end is in view, and a card that grows taller brings the end into view.
+    func testALongSummaryIsReadWhenItsEndComesIntoView() async {
+        let long = flow(previewed: ready, confirmed: [])
+        await long.begin()
+        long.briefViewport(240)
+        long.briefEnd(900)
+        XCTAssertFalse(long.canContinue)
+        long.briefViewport(1000)
+        XCTAssertTrue(long.canContinue, "the card grew until the end is inside it")
     }
 
     func testContinueSendsExactlyTheTextAndTokenShownAndOnlyOnce() async {

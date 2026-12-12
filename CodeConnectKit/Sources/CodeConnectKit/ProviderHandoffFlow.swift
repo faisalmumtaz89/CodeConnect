@@ -68,6 +68,8 @@ public final class ProviderHandoffFlow {
     public private(set) var step: Step = .previewing
     /// The summary's end has been on screen. Sticky, as the decision card's read gate is.
     public private(set) var hasSeenBrief = false
+    private var briefBottom: CGFloat?
+    private var briefVisibleBottom: CGFloat = 0
 
     private let replyIsRunning: @MainActor () -> Bool
     private let preview: () async throws -> HandoffResult
@@ -128,9 +130,22 @@ public final class ProviderHandoffFlow {
         }
     }
 
-    /// The summary's end was measured against the visible edge, as the decision card measures its command.
-    public func briefMeasured(bottom: CGFloat?, visibleBottom: CGFloat) {
-        if DecisionCard.ReadGate.isVisible(bottom: bottom, visibleBottom: visibleBottom) { hasSeenBrief = true }
+    /// Where the summary's end stands in the scroll view's space, as the view measures it. Its end and the visible edge
+    /// arrive in no fixed order and each is judged against the other as it arrives, as the decision card judges its
+    /// command: a summary that fits is read as soon as both are known.
+    public func briefEnd(_ bottom: CGFloat) {
+        briefBottom = bottom
+        judgeBrief()
+    }
+
+    /// Where the readable part of the scroll view ends (its height), as the view measures it.
+    public func briefViewport(_ visibleBottom: CGFloat) {
+        briefVisibleBottom = visibleBottom
+        judgeBrief()
+    }
+
+    private func judgeBrief() {
+        if DecisionCard.ReadGate.isVisible(bottom: briefBottom, visibleBottom: briefVisibleBottom) { hasSeenBrief = true }
     }
 
     public var canContinue: Bool {
