@@ -137,7 +137,7 @@ struct StartModelSections: View {
             ForEach(Array(shownAgents.enumerated()), id: \.element) { index, agent in
                 if index > 0 { MenuDivider().padding(.vertical, Theme.size(5)) }
                 MenuHeader(text: agent.displayName, agent: isStartAsk ? nil : AgentKind(agent))
-                if let warning = agent.runsWithoutAsking { warn(warning) }
+                if let warning = agent.runsWithoutAsking { NoAskWarning(text: warning) }
                 if context.models(agent) == .checking {
                     note(StartContext.checkingTitle)
                 } else {
@@ -147,18 +147,6 @@ struct StartModelSections: View {
                 }
             }
         }
-    }
-
-    /// Under the agent's header, for an agent that runs commands without asking.
-    private func warn(_ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.size(5)) {
-            Image(systemName: "exclamationmark.triangle").font(.system(size: Theme.size(10.5))).foregroundStyle(Theme.amber)
-                .accessibilityHidden(true)
-            Text(text).font(Theme.ui(12)).foregroundStyle(Theme.text2)
-        }
-        .padding(.horizontal, Theme.size(12))
-        .padding(.bottom, Theme.size(3))
-        .accessibilityIdentifier("model.menu.no-ask")
     }
 
     private func note(_ text: String) -> some View {
@@ -185,5 +173,21 @@ struct StartModelSections: View {
         .panelRow(index, id: rowID, choose: select)
         .accessibilityIdentifier(rowID)
         .accessibilityAddTraits(marked ? .isSelected : [])
+    }
+}
+
+/// Under an agent's header, for an agent that runs commands without asking.
+struct NoAskWarning: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.size(5)) {
+            Image(systemName: "exclamationmark.triangle").font(.system(size: Theme.size(10.5))).foregroundStyle(Theme.amber)
+                .accessibilityHidden(true)
+            Text(text).font(Theme.ui(12)).foregroundStyle(Theme.text2)
+        }
+        .padding(.horizontal, Theme.size(12))
+        .padding(.bottom, Theme.size(3))
+        .accessibilityIdentifier("model.menu.no-ask")
     }
 }
