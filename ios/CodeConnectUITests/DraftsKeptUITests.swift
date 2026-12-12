@@ -25,6 +25,32 @@ final class DraftsKeptUITests: XCTestCase {
 
     private func value(_ element: XCUIElement) -> String { element.value as? String ?? "" }
 
+    func testUnconfirmedNoteOutlivesLeavingTheSession() {
+        let app = launch([
+            "-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1",
+            "-cc.debug.sendText", "uncertain",
+        ])
+        let send = app.buttons["session.composer.send"]
+        XCTAssertTrue(send.waitForExistence(timeout: 25))
+        let reply = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
+        reply.tap()
+        reply.typeText("review the invoice")
+        send.tap()
+        let note = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "Not confirmed")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 8))
+        app.navigationBars.buttons.firstMatch.tap()
+        let row = app.buttons["session-01CL000000000000000000DEF1"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        XCTAssertEqual(value(reply), "review the invoice")
+        XCTAssertTrue(note.waitForExistence(timeout: 5), "The warning belongs to the unsent reply")
+        reply.tap()
+        reply.typeText(" again")
+        XCTAssertTrue(note.waitForNonExistence(timeout: 5))
+    }
+
     func testTheReplyOutlivesLeavingTheSession() {
         let app = launch(["-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1"])
         let reply = app.textViews.firstMatch.waitForExistence(timeout: 25) ? app.textViews.firstMatch : app.textFields.firstMatch

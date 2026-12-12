@@ -921,6 +921,8 @@ enum Fixtures {
     /// send.
     static func sendTextResult(mode: String) -> SendTextResult {
         switch mode {
+        case "uncertain":
+            return .indeterminate(reason: "Delivery uncertain.")
         case "duplicate":
             // The daemon replaying a settled mutation. Its `matched` and
             // timestamp are all the wire carries — deliberately not the

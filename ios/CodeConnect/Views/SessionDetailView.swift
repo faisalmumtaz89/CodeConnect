@@ -946,7 +946,10 @@ struct SessionDetailView: View {
     /// a reader at the newest message thrown up by the whole inset (388pt over
     /// the keyboard) and scrolled back by the re-pin. Set plainly, the bar and
     /// the inset change together, in one step.
-    @State private var composeResult: ComposeAttempt?
+    private var composeResult: ComposeAttempt? {
+        get { model.drafts(for: key)?.lastSend }
+        nonmutating set { model.drafts(for: key)?.lastSend = newValue }
+    }
     /// The composer's last send whose answer never came (`.indeterminate`), asked
     /// once more when the link to the computer comes back: the same text under the
     /// same identity, so the computer says it was already typed (and the box clears)
