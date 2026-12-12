@@ -201,7 +201,7 @@ struct HostedSettingsButton: View {
             ModelPickerCard(
                 choices: pickerChoices(own: own),
                 chosen: { $0.agent == own && $0.model == settings.selectedModel?.value },
-                note: { $0 == own ? nil : model.continuesConversation(key) ? HandoffWords.note : "Starts a new session" },
+                note: { $0 == own ? "This session" : model.continuesConversation(key) ? HandoffWords.note : "Starts a new session" },
                 id: {
                     $0.agent == own
                         ? "session.composer.model.\($0.model ?? "default")"
