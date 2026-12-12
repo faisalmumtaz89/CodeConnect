@@ -225,10 +225,12 @@ struct HostedSettingsButton: View {
     }
 
     /// Every agent's models in the Start menu's order, so the rail is the same in every session; the run's own agent's are
-    /// the models its menu lists.
+    /// the models its menu lists. A conversation continues only with a model another agent names, so its Default is not
+    /// offered where the conversation continues.
     private func pickerChoices(own: StartAgent) -> [StartModelChoice] {
         let agents = context.startAgents.contains(own) ? context.startAgents : context.startAgents + [own]
-        let others = context.modelChoices
+        let continues = model.continuesConversation(key)
+        let others = context.modelChoices.filter { !(continues && $0.isDefault) }
         return agents.flatMap { agent in
             agent == own
                 ? settings.models.map { StartModelChoice(running: own, model: $0) } : others.filter { $0.agent == agent }

@@ -68,6 +68,14 @@ final class ProviderHandoffUITests: XCTestCase {
         return luna
     }
 
+    /// A conversation continues only with a model another agent names: its Default row is not offered, since the computer
+    /// refuses a hand-off with no model named.
+    func testAnotherAgentsDefaultRowIsNotOfferedWhereTheConversationContinues() {
+        let app = launch("short")
+        _ = openCodexModels(app)
+        XCTAssertFalse(app.buttons["agent-model-row-codex-default"].exists, "Codex's Default row")
+    }
+
     func testThePickerSaysAnotherAgentsModelContinuesTheConversation() {
         let app = launch("short")
         _ = openCodexModels(app)

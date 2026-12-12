@@ -100,9 +100,10 @@ struct HostedSettingsSheet: View {
     @ViewBuilder
     private func picker(_ live: HostedSettings) -> some View {
         if let home = StartAgent(rawValue: agent.rawValue) {
-            let choices = live.models.map { StartModelChoice(running: home, model: $0) }
-                + startHere.modelChoices.filter { $0.agent != home }
             let continues = model.continuesConversation(sessionKey)
+            // A conversation continues only with a model another agent names, so its Default is not offered then.
+            let choices = live.models.map { StartModelChoice(running: home, model: $0) }
+                + startHere.modelChoices.filter { $0.agent != home && !(continues && $0.isDefault) }
             AgentModelSheet(
                 choices: choices,
                 chosen: choices.first { $0.agent == home && $0.model == live.selectedModel?.value },
