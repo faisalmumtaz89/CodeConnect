@@ -326,8 +326,9 @@ public final class SessionState {
     /// that the session is degraded.
     var silentBecauseOfPermissions: String? { Self.silentNotice(permissionMode: permissionMode) }
 
+    /// Claude Code's no-asking mode is `bypassPermissions`; Codex's settings and an ACP run's host report `full-access`.
     public static func silentNotice(permissionMode: String?) -> String? {
-        permissionMode == "bypassPermissions"
+        permissionMode == "bypassPermissions" || permissionMode == "full-access"
             ? "Full Access - this session decides for itself and will not ask you"
             : nil
     }
