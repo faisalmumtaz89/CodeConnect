@@ -30,10 +30,23 @@ struct SessionPane: View {
     @FocusedValue(\.windowCovered) private var covered
     @Environment(Setup.self) private var setup
     @Environment(\.agentsShown) private var agentsShown
+    @Environment(\.headerClearance) private var headerClearance
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Band(row: row, model: model, changesOpen: $changesOpen)
+            // A run that decides for itself says so under its header, as the iPhone's does (`SessionState.silentNotice`).
+            if let notice = SessionState.silentNotice(permissionMode: model.permissionMode(for: row.id)) {
+                Text(notice)
+                    .font(Theme.ui(11.5))
+                    .foregroundStyle(Theme.text3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, max(Theme.size(20), headerClearance.leading))
+                    .padding(.trailing, max(Theme.size(14), headerClearance.trailing))
+                    .padding(.vertical, Theme.size(6))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("session.permission.notice")
+            }
             // The conversation stays mounted under its changes, so neither loses its place when the pane crosses the
             // width that holds them side by side: there the panel stands beside it, narrower it covers it. Covered, its
             // foot goes: no request is read or answered, and no reply typed, where it can't be seen (the reply's words
