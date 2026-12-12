@@ -128,7 +128,7 @@ db_ops! {
     /// Keep a run as started by another session ([`Store::keep_started_session`]).
     fn keep_started_session(session_uid: String, main_uid: String, branch: String, title: String) -> ();
     /// The runs a session started ([`Store::started_from`]).
-    fn started_from(main_uid: String) -> Vec<String>;
+    fn started_from(main_uid: String) -> Vec<(String, String)>;
     /// A started run's start ([`Store::started_session`]).
     fn started_session(session_uid: String) -> Option<crate::store::StartedSession>;
     /// The session each started run was started by ([`Store::started_sessions`]).

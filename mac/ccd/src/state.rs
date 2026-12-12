@@ -6096,7 +6096,7 @@ impl Daemon {
         let Ok(main) = self.resolve(session_ref).await else {
             return;
         };
-        for uid in self
+        for (uid, _) in self
             .db
             .started_from(main.session_uid)
             .await
@@ -6110,33 +6110,42 @@ impl Daemon {
         }
     }
 
-    /// Archive each run `main` started whose branch its own branch has ([`Self::archive`]); a run that is working, has
-    /// changes, or has commits its starter's branch lacks stays as it is.
-    async fn archive_started(self: &Arc<Self>, request_id: &str, main: &SessionRow) {
-        let started = self
-            .db
-            .started_from(main.session_uid.clone())
-            .await
-            .unwrap_or_default();
-        let archived = self.db.archived_runs().await.unwrap_or_default();
-        for uid in started.into_iter().filter(|uid| !archived.contains(uid)) {
-            let Ok(Some(row)) = self.db.get_session(uid.clone()).await else {
+    /// Pin the started runs' worktrees and branch tips while their starter still exists.
+    async fn archive_candidates(
+        &self,
+        parent: &SessionRow,
+        parent_oid: &str,
+        main: &str,
+        worktrees: &[crate::git::WorktreeEntry],
+    ) -> Result<Vec<ChildArchive>> {
+        let mut children = Vec::new();
+        let archived = self.db.archived_runs().await?;
+        let git = self.config.git_bin.as_deref();
+        let timeout = Duration::from_millis(self.config.diff_timeout_ms);
+        for (uid, branch) in self.db.started_from(parent.session_uid.clone()).await? {
+            if archived.contains(&uid) {
+                continue;
+            }
+            let Some(tree) = worktrees
+                .iter()
+                .find(|w| w.branch.as_ref() == Some(&branch))
+            else {
                 continue;
             };
-            // Its own Archive refuses a branch with commits its starter's branch lacks.
-            let timeout = Duration::from_millis(self.config.diff_timeout_ms);
-            let git_bin = self.config.git_bin.as_deref();
-            let (Some(branch), Some(head_oid)) = (
-                crate::git::branch(&row.cwd, git_bin, timeout).await,
-                crate::git::ref_oid(&row.cwd, git_bin, "HEAD", timeout).await,
-            ) else {
+            let Some(head_oid) =
+                crate::git::ref_oid(main, git, &format!("refs/heads/{branch}"), timeout).await
+            else {
                 continue;
             };
-            let archive = protocol::ws::GitAction::Archive { branch, head_oid };
-            let _ = self
-                .git_action(&uid, &format!("{request_id}:{uid}"), &archive)
-                .await;
+            children.push(ChildArchive {
+                uid,
+                main: main.to_string(),
+                top: tree.path.clone(),
+                parent_oid: parent_oid.to_string(),
+                action: protocol::ws::GitAction::Archive { branch, head_oid },
+            });
         }
+        Ok(children)
     }
 
     /// The base the run `row` compares with while the session that started it is listed and not archived: that
@@ -6469,6 +6478,18 @@ impl Daemon {
         action: &protocol::ws::GitAction,
         asking: bool,
     ) -> protocol::ws::GitActionResult {
+        self.git_action_inner(session_uid, request_id, action, asking, None)
+            .await
+    }
+
+    async fn git_action_inner(
+        self: &Arc<Self>,
+        session_uid: &str,
+        request_id: &str,
+        action: &protocol::ws::GitAction,
+        asking: bool,
+        child: Option<&ChildArchive>,
+    ) -> protocol::ws::GitActionResult {
         use protocol::ws::{git_refusal as code, GitAction, GitActionResult};
         let refused = |code: &str, detail: Option<String>| GitActionResult::Refused {
             code: code.to_string(),
@@ -6597,6 +6618,7 @@ impl Daemon {
             }
             Err(_) => true,
         };
+        let mut children = Vec::new();
         let outcome = if busy {
             ActionOutcome::Refused(code::BUSY, None)
         } else {
@@ -6612,7 +6634,8 @@ impl Daemon {
                     number,
                 } => self.merge(&row, *method, head_oid, *number).await,
                 GitAction::Archive { branch, head_oid } => {
-                    self.archive(request_id, &row, branch, head_oid).await
+                    self.archive(request_id, &row, branch, head_oid, child, &mut children)
+                        .await
                 }
             }
         };
@@ -6710,6 +6733,23 @@ impl Daemon {
             }
         };
         self.refresh_tree(session_uid);
+        drop(_one_at_a_time);
+        drop(_control);
+        if matches!(result, GitActionResult::Done { .. }) {
+            for child in children {
+                let answer = Box::pin(self.git_action_inner(
+                    &child.uid,
+                    &format!("{request_id}:{}", child.uid),
+                    &child.action,
+                    false,
+                    Some(&child),
+                ))
+                .await;
+                if let GitActionResult::Refused { code, detail } = answer {
+                    crate::log_info!("{}: child archive refused: {code} {detail:?}", child.uid);
+                }
+            }
+        }
         result
     }
 
@@ -6777,6 +6817,8 @@ impl Daemon {
         row: &crate::store::SessionRow,
         branch: &str,
         head_oid: &str,
+        child: Option<&ChildArchive>,
+        children: &mut Vec<ChildArchive>,
     ) -> ActionOutcome {
         use protocol::ws::git_refusal as code;
         let done = |notice| ActionOutcome::Done {
@@ -6813,6 +6855,9 @@ impl Daemon {
         let Some(entry) = entries.iter().skip(1).find(|entry| entry.path == top) else {
             return ActionOutcome::Refused(code::MAIN_WORKTREE, None);
         };
+        if child.is_some_and(|child| child.top != top || child.main != main) {
+            return ActionOutcome::Refused(code::HEAD_MOVED, None);
+        }
         // The branch checked out in another worktree too (`worktree add -f`): it could not be deleted.
         if entries
             .iter()
@@ -6839,6 +6884,11 @@ impl Daemon {
             let uid = row.session_uid.clone();
             async move {
                 let git_bin = this.config.git_bin.as_deref();
+                if child.is_some()
+                    && !matches!(this.db.get_session(uid.clone()).await, Ok(Some(now)) if now.cwd == row.cwd)
+                {
+                    return Err(ActionOutcome::Refused(code::HEAD_MOVED, None));
+                }
                 let now = crate::git::worktrees(&top, git_bin, timeout).await;
                 match now
                     .as_ref()
@@ -6870,18 +6920,26 @@ impl Daemon {
         if let Err(refused) = still(self).await {
             return refused;
         }
-        let started = self.started_base(row).await;
-        let ends = match crate::git::conflict_ends(&top, git_bin, started.as_ref(), timeout).await {
-            Ok(ends) => ends,
-            Err(_) => return ActionOutcome::Refused(code::BASE_UNKNOWN, None),
+        let reference = if let Some(child) = child {
+            child.parent_oid.clone()
+        } else {
+            let started = self.started_base(row).await;
+            let ends =
+                match crate::git::conflict_ends(&top, git_bin, started.as_ref(), timeout).await {
+                    Ok(ends) => ends,
+                    Err(_) => return ActionOutcome::Refused(code::BASE_UNKNOWN, None),
+                };
+            if ends.base.name == branch {
+                return ActionOutcome::Refused(code::ON_BASE_BRANCH, None);
+            }
+            ends.base.reference
         };
-        if ends.base.name == branch {
-            return ActionOutcome::Refused(code::ON_BASE_BRANCH, None);
-        }
-        // The branch may go: already on the base, or merged by its pull request at this commit.
-        let on_base =
-            crate::git::on_reference(&top, git_bin, head_oid, &ends.base.reference, timeout).await;
-        if on_base != Some(true) {
+        if crate::git::on_reference(&top, git_bin, head_oid, &reference, timeout).await
+            != Some(true)
+        {
+            if child.is_some() {
+                return ActionOutcome::Refused(code::BRANCH_HAS_COMMITS, None);
+            }
             let (_, head, target) = match self.pr_repositories(row, branch).await {
                 Ok(repositories) => repositories,
                 Err(_) => return ActionOutcome::Refused(code::BRANCH_HAS_COMMITS, None),
@@ -6900,6 +6958,13 @@ impl Daemon {
                 Err(why) => return unavailable(why),
             }
         }
+        let candidates = match self
+            .archive_candidates(row, head_oid, &main, &entries[1..])
+            .await
+        {
+            Ok(candidates) => candidates,
+            Err(err) => return ActionOutcome::Refused(code::GIT_FAILED, Some(format!("{err:#}"))),
+        };
         if matches!(
             row.lifecycle,
             Lifecycle::Starting | Lifecycle::Live | Lifecycle::Stopping
@@ -6952,9 +7017,6 @@ impl Daemon {
                 }
             }
         }
-        // Every check of its own holds: the sessions it started go with it when its branch has their work, each by its
-        // own Archive, which keeps one that is working or has changes; the app's card names the ones that stay.
-        Box::pin(self.archive_started(request_id, row)).await;
         if let Err(line) = crate::git::remove_worktree(&main, git_bin, &top).await {
             return ActionOutcome::Refused(code::GIT_FAILED, Some(format!("ended; {line}")));
         }
@@ -6977,6 +7039,7 @@ impl Daemon {
             Source::Daemon,
         )
         .with_source_event_id(format!("git_archive:{request_id}"));
+        *children = candidates;
         done(Some(Box::new(notice)))
     }
 
@@ -8334,6 +8397,14 @@ enum ActionOutcome {
     Refused(&'static str, Option<String>),
     /// It may have been done, and the tool could not say: never tried again.
     Unknown(String),
+}
+
+struct ChildArchive {
+    uid: String,
+    main: String,
+    top: String,
+    parent_oid: String,
+    action: protocol::ws::GitAction,
 }
 
 #[cfg(test)]
@@ -13426,7 +13497,8 @@ mod tests {
     #[tokio::test]
     async fn archiving_a_session_archives_the_sessions_it_started_and_has_merged() {
         let _env = crate::ProcessEnvRead::take();
-        let daemon = daemon_on(shared_store(), Config::default());
+        let (store, db) = shared_store_on_disk();
+        let daemon = daemon_on(store, Config::default());
         let (main_uid, merged, unmerged) = (
             "01K1B3XQ8ZC0DE5FGH7JKMR4A0",
             "01K1B3XQ8ZC0DE5FGH7JKMR4A1",
@@ -13490,6 +13562,9 @@ mod tests {
             at
         };
         let (merged_at, unmerged_at) = (child("devices", 1), child("folders", 1));
+        let moved = "01K1B3XQ8ZC0DE5FGH7JKMR4A3";
+        let moved_at = child("moved", 0);
+        let moved_head = git_in(&moved_at, &["rev-parse", "HEAD"]);
         // The main session merged one of them.
         git_in(
             &settings,
@@ -13510,8 +13585,10 @@ mod tests {
             agent.clone(),
             Lifecycle::Exited,
         );
+        seed_run_in(&daemon, moved, &moved_at, agent.clone(), Lifecycle::Exited);
         seed_run_in(&daemon, unmerged, &unmerged_at, agent, Lifecycle::Exited);
         for (uid, branch) in [
+            (moved, "cc/settings-moved"),
             (merged, "cc/settings-devices"),
             (unmerged, "cc/settings-folders"),
         ] {
@@ -13531,8 +13608,9 @@ mod tests {
         assert!(merged_at.exists(), "its own refusal archives none");
         git_in(
             &repo,
-            &["update-ref", "refs/remotes/origin/main", "cc/settings"],
+            &["merge", "-q", "cc/settings", "cc/settings-folders"],
         );
+        git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
         // A claude still running in its worktree holds it: refused at its last check, it still archives none of them.
         let reason = format!("claude session settings (pid {})", std::process::id());
         git_in(
@@ -13556,15 +13634,39 @@ mod tests {
             "a refusal at its last check archives none"
         );
         git_in(&repo, &["worktree", "unlock", &settings.to_string_lossy()]);
+        let gate = daemon.git_gate(moved_at.to_str().unwrap()).await;
+        let held = gate.lock().await;
+        let action = archive("cc/settings", &head);
+        let (answer, ()) = tokio::join!(daemon.git_action(main_uid, "g-1", &action), async {
+            tokio::time::timeout(Duration::from_secs(15), async {
+                while Arc::strong_count(&gate) < 3 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(archived_notices(&daemon, main_uid), 1);
+            let db = rusqlite::Connection::open(db.path()).unwrap();
+            assert_eq!(
+                db.execute(
+                    "UPDATE sessions SET cwd = ?1 WHERE session_uid = ?2",
+                    rusqlite::params![repo.to_str().unwrap(), moved]
+                )
+                .unwrap(),
+                1
+            );
+            drop(held);
+        });
         assert_eq!(
-            daemon
-                .git_action(main_uid, "g-1", &archive("cc/settings", &head))
-                .await,
+            answer,
             protocol::ws::GitActionResult::Done {
                 sha: None,
                 pr: None
             }
         );
+        assert_eq!(daemon.git_action(main_uid, "g-1", &action).await, answer);
+        assert_eq!(git_in(&moved_at, &["rev-parse", "HEAD"]), moved_head);
+        assert_eq!(archived_notices(&daemon, moved), 0);
         assert!(!merged_at.exists(), "the merged one's worktree went");
         assert!(git_in(&repo, &["branch", "--list", "cc/settings-devices"])
             .trim()
@@ -13580,6 +13682,74 @@ mod tests {
         assert_eq!(archived_notices(&daemon, unmerged), 0);
         assert!(!settings.exists(), "and the session itself is archived");
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_parent_whose_worktree_git_refuses_to_remove_keeps_its_children() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (p, c) = ("01K1B3XQ8ZC0DE5FGH7JKMR4C0", "01K1B3XQ8ZC0DE5FGH7JKMR4C1");
+        let (repo, parent) = archivable_run(&daemon, p, "parent", Lifecycle::Exited);
+        let child = repo.join("child");
+        git_in(
+            &parent,
+            &["worktree", "add", "-qb", "child", child.to_str().unwrap()],
+        );
+        std::fs::write(child.join("work"), "kept\n").unwrap();
+        git_in(&child, &["add", "work"]);
+        git_in(&child, &["commit", "-qm", "child work"]);
+        seed_run_in(
+            &daemon,
+            c,
+            &child,
+            protocol::agent::AgentKind::Claude,
+            Lifecycle::Exited,
+        );
+        daemon
+            .store
+            .keep_started_session(c, p, "child", "child")
+            .unwrap();
+        git_in(&parent, &["merge", "-q", "--ff-only", "child"]);
+        git_in(
+            &parent,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                repo.to_str().unwrap(),
+                "lib",
+            ],
+        );
+        git_in(&parent, &["commit", "-qm", "local submodule"]);
+        git_in(&repo, &["update-ref", "refs/remotes/origin/main", "parent"]);
+        let head = git_in(&parent, &["rev-parse", "HEAD"]);
+        let child_head = git_in(&child, &["rev-parse", "HEAD"]);
+        assert!(git_in(&parent, &["status", "--porcelain"]).is_empty());
+        let (code, detail) = refused_as(
+            &daemon
+                .git_action(p, "archive-parent", &archive("parent", head.trim()))
+                .await,
+        );
+        assert_eq!(code, protocol::ws::git_refusal::GIT_FAILED);
+        assert!(detail.unwrap().contains("submodules"));
+        assert_eq!(git_in(&repo, &["rev-parse", "refs/heads/parent"]), head);
+        assert!(parent.join("lib/.git").exists());
+        assert_eq!(
+            git_in(&repo, &["rev-parse", "refs/heads/child"]),
+            child_head
+        );
+        assert_eq!(
+            std::fs::read_to_string(child.join("work")).unwrap(),
+            "kept\n"
+        );
+        assert_eq!(
+            (archived_notices(&daemon, p), archived_notices(&daemon, c)),
+            (0, 0)
+        );
+        std::fs::remove_dir_all(repo).unwrap();
     }
 
     /// **A session's End ends the sessions it started that are still running** (Release 3, 53).
