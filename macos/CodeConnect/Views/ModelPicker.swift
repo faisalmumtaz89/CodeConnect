@@ -18,6 +18,8 @@ struct ModelButton: View {
     @Environment(\.startBox) private var startBox
     /// The button, in `StartForm.space`.
     @State private var chip: CGRect = .zero
+    /// The effort footer of the open picker, which stands under the field and the list within the height they are given.
+    @State private var footerHeight: CGFloat = 0
     /// The menu, the picker's width or the box's, its trailing edge on the button's and inside the box.
     private var placed: (x: CGFloat, width: CGFloat) {
         let widest = ModelPickerMetrics.width
@@ -66,8 +68,10 @@ struct ModelButton: View {
             choices: context.modelChoices, chosen: { $0 == pick },
             id: { "start.model.\($0.agent.rawValue).\($0.isDefault ? "default" : $0.model ?? "default")" },
             width: placed.width,
-            // Its top 8 pt inside the pane (before the button is measured, its tallest).
-            most: chip.minY > 0 ? min(Theme.size(360), chip.minY - Theme.panelGap - PanelPlace.margin) : Theme.size(360),
+            // Its top 8 pt inside the pane (before the button is measured, its tallest), the effort footer's height under
+            // the field and the list.
+            most: chip.minY > 0
+                ? min(Theme.size(360), chip.minY - Theme.panelGap - PanelPlace.margin - footerHeight) : Theme.size(360),
             choose: { choice in
                 choose(choice)
                 open = false
@@ -86,7 +90,10 @@ struct ModelButton: View {
                     choose: { level in
                         chooseEffort(level.value)
                         open = false
-                    })
+                    }
+                )
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
+                .onDisappear { footerHeight = 0 }
             }
         }
     }
