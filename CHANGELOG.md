@@ -3,12 +3,18 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
-## CodeConnect 0.19.64
+## CodeConnect 0.19.65
 
 - The model menu of a new session and of a running session is one picker: a search above a column of agent icons and the models of the chosen agent. It opens on all agents together, typing an agent's name lists its models, and the arrow keys move through it.
 - A model's effort levels are a row of pills from the weakest to the strongest, with Default first, named with the level it starts at where the agent says so. The effort you choose when you start a session is the one the agent starts at.
 - A running Claude Code or Codex session can go back to its own default effort.
 - On the iPhone, starting a session asks for the agent and the model in one step, "Agent and model", with the effort at its foot and a row to add an account; a running session's model sheet is the same one.
+- A running session's model and permission mode can be changed in the middle of a conversation on every agent: Claude Code, Codex, OpenCode, Oh My Pi, Grok Build, Hermes, Copilot, Antigravity and Qwen Code. When an agent takes a change only from its next reply, the app says so, and it holds no later than your next message.
+- Full Access is one mode on every agent. Claude Code's mode that asks for nothing is now called Full Access too, and on OpenCode, Oh My Pi, Grok Build, Hermes, Copilot, Antigravity and Qwen Code, CodeConnect answers the agent's permission requests itself while a session is in it, so it works the same whether you start a session in it or switch into it. You confirm it first, it lasts for that session until you change the mode back, and a notice says the session will not ask. A question the agent puts to you is still a question. An agent that is in its own Plan mode is taken out of it first, so that it can write.
+- A conversation can be continued with another agent on the same computer. Pick another agent's model in a conversation and CodeConnect shows the summary it would send, the latest messages with anything that looks like a password or key left out; you read it to the end, and Continue starts the other agent in the same folder with that summary as its first message. Each of the two sessions then carries a line saying where the conversation went. It works with any of the nine agents, and while a reply is still running it waits for that reply to end, until you cancel.
+- A mode you choose while an agent is replying no longer holds up a model you choose at the same time, and the last mode you choose is the one that stays.
+- Once Grok Build has run on a computer, Start offers Ask and Full Access for it.
+- Antigravity's Full Access is asked for in the same words as every other agent's, not in the words of its Auto mode.
 
 ## CodeConnect 0.19.63
 
