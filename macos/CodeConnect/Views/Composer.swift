@@ -308,11 +308,10 @@ private struct Composer: View {
                 StartContext(model: model).modes(flow.choice.agent).first { $0.value == value }?.label
             }
             let running = flow.replyRunning ? [HandoffWords.replyRunning] : []
+            // The destination and the summary's size stay while the wait is on; the wait is said after them.
             let said =
-                sending
-                ? [HandoffWords.sending(agent)]
-                : [HandoffWords.sentence(agent: agent, model: flow.choice.name, mode: mode), HandoffWords.size(shown.brief)]
-                    + (flow.canContinue ? [] : [HandoffWords.scrollFirst])
+                [HandoffWords.sentence(agent: agent, model: flow.choice.name, mode: mode), HandoffWords.size(shown.brief)]
+                + (sending ? [HandoffWords.sending(agent)] : flow.canContinue ? [] : [HandoffWords.scrollFirst])
             return Confirmation(
                 title: title,
                 message: (running + said).joined(separator: " "),
@@ -331,7 +330,8 @@ private struct Composer: View {
                             staysUp: true
                         ) { Task { await flow.continueWithBrief() } },
                     ],
-                block: .init(text: shown.brief, end: { flow.briefEnd($0) }, viewport: { flow.briefViewport($0) }))
+                block: .init(
+                    text: shown.brief, dimmed: sending, end: { flow.briefEnd($0) }, viewport: { flow.briefViewport($0) }))
         case .refused(let detail):
             return Confirmation(
                 title: title, message: detail,
