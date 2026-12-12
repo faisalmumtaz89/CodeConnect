@@ -21,13 +21,14 @@ struct ProviderHandoffPage: View {
             switch flow.step {
             case .previewing:
                 status(HandoffWords.previewing, busy: true)
+                CCActionBar { cancel }
             case .ready(let shown):
                 reading(shown) { choices }
             case .sending(let shown):
                 reading(shown, dimmed: true) { waiting }
             case .refused(let detail):
                 status(detail, busy: false)
-                CCActionBar { CCButton(HandoffWords.cancel, variant: .secondary, fullWidth: true, action: back) }
+                CCActionBar { cancel }
             case .uncertain(let uid, let detail):
                 status(detail, busy: false)
                 CCActionBar {
@@ -57,11 +58,14 @@ struct ProviderHandoffPage: View {
         }
     }
 
+    private var cancel: some View {
+        CCButton(HandoffWords.cancel, variant: .secondary, fullWidth: true, action: back)
+            .accessibilityIdentifier("handoff.cancel")
+    }
+
     /// Cancel and Continue: side by side, and one above the other at the accessibility sizes, where a half-width
     /// column would break the reason Continue waits into pieces of words.
     @ViewBuilder private var choices: some View {
-        let cancel = CCButton(HandoffWords.cancel, variant: .secondary, fullWidth: true, action: back)
-            .accessibilityIdentifier("handoff.cancel")
         let go = CCButton(
             HandoffWords.continue, fullWidth: true,
             disabledReason: flow.canContinue ? nil : CCDisabledReason(HandoffWords.scrollFirst)

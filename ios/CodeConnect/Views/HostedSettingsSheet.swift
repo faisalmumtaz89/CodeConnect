@@ -50,9 +50,10 @@ struct HostedSettingsSheet: View {
     }
 
     var body: some View {
+        let waiting = handoff?.canCancel == true
         CCSheetChrome(
             handoff.map { HandoffWords.title($0.choice.agent.displayName) } ?? "Agent and model",
-            subtitle: handoff == nil ? current : nil, onClose: { dismiss() }
+            subtitle: handoff == nil ? current : nil, onClose: waiting ? nil : { dismiss() }
         ) {
             VStack(spacing: 0) {
                 switch settings {
@@ -66,6 +67,7 @@ struct HostedSettingsSheet: View {
                             })
                     } else {
                         picker(live)
+                        outcomeBar(live)
                     }
                 case .hostedReadOnly(let modelFact):
                     scrolled { readOnly(modelFact) }
@@ -74,7 +76,6 @@ struct HostedSettingsSheet: View {
                     // Handled, not defaulted, so the picker is never drawn for such a run.
                     scrolled { unavailable }
                 }
-                outcomeBar
             }
             .ccConfirmation($confirmingMode) { mode in
                 let from: MenuMode? = { if case .hostedLive(let live) = settings { live.selectedMode ?? live.modes.first } else { nil } }()
@@ -89,6 +90,7 @@ struct HostedSettingsSheet: View {
                     ])
             }
         }
+        .interactiveDismissDisabled(waiting)
     }
 
     // MARK: Model
@@ -227,13 +229,11 @@ struct HostedSettingsSheet: View {
     /// call is in flight it says so once (the menus above are disabled); then the Kit's own wording for
     /// what the daemon answered, for as long as the Kit keeps it (`HostedSettings.lastOutcome`).
     @ViewBuilder
-    private var outcomeBar: some View {
-        if case .hostedLive(let live) = settings {
-            if live.inFlight {
-                CCActionBar { statusLine("Applying", tone: .neutral) }
-            } else if let outcome = live.lastOutcome {
-                CCActionBar { statusLine(outcome.text, tone: Self.ccTone(outcome.tone)) }
-            }
+    private func outcomeBar(_ live: HostedSettings) -> some View {
+        if live.inFlight {
+            CCActionBar { statusLine("Applying", tone: .neutral) }
+        } else if let outcome = live.lastOutcome {
+            CCActionBar { statusLine(outcome.text, tone: Self.ccTone(outcome.tone)) }
         }
     }
 

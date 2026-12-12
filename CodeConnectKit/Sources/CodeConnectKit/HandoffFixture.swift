@@ -1,9 +1,10 @@
 #if DEBUG
     import Foundation
 
-    /// **`-CC_FIXTURE_HANDOFF short|long|refused|uncertain|slow|running|done`**, with `-CC_FIXTURE picker`: the computer's
+    /// **`-CC_FIXTURE_HANDOFF short|long|preparing|refused|uncertain|slow|running|done`**, with `-CC_FIXTURE picker`: the computer's
     /// answers to a request to continue `fx-1`'s conversation with another agent. `short` and `long` make a summary of a
-    /// few lines or of eight kilobytes and take it; `refused` refuses the preview ("Answer the card that is waiting
+    /// few lines or of eight kilobytes and take it; `preparing` holds the preview for the test’s `handoff` signal;
+    /// `refused` refuses the preview ("Answer the card that is waiting
     /// first."); `uncertain` takes the summary and reports the new session unanswered; `slow` waits for the test's
     /// `handoff` signal before it answers; `running` has the conversation's reply running, so the confirmation waits for
     /// it: the test's `handoff` signal ends the reply, and the summary is taken; `done` stages the conversation after the
@@ -69,6 +70,7 @@
             return ProviderHandoffFlow(
                 choice: choice, replyIsRunning: { reply.running },
                 preview: {
+                    if kind == "preparing" { await FixtureSignal.wait("handoff") }
                     if kind == "refused" { return .refused(detail: refusal) }
                     return .preview(
                         token: "fx-token", brief: kind == "long" ? longBrief : shortBrief, mode: mode(of: choice.agent),

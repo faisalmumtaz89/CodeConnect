@@ -16,7 +16,7 @@ final class ProviderHandoffUITests: XCTestCase {
 
     private func launch(
         _ variant: String, session: String = "fx-1", size: String = "UICTContentSizeCategoryL",
-        signals: FixtureSignals? = nil
+        signals: FixtureSignals? = nil, arguments: [String] = []
     ) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
@@ -24,6 +24,7 @@ final class ProviderHandoffUITests: XCTestCase {
             "-CC_DEEPLINK", "codeconnect://session/\(session)",
             "-UIPreferredContentSizeCategoryName", size,
         ]
+        app.launchArguments += arguments
         signals?.arm(app)
         app.launch()
         return app
@@ -96,6 +97,7 @@ final class ProviderHandoffUITests: XCTestCase {
         let line = app.buttons["session.continuation"]
         XCTAssertTrue(line.waitForExistence(timeout: 20), "the new session opens with its line")
         XCTAssertEqual(line.label, "Continued from Claude Code")
+        XCTAssertGreaterThanOrEqual(line.frame.height, 44)
         line.tap()
         let back = app.buttons["session.continuation"]
         XCTAssertTrue(back.waitForExistence(timeout: 20), "the old session, with its line")
@@ -214,6 +216,9 @@ final class ProviderHandoffUITests: XCTestCase {
         let go = app.buttons["handoff.continue"]
         XCTAssertTrue(go.waitForExistence(timeout: 10), "Continue")
         go.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["handoff.status"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Close"].firstMatch.exists)
+        app.descendants(matching: .any)["handoff.page"].swipeDown()
         let cancel = app.buttons["handoff.cancel"]
         XCTAssertTrue(cancel.waitForExistence(timeout: 10), "Cancel while it waits")
         cancel.tap()
@@ -243,9 +248,27 @@ final class ProviderHandoffUITests: XCTestCase {
         let line = app.buttons["session.continuation"]
         XCTAssertTrue(line.waitForExistence(timeout: 25), "the old session's line")
         XCTAssertEqual(line.label, "Continued in Codex")
+        XCTAssertGreaterThanOrEqual(line.frame.height, 44)
         line.tap()
         let next = app.buttons["session.continuation"]
         XCTAssertTrue(next.waitForExistence(timeout: 20), "the new session's line")
         XCTAssertEqual(next.label, "Continued from Claude Code")
+    }
+
+    func testTheComposerMarksPlanAlongsideFullAccess() {
+        let app = launch("short", session: "fx-2", arguments: ["-CC_PICKER_CODEX_PLAN", "YES"])
+        let chip = app.buttons["session.composer.settings"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 25))
+        XCTAssertTrue(chip.label.contains("Full Access, Plan"), chip.label)
+    }
+
+    func testCancelWhileReadingTheConversationReturnsToTheModels() {
+        let app = launch("preparing", signals: FixtureSignals())
+        openCodexModels(app).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["handoff.status"].waitForExistence(timeout: 10))
+        let cancel = app.buttons["handoff.cancel"]
+        XCTAssertTrue(cancel.isHittable)
+        cancel.tap()
+        XCTAssertTrue(app.textFields["agent-model-search"].waitForExistence(timeout: 10))
     }
 }

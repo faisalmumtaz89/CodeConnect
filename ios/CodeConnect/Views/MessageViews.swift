@@ -372,7 +372,7 @@ struct ContinuationRow: View {
         }
         .frame(minHeight: 28)
         if let other {
-            Button { openSession(other.summary.sessionKey) } label: { label.contentShape(Rectangle()) }
+            Button { openSession(other.summary.sessionKey) } label: { label.ccHitTarget(minWidth: 0) }
                 .buttonStyle(.plain)
                 .accessibilityLabel(title)
                 .accessibilityIdentifier("session.continuation")
