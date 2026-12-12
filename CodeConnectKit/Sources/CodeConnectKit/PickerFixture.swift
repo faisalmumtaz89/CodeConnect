@@ -207,7 +207,7 @@
             """#
 
         /// `modelLists` with each agent's modes as a daemon of minor 88 lists them for a start (`modesJSON`): an agent
-        /// that lists none, Oh My Pi, has none to choose.
+        /// with no entry there lists none.
         static let agentsJSON: String = {
             let lists = (try? JSONDecoder().decode(JSONValue.self, from: Data(modelLists.utf8)))?.arrayValue ?? []
             let withModes = lists.map { entry -> JSONValue in
