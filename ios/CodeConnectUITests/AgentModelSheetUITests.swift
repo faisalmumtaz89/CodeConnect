@@ -180,6 +180,24 @@ final class AgentModelSheetUITests: XCTestCase {
         XCTAssertTrue(summary.label.contains("Full Access"), summary.label)
     }
 
+    /// Full Access on an Antigravity run is asked for in the words every agent's is: Auto's words ("still asks before risky
+    /// or irreversible actions") are not true of it.
+    func testFullAccessOnAnAntigravityRunIsAskedForInTheCommonWords() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CC_FIXTURE", "picker", "-CC_START_AGENTS_WIRE", "picker", "-CC_DEEPLINK", "codeconnect://session/fx-3",
+        ]
+        app.launch()
+        tap(app.buttons["session.composer.settings"])
+        tap(app.buttons["agent-model-permission"])
+        tap(app.buttons["agent-model-mode-full-access"])
+        XCTAssertTrue(
+            app.staticTexts["Let Antigravity work without asking?"].waitForExistence(timeout: 10),
+            "the common words")
+        XCTAssertFalse(app.staticTexts["Still asks before risky or irreversible actions"].exists, "not Auto's")
+        tap(app.buttons["settings.mode.cancel"])
+    }
+
     /// A mode is the agent's own: another agent's model starts in that agent's default.
     func testAnotherAgentStartsInItsOwnMode() {
         let app = sheet()

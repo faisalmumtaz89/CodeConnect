@@ -461,7 +461,7 @@ final class AntigravityKitTests: XCTestCase {
         XCTAssertEqual(compressTurn.endReason, "end_turn")
 
         XCTAssertEqual(
-            ModeConfirmation.words(for: .opencode).title,
+            ModeConfirmation.words(for: .opencode, mode: "full-access").title,
             "Let OpenCode work without asking?")
     }
 }

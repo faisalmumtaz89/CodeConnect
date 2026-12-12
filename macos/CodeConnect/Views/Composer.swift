@@ -282,7 +282,7 @@ private struct Composer: View {
         // Kit's words for the run's agent; Keep Asking and Esc send nothing, and the mode stays as it was.
         .confirmation($confirmingMode, returnsKeyboard: takeKeyboardBack) { mode in
             Confirmation(
-                ModeConfirmation.words(for: summary?.agent ?? .claude), cancelID: "session.composer.mode.cancel",
+                ModeConfirmation.words(for: summary?.agent ?? .claude, mode: mode.value), cancelID: "session.composer.mode.cancel",
                 confirmID: "session.composer.mode.confirm"
             ) {
                 takeOpener()

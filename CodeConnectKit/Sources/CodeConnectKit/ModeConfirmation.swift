@@ -8,8 +8,9 @@
 /// Read by both apps so the words are identical. Only what is true is stated (97): no claim about safety, and the mode
 /// only turns off the agent's prompts, for this run until the mode is changed back.
 public enum ModeConfirmation {
-    /// The ask for the agent whose mode is being confirmed.
-    public static func words(for agent: AgentKind) -> AskWords {
+    /// The ask for the agent whose mode `mode` (the value of its menu entry) is being confirmed. Full Access is asked for in
+    /// the same words on every agent; Antigravity's Auto, the one other mode of its that asks, has its own.
+    public static func words(for agent: AgentKind, mode: String) -> AskWords {
         let withoutAsking = AskWords.Item(mark: "apple.terminal", words: "Runs commands and edits files without asking")
         // The mode is the run's own: the note says so, and until when (decision 221).
         let inThisRun = "In this session, until you change the mode back."
@@ -25,8 +26,8 @@ public enum ModeConfirmation {
                     .init(mark: "globe", words: "Uses the network"),
                 ],
                 note: inThisRun, cancel: "Keep Asking", confirm: "Give Full Access")
-        case .antigravity:
-            // Its one mode that needs this ask is Auto, which approves edits and safe commands on its own and
+        case .antigravity where mode != "full-access":
+            // Its one own mode that needs this ask is Auto, which approves edits and safe commands on its own and
             // still asks about what its review leaves open (measured on agy 1.5.27).
             return AskWords(
                 title: "Let Antigravity decide what to ask?",

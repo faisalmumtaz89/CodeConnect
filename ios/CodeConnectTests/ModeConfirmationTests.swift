@@ -7,7 +7,7 @@ import XCTest
 final class ModeConfirmationTests: XCTestCase {
 
     func testClaudeBypassPermissionsWords() {
-        let w = ModeConfirmation.words(for: .claude)
+        let w = ModeConfirmation.words(for: .claude, mode: "bypassPermissions")
         XCTAssertEqual(w.title, "Let Claude work without asking?")
         XCTAssertEqual(w.items.map(\.words), ["May run commands or edit files without asking"])
         XCTAssertEqual(w.note, "In this session, until you change the mode back.")
@@ -20,7 +20,7 @@ final class ModeConfirmationTests: XCTestCase {
 
     // An ACP agent's own mode is not Claude's: the button names the switch, not Claude's mode.
     func testAcpAgentWords() {
-        let w = ModeConfirmation.words(for: .hermes)
+        let w = ModeConfirmation.words(for: .hermes, mode: "full-access")
         XCTAssertEqual(w.title, "Let Hermes work without asking?")
         XCTAssertEqual(w.items.map(\.words), ["May run commands or edit files without asking"])
         XCTAssertEqual(w.note, "In this session, until you change the mode back.")
@@ -31,7 +31,7 @@ final class ModeConfirmationTests: XCTestCase {
     // Antigravity's Auto is not "without asking": it approves what its review clears and asks about the rest, and the
     // words say so.
     func testAntigravityAutoWords() {
-        let w = ModeConfirmation.words(for: .antigravity)
+        let w = ModeConfirmation.words(for: .antigravity, mode: "auto")
         XCTAssertEqual(w.title, "Let Antigravity decide what to ask?")
         XCTAssertEqual(
             w.items.map(\.words),
@@ -41,11 +41,18 @@ final class ModeConfirmationTests: XCTestCase {
         XCTAssertEqual(w.cancel, "Keep Asking")
     }
 
+    // Full Access on Antigravity is not Auto: it is asked for in the words every agent's is.
+    func testAntigravityFullAccessWordsAreTheCommonOnes() {
+        let w = ModeConfirmation.words(for: .antigravity, mode: "full-access")
+        XCTAssertEqual(w.title, "Let Antigravity work without asking?")
+        XCTAssertEqual(w.items.map(\.words), ["May run commands or edit files without asking"])
+    }
+
     // OpenCode, Oh My Pi and Grok Build have no words of their own: their no-asking modes are asked for with the words
     // every other agent's are, at a start and in a session alike.
     func testTheNoAskingModesOfOpenCodeOhMyPiAndGrokAreAskedForInTheCommonWords() {
         for agent in [AgentKind.opencode, .omp, .grok] {
-            let w = ModeConfirmation.words(for: agent)
+            let w = ModeConfirmation.words(for: agent, mode: "full-access")
             XCTAssertEqual(w.title, "Let \(agent.displayName) work without asking?")
             XCTAssertEqual(w.items.map(\.words), ["May run commands or edit files without asking"])
             XCTAssertEqual(w.note, "In this session, until you change the mode back.")
@@ -55,7 +62,7 @@ final class ModeConfirmationTests: XCTestCase {
     }
 
     func testCodexFullAccessWords() {
-        let w = ModeConfirmation.words(for: .codex)
+        let w = ModeConfirmation.words(for: .codex, mode: "full-access")
         XCTAssertEqual(w.title, "Give Codex full access?")
         XCTAssertEqual(
             w.items.map(\.words),
@@ -68,7 +75,7 @@ final class ModeConfirmationTests: XCTestCase {
     // Only what is true (97, decision 221): no safety claim, bounded to this run and until the mode is changed back.
     func testTheWordsClaimNoSafetyAndAreBoundedToThisRun() {
         for agent in [AgentKind.claude, .codex] {
-            let w = ModeConfirmation.words(for: agent)
+            let w = ModeConfirmation.words(for: agent, mode: "full-access")
             XCTAssertFalse(w.message.lowercased().contains("safe"), w.message)
             XCTAssertTrue(w.note.hasPrefix("In this session"), w.note)
             XCTAssertTrue(w.note.contains("until you change the mode back"), w.note)
