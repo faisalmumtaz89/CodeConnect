@@ -999,6 +999,10 @@ between turns (Hermes, `is_mode_change_busy`): its host keeps answering until th
 the host keeps the mode, and gives it to the agent when the turn has ended, before the next prompt starts; a model or effort chosen
 in the same turn is not held up behind it. If the agent then refuses or errors, the host ends full access all the same
 (its next request is a card) and the session reports the mode asked for.
+An agent in its own plan mode writes nothing whatever the host answers, so a change into full access first puts it in its
+working mode (`plan_exit` of the provider's spec: OpenCode `plan` to `build`; Oh My Pi, Antigravity and Qwen Code `plan` to
+`default`; Copilot `#plan` to `#agent`, the ids of its `session-modes`). If the agent refuses that, the session does not go
+into full access. An agent in any other mode, and one with no plan mode, is told nothing.
 A change from one of an agent's own modes to another, in a turn, is `next_turn`: the agent takes it when it likes.
 While a run is in full access, the host passes on none of the agent's own reports of its mode (a `current_mode_update`, the
 `mode` option of a `config_option_update` or of a reply's `configOptions`, a reply's `modes.currentModeId`), since the daemon

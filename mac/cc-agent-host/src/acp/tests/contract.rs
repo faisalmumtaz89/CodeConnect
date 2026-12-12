@@ -2098,6 +2098,28 @@ const START_MODE_SPEC: AcpSpec = AcpSpec {
     ..FULL_FEATURE_SPEC
 };
 
+const PLAN_EXIT_SPEC: AcpSpec = AcpSpec {
+    plan_exit: Some(("plan", "build")),
+    ..FULL_FEATURE_SPEC
+};
+
+/// Answers `initialize` and `session/new` (whose mode is the agent's own `mode`: `plan` or `build`), then hands over.
+async fn open_in_plan_or_build(agent: &mut AgentPipe, mode: &str) {
+    let init = agent.read_json().await.expect("initialize");
+    agent
+        .write_json(&json!({"jsonrpc": "2.0", "id": init["id"],
+            "result": {"protocolVersion": 1, "agentCapabilities": {}}}))
+        .await;
+    let open = agent.read_json().await.expect("session/new");
+    agent
+        .write_json(
+            &json!({"jsonrpc": "2.0", "id": open["id"], "result": {"sessionId": "s-mode",
+            "configOptions": [{"id": "mode", "category": "mode", "currentValue": mode,
+                "options": [{"value": "plan"}, {"value": "build"}]}]}}),
+        )
+        .await;
+}
+
 /// Answers `initialize` and `session/new` (whose mode is the agent's own `auto`), then hands over.
 async fn open_in_auto(agent: &mut AgentPipe) {
     let init = agent.read_json().await.expect("initialize");
@@ -2443,6 +2465,125 @@ async fn a_mode_held_to_the_turns_end_does_not_hold_up_a_model_chosen_in_the_sam
         },
     )
     .await;
+}
+
+/// An agent in its own plan mode writes nothing, whatever the host answers: going into full access first puts it in its working
+/// mode, and from then on the host answers its requests.
+#[tokio::test]
+async fn full_access_takes_an_agent_out_of_its_own_plan_mode() {
+    run_scripted(
+        &PLAN_EXIT_SPEC,
+        base_options(Trust::Trusted),
+        "go",
+        |mut agent| async move {
+            open_in_plan_or_build(&mut agent, "plan").await;
+            let prompt = agent.read_json().await.expect("the prompt");
+            assert_eq!(prompt["method"], "session/prompt");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": prompt["id"], "result": {"stopReason": "end_turn"}}))
+                .await;
+            let mode = agent.read_json().await.expect("the working mode, asked for before full access");
+            assert_eq!(mode["method"], "session/set_config_option", "{mode}");
+            assert_eq!((mode["params"]["configId"].clone(), mode["params"]["value"].clone()), (json!("mode"), json!("build")), "{mode}");
+            agent.write_json(&json!({"jsonrpc": "2.0", "id": mode["id"], "result": {}})).await;
+            // The host takes the agent's answer as the switch, then answers for it.
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": 61, "method": "session/request_permission", "params": {
+                    "sessionId": "s-mode",
+                    "toolCall": {"toolCallId": "c61", "title": "write x", "kind": "edit"},
+                    "options": [{"optionId": "reject", "kind": "reject_once", "name": "Reject"},
+                                {"optionId": "allow", "kind": "allow_once", "name": "Allow"}]}}))
+                .await;
+            let reply = agent.read_json().await.expect("the host's answer");
+            assert_eq!(reply["result"]["outcome"]["optionId"], "allow", "{reply}");
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "start-1"))
+                .await;
+            host.setting(SettingCommand::SetMode {
+                uuid: "full".into(),
+                mode: "full-access".into(),
+            });
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "full"))
+                .await;
+            host.wait_for(|f| matches!(f, FromHost::Acp { message, .. } if message["params"]["update"]["currentModeId"] == "full-access"))
+                .await;
+        },
+    )
+    .await;
+}
+
+/// An agent that is not in its plan mode is told nothing when the session goes into full access.
+#[tokio::test]
+async fn full_access_tells_an_agent_in_its_working_mode_nothing() {
+    run_scripted(
+        &PLAN_EXIT_SPEC,
+        base_options(Trust::Trusted),
+        "go",
+        |mut agent| async move {
+            open_in_plan_or_build(&mut agent, "build").await;
+            let prompt = agent.read_json().await.expect("the prompt");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": prompt["id"], "result": {"stopReason": "end_turn"}}))
+                .await;
+            while let Some(frame) = agent.read_json().await {
+                assert_ne!(frame["method"], "session/set_config_option", "the agent is told no mode: {frame}");
+            }
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "start-1"))
+                .await;
+            host.setting(SettingCommand::SetMode {
+                uuid: "full".into(),
+                mode: "full-access".into(),
+            });
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "full"))
+                .await;
+            host.stop();
+        },
+    )
+    .await;
+}
+
+/// If the agent refuses to leave its plan mode, the session does not go into full access.
+#[tokio::test]
+async fn an_agent_that_refuses_to_leave_plan_keeps_the_session_out_of_full_access() {
+    let frames = run_scripted(
+        &PLAN_EXIT_SPEC,
+        base_options(Trust::Trusted),
+        "go",
+        |mut agent| async move {
+            open_in_plan_or_build(&mut agent, "plan").await;
+            let prompt = agent.read_json().await.expect("the prompt");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": prompt["id"], "result": {"stopReason": "end_turn"}}))
+                .await;
+            let mode = agent.read_json().await.expect("the working mode");
+            assert_eq!(mode["params"]["value"], "build", "{mode}");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": mode["id"],
+                    "error": {"code": -32603, "message": "cannot leave plan"}}))
+                .await;
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "start-1"))
+                .await;
+            host.setting(SettingCommand::SetMode {
+                uuid: "full".into(),
+                mode: "full-access".into(),
+            });
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Refused, .. } if uuid == "full"))
+                .await;
+        },
+    )
+    .await;
+    assert!(
+        !frames.iter().any(|f| matches!(f, FromHost::Acp { message, .. } if reported_modes(message).iter().any(|m| m == "full-access"))),
+        "no frame reports full access"
+    );
 }
 
 /// A switch out of full access that an agent takes only between turns is given to it when the turn ends. If it then errors, the host

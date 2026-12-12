@@ -64,6 +64,10 @@ pub const SPEC: AcpSpec = AcpSpec {
         normalize_tool_update: Some(normalize_tool_update),
         ..AcpHooks::NONE
     },
+    plan_exit: Some((
+        "https://agentclientprotocol.com/protocol/session-modes#plan",
+        "https://agentclientprotocol.com/protocol/session-modes#agent",
+    )),
     ..AcpSpec::base(AcpProvider::Copilot)
 };
 

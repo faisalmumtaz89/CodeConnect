@@ -190,7 +190,7 @@ pub(super) async fn apply_mode(
     session_id: &str,
     mode: &str,
 ) -> Result<(), String> {
-    let (mode_config_id, told_agent, was_full_access) = {
+    let (mode_config_id, tell, was_full_access) = {
         let mut st = state_rc.borrow_mut();
         let crate::Driver::Acp(drv) = &mut st.driver else {
             return Err("the session is not taking settings".into());
@@ -202,25 +202,34 @@ pub(super) async fn apply_mode(
             drv.full_access = false;
         }
         // Full access, and the asking mode of an agent that lists none, are the host's: it answers the agent's requests or it
-        // does not, and the agent is told nothing.
-        let told_agent = mode != protocol::acp::FULL_ACCESS && mode != protocol::acp::ASK;
+        // does not, and the agent is told nothing. Except that an agent in its plan mode writes nothing whatever the host
+        // answers: it is first told its working mode.
+        let tell = if mode != protocol::acp::FULL_ACCESS && mode != protocol::acp::ASK {
+            Some(mode)
+        } else if mode == protocol::acp::FULL_ACCESS {
+            spec.plan_exit
+                .filter(|(plan, _)| drv.agent_mode.as_deref() == Some(*plan))
+                .map(|(_, working)| working)
+        } else {
+            None
+        };
         let config_id = if spec.config_ids.use_set_mode_rpc {
             None
         } else {
             drv.config_state.mode_config_id.clone()
         };
-        (config_id, told_agent, was_full_access)
+        (config_id, tell, was_full_access)
     };
-    if !told_agent {
+    let Some(tell) = tell else {
         return switched_to(state_rc, mode);
-    }
+    };
     let res = if let Some(config_id) = mode_config_id {
         acp_set_raw(
             state_rc,
             spec,
             session_id,
             "session/set_config_option",
-            json!({ "configId": config_id, "value": mode }),
+            json!({ "configId": config_id, "value": tell }),
         )
         .await
     } else {
@@ -229,7 +238,7 @@ pub(super) async fn apply_mode(
             spec,
             session_id,
             "session/set_mode",
-            json!({ "modeId": mode }),
+            json!({ "modeId": tell }),
         )
         .await
     };

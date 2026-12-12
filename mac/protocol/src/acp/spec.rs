@@ -76,6 +76,9 @@ pub struct AcpSpec {
     /// The mode a new or reopened session is put in when the user chose none: the provider's own mode that asks before
     /// edits and shell commands, where its CLI's default does not (`None` keeps the CLI's default).
     pub start_mode: Option<&'static str>,
+    /// The agent's own plan mode and its ordinary working mode (`None`: no plan mode). An agent in plan writes nothing, whatever
+    /// the host answers, so the session is put in the working mode before it goes into full access.
+    pub plan_exit: Option<(&'static str, &'static str)>,
     /// Exact server-tool prefixes recognized as CodeConnect's own `codeconnect mcp` bridge
     /// (prevents untrusted third-party MCP servers from spoofing `msg_sessions`).
     pub mcp_tool_prefixes: &'static [&'static str],
@@ -127,6 +130,7 @@ impl AcpSpec {
                 "normal",
             ],
             start_mode: None,
+            plan_exit: None,
             mcp_tool_prefixes: &[
                 "mcp_codeconnect_",
                 "mcp__codeconnect__",

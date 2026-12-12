@@ -117,6 +117,8 @@ pub struct AcpDriver {
     pub(super) queued_settings: VecDeque<SettingCommand>,
     /// The session is in [`protocol::acp::FULL_ACCESS`]: the host answers each permission request itself.
     pub(super) full_access: bool,
+    /// The mode the agent last reported or was given, which the host reads to know whether it is in its plan mode.
+    pub(super) agent_mode: Option<String>,
     /// A mode the agent could not take during a turn, given to it when the turn has ended; a newer one replaces it.
     pub(super) deferred_mode: Option<String>,
     pub(super) stdin_writes: VecDeque<StdinWrite>,
@@ -175,6 +177,7 @@ impl AcpDriver {
             queued_prompts: VecDeque::new(),
             queued_settings: VecDeque::new(),
             full_access: false,
+            agent_mode: None,
             deferred_mode: None,
             stdin_writes: VecDeque::new(),
             in_flight_stdin_ack: None,
@@ -275,6 +278,9 @@ impl AcpDriver {
     }
 
     pub(super) fn forward_value(&mut self, link: &mut crate::link::Link, mut message: Value) {
+        if let Some(mode) = reported_mode(&message) {
+            self.agent_mode = Some(mode.to_string());
+        }
         if self.full_access && !without_agent_mode(&mut message) {
             return;
         }
@@ -559,6 +565,28 @@ pub fn spawn_acp(state_rc: Rc<RefCell<HostState>>) {
             std::process::exit(0);
         }
     });
+}
+
+/// The mode a frame says the agent is in: a `current_mode_update`, the `mode` option of a `config_option_update` or of a reply's
+/// `configOptions`, a reply's `modes.currentModeId`.
+fn reported_mode(message: &Value) -> Option<&str> {
+    fn in_options(options: &Value) -> Option<&str> {
+        options
+            .as_array()?
+            .iter()
+            .find(|o| o["category"] == "mode")?["currentValue"]
+            .as_str()
+    }
+    message
+        .pointer("/params/update/currentModeId")
+        .and_then(Value::as_str)
+        .or_else(|| in_options(&message["params"]["update"]["configOptions"]))
+        .or_else(|| in_options(&message["result"]["configOptions"]))
+        .or_else(|| {
+            message
+                .pointer("/result/modes/currentModeId")
+                .and_then(Value::as_str)
+        })
 }
 
 /// While the host holds full access the session is in full access, whatever mode the agent says it is in (it was never told

@@ -64,6 +64,7 @@ pub const SPEC: AcpSpec = AcpSpec {
         encode_custom_answers: Some(encode_custom_answers),
         ..AcpHooks::NONE
     },
+    plan_exit: Some(("plan", "default")),
     ..AcpSpec::base(AcpProvider::QwenCode)
 };
 

@@ -76,6 +76,7 @@ pub const SPEC: AcpSpec = AcpSpec {
         approval_reply: Some(approval_reply),
         ..AcpHooks::NONE
     },
+    plan_exit: Some(("plan", "default")),
     ..AcpSpec::base(AcpProvider::Omp)
 };
 

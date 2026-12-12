@@ -75,6 +75,7 @@ pub const SPEC: AcpSpec = AcpSpec {
         custom_request: Some(custom_request),
         ..AcpHooks::NONE
     },
+    plan_exit: Some(("plan", "default")),
     ..AcpSpec::base(AcpProvider::Antigravity)
 };
 
