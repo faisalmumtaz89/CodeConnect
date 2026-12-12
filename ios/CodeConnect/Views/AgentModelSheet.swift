@@ -57,7 +57,11 @@ struct AgentModelSheet: View {
     private var agents: [StartAgent] { ModelFilter.groups(choices, query: "").map(\.agent) }
     private var found: [ModelMatches] { ModelFilter.groups(choices, query: query) }
     private var typed: String { query.trimmingCharacters(in: .whitespaces) }
-    private var groups: [ModelMatches] { found.filter { provider == nil || $0.agent == provider } }
+    private var selected: StartAgent? { found.contains { $0.agent == provider } ? provider : nil }
+    private var groups: [ModelMatches] {
+        guard let selected else { return found }
+        return found.filter { $0.agent == selected }
+    }
     private func count(_ agent: StartAgent) -> Int { found.first { $0.agent == agent }?.choices.count ?? 0 }
 
     var body: some View {
@@ -80,7 +84,7 @@ struct AgentModelSheet: View {
                     if !addable.isEmpty { addAccountRow }
                 }
                 // A provider chosen starts the list again from its top.
-                .id(provider?.rawValue ?? "all")
+                .id(selected?.rawValue ?? "all")
                 .padding(.bottom, CC.space.md)
             }
             .scrollDismissesKeyboard(.interactively)
@@ -125,9 +129,12 @@ struct AgentModelSheet: View {
     }
 
     private func chip(_ agent: StartAgent?) -> some View {
-        let isOn = provider == agent
+        let isOn = selected == agent
         let shown = agent.map(count) ?? found.reduce(0) { $0 + $1.choices.count }
-        return Button { provider = agent } label: {
+        return Button {
+            CCHaptic.light.fire()
+            provider = agent
+        } label: {
             HStack(spacing: 6) {
                 if let agent {
                     AgentIcon(AgentKind(agent), size: 13)
@@ -143,6 +150,7 @@ struct AgentModelSheet: View {
             .background(isOn ? Color.white.opacity(0.12) : Color.white.opacity(0.05), in: Capsule())
             .overlay(Capsule().strokeBorder(isOn ? Color.white.opacity(0.25) : .clear))
             .fixedSize()
+            .ccHitTarget(minWidth: 0)
         }
         .buttonStyle(.plain)
         .disabled(shown == 0 && !isOn)

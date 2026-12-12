@@ -114,6 +114,23 @@ final class AgentModelSheetUITests: XCTestCase {
         XCTAssertFalse(summary.label.contains("High"), summary.label)
     }
 
+    func testProviderChipsHaveTheStandardTapTarget() {
+        let app = sheet()
+        let chip = app.buttons["agent-model-provider-claude"]
+        // The sheet scales both controls together. Close has the standard 44-point target.
+        XCTAssertEqual(chip.frame.height, app.buttons["Close"].firstMatch.frame.height, accuracy: 0.5)
+    }
+
+    func testSearchFallsBackToAllWhenTheChosenAgentHasNoMatches() {
+        let app = sheet()
+        tap(app.buttons["agent-model-provider-claude"])
+        let field = app.textFields["agent-model-search"]
+        field.tap()
+        field.typeText("codex")
+        XCTAssertTrue(app.buttons["agent-model-row-codex-gpt-6-luna"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["agent-model-provider-all"].isSelected)
+    }
+
     func testTheAgentsNameFindsItsModels() {
         let app = sheet()
         let field = app.textFields["agent-model-search"]
