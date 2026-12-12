@@ -8,7 +8,7 @@ User-facing changes, newest first. Mac releases are cut per
 - A computer the app has reached over TLS, or one paired with a `wss://` or `https://` address, is always reached over TLS again, so its credentials are never sent unencrypted.
 - The hand-off summary leaves out what came before the conversation was last cleared, and says that it includes what a running reply has said so far.
 - On the iPhone, the note that a message may not have arrived stays with the session when you leave it and come back, as on the Mac.
-- On the Mac, a comment landing on one part of a diff no longer closes the comment box open on another part, and a start you stopped from retrying that begins anyway no longer pulls New Session back to its session when you open it from the list.
+- On the Mac, a comment landing on one part of a diff no longer closes the comment box open on another part, and a start you stopped from retrying that begins anyway no longer clears what you have since put in New Session when you open its session from the list.
 
 ## CodeConnect 0.19.66
 
