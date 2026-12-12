@@ -2664,6 +2664,71 @@ async fn a_deferred_switch_out_of_full_access_the_agent_refuses_still_ends_full_
     );
 }
 
+/// A mode the agent could not take during the turn waits for the turn's end, but the person's later choice replaces it: a run in full
+/// access whose person picks the agent's own mode and then full access again ends the turn in full access, and the agent is told nothing.
+#[tokio::test]
+async fn a_later_mode_choice_replaces_the_one_held_to_the_turns_end() {
+    let mut options = base_options(Trust::Trusted);
+    options.permission_mode = Some("full-access".into());
+    let frames = run_scripted(
+        &FULL_FEATURE_SPEC,
+        options,
+        "go",
+        |mut agent| async move {
+            open_in_auto(&mut agent).await;
+            let prompt = agent.read_json().await.expect("the prompt");
+            assert_eq!(prompt["method"], "session/prompt");
+            let mode = agent.read_json().await.expect("the mode the person chose first");
+            assert_eq!(mode["params"]["value"], "ask", "{mode}");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": mode["id"],
+                    "error": {"code": -32603, "message": "server busy processing turn"}}))
+                .await;
+            // The person changed their mind in the same turn; the turn ends after that.
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": prompt["id"], "result": {"stopReason": "end_turn"}}))
+                .await;
+            while let Some(frame) = agent.read_json().await {
+                assert_ne!(frame["method"], "session/set_config_option", "the agent is given no mode at the turn's end: {frame}");
+            }
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "start-1"))
+                .await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            host.setting(SettingCommand::SetMode {
+                uuid: "ask".into(),
+                mode: "ask".into(),
+            });
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "ask"))
+                .await;
+            host.setting(SettingCommand::SetMode {
+                uuid: "back".into(),
+                mode: "full-access".into(),
+            });
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "back"))
+                .await;
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            host.stop();
+        },
+    )
+    .await;
+    let last = frames
+        .iter()
+        .filter_map(|f| match f {
+            FromHost::Acp { message, .. } => reported_modes(message).pop(),
+            _ => None,
+        })
+        .next_back();
+    assert_eq!(
+        last.as_deref(),
+        Some("full-access"),
+        "the last mode the session reported"
+    );
+}
+
 /// The modes a frame to the daemon reports: a `current_mode_update`, the `mode` option of a `config_option_update` or of a reply's
 /// `configOptions`, a reply's `modes.currentModeId`.
 fn reported_modes(message: &serde_json::Value) -> Vec<String> {

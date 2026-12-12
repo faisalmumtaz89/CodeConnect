@@ -195,6 +195,8 @@ pub(super) async fn apply_mode(
         let crate::Driver::Acp(drv) = &mut st.driver else {
             return Err("the session is not taking settings".into());
         };
+        // A mode chosen now replaces one still held to the turn's end.
+        drv.deferred_mode = None;
         // Leaving full access takes effect before the agent is told: its next request, which may follow its answer at once,
         // is a card.
         let was_full_access = drv.full_access;
