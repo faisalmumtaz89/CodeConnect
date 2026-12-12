@@ -726,7 +726,8 @@ struct StartStepsSheet: View {
                 VStack(alignment: .leading, spacing: 0) {
                     summary("Computer", context.machineName, .computer)
                     summary("Folder", project.shownPath, .folder, mono: true, oneLine: true)
-                    summary("Agent and model", agentAndModel(agent), .agent)
+                    summary("Agent and model", agentAndModel(agent), .agent,
+                            mode: mode(of: agent) ?? context.startingMode(for: agent))
                     if let book = computer?.accountBook {
                         let prefs = book.placement(for: agent)
                         let active = book.accounts(for: agent).first { $0.id == book.activeID(for: agent) }
@@ -766,8 +767,7 @@ struct StartStepsSheet: View {
     /// The agent and model a start names, as the Mac's model button words them: `Codex · GPT-6-Astra · High`.
     private func agentAndModel(_ agent: StartAgent) -> String {
         guard let pick = pick(agent) else { return agent.displayName }
-        let named = mode(of: agent) ?? context.startingMode(for: agent)
-        return ([context.title(pick), pick.listed(effort).map { EffortChoice($0).label }, named?.label]
+        return ([context.title(pick), pick.listed(effort).map { EffortChoice($0).label }]
             .compactMap { $0 }).joined(separator: " · ")
     }
 
@@ -831,9 +831,15 @@ struct StartStepsSheet: View {
     }
 
     private func summary(
-        _ label: String, _ value: String, _ step: Screen, mono: Bool = false, oneLine: Bool = false
+        _ label: String, _ value: String, _ step: Screen, mono: Bool = false, oneLine: Bool = false,
+        mode: MenuMode? = nil
     ) -> some View {
-        VStack(spacing: 0) {
+        let detail = Text(verbatim: value)
+        let shown = mode.map { mode in
+            let label = Text(verbatim: mode.label).foregroundStyle(mode.confirm ? CC.color.danger : CC.text.primary)
+            return Text("\(detail) · \(label)")
+        } ?? detail
+        return VStack(spacing: 0) {
             Button {
                 // Back to the screen that made the choice; the Account step is
                 // reached only from here, so it is a step forward.
@@ -844,7 +850,7 @@ struct StartStepsSheet: View {
                         Text(label)
                             .ccType(CC.type.footnote)
                             .foregroundStyle(CC.text.tertiary)
-                        Text(verbatim: value)
+                        shown
                             .ccType(mono ? CC.type.monoSmall : CC.type.body)
                             .foregroundStyle(CC.text.primary)
                             .ccFade(lines: oneLine && !typeSize.isAccessibilitySize ? 1 : nil, .start)
