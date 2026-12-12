@@ -1612,6 +1612,13 @@ to probe credentials.
   (`protocol::event::ENRICHMENT_MAX_BYTES`; a recorded Edit takes 201 bytes, a 538-line patch about 24 KB)
   a result carries none, and an event that is over the size limit loses them before it loses anything else.
   A daemon without this sends none, and an app draws the call without them.
+* **`EventKind::ToolResult`** of an ACP run carries `exit_code` when the agent gave the command's (the
+  `rawOutput.exitCode` its provider's hook leaves: Grok, Qwen Code, Copilot, Hermes, OpenCode, Oh My Pi), and
+  `diffs` when the result holds diff blocks: `[{path, old_text, new_text}]`, `old_text` `null` for a file the
+  edit created. Neither is guessed: a result whose agent gave no exit code carries none, and `diffs` shares the
+  16 KiB budget of `result_details` and goes before the result does. `aggregated_output` is as it was. An app
+  that reads `exit_code` as Codex's does draws a command that exited non-zero as failed, whatever the agent's
+  own `status` says.
 * **`risk_class`** rides on every `approval_request` card as
   `risk{class, matched_pattern}`. `high` for destructive shell patterns, `low`
   for pure read tools, `medium` for everything else — including anything

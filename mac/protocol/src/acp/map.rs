@@ -7,7 +7,7 @@
 
 use serde_json::{json, Value};
 
-use crate::event::{EventKind, PendingEvent, SessionKey, Source};
+use crate::event::{bounded, EventKind, PendingEvent, SessionKey, Source};
 use crate::facts::ACP_SETTINGS;
 
 use super::common::config_option_leaf_count;
@@ -382,6 +382,7 @@ fn result(spec: &AcpSpec, update: &Value, call: &str) -> Option<Value> {
     }
     let mut text_output: Vec<String> = Vec::new();
     let mut diff_output: Vec<String> = Vec::new();
+    let mut diffs: Vec<Value> = Vec::new();
     if let Some(items) = update.get("content").and_then(Value::as_array) {
         for item in items {
             match item.get("type").and_then(Value::as_str) {
@@ -396,6 +397,16 @@ fn result(spec: &AcpSpec, update: &Value, call: &str) -> Option<Value> {
                 }
                 // A new file's diff has no old text: its path and its whole new text.
                 Some("diff") => {
+                    if let (Some(path), Some(new_text)) = (
+                        item.get("path").and_then(Value::as_str),
+                        item.get("newText").and_then(Value::as_str),
+                    ) {
+                        diffs.push(json!({
+                            "path": path,
+                            "old_text": item.get("oldText").and_then(Value::as_str),
+                            "new_text": new_text,
+                        }));
+                    }
                     diff_output.push(format!(
                         "{}\n{}",
                         item.get("path").and_then(Value::as_str).unwrap_or_default(),
@@ -456,6 +467,19 @@ fn result(spec: &AcpSpec, update: &Value, call: &str) -> Option<Value> {
     }
     if let Some(input) = update.get("rawInput") {
         payload["tool_input"] = input.clone();
+    }
+    // How a command ended, as its agent's hook left it in `rawOutput.exitCode`: none where none was given.
+    if let Some(code) = update
+        .pointer("/rawOutput/exitCode")
+        .and_then(Value::as_i64)
+    {
+        payload["exit_code"] = code.into();
+    }
+    if let Some(diffs) = (!diffs.is_empty())
+        .then(|| bounded(Value::Array(diffs)))
+        .flatten()
+    {
+        payload["diffs"] = diffs;
     }
     Some(payload)
 }
@@ -584,6 +608,166 @@ mod tests {
             events[0].payload["aggregated_output"],
             "partial\ntimed out\na.rs\nfn main() {}"
         );
+    }
+
+    /// The result `provider`'s hooks and the mapper make of the completed update `update`.
+    fn result_of(provider: AcpProvider, update: Value) -> Value {
+        let mut update = update;
+        update["sessionUpdate"] = json!("tool_call_update");
+        update["toolCallId"] = json!("tc-1");
+        let mut message = json!({"jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": "s-1", "update": update}});
+        let Read::Events(mut events) = read(provider, &session(), "r1", 1, None, &mut message)
+        else {
+            panic!("expected events");
+        };
+        assert_eq!(events.len(), 1);
+        events.remove(0).payload
+    }
+
+    /// **A command's exit code reaches its result as each agent gives it**, the providers' own hooks having
+    /// hoisted it to `rawOutput.exitCode`: Grok's and Qwen's as sent, Copilot's from its `shell_exit` entry,
+    /// Hermes' from its text, OpenCode's from `metadata.exit`, Oh My Pi's `details.exitCode`. A failed
+    /// command's is the number it exited with; a result that gave none (null, absent, an agent that has none)
+    /// carries no `exit_code`.
+    #[test]
+    fn a_command_s_exit_code_reaches_its_result() {
+        let exit = |provider, update: Value| result_of(provider, update).get("exit_code").cloned();
+        let completed =
+            |raw: Value| json!({"status": "completed", "kind": "execute", "rawOutput": raw});
+        assert_eq!(
+            exit(
+                AcpProvider::Grok,
+                completed(json!({"stdout": "bad", "exitCode": 101}))
+            ),
+            Some(json!(101))
+        );
+        assert_eq!(
+            exit(
+                AcpProvider::QwenCode,
+                completed(
+                    json!({"type": "shell_result", "output": "no", "exitCode": 1, "error": null})
+                )
+            ),
+            Some(json!(1))
+        );
+        assert_eq!(
+            exit(
+                AcpProvider::Copilot,
+                completed(
+                    json!({"content": "boom\n<shellId: sh-9 completed with exit code 2>\n",
+                    "contents": [{"type": "terminal", "text": "boom"}, {"type": "shell_exit", "exitCode": 2}]})
+                )
+            ),
+            Some(json!(2))
+        );
+        assert_eq!(
+            exit(
+                AcpProvider::Hermes,
+                json!({"status": "completed", "kind": "execute", "content": [{"type": "content",
+                    "content": {"type": "text", "text": "terminal result\n- **output:** nope\n- **exit_code:** 3\n- **approval:** allowed"}}]})
+            ),
+            Some(json!(3))
+        );
+        assert_eq!(
+            exit(
+                AcpProvider::OpenCode,
+                completed(json!({"output": "x", "metadata": {"output": "x", "exit": 4}}))
+            ),
+            Some(json!(4))
+        );
+        assert_eq!(
+            exit(
+                AcpProvider::Omp,
+                json!({"status": "failed", "kind": "execute",
+                    "content": [{"type": "content", "content": {"type": "text", "text": "$ make"}}],
+                    "rawOutput": {"content": [{"type": "text", "text": "x"}],
+                        "details": {"exitCode": 5, "wallTimeMs": 400}}})
+            ),
+            Some(json!(5))
+        );
+        // A command that ran and exited 0 says so; nothing is said where nothing was given.
+        assert_eq!(
+            exit(
+                AcpProvider::Grok,
+                completed(json!({"stdout": "ok", "exitCode": 0}))
+            ),
+            Some(json!(0))
+        );
+        for (provider, update) in [
+            (AcpProvider::Grok, completed(json!({"stdout": "ok"}))),
+            (
+                AcpProvider::QwenCode,
+                completed(json!({"output": "t", "exitCode": null, "error": "timed out"})),
+            ),
+            (AcpProvider::Grok, completed(json!("plain text output"))),
+            (
+                AcpProvider::Grok,
+                json!({"status": "completed", "kind": "read"}),
+            ),
+            (
+                AcpProvider::OpenCode,
+                completed(json!({"output": "read", "metadata": {"preview": "read"}})),
+            ),
+        ] {
+            assert_eq!(
+                exit(provider, update.clone()),
+                None,
+                "{provider:?} {update}"
+            );
+        }
+    }
+
+    /// **An edit's diff reaches its result with the old text it replaced**, `null` for a file the edit
+    /// created, beside the `aggregated_output` the result had before, unchanged. A diff block without a
+    /// path or a new text is no diff; a result with no diff block carries no `diffs`; diffs past the
+    /// enrichment budget are dropped, the output and the status staying.
+    #[test]
+    fn an_edit_s_diffs_reach_its_result() {
+        let edited =
+            |blocks: Value| json!({"status": "completed", "kind": "edit", "content": blocks});
+        let payload = result_of(
+            AcpProvider::OpenCode,
+            edited(json!([
+                {"type": "diff", "path": "/w/a.rs", "oldText": "fn a() {}", "newText": "fn a() { 1 }"},
+                {"type": "diff", "path": "/w/new.rs", "oldText": null, "newText": "fn n() {}"},
+                {"type": "diff", "path": "/w/made.rs", "newText": ""},
+                {"type": "diff", "path": "/w/odd.rs", "oldText": "x"},
+                {"type": "diff", "newText": "no path"},
+                {"type": "content", "content": {"type": "text", "text": "Edit applied"}}
+            ])),
+        );
+        assert_eq!(
+            payload["diffs"],
+            json!([
+                {"path": "/w/a.rs", "old_text": "fn a() {}", "new_text": "fn a() { 1 }"},
+                {"path": "/w/new.rs", "old_text": null, "new_text": "fn n() {}"},
+                {"path": "/w/made.rs", "old_text": null, "new_text": ""}
+            ])
+        );
+        assert_eq!(payload["status"], "completed");
+        assert_eq!(
+            payload["aggregated_output"],
+            "Edit applied\n/w/a.rs\nfn a() { 1 }\n/w/new.rs\nfn n() {}\n/w/made.rs\n\n/w/odd.rs\n\n\nno path"
+        );
+
+        let plain = result_of(
+            AcpProvider::OpenCode,
+            edited(json!([{"type": "content", "content": {"type": "text", "text": "done"}}])),
+        );
+        assert!(plain.get("diffs").is_none());
+
+        let big = "q\"\n".repeat(4_000);
+        let large = result_of(
+            AcpProvider::OpenCode,
+            edited(json!([{"type": "diff", "path": "/w/big.rs", "oldText": big, "newText": big}])),
+        );
+        assert!(
+            large.get("diffs").is_none(),
+            "past the budget as serialized"
+        );
+        assert_eq!(large["status"], "completed");
+        assert_eq!(large["aggregated_output"], format!("/w/big.rs\n{big}"));
     }
 
     #[test]
@@ -730,6 +914,7 @@ mod tests {
             let tr = tool_result_event.expect("tool result");
             match provider {
                 AcpProvider::Antigravity => {
+                    assert_eq!(tr.get("exit_code"), None);
                     assert_eq!(tr["status"], "completed");
                     assert_eq!(
                         tr["aggregated_output"],
@@ -738,11 +923,13 @@ mod tests {
                     assert_eq!((saw_usage_used, saw_usage_size), (Some(4200), Some(200000)));
                 }
                 AcpProvider::Copilot => {
+                    assert_eq!(tr["exit_code"], 0);
                     assert_eq!(tr["status"], "completed");
                     assert_eq!(tr["aggregated_output"], "test result: ok. 12 passed");
                 }
                 AcpProvider::Grok => {
                     assert_eq!(tc["tool_name"], "shell_exec");
+                    assert_eq!(tr["exit_code"], 0);
                     assert_eq!(tr["status"], "completed");
                     assert_eq!(tr["aggregated_output"], "Finished dev profile");
                     assert_eq!(
@@ -753,16 +940,19 @@ mod tests {
                 // A real opencode 1.19.6 read (Track 1 gate, 2026-12-02, rig paths cut).
                 AcpProvider::OpenCode => {
                     assert_eq!(tc["kind"], "read");
+                    assert_eq!(tr.get("exit_code"), None);
                     assert_eq!(tr["status"], "completed");
                     assert_eq!(tr["aggregated_output"], "This is fx/a.txt. TODO: check a.");
                 }
                 AcpProvider::Omp => {
+                    assert_eq!(tr["exit_code"], 0);
                     assert_eq!(tr["status"], "completed");
                     assert_eq!(tr["aggregated_output"], "0 warnings");
                 }
                 AcpProvider::Hermes => {
                     assert_eq!(tc["tool_name"], "terminal");
                     assert_eq!(tc["tool_input"], json!({ "command": "ls -la" }));
+                    assert_eq!(tr["exit_code"], 0);
                     assert_eq!(tr["status"], "completed");
                     assert_eq!(tr["aggregated_output"], "Cargo.toml\nsrc");
                 }
@@ -771,6 +961,7 @@ mod tests {
                     // Fixture carries a non-empty preparing placeholder; `normalize_tool_update`
                     // must strip it so `tool_input` becomes empty `{}`.
                     assert_eq!(tc["tool_input"], json!({}));
+                    assert_eq!(tr["exit_code"], 0);
                     assert_eq!(tr["status"], "completed");
                     assert_eq!(tr["aggregated_output"], "4 passed");
                 }
