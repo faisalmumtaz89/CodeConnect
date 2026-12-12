@@ -283,7 +283,7 @@ final class ProviderHandoffFlowTests: XCTestCase {
         XCTAssertEqual(HandoffWords.cancelled, "Cancelled. This conversation is unchanged.")
         XCTAssertEqual(
             HandoffWords.replyRunning,
-            "The reply that is running is not in this summary, which is sent when that reply ends.")
+            "This summary includes what the running reply has said so far, and is sent when that reply ends.")
     }
 
     func testTheConfirmationNamesTheAgentTheModelAndTheModeAndSaysOnlyTheSummaryIsSent() {

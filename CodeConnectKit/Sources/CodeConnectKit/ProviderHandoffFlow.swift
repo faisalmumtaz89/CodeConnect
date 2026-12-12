@@ -17,7 +17,7 @@ public enum HandoffWords {
         + "Nothing is sent again."
 
     /// Above the summary, and in the wait, while the conversation's reply is still running.
-    public static let replyRunning = "The reply that is running is not in this summary, which is sent when that reply ends."
+    public static let replyRunning = "This summary includes what the running reply has said so far, and is sent when that reply ends."
     /// The computer's own answer when a wait was cancelled and nothing was started.
     public static let cancelled = "Cancelled. This conversation is unchanged."
 
@@ -90,8 +90,8 @@ public final class ProviderHandoffFlow {
         self.cancel = cancel
     }
 
-    /// The conversation's reply is still running while the summary is up or waiting: it is not in the summary, which the
-    /// computer sends when that reply has ended.
+    /// The conversation's reply is still running while the summary is up or waiting: the summary has what the reply has
+    /// said so far, and the computer sends it when that reply has ended.
     public var replyRunning: Bool {
         switch step {
         case .ready, .sending: replyIsRunning()

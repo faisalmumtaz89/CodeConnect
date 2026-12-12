@@ -94,7 +94,8 @@ struct Review {
     model: String,
     /// The `seq` of the conversation's newest message when the brief was made.
     through: u64,
-    /// Whether the old session's reply was running then, which the brief leaves out.
+    /// Whether the old session's reply was running then: the brief has what it had said so far, and what is filed after
+    /// that does not make the summary out of date.
     during_reply: bool,
     brief: String,
     made: Instant,

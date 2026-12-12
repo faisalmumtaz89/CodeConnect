@@ -82,7 +82,7 @@ extension RenderCatalog {
         ) { app, driver in
             try summaryPage(app, driver)
             try driver.require(
-                driver.element(containing: "The reply that is running is not in this summary", in: app), "the sentence")
+                driver.element(containing: "This summary includes what the running reply has said so far", in: app), "the sentence")
         },
         RenderScenario(
             name: "handoff-running-waiting", purpose: "the summary sent while the reply runs: the wait, with Cancel",

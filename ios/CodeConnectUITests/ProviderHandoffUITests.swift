@@ -183,7 +183,7 @@ final class ProviderHandoffUITests: XCTestCase {
     }
 
     private static let runningSentence =
-        "The reply that is running is not in this summary, which is sent when that reply ends."
+        "This summary includes what the running reply has said so far, and is sent when that reply ends."
 
     /// The summary opens while the reply runs and says what it lacks; Continue is accepted and waits, with Cancel, until
     /// the reply ends (the test's `handoff` signal), and then the new session opens.
