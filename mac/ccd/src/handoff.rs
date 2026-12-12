@@ -6,9 +6,9 @@
 //! folder with exactly that text as its first message, once. Only the text the person confirmed is ever sent.
 //!
 //! A summary made between turns is out of date once anything has been filed to the conversation since. A
-//! conversation whose reply is running can be previewed and confirmed too: its summary leaves that reply out, and
-//! the person confirmed that text, so what the conversation files meanwhile (the reply's own messages, a Stop's
-//! interruption, a command's output, a mail nudge) does not make it out of date. The confirmation is held,
+//! conversation whose reply is running can be previewed and confirmed too. Its summary includes what the reply
+//! has said so far. Later messages, a Stop's interruption, a command's output or a mail nudge do not change the
+//! text the person confirmed. The confirmation is held,
 //! unanswered, until the reply has ended as the apps read it (a turn's end, however it ends: it finishes, fails or is
 //! stopped; a shell it started that is still going does not keep it running), and then runs. A message the person
 //! sends to the old session meanwhile is not in the summary, and does not stop the handoff. The old session's

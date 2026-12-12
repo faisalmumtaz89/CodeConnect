@@ -55,8 +55,8 @@ the conversation's own text, so the computer answers only a paired device on a p
 
 ## While a reply runs
 
-The summary is the conversation so far; the running reply is not in it. A confirmation sent while the reply runs is
-held on the computer, not in the app, with no answer yet, and the handoff runs when the reply has ended, as the apps
+The summary includes what the running reply has said so far. Later messages do not change the preview.
+The computer holds a confirmation sent during the reply and runs the handoff when the reply ends, as the apps
 read it: the turn's end (Claude Code's `turn_complete`, and each other agent's own turn marker), or the run's end. The
 reply may finish, fail or be stopped: the handoff runs in each case, because the person confirmed that text for that
 agent, the text does not depend on how the reply ended, and the old session is ended only after the new one has
