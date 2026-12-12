@@ -93,14 +93,35 @@ Each block starts from the repository root.
    and the iPhone project's `MARKETING_VERSION`; the iPhone part only when an
    iPhone build ships with it), and rewrites
    `macos/release-notes.txt`, the notes in the Mac app's update feed, as one plain
-   paragraph on everything since the last release (the GitHub release's own
-   notes are separate). The release's pin job refuses notes that are still the
-   last release's.
+   paragraph on everything since the last release. The release's pin job
+   refuses notes that are still the last release's.
+
+   **The release's page is the one note written at release time.** The GitHub
+   release's body is `docs/releases/vX.Y.Z.md`, written once from the
+   release's `CHANGELOG.md` section and merged to `main` before the tag
+   (step 3). `CHANGELOG.md` stays the ledger the merges write;
+   `macos/release-notes.txt` stays the update feed's paragraph; the page is
+   the only text GitHub shows. The draft run writes the page into the draft
+   and the publish run promotes it unchanged, so what is published is the file
+   at the tagged commit. The pin job refuses a tag with no page, or a page
+   whose last line does not link to this tag. The shape, plain words and no
+   emoji, as in `docs/releases/v0.19.66.md`:
+
+   * `## Headline` naming the release's main changes, then one intro paragraph.
+     A release that follows another the same day links it and says what it
+     adds ("This release brings everything from [vX](link), plus ...").
+   * `### New in this release` (`### New since vPREVIOUS` after a same-day
+     release) and `### Bug fixes`, each item
+     `- **Bold title:** one or two sentences. (#PR)`; a release of fixes only
+     has just `### Bug fixes`.
+   * `### Recent releases`: the previous two or three releases, each a linked
+     bold tag over three short lines taken from its page.
+   * Last line, `**Full Changelog**: <repository>/compare/vPREVIOUS...vX.Y.Z`.
 
 3. **Choose the commit.** On the hour, the tag goes on `main`'s newest
-   commit that every gate of step 1 has passed. No commit is made for the
-   release, so a tag never waits on a fresh CI run: the version was opened
-   right after the last release (step 8). Read it back from the shipped
+   commit that every gate of step 1 has passed, the one with the release's
+   page (step 2). No other commit is made for the release: the version was
+   opened right after the last release (step 8). Read it back from the shipped
    binary; it must be the one you are about to tag:
 
    ```sh
@@ -132,7 +153,7 @@ Each block starts from the repository root.
    with no entitlements — signs
    and notarizes them, attaches the
    two archives (binaries, and the agent host beside them) to a
-   **draft**, downloads those exact
+   **draft** whose body is the release's page (step 2), downloads those exact
    assets back and re-verifies them with `.github/workflows/release-verify.sh`
    — the check step 5 repeats before publishing — and stops there. A draft is
    visible only to people who can see the repository's drafts, so nothing a
