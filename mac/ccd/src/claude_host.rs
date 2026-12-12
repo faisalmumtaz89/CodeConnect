@@ -5714,8 +5714,8 @@ mod tests {
     }
 
     /// A start refused because claude ended before its initialize says why in claude's own words: the last line
-    /// claude wrote, which reaches the run's `host.log`, after the host's. The words are those Orca's
-    /// `claude-stream-json-exit-error.ts` matches for a `--resume` of a conversation claude does not have.
+    /// claude wrote, which reaches the run's `host.log`, after the host's. The words are the ones
+    /// claude writes for a `--resume` of a conversation it does not have.
     #[tokio::test]
     async fn a_start_claude_ended_says_claudes_last_line() {
         use std::io::Write as _;
@@ -15019,7 +15019,7 @@ mod tests {
 
     /// A start claude ends before its initialize, on the real host: claude's own last line, which it writes to its
     /// stderr and so to the run's `host.log`, follows the host's words in the start's answer. The stand-in writes the
-    /// words Orca's `claude-stream-json-exit-error.ts` matches for a `--resume` of a conversation claude lacks.
+    /// words claude writes for a `--resume` of a conversation it lacks.
     #[tokio::test]
     #[ignore = "needs the built agent host: CODECONNECT_TEST_AGENT_HOST=<path>"]
     async fn a_real_hosts_start_claude_ended_says_claudes_last_line() {

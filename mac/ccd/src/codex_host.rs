@@ -1945,7 +1945,7 @@ async fn stop_gracefully(
     }
 }
 
-/// Page size matching Orca's `AGENT_SESSION_HISTORY_MAX_LIMIT` for `thread/turns/list`.
+/// Page size for `thread/turns/list`.
 const CODEX_REWIND_PAGE_LIMIT: u64 = 100;
 /// Hard ceiling on `thread/turns/list` pages walked during one rewind preflight or recovery.
 const CODEX_REWIND_MAX_PAGES: usize = 200;

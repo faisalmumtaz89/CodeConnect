@@ -291,7 +291,7 @@ fn parse_omp_details(
     };
     let timed_out = details.get("timedOut").and_then(Value::as_bool) == Some(true);
     let has_signal = details.get("signal").is_some_and(|v| !v.is_null());
-    // Match Orca strictly: `async` and `service` must be absent (even `null` forbids inferring 0).
+    // Strict: `async` and `service` must be absent (even `null` forbids inferring 0).
     let has_async = details.contains_key("async");
     let has_service = details.contains_key("service");
     let can_infer_zero = status_completed

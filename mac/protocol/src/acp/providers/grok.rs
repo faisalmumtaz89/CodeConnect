@@ -1,7 +1,6 @@
 //! Grok CLI (`grok agent stdio`) ACP provider specification and isolated dialect hooks.
 //!
-//! Verified against Orca (`acp-launch-registry.ts`, `grok-dialect.ts`, `grok-requests.ts`,
-//! `grok-model-catalog.ts`, `fixtures/grok-v1.0.70-initialize.jsonl`):
+//! Verified against Grok CLI v1.0.70's initialize answer:
 //!   * Binary: `grok agent stdio` (never `--always-approve`, preserving per-tool user approvals).
 //!   * Auth selection (`select_auth_method`): prefers `xai.api_key` when `XAI_API_KEY` is non-empty
 //!     and advertised, then `cached_token` if advertised, else `None` (never triggers interactive
@@ -970,7 +969,7 @@ mod tests {
 
     #[test]
     fn ask_user_question_and_mcp_elicit_and_exit_plan_match_grok_wire() {
-        // `_x.ai/ask_user_question`: matches Orca `grok-requests.test.ts` byte-for-byte.
+        // `_x.ai/ask_user_question`, checked byte for byte.
         let ask = json!({
             "sessionId": "session-1",
             "toolCallId": "tool-1",
