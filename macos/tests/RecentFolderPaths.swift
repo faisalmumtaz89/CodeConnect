@@ -28,6 +28,7 @@ struct RecentFolderPaths {
         model.applyFixtures()
         precondition(!machines.startContexts.isEmpty)
         AppearanceStore.shared.configure(defaults: nil, systemIsDark: true)
+        if let failure = checkLateStart(machines, model) { return failure }
         let moment = NumericField.moment(at: Date(timeIntervalSinceReferenceDate: 0), still: true, hover: nil, ripples: [])
         let pane = StartPane(draft: StartDraft(), addComputer: {}, started: { _ in })
             .confirmationHost().environment(machines).environment(model)
@@ -70,6 +71,70 @@ struct RecentFolderPaths {
         guard capture() == first else { return "Repeated capture of the original folders changed" }
         guard swapped != first else { return "Swapping billing/service and inventory/service left the rows identical" }
         precondition(!window.isVisible)
+        return nil
+    }
+
+    @MainActor @Observable final class Selection {
+        var opened: String?
+    }
+
+    @MainActor private static func checkLateStart(_ machines: Machines, _ model: AppModel) -> String? {
+        let context = StartContext(model: model)
+        context.load()
+        guard let project = context.projects.first, let pick = context.defaultChoice(for: project),
+              let row = machines.fleet.first else { return "Missing start fixture" }
+        let draft = StartDraft()
+        draft.computerID = context.id
+        draft.chooseFolder(project.path, on: context.id)
+        let selection = Selection()
+        let root = MainWindow(
+            layout: .constant(ListLayout()), filter: .constant(nil), opened: Bindable(selection).opened,
+            pendingAdd: .constant(nil), settings: .constant(nil), startDraft: draft)
+            .confirmationHost().environment(machines).environment(model)
+            .environment(Setup(installer: nil, pairing: model.pairing)).environment(AppearanceStore.shared)
+            .frame(width: 1100, height: 700)
+        let host = NSHostingView(rootView: ThemeRoot(content: root))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1100, height: 700),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        func settle() {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.35))
+        }
+        settle()
+        for (withdrawn, edited) in [(false, false), (true, false), (true, true)] {
+            draft.message = "Review tests"
+            let ask = StartDraft.Ask(computerID: context.id, folderPath: project.path, place: nil,
+                                     agent: pick.agent, model: pick.model, message: draft.message)
+            let id = model.starter.start(project: project, agent: pick.agent, prompt: draft.message, machineName: "Mac")
+            draft.didSend(id, asking: ask)
+            if withdrawn {
+                model.starter.stopRetrying(id)
+                draft.withdraw()
+            }
+            if edited {
+                draft.message = "Document the migration"
+                draft.attach(name: "notes.md", size: 5) { Data("hello".utf8) }
+            }
+            let files = draft.files
+            model.starter.resolve(id, .started(sessionUID: row.id))
+            selection.opened = row.id
+            settle()
+            if !withdrawn && draft.sent != nil { return "Ordinary start was not consumed" }
+            selection.opened = nil
+            settle()
+            if edited {
+                guard draft.message == "Document the migration", draft.files == files else {
+                    return "Opening the withdrawn session erased the edited message or file"
+                }
+            } else if draft.sent != nil || !draft.message.isEmpty {
+                return "The unchanged start was not consumed on returning to the form"
+            }
+            print("PASS start withdrawn=\(withdrawn) edited=\(edited)")
+            selection.opened = nil
+            settle()
+        }
         return nil
     }
 }
