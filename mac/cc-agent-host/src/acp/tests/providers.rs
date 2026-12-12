@@ -163,7 +163,7 @@ fn a_grok_card_shows_no_plugin_suffix() {
 }
 
 /// Antigravity's own default can be `auto`, which runs tools without asking: every start puts it in `default` through
-/// its mode call (the owner's ruling, 12-02, matching Orca).
+/// its mode call (the owner's ruling, 12-02).
 #[tokio::test]
 async fn an_antigravity_session_starts_in_default() {
     let spec = AcpProvider::Antigravity.spec();

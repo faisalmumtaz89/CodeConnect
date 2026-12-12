@@ -56,7 +56,7 @@ const MAX_SIBLING_DIR_ENTRIES: usize = 1024;
 const MAX_JSONL_SIBLING_FILES: usize = 64;
 /// Maximum project subdirectories inspected under one Claude config directory.
 const MAX_JSONL_PROJECT_DIRS: usize = 256;
-/// Prefix identifying Claude Code's synthetic local-command caveat meta rows (matches Orca).
+/// Prefix identifying Claude Code's synthetic local-command caveat meta rows.
 const LOCAL_COMMAND_CAVEAT_OPEN: &str = "<local-command-caveat>";
 
 const REWIND_PROVIDER_TIMEOUT: Duration = Duration::from_secs(20);
@@ -127,7 +127,7 @@ impl PersistedProviderState {
 }
 
 // ---------------------------------------------------------------------------
-// Claude JSONL `parentUuid` resolver (Orca-parity + security bounds)
+// Claude JSONL `parentUuid` resolver (with security bounds)
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -185,7 +185,7 @@ fn normalize_tool_update(update: &mut Value) {
                             ec.as_i64()?;
                         }
                     }
-                    // Match Orca's `contents.find(e => e.type === 'shell_exit')?.exitCode`.
+                    // The exit code is the first `shell_exit` entry's.
                     arr.iter()
                         .find(|entry| {
                             entry.get("type").and_then(Value::as_str) == Some("shell_exit")
