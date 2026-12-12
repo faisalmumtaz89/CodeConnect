@@ -4,7 +4,7 @@ import SwiftUI
 @testable import CodeConnect
 @testable import CodeConnectKit
 
-/// Draws the approved tool-call boards 1, 3, 4 and 5 from the real views, headless, dark and light, and measures what a
+/// Draws the approved tool-call boards 1 to 5 from the real views, headless, dark and light, and measures what a
 /// picture cannot show: line heights, the right edge the costs share, no ellipsis in any drawn string, the 2 pt focus ring
 /// on a focused line, an identifier on every control. Arguments: the Inter font file, the folder the PNGs go to, and
 /// `-CC_HOVER`/`-CC_FORCE` naming the interactive scene's lines (`session.tool.hover`, `session.tool.press`,
@@ -35,6 +35,7 @@ import SwiftUI
                     continue
                 }
                 try scene.write(scene.lines(sized: false), width: 760, to: out, "tc-mac-\(name)-1-lines")
+                try scene.write(scene.opened(), width: 1240, to: out, "tc-mac-\(name)-2-opened")
                 try scene.write(scene.runs(), width: 760, to: out, "tc-mac-\(name)-3-runs")
                 try scene.write(try scene.conversation(settled: true), width: 840, to: out, "tc-mac-\(name)-4-settled")
                 try scene.write(try scene.conversation(settled: false), width: 840, to: out, "tc-mac-\(name)-5-live")
@@ -80,6 +81,7 @@ private struct Board<Content: View>: View {
 
 private struct BoardSection<Content: View>: View {
     let label: String
+    var width: CGFloat = 680
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -87,7 +89,7 @@ private struct BoardSection<Content: View>: View {
             Text(label).font(Theme.ui(12, .medium)).foregroundStyle(Theme.text3).padding(.top, 22).padding(.bottom, 8)
             VStack(alignment: .leading, spacing: 0) { content }
                 .padding(.vertical, 18).padding(.horizontal, 22)
-                .frame(width: 680, alignment: .leading)
+                .frame(width: width, alignment: .leading)
                 .background(Theme.window, in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardBorder))
         }
@@ -190,6 +192,38 @@ private struct Rows: View {
         .environment(\.colorScheme, dark ? .dark : .light)
     }
 
+    /// A call drawn open, as a reader left it: its raw input showing when `raw`.
+    private func opened(_ tool: ToolItem, raw: Bool = false) -> some View {
+        let openings = RowOpenings()
+        openings.tool = true
+        openings.raw = raw
+        return call(tool).environment(openings)
+    }
+
+    // Board 2
+
+    func opened() -> some View {
+        Board(title: "Mac \u{00B7} Opened calls \u{00B7} \(dark ? "dark" : "light")") {
+            HStack(alignment: .top, spacing: 24) {
+                VStack(alignment: .leading, spacing: 0) {
+                    BoardSection(label: "Opened: edit, create, command, read, search, web search", width: 560) {
+                        ForEach(ToolCallBoards.opened, id: \.toolUseID) { opened($0) }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    BoardSection(label: "Opened: fetch, MCP, subagent, plan, failure", width: 560) {
+                        ForEach(ToolCallBoards.openedOthers, id: \.toolUseID) { opened($0) }
+                    }
+                    BoardSection(label: "Raw input (from Raw input \u{203A})", width: 560) {
+                        opened(ToolCallBoards.openedOthers[1], raw: true)
+                    }
+                }
+            }
+        }
+        .environment(AppearanceStore.shared)
+        .environment(\.colorScheme, dark ? .dark : .light)
+    }
+
     // Board 3
 
     func runs() -> some View {
@@ -211,7 +245,9 @@ private struct Rows: View {
                 ForEach(ToolCallBoards.edgeCases, id: \.toolUseID) { call($0) }
             }
             BoardSection(label: "A run of 103 calls") { rows(ToolCallBoards.hundredAndThree) }
-            BoardSection(label: "A 538-line diff: its line") { call(ToolCallBoards.largeDiff) }
+            BoardSection(label: "A 538-line diff: inline it stops at 40 lines, then \u{201C}Show 498 more lines\u{201D}") {
+                opened(ToolCallBoards.largeDiff)
+            }
         }
         .environment(AppearanceStore.shared)
         .environment(\.colorScheme, dark ? .dark : .light)

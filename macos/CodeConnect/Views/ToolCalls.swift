@@ -8,7 +8,7 @@ import SwiftUI
 
 /// The colours of every tool-call view, the boards' own; the app's themes do not tint these lines, only its dark or light
 /// reaches them.
-@MainActor private enum Ink {
+@MainActor enum Ink {
     private static func color(_ token: ToolCallToken) -> Color { token.color(isDark: Theme.palette.isDark) }
     static var t1: Color { color(ToolCallTokens.macText1) }
     static var t2: Color { color(ToolCallTokens.macText2) }
@@ -17,6 +17,9 @@ import SwiftUI
     static var red: Color { color(ToolCallTokens.red) }
     static var green: Color { color(ToolCallTokens.green) }
     static var hair: Color { color(ToolCallTokens.detailHair) }
+    static var ground: Color { color(ToolCallTokens.detailGround) }
+    static var addFill: Color { color(ToolCallTokens.addFill) }
+    static var deleteFill: Color { color(ToolCallTokens.deleteFill) }
     static var hover: Color { color(ToolCallTokens.hover) }
     static var pressed: Color { color(ToolCallTokens.pressed) }
 }
@@ -348,37 +351,30 @@ private struct CallFace: View {
     }
 }
 
-/// A tool call as one line. One with what it was sent or what came back opens, in place, to show them.
+/// A tool call as one line. One with what it was sent or what came back opens, in place, to its detail (`CallDetail`).
 struct CallLine: View {
     let tool: ToolItem
     let id: String
-    @State private var ownOpen = false
+    @State private var own = RowOpenings()
     @Environment(RowOpenings.self) private var openings: RowOpenings?
     @Environment(\.conversationTail) private var tail
 
-    private var open: Bool { openings?.tool ?? ownOpen }
+    private var state: RowOpenings { openings ?? own }
+    private var open: Bool { state.tool }
 
     /// What it was sent, what came back, or that the computer cut it short: something to open.
     private var opens: Bool { tool.input?.isNull == false || tool.output?.isEmpty == false || tool.isCutShort }
 
     var body: some View {
         let line = ToolLine(tool)
-        VStack(alignment: .leading, spacing: Theme.size(8)) {
+        VStack(alignment: .leading, spacing: 0) {
             if opens {
                 Button { toggle() } label: { CallFace(line: line, open: open) }
                     .buttonStyle(LineButtonStyle(id: "session.tool.\(id)"))
                     .accessibilityLabel(line.spoken(now: .now))
                     .accessibilityValue(SessionWords.disclosure(open: open))
                     .accessibilityIdentifier("session.tool.\(id)")
-                if open {
-                    if let input = tool.input, !input.isNull { CodeBlock(text: input.prettyJSONString) }
-                    if let output = tool.output, !output.isEmpty { CodeBlock(text: output) }
-                    // Kit marks the call or its result cut whole by the computer (`isCutShort`).
-                    if tool.isCutShort {
-                        Text(SessionWords.cutShort)
-                            .font(Theme.ui(11.5)).foregroundStyle(Ink.t3)
-                    }
-                }
+                if open { CallDetail(line: line, detail: state.detail(for: tool), id: id, openings: state) }
             } else {
                 CallFace(line: line, open: nil)
                     .accessibilityElement(children: .ignore)
@@ -390,8 +386,12 @@ struct CallLine: View {
 
     /// Opening the row is choosing to read it: the follow hears first, before the row grows.
     private func toggle() {
-        if !open { tail?.leave() }
-        if let openings { openings.tool.toggle() } else { ownOpen.toggle() }
+        if open {
+            state.closeTool()
+        } else {
+            tail?.leave()
+            state.tool = true
+        }
     }
 }
 

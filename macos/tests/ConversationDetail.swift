@@ -1,0 +1,184 @@
+import AppKit
+import SwiftUI
+@testable import CodeConnect
+@testable import CodeConnectKit
+
+// An opened call's detail, found and pressed as VoiceOver and the keyboard's Space and Return reach it: the call, "Show N
+// more lines" and "Raw input" are separate controls with their own identifiers; opening and expanding keep the reader's
+// row where it was; a line longer than the column never wraps; the detail is built when a call is opened, once.
+@main
+struct ConversationDetail {
+    @MainActor static func main() {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        NSApp.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        let model = AppModel(pairing: PairingStore(ephemeral: true), cache: EventCache(root: root),
+                             relayEnrollment: RelayEnrollment(installID: "detail-test"))
+        let column = ConversationColumn(model: model, key: "session", tail: Tail(), latest: Latest(),
+                                        metricsVersion: 0, agentsShown: true, isDark: true, increasedContrast: false)
+        defer { column.detach() }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 804, height: 600),
+                              styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = column.scroll
+        let table = column.scroll.documentView as! NSTableView
+        column.scroll.layoutSubtreeIfNeeded()
+
+        let big = ToolCallBoards.largeDiff
+        var wide = ToolCallBoards.opened[2]
+        wide.toolUseID = "wide"
+        wide.output = String(repeating: "wide output ", count: 80) + "\nsecond line"
+        var narrow = ToolCallBoards.opened[2]
+        narrow.toolUseID = "narrow"
+        var items: [TimelineItem] = []
+        func add(_ content: TimelineItem.Content) {
+            let seq = UInt64(items.count + 1)
+            let id: String
+            if case .tool(let tool) = content { id = tool.toolUseID ?? "t\(seq)" } else { id = "m\(seq)" }
+            items.append(TimelineItem(id: id, seq: seq, date: Date(timeIntervalSince1970: 1_800_000_000 + Double(seq)), content: content))
+        }
+        for index in 0..<10 { add(.agentMessage("Reply \(index) " + String(repeating: "words ", count: 40))) }
+        add(.tool(big))
+        for index in 0..<4 { add(.agentMessage("Between \(index) " + String(repeating: "words ", count: 40))) }
+        add(.tool(wide))
+        add(.agentMessage("After the wide one."))
+        add(.tool(narrow))
+        for index in 0..<10 { add(.agentMessage("Reply \(index + 10) " + String(repeating: "words ", count: 40))) }
+        column.show(items, drawnThrough: UInt64(items.count + 1), gap: nil, working: nil, model: model,
+                    machines: Machines(holding: model), folder: nil, openSession: OpenSession { _ in },
+                    rowMenu: RowMenu(), edit: nil)
+
+        func settle() {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+            table.layoutSubtreeIfNeeded()
+        }
+        func element(_ id: String) -> NSObject? { ToolCallMeasure.elements(in: table)[id] }
+        func attribute(_ id: String, _ name: String) -> String? {
+            element(id).flatMap { ToolCallMeasure.attribute($0, name) as? String }
+        }
+        func press(_ id: String) {
+            guard let target = element(id) else { fail("no control \(id)") }
+            _ = target.perform(NSSelectorFromString("accessibilityPerformPress"))
+            settle()
+        }
+        func fail(_ what: String) -> Never {
+            print("FAIL \(what)")
+            exit(EXIT_FAILURE)
+        }
+        func expect(_ what: String, _ ok: Bool) {
+            print("\(ok ? "ok  " : "FAIL") \(what)")
+            if !ok { exit(EXIT_FAILURE) }
+        }
+        /// The table row whose cell holds the control `id`.
+        func row(of id: String) -> Int {
+            for row in 0..<table.numberOfRows {
+                if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true),
+                    ToolCallMeasure.elements(in: cell)[id] != nil { return row }
+            }
+            fail("no row holds \(id)")
+        }
+        func labels() -> [String] {
+            var found: [String] = []
+            ToolCallMeasure.walk(table) { object in
+                for name in ["accessibilityLabel", "accessibilityValue", "accessibilityTitle"] {
+                    if let text = ToolCallMeasure.attribute(object, name) as? String { found.append(text) }
+                }
+            }
+            return found
+        }
+        let clip = column.scroll.contentView
+        func place(of id: String) -> CGFloat { table.rect(ofRow: row(of: id)).minY - clip.bounds.origin.y }
+        func height(of id: String) -> CGFloat { table.rect(ofRow: row(of: id)).height }
+        let scale = Theme.size(1)
+
+        let call = "session.tool.large-edit", more = "session.tool.more.large-edit", raw = "session.tool.raw.large-edit"
+        let detail = "session.tool.detail.large-edit"
+        settle()
+        expect("a closed call has no detail and no controls beyond itself",
+               element(detail) == nil && element(more) == nil && element(raw) == nil)
+
+        // The reader is reading the call: it stands 120 pt below the top of the pane.
+        let closed = height(of: call)
+        clip.scroll(to: NSPoint(x: 0, y: table.rect(ofRow: row(of: call)).minY - 120))
+        column.scroll.reflectScrolledClipView(clip)
+        settle()
+        let placed = place(of: call)
+        press(call)
+        let opened = height(of: call)
+        expect("opening shows the detail, Show 498 more lines and Raw input as three controls",
+               attribute(call, "accessibilityValue") == "Open" && element(detail) != nil
+                   && attribute(more, "accessibilityLabel") == "Show 498 more lines"
+                   && attribute(raw, "accessibilityLabel") == "Raw input")
+        expect("the call opens 40 lines of 17 pt, the footer and its controls (\(opened - closed) pt taller)",
+               opened - closed > 40 * 17 * scale && opened - closed < 40 * 17 * scale + 90 * scale)
+        expect("the reader's row stays where it was when the call opens (\(placed) before, \(place(of: call)) after)",
+               abs(place(of: call) - placed) < 0.5)
+
+        press(more)
+        let expanded = height(of: call)
+        expect("Show 498 more lines expands in place by exactly 498 lines of 17 pt (\(expanded - opened) pt)",
+               abs((expanded - opened) - 498 * 17 * scale) < 24 * scale && element(more) == nil)
+        expect("the reader's row stays where it was when the lines expand (\(place(of: call)))",
+               abs(place(of: call) - placed) < 0.5)
+
+        press(raw)
+        expect("Raw input shows the call's input in place of its lines, with its own heading",
+               element(raw) == nil && element(more) == nil && labels().contains("Raw input")
+                   && height(of: call) < opened)
+        expect("the reader's row stays where it was when the raw input shows (\(place(of: call)))",
+               abs(place(of: call) - placed) < 0.5)
+
+        press(call)
+        expect("closing the call closes its detail", element(detail) == nil && height(of: call) == closed)
+        press(call)
+        expect("opening it again starts at its first 40 lines",
+               attribute(more, "accessibilityLabel") == "Show 498 more lines" && abs(height(of: call) - opened) < 0.5)
+
+        // A line longer than the column is cut by a fade, never wrapped.
+        for id in ["session.tool.wide", "session.tool.narrow"] {
+            for row in 0..<table.numberOfRows where element(id) == nil {
+                table.scrollRowToVisible(row)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            }
+            press(id)
+        }
+        expect("a line longer than the column takes no more height than a short one (\(height(of: "session.tool.wide")) and \(height(of: "session.tool.narrow")))",
+               abs(height(of: "session.tool.wide") - height(of: "session.tool.narrow")) < 0.5)
+
+        // A reader at the foot of the column, which follows its end, opens the last call: the call stays under their
+        // eyes and grows below.
+        var last = ToolCallBoards.largeDiff
+        last.toolUseID = "last-edit"
+        items = []
+        for index in 0..<8 { add(.agentMessage("Earlier \(index) " + String(repeating: "words ", count: 40))) }
+        add(.tool(last))
+        column.show(items, drawnThrough: UInt64(items.count + 1), gap: nil, working: nil, model: model,
+                    machines: Machines(holding: model), folder: nil, openSession: OpenSession { _ in },
+                    rowMenu: RowMenu(), edit: nil)
+        settle()
+        table.scrollToEndOfDocument(nil)
+        settle()
+        let foot = "session.tool.last-edit"
+        let atFoot = place(of: foot)
+        press(foot)
+        expect("a call at the foot of a following column stays under the reader's eyes when it opens (\(atFoot) before, \(place(of: foot)) after)",
+               abs(place(of: foot) - atFoot) < 0.5 && place(of: foot) < clip.bounds.height)
+        press("session.tool.more.last-edit")
+        expect("and when its lines expand (\(place(of: foot)))", abs(place(of: foot) - atFoot) < 0.5)
+
+        // The detail is built when a call is opened and held for it.
+        let openings = RowOpenings()
+        var builds = 0
+        func build(_ tool: ToolItem) -> ToolDetail {
+            builds += 1
+            return ToolDetail(tool)
+        }
+        let first = openings.detail(for: big, build: build)
+        let second = openings.detail(for: big, build: build)
+        expect("a call's detail is built once however often it is drawn (\(builds) builds)", builds == 1 && first == second)
+        var grown = big
+        grown.output = "changed"
+        _ = openings.detail(for: grown, build: build)
+        expect("a call that changed while open is built again (\(builds) builds)", builds == 2)
+        print("Detail controls, reader's place, expansion and one build passed")
+    }
+}

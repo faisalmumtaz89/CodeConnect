@@ -1,7 +1,7 @@
 #if DEBUG
     import Foundation
 
-    /// **The approved tool-call boards' scenes as the items the apps draw** (`design/tool-calls`, boards 1, 3, 4 and 5),
+    /// **The approved tool-call boards' scenes as the items the apps draw** (`design/tool-calls`, boards 1 to 5),
     /// for the apps' render checks. Each call carries the data the rules turn into the board's words, so a line reads
     /// what the board prints wherever a rule has an exact source: "214 lines" from the result's own count, "+4 −2" from
     /// the patch, "14 calls" from the subagent's own total, a time from the call's duration. Where the rules leave a cost
@@ -16,7 +16,7 @@
             search("ProjectGroup", in: "Sources/", id: "kind-search"),
             list("Sources/Sidebar/", id: "kind-list"),
             command("swift test --filter SidebarTests", ms: 4200, id: "kind-command"),
-            edit("Sources/Sidebar/SidebarView.swift", added: 4, removed: 2, id: "kind-edit"),
+            edit("Sources/Sidebar/SidebarView.swift", added: 4, removed: 2, lines: sidebarEdit, id: "kind-edit"),
             create("Sources/Model/ProjectGroup.swift", lines: 48, id: "kind-create"),
             web("SwiftUI List section spacing", id: "kind-web"),
             fetch("developer.apple.com/documentation/swiftui/list", id: "kind-fetch"),
@@ -43,12 +43,69 @@
 
         /// The call the interactive states (rest, hover, pressed, keyboard focus) and the 125% scene draw.
         public static let edited = edit(
-            "Sources/Sidebar/SidebarView.swift", added: 4, removed: 2, id: "interactive-edit")
+            "Sources/Sidebar/SidebarView.swift", added: 4, removed: 2, lines: sidebarEdit, id: "interactive-edit")
 
         /// The two calls of board 1's "Interface size 125%" scene.
         public static let sized: [ToolItem] = [
-            edit("Sources/Sidebar/SidebarView.swift", added: 4, removed: 2, id: "sized-edit"),
+            edit("Sources/Sidebar/SidebarView.swift", added: 4, removed: 2, lines: sidebarEdit, id: "sized-edit"),
             command("swift test --filter SidebarTests", ms: 4200, id: "sized-command"),
+        ]
+
+        // MARK: Board 2: opened calls
+
+        /// The calls of board 2's first card, in its order: an edit, a created file, a command, a read, a search and a web
+        /// search, each carrying what its opened detail shows.
+        public static let opened: [ToolItem] = [
+            edited,
+            create("Sources/Model/ProjectGroup.swift", lines: 48, id: "opened-create"),
+            command(
+                "swift test --filter SidebarTests", ms: 4200,
+                output: "Test Suite 'SidebarTests' passed.\n  Executed 18 tests, with 0 failures in 3.912s", exitCode: 0,
+                id: "opened-command"),
+            read(
+                "Sources/Sidebar/SidebarView.swift", lines: 214,
+                first: [
+                    "import SwiftUI", "", "struct SidebarView: View {", "    @Environment(Store.self) var store",
+                    "    var groups: [ProjectGroup]",
+                ], id: "opened-read"),
+            search(
+                "ProjectGroup", in: "Sources/",
+                matches: [
+                    "Sidebar/SidebarView.swift:5:    var groups: [ProjectGroup]",
+                    "Model/ProjectGroup.swift:3:struct ProjectGroup: Identifiable, Equatable {",
+                    "Model/Store.swift:88:    func groups() -> [ProjectGroup]",
+                ], id: "opened-search"),
+            web(
+                "SwiftUI List section spacing",
+                results: [
+                    ("List section spacing \u{00B7} Apple Developer", "developer.apple.com/documentation/swiftui/list"),
+                    ("Tighter List rows in iOS 18", "swiftbysundell.com/articles/swiftui-list-styling"),
+                ], id: "opened-web"),
+        ]
+
+        /// The calls of board 2's second card, in its order: a fetch, an MCP call, a subagent, a plan and a failed
+        /// command. The MCP call's raw input is the board's last scene.
+        public static let openedOthers: [ToolItem] = [
+            tool(
+                "WebFetch", "developer.apple.com/documentation/swiftui/list", .web,
+                input: .object(["url": .string("developer.apple.com/documentation/swiftui/list")]),
+                output:
+                    "List | Apple Developer Documentation\nA container that presents rows of data arranged in a single column, optionally providing the ability to select one or more members.",
+                status: .succeeded, ms: nil, id: "opened-fetch"),
+            mcp(
+                server: "Linear", tool: "create_issue", ms: 1100,
+                input: .object(["team": .string("MAC"), "title": .string("Sidebar groups jump on reorder")]),
+                output: "Created MAC-412 \u{00B7} Sidebar groups jump on reorder", id: "opened-mcp"),
+            subagent(
+                "Audit the settings panes", calls: 14, ms: 72_000,
+                answer:
+                    "All six panes match screens 37\u{2013}41 except Folders: its empty state is missing. I listed the three strings it needs.",
+                id: "opened-subagent"),
+            plan(id: "opened-plan"),
+            command(
+                "npm test -- --watch=false", ms: 2300, status: .failed,
+                output: "FAIL  src/sidebar.test.ts\n  \u{25CF} groups \u{203A} keeps rows in order\n    Expected: 3, Received: 2",
+                exitCode: 1, id: "opened-failure"),
         ]
 
         // MARK: Board 3: runs and edge cases
@@ -119,9 +176,13 @@
                 + (0..<12).map { command("swift build --target T\($0)", ms: 3000 + $0, id: "many-c\($0)") }
                 + (0..<9).map { edit("Sources/Module0/File\($0).swift", added: 2, removed: 1, id: "many-e\($0)") })
 
-        /// An edit of 538 lines: 412 added and 126 removed (board 3's last scene).
+        /// An edit of 538 lines: 412 added and 126 removed (board 3's last scene). It opens to its first 40 lines and
+        /// "Show 498 more lines".
         public static let largeDiff = edit(
-            "Sources/Sidebar/SidebarView.swift", added: 412, removed: 126, id: "large-edit")
+            "Sources/Sidebar/SidebarView.swift", added: 412, removed: 126, lines: sidebarEdit.filter { $0.first != " " }
+                + (0..<124).flatMap { ["-    old line \($0)"] + (0..<3).map { "+    new line \($0)" } }
+                + (0..<36).map { "+    new line \($0)" },
+            id: "large-edit")
 
         // MARK: Board 4: settled example
 
@@ -181,11 +242,11 @@
             command("swift build", ms: 11800, id: "n-13"),
             edit("Sources/Sidebar/GroupHeader.swift", added: 2, removed: 2, id: "n-14"),
             read("Sources/Sidebar/SidebarView.swift", lines: 214, id: "n-15"),
-            edit("Sources/Sidebar/SidebarView.swift", added: 4, removed: 2, id: "n-16"),
+            edit("Sources/Sidebar/SidebarView.swift", added: 4, removed: 2, lines: sidebarEdit, id: "n-16"),
             command(
                 "swift test --filter SidebarTests", ms: 6100, status: .failed,
                 output: "SidebarTests.swift:88: error: XCTAssertEqual failed:\n(\"2\") is not equal to (\"3\") \u{2013} groups keep rows in order",
-                id: "n-17"),
+                exitCode: 1, id: "n-17"),
             edit("Tests/SidebarTests.swift", added: 3, removed: 1, id: "n-18"),
             command("swift test --filter SidebarTests", ms: 5700, id: "n-19"),
         ]
@@ -214,31 +275,43 @@
             TimelineItem(id: id, seq: seq, date: base.addingTimeInterval(Double(seq)), content: .agentMessage(text))
         }
 
+        /// The diff board 2 prints for the sidebar's edit: unchanged lines have one leading space, as a patch holds them.
+        private static let sidebarEdit = [
+            "     var body: some View {", "-        List(sessions) { row in", "+        List(groups) { group in",
+            "+            Section { rows(group) }", "                 .listRowInsets(.init())",
+            "-        }.padding(.top, 4)", "+        }.padding(.top, 2)", "+        .animation(.snappy, value: groups)",
+        ]
+
         private static func tool(
             _ name: String, _ argument: String, _ category: ToolItem.Category, input: JSONValue, output: String?,
-            status: ToolStatus, ms: Int?, id: String, details: JSONValue? = nil
+            status: ToolStatus, ms: Int?, id: String, details: JSONValue? = nil, exitCode: Int? = nil
         ) -> ToolItem {
-            ToolItem(
+            var payload: [String: JSONValue] = [:]
+            if let details { payload["result_details"] = details }
+            if let exitCode { payload["exit_code"] = .int(Int64(exitCode)) }
+            return ToolItem(
                 toolUseID: id, name: name, argument: argument, status: status, durationMS: ms, input: input,
                 output: output, isTruncated: false, category: category,
-                details: details.flatMap { ToolResultDetails(payload: .object(["result_details": $0])) })
+                details: payload.isEmpty ? nil : ToolResultDetails(payload: .object(payload)))
         }
 
-        private static func read(_ path: String, lines: Int, id: String) -> ToolItem {
-            tool(
+        private static func read(_ path: String, lines: Int, first: [String]? = nil, id: String) -> ToolItem {
+            let shown = first.map { $0.enumerated().map { "\($0.offset + 1)\t\($0.element)" } }
+                ?? (1...3).map { "\($0)\t// line \($0)" }
+            return tool(
                 "Read", path, .read, input: .object(["file_path": .string(path)]),
-                output: (1...3).map { "\($0)\t// line \($0)" }.joined(separator: "\n"), status: .succeeded, ms: nil,
-                id: id,
+                output: shown.joined(separator: "\n"), status: .succeeded, ms: nil, id: id,
                 details: .object([
                     "file": .object(["numLines": .int(Int64(lines)), "startLine": .int(1), "totalLines": .int(Int64(lines))])
                 ]))
         }
 
-        private static func search(_ pattern: String, in folder: String, id: String) -> ToolItem {
+        private static func search(_ pattern: String, in folder: String, matches: [String]? = nil, id: String) -> ToolItem {
             tool(
                 "Grep", "\(pattern)  \(folder)", .search,
                 input: .object(["pattern": .string(pattern), "path": .string(folder)]),
-                output: "\(folder)Sidebar/SessionRow.swift:12", status: .succeeded, ms: nil, id: id)
+                output: (matches ?? ["\(folder)Sidebar/SessionRow.swift:12"]).joined(separator: "\n"), status: .succeeded,
+                ms: nil, id: id)
         }
 
         private static func list(_ folder: String, id: String) -> ToolItem {
@@ -249,16 +322,21 @@
 
         private static func command(
             _ text: String, ms: Int?, status: ToolStatus = .succeeded, output: String = "Build complete",
-            id: String
+            exitCode: Int? = nil, id: String
         ) -> ToolItem {
             tool(
                 "Bash", text, .command, input: .object(["command": .string(text)]),
-                output: status == .unresolved || status == .denied ? nil : output, status: status, ms: ms, id: id)
+                output: status == .unresolved || status == .denied ? nil : output, status: status, ms: ms, id: id,
+                exitCode: exitCode)
         }
 
-        private static func edit(_ path: String, added: Int, removed: Int, id: String) -> ToolItem {
-            let lines =
-                (0..<removed).map { "-    old line \($0)" } + (0..<added).map { "+    new line \($0)" }
+        /// An edit whose patch is `lines` (a patch's own lines: " ", "-" or "+" first) when given, else `removed` then
+        /// `added` invented lines. Its hunk starts at line 41.
+        private static func edit(
+            _ path: String, added: Int, removed: Int, lines: [String]? = nil, id: String
+        ) -> ToolItem {
+            let lines = lines ?? (0..<removed).map { "-    old line \($0)" } + (0..<added).map { "+    new line \($0)" }
+            let context = lines.filter { $0.first == " " }.count
             return tool(
                 "Edit", path, .edit,
                 input: .object([
@@ -268,15 +346,18 @@
                     "type": .string("update"),
                     "structuredPatch": .array([
                         .object([
-                            "oldStart": .int(41), "oldLines": .int(Int64(removed)), "newStart": .int(41),
-                            "newLines": .int(Int64(added)), "lines": .array(lines.map(JSONValue.string)),
+                            "oldStart": .int(41), "oldLines": .int(Int64(removed + context)), "newStart": .int(41),
+                            "newLines": .int(Int64(added + context)), "lines": .array(lines.map(JSONValue.string)),
                         ])
                     ]),
                 ]))
         }
 
+        /// A created file of `lines` lines, the first four those of board 2's `ProjectGroup.swift`.
         private static func create(_ path: String, lines: Int, id: String) -> ToolItem {
-            let content = (1...lines).map { "let value\($0) = \($0)" }.joined(separator: "\n") + "\n"
+            let first = ["import Foundation", "", "struct ProjectGroup: Identifiable, Equatable {", "    let id: String"]
+            let rest = (first.count + 1..<lines).map { "    let value\($0) = \($0)" } + ["}"]
+            let content = (first + rest).joined(separator: "\n") + "\n"
             return tool(
                 "Write", path, .edit,
                 input: .object(["file_path": .string(path), "content": .string(content)]),
@@ -284,10 +365,14 @@
                 details: .object(["type": .string("create")]))
         }
 
-        private static func web(_ query: String, id: String) -> ToolItem {
-            tool(
-                "WebSearch", query, .web, input: .object(["query": .string(query)]), output: "Results", status: .succeeded,
-                ms: nil, id: id)
+        private static func web(_ query: String, results: [(title: String, url: String)]? = nil, id: String) -> ToolItem {
+            var input: [String: JSONValue] = ["query": .string(query)]
+            if let results {
+                input["results"] = .array(
+                    results.map { .object(["title": .string($0.title), "url": .string($0.url)]) })
+            }
+            return tool(
+                "WebSearch", query, .web, input: .object(input), output: "Results", status: .succeeded, ms: nil, id: id)
         }
 
         private static func fetch(_ url: String, id: String) -> ToolItem {
@@ -296,17 +381,21 @@
                 ms: nil, id: id)
         }
 
-        private static func mcp(server: String, tool name: String, ms: Int, id: String) -> ToolItem {
+        private static func mcp(
+            server: String, tool name: String, ms: Int, input: JSONValue = .object(["title": .string("Spacing")]),
+            output: String = "Created", id: String
+        ) -> ToolItem {
             tool(
-                "mcp__\(server)__\(name)", name, .mcp, input: .object(["title": .string("Spacing")]), output: "Created",
-                status: .succeeded, ms: ms, id: id)
+                "mcp__\(server)__\(name)", name, .mcp, input: input, output: output, status: .succeeded, ms: ms, id: id)
         }
 
-        private static func subagent(_ description: String, calls: Int, id: String) -> ToolItem {
+        private static func subagent(
+            _ description: String, calls: Int, ms: Int = 14041, answer: String = "Done", id: String
+        ) -> ToolItem {
             tool(
                 "Task", description, .agent, input: .object(["description": .string(description)]),
-                output: "Done", status: .succeeded, ms: nil, id: id,
-                details: .object(["totalToolUseCount": .int(Int64(calls)), "totalDurationMs": .int(14041)]))
+                output: answer, status: .succeeded, ms: nil, id: id,
+                details: .object(["totalToolUseCount": .int(Int64(calls)), "totalDurationMs": .int(Int64(ms))]))
         }
 
         private static func plan(id: String) -> ToolItem {

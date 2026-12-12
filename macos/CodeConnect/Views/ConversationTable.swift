@@ -627,12 +627,35 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
 @MainActor @Observable
 final class RowOpenings {
     var tool = false
+    /// An opened call's detail shows its raw input in place of its lines.
+    var raw = false
+    /// An opened call's detail shows every line, not the first 40.
+    var allLines = false
+    /// The opened call's detail and the call it was built from.
+    @ObservationIgnored private var built: (tool: ToolItem, detail: ToolDetail)?
     /// A received message folded at its 40 lines, opened.
     var message = false
     var input = false
     var allChanges = false
     /// An answered card's line, opened to what was asked.
     var record = false
+
+    /// The detail of the opened call `tool`: built when it is first asked for, and again only if the call changed
+    /// (its result arrived), never for a call that is closed.
+    func detail(for tool: ToolItem, build: (ToolItem) -> ToolDetail = ToolDetail.init) -> ToolDetail {
+        if let built, built.tool == tool { return built.detail }
+        let detail = build(tool)
+        built = (tool, detail)
+        return detail
+    }
+
+    /// The call closed: its detail, its raw input and its extra lines are let go.
+    func closeTool() {
+        tool = false
+        raw = false
+        allLines = false
+        built = nil
+    }
 }
 
 /// One row's SwiftUI view, sized by the table (never by its content), its content at the top; it tells the column the

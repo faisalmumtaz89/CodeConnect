@@ -142,4 +142,129 @@ final class ToolCallBoardsTests: XCTestCase {
         XCTAssertEqual(SessionWords.disclosure(open: false), "Collapsed")
         XCTAssertEqual(SessionWords.disclosure(open: true), "Open")
     }
+
+    // MARK: Board 2: opened calls
+
+    private func lines(_ detail: ToolDetail) -> [String] { detail.all.map(\.text) }
+
+    func testTheOpenedEditIsTheBoardsDiffNumberedFromTheNewFile() {
+        let detail = ToolDetail(ToolCallBoards.edited)
+        XCTAssertEqual(detail.all.map(\.kind), [.context, .removed, .added, .added, .context, .removed, .added, .added])
+        XCTAssertEqual(detail.all.map(\.number), [41, nil, 42, 43, 44, nil, 45, 46])
+        XCTAssertEqual(lines(detail), [
+            "    var body: some View {", "        List(sessions) { row in", "        List(groups) { group in",
+            "            Section { rows(group) }", "                .listRowInsets(.init())", "        }.padding(.top, 4)",
+            "        }.padding(.top, 2)", "        .animation(.snappy, value: groups)",
+        ])
+        XCTAssertEqual(detail.footer, "Sources/Sidebar/")
+        XCTAssertNil(detail.remaining)
+        XCTAssertNotNil(detail.rawInput)
+    }
+
+    func testTheOpenedCreateDrawsItsFirstFortyOfFortyEightLines() {
+        let detail = ToolDetail(ToolCallBoards.opened[1])
+        XCTAssertEqual(detail.all.count, 48)
+        XCTAssertEqual(lines(detail).prefix(4), ["import Foundation", "", "struct ProjectGroup: Identifiable, Equatable {", "    let id: String"])
+        XCTAssertEqual(detail.all.prefix(4).map(\.number), [1, 2, 3, 4])
+        XCTAssertEqual(detail.body.count, 40)
+        XCTAssertEqual(detail.showMore, "Show 8 more lines")
+        XCTAssertEqual(detail.footer, "Sources/Model/ \u{00B7} new file")
+    }
+
+    func testTheOpenedCommandShowsItsLineItsOutputAndItsExit() {
+        let detail = ToolDetail(ToolCallBoards.opened[2])
+        XCTAssertEqual(detail.all.map(\.kind), [.command, .plain, .plain])
+        XCTAssertEqual(lines(detail), [
+            "swift test --filter SidebarTests", "Test Suite 'SidebarTests' passed.",
+            "  Executed 18 tests, with 0 failures in 3.912s",
+        ])
+        XCTAssertEqual(detail.footer, "exit 0")
+    }
+
+    func testTheOpenedReadShowsItsFirstLinesNumbered() {
+        let detail = ToolDetail(ToolCallBoards.opened[3])
+        XCTAssertEqual(detail.all.map(\.number), [1, 2, 3, 4, 5])
+        XCTAssertEqual(lines(detail), [
+            "import SwiftUI", "", "struct SidebarView: View {", "    @Environment(Store.self) var store",
+            "    var groups: [ProjectGroup]",
+        ])
+        XCTAssertEqual(detail.footer, "Sources/Sidebar/")
+    }
+
+    func testTheOpenedSearchShowsItsMatchesAndNoFooter() {
+        let detail = ToolDetail(ToolCallBoards.opened[4])
+        XCTAssertEqual(detail.all.count, 3)
+        XCTAssertTrue(lines(detail)[0].hasPrefix("Sidebar/SidebarView.swift:5:"))
+        XCTAssertNil(detail.footer, "a search's folder is on its line, the detail has none")
+    }
+
+    func testTheOpenedWebSearchShowsTitlesAndAddresses() {
+        let detail = ToolDetail(ToolCallBoards.opened[5])
+        XCTAssertEqual(detail.all.map(\.kind), [.heading, .link, .heading, .link])
+        XCTAssertEqual(lines(detail), [
+            "List section spacing \u{00B7} Apple Developer", "developer.apple.com/documentation/swiftui/list",
+            "Tighter List rows in iOS 18", "swiftbysundell.com/articles/swiftui-list-styling",
+        ])
+        XCTAssertNil(detail.footer)
+    }
+
+    func testTheOpenedFetchShowsItsTextWithNoTitleExcerptOrStatus() {
+        let detail = ToolDetail(ToolCallBoards.openedOthers[0])
+        XCTAssertEqual(detail.all.map(\.kind), [.plain, .plain])
+        XCTAssertNil(detail.footer, "no status is sent")
+    }
+
+    func testTheOpenedMcpShowsItsRequestThenItsResult() {
+        let detail = ToolDetail(ToolCallBoards.openedOthers[1])
+        XCTAssertEqual(detail.all.filter { $0.kind == .heading }.map(\.text), ["Request", "Result"])
+        XCTAssertEqual(detail.all.last?.text, "Created MAC-412 \u{00B7} Sidebar groups jump on reorder")
+        XCTAssertEqual(detail.rawInput, "{\n  \"team\": \"MAC\",\n  \"title\": \"Sidebar groups jump on reorder\"\n}")
+    }
+
+    func testTheOpenedSubagentShowsItsAnswerAndItsTimeInTheFooter() {
+        let detail = ToolDetail(ToolCallBoards.openedOthers[2])
+        XCTAssertEqual(lines(detail), [
+            "All six panes match screens 37\u{2013}41 except Folders: its empty state is missing. I listed the three strings it needs."
+        ])
+        XCTAssertEqual(detail.time, "1m 12s")
+        XCTAssertEqual(ToolLine(ToolCallBoards.openedOthers[2]).cost, "14 calls")
+    }
+
+    func testTheOpenedPlanHasNoBodyAndItsRawInput() {
+        let detail = ToolDetail(ToolCallBoards.openedOthers[3])
+        XCTAssertTrue(detail.all.isEmpty)
+        XCTAssertNotNil(detail.rawInput)
+    }
+
+    func testTheOpenedFailureShowsItsCommandItsErrorAndItsExit() {
+        let tool = ToolCallBoards.openedOthers[4]
+        let detail = ToolDetail(tool)
+        XCTAssertEqual(ToolLine(tool).state, .failed)
+        XCTAssertEqual(detail.all.map(\.kind), [.command, .plain, .plain, .plain])
+        XCTAssertEqual(lines(detail)[1], "FAIL  src/sidebar.test.ts")
+        XCTAssertEqual(detail.footer, "exit 1")
+    }
+
+    func testTheFiveHundredAndThirtyEightLineDiffStopsAtFortyAndKeepsTheRest() {
+        let detail = ToolDetail(ToolCallBoards.largeDiff)
+        XCTAssertEqual(detail.all.count, 538)
+        XCTAssertEqual(detail.all.filter { $0.kind == .added }.count, 412)
+        XCTAssertEqual(detail.all.filter { $0.kind == .removed }.count, 126)
+        XCTAssertEqual(detail.body.count, 40)
+        XCTAssertEqual(detail.showMore, "Show 498 more lines")
+        XCTAssertEqual(detail.all[0].text, "        List(sessions) { row in")
+        XCTAssertEqual(detail.all.first { $0.number != nil }?.number, 41)
+    }
+
+    func testTheSettledConversationOpensTheBoardsEditAndFailure() {
+        let calls = ToolCallBoards.settled.compactMap { item -> ToolItem? in
+            if case .tool(let tool) = item.content { return tool }
+            return nil
+        }
+        let edit = calls.first { $0.toolUseID == "n-16" }!
+        XCTAssertEqual(ToolDetail(edit).all.map(\.number), [41, nil, 42, 43, 44, nil, 45, 46])
+        let failure = ToolDetail(calls.first { $0.toolUseID == "n-17" }!)
+        XCTAssertEqual(failure.footer, "exit 1")
+        XCTAssertEqual(failure.all.count, 3)
+    }
 }
