@@ -128,19 +128,26 @@ jobs:
           echo "$tag is $sha"
 
       # The release's page is docs/releases/<tag>.md (RELEASING.md, step 2),
-      # published as the release's body. One still holding the previous
-      # release's closing link would describe the wrong release.
+      # published as the release's body. Its last line is the one link a copied
+      # or half-written page gets wrong, so it is compared whole: this
+      # repository's compare link from an older version to this tag.
       - name: Refuse a release with no page of its own
         env:
           TAG: ${{ steps.pin.outputs.tag }}
         run: |
+          # shellcheck source=/dev/null
+          . "$GITHUB_WORKSPACE/.github/workflows/version-order.sh"
           page="docs/releases/$TAG.md"
           if [ ! -f "$page" ]; then
             echo "::error::$page does not exist; write the release's page (RELEASING.md, step 2)"
             exit 1
           fi
-          if ! grep -q "^\*\*Full Changelog\*\*: .*\.\.\.$TAG\$" "$page"; then
-            echo "::error::$page does not end in the Full Changelog link to $TAG"
+          prefix="**Full Changelog**: https://github.com/$GITHUB_REPOSITORY/compare/v"
+          last="$(tail -n 1 "$page")"
+          previous="${last#"$prefix"}"
+          previous="${previous%"...$TAG"}"
+          if [ "$last" != "$prefix$previous...$TAG" ] || ! version_strictly_newer "${TAG#v}" "$previous"; then
+            echo "::error::$page does not end in the Full Changelog link from an older version to $TAG"
             exit 1
           fi
 
