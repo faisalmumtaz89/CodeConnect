@@ -656,14 +656,6 @@ struct RunRow: View {
         }
     }
 
-    private var counts: String? {
-        let parts = [
-            run.failed > 0 ? "\(run.failed) failed" : nil,
-            run.interrupted > 0 ? "\(run.interrupted) interrupted" : nil,
-        ].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: ", ")
-    }
-
     private var latest: String? {
         guard run.isLive, let last = run.tools.last else { return nil }
         return [last.name, last.argument].compactMap { $0 }.joined(separator: " ").oneLine
@@ -672,7 +664,7 @@ struct RunRow: View {
     /// The run's words, then its counts in their own quieter type.
     private var sentence: Text {
         let words = Text(run.words).foregroundStyle(run.isLive ? CC.text.primary : CC.text.secondary)
-        guard let counts else { return words }
+        guard let counts = run.failedWords else { return words }
         let tail = Text(" · \(counts)").font(.system(CC.type.monoSmall.relativeTo, design: CC.type.monoSmall.design)).foregroundStyle(CC.text.tertiary)
         return words + tail
     }
@@ -715,7 +707,7 @@ struct RunRow: View {
         .buttonStyle(CCToolRowStyle())
         .onAppear { pulse() }
         .onChange(of: run.isLive) { _, _ in pulse() }
-        .accessibilityLabel([run.words, counts].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([run.words, run.failedWords].compactMap { $0 }.joined(separator: ", "))
         .accessibilityValue(run.isOpen ? "open" : "closed")
         .accessibilityHint("Double tap to \(run.isOpen ? "hide" : "show") the \(run.tools.count) calls")
         .accessibilityIdentifier("session.run.\(run.place)")

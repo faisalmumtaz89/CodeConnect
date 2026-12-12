@@ -54,7 +54,7 @@ final class PhoneFoldTests: XCTestCase {
         let one = try call(0, "Read") + call(1, "Bash", interrupted: true) + call(2, "Edit")
         let rows = rows(one)
         XCTAssertEqual(runs(rows).map(\.words), ["Read 1 file, ran 1 command, and edited 1 file"])
-        XCTAssertEqual(runs(rows).map(\.interrupted), [1])
+        XCTAssertEqual(runs(rows).map(\.failedWords), [nil], "an interrupted call is no failure")
         let split = one + [try event(7, "user_message", #"{"text":"next"}"#)] + (try reads(4, 2))
         XCTAssertEqual(runs(self.rows(split)).count, 2, "the person's message ends the turn")
     }

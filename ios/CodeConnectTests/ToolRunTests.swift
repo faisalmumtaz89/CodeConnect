@@ -179,7 +179,7 @@ final class ToolRunTests: XCTestCase {
         guard let run = run(rows[1]) else { return XCTFail("a run") }
         XCTAssertEqual(run.memberPlaces, ["tool.a", "tool.b", "tool.c"])
         XCTAssertEqual(run.date, t0.addingTimeInterval(3))
-        XCTAssertEqual(run.words, "Read 2 files and searched 1 time")
+        XCTAssertEqual(run.words, "Read 2 files and searched once")
         XCTAssertFalse(run.isOpen)
     }
 
@@ -205,7 +205,7 @@ final class ToolRunTests: XCTestCase {
         XCTAssertEqual(run.tools.count, 6)
         XCTAssertEqual(run.words, "Read 2 files, ran 2 commands, edited 1 file, and used 1 tool")
         XCTAssertEqual(run.failed, 2, "a denied call counts as failed")
-        XCTAssertEqual(run.interrupted, 1)
+        XCTAssertEqual(run.failedWords, "2 failed", "an interrupted call is no failure")
         XCTAssertFalse(run.succeeded)
     }
 
@@ -274,6 +274,7 @@ final class ToolRunTests: XCTestCase {
         }
         XCTAssertEqual(words([.read, .read, .read]), "Read 3 files", "calls counted, the same file or not")
         XCTAssertEqual(words([.search, .search]), "Searched 2 times")
+        XCTAssertEqual(words([.search]), "Searched once")
         XCTAssertEqual(words([.list, .read]), "Listed 1 directory and read 1 file")
         XCTAssertEqual(words([.command, .read, .command, .edit]), "Ran 2 commands, read 1 file, and edited 1 file")
         XCTAssertEqual(words([.web, .mcp, .agent]), "Searched the web 1 time, used 1 integration, and ran 1 agent")

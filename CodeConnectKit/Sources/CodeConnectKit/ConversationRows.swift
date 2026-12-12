@@ -12,7 +12,9 @@ import Foundation
 /// own row, with the words that row has always had.
 ///
 /// A run's row is placed by its first call (`fold.<place>`); open, it is followed by each call's own row at the
-/// call's own place, so a reader's place in an open run is kept by the call they are reading.
+/// call's own place, so a reader's place in an open run is kept by the call they are reading. A caller that names a
+/// window (`latest`) has an open run list only its last calls until the reader asks for all; the run's row says how many
+/// it holds back (`ToolRun.hidden`).
 public enum ConversationRows {
     public enum Row: Equatable, Sendable {
         /// An item drawn as itself, at its place.
@@ -39,10 +41,23 @@ public enum ConversationRows {
         /// The run is the last row of a turn still running: its words are in the present tense. An agent's words, or
         /// any other row, after it settle it.
         public let isLive: Bool
+        /// Calls an open run holds back from its rows, to the window.
+        public let hidden: Int
+        /// The reader asked for every call of an open run longer than its window.
+        public let isShowingAll: Bool
         public var words: String { SessionWords.run(tools, live: isLive) }
+        /// All its calls, those not drawn among them.
+        public var calls: Int { tools.count }
         /// Calls that failed, a denied one among them (it never ran).
         public var failed: Int { tools.filter { $0.status == .failed || $0.status == .denied }.count }
-        public var interrupted: Int { tools.filter { $0.status == .interrupted }.count }
+        /// "1 failed", "2 failed": drawn after the words, apart from them; nil when none failed.
+        public var failedWords: String? { failed > 0 ? "\(failed) failed" : nil }
+        /// The row that lists every call ("Show all 19 calls") or goes back to the latest ("Show fewer"); nil when
+        /// the run is closed or has no more calls than its window.
+        public var windowWords: String? {
+            if hidden > 0 { return SessionWords.showAllCalls(calls) }
+            return isShowingAll ? SessionWords.showFewerCalls : nil
+        }
         /// Every call finished well. One with no result (`.unresolved`) or still running did not.
         public var succeeded: Bool { tools.allSatisfy { $0.status == .succeeded } }
     }
@@ -70,10 +85,12 @@ public enum ConversationRows {
     }
 
     /// The rows to draw. `places`: the items' places (`TimelineItem.places`); `open`: the runs' places the reader
-    /// opened; `turnRunning`: the session's turn is still running, so a run that is the last item is live.
+    /// opened; `turnRunning`: the session's turn is still running, so a run that is the last item is live. `latest`:
+    /// how many of its last calls an open run lists, or nil for every call; `showAll`: the open runs that list every
+    /// call anyway.
     public static func folded(
         _ items: [TimelineItem], places: [String], breaks: Set<Int> = [], open: Set<String> = [],
-        turnRunning: Bool = false
+        turnRunning: Bool = false, latest: Int? = nil, showAll: Set<String> = []
     ) -> [Row] {
         var rows: [Row] = []
         var index = 0
@@ -88,10 +105,14 @@ public enum ConversationRows {
                     return nil
                 }
                 let isOpen = open.contains(place)
+                let beyond = isOpen ? max(0, tools.count - (latest ?? tools.count)) : 0
+                let isShowingAll = beyond > 0 && showAll.contains(place)
+                let hidden = isShowingAll ? 0 : beyond
                 rows.append(.run(ToolRun(
                     place: place, memberPlaces: memberPlaces, tools: tools, date: items[run.upperBound - 1].date,
-                    isOpen: isOpen, isLive: turnRunning && run.upperBound == items.count)))
-                if isOpen { rows += run.map { .item(items[$0], place: places[$0]) } }
+                    isOpen: isOpen, isLive: turnRunning && run.upperBound == items.count, hidden: hidden,
+                    isShowingAll: isShowingAll)))
+                if isOpen { rows += run.dropFirst(hidden).map { .item(items[$0], place: places[$0]) } }
                 index = run.upperBound
             } else {
                 rows.append(.item(items[index], place: places[index]))
@@ -106,6 +127,8 @@ public enum ConversationRows {
     public struct Folding: Sendable {
         public private(set) var runOf: [String: String] = [:]
         public private(set) var open: Set<String> = []
+        /// The open runs that list every call, not only their latest.
+        public private(set) var showAll: Set<String> = []
 
         public init() {}
 
@@ -126,32 +149,45 @@ public enum ConversationRows {
         ///
         /// A run is open when the reader opened it; when it took in a run that was open; and when it took in a call
         /// whose own row the reader had open while it stood alone, so what they were reading stays on screen.
-        /// `turnRunning`: the session's turn is still running (`ToolRun.isLive`).
+        /// `turnRunning`: the session's turn is still running (`ToolRun.isLive`). `latest`: how many of its last calls
+        /// an open run lists (nil: every call). A run lists every call when the reader asked for them, when it took in
+        /// a run that did, and when a call the window would hide is one whose own row the reader has open; closing it
+        /// takes the window back.
         public mutating func fold(
             _ items: [TimelineItem], places: [String], gapAfter: Int? = nil, hidden: Set<String> = [],
-            turnRunning: Bool = false, breaksAfter: Set<Int> = [], callOpen: (String) -> Bool = { _ in false }
+            turnRunning: Bool = false, breaksAfter: Set<Int> = [], latest: Int? = nil,
+            callOpen: (String) -> Bool = { _ in false }
         ) -> Folded {
             let breaks = breaksAfter.union(gapAfter.map { [$0] } ?? [])
             var renamed: [String: String] = [:], nextRunOf: [String: String] = [:], nextOpen: Set<String> = []
+            var nextShowAll: Set<String> = []
             for run in ConversationRows.runs(items, breaks: breaks) {
                 let members = Array(places[run])
                 let place = ConversationRows.place(ofRunFrom: members[0])
                 var isOpen = open.contains(place)
+                var listsAll = showAll.contains(place)
                 for was in Set(members.compactMap { runOf[$0] }) where was != place {
                     renamed[was] = place
                     if open.contains(was) { isOpen = true }
+                    if showAll.contains(was) { listsAll = true }
                 }
                 for member in members {
                     nextRunOf[member] = place
                     renamed[member] = place
                     if runOf[member] == nil, callOpen(member) { isOpen = true }
                 }
-                if isOpen { nextOpen.insert(place) }
+                if isOpen {
+                    nextOpen.insert(place)
+                    let hiddenCalls = members.dropLast(latest ?? members.count)
+                    if listsAll || hiddenCalls.contains(where: callOpen) { nextShowAll.insert(place) }
+                }
             }
             runOf = nextRunOf
             open = nextOpen
+            showAll = nextShowAll
             let rows = ConversationRows.folded(
-                items, places: places, breaks: breaks, open: nextOpen, turnRunning: turnRunning
+                items, places: places, breaks: breaks, open: nextOpen, turnRunning: turnRunning, latest: latest,
+                showAll: nextShowAll
             ).filter {
                 if case .item(let item, _) = $0 { return !hidden.contains(item.id) }
                 return true
@@ -167,6 +203,11 @@ public enum ConversationRows {
         /// The reader opened or closed the run at `place`.
         public mutating func toggle(_ place: String) {
             if open.remove(place) == nil { open.insert(place) }
+        }
+
+        /// The reader asked an open run at `place` for every call, or for its latest again.
+        public mutating func toggleAll(_ place: String) {
+            if showAll.remove(place) == nil { showAll.insert(place) }
         }
 
         /// Whether `new` is `old` with earlier items in front: a page of history landed, whatever it folded. A window

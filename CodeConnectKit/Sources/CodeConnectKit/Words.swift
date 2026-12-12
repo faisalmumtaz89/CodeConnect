@@ -210,10 +210,14 @@ public enum SessionWords {
     }
     /// What VoiceOver says of that line, once: the ticking digits are not read.
     public static let workingSpoken = "Working"
+    /// The row above an opened run's latest calls that lists all of them, and, once all are listed, the same row that
+    /// goes back to the latest (`ConversationRows.ToolRun.windowWords`).
+    public static func showAllCalls(_ count: Int) -> String { "Show all \(count) calls" }
+    public static let showFewerCalls = "Show fewer"
     /// A folded run of calls (`ConversationRows`) in Orca's words: one clause per kind of call, in the order the kinds
     /// were first used, counted by calls; past tense once settled, present while live, in the same shape so the row
     /// changes in place. "Read 3 files", "Read 3 files and ran 2 commands", "Reading 3 files, running 2 commands, and
-    /// editing 1 file".
+    /// editing 1 file". One search reads "searched once", more "searched 2 times".
     public static func run(_ tools: [ToolItem], live: Bool) -> String {
         var order: [ToolItem.Category] = []
         var counts: [ToolItem.Category: Int] = [:]
@@ -238,7 +242,8 @@ public enum SessionWords {
         }
         switch category {
         case .read: return counted(("Reading", "Read"), "file", "files")
-        case .search: return counted(("Searching", "Searched"), "time", "times")
+        case .search:
+            return n == 1 ? "\(live ? "Searching" : "Searched") once" : counted(("Searching", "Searched"), "time", "times")
         case .list: return counted(("Listing", "Listed"), "directory", "directories")
         case .command: return counted(("Running", "Ran"), "command", "commands")
         case .edit: return counted(("Editing", "Edited"), "file", "files")
