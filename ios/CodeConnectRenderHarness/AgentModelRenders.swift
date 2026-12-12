@@ -289,10 +289,10 @@ extension RenderCatalog {
             try switchTo(app, driver, "full-access", confirming: true)
             try expectPermissionRow(app, "Full Access")
         },
-        RenderScenario(name: "perms-12-opencode-switch-mid-turn-back", purpose: "an OpenCode run in Full Access, in the middle of a turn, switched back to build: ccd answers `now` (the host stops answering at once) and the Permission row reads build", arguments: permsArguments(session: "fx-4", fullAccess: true, answer: "now")) {
+        RenderScenario(name: "perms-12-opencode-switch-mid-turn-back", purpose: "an OpenCode run in Full Access, in the middle of a turn, switched back to Build: ccd answers `now` (the host stops answering at once) and the Permission row reads Build", arguments: permsArguments(session: "fx-4", fullAccess: true, answer: "now")) {
             app, driver in
             try switchTo(app, driver, "build", confirming: false)
-            try expectPermissionRow(app, "build")
+            try expectPermissionRow(app, "Build")
         },
         RenderScenario(name: "perms-13-opencode-model-mid-turn", purpose: "an OpenCode run in the middle of a turn given another model: ccd answers `next_turn` and the note says the model changes no later than the next message", arguments: permsArguments(session: "fx-4", answer: "next_turn")) {
             app, driver in
