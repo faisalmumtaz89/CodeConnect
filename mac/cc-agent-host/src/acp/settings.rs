@@ -333,10 +333,11 @@ pub(super) async fn run_acp_settings(
                     while turn_runs(&state_rc) {
                         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     }
-                    if apply_mode(&state_rc, spec, &sid, &mode).await.is_err()
-                        && holds_full_access(&state_rc)
-                    {
-                        let _ = switched_to(&state_rc, &mode);
+                    if let Err(refusal) = apply_mode(&state_rc, spec, &sid, &mode).await {
+                        eprintln!("the agent refused the mode {mode} at the turn's end: {refusal}");
+                        if holds_full_access(&state_rc) {
+                            let _ = switched_to(&state_rc, &mode);
+                        }
                     }
                     continue;
                 }
