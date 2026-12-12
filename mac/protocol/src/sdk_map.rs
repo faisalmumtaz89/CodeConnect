@@ -24,7 +24,7 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::event::{notice, sdk_event_id, EventKind, PendingEvent, SessionKey, Source};
+use crate::event::{bounded, notice, sdk_event_id, EventKind, PendingEvent, SessionKey, Source};
 
 /// What an SDK message tells the run without being a row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,9 +201,17 @@ pub fn map(session: &SessionKey, turn: Option<&str>, message: &Value) -> Mapped 
                 None
             };
             if let (Some(kind), Some(content)) = (kind, content) {
-                mapped
-                    .events
-                    .push(event(kind, 0, json!({"message": {"content": content}})));
+                let mut payload = json!({"message": {"content": content}});
+                if kind == EventKind::ToolResult {
+                    if let Some(details) = message
+                        .get("tool_use_result")
+                        .and_then(result_details)
+                        .and_then(bounded)
+                    {
+                        payload["result_details"] = details;
+                    }
+                }
+                mapped.events.push(event(kind, 0, payload));
             }
         }
         (Some("result"), _) => {
@@ -255,6 +263,41 @@ pub fn map(session: &SessionKey, turn: Option<&str>, message: &Value) -> Mapped 
         _ => {}
     }
     mapped
+}
+
+/// What the boards draw of a tool result's `tool_use_result`, as `result_details`: an Edit's or Write's
+/// `structuredPatch` (the hunks with their new line numbers) and a Write's `type` (`create` or `update`), the
+/// lines a Read gave (`file`'s `numLines`, `startLine` and `totalLines`), and a subagent's `totalToolUseCount` and
+/// `totalDurationMs`. A file's text, a command's output and an earlier version of a file are never kept: the
+/// result's own text holds what the agent was shown. `None` when the result has none of these. The caller keeps them
+/// only within [`crate::event::ENRICHMENT_MAX_BYTES`].
+fn result_details(result: &Value) -> Option<Value> {
+    let mut details = Map::new();
+    if let Some(kind) = result
+        .get("type")
+        .filter(|kind| matches!(kind.as_str(), Some("create" | "update")))
+    {
+        details.insert("type".into(), kind.clone());
+    }
+    if let Some(hunks) = result.get("structuredPatch").and_then(Value::as_array) {
+        let hunks = hunks.iter().map(|hunk| {
+            pick(
+                hunk,
+                &["oldStart", "oldLines", "newStart", "newLines", "lines"],
+            )
+        });
+        details.insert("structuredPatch".into(), hunks.collect());
+    }
+    if let Some(file) = result.get("file") {
+        let lines = pick(file, &["numLines", "startLine", "totalLines"]);
+        if lines.as_object().is_some_and(|lines| !lines.is_empty()) {
+            details.insert("file".into(), lines);
+        }
+    }
+    if let Value::Object(counts) = pick(result, &["totalToolUseCount", "totalDurationMs"]) {
+        details.extend(counts);
+    }
+    (!details.is_empty()).then_some(Value::Object(details))
 }
 
 /// How a `result` that failed says so ([`EventKind::TurnComplete`]'s `failed`): its HTTP status, when claude gave
@@ -759,6 +802,142 @@ mod tests {
             start.payload,
             json!({"model": "claude-opus-5-5", "permissionMode": "default"})
         );
+    }
+
+    /// The `result_details` of the recorded session's tool result `uuid`.
+    fn details_of(uuid: &str) -> Option<Value> {
+        let message = messages()
+            .into_iter()
+            .find(|message| message["uuid"] == uuid)
+            .expect("the recorded message");
+        let mapped = map(&session(), None, &message);
+        assert_eq!(mapped.events.len(), 1);
+        assert_eq!(mapped.events[0].kind, EventKind::ToolResult);
+        mapped.events[0].payload.get("result_details").cloned()
+    }
+
+    /// **A tool result keeps the few details the boards draw of the SDK's `tool_use_result`:** a Write's
+    /// `create`, an Edit's patch with its new line numbers (`newStart` 3), the lines a Read gave and the count
+    /// and time of a subagent's calls. (Recorded lines 40, 49, 47 and 64 of the session.)
+    #[test]
+    fn a_tool_result_keeps_what_the_boards_draw_of_its_details() {
+        assert_eq!(
+            details_of("bb5ad04c-c33d-430c-a926-f7a6a66f5619"),
+            Some(json!({"type": "create", "structuredPatch": []}))
+        );
+        assert_eq!(
+            details_of("1dbbba65-599a-4c91-9a88-a9b65911e637"),
+            Some(json!({"structuredPatch": [{
+                "oldStart": 3, "oldLines": 4, "newStart": 3, "newLines": 4,
+                "lines": [
+                    " ", " ", " def average(values):",
+                    "-    return sum(values) / len(values) + 1",
+                    "+    return sum(values) / len(values)"
+                ]
+            }]}))
+        );
+        assert_eq!(
+            details_of("2c1baf17-5e19-48d8-aa7b-257451af78f9"),
+            Some(json!({"file": {"numLines": 7, "startLine": 1, "totalLines": 7}}))
+        );
+        assert_eq!(
+            details_of("23273de3-ae70-4aa4-be99-206208474bfa"),
+            Some(json!({"totalToolUseCount": 1, "totalDurationMs": 14041}))
+        );
+    }
+
+    /// No file's text, no command output and no earlier version of a file reaches the details: the result's
+    /// own text already holds what the agent was shown, and an event is not the place for a second copy.
+    #[test]
+    fn a_tool_result_s_details_never_hold_a_file_or_its_output() {
+        let written = details_of("bb5ad04c-c33d-430c-a926-f7a6a66f5619").unwrap();
+        let read = details_of("2c1baf17-5e19-48d8-aa7b-257451af78f9").unwrap();
+        let edited = details_of("1dbbba65-599a-4c91-9a88-a9b65911e637").unwrap();
+        for (details, copy) in [
+            (&written, "Fix average() off-by-one"),
+            (&read, "return a + b"),
+            (&edited, "def add(a, b)"),
+        ] {
+            assert!(!details.to_string().contains(copy), "{details}");
+        }
+        for key in [
+            "content",
+            "originalFile",
+            "oldString",
+            "newString",
+            "filePath",
+        ] {
+            for details in [&written, &read, &edited] {
+                assert!(details.get(key).is_none(), "{key} in {details}");
+                assert!(details["file"].get(key).is_none(), "{key} in {details}");
+            }
+        }
+    }
+
+    /// A result with no `tool_use_result`, one that is only a string (a refusal), and one whose details are none
+    /// the boards draw (a command's output, a question's answers) carry no `result_details`.
+    #[test]
+    fn a_tool_result_without_details_to_draw_carries_none() {
+        let result = |tool_use_result: Option<Value>| {
+            let mut message = json!({"type": "user", "uuid": "u1", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}]}});
+            if let Some(details) = tool_use_result {
+                message["tool_use_result"] = details;
+            }
+            map(&session(), None, &message).events.remove(0).payload
+        };
+        for details in [
+            None,
+            Some(json!("Error: Keep notes.txt")),
+            Some(json!({"stdout": "hi", "stderr": "", "interrupted": false})),
+            Some(json!({"type": "text", "file": {"content": "only the text"}})),
+        ] {
+            assert_eq!(
+                result(details.clone()).get("result_details"),
+                None,
+                "{details:?}"
+            );
+        }
+    }
+
+    /// A tool result of the Edit `patch` (hunk lines), as the SDK gives it.
+    fn edited(patch: &[String]) -> Value {
+        json!({"type": "user", "uuid": "u1", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "content": "updated"}]},
+            "tool_use_result": {"structuredPatch": [{"oldStart": 1, "oldLines": 0, "newStart": 1,
+                "newLines": patch.len(), "lines": patch}]}})
+    }
+
+    /// **The details are bounded, and a result over the bound keeps its text and carries no details.** An edit as
+    /// recorded (201 bytes) and a hundred-line one are kept; a 538-line patch of ordinary lines (about 24 KB) is
+    /// not, and neither is one that only grows past the bound once its quotes, newlines and backslashes are escaped
+    /// (a patch is measured as it is serialized, not as its text reads).
+    #[test]
+    fn a_patch_past_the_budget_is_dropped_and_the_result_stays() {
+        let lines = |count: usize, line: &str| -> Vec<String> {
+            (0..count).map(|n| format!("+{line} {n}")).collect()
+        };
+        let long = "    let total = items.iter().map(|item| item.price).sum::<u32>();";
+        let kept = |patch: &[String]| {
+            let payload = map(&session(), None, &edited(patch))
+                .events
+                .remove(0)
+                .payload;
+            assert_eq!(payload["message"]["content"][0]["content"], "updated");
+            payload.get("result_details").cloned()
+        };
+        assert!(kept(&lines(100, long)).is_some());
+        let recorded = details_of("1dbbba65-599a-4c91-9a88-a9b65911e637").unwrap();
+        assert!(recorded.to_string().len() < crate::event::ENRICHMENT_MAX_BYTES / 40);
+
+        assert_eq!(kept(&lines(538, long)), None);
+        // 9,000 bytes as read, 18,000 once escaped: under the bound as read, over as serialized.
+        let raw = ["\"\\\n"; 3_000].concat();
+        let patch = vec![format!("+{raw}")];
+        assert!(patch[0].len() < crate::event::ENRICHMENT_MAX_BYTES);
+        assert_eq!(kept(&patch), None);
+        // Under the bound as serialized, a line of the same text is kept.
+        assert!(kept(&[format!("+{}", &raw[..4_000])]).is_some());
     }
 
     /// What has no row files nothing: a subagent's own message, the compaction

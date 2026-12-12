@@ -1407,7 +1407,8 @@ impl Daemon {
     /// nothing. The replacement keeps the `tool_use_id` it named, at its top or
     /// in its tool_result block, so the result still answers its call, and how
     /// the call ended (the block's `is_error`; an agy or Codex result's `tool`,
-    /// `status`, `exit_code` and `interrupted`), so a failure still reads as one.
+    /// `status`, `exit_code` and `interrupted`), so a failure still reads as one. A result's enrichment
+    /// ([`protocol::event::RESULT_ENRICHMENT`]) is dropped first: a result that fits without it is kept whole.
     fn truncate_payload(&self, pending: &mut PendingEvent) {
         let encoded = pending.payload.to_string();
         // Measured before the cut, not after: the whole point of recording it is
@@ -1424,6 +1425,18 @@ impl Daemon {
                     pending.payload = prompt;
                     return;
                 }
+            }
+        }
+        // A result's enrichment goes before the result does: what the agent printed, and how its call ended, are
+        // worth more than the patch or the old text an app draws from them.
+        if pending.kind == EventKind::ToolResult {
+            if let Some(payload) = pending.payload.as_object_mut() {
+                for key in protocol::event::RESULT_ENRICHMENT {
+                    payload.remove(key);
+                }
+            }
+            if pending.payload.to_string().len() <= self.config.max_payload_bytes {
+                return;
             }
         }
         // What a result says of its call is kept: a hook's, an agy call's or a Codex command's names its call and how
@@ -20620,6 +20633,62 @@ mod tests {
                 assert_eq!(&result.payload[key], value, "{key}");
             }
         }
+    }
+
+    /// **Enrichment never costs the result it came with.** A hosted Claude result and an ACP command's whose
+    /// details, or diffs, push the event past the limit lose those, and only those: the result's text, its status and
+    /// its exit code stay, and the event is not replaced by the preview. A result that is itself past the limit is.
+    #[tokio::test]
+    async fn a_result_s_enrichment_is_dropped_before_the_result_is() {
+        let (store, _db) = shared_store_on_disk();
+        let daemon = daemon_on(Arc::clone(&store), Config::default());
+        let limit = daemon.config.max_payload_bytes;
+        let session = SessionKey::new(TEST_UID, "cc-1");
+        let enrichment = serde_json::json!({"type": "update", "structuredPatch": [
+            {"oldStart": 1, "oldLines": 0, "newStart": 1, "newLines": 1, "lines": ["+x".repeat(8 * 1024)]}]});
+        // The text takes the event to within 4 KiB of the limit; the enrichment takes it over.
+        let text = "y".repeat(limit - 4 * 1024 - 400);
+        let hosted = |text: &str| {
+            PendingEvent::new(
+                &session,
+                EventKind::ToolResult,
+                serde_json::json!({"message": {"content": [{"type": "tool_result",
+                    "tool_use_id": "toolu_1", "content": text}]}, "result_details": enrichment}),
+                Source::Sdk,
+            )
+        };
+        let acp = |text: &str| {
+            PendingEvent::new(
+                &session,
+                EventKind::ToolResult,
+                serde_json::json!({"tool_use_id": "call_1", "tool": "execute", "status": "failed",
+                    "exit_code": 2, "aggregated_output": text,
+                    "diffs": [{"path": "a.rs", "old_text": null, "new_text": "z".repeat(8 * 1024)}]}),
+                Source::Acp,
+            )
+        };
+        for (mut result, enriched) in [(hosted(&text), "result_details"), (acp(&text), "diffs")] {
+            assert!(
+                result.payload.to_string().len() > limit,
+                "{enriched}: premise"
+            );
+            daemon.truncate_payload(&mut result);
+            assert!(result.payload.get(enriched).is_none(), "{enriched}");
+            assert!(
+                result.payload.get("_codeconnect_truncated").is_none(),
+                "{enriched}"
+            );
+            assert!(result.payload.to_string().len() <= limit, "{enriched}");
+            let kept = result.payload.to_string();
+            assert!(kept.contains(&text), "{enriched}: the text is whole");
+            assert!(enriched == "result_details" || kept.contains("\"exit_code\":2"));
+        }
+        // A result that does not fit without its enrichment is replaced, as it always was.
+        let mut whole = hosted(&"y".repeat(limit));
+        daemon.truncate_payload(&mut whole);
+        assert_eq!(whole.payload["_codeconnect_truncated"], true);
+        assert_eq!(whole.payload["tool_use_id"], "toolu_1");
+        assert!(whole.payload.get("result_details").is_none());
     }
 
     /// **A worst-case card survives the daemon's own truncation, intact.**

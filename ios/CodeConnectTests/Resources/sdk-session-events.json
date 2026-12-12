@@ -754,6 +754,10 @@
             "type": "tool_result"
           }
         ]
+      },
+      "result_details": {
+        "structuredPatch": [],
+        "type": "create"
       }
     },
     "seq": 31,
@@ -928,6 +932,13 @@
             "type": "tool_result"
           }
         ]
+      },
+      "result_details": {
+        "file": {
+          "numLines": 7,
+          "startLine": 1,
+          "totalLines": 7
+        }
       }
     },
     "seq": 38,
@@ -980,6 +991,23 @@
             "content": "The file /tmp/cc-sdk-rig/qa/capture/repo/calc.py has been updated successfully. (file state is current in your context — no need to Read it back)",
             "tool_use_id": "toolu_01E7Cp9gMUyYgDoxvnxVW9m3",
             "type": "tool_result"
+          }
+        ]
+      },
+      "result_details": {
+        "structuredPatch": [
+          {
+            "lines": [
+              " ",
+              " ",
+              " def average(values):",
+              "-    return sum(values) / len(values) + 1",
+              "+    return sum(values) / len(values)"
+            ],
+            "newLines": 4,
+            "newStart": 3,
+            "oldLines": 4,
+            "oldStart": 3
           }
         ]
       }
@@ -1230,6 +1258,10 @@
             "type": "tool_result"
           }
         ]
+      },
+      "result_details": {
+        "totalDurationMs": 14041,
+        "totalToolUseCount": 1
       }
     },
     "seq": 50,

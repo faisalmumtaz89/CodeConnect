@@ -102,6 +102,24 @@ pub fn sdk_event_id(message_uuid: &str, kind: &EventKind, block: usize) -> Strin
 
 /// The `notification_type` values of the [`EventKind::Notification`] events the
 /// engine files itself, beside the ones Claude's own notifications carry.
+/// The payload keys of what a [`EventKind::ToolResult`] carries beyond its result, for an app to draw more of the
+/// call: a Claude Code result's `result_details` (an Edit's patch with its new line numbers, a Read's lines, a
+/// subagent's calls and time) and an ACP result's `diffs` (each file's old and new text). The result itself (its
+/// text, its status and its exit code) never depends on them: past [`ENRICHMENT_MAX_BYTES`] a result carries none,
+/// and the daemon drops them before it would replace an event over its size limit.
+pub const RESULT_ENRICHMENT: [&str; 2] = ["result_details", "diffs"];
+
+/// The most bytes a result's enrichment takes serialized. An Edit as Claude Code recorded it takes 201; 16 KiB
+/// holds a patch of about 350 ordinary lines, and a 538-line patch (about 24 KB) is left to the old and new text
+/// the call's own input carries.
+pub const ENRICHMENT_MAX_BYTES: usize = 16 * 1024;
+
+/// `enrichment` if it serializes within [`ENRICHMENT_MAX_BYTES`], else none: the bytes an event takes are the
+/// escaped ones, which a quote, a newline or a backslash doubles.
+pub fn bounded(enrichment: serde_json::Value) -> Option<serde_json::Value> {
+    (enrichment.to_string().len() <= ENRICHMENT_MAX_BYTES).then_some(enrichment)
+}
+
 /// The payload key of a [`EventKind::SessionEnd`] that is a switch of account.
 pub const SWITCHED_TO: &str = "switched_to";
 

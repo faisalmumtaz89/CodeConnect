@@ -1603,6 +1603,15 @@ to probe credentials.
   claude's `terminal_reason`: `aborted_streaming` or `aborted_tools` for a turn a Stop
   ended, `completed` for one that ran to its end.
   `SessionEnd` now means only what it says: the run ended.
+* **`EventKind::ToolResult`** of a Claude Code run carries `result_details` when the SDK's
+  `tool_use_result` holds what the apps draw of a call: an Edit's or Write's `structuredPatch`
+  (`[{oldStart, oldLines, newStart, newLines, lines}]`, the hunks with their new line numbers), a
+  Write's `type` (`create` or `update`), a Read's `file` (`{numLines, startLine, totalLines}`), and a
+  subagent's `totalToolUseCount` and `totalDurationMs`. A file's text, a command's output and an earlier
+  version of a file are never kept. The details are enrichment, never the result: past 16 KiB serialized
+  (`protocol::event::ENRICHMENT_MAX_BYTES`; a recorded Edit takes 201 bytes, a 538-line patch about 24 KB)
+  a result carries none, and an event that is over the size limit loses them before it loses anything else.
+  A daemon without this sends none, and an app draws the call without them.
 * **`risk_class`** rides on every `approval_request` card as
   `risk{class, matched_pattern}`. `high` for destructive shell patterns, `low`
   for pure read tools, `medium` for everything else — including anything
