@@ -270,8 +270,8 @@ struct HostedSettingsButton: View {
         let widest: CGFloat =
             switch which {
             case .model: ModelPickerMetrics.width
-            case .mode: 220
-            case .more: 180
+            case .mode: Theme.size(220)
+            case .more: Theme.size(180)
             }
         return PanelPlace.place(widest: widest, leading: leading[which] ?? 0, box: box)
     }
