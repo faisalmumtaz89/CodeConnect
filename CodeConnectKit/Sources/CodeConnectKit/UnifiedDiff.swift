@@ -211,6 +211,7 @@ public struct UnifiedDiff: Sendable, Hashable {
         var trailing: [String] = []
 
         var current: FileDiff?
+        var gitHeader = ""
         var hunk: Hunk?
         var lineID = 0
         var oldNumber = 0
@@ -258,6 +259,7 @@ public struct UnifiedDiff: Sendable, Hashable {
 
             if raw.hasPrefix("diff --git ") {
                 closeFile()
+                gitHeader = raw
                 let paths = gitHeaderPaths(raw)
                 current = FileDiff(
                     id: paths.new ?? paths.old ?? raw, oldPath: paths.old, newPath: paths.new,
@@ -312,7 +314,7 @@ public struct UnifiedDiff: Sendable, Hashable {
                 continue
             }
 
-            applyFileHeader(raw, to: &current)
+            applyFileHeader(raw, gitHeader: gitHeader, to: &current)
         }
 
         closeFile()
@@ -321,7 +323,7 @@ public struct UnifiedDiff: Sendable, Hashable {
 
     // MARK: Header handling
 
-    private static func applyFileHeader(_ raw: String, to file: inout FileDiff?) {
+    private static func applyFileHeader(_ raw: String, gitHeader: String, to file: inout FileDiff?) {
         guard var current = file else { return }
         defer { file = current }
 
@@ -343,8 +345,21 @@ public struct UnifiedDiff: Sendable, Hashable {
             current.status = .deleted
             return
         }
-        if raw.hasPrefix("rename from ") || raw.hasPrefix("rename to ") {
-            current.status = .renamed
+        if raw.hasPrefix("rename ") || raw.hasPrefix("copy ") {
+            let kind = raw.hasPrefix("rename ") ? "rename" : "copy"
+            let from = "\(kind) from "
+            let to = "\(kind) to "
+            if raw.utf8.starts(with: to.utf8), let previous = current.notes.last, previous.utf8.starts(with: from.utf8) {
+                let old = String(previous.unicodeScalars.dropFirst(from.count))
+                let prefix = "diff --git a/\(old) b/"
+                if gitHeader.utf8.starts(with: prefix.utf8) {
+                    let new = String(decoding: gitHeader.utf8.dropFirst(prefix.utf8.count), as: UTF8.self)
+                    current.oldPath = old
+                    current.newPath = new
+                    current.id = new
+                }
+            }
+            if kind == "rename" { current.status = .renamed }
             current.notes.append(raw)
             return
         }
@@ -366,19 +381,26 @@ public struct UnifiedDiff: Sendable, Hashable {
     /// `--- a/path` / `+++ b/path`; `/dev/null` means the file did not exist on
     /// that side.
     private static func strippedPath(_ value: String) -> String? {
-        var path = value
-        if let tab = path.firstIndex(of: "\t") { path = String(path[..<tab]) }
-        path = path.trimmingCharacters(in: .whitespaces)
-        if path == "/dev/null" { return nil }
-        if path.hasPrefix("a/") || path.hasPrefix("b/") { path = String(path.dropFirst(2)) }
-        return path.isEmpty ? nil : path
+        let path = value.utf8.prefix { $0 != UInt8(ascii: "\t") }
+        if path.elementsEqual("/dev/null".utf8) { return nil }
+        let name = path.starts(with: "a/".utf8) || path.starts(with: "b/".utf8) ? path.dropFirst(2) : path
+        return name.isEmpty ? nil : String(decoding: name, as: UTF8.self)
     }
 
-    /// Best-effort split of `diff --git a/x b/y`. Only used until the `---`/`+++`
-    /// lines arrive with the authoritative answer, so a path containing " b/" is
-    /// a cosmetic risk for one line rather than a correctness one.
+    /// An unchanged name appears twice, separated at the midpoint of the two prefixed paths. For a rename or copy,
+    /// the complete source name in the extended headers locates the destination even if its own line was cut short.
     private static func gitHeaderPaths(_ raw: String) -> (old: String?, new: String?) {
         let body = String(raw.dropFirst("diff --git ".count))
+        let bytes = body.utf8
+        let middle = bytes.count / 2
+        let left = bytes.prefix(middle)
+        let right = bytes.dropFirst(middle)
+        if left.starts(with: "a/".utf8), right.starts(with: " b/".utf8),
+            left.dropFirst(2).elementsEqual(right.dropFirst(3))
+        {
+            let path = String(decoding: left.dropFirst(2), as: UTF8.self)
+            return (path, path)
+        }
         guard let separator = body.range(of: " b/") else {
             return (strippedPath(body), strippedPath(body))
         }
