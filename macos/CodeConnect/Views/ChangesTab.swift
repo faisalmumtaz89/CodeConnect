@@ -139,6 +139,7 @@ struct ChangesPanel: View {
         .task(id: key) { reread() }
         .onChange(of: row.status == .running) { _, running in if !running { reread() } }
         .onChange(of: model.branchGeneration(for: key)) { _, _ in reread() }
+        .onChange(of: model.conflictGeneration(for: key)) { _, _ in model.loadConflicts(key: key) }
         .onChange(of: row.summary.diffStat) { _, _ in reread() }
         // The session that started this one merges its branch in a turn of its own, which moves this run's base.
         .onChange(of: main?.status == .running) { _, running in if !running { reread() } }
@@ -618,6 +619,7 @@ private struct ConflictBlocks: View {
                 active: path == selected, select: { active = path })
                 .padding(.top, path == ordered.first ? 0 : Theme.size(2))
         }
+        .id(model.conflictGeneration(for: key))
     }
 }
 
