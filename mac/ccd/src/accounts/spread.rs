@@ -203,7 +203,8 @@ impl Store {
     }
 
     /// The modes the newest hosted run of `agent` on this computer reported, as its start's outcome gave them
-    /// (`{value, label}`), which are none for an agent that lists no mode of its own; `None` when no run has reported yet.
+    /// (`{value, label}`), which are none for an agent that lists no mode of its own (the host leaves `modes` out of the stored
+    /// answer then); `None` when no run has started yet.
     pub(crate) fn observed_modes(
         &self,
         agent: &AgentKind,
@@ -211,9 +212,9 @@ impl Store {
         let modes: Option<String> = self
             .read()
             .query_row(
-                "SELECT json_extract(h.initialize,'$.modes')
+                "SELECT COALESCE(json_extract(h.initialize,'$.modes'),'[]')
             FROM run_hosts h JOIN all_sessions s USING(session_uid)
-            WHERE s.agent=?1 AND json_type(h.initialize,'$.modes')='array'
+            WHERE s.agent=?1 AND h.initialize IS NOT NULL
             ORDER BY s.updated_at DESC LIMIT 1",
                 [agent.as_str()],
                 |r| r.get(0),

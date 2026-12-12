@@ -9311,44 +9311,90 @@ esac"#;
         );
     }
 
-    /// **An ACP agent that lists no mode of its own (Oh My Pi, Grok Build) offers Ask and Full Access at a start once it has run
-    /// here**, as its run's menu does, and none before it has run.
+    /// The `run_hosts.initialize` row a start leaves, as the host's serializer writes it (`modes` is left out when empty).
+    fn stored_start(modes: Vec<serde_json::Value>) -> String {
+        serde_json::to_string(&protocol::host::InitializeAnswer {
+            commands: vec![],
+            models: vec![],
+            account: protocol::host::Account {
+                api_provider: None,
+                authenticated_email: None,
+            },
+            claude_code_version: None,
+            modes,
+        })
+        .unwrap()
+    }
+
+    /// Records a finished run of `agent` whose start left `initialize`.
+    fn record_run(rig: &Rig, agent: &AgentKind, uid: &str, initialize: &str) {
+        let conn = rig.daemon.store.write();
+        conn.execute(
+            "INSERT INTO codex_sessions(session_uid, session_id, cwd, lifecycle, created_at, updated_at, agent)
+             VALUES (?1, ?1, '/', 'live', '2026-12-02T00:00:00Z', '2026-12-02T00:00:00Z', ?2)",
+            (uid, agent.as_str()),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO run_hosts(session_uid, request_id, initialize) VALUES (?1, ?1, ?2)",
+            (uid, initialize),
+        )
+        .unwrap();
+    }
+
+    /// **An ACP agent that lists no mode of its own (Grok Build) offers Ask and Full Access at a start once it has run here**,
+    /// as its run's menu does, and none before it has run. The run is stored as the host stores it. One that lists modes
+    /// (Oh My Pi: default and plan) is offered those and Full Access.
     #[tokio::test]
     async fn an_acp_agent_that_lists_no_mode_offers_ask_and_full_access_once_it_has_run() {
         let rig = Rig::new("acp-start-modes-none", ANSWERING);
-        let agent = AgentKind::Acp(protocol::acp::AcpProvider::Omp);
-        let check = AgentCheck {
+        let grok = AgentKind::Acp(protocol::acp::AcpProvider::Grok);
+        let omp = AgentKind::Acp(protocol::acp::AcpProvider::Omp);
+        let check = |agent| AgentCheck {
             daemon: &rig.daemon,
-            agent: &agent,
+            agent,
             environment: &rig.env,
             login_path: None,
             launcher: None,
             discover: false,
         };
-        assert!(check.modes().is_empty(), "no run here yet");
-        let uid = "01M97DWZCZGXV8SZEW3CV2P1B3";
-        {
-            let conn = rig.daemon.store.write();
-            conn.execute(
-                "INSERT INTO codex_sessions(session_uid, session_id, cwd, lifecycle, created_at, updated_at, agent)
-                 VALUES (?1, ?1, '/', 'live', '2026-12-02T00:00:00Z', '2026-12-02T00:00:00Z', ?2)",
-                (uid, agent.as_str()),
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO run_hosts(session_uid, request_id, initialize)
-                 VALUES (?1, ?1, json_object('modes', json('[]')))",
-                [uid],
-            )
-            .unwrap();
-        }
-        assert_eq!(
-            check
+        let offered = |agent| {
+            check(agent)
                 .modes()
                 .iter()
-                .map(|mode| (mode.value.as_str(), mode.confirm))
-                .collect::<Vec<_>>(),
-            [("ask-first", false), ("full-access", true)]
+                .map(|mode| (mode.value.clone(), mode.confirm))
+                .collect::<Vec<_>>()
+        };
+        assert!(offered(&grok).is_empty(), "no run here yet");
+        record_run(
+            &rig,
+            &grok,
+            "01M97DWZCZGXV8SZEW3CV2P1B3",
+            &stored_start(vec![]),
+        );
+        assert_eq!(
+            offered(&grok),
+            [
+                ("ask-first".to_string(), false),
+                ("full-access".to_string(), true)
+            ]
+        );
+        record_run(
+            &rig,
+            &omp,
+            "01M97DWZCZGXV8SZEW3CV2P1B4",
+            &stored_start(vec![
+                serde_json::json!({"value": "default", "label": "Default"}),
+                serde_json::json!({"value": "plan", "label": "Plan"}),
+            ]),
+        );
+        assert_eq!(
+            offered(&omp),
+            [
+                ("default".to_string(), false),
+                ("plan".to_string(), false),
+                ("full-access".to_string(), true)
+            ]
         );
     }
 
