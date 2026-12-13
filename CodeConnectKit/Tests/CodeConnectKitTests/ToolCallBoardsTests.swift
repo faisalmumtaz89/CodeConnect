@@ -191,11 +191,11 @@ final class ToolCallBoardsTests: XCTestCase {
         XCTAssertEqual(detail.footer, "Sources/Sidebar/")
     }
 
-    func testTheOpenedSearchShowsItsMatchesAndNoFooter() {
+    func testTheOpenedSearchShowsItsMatchesAndWhereItSearched() {
         let detail = ToolDetail(ToolCallBoards.opened[4])
         XCTAssertEqual(detail.all.count, 3)
         XCTAssertTrue(lines(detail)[0].hasPrefix("Sidebar/SidebarView.swift:5:"))
-        XCTAssertNil(detail.footer, "a search's folder is on its line, the detail has none")
+        XCTAssertEqual(detail.footer, "in Sources/", "board 2's footer, where the phone's line leaves the folder out")
     }
 
     func testTheOpenedWebSearchShowsTitlesAndAddresses() {

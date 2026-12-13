@@ -61,7 +61,8 @@ public struct ToolDetail: Sendable, Hashable {
     public let all: [Line]
     /// The first `FoldWords.lineLimit` lines, which an opened call draws before "Show N more lines".
     public let body: [Line]
-    /// The footer beside the body: the folder, with "new file" for a created file or the exit code of a command.
+    /// The footer beside the body: the folder (a search's as "in Sources/"), with "new file" for a created file or the
+    /// exit code of a command.
     public let footer: String?
     /// A command's or subagent's time, as the line says it.
     public let time: String?
@@ -269,9 +270,13 @@ public struct ToolDetail: Sendable, Hashable {
 
     // MARK: Footer
 
+    /// Where the call worked: a file's folder, or "in <folder>" for a search of one.
     private static func folder(of line: ToolLine) -> String? {
-        guard case .file(let folder, _)? = line.target, !folder.isEmpty else { return nil }
-        return folder
+        switch line.target {
+        case .file(let folder, _)? where !folder.isEmpty: return folder
+        case .query(_, let folder?)? where !folder.isEmpty: return "in \(folder)"
+        default: return nil
+        }
     }
 
     /// The folder a command was given to work in, ending in "/" as a file's folder does.
