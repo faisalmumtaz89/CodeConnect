@@ -4,7 +4,7 @@ import Foundation
 public enum IntegrationsWords {
     public static let github = "GitHub"
     public static let githubLine =
-        "Create PR and Merge use gh on the session’s computer. CodeConnect never signs in to GitHub itself."
+        "Create PR and Merge use gh on the session’s home computer. CodeConnect never signs in to GitHub itself."
 }
 
 /// Who a computer's `gh` is signed in as on github.com, as `github_account` answers (minor 90), and the words the
