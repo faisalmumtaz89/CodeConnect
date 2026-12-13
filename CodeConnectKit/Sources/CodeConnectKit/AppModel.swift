@@ -1399,6 +1399,19 @@ public final class AppModel {
         return accepted ? nil : accountsProblem ?? "The account is busy. Try again."
     }
 
+    /// Who this computer's `gh` is signed in as on github.com, as it last read: nil before the first read.
+    public private(set) var githubAccount: GitHubAccount?
+    private var readingGitHubAccount = false
+
+    /// Reads this computer's GitHub account again, unless a read is on its way or the link is down. A computer that cannot
+    /// say reads not known, as one that does not answer does.
+    public func loadGitHubAccount() async {
+        guard connection.phase.isConnected, !readingGitHubAccount else { return }
+        readingGitHubAccount = true
+        defer { readingGitHubAccount = false }
+        githubAccount = (try? await connection.githubAccount()) ?? .unknown
+    }
+
     /// Asks this computer for its accounts.
     public func loadAccounts(quietly: Bool = false) async {
         #if DEBUG
@@ -2640,10 +2653,10 @@ public final class AppModel {
         case .accounts(nil, let book):
             // Pushed when the list changes on the computer (from any device, or a sign-in's end): the latest is kept.
             accountBook = book
-        case .folderTrust, .accounts, .accountsRefused, .accountLoginStarted:
+        case .folderTrust, .accounts, .accountsRefused, .accountLoginStarted, .githubAccount:
             // The same again: `listFolderTrust`, `setFolderTrust` and
-            // `forgetFolderTrust`, and the accounts requests (answered or refused), each await
-            // their reply by id.
+            // `forgetFolderTrust`, the accounts requests (answered or refused) and the GitHub account's
+            // read, each await their reply by id.
             break
         case .error("projects_unavailable", let message):
             projectsProblem = message

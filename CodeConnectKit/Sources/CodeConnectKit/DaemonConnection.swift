@@ -329,6 +329,7 @@ public final class DaemonConnection {
     private var deleteWaiters: [String: [Waiter<DeleteSessionResult>]] = [:]
     private var testPushWaiters: [String: [Waiter<TestPushResult>]] = [:]
     private var folderTrustWaiters: [String: [Waiter<[FolderAnswer]>]] = [:]
+    private var githubAccountWaiters: [String: [Waiter<GitHubAccount>]] = [:]
     private var logins: [String: AsyncThrowingStream<AccountLoginEvent, Error>.Continuation] = [:]
     private var accountsWaiters: [String: [Waiter<AccountBook>]] = [:]
     private var diffWaiters: [String: [Waiter<SessionDiff>]] = [:]
@@ -1164,6 +1165,20 @@ public final class DaemonConnection {
             send: .forgetFolderTrust(requestID: requestID, path: path))
     }
 
+    /// The account this computer's `gh` is signed in as on github.com, which it reads from GitHub now (minor 90).
+    public func githubAccount() async throws -> GitHubAccount {
+        guard capabilities?.readsGitHubAccount == true else {
+            throw ConnectionError.incompatible(
+                "\(HostDevice.current.computer("This computer", named: helloAck?.machineName)) cannot read its GitHub account here. Update CodeConnect on it, then try again."
+            )
+        }
+        let requestID = "gh-" + UUID().uuidString
+        return try await request(
+            key: requestID,
+            store: \.githubAccountWaiters,
+            send: .getGitHubAccount(requestID: requestID))
+    }
+
     /// Each agent's accounts on the computer and the one its starts use (minor 48).
     public func listAccounts() async throws -> AccountBook {
         try await accountsRequest { .listAccounts(requestID: $0) }
@@ -1780,6 +1795,10 @@ public final class DaemonConnection {
         folderTrustWaiters = [:]
         for queue in folderAnswers.values { for w in queue { w.continuation?.resume(throwing: error) } }
 
+        let githubAccounts = githubAccountWaiters
+        githubAccountWaiters = [:]
+        for queue in githubAccounts.values { for w in queue { w.continuation?.resume(throwing: error) } }
+
         for login in logins.values { login.finish(throwing: error) }
         logins.removeAll()
         let accounts = accountsWaiters
@@ -1917,6 +1936,8 @@ public final class DaemonConnection {
             deliver(store: \.testPushWaiters, key: requestID, value: result)
         case .folderTrust(let requestID, let folders):
             deliver(store: \.folderTrustWaiters, key: requestID, value: folders)
+        case .githubAccount(let requestID, let account):
+            deliver(store: \.githubAccountWaiters, key: requestID, value: account)
         case .accountLoginStarted(let id, let link, let needsCode, let hint, let userCode):
             logins[id]?.yield(.started(link: link, needsCode: needsCode, hint: hint, userCode: userCode))
         case .accounts(let requestID, let book):
