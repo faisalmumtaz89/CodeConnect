@@ -125,11 +125,11 @@ final class ToolLineTests: XCTestCase {
         ]
     }
 
-    private func acpEdit(_ diffs: String) throws -> ToolItem {
+    private func acpEdit(_ diffs: String, output: String = "x") throws -> ToolItem {
         let call = try event(1, "tool_call", "acp", ["tool_use_id": "e1", "tool_name": "Edit", "tool_input": ["filePath": "/w/a"], "kind": "edit"])
         let result = try event(
             2, "tool_result", "acp",
-            ["tool_use_id": "e1", "tool": "edit", "status": "completed", "aggregated_output": "x"]
+            ["tool_use_id": "e1", "tool": "edit", "status": "completed", "aggregated_output": output]
                 .merging(["diffs": JSONSerialization.jsonObject(with: Data(diffs.utf8))]) { $1 })
         return try XCTUnwrap(tools([call, result]).first)
     }
@@ -374,6 +374,19 @@ final class ToolLineTests: XCTestCase {
         let without = ToolLine(try acpEdit("[]"))
         XCTAssertEqual(without.kind, .edit)
         XCTAssertNil(without.cost)
+    }
+
+    func testACPEditOfSeveralFilesIsNotACreateAndOpensEveryFile() throws {
+        let tool = try acpEdit(
+            #"[{"path":"/w/a","old_text":null,"new_text":"first"},{"path":"/w/b","old_text":"before","new_text":"after"}]"#,
+            output: "/w/a\nfirst\n/w/b\nafter")
+        let line = ToolLine(tool)
+        XCTAssertEqual(line.kind, .edit, "the first file's new text alone does not make the call a create")
+        XCTAssertNil(line.cost)
+        XCTAssertEqual(line.target, .text("2 files"))
+        let body = ToolDetail(tool).all
+        XCTAssertEqual(body.map(\.text), ["/w/a", "first", "/w/b", "before", "after"])
+        XCTAssertNil(ToolDetail(tool).footer)
     }
 
     func testACPFetchIsAFetchByItsName() throws {

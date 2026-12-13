@@ -231,7 +231,7 @@ public struct ToolLine: Sendable, Hashable {
     }
 
     /// A write that made its file: Claude's `type: create` (a computer that sends none: the result's own words),
-    /// Codex's change of kind `add`, an ACP diff with no old text.
+    /// Codex's change of kind `add`, an ACP call's one diff with no old text.
     private static func isCreate(_ tool: ToolItem) -> Bool {
         switch tool.name {
         case "Write":
@@ -241,7 +241,8 @@ public struct ToolLine: Sendable, Hashable {
             let changes = CodexCard.changes(in: tool.input)
             return changes.count == 1 && changes[0].kind == "add"
         default:
-            return tool.details?.diffs.first.map { $0.oldText == nil } ?? false
+            let diffs = tool.details?.diffs ?? []
+            return diffs.count == 1 && diffs[0].oldText == nil
         }
     }
 
@@ -259,6 +260,7 @@ public struct ToolLine: Sendable, Hashable {
                 }
                 return argument.map(Target.text)
             }
+            if let diffs = tool.details?.diffs, diffs.count > 1 { return .text(plural(diffs.count, "file")) }
             guard let path = argument ?? tool.details?.diffs.first?.path.displaySafe else { return nil }
             if tool.name == "file change", CodexCard.changes(in: tool.input).count != 1 { return .text(path) }
             return file(path)
