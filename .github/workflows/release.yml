@@ -741,13 +741,15 @@ jobs:
       # The page is written again on every run, so a draft adopted from an
       # earlier run holds this commit's page, not whatever it held. Publication
       # promotes the draft unchanged, so what is written here is what is read.
+      # The tag goes with the page: an edit to a draft that leaves it out
+      # unties the draft from its tag, and publication finds no draft for it.
       - name: Write the release page
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ steps.draft.outputs.id }}
           TAG: ${{ needs.pin.outputs.tag }}
         run: |
-          jq -Rs '{body: .}' "docs/releases/$TAG.md" |
+          jq -Rs --arg tag "$TAG" '{body: ., tag_name: $tag}' "docs/releases/$TAG.md" |
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --input - --silent
 
       - name: Attach the assets
