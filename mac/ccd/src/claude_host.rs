@@ -16879,6 +16879,7 @@ mod tests {
                 request_id: "choose".into(),
                 agent: AgentKind::ANTIGRAVITY,
                 account_id: b.id.clone(),
+                new_sessions_only: false,
             },
         )
         .await;
@@ -17802,6 +17803,7 @@ mod tests {
                 request_id: "choose".into(),
                 agent: AgentKind::Claude,
                 account_id: account.id.clone(),
+                new_sessions_only: false,
             },
         )
         .await;

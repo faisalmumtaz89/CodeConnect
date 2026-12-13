@@ -9623,6 +9623,7 @@ mod tests {
                 request_id: "choose".into(),
                 agent: AgentKind::Codex,
                 account_id: account.id.clone(),
+                new_sessions_only: false,
             },
         )
         .await;

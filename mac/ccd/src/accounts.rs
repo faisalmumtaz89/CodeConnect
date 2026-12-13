@@ -512,8 +512,15 @@ pub(crate) fn answer(
             );
         }
         ClientMessage::ActivateAccount {
-            agent, account_id, ..
-        } => match store.activate_account(agent.as_str(), &account_id) {
+            agent,
+            account_id,
+            new_sessions_only,
+            ..
+        } => match if new_sessions_only {
+            store.select_account(agent.as_str(), &account_id)
+        } else {
+            store.activate_account(agent.as_str(), &account_id)
+        } {
             Ok(true) => {}
             Ok(false) => {
                 return refused(
@@ -3372,6 +3379,61 @@ done
             listed["active"],
             serde_json::json!([{"agent": "antigravity", "account_id": b.id}]),
             "{listed}"
+        );
+    }
+
+    /// **`new_sessions_only` is the choice without the move** (minor 91): the same `activate_account` ask makes the
+    /// account the one new starts use, and with the flag marks no running session to move; without it each is marked.
+    #[test]
+    fn an_activation_for_new_sessions_only_moves_no_running_session() {
+        use protocol::ws::ClientMessage;
+        let store = crate::store::Store::open_temp("ccd-new-only");
+        let _db = store.temp_db();
+        let a = store.add_account("codex", "A").unwrap();
+        let b = store.add_account("codex", "B").unwrap();
+        let run = protocol::uid::new().unwrap();
+        let now = protocol::time::now_rfc3339();
+        let row = crate::store::SessionRow {
+            session_uid: run.clone(),
+            session_id: "cx-1".into(),
+            cwd: "/tmp".into(),
+            claude_session_id: None,
+            transcript_path: None,
+            lifecycle: protocol::event::Lifecycle::Live,
+            created_at: now.clone(),
+            updated_at: now,
+            agent: AgentKind::Codex,
+            codex_thread_id: Some("th_ABC123".into()),
+        };
+        assert_eq!(
+            store
+                .begin_run(&row, &run, None, Some((&a.id, &a.slot_id)))
+                .unwrap(),
+            None
+        );
+        let activate = |account: &str, new_sessions_only: bool| ClientMessage::ActivateAccount {
+            request_id: "r".into(),
+            agent: AgentKind::Codex,
+            account_id: account.to_owned(),
+            new_sessions_only,
+        };
+        let listed = serde_json::to_value(super::answer(&store, activate(&b.id, true))).unwrap();
+        assert_eq!(
+            listed["active"],
+            serde_json::json!([{"agent": "codex", "account_id": b.id}]),
+            "{listed}"
+        );
+        assert_eq!(
+            store.switch_state(&run).unwrap(),
+            None,
+            "the run stays on A"
+        );
+
+        super::answer(&store, activate(&a.id, false));
+        super::answer(&store, activate(&b.id, false));
+        assert_eq!(
+            store.switch_state(&run).unwrap(),
+            Some(crate::store::Store::SWITCH_WAITING)
         );
     }
 

@@ -77,14 +77,30 @@ final class ApprovalDockTests: XCTestCase {
 
     // MARK: What a waiting card says
 
-    func testAWaitingCardSaysWhatTheAgentWantsToDo() throws {
-        func wants(_ tool: String, _ input: String) throws -> String {
-            CardWords.wants("Claude", card: try waiting(tool: tool, input: input).card, kind: .claude)
+    func testAWaitingCardSaysWhatTheAgentAsksToUse() throws {
+        func asks(_ tool: String, _ input: String) throws -> String {
+            CardWords.asks("Claude", card: try waiting(tool: tool, input: input).card, kind: .claude)
         }
-        XCTAssertEqual(try wants("Bash", #"{"command":"ls"}"#), "Claude wants to run")
-        XCTAssertEqual(try wants("file change", "{}"), "Claude wants to change files")
-        XCTAssertEqual(try wants("mcp__linear__create_issue", "{}"), "Claude wants to use mcp__linear__create_issue")
-        XCTAssertEqual(try wants("Edit", #"{"file_path":"/w/a"}"#), "Claude wants to use Edit")
+        XCTAssertEqual(try asks("Bash", #"{"command":"ls"}"#), "Claude asks to use Bash")
+        XCTAssertEqual(try asks("file change", "{}"), "Claude asks to change files")
+        XCTAssertEqual(try asks("mcp__linear__create_issue", "{}"), "Claude asks to use mcp__linear__create_issue")
+        XCTAssertEqual(try asks("Edit", #"{"file_path":"/w/a"}"#), "Claude asks to use Edit")
+    }
+
+    // MARK: Allow for This Session
+
+    /// A session grant says yes beyond this call, so it is offered where Allow is and waits with it: for a card that
+    /// offers it, a call this short that has room.
+    func testASessionGrantIsOfferedBesideAnAllowTheCardOffers() {
+        func offered(_ surface: DecisionCard.AnswerSurface, call: String = "ls", shown: Bool = true) -> Bool {
+            ApprovalDockRule.offersAllowForSession(
+                grantOffered: surface.offersSessionGrant, call: call, wholeCallShown: shown)
+        }
+        XCTAssertTrue(offered(.allowDeny(allowForSession: true)))
+        XCTAssertFalse(offered(.allowDeny(allowForSession: false)), "the computer does not offer it on this card")
+        XCTAssertFalse(offered(.allowDeny(allowForSession: true), call: call(characters: 401)), "Review stands in for Allow")
+        XCTAssertFalse(offered(.allowDeny(allowForSession: true), shown: false), "the call was not all on screen")
+        XCTAssertFalse(offered(.noneAnswerable))
     }
 
     // MARK: The answered line

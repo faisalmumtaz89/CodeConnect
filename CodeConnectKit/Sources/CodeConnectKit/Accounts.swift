@@ -247,6 +247,13 @@ public struct AccountsRefusal: LocalizedError, Sendable, Equatable {
 /// The Accounts page's words for a switch in progress and for a row's quiet second line (design A). A switch is lazy:
 /// each open session moves with its next message, once nothing is running in it.
 public enum AccountSwitchWords {
+    /// Under the page's title: what a click on a row does, or, while an agent spreads its usage, what the checks mean.
+    public static func intro(spreading: Bool) -> String {
+        spreading
+            ? "Each agent spreads its sessions across its checked accounts."
+            : "Each agent uses its Active account. Click another to move its sessions to it."
+    }
+
     /// Under the group while sessions are due to move to `target`, each with its next message; nil with none.
     public static func sentence(to target: String, waiting: Int, moved: Int) -> String? {
         guard waiting + moved > 0 else { return nil }

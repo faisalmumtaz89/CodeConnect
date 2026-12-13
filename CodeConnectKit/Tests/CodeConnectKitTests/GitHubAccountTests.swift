@@ -38,6 +38,12 @@ final class GitHubAccountTests: XCTestCase {
         XCTAssertEqual(try account(#""gh":"later""#), .unknown, "a state this build does not name")
     }
 
+    func testTheIntegrationsLineSaysWhereGhRuns() {
+        XCTAssertEqual(
+            IntegrationsWords.githubLine,
+            "Create PR and Merge use gh on the session’s home computer. CodeConnect never signs in to GitHub itself.")
+    }
+
     func testTheStatesAreNamedInTheAgentsSignInWordsWithTheirReasons() {
         XCTAssertEqual(
             [GitHubAccount.signedIn(login: "octocat"), .signedOut, .missing, .unknown].map(\.words),

@@ -1,8 +1,9 @@
 //! Moving a computer's open runs to an agent's active account (decision 306, Slice E; decision 311).
 //!
 //! Choosing an account (`ActivateAccount`) marks every live run of that agent due to move, in the same write that
-//! makes the choice; nothing is stopped then. A due run is simply live: its menus, settings, mail and listing are
-//! as before. It moves when the person next sends it a message, if it is certainly quiet ([`moves`]): its turn over,
+//! makes the choice, unless the choice is for new sessions only (`new_sessions_only`); nothing is stopped then. A due
+//! run is simply live: its menus, settings, mail and listing are as before. It moves when the person next sends it a
+//! message, if it is certainly quiet ([`moves`]): its turn over,
 //! no message of the person's still to answer, no card waiting, no wake outstanding, and nothing it started in its
 //! last turn that may still be running. ccd then ends its process and files that end typed as a switch
 //! (`switched_to`), and the message relaunches it, as a message relaunches any ended run, on the agent's ACTIVE

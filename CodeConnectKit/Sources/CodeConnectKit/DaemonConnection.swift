@@ -1189,9 +1189,16 @@ public final class DaemonConnection {
         try await accountLogin { .addAccount(requestID: $0, agent: agent.rawValue, label: label) }
     }
 
-    /// Makes `accountID` the account `agent`'s next starts use; every account, once made.
-    public func activateAccount(agent: StartAgent, accountID: String) async throws -> AccountBook {
-        try await accountsRequest { .activateAccount(requestID: $0, agent: agent.rawValue, accountID: accountID) }
+    /// Makes `accountID` the account `agent`'s next starts use; every account, once made. Its running sessions move to
+    /// it with their next message, unless `newSessionsOnly`, which a computer below minor 91 would not keep to, so it is
+    /// not asked.
+    public func activateAccount(agent: StartAgent, accountID: String, newSessionsOnly: Bool = false) async throws -> AccountBook {
+        guard !newSessionsOnly || profile.protocolMinor >= Wire.newSessionsOnlyMinor else {
+            throw ConnectionError.transport("Update CodeConnect on this computer to use an account for new sessions only.")
+        }
+        return try await accountsRequest {
+            .activateAccount(requestID: $0, agent: agent.rawValue, accountID: accountID, newSessionsOnly: newSessionsOnly)
+        }
     }
 
     /// Removes `accountID` after its agent's own sign-out; every account, once removed.

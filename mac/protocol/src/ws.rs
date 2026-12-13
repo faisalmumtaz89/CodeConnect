@@ -674,11 +674,14 @@ pub enum ClientMessage {
     /// unanswered, no card waiting): its process is ended and the message starts it again on the account active then,
     /// in the same session (minor 52). Nothing is stopped by the choice itself. It reads live throughout, with
     /// [`crate::event::SessionSummary::switching`] saying where its move stands. Answered with one
-    /// [`ServerMessage::Accounts`].
+    /// [`ServerMessage::Accounts`]. With `new_sessions_only` (minor 91) it makes the choice for new starts alone: no
+    /// running session is due to move, and a move an earlier choice asked for is dropped, so each stays on the account it is on; a daemon below 91 ignores it and moves them.
     ActivateAccount {
         request_id: String,
         agent: crate::agent::AgentKind,
         account_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        new_sessions_only: bool,
     },
     /// Reconnect the row through a new home. With `wait`, the reply carries the verified outcome.
     /// Older clients receive the immediate acknowledgement followed by a listing when sign-in ends.
@@ -3547,10 +3550,14 @@ mod tests {
             crate::PROTOCOL_MINOR >= 89,
             "continuing a conversation with another agent (`preview_handoff`, `confirm_handoff`, `cancel_handoff`, `provider_handoff`) is minor 89"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 90,
+            "a computer's GitHub account (`get_github_account`, `github_account`) is minor 90"
+        );
         assert_eq!(
             crate::PROTOCOL_MINOR,
-            90,
-            "a computer's GitHub account (`get_github_account`, `github_account`) is minor 90"
+            91,
+            "choosing an account for new sessions only (`activate_account` `new_sessions_only`) is minor 91"
         );
     }
 
@@ -4709,9 +4716,20 @@ mod tests {
                 request_id: "a3".into(),
                 agent: crate::agent::AgentKind::Claude,
                 account_id: "01M80QGTWR9RCHBSJWR169GXCN".into(),
+                new_sessions_only: false,
             },
             serde_json::json!({"type": "activate_account", "request_id": "a3", "agent": "claude",
                 "account_id": "01M80QGTWR9RCHBSJWR169GXCN"}),
+        );
+        round_trip_client(
+            ClientMessage::ActivateAccount {
+                request_id: "a3".into(),
+                agent: crate::agent::AgentKind::Claude,
+                account_id: "01M80QGTWR9RCHBSJWR169GXCN".into(),
+                new_sessions_only: true,
+            },
+            serde_json::json!({"type": "activate_account", "request_id": "a3", "agent": "claude",
+                "account_id": "01M80QGTWR9RCHBSJWR169GXCN", "new_sessions_only": true}),
         );
         assert!(serde_json::from_value::<ClientMessage>(serde_json::json!({
             "type": "activate_account", "request_id": "a4", "agent": "claude", "account_id": null

@@ -108,6 +108,7 @@ extension TimelineRow {
             failure: model.lastAttempt(for: approval).map {
                 DecisionCard.resultBanner(for: $0, agent: agent ?? .claude).message
             },
+            allowForSession: model.answerSurface(for: approval).offersSessionGrant,
             send: { decision in Task { _ = await DecisionCardView.send(decision, for: approval, model: model) } })
     }
 
@@ -512,6 +513,8 @@ struct ApprovalRow: View {
     struct Answering {
         let blockedReason: String?
         let failure: String?
+        /// Whether the computer offers Allow for This Session on this card.
+        let allowForSession: Bool
         let send: (AnswerDecision) -> Void
     }
 
@@ -899,13 +902,14 @@ extension ApprovalRow {
         }
     }
 
-    /// The board's plain card for a waiting approval: what the agent wants to do, the call whole, and Deny and Allow,
-    /// or Review where they do not answer it. Allow waits for the call to have been on screen (`ApprovalDockRule`).
+    /// The board's plain card for a waiting approval: what the agent asks to use, the call whole, and Allow for This
+    /// Session over Deny and Allow, or Review where they do not answer it. Allow and the grant wait for the call to
+    /// have been on screen (`ApprovalDockRule`).
     private var waitingCard: some View {
         let ink = Ink(isDark: colorScheme == .dark)
         let call = approval.card.primaryText(verification: approval.card.verification, agent: agent)
         let heading = startAsk.map { StartAskWords.heading($0.rows.count) }
-            ?? CardWords.wants(agent?.displayName ?? "The agent", card: approval.card, kind: agent)
+            ?? CardWords.asks(agent?.displayName ?? "The agent", card: approval.card, kind: agent)
         let shape = RoundedRectangle(cornerRadius: 14)
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
@@ -919,20 +923,30 @@ extension ApprovalRow {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
-            CCAdaptiveStack(horizontalSpacing: 8, verticalSpacing: 8) {
-                if let answering {
-                    AnswerButton(CardWords.deny, ink: ink, inverted: false, blocked: answering.blockedReason != nil) {
-                        answering.send(.deny)
+            VStack(alignment: .leading, spacing: 8) {
+                if let answering, ApprovalDockRule.offersAllowForSession(
+                    grantOffered: answering.allowForSession, call: call, wholeCallShown: true)
+                {
+                    SessionGrantCaption(card: approval.card, color: ink.t3)
+                    AnswerButton(CardWords.allowForSession, ink: ink, inverted: false, blocked: answering.blockedReason != nil) {
+                        answering.send(.optionId("acceptForSession"))
                     }
-                    if ApprovalDockRule.offersAllow(call: call, wholeCallShown: true) {
-                        AnswerButton(CardWords.allow, ink: ink, inverted: true, blocked: answering.blockedReason != nil) {
-                            answering.send(.allow)
+                }
+                CCAdaptiveStack(horizontalSpacing: 8, verticalSpacing: 8) {
+                    if let answering {
+                        AnswerButton(CardWords.deny, ink: ink, inverted: false, blocked: answering.blockedReason != nil) {
+                            answering.send(.deny)
+                        }
+                        if ApprovalDockRule.offersAllow(call: call, wholeCallShown: true) {
+                            AnswerButton(CardWords.allow, ink: ink, inverted: true, blocked: answering.blockedReason != nil) {
+                                answering.send(.allow)
+                            }
+                        } else {
+                            AnswerButton("Review", ink: ink, inverted: true, blocked: false, action: onOpen)
                         }
                     } else {
                         AnswerButton("Review", ink: ink, inverted: true, blocked: false, action: onOpen)
                     }
-                } else {
-                    AnswerButton("Review", ink: ink, inverted: true, blocked: false, action: onOpen)
                 }
             }
             if let note = answering?.failure ?? answering?.blockedReason {

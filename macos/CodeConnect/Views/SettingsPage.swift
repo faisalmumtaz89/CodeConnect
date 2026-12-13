@@ -370,7 +370,8 @@ struct SettingsSegmented<Option: Equatable>: View {
     }
 }
 
-/// The page type's switch, 30×18: on, the prominent fill with its knob on the right; off, the button fill and border.
+/// The page type's switch, 30×18: off, the strong rule's fill with the text colour's knob at the left; on, the accent
+/// with the window's colour as its knob at the right.
 struct SettingsSwitch: View {
     let label: String
     let id: String
@@ -381,11 +382,9 @@ struct SettingsSwitch: View {
             isOn.toggle()
         } label: {
             ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule()
-                    .fill(isOn ? Theme.prominentFill : Theme.buttonFill)
-                    .overlay(Capsule().strokeBorder(isOn ? Color.clear : Theme.buttonBorder))
+                Capsule().fill(isOn ? Theme.accent : Theme.strongRule)
                 Circle()
-                    .fill(isOn ? Theme.onProminent : Theme.text2)
+                    .fill(isOn ? Theme.window : Theme.text)
                     .frame(width: Theme.size(14), height: Theme.size(14))
                     .padding(Theme.size(2))
             }
@@ -928,7 +927,7 @@ private extension AgentAccount {
 /// Settings › Accounts: each agent a group of its accounts, with a column for each usage window its accounts report, then
 /// Add Account; under the card, Spread usage where the agent has more than one account. The account in use wears Active:
 /// clicking another moves the agent's sessions to it (a signed-out one asks to sign in again instead), dragging a row
-/// reorders it, and its ⋯ holds Use for New Sessions and Remove.
+/// reorders it, and its ⋯ holds Use for New Sessions, which leaves running sessions where they are, and Remove.
 struct AccountsPage: View {
     let model: AppModel
     let book: AccountBook
@@ -944,7 +943,7 @@ struct AccountsPage: View {
         ScrollView {
             SettingsColumn(
                 title: SettingsSection.accounts.title,
-                intro: "Each agent uses its Active account. Click another to move its sessions to it."
+                intro: AccountSwitchWords.intro(spreading: agents.contains { book.placement(for: $0).spread })
             ) {
                 if let problem = model.accountsProblem ?? model.projectsProblem {
                     Text(problem).font(Theme.ui(13)).foregroundStyle(Theme.red)

@@ -568,7 +568,7 @@ Three surfaces differ, and each is gated rather than assumed.
 by the *session's agent* and the options the request carried, read from
 `tool_input.options[]` (`CodeConnectKit/Sources/CodeConnectKit/CodexWire.swift`): a card offering
 `accept` and Codex's "No" (`decline` on an MCP tool call, else `cancel`) gets Deny, Allow,
-and Allow for this session where it offers `acceptForSession` (a file change, a message card,
+and Allow for This Session where it offers `acceptForSession` (a file change, a message card,
 never a command), and each is sent as the option it stands for (`DecisionCard.codexAllowDeny`,
 `AppModel.wire`); the permanent "don't ask again for commands that start with…" is never sent.
 A card offering neither keeps its own numbered options under **Choose one**, an option whose
@@ -702,9 +702,10 @@ old, the link to it is down, or the phone can no longer answer it.
 
 On the session screen the oldest waiting call that Allow and Deny answer (`ApprovalDockRule.dockable`) is answered in the
 reply box's place, as on the Mac (`Views/ApprovalDock.swift`): what Claude asks, the whole call, and **Deny** and **Allow**,
-with "N more waiting" on its heading while others queue behind it. Allow is offered only for a call of at most 400
-characters and 6 lines that fits its room (`ApprovalDockRule.offersAllow`, the read gate: the call was on screen before an
-answer that says yes); a longer one says **Review**, which opens the decision card. The conversation holds a line
+with **Allow for This Session** across the width above them where the card offers it (under the rule it grants), and
+"N more waiting" on its heading while others queue behind it. Allow and Allow for This Session are offered only for a
+call of at most 400 characters and 6 lines that fits its room (`ApprovalDockRule.offersAllow`, the read gate: the call
+was on screen before an answer that says yes); a longer one says **Review**, which opens the decision card. The conversation holds a line
 "Waiting for you below" for each such call and one quiet line for each answered one (`DecisionCard.record`); a question,
 a message step, an ask to start sessions and a Codex card that names its own options keep their own cards.
 
@@ -712,8 +713,8 @@ A held card offers **Allow**, **Deny** and **Deny with a reason**. Deny with a
 reason is one answer, `{"type":"text","text":…}`, which the daemon returns to the
 agent that asked as its denial. A run has no dialog at the Mac: the daemon marks a
 card whose request suggests an allow rule
-(`allow_for_session`, protocol minor 36), and the phone then offers **Allow for this
-session** beside Allow and Deny, under a one-line caption naming the rule it would
+(`allow_for_session`, protocol minor 36), and the phone then offers **Allow for This
+Session** beside Allow and Deny, under a one-line caption naming the rule it would
 grant as Claude writes it (e.g. `Bash(touch m1.txt)`) — the rule can be broader than
 the one command on the card, so a person reads what they grant before granting it.
 Its answer is `option_id: "acceptForSession"`, which gives Claude that rule for this

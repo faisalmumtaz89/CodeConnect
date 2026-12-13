@@ -4452,17 +4452,39 @@ impl Store {
             .optional()?)
     }
 
-    /// Selects an added account and marks live runs on another account for a switch.
-    pub fn activate_account(&self, agent: &str, id: &str) -> Result<bool> {
+    /// Selects an added account for new starts alone: a live run stays where it is, so a move a click asked for and the
+    /// run has not made yet is dropped, not carried to this account; a run already moving goes on moving. False when
+    /// it is not one of `agent`'s accounts.
+    pub fn select_account(&self, agent: &str, id: &str) -> Result<bool> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if tx.execute(
+        if !Self::select(&tx, agent, id)? {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE run_hosts SET switching = NULL
+              WHERE switching IS ?2 AND session_uid IN
+                    (SELECT session_uid FROM all_sessions WHERE agent = ?1 AND lifecycle = 'live')",
+            params![agent, Store::SWITCH_WAITING],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    fn select(conn: &Connection, agent: &str, id: &str) -> Result<bool> {
+        Ok(conn.execute(
             "INSERT INTO account_selection(agent,account_id)
              SELECT agent,id FROM accounts WHERE agent=?1 AND id=?2
              ON CONFLICT(agent) DO UPDATE SET account_id=excluded.account_id",
             params![agent, id],
-        )? == 0
-        {
+        )? > 0)
+    }
+
+    /// Selects an added account and marks live runs on another account for a switch.
+    pub fn activate_account(&self, agent: &str, id: &str) -> Result<bool> {
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !Self::select(&tx, agent, id)? {
             return Ok(false);
         }
         // Its live runs are due to move to it, each at its next message ([`crate::switch::moves`]), but a run already
@@ -10588,6 +10610,64 @@ mod tests {
         assert!(
             !store.account_in_use(&a.id).unwrap(),
             "an exited run uses it no longer"
+        );
+    }
+
+    /// **Choosing an account for new sessions leaves running ones where they are**: the choice is made as a click's is
+    /// (new starts use it), but no live run of the agent is marked due to move; a click's choice still marks them.
+    #[test]
+    fn choosing_for_new_sessions_only_marks_no_run_to_move() {
+        let (store, _path) = temp_store();
+        let a = store.add_account("codex", "A").unwrap();
+        let b = store.add_account("codex", "B").unwrap();
+        let run = key("CD", "cx-9");
+        assert_eq!(
+            store
+                .begin_run(
+                    &codex_session_row(&run),
+                    &run.uid,
+                    None,
+                    Some((&a.id, &a.slot_id))
+                )
+                .unwrap(),
+            None
+        );
+        store.set_lifecycle(&run.uid, Lifecycle::Live).unwrap();
+
+        assert!(store.select_account("codex", &b.id).unwrap());
+        assert_eq!(store.active_account("codex").unwrap(), Some(b.clone()));
+        assert_eq!(
+            store.switch_state(&run.uid).unwrap(),
+            None,
+            "the run stays on A"
+        );
+        assert!(
+            !store.select_account("claude", &b.id).unwrap(),
+            "codex's account is not claude's"
+        );
+        assert!(!store.select_account("codex", "unknown-account").unwrap());
+        assert_eq!(store.active_account("codex").unwrap(), Some(b.clone()));
+
+        assert!(store.activate_account("codex", &a.id).unwrap());
+        assert!(store.activate_account("codex", &b.id).unwrap());
+        assert_eq!(
+            store.switch_state(&run.uid).unwrap(),
+            Some(Store::SWITCH_WAITING),
+            "a click's choice still moves it"
+        );
+
+        // A move a click asked for and the run has not made yet is not carried to the account chosen after it.
+        let c = store.add_account("codex", "C").unwrap();
+        assert!(store.activate_account("codex", &b.id).unwrap());
+        assert_eq!(
+            store.switch_state(&run.uid).unwrap(),
+            Some(Store::SWITCH_WAITING)
+        );
+        assert!(store.select_account("codex", &c.id).unwrap());
+        assert_eq!(
+            store.switch_state(&run.uid).unwrap(),
+            None,
+            "the run stays on A"
         );
     }
 

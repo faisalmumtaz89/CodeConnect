@@ -1455,8 +1455,10 @@ public final class AppModel {
     /// its sessions are asked for once, so the switch's sentence counts them now: the computer lists them only when
     /// asked.
     @discardableResult
-    public func activateAccount(agent: StartAgent, accountID: String) async -> Bool {
-        guard await accountsRequest({ try await $0.activateAccount(agent: agent, accountID: accountID) }) else { return false }
+    public func activateAccount(agent: StartAgent, accountID: String, newSessionsOnly: Bool = false) async -> Bool {
+        guard await accountsRequest({
+            try await $0.activateAccount(agent: agent, accountID: accountID, newSessionsOnly: newSessionsOnly)
+        }) else { return false }
         refreshFleet()
         return true
     }
@@ -1468,7 +1470,8 @@ public final class AppModel {
     }
 
     /// Makes new starts use `account`, or, with Spread usage on, stop using it (`used` false); true once the computer
-    /// has it. Without Spread usage exactly one account is in use, so it can only be chosen, never left out.
+    /// has it. Running sessions stay on the account they are on. Without Spread usage exactly one account is in use,
+    /// so it can only be chosen, never left out.
     @discardableResult
     public func setUsedForNewSessions(_ account: AgentAccount, _ used: Bool) async -> Bool {
         guard let agent = StartAgent(rawValue: account.agent), let book = accountBook else { return false }
@@ -1477,15 +1480,16 @@ public final class AppModel {
                 try await $0.updateAccountSettings(agent: agent, id: account.id, enabled: used, position: nil, spread: nil)
             }
         }
-        return used ? await choose(account) : false
+        return used ? await choose(account, newSessionsOnly: true) : false
     }
 
-    /// Choose a signed-in row. Reconnecting requires its explicit Sign In Again action.
+    /// Choose a signed-in row: the agent's new sessions use it, and its running sessions move to it unless
+    /// `newSessionsOnly`. Reconnecting requires its explicit Sign In Again action.
     @discardableResult
-    public func choose(_ account: AgentAccount) async -> Bool {
+    public func choose(_ account: AgentAccount, newSessionsOnly: Bool = false) async -> Bool {
         guard !account.signedOut, !account.signingIn else { return false }
         guard let agent = StartAgent(rawValue: account.agent) else { return false }
-        return await activateAccount(agent: agent, accountID: account.id)
+        return await activateAccount(agent: agent, accountID: account.id, newSessionsOnly: newSessionsOnly)
     }
 
     /// The switch `agent`'s sessions on this computer are in (their summaries' `switching`), toward the account its

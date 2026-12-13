@@ -55,4 +55,32 @@ final class ApprovalDockUITests: XCTestCase {
         XCTAssertTrue(
             said(app, "Denied, confirmed by").waitForExistence(timeout: 10), "the Edit went to the computer as a Deny")
     }
+
+    /// A card that offers it has Allow for This Session across the dock, above Deny and Allow, with the rule it grants;
+    /// it answers the request as a session grant, and the next takes the dock.
+    func testAllowForThisSessionAnswersFromTheDock() {
+        let app = launch()
+        let dock = app.descendants(matching: .any)["approval-dock"]
+        XCTAssertTrue(app.buttons["Deny"].waitForExistence(timeout: 30))
+        XCTAssertFalse(dock.buttons["Allow for This Session"].exists, "the Edit card does not offer it")
+        app.buttons["Deny"].tap()
+
+        let session = dock.buttons["Allow for This Session"]
+        XCTAssertTrue(session.waitForExistence(timeout: 15), "the push card offers it")
+        XCTAssertTrue(dock.staticTexts["Allowing for this session grants Bash(git push:*)"].exists, "it says what it grants")
+        let (deny, allow) = (dock.buttons["Deny"], dock.buttons["Allow"])
+        XCTAssertLessThan(session.frame.maxY, deny.frame.minY, "the grant is the row above Deny and Allow")
+        XCTAssertEqual(deny.frame.minY, allow.frame.minY, accuracy: 1)
+        XCTAssertEqual(session.frame.minX, deny.frame.minX, accuracy: 1)
+        XCTAssertEqual(session.frame.maxX, allow.frame.maxX, accuracy: 1)
+
+        session.tap()
+        XCTAssertFalse(dock.waitForExistence(timeout: 3), "the request is answered, so the dock is gone")
+        let waiting = app.buttons.matching(identifier: "approval-waiting")
+        XCTAssertEqual(waiting.count, 2)
+        waiting.element(boundBy: 1).tap()
+        XCTAssertTrue(
+            said(app, "Allowed for this session, confirmed by").waitForExistence(timeout: 10),
+            "the push went to the computer as a session grant")
+    }
 }

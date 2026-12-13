@@ -235,7 +235,7 @@
                         case .approval(let approval):
                             ApprovalRow(
                                 approval: approval, risk: .medium, agent: .claude,
-                                answering: ApprovalRow.Answering(blockedReason: nil, failure: nil, send: { _ in })
+                                answering: ApprovalRow.Answering(blockedReason: nil, failure: nil, allowForSession: true, send: { _ in })
                             ) {}
                         case .notice:
                             EmptyView()

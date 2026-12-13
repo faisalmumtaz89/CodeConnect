@@ -21,6 +21,12 @@ enum ApprovalDockRule {
             && call.split(separator: "\n", omittingEmptySubsequences: false).count <= maxLines
     }
 
+    /// Whether Allow for This Session is offered: a grant says yes beyond this call, so it is offered where the card
+    /// offers it and Allow is, and waits as Allow waits.
+    static func offersAllowForSession(grantOffered: Bool, call: String, wholeCallShown: Bool) -> Bool {
+        grantOffered && offersAllow(call: call, wholeCallShown: wholeCallShown)
+    }
+
     /// The waiting approvals the dock answers, oldest first.
     @MainActor static func waiting(_ pending: [ApprovalItem], agent: AgentKind?, model: AppModel) -> [ApprovalItem] {
         pending.filter { dockable($0, agent: agent, surface: model.answerSurface(for: $0)) }
@@ -35,6 +41,31 @@ enum ApprovalDockRule {
             case .allowDeny = surface
         else { return false }
         return true
+    }
+}
+
+extension DecisionCard.AnswerSurface {
+    /// Whether the computer offers Allow for This Session on this card.
+    var offersSessionGrant: Bool {
+        if case .allowDeny(allowForSession: true) = self { return true }
+        return false
+    }
+}
+
+/// What Allow for This Session grants, as Claude writes the rule and read before the buttons: the rule can be broader
+/// than the one call asked, and a person must not grant more than they can read.
+struct SessionGrantCaption: View {
+    let card: ApprovalCard
+    let color: Color
+
+    var body: some View {
+        if let rule = DecisionCard.sessionRuleCaption(card: card) {
+            Text(CardWords.allowingGrants(rule))
+                .ccType(CC.type.footnote)
+                .foregroundStyle(color)
+                .ccFade(lines: DecisionCard.sessionCaptionLineLimit)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
@@ -188,24 +219,38 @@ private struct ApprovalAnswers: View {
     }
 
     var body: some View {
-        CCAdaptiveStack(horizontalSpacing: CC.space.sm, verticalSpacing: CC.space.sm) {
-            CCButton(
-                CardWords.deny, variant: .secondary, size: .md, fullWidth: true, disabledReason: CCDisabledReason(blocked)
-            ) { answer(.deny) }
-            if ApprovalDockRule.offersAllow(call: call, wholeCallShown: wholeCallShown) {
+        VStack(alignment: .leading, spacing: CC.space.sm) {
+            if ApprovalDockRule.offersAllowForSession(
+                grantOffered: model.answerSurface(for: approval).offersSessionGrant, call: call,
+                wholeCallShown: wholeCallShown)
+            {
+                SessionGrantCaption(card: approval.card, color: CC.text.secondary)
                 CCButton(
-                    CardWords.allow, variant: .primary, size: .md, fullWidth: true,
+                    CardWords.allowForSession, variant: .secondary, size: .md, fullWidth: true,
                     disabledReason: CCDisabledReason(blocked)
-                ) { answer(.allow) }
-            } else {
-                CCButton("Review", variant: .primary, size: .md, fullWidth: true, action: onReview)
+                ) { answer(.optionId("acceptForSession")) }
+                .accessibilityIdentifier("approval-dock-allow-for-session")
             }
-            if model.stopUnavailable(for: approval.sessionKey) == nil {
+            CCAdaptiveStack(horizontalSpacing: CC.space.sm, verticalSpacing: CC.space.sm) {
                 CCButton(
-                    "Stop", variant: .ghost, size: .md,
-                    disabledReason: model.stopBlockedReason(for: approval.sessionKey).map(CCDisabledReason.init)
-                ) { Task { await model.stopCodexTurn(sessionKey: approval.sessionKey) } }
-                .accessibilityIdentifier("stop-\(approval.sessionKey)")
+                    CardWords.deny, variant: .secondary, size: .md, fullWidth: true,
+                    disabledReason: CCDisabledReason(blocked)
+                ) { answer(.deny) }
+                if ApprovalDockRule.offersAllow(call: call, wholeCallShown: wholeCallShown) {
+                    CCButton(
+                        CardWords.allow, variant: .primary, size: .md, fullWidth: true,
+                        disabledReason: CCDisabledReason(blocked)
+                    ) { answer(.allow) }
+                } else {
+                    CCButton("Review", variant: .primary, size: .md, fullWidth: true, action: onReview)
+                }
+                if model.stopUnavailable(for: approval.sessionKey) == nil {
+                    CCButton(
+                        "Stop", variant: .ghost, size: .md,
+                        disabledReason: model.stopBlockedReason(for: approval.sessionKey).map(CCDisabledReason.init)
+                    ) { Task { await model.stopCodexTurn(sessionKey: approval.sessionKey) } }
+                    .accessibilityIdentifier("stop-\(approval.sessionKey)")
+                }
             }
         }
     }

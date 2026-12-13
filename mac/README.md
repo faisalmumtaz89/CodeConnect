@@ -1011,7 +1011,7 @@ the rest of such a report goes on, and so does the host's own report of full acc
 An agent that lists no mode of its own (Grok Build) begins with "Ask" (`ask-first`), the host's own entry, to go back to.
 When claude asks permission for a tool call, its host holds the request and ccd shows it as
 a card the apps answer: allow, deny, or deny with a reason, and, when claude's request
-suggests an allow rule for the call, "Allow for this session" (`allow_for_session`, minor 36;
+suggests an allow rule for the call, "Allow for This Session" (`allow_for_session`, minor 36;
 the app answers `option_id: "acceptForSession"`): claude gets its own allow rules for the call
 with the session as their destination, so they last only while this session runs and are never
 written to claude's settings; a mode change or a folder claude suggested with them is not sent.
@@ -1087,7 +1087,7 @@ reaches both apps. Codex's own requests come on it too. A command, a file change
 MCP tool call that Codex asks to run (CodeConnect's own `msg_send` among them)
 becomes a card on both apps. It offers the answers Codex offers for it among accept,
 accept for this session, decline and cancel, and the apps show them as a Claude card's:
-Allow (accept); Allow for this session where Codex offers it (a file change or an MCP tool
+Allow (accept); Allow for This Session where Codex offers it (a file change or an MCP tool
 call, never a command); and Deny, Codex's own "No": cancel on a command or a file change,
 which ends the turn, and decline on an MCP tool call. Words typed with a Deny go to the
 session as its next message. It never offers Codex's permanent
@@ -1303,6 +1303,9 @@ session's first turn has ended with no error; a start that fails or ends in erro
 (`refused`), and one not answered within 80 s is `uncertain`. Nothing is sent twice. The mode in `preview` is the asking
 one the new session starts in; Codex, Copilot, Grok and OpenCode name none and start in their own default. Details in
 `docs/provider-handoff.md`.
+`>= 91` `activate_account` takes `new_sessions_only` (default false): the account becomes the one new starts use and no running
+session of the agent is marked to move and a move an earlier choice asked for is dropped, so each stays on its account; without it each moves with its next message, as before. A
+daemon below 91 ignores the field and moves them, so an app sends it only to a computer at 91 or above.
 `>= 90` with `capabilities.github_account` (a paired device) reads who this computer's `gh` is signed in as on github.com:
 `get_github_account {request_id}` is answered `github_account {request_id, gh, login?}`, `gh` one of `signed_in` (with the
 `login`), `signed_out`, `missing` (no `gh`) or `unknown` (GitHub did not answer, or asked to wait); never `no_github_remote`,
@@ -1987,7 +1990,7 @@ shared `/tmp` is not yours to change.
   older daemon that saved only data and mode is kept for manual recovery.
   The committed notice carries the number of preview paths less the links Claude skipped.
 * **On a Codex run started from an app, Codex asks before each `msg_send` and each
-  `msg_read`** until its card is answered "Allow for this session"; `msg_sessions`, marked
+  `msg_read`** until its card is answered "Allow for This Session"; `msg_sessions`, marked
   as only reading, runs without a card (codex 0.170.0).
 * **On a Codex run started from an app, a command that finished while ccd restarted during a
   turn is filed after that turn's reply.** ccd attaches again while the turn runs, files the
