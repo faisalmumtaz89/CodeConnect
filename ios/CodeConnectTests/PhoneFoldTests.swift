@@ -217,4 +217,33 @@ final class PhoneFoldTests: XCTestCase {
         XCTAssertEqual(next.count - 1 - index, listed.count - 1 - header)
         XCTAssertEqual(next.count - 1 - index, 17, "3 calls, 13 replies and the new one")
     }
+
+    /// Each closed run's row stands for its first call, found by its place: a list of 20,000 runs is listed in one pass,
+    /// not by a search of every item for each run.
+    func testAListOfTwentyThousandRunsIsListedInOnePass() throws {
+        let when = Date(timeIntervalSince1970: 1_800_000_000)
+        let call = ToolItem(
+            toolUseID: nil, name: "Read", argument: "", status: .succeeded, durationMS: nil, input: nil, output: nil,
+            isTruncated: false)
+        let items = (0..<20_000).map { index in
+            var tool = call
+            tool.toolUseID = "c\(index)"
+            return TimelineItem(id: "item\(index)", seq: UInt64(index), date: when, content: .tool(tool))
+        }
+        let places = TimelineItem.places(items)
+        let rows = items.indices.map { index -> ConversationRows.Row in
+            guard case .tool(let tool) = items[index].content else { preconditionFailure("every item is a call") }
+            return .run(
+                ConversationRows.ToolRun(
+                    place: "fold.\(places[index])", memberPlaces: [places[index]], tools: [tool], date: when,
+                    isOpen: false, isLive: false))
+        }
+        let started = Date()
+        let listed = PhoneRows.listed(rows, items: items)
+        let seconds = Date().timeIntervalSince(started)
+        XCTAssertEqual(listed.count, 20_000)
+        XCTAssertEqual(listed.map(\.seq), items.map(\.seq), "each run stands for its first call")
+        XCTAssertEqual(listed.map(\.id), places.map { "fold.\($0)" })
+        XCTAssertLessThan(seconds, 1, "listed in \(seconds) s")
+    }
 }

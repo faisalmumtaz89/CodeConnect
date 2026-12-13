@@ -454,7 +454,7 @@ enum PhoneRows {
     /// An open run's row has no call of its own, since its first call has its own row; a closed run's stands for its
     /// first call, which it folds.
     static func listed(_ rows: [ConversationRows.Row], items: [TimelineItem]) -> [TimelineItem] {
-        let places = TimelineItem.places(items)
+        let indexOfPlace = Dictionary(uniqueKeysWithValues: TimelineItem.places(items).enumerated().map { ($1, $0) })
         var standIns: [String: TimelineItem] = [:]
         return rows.compactMap { row in
             switch row {
@@ -464,7 +464,7 @@ enum PhoneRows {
                     TimelineItem(id: window.place, seq: $0.seq, date: $0.date, content: $0.content)
                 }
             case .run(let run):
-                return places.firstIndex(of: run.memberPlaces[0]).map { index in
+                return indexOfPlace[run.memberPlaces[0]].map { index in
                     let first = items[index]
                     var call = run.tools[0]
                     if run.isOpen { call.toolUseID = nil }
