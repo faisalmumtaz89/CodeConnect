@@ -49,15 +49,10 @@ final class DecisionTextSourceTests: XCTestCase {
             ("HostedSettingsSheet.swift", ["private var folder: String? { model.shownSummary(for: sessionKey)?.cwd }"]),
             ("DecisionCard.swift", ["let cwd = CodexCard.cwd(in: approval.card.toolInput)"]),
         ]),
-        // The raw tool input of a timeline row: its presence, and its pretty
-        // rendering.
+        // The raw tool input of a call line: its presence only, never drawn.
         Rule(pattern: #"\btool\.input\b"#, sites: [
-            ("TimelineRows.swift", [
-                "(tool.input?.isNull == false) || !(tool.output ?? \"\").isEmpty || tool.isCutShort",
-            ]),
-            ("TimelineRows.swift", [
-                "if let input = tool.input, !input.isNull {",
-                "CCMonoBlock(input.prettyJSONString, lineLimit: FoldWords.lineLimit)",
+            ("ToolCalls.swift", [
+                "tool.input?.isNull == false || tool.output?.isEmpty == false || tool.isCutShort",
             ]),
         ]),
         Rule(pattern: #"displayText"#, sites: []),
