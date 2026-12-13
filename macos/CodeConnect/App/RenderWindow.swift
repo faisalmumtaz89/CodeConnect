@@ -120,6 +120,10 @@
         static var openRunMenu: String? { UserDefaults.standard.string(forKey: "CC_RUN_MENU") }
         /// `-CC_COMPUTER_ROW_MENU <machine id>`: that computer's ⋯ menu in Settings › Computers opens a moment after launch.
         static var openComputerMenu: String? { UserDefaults.standard.string(forKey: "CC_COMPUTER_ROW_MENU") }
+
+        /// `-CC_ACCOUNT_ROW_MENU <id>`: Settings › Accounts opens the ⋯ menu whose control has that accessibility id
+        /// (`settings.accounts.<agent>.<account>.more`).
+        static var openAccountMenu: String? { UserDefaults.standard.string(forKey: "CC_ACCOUNT_ROW_MENU") }
         /// `-CC_LIST_END YES`: the run list opens scrolled to its end.
         static var listAtEnd: Bool { UserDefaults.standard.bool(forKey: "CC_LIST_END") }
         /// `-CC_CONFIRM endRun|endNote|remove|removeNote|clear|mode|handoff|computer|device|batch|batchRun`: that ask or notice is up at launch,

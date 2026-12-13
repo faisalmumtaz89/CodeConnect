@@ -9,7 +9,7 @@ struct AddAccountButton: View {
 
     var body: some View {
         Button { showing = true } label: {
-            Label("Add Account", systemImage: "plus").font(Theme.ui(12))
+            Label("Add Account", systemImage: "plus").font(Theme.ui(13)).foregroundStyle(Theme.text2)
         }
         .buttonStyle(.hover(bare: true, id: "settings.accounts.\(agent.rawValue).add"))
         .disabled(!model.keepsAccounts(for: agent) || !model.canAddAccount(agent: agent) || !model.starter.availableAgents.contains(agent))
