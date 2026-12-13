@@ -390,6 +390,7 @@ public final class SessionState {
     init(sessionKey: String, recordsReviewMarks: Bool = true) {
         self.sessionKey = sessionKey
         self.recordsReviewMarks = recordsReviewMarks
+        drafts = recordsReviewMarks ? RunDrafts(keptAs: sessionKey) : RunDrafts()
     }
 
     /// The highest `seq` held. Buffered events are by construction at or below
@@ -488,9 +489,10 @@ public final class SessionState {
 
     /// What is on screen for this run.
     private(set) var shown = Shown()
-    /// What the reader has typed on this run and not sent. A request's words go when the screen stops showing it
-    /// waiting, at publication: a held catch-up drops none mid-replay.
-    let drafts = RunDrafts()
+    /// What the reader has typed on this run and not sent, the reply kept on this device unless the run is a sample. A
+    /// request's words go when the screen stops showing it waiting, at publication: a held catch-up drops none
+    /// mid-replay.
+    let drafts: RunDrafts
     /// While set, the truth changes and `shown` does not, except for the
     /// reader's own acts. `AppModel` holds a session for a catch-up.
     @ObservationIgnored var holdsPresentation = false

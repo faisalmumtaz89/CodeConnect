@@ -130,7 +130,7 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         install(version ?? found ?? "")
     }
 
-    /// Installs now, handing the new copy the open session and unsent replies: with Sparkle's answer or its immediate
+    /// Installs now, handing the new copy the open session: with Sparkle's answer or its immediate
     /// install in hand, at once; otherwise through a check, whose update is installed as soon as it is downloaded.
     /// Restarting is what says a press waits on that check. While Sparkle has a session under way and nothing in
     /// hand, the card stays as it was.
@@ -194,7 +194,7 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         }
         reply = nil
         immediateInstall = nil
-        // This copy goes on: what Restart wrote for the next one would bring back replies sent or changed since.
+        // This copy goes on: what Restart wrote for the next one would reopen a session this one has since left.
         UpdateHandoff.discard(defaults: .standard)
         card = .failed(version ?? found, reason: Self.reason(error))
     }
@@ -322,18 +322,13 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     func showUpdateInFocus() { NSApp.activate() }
 }
 
-/// What Restart hands the new copy: the session open beside the list and the replies typed and not sent, so it opens
-/// where this one was with nothing typed lost. Written only as Restart is pressed, removed when the install fails, and
-/// taken once by the next launch, which removes it: replies are otherwise never written to disk (`RunDrafts`), and an
-/// ordinary quit keeps nothing.
+/// What Restart hands the new copy: the session open beside the list, so it opens where this one was. Written only as
+/// Restart is pressed, removed when the install fails, and taken once by the next launch, which removes it; an ordinary
+/// quit keeps nothing. The replies typed and not sent need no handing over: each run keeps its own (`RunDrafts`).
 struct UpdateHandoff: Codable {
     var opened: String?
-    /// Each run's unsent reply, by its key.
-    var replies: [String: String]
 
     private static let key = "updates.handoff"
-    /// The replies taken at launch, each handed to its run's box the first time it shows.
-    @MainActor private static var waiting: [String: String] = [:]
 
     func save(defaults: UserDefaults) {
         defaults.set(try? JSONEncoder().encode(self), forKey: Self.key)
@@ -343,18 +338,11 @@ struct UpdateHandoff: Codable {
         defaults.removeObject(forKey: key)
     }
 
-    /// The last Restart's handoff, once: it is removed as it is read, and its replies wait for their boxes.
-    @MainActor static func take(defaults: UserDefaults) -> UpdateHandoff? {
+    /// The last Restart's handoff, once: it is removed as it is read.
+    static func take(defaults: UserDefaults) -> UpdateHandoff? {
         guard let data = defaults.data(forKey: key) else { return nil }
         defaults.removeObject(forKey: key)
-        let handoff = try? JSONDecoder().decode(UpdateHandoff.self, from: data)
-        waiting = handoff?.replies ?? [:]
-        return handoff
-    }
-
-    /// The reply handed over for this run, once.
-    @MainActor static func takeReply(for key: String) -> String? {
-        waiting.removeValue(forKey: key)
+        return try? JSONDecoder().decode(UpdateHandoff.self, from: data)
     }
 }
 

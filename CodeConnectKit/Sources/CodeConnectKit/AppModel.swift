@@ -2381,11 +2381,12 @@ public final class AppModel {
     }
 
     private func commitList() {
-        // A run that left the Mac takes its review mark with it as its row
-        // leaves the screen, not before: a row drawn as reviewed stays reviewed
-        // until it goes, and one listed again by then keeps its mark.
+        // A run that left the Mac takes its review mark and its unsent reply
+        // with it as its row leaves the screen, not before: a row drawn as
+        // reviewed stays reviewed until it goes, and one listed again by then
+        // keeps its mark.
         for key in departedMarks where states[key] == nil {
-            ReviewMarks.forget(sessionKey: key)
+            forgetKept(for: key)
         }
         departedMarks.removeAll()
         if reviews.contains(where: { states[$0.key] == nil }) {
@@ -3295,13 +3296,19 @@ public final class AppModel {
         if !launchSettled { settleLaunch() }
     }
 
+    /// What this device kept for a run that is gone: its review mark and the reply typed and not sent.
+    private func forgetKept(for key: String) {
+        ReviewMarks.forget(sessionKey: key)
+        KeptReplies().forget(sessionKey: key)
+    }
+
     /// The reader removed a run mid-catch-up: its row and its cards leave the
     /// screen now, every other row stays as it is, and the catch-up stops
     /// waiting for it.
     private func unpublishRemoved(_ key: String) {
         shownSummaries.removeAll { $0.sessionKey == key }
         shownSessions[key] = nil
-        if departedMarks.remove(key) != nil { ReviewMarks.forget(sessionKey: key) }
+        if departedMarks.remove(key) != nil { forgetKept(for: key) }
         reviews[key] = nil
         runConflicts[key] = nil
         conflictHunks[key] = nil

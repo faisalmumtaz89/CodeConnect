@@ -169,16 +169,9 @@ struct MainWindow: View {
         }
         .focusedSceneValue(\.runIsOpen, runIsOpen)
         .focusedSceneValue(\.settingsShown, settings != nil)
-        // Restart hands the new copy the open session and every unsent reply.
+        // Restart hands the new copy the open session.
         .onAppear {
-            updates?.handoff = { [machines, $opened] in
-                let replies = machines.fleet.reduce(into: [String: String]()) { replies, row in
-                    if let reply = machines.model(forSession: row.id)?.drafts(for: row.id)?.reply, !reply.isEmpty {
-                        replies[row.id] = reply
-                    }
-                }
-                return UpdateHandoff(opened: $opened.wrappedValue, replies: replies)
-            }
+            updates?.handoff = { [$opened] in UpdateHandoff(opened: $opened.wrappedValue) }
         }
         // While an ask or a sheet covers the window, Settings waits for it.
         .focusedSceneValue(\.windowCovered, asks.isAsking || adding != nil || setup.shown)

@@ -6,12 +6,20 @@ import Observation
 /// would carry and a question's answers.
 ///
 /// Held by the run's `SessionState`, not by the views that show it, so the words outlive the pane being closed,
-/// another run being opened and a trip to another tab, for as long as the app is open and the run is listed. Never
-/// written to disk. What was typed for a request goes once the screen no longer shows it waiting.
+/// another run being opened and a trip to another tab, for as long as the app is open and the run is listed. The reply
+/// is also kept on this device as text (`KeptReplies`), so a restart finds it; nothing else is written to disk. What
+/// was typed for a request goes once the screen no longer shows it waiting.
 @MainActor
 @Observable
 public final class RunDrafts {
-    public var reply = ""
+    /// Where the reply is kept, and under which run; nil for drafts that are not kept.
+    private let kept: (key: String, store: KeptReplies)?
+
+    public var reply = "" {
+        didSet {
+            if let kept, reply != oldValue { kept.store.keep(reply, for: kept.key) }
+        }
+    }
     /// The send whose answer never came, asked again once the link is back if Kit's rule (`AppModel.asksAgain`)
     /// still allows it.
     public var unanswered: UnansweredSend?
@@ -32,6 +40,15 @@ public final class RunDrafts {
     public var starts: [String: StartAsk] = [:]
     /// The files going with the next message, in order (`AppModel.attach`).
     public internal(set) var files: [Attachment] = []
+
+    /// Drafts that are not kept.
+    public init() { kept = nil }
+
+    /// The drafts of the run `sessionKey`, starting from the reply this device kept for it.
+    init(keptAs sessionKey: String, in store: KeptReplies = KeptReplies()) {
+        kept = (sessionKey, store)
+        reply = store.text(for: sessionKey)
+    }
 
     /// Drops what was typed for requests no longer waiting. Each dictionary is assigned only when something goes:
     /// `@Observable` fires on the assignment.
@@ -60,4 +77,30 @@ public struct CommandWatch: Equatable, Sendable {
         self.phase = phase
         self.baseline = baseline
     }
+}
+
+/// What was typed in each run's reply box and not sent, on this device: words only, by `SessionSummary.sessionKey`, never
+/// synced. An empty reply is kept as nothing, and a run that is gone takes its words (`forget`). Like the review marks it
+/// is bounded, keeping the newest runs, and `UserDefaults` is the right amount of machinery for it.
+struct KeptReplies {
+    static let maxEntries = 200
+    private static let key = "codeconnect.keptReplies"
+
+    var defaults: UserDefaults = .standard
+
+    func text(for sessionKey: String) -> String {
+        (defaults.dictionary(forKey: Self.key) as? [String: String])?[sessionKey] ?? ""
+    }
+
+    func keep(_ text: String, for sessionKey: String) {
+        var map = defaults.dictionary(forKey: Self.key) as? [String: String] ?? [:]
+        map[sessionKey] = text.isEmpty ? nil : text
+        if map.count > Self.maxEntries {
+            let newest = Set(map.keys.sorted().suffix(Self.maxEntries))
+            map = map.filter { newest.contains($0.key) }
+        }
+        defaults.set(map, forKey: Self.key)
+    }
+
+    func forget(sessionKey: String) { keep("", for: sessionKey) }
 }

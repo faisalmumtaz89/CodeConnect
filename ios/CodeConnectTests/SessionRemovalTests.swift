@@ -379,6 +379,27 @@ final class SessionRemovalTests: XCTestCase {
             "a cold open must not restore a session the Mac no longer has")
     }
 
+    /// An unsent reply is kept on this device for its run, so the next launch of the app finds it, and goes with the run.
+    func testAnUnsentReplySurvivesARelaunchAndGoesWithItsRemovedSession() async throws {
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = EventCache(root: root)
+        let run = summary(lifecycle: "exited", uid: "01K1B3XQ8ZC0DE5FGH7JKMNPQ\(Int.random(in: 0...9))")
+        defer { KeptReplies().forget(sessionKey: run.sessionKey) }
+
+        await cache.saveFleet([run])
+        let first = connectedModel(cache: cache)
+        await first.loadCachedFleetForTesting()
+        try XCTUnwrap(first.statesForTesting[run.sessionKey]).drafts.reply = "half a thought"
+
+        let relaunched = connectedModel(cache: cache)
+        await relaunched.loadCachedFleetForTesting()
+        XCTAssertEqual(try XCTUnwrap(relaunched.statesForTesting[run.sessionKey]).drafts.reply, "half a thought")
+
+        await relaunched.removeSession(run)
+        XCTAssertEqual(KeptReplies().text(for: run.sessionKey), "", "a removed session leaves nothing behind")
+    }
+
     /// **A run the daemon no longer has leaves this device at the next connect.** The first start of a daemon
     /// without the tmux path deletes every run it did not host, with its history (owner decision 230). This app
     /// still holds such a run in `fleet.json` and its events file: a cold open restores it, and the first live

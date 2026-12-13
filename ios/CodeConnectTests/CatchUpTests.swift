@@ -846,6 +846,7 @@ final class CatchUpTests: XCTestCase {
     private func twoStopped(_ words: [String] = ["and the docs", "and the tests"]) async throws
         -> (AppModel, Sent, [StoppedCards.Card])
     {
+        KeptReplies().forget(sessionKey: a)
         let (model, wire) = await caughtUp([Row(uid: a, lastSeq: 2)])
         model.connection.sendTextStub = { _, _ in .sent(matched: "cc-1") }
         _ = await model.send(text: words[0], to: a)
@@ -869,6 +870,7 @@ final class CatchUpTests: XCTestCase {
     func testSendingACardSendsItsWordsAsANewMessageThenSettlesIt() async throws {
         let (model, wire, cards) = try await twoStopped()
         model.drafts(for: a)?.reply = "my own draft"
+        defer { KeptReplies().forget(sessionKey: a) }
         let texts = Texts()
         model.connection.sendTextStub = { _, text in
             await MainActor.run { texts.all.append(text) }
