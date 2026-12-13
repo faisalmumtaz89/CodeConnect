@@ -66,7 +66,7 @@ final class StartAccountsUITests: XCTestCase {
         let row = app.buttons["start-account-old"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertTrue(row.label.contains("Sign in again"))
-        XCTAssertFalse(row.label.contains("Active account"))
+        XCTAssertFalse(row.label.contains("Active"))
         XCTAssertFalse(app.buttons["start-go"].exists)
         capture("iphone-reconnect")
         tap(row)
@@ -81,14 +81,14 @@ final class StartAccountsUITests: XCTestCase {
         XCTAssertTrue(row.exists)
     }
 
-    func testOneNamedAccountHasNoActiveMark() {
+    func testOneNamedAccountWearsActive() {
         let app = agents(#"{"type":"accounts","accounts":[{"id":"one","agent":"claude","label":"Studio","signed_in":true}],"active":[{"agent":"claude","account_id":"one"}]}"#)
         tap(app.buttons["agent-model-row-claude-default"])
         tap(app.buttons["start-place-main"])
         tap(app.buttons["start-summary-Account"])
         let row = app.buttons["start-account-one"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
-        XCTAssertEqual(row.label, "Studio")
+        XCTAssertEqual(row.label, "Studio, Active")
         capture("iphone-one")
     }
 
@@ -100,7 +100,7 @@ final class StartAccountsUITests: XCTestCase {
         let work = app.buttons["start-account-work"]
         XCTAssertTrue(work.waitForExistence(timeout: 10))
         XCTAssertTrue(work.label.contains("studio@example.test"))
-        XCTAssertTrue(work.label.contains("Active account"))
+        XCTAssertTrue(work.label.contains("studio@example.test, Active"))
         XCTAssertTrue(work.label.contains("Team"))
         XCTAssertTrue(work.label.contains("32% of weekly limit used"))
         XCTAssertTrue(app.buttons["start-account-old"].label.contains("Sign in again"))
