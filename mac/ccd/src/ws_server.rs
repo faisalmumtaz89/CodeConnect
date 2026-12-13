@@ -32,7 +32,7 @@ use protocol::event::{Event, EventKind, Source};
 use protocol::peer::PeerRequest;
 use protocol::secret::Redacted;
 use protocol::ws::{
-    AnsweredOn, Capabilities, ClientMessage, ServerMessage, MAX_CLIENT_MESSAGE_BYTES,
+    AnsweredOn, Capabilities, ClientMessage, GhState, ServerMessage, MAX_CLIENT_MESSAGE_BYTES,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
@@ -751,6 +751,30 @@ where
                     continue;
                 }
 
+                // This computer's GitHub account: off the loop and for a paired device. GitHub is asked,
+                // and may take its few seconds.
+                if let ClientMessage::GetGithubAccount { request_id } = parsed {
+                    if device_id.is_none() {
+                        send(&mut sink, &ServerMessage::Error {
+                            code: "not_authorised".into(),
+                            message: "only a paired device may read this computer's GitHub account".into(),
+                        }).await?;
+                        continue;
+                    }
+                    let gh_bin = daemon.config.gh_bin.clone();
+                    let replies = replies_tx.clone();
+                    tokio::spawn(async move {
+                        let (gh, login) = match crate::github::account(gh_bin.as_deref()).await {
+                            Ok(login) => (GhState::SignedIn, Some(login)),
+                            Err(crate::github::Unavailable::Missing) => (GhState::Missing, None),
+                            Err(crate::github::Unavailable::SignedOut) => (GhState::SignedOut, None),
+                            Err(crate::github::Unavailable::Down) => (GhState::Unknown, None),
+                        };
+                        let _ = replies.send(ServerMessage::GithubAccount { request_id, gh, login });
+                    });
+                    continue;
+                }
+
                 // A run's conflicts with its base: off the loop and for a paired device, as its
                 // repository is; the base's fetch may take seconds.
                 if matches!(parsed, ClientMessage::GetConflicts { .. } | ClientMessage::GetConflict { .. }) {
@@ -1425,6 +1449,7 @@ where
         // Answered off the loop by `handle_client`, which never passes them here.
         ClientMessage::GetDiff { .. }
         | ClientMessage::GetRunGit { .. }
+        | ClientMessage::GetGithubAccount { .. }
         | ClientMessage::GetConflicts { .. }
         | ClientMessage::GetConflict { .. }
         | ClientMessage::GitAction { .. }
@@ -2780,6 +2805,8 @@ pub(crate) fn capabilities(
         rewind_files: paired,
         // The brief a conversation carries is its own text: paired, over a transport nothing on the path can read.
         provider_handoff: paired && private_transport,
+        // This computer's GitHub account, read for a paired device.
+        github_account: paired,
     }
 }
 
@@ -7559,6 +7586,61 @@ mod tests {
         phone.send(open).await.unwrap();
         let refused = next_json(&mut phone).await.unwrap();
         assert_eq!(refused["reason"], "not_authorised", "{refused}");
+    }
+
+    /// **A computer's GitHub account is read only for a paired device**: the bootstrap token is refused and not
+    /// told it is offered; a paired device is, and gets the login gh answers, or the state when gh has none.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_computers_github_account_is_read_for_a_paired_device_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = crate::ProcessEnvRead::take();
+        let dir = std::env::temp_dir().join(format!("ccd-gh-account-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gh = dir.join("gh");
+        std::fs::write(&gh, "#!/bin/sh\necho '{\"login\":\"octocat\"}'\n").unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ask = Message::Text(
+            serde_json::to_string(&ClientMessage::GetGithubAccount {
+                request_id: "g1".into(),
+            })
+            .unwrap(),
+        );
+
+        let (server, _) = live_server(protocol::config::Config {
+            gh_bin: Some(gh.to_str().unwrap().into()),
+            ..protocol::config::Config::default()
+        })
+        .await;
+        let (mut bootstrap, ack) = server.hello(protocol::PROTOCOL_VERSION, None).await;
+        assert!(ack["capabilities"].get("github_account").is_none(), "{ack}");
+        bootstrap.send(ask.clone()).await.unwrap();
+        let refused = next_json(&mut bootstrap).await.unwrap();
+        assert_eq!(refused["code"], "not_authorised", "{refused}");
+
+        let (mut phone, ack) = server
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        assert_eq!(ack["capabilities"]["github_account"], true, "{ack}");
+        phone.send(ask.clone()).await.unwrap();
+        let account = next_json(&mut phone).await.unwrap();
+        assert_eq!(
+            account,
+            serde_json::json!({"type": "github_account", "request_id": "g1",
+                "gh": "signed_in", "login": "octocat"})
+        );
+
+        let (without_gh, _) = live_server(protocol::config::Config::default()).await;
+        let (mut phone, _) = without_gh
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        phone.send(ask).await.unwrap();
+        let account = next_json(&mut phone).await.unwrap();
+        assert_eq!(
+            account,
+            serde_json::json!({"type": "github_account", "request_id": "g1", "gh": "missing"})
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **A conversation is continued with another agent only for a paired device on a private transport**: the brief
