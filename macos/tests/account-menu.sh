@@ -24,6 +24,6 @@ env HOME="$work/home" CFFIXED_USER_HOME="$work/home" CODECONNECT_HOME="$work/hom
         {"agent":"omp","id":"work-omp","label":"Work","signed_in":true},
         {"agent":"opencode","id":"work-opencode","label":"Work","signed_in":true}
       ],
-      "active": [],
+      "active": [{"agent":"grok","account_id":"work-grok"}],
       "settings": [{"agent":"claude","spread":true,"rows":[{"account_id":"changed","enabled":true},{"account_id":"work","enabled":true}]}]
     }'

@@ -88,7 +88,7 @@ import SwiftUI
         var activatedForNewSessionsOnly: Bool?
         model.connection.sendStub = { message in
             if case .removeAccount(_, let id) = message { removed = id }
-            if case .activateAccount(_, "codex", let id, let only) = message { activated = id; activatedForNewSessionsOnly = only }
+            if case .activateAccount(_, _, let id, let only) = message { activated = id; activatedForNewSessionsOnly = only }
             if case .signInAccount(_, let id, true, nil) = message { reconnected = id }
             throw ConnectionError.notConnected
         }
@@ -105,6 +105,14 @@ import SwiftUI
         try await Task.sleep(for: .milliseconds(100))
         precondition(activated == "work-codex", "Pressing an account that is not in use must move the agent's sessions to it.")
         precondition(activatedForNewSessionsOnly == false, "Pressing the row must move the sessions, not only new ones.")
+
+        // The Active row moves the agent's sessions still on another account to it; the computer moves none already on it.
+        activated = nil
+        precondition(book.accounts(for: .grok).map { book.showsActive($0, for: .grok) } == [true], "Grok's only account is Active.")
+        precondition(pressed("settings.accounts.grok.work-grok"), "The Active row must be pressable.")
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(activated == "work-grok" && activatedForNewSessionsOnly == false,
+                     "Pressing the Active row must move the agent's sessions on other accounts to it.")
 
         // Use for New Sessions in its ⋯ makes the account the one new sessions use and moves no running session.
         activated = nil

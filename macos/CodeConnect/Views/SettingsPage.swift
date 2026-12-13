@@ -926,8 +926,9 @@ private extension AgentAccount {
 
 /// Settings › Accounts: each agent a group of its accounts, with a column for each usage window its accounts report, then
 /// Add Account; under the card, Spread usage where the agent has more than one account. The account in use wears Active:
-/// clicking another moves the agent's sessions to it (a signed-out one asks to sign in again instead), dragging a row
-/// reorders it, and its ⋯ holds Use for New Sessions, which leaves running sessions where they are, and Remove.
+/// clicking a row, the Active one too, moves the agent's sessions still on another account to it (a signed-out one asks
+/// to sign in again instead), dragging a row reorders it, and its ⋯ holds Use for New Sessions, which leaves running
+/// sessions where they are, and Remove.
 struct AccountsPage: View {
     let model: AppModel
     let book: AccountBook
@@ -1127,8 +1128,9 @@ private struct AccountRow: View {
     private func choose() {
         if row.needsSignIn {
             if !model.accountsBusy { reconnecting = row }
-        } else if !book.placement(for: agent).spread, !book.usesForNewSessions(row, for: agent) {
-            // With Spread usage on several accounts are in use, so there is none to move the sessions to.
+        } else if !book.placement(for: agent).spread {
+            // The Active row too: its agent's sessions still on another account move to it, and the computer moves none
+            // already there. With Spread usage on several accounts are in use, so there is none to move the sessions to.
             Task { await model.choose(row) }
         }
     }
