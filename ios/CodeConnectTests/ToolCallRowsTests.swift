@@ -334,6 +334,11 @@ final class ToolCallRowsTests: XCTestCase {
         XCTAssertEqual(lines.count + context.count, 538, "the sheet holds all of them")
     }
 
+    func testAnOpenedSearchsFooterNamesTheFolderItsLineLeavesOut() throws {
+        let shown = try opened([ToolCallBoards.opened[4]])
+        XCTAssertTrue(shown.stops.map(\.label).contains("in Sources/"), "\(shown.stops.map(\.label))")
+    }
+
     func testAPlanOpensToItsStepsEachReadWithWhereItStands() throws {
         let shown = try opened([ToolCallBoards.openedOthers[3]])
         let steps = shown.stops.map(\.label).filter {
