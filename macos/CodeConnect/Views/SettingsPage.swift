@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Settings' sections, in the list's order, under their group headings.
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case general, appearance, computers, folders, accounts
+    case general, appearance, integrations, computers, folders, accounts
 
     var id: String { "settings.section.\(rawValue)" }
 
@@ -12,18 +12,25 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .general: "General"
         case .appearance: "Appearance"
+        case .integrations: "Integrations"
         case .computers: "Computers"
         case .folders: FolderWords.paneTitle
         case .accounts: "Accounts"
         }
     }
 
-    var icon: Image { Image(self == .general ? "nut" : "settings-\(rawValue)") }
+    var icon: Image {
+        switch self {
+        case .general: Image("nut")
+        case .integrations: Image(systemName: "puzzlepiece.extension")
+        default: Image("settings-\(rawValue)")
+        }
+    }
 
     /// The heading a section starts, when it is the first under it.
     var group: String? {
         switch self {
-        case .general, .appearance: nil
+        case .general, .appearance, .integrations: nil
         case .computers, .folders: "Your computers"
         case .accounts: "Agents"
         }
@@ -171,6 +178,7 @@ struct SettingsPage: View {
                 switch section {
                 case .general: SettingsColumn(title: section.title) { GeneralSettings() }
                 case .appearance: EmptyView()
+                case .integrations: SettingsColumn(title: section.title) { IntegrationsSettings() }
                 case .computers: SettingsColumn(title: section.title) { ComputerSettings(add: add, pairAgain: pairAgain) }
                 case .folders: FoldersPane()
                 case .accounts: EmptyView()

@@ -137,7 +137,7 @@
         static var opensComputerMenu: Bool { UserDefaults.standard.bool(forKey: "CC_COMPUTER_MENU") }
 
         /// `-CC_SETTINGS YES`: the window opens on Settings, photographed once its section has what it shows:
-        /// Computers, or the section `-CC_SETTINGS_TAB general|appearance|computers|folders|accounts` names.
+        /// Computers, or the section `-CC_SETTINGS_TAB general|appearance|integrations|computers|folders|accounts` names.
         /// `-CC_SETTINGS_AFTER <seconds>`: the window turns to Settings that long after launch, over whatever opened
         /// meanwhile (the computer menu by `-CC_COMPUTER_MENU`).
         static var settingsAfter: Double? {
