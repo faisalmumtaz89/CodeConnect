@@ -66,12 +66,4 @@ public enum ToolCallTokens {
 
     /// The keyboard focus ring: this wide, in `link`.
     public static let focusRingWidth = 2.0
-
-    /// Every token by name.
-    public static let all: [String: ToolCallToken] = [
-        "macText1": macText1, "macText2": macText2, "macText3": macText3,
-        "iphoneText1": iphoneText1, "iphoneText2": iphoneText2, "iphoneText3": iphoneText3,
-        "link": link, "red": red, "green": green, "addFill": addFill, "deleteFill": deleteFill,
-        "detailGround": detailGround, "detailHair": detailHair, "hover": hover, "pressed": pressed,
-    ]
 }

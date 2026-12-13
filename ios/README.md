@@ -944,7 +944,7 @@ colour rule:
 **`CCTone`** (`neutral · success · info · warning · danger`) is the semantic
 axis. Domain enums map onto it in `CCDomain.swift` and nowhere else:
 `FleetStatus.ccTone` / `.ccDotColor` / `.ccDotPulses`,
-`ToolStatus.ccTone`, `LinkHealth.Level.ccTone`, `CapabilityBadge.ccTone`.
+`LinkHealth.Level.ccTone`, `CapabilityBadge.ccTone`.
 
 **Motion honours Reduce Motion.** Use `.ccAnimation(_:value:)` rather than
 `.animation(_:value:)` — it collapses every motion class to a 120ms cross-fade,

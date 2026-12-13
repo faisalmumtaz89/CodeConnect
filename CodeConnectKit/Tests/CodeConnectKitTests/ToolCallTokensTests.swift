@@ -24,16 +24,21 @@ final class ToolCallTokensTests: XCTestCase {
         "pressed": ((0xFFFFFF, 0.11), (0x000000, 0.10)),
     ]
 
+    private let tokens: [String: ToolCallToken] = [
+        "macText1": ToolCallTokens.macText1, "macText2": ToolCallTokens.macText2, "macText3": ToolCallTokens.macText3,
+        "iphoneText1": ToolCallTokens.iphoneText1, "iphoneText2": ToolCallTokens.iphoneText2,
+        "iphoneText3": ToolCallTokens.iphoneText3, "link": ToolCallTokens.link, "red": ToolCallTokens.red,
+        "green": ToolCallTokens.green, "addFill": ToolCallTokens.addFill, "deleteFill": ToolCallTokens.deleteFill,
+        "detailGround": ToolCallTokens.detailGround, "detailHair": ToolCallTokens.detailHair,
+        "hover": ToolCallTokens.hover, "pressed": ToolCallTokens.pressed,
+    ]
+
     func testEveryTokenEqualsTheSpecInDarkAndLight() {
         for (name, want) in spec {
-            guard let token = ToolCallTokens.all[name] else { XCTFail("\(name) is missing"); continue }
+            guard let token = tokens[name] else { XCTFail("\(name) is missing"); continue }
             XCTAssertEqual(token.ink(isDark: true), ToolCallInk(hex: want.dark.0, opacity: want.dark.1), "\(name) dark")
             XCTAssertEqual(token.ink(isDark: false), ToolCallInk(hex: want.light.0, opacity: want.light.1), "\(name) light")
         }
-    }
-
-    func testTheSetHoldsNoOtherColour() {
-        XCTAssertEqual(Set(ToolCallTokens.all.keys), Set(spec.keys))
     }
 
     func testTheFocusRingIsTwoPoints() {

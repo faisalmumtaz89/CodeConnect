@@ -49,19 +49,6 @@ extension FleetStatus {
     var ccDotPulses: Bool { self == .blocked }
 }
 
-extension ToolStatus {
-    var ccTone: CCTone {
-        switch self {
-        case .running: return .neutral
-        case .succeeded: return .success
-        case .failed: return .danger
-        case .interrupted: return .warning
-        case .denied: return .warning
-        case .unresolved: return .neutral
-        }
-    }
-}
-
 extension LinkHealth.Level {
     /// The tone flips to `danger` exactly where `actionsEnabled` goes false.
     /// A user should be able to learn the palette once — red means the buttons
