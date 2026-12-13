@@ -233,10 +233,14 @@ final class ToolCallGroupsUITests: XCTestCase {
         assertStays(before, window.frame, "the window row at AX5")
         let last = call(app, "Read Route8.swift")
         reach(last, in: app, up: false)
-        let lastBefore = last.frame
+        // The opened call's own line is measured by the row above it: once open, the call is its line alone, inset
+        // under the group, where closed it was the whole row.
+        let above = call(app, "Read Route7.swift")
+        let aboveBefore = above.frame
         last.tap()
         settle()
-        assertStays(lastBefore, last.frame, "a call opening its body at AX5")
+        XCTAssertEqual(last.value as? String, "Open")
+        assertStays(aboveBefore, above.frame, "the row above a call opening its body at AX5")
     }
 
     // MARK: An opened call's detail
