@@ -84,7 +84,7 @@ final class PhoneFoldTests: XCTestCase {
         let front = try XCTUnwrap(runs(paged).first)
         XCTAssertNotEqual(front.place, opened.place, "its first call changed")
         XCTAssertTrue(front.isOpen, "earlier calls in front of it")
-        XCTAssertEqual(paged.count, 1 + 7, "open, each call follows as its own row")
+        XCTAssertEqual(paged.count, 1 + 1 + 5, "open, its window row and its latest five calls follow as rows of their own")
     }
 
     func testACallTheReaderOpenedOnItsOwnOpensTheRunItJoins() throws {
@@ -109,6 +109,33 @@ final class PhoneFoldTests: XCTestCase {
         guard case .tool(let first) = closed[0].content else { return XCTFail("a run stands in as a call") }
         XCTAssertEqual(first.toolUseID, "r0", "a closed run's row stands for the first call it folds")
         XCTAssertEqual(closed[0].seq, items[0].seq, "it stands where its first call does")
+    }
+
+    /// An open run of more than five calls lists its latest five under a row that says "Show all 7 calls", then lists
+    /// all seven under "Show fewer"; the list's one-row-per-row view (`PhoneRows.listed`) holds that row too, so the
+    /// rows the screen counts are the rows it draws.
+    func testAnOpenRunListsItsLatestFiveUnderItsWindowRowAndShowAllListsEveryCall() throws {
+        let items = TimelineBuilder.build(try reads(0, 7))
+        let run = ConversationRows.place(ofRunFrom: TimelineItem.places(items)[0])
+        let more = ConversationRows.place(ofWindowOf: run)
+        var folding = ConversationRows.Folding()
+        _ = folded(items, folding: &folding)
+        folding.toggle(run)
+        let latest = folded(items, folding: &folding).rows
+        XCTAssertEqual(latest.map(\.place).count, 1 + 1 + 5)
+        XCTAssertEqual(latest.map(\.place).prefix(2), [run, more])
+        let listed = PhoneRows.listed(latest, items: items)
+        XCTAssertEqual(listed.map(\.id), [run, more] + items.suffix(5).map(\.id), "the window row is one row of the list")
+        XCTAssertEqual(listed.count, latest.count)
+        guard case .tool(let call) = listed[1].content else { return XCTFail("a window stands in as a call") }
+        XCTAssertNil(call.toolUseID, "no call's own row is taken for it")
+
+        folding.toggleAll(run)
+        let all = folded(items, folding: &folding).rows
+        XCTAssertEqual(all.count, 1 + 1 + 7)
+        guard case .window(let window)? = all.dropFirst().first else { return XCTFail("the window row") }
+        XCTAssertEqual(window.words, "Show fewer")
+        XCTAssertEqual(PhoneRows.listed(all, items: items).count, all.count)
     }
 
     func testTheNoticeGoesUnderAClosedRunAndUnderItsLastCallWhenOpen() throws {

@@ -148,11 +148,12 @@ final class WaitingLabelTests: XCTestCase {
     /// tool alone, as the fleet row speaks it, rather than as an empty clause.
     func testAToolCallWithABlankFirstLineSpeaksNoEmptyClause() throws {
         let found = try spoken(
-            ToolRow(
+            CallLine(
                 tool: ToolItem(
                     toolUseID: nil, name: "Bash", argument: "\ngit push --force origin main", status: .succeeded,
-                    durationMS: nil, input: nil, output: nil, isTruncated: false)))
-        let row = try XCTUnwrap(found.first { $0.hasPrefix("Bash tool call") }, "\(found)")
+                    durationMS: nil, input: nil, output: nil, isTruncated: false, category: .command),
+                id: "blank"))
+        let row = try XCTUnwrap(found.first { $0.hasPrefix("Ran") }, "\(found)")
         XCTAssertFalse(row.components(separatedBy: ", ").contains(""), row)
     }
 

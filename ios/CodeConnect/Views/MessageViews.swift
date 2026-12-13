@@ -16,8 +16,6 @@ final class PhoneFolding {
 }
 
 extension EnvironmentValues {
-    /// A call tells the list it was opened or closed on its own, so a run it joins opens with it.
-    @Entry var callOpened: ((Bool) -> Void)? = nil
     @Entry var openSession = OpenSessionAction { _ in }
 }
 
@@ -419,6 +417,9 @@ enum PhoneRows {
             agent: agent)
     }
 
+    /// How many of its last calls an open run lists before "Show all", as the Mac lists them.
+    static let latestCalls = 5
+
     /// The drawn rows with each run of calls folded under one row, as the Mac folds them (`ConversationRows.Folding`),
     /// the reader's open runs kept as runs grow and pages land. `gap`: the missed-events notice, which a run may not
     /// pass; `turnRunning`: the run is at work, so a run at the end is live.
@@ -428,7 +429,7 @@ enum PhoneRows {
     ) -> ConversationRows.Folding.Folded {
         folding.fold(
             items, places: TimelineItem.places(items), gapAfter: gapIndex(gap, in: items), turnRunning: turnRunning,
-            callOpen: openCalls.contains)
+            latest: latestCalls, callOpen: openCalls.contains)
     }
 
     /// The item a run's row stands for where the items below it are counted, by the run each call is in
@@ -449,20 +450,27 @@ enum PhoneRows {
     }
 
     /// The list's timeline rows as items, one per row, for what reads the list by position (`PageAnchor`): an item
-    /// as itself, a run as its first call under the run's own place. An open run's row has no call of its own, since
-    /// its first call has its own row; a closed run's stands for its first call, which it folds.
+    /// as itself, a run as its first call under the run's own place, its window row as that call under the window's.
+    /// An open run's row has no call of its own, since its first call has its own row; a closed run's stands for its
+    /// first call, which it folds.
     static func listed(_ rows: [ConversationRows.Row], items: [TimelineItem]) -> [TimelineItem] {
         let places = TimelineItem.places(items)
+        var standIns: [String: TimelineItem] = [:]
         return rows.compactMap { row in
             switch row {
             case .item(let item, _): return item
-            case .window: return nil
+            case .window(let window):
+                return standIns[window.runPlace].map {
+                    TimelineItem(id: window.place, seq: $0.seq, date: $0.date, content: $0.content)
+                }
             case .run(let run):
                 return places.firstIndex(of: run.memberPlaces[0]).map { index in
                     let first = items[index]
                     var call = run.tools[0]
                     if run.isOpen { call.toolUseID = nil }
-                    return TimelineItem(id: run.place, seq: first.seq, date: first.date, content: .tool(call))
+                    let stand = TimelineItem(id: run.place, seq: first.seq, date: first.date, content: .tool(call))
+                    standIns[run.place] = stand
+                    return stand
                 }
             }
         }

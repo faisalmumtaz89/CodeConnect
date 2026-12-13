@@ -386,7 +386,7 @@ final class ApprovalLineTests: XCTestCase {
 
     private func folded(_ built: [TimelineItem]) -> [ConversationRows.Row] {
         let drawn = TimelineBuilder.drawn(built)
-        return ConversationRows.folded(drawn, places: TimelineItem.places(drawn))
+        return ConversationRows.folded(drawn, places: TimelineItem.places(drawn), latest: 5)
     }
 
     private func read(_ seq: Int, _ id: String) -> [[String: Any]] {

@@ -45,6 +45,8 @@ struct CodeConnectApp: App {
         private var surface: some View {
             if ProcessInfo.processInfo.environment["CC_GALLERY_PAGE"] != nil {
                 CCGallery()
+            } else if let board = ToolCallBoardScreen() {
+                board
             } else {
                 root
             }

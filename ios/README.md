@@ -191,6 +191,8 @@ release build:
 | `-CC_FIXTURE_REMOVE_HELD YES` | holds a removal's answer until the test's `remove` signal, then refuses it with no answer, as every fixture removal is refused. Without it a fixture refuses at once, so a removal still on its way ("Removing", and whatever happens around it, such as the link dropping) could not be shown |
 | `-CC_FIXTURE_CACHED <seconds>` | restages the fixture's fleet as one read off **disk** that many seconds ago, so the cached banner draws its age. Without it the cached fleet — the state where every wait clock ticks off data that arrived before launch, and a reader cannot tell a `5m40s` read off disk from a live one — could not be rendered or tested at all. Compose with `-CC_FIXTURE_LINK stale` for the **compound** banner the ladder was rebuilt for: the link's classification carrying the cache's age, one banner, both facts |
 | `-CC_RENDER_PROBE YES` | adds a 1pt invisible element carrying the content-size category this process actually resolved to (`cc-render-probe`). The render harness reads it before it photographs anything — see *The render harness* below. Off by default so it cannot appear in a tree a product test is counting |
+| `CC_TOOL_BOARD=<lines\|groups\|settled\|live>-<dark\|light>`, `CC_TOOL_BOARD_PAGE=<n>` | (environment) boots into one approved tool-call board, drawn by the product's own call, group and window views from the Kit's `ToolCallBoards`, showing its n-th screenful from the top (`ToolCallBoardScreen`). The render catalogue photographs each board's screenfuls, dark and light |
+| `-CC_REDUCE_MOTION` | the tool-call views stand still, as under Reduce Motion: the spinner a still half ring, no shimmer, the running verb in the first text colour. Lets a render show the Reduce Motion state the simulator cannot be set to |
 | `-CC_ROW_RENDER_PROBE YES` | adds a 1pt invisible element (`cc-row-render-probe`) listing, per fleet row, how many times it has drawn other than on its own clock's tick, and how many times it has been made anew. `FleetRowRenderSerialUITests` reads it to prove one session's event redraws that session's row and no other |
 | `-CC_DEEPLINK codeconnect://…` | delivers a deep link at launch, the same way a tapped notification does. `…/deck/<request-id>` opens a **named** card — a URL can name one; a notification cannot, and does not try — which is the only way to assert the read gate on one card without three drags and a postpone standing between the test and the assertion |
 | `-CC_OPEN_LINK https://codeconnect.sh/p#…` | opens a link at launch through the handler `onOpenURL` calls. A pairing link, the one a `codeconnect pair` QR code holds, arrives on iOS as a universal link only once codeconnect.sh vouches for the build, which a simulator run cannot arrange; this is how `PairingLinkUITests` and the render harness reach its sheet |
@@ -870,12 +872,19 @@ empty state's title, which is its screen's whole instruction. Mono tokens use
 `monospacedDigit()` so ticking ages do not reflow the row.
 
 **The conversation reads at one size.** `reading` (13.5, uncapped, on the Body
-ramp) sets Claude's reply and every row's own words: a tool call's name, what you
-said, a notice, an approval's or a question's title. `readingMono` (12.5) sets the
-commands beside them, so they read at the same size. A row's glyph is 12 and sits
-on the first line with `.ccMark(beside: CC.type.reading)`. Metadata (`YOU`, times,
-durations) stays smaller. A tool call is one line of words, its command right
-after its name; consecutive tool calls sit flush.
+ramp) sets Claude's reply and every row's own words: what you said, a notice, an
+approval's or a question's title. `readingMono` (12.5) sets the commands beside
+them, so they read at the same size. A row's glyph is 12 and sits on the first line
+with `.ccMark(beside: CC.type.reading)`. Metadata (`YOU`, times, durations) stays
+smaller.
+
+**Tool calls have their own lines** (`ToolCalls.swift`, from the Kit's `ToolLine`
+and `ConversationRows`, in `ToolCallTokens`' colours): a call is one 44-point
+control (verb, target and cost; two lines at the accessibility sizes), a run of
+calls folds into one group row with its sentence, and an open group lists its
+latest five under a "Show all" row. `ToolCallBoardScreen` draws the approved
+boards from `ToolCallBoards` for the render catalogue
+(`CC_TOOL_BOARD=<lines|groups|settled|live>-<dark|light>`, `CC_TOOL_BOARD_PAGE=<n>`).
 
 `.ccType` deliberately does **not** set colour — components apply the
 documented colour explicitly, so a call site's own `.foregroundStyle` is never

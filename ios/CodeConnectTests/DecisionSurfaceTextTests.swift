@@ -522,8 +522,8 @@ final class DecisionSurfaceTextTests: XCTestCase {
             "claude-chat", model,
             NavigationStack {
                 SessionDetailView(route: SessionRoute(key: uid))
-            }, height: 1400, opening: ["Bash tool call"])
-        assertScreenIsSafe(chat.spoken, "the chat", expected: ["Bash tool call, git push origin \u{FFFD}niam"])
+            }, height: 1400, opening: ["Running, git push origin"])
+        assertScreenIsSafe(chat.spoken, "the chat", expected: ["Running, git push origin \u{FFFD}niam"])
         XCTAssertTrue(chat.drawn.contains("command"), "the held call's row is open: \(chat.drawn)")
         XCTAssertTrue(chat.drawn.contains("niamecrof"), chat.drawn)
         XCTAssertFalse(chat.drawn.contains("forcemain"), chat.drawn)

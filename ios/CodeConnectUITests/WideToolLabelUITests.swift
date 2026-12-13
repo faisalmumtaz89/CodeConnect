@@ -184,59 +184,13 @@ final class WideToolLabelUITests: XCTestCase {
             app.descendants(matching: .any)["approval-dock"].exists,
             "the request is answered in the reply box's place, whose heading wraps the wide name")
 
-        // Up the turn to the tool rows above it: the first three are the three
-        // name widths the fixture carries.
-        for (tool, argument) in [
-            ("Bash", "./soak/run.sh --pass 8"),
-            ("MultiEdit", "/Users/dev/app/Sources/Router.swift"),
-            ("Read", "/Users/dev/app/README.md"),
-            ("Bash", "echo soak"),
-        ] {
-            let row = app.descendants(matching: .any).matching(
-                NSPredicate(format: "label BEGINSWITH %@", "\(tool) tool call, \(argument)")
-            ).firstMatch
-            var swipes = 0
-            // On show means below the bar: the list runs on under it.
-            // and ends above the reply box, which the list also runs on under.
-            let below = list.frame.divided(
-                atDistance: max(0, app.navigationBars.firstMatch.frame.maxY - list.frame.minY), from: .minYEdge
-            ).remainder
-            let shown = below.divided(
-                atDistance: max(0, below.maxY - (app.descendants(matching: .any)["approval-dock"].frame.minY - 16)),
-                from: .maxYEdge
-            ).remainder
-            // Its calls fold into runs, opened as they come on screen; an opened run lengthens the list, so the row
-            // is looked for both ways.
-            app.openToolRuns()
-            // Drags a list cannot take for a tap: a 0.3 s hold, then 300 pt, toward the row, from the run's own row when
-            // it is on screen (not a call's).
-            func drag(_ dy: CGFloat) {
-                let header = app.descendants(matching: .any)
-                    .matching(NSPredicate(format: "identifier BEGINSWITH 'session.run.'")).firstMatch
-                let start = header.exists && shown.contains(header.frame)
-                    ? header.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-                    : list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-                start.press(forDuration: 0.3, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)))
-            }
-            while !(row.exists && shown.contains(row.frame)), swipes < 12 {
-                if row.exists && row.frame.minY > shown.maxY {
-                    drag(-300)
-                } else {
-                    drag(300)
-                    app.openToolRuns()
-                }
-                swipes += 1
-            }
-            XCTAssertTrue(
-                row.exists && shown.contains(row.frame),
-                "the \(tool) row reached the open list: row \(row.frame), shown \(shown), list \(list.frame)")
-            XCTAssertTrue(row.exists, "the \(tool) row")
-            assertInside(row, screen, "the \(tool) row")
-            // A command fades at its end and a path at its start, so the file shows.
-            // The 12 pt running glyph sits inside the list’s 16 pt page margin. Vision can read its dashed
-            // circle as an O. End the text region halfway through the 8 pt gap before the glyph.
-            let textMaxX = screen.maxX - 16 - 12 - 4
-            assertDraws(row, argument, tool == "Bash" ? .fadedEnd : .fadedStart, "the \(tool) row", textMaxX: textMaxX)
+        // The calls above it stay inside the screen beside the wide name: each is a line of its own now, not a row of a
+        // column the widest name sets.
+        app.openToolRuns()
+        let lines = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'session.tool.'"))
+        for index in 0..<lines.count {
+            let line = lines.element(boundBy: index)
+            if line.exists, !line.frame.isEmpty { assertInside(line, screen, "the call \(line.label)") }
         }
     }
 }

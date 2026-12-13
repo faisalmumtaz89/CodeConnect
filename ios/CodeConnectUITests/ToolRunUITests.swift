@@ -1,7 +1,8 @@
 import XCTest
 
-/// A run of calls draws as one row, "Read 16 files and searched 2 times", closed until tapped; open, each
-/// call follows as its own row. `fx-2` under `-CC_FIXTURE_READS 16`: 16 Reads and 2 Greps, each finished well.
+/// A run of calls draws as one row, "Read 16 files and searched 2 times", closed until tapped; open, its latest five
+/// calls follow as their own rows, and "Show all 18 calls" lists the rest. `fx-2` under `-CC_FIXTURE_READS 16`: 16 Reads
+/// and 2 Greps, each finished well.
 final class ToolRunUITests: XCTestCase {
 
     override func setUpWithError() throws {
@@ -17,20 +18,27 @@ final class ToolRunUITests: XCTestCase {
         ]
         app.launch()
         let run = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "session.run.")).firstMatch
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "session.group.fold.")).firstMatch
         XCTAssertTrue(run.waitForExistence(timeout: 25), "the run's row")
         XCTAssertEqual(run.label, "Read 16 files and searched 2 times")
-        XCTAssertEqual(run.value as? String, "closed")
-        let member = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Route7.swift")).firstMatch
-        XCTAssertFalse(member.exists, "a closed run draws none of its calls")
+        XCTAssertEqual(run.value as? String, "Collapsed")
+        func call(_ file: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Read \(file)")).firstMatch
+        }
+        XCTAssertFalse(call("Route16.swift").exists, "a closed run draws none of its calls")
 
         run.tap()
-        XCTAssertTrue(member.waitForExistence(timeout: 5), "open, each call follows as its own row")
-        XCTAssertEqual(run.value as? String, "open")
+        XCTAssertTrue(call("Route16.swift").waitForExistence(timeout: 5), "open, its latest calls follow as their own rows")
+        XCTAssertFalse(call("Route7.swift").exists, "the latest five, not all eighteen")
+        XCTAssertEqual(run.value as? String, "Open")
+        let all = app.buttons["Show all 18 calls"]
+        XCTAssertTrue(all.exists, "the row that lists the rest")
+        all.tap()
+        XCTAssertTrue(call("Route7.swift").waitForExistence(timeout: 5), "Show all lists every call")
 
         run.tap()
-        XCTAssertTrue(member.waitForNonExistence(timeout: 5), "closed again")
-        XCTAssertEqual(run.value as? String, "closed")
+        XCTAssertTrue(call("Route7.swift").waitForNonExistence(timeout: 5), "closed again")
+        XCTAssertEqual(run.value as? String, "Collapsed")
     }
 
     /// Opening and closing each call's own details inside an open run leaves the run open. `-CC_FIXTURE_READS 1`: one
@@ -44,24 +52,21 @@ final class ToolRunUITests: XCTestCase {
         ]
         app.launch()
         let run = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "session.run.")).firstMatch
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "session.group.fold.")).firstMatch
         XCTAssertTrue(run.waitForExistence(timeout: 25), "the run's row")
         run.tap()
-        // Each call's own row, by the label a tool row speaks: "Read tool call, <its file>, …".
-        for (name, call) in [("Read", "Route1.swift"), ("Grep", "func route"), ("Grep", "Router(")] {
+        // Each call's own row, by the label it speaks: "Read Route1.swift", "Searched func route".
+        for call in ["Read Route1.swift", "Searched func route", "Searched Router("] {
             let row = app.descendants(matching: .any).matching(
-                NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", "\(name) tool call", call)
+                NSPredicate(format: "identifier BEGINSWITH 'session.tool.' AND label BEGINSWITH %@", call)
             ).firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 5), call)
-            // On its summary line, the top of the row: open, the row's element takes in its details too.
-            let line = row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 20))
-            line.tap()
-            sleep(1)
-            line.tap()
-            sleep(1)
+            row.tap()
+            XCTAssertEqual(row.value as? String, "Open", call)
+            row.tap()
+            XCTAssertEqual(row.value as? String, "Collapsed", call)
         }
-        sleep(1)
-        XCTAssertEqual(run.value as? String, "open")
+        XCTAssertEqual(run.value as? String, "Open")
     }
 
     /// A reader at the latest stays there as the keyboard rises, with a closed run among the rows: the list keeps

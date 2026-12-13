@@ -475,7 +475,7 @@ enum RenderCatalog {
     /// Ordered the way a reader meets them: the fleet, the decision, the
     /// session, the diff, the trust screen, then the kit's own
     /// gallery — which is the only reachable render several components have.
-    static let all: [RenderScenario] = product + codex + questions + gallery
+    static let all: [RenderScenario] = product + codex + questions + gallery + toolCallBoards
 
     /// A pairing link as `codeconnect pair` prints it (`fixtures/wire/qr-link.txt`),
     /// naming a computer with a long name on a port other than the default.
@@ -2116,5 +2116,40 @@ enum RenderCatalog {
                     driver.element(containing: marker, in: app),
                     "the \(page) gallery page (`\(marker)`)")
             })
+    }
+
+    // MARK: - The tool-call boards
+
+    /// **The approved tool-call boards** (`design/tool-calls`, boards 1, 3, 4 and 5), drawn by the product's own call,
+    /// group and window views from the Kit's `ToolCallBoards` (`ToolCallBoardScreen`), dark and light, as screenfuls from
+    /// the top: a board is taller than the screen, and a picture of a scrolling list holds only what it shows. Board 1
+    /// also with Reduce Motion. The screenfuls of each board at the default size; `render-screens.sh` stitches nothing,
+    /// the tiles are cut and joined by whoever compares them with the board.
+    static let toolCallBoards: [RenderScenario] =
+        toolCallBoardScenes(pages: ["lines": 2, "groups": 5, "settled": 2, "live": 1])
+        + toolCallBoardScenes(pages: ["lines": 2], arguments: ["-CC_REDUCE_MOTION"], suffix: "-reduce-motion")
+
+    /// Board 3 at AX2, where a call takes two lines and a summary wraps to more: the same scene, more screenfuls.
+    static let toolCallBoardsAX2: [RenderScenario] = toolCallBoardScenes(pages: ["groups": 10])
+
+    private static func toolCallBoardScenes(
+        pages: [String: Int], arguments: [String] = [], suffix: String = ""
+    ) -> [RenderScenario] {
+        ["lines", "groups", "settled", "live"].flatMap { board -> [RenderScenario] in
+            guard let count = pages[board] else { return [] }
+            return ["dark", "light"].flatMap { tone in
+                (0..<count).map { page in
+                    RenderScenario(
+                        name: "tool-board-\(board)-\(tone)\(suffix)-p\(page)",
+                        purpose: "board \(board), \(tone): screenful \(page + 1) of \(count)",
+                        arguments: arguments,
+                        environment: ["CC_TOOL_BOARD": "\(board)-\(tone)", "CC_TOOL_BOARD_PAGE": "\(page)"],
+                        reach: { app, driver in
+                            try driver.requireExists(
+                                app.descendants(matching: .any)["tool-board"], "the \(board) board")
+                        })
+                }
+            }
+        }
     }
 }

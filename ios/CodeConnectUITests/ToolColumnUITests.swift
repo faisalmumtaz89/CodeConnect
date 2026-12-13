@@ -3,83 +3,39 @@ import XCTest
 /// The conversation's tool layout and the minimum touch target on each screen.
 final class ToolColumnUITests: XCTestCase {
 
-    private func launch(_ size: String) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = [
-            "-CC_FIXTURE", "stacked",
-            "-UIPreferredContentSizeCategoryName", size,
-        ]
-        app.launch()
-        return app
-    }
-
-    /// Center the middle of the three calls. At AX5, opening the group can leave the calls
-    /// below the viewport, while a session that opens on its tail needs to scroll the other way.
-    private func showToolCalls(in app: XCUIApplication) {
-        let list = app.collectionViews["session-timeline"]
-        let middle = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Read tool call,' AND label CONTAINS 'README.md'")).firstMatch
-        let later = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Bash tool call, ./soak/run.sh'")).firstMatch
-        for _ in 0..<12 {
-            let top = max(list.frame.minY, app.navigationBars.firstMatch.frame.maxY)
-            let composer = app.textFields.firstMatch
-            let bottom = composer.exists ? min(list.frame.maxY, composer.frame.minY) : list.frame.maxY
-            let center = (top + bottom) / 2
-            let step = (bottom - top) / 3
-            let distance: CGFloat
-            if middle.exists && !middle.frame.isEmpty {
-                distance = center - middle.frame.midY
-                if abs(distance) < step / 2 { return }
-            } else {
-                distance = later.exists && later.frame.minY < bottom ? step : -step
-            }
-            let start = app.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: list.frame.maxX - 12, dy: center))
-            let end = start.withOffset(CGVector(dx: 0, dy: max(-step, min(step, distance))))
-            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
-        }
-    }
-
-    /// In the conversation each command follows its own tool's name on the
-    /// name's line, one argument gap after it, at L and at AX5, where the pair
-    /// used to stack.
-    func testTimelineToolCallsReadAsOneLine() {
+    /// In the conversation each call is one control at least 44 pt tall: one line at L, with its verb and target side
+    /// by side, and two at AX5, where the verb and target wrap and the cost takes the line under them. `fx-2` under
+    /// `-CC_FIXTURE_READS 3` is a turn of three Reads and two Greps.
+    func testTimelineToolCallsReadAsOneLineAtLAndTwoAtAX5() {
         for size in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryAccessibilityXXXL"] {
-            let app = launch(size)
-            let row = app.buttons["session-fx-5"]
-            XCTAssertTrue(row.waitForExistence(timeout: 25), "the running session row, \(size)")
-            row.tap()
-            XCTAssertTrue(app.buttons["session-more"].waitForExistence(timeout: 20), "session detail, \(size)")
-            // Adjacent calls fold into one row; their own rows are read open.
-            app.openToolRuns()
-
-            // `Bash`, `Read` and `MultiEdit`: different widths, so a shared
-            // column would show as commands starting on one edge.
-            let commands = ["echo soak", "README.md", "Router.swift"]
-            showToolCalls(in: app)
-            let list = app.collectionViews["session-timeline"].frame
-            let texts = (0..<app.staticTexts.count).map { app.staticTexts.element(boundBy: $0) }
-                .filter { $0.exists && $0.frame.width > 0 && list.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
-            let names = texts.filter { ["Bash", "Read", "MultiEdit"].contains($0.label) }.map(\.frame)
+            let app = XCUIApplication()
+            app.launchArguments = [
+                "-CC_FIXTURE", "deck", "-CC_FIXTURE_READS", "3", "-CC_OPEN", "fx-2",
+                "-CC_DEEPLINK", "codeconnect://session/fx-2", "-UIPreferredContentSizeCategoryName", size,
+            ]
+            app.launch()
+            let group = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH 'session.group.fold.'")).firstMatch
+            XCTAssertTrue(group.waitForExistence(timeout: 25), "the group's row, \(size)")
+            group.tap()
+            let lines = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'session.tool.'"))
+            XCTAssertTrue(lines.firstMatch.waitForExistence(timeout: 10), "its calls, \(size)")
             var checked = 0
-            for command in texts where commands.contains(where: { command.label.contains($0) }) {
-                let line = command.frame
-                let name = names.filter { $0.maxX <= line.minX + 0.5 && $0.minY < line.maxY && line.minY < $0.maxY }
-                    .max { $0.maxX < $1.maxX }
-                XCTAssertNotNil(name, "\(command.label) sits on a tool name's line, \(size)")
-                if let name {
-                    XCTAssertLessThanOrEqual(
-                        line.minX - name.maxX, argumentGap + 0.5,
-                        "\(command.label) follows its name, \(size): name ends \(name.maxX), command starts \(line.minX)")
-                }
+            for index in 0..<lines.count {
+                let line = lines.element(boundBy: index)
+                guard line.exists, !line.frame.isEmpty else { continue }
                 checked += 1
+                XCTAssertGreaterThanOrEqual(line.frame.height, 44 - 0.5, "\(line.label) is a 44-point target, \(size)")
+                if size == "UICTContentSizeCategoryL" {
+                    XCTAssertLessThan(line.frame.height, 60, "\(line.label) is one line, \(size)")
+                } else {
+                    XCTAssertGreaterThan(line.frame.height, 70, "\(line.label) takes two lines, \(size)")
+                }
             }
-            XCTAssertGreaterThanOrEqual(checked, 2, "the fixture must reach tool rows, \(size)")
+            XCTAssertGreaterThanOrEqual(checked, 1, "the fixture must reach tool rows, \(size)")
             app.terminate()
         }
     }
-
-    /// `CCToolColumn.argumentGap` (8): the UI test target does not link the app.
-    private let argumentGap: CGFloat = 8
 
     /// **Nothing enforced the 44pt floor anywhere**, which is how a row shipped
     /// at 36 against a spec that named both numbers ("36pt tall, 44pt hit

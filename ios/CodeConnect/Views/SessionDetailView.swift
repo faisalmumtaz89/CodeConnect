@@ -1727,6 +1727,7 @@ private struct SessionTimeline: View {
     /// Bumped when the reader opens or closes a run or a call, which `phoneFolding` (not observed) cannot say.
     @State private var foldChoices = 0
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// What is on screen for this run, read here so a publication re-runs this
     /// body and not the screen around it.
@@ -1825,11 +1826,12 @@ private struct SessionTimeline: View {
                             Group {
                                 switch row {
                                 case .run(let run):
-                                    RunRow(run: run) { toggle(run) }
+                                    GroupLine(group: run) { toggle(run) }
                                         .padding(.top, topSpacing(at: index, in: rows))
-                                case .window:
-                                    // The list names no window, so a run lists all its calls and has no such row.
-                                    EmptyView()
+                                case .window(let window):
+                                    WindowLine(window: window) { toggleAll(window) }
+                                        .modifier(GroupGuide(applies: true))
+                                        .padding(.top, topSpacing(at: index, in: rows))
                                 case .item(let item, let place):
                                     TimelineRow(
                                         item: item, profile: model.daemonProfile,
@@ -1860,21 +1862,14 @@ private struct SessionTimeline: View {
                                         openApproval = approval
                                     }
                                     // Closing a call's own details inside an open run leaves the run open.
-                                    .environment(\.callOpened) { [phoneFolding] open in
-                                        if open {
-                                            phoneFolding.openCalls.insert(place)
-                                        } else {
-                                            phoneFolding.openCalls.remove(place)
-                                        }
-                                    }
+                                    .environment(
+                                        \.callOpening,
+                                        CallOpening(isOpen: phoneFolding.openCalls.contains(place)) { toggleCall(place) })
                                     // 8pt inside a turn, 20pt between turns. One rule, and it
                                     // does more for readability than any amount of styling.
                                     .padding(.top, topSpacing(at: index, in: rows))
-                                    // A call of an open run is set in under the run's words; flush at accessibility
-                                    // sizes, where the inset would cut every path to the same few letters.
-                                    .padding(
-                                        .leading,
-                                        inOpenRun.contains(place) && !typeSize.isAccessibilitySize ? TimelineSpine.content : 0)
+                                    // A call of an open run is set in under the run's words, along its guide.
+                                    .modifier(GroupGuide(applies: inOpenRun.contains(place)))
                                 }
                             }
                             // The message being edited and every row after it, as the owner's board dims them.
@@ -2052,17 +2047,17 @@ private struct SessionTimeline: View {
     /// `sessionEnded`.
     private func topSpacing(at index: Int, in rows: [ConversationRows.Row]) -> CGFloat {
         guard index > 0 else { return CC.space.xs }
-        // A folded run spaces as the calls it stands for.
-        func content(_ row: ConversationRows.Row) -> TimelineItem.Content? {
+        // A folded run, and the row that widens its list, space as the calls they stand for.
+        func isCall(_ row: ConversationRows.Row) -> Bool {
             switch row {
-            case .item(let item, _): return item.content
-            case .run(let run): return .tool(run.tools[0])
-            case .window: return nil
+            case .run, .window: return true
+            case .item(let item, _):
+                if case .tool = item.content { return true }
+                return false
             }
         }
-        guard let this = content(rows[index]), let before = content(rows[index - 1]) else { return CC.space.xs }
-        if case .userMessage = this { return CC.space.lg }
-        if case .notice(let notice) = before {
+        if case .item(let item, _) = rows[index], case .userMessage = item.content { return CC.space.lg }
+        if case .item(let item, _) = rows[index - 1], case .notice(let notice) = item.content {
             switch notice.kind {
             case .turnComplete, .turnInterrupted, .sessionEnded: return CC.space.lg
             default: break
@@ -2070,15 +2065,37 @@ private struct SessionTimeline: View {
         }
         // Consecutive tool calls sit flush, so a run of them reads as one block
         // of lines; each row keeps its own tap height.
-        if case .tool = this, case .tool = before { return 0 }
+        if isCall(rows[index]), isCall(rows[index - 1]) { return 0 }
         return CC.space.xs
     }
 
-    /// Opening a run is choosing to read history, so the follow lets go first, as a tool row's own does.
+    /// Opening a run is choosing to read history, so the follow lets go first, as a call's own opening does.
     private func toggle(_ run: ConversationRows.ToolRun) {
         if !run.isOpen { tailWatch.open() }
-        phoneFolding.folding.toggle(run.place)
-        foldChoices += 1
+        change { phoneFolding.folding.toggle(run.place) }
+    }
+
+    /// "Show all" lists more calls under the row, which is choosing to read them; "Show fewer" takes them away.
+    private func toggleAll(_ window: ConversationRows.Window) {
+        if window.expands { tailWatch.open() }
+        change { phoneFolding.folding.toggleAll(window.runPlace) }
+    }
+
+    /// The reader opened or closed a call's own body. A call of a run keeps the run open while its body is.
+    private func toggleCall(_ place: String) {
+        if phoneFolding.openCalls.remove(place) == nil {
+            tailWatch.open()
+            phoneFolding.openCalls.insert(place)
+        }
+        change {}
+    }
+
+    /// Redraws the rows after a choice of the reader's, easing them open or shut in 180 ms (none under Reduce Motion).
+    private func change(_ choice: () -> Void) {
+        withAnimation(reduceMotion ? nil : CC.motion.small) {
+            choice()
+            foldChoices += 1
+        }
     }
 
     private var emptyTimeline: some View {

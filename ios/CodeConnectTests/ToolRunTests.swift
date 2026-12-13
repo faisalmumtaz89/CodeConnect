@@ -159,7 +159,7 @@ final class ToolRunTests: XCTestCase {
         _ items: [TimelineItem], breaks: Set<Int> = [], open: Set<String> = [], turnRunning: Bool = false
     ) -> [ConversationRows.Row] {
         ConversationRows.folded(
-            items, places: TimelineItem.places(items), breaks: breaks, open: open, turnRunning: turnRunning)
+            items, places: TimelineItem.places(items), breaks: breaks, open: open, turnRunning: turnRunning, latest: 5)
     }
 
     private func run(_ row: ConversationRows.Row) -> ConversationRows.ToolRun? {
@@ -293,7 +293,7 @@ final class ToolRunTests: XCTestCase {
     {
         let items = items(contents)
         return folding.fold(items, places: TimelineItem.places(items), gapAfter: gapAfter, hidden: hidden,
-            turnRunning: turnRunning, callOpen: { calls.contains($0) })
+            turnRunning: turnRunning, latest: 5, callOpen: { calls.contains($0) })
     }
 
     func testAColumnsFoldIsLiveOnlyWhileItsTurnRuns() {

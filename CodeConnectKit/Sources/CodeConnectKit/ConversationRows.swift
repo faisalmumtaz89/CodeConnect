@@ -101,7 +101,7 @@ public enum ConversationRows {
     /// call anyway.
     public static func folded(
         _ items: [TimelineItem], places: [String], breaks: Set<Int> = [], open: Set<String> = [],
-        turnRunning: Bool = false, latest: Int? = nil, showAll: Set<String> = []
+        turnRunning: Bool = false, latest: Int?, showAll: Set<String> = []
     ) -> [Row] {
         rows(
             items, places: places, runs: runs(items, breaks: breaks), open: open, turnRunning: turnRunning,
@@ -186,7 +186,7 @@ public enum ConversationRows {
         /// back.
         public mutating func fold(
             _ items: [TimelineItem], places: [String], gapAfter: Int? = nil, hidden: Set<String> = [],
-            turnRunning: Bool = false, breaksAfter: Set<Int> = [], latest: Int? = nil,
+            turnRunning: Bool = false, breaksAfter: Set<Int> = [], latest: Int?,
             callOpen: (String) -> Bool = { _ in false }
         ) -> Folded {
             let breaks = breaksAfter.union(gapAfter.map { [$0] } ?? [])

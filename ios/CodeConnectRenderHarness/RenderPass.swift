@@ -36,6 +36,7 @@ final class RenderPass: XCTestCase {
         case xxLarge = "UICTContentSizeCategoryXXL"
         case xxxLarge = "UICTContentSizeCategoryXXXL"
         case ax1 = "UICTContentSizeCategoryAccessibilityM"
+        case ax2 = "UICTContentSizeCategoryAccessibilityL"
         case ax3 = "UICTContentSizeCategoryAccessibilityXL"
         case ax5 = "UICTContentSizeCategoryAccessibilityXXXL"
 
@@ -48,6 +49,7 @@ final class RenderPass: XCTestCase {
             case .xxLarge: return "xxl"
             case .xxxLarge: return "xxxl"
             case .ax1: return "ax1"
+            case .ax2: return "ax2"
             case .ax3: return "ax3"
             case .ax5: return "ax5"
             }
@@ -68,6 +70,11 @@ final class RenderPass: XCTestCase {
     func testRendersEveryScenarioAtAX5() throws {
         try render(at: .ax5)
     }
+
+    /// The approved tool-call boards, and board 3 at AX2, where a call takes two lines and a summary wraps to more.
+    func testRendersTheToolCallBoardsAtLarge() throws { try render(at: .large, RenderCatalog.toolCallBoards) }
+
+    func testRendersTheToolCallBoardsAtAX2() throws { try render(at: .ax2, RenderCatalog.toolCallBoardsAX2) }
 
     /// The single-line label sizes (xxLarge, xxxLarge) and the two-line boundary just above (AX1), for
     /// the narrow-device sweep that pins "the mode's whole text is on screen" around the single-line edge.
