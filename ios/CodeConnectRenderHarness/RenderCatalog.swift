@@ -475,7 +475,7 @@ enum RenderCatalog {
     /// Ordered the way a reader meets them: the fleet, the decision, the
     /// session, the diff, the trust screen, then the kit's own
     /// gallery — which is the only reachable render several components have.
-    static let all: [RenderScenario] = product + codex + questions + gallery + toolCallBoards
+    static let all: [RenderScenario] = product + codex + questions + gallery + integrations + toolCallBoards
 
     /// A pairing link as `codeconnect pair` prints it (`fixtures/wire/qr-link.txt`),
     /// naming a computer with a long name on a port other than the default.
@@ -1339,38 +1339,6 @@ enum RenderCatalog {
             }),
 
         RenderScenario(
-            name: "integrations-github",
-            purpose: "Integrations: each computer's gh account, one signed in, one signed out with Check Again",
-            arguments: secondMachineArguments + [
-                "-CC_FIXTURE_SECOND_LIVE", "YES",
-                "-CC_GITHUB_ACCOUNT", githubAccountFrame("signed_in", login: "octocat"),
-                "-CC_GITHUB_ACCOUNT_SECOND", githubAccountFrame("signed_out"),
-            ],
-            reach: { app, driver in
-                try driver.openSettings(app)
-                try driver.require(app.buttons["Integrations"], "the Integrations row").tap()
-                try driver.require(app.navigationBars["Integrations"], "the Integrations screen")
-                try driver.require(
-                    app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'octocat'")).firstMatch,
-                    "the signed-in login")
-                try driver.require(app.buttons.matching(NSPredicate(format: "label ENDSWITH 'Check again'")).firstMatch, "Check Again")
-            }),
-        RenderScenario(
-            name: "integrations-github-offline",
-            purpose: "Integrations: a computer that is not connected reads Offline",
-            arguments: secondMachineArguments + [
-                "-CC_GITHUB_ACCOUNT", githubAccountFrame("signed_in", login: "octocat"),
-            ],
-            reach: { app, driver in
-                try driver.openSettings(app)
-                try driver.require(app.buttons["Integrations"], "the Integrations row").tap()
-                try driver.require(app.navigationBars["Integrations"], "the Integrations screen")
-                try driver.require(
-                    app.descendants(matching: .any).matching(NSPredicate(format: "label ENDSWITH 'Offline'")).firstMatch,
-                    "the offline computer's state")
-            }),
-
-        RenderScenario(
             name: "machine",
             purpose: "one machine's own screen: its link, its encryption in plain words, Remove",
             arguments: secondMachineArguments,
@@ -2156,6 +2124,42 @@ enum RenderCatalog {
     }
 
     // MARK: - The tool-call boards
+
+    /// **Settings › Integrations**: each computer's gh account, and a computer that is not connected. A pass of these
+    /// alone is `testRendersIntegrationsAtLarge`.
+    static let integrations: [RenderScenario] = [
+        RenderScenario(
+            name: "integrations-github",
+            purpose: "Integrations: each computer's gh account, one signed in, one signed out with Check Again",
+            arguments: secondMachineArguments + [
+                "-CC_FIXTURE_SECOND_LIVE", "YES",
+                "-CC_GITHUB_ACCOUNT", githubAccountFrame("signed_in", login: "octocat"),
+                "-CC_GITHUB_ACCOUNT_SECOND", githubAccountFrame("signed_out"),
+            ],
+            reach: { app, driver in
+                try driver.openSettings(app)
+                try driver.require(app.buttons["Integrations"], "the Integrations row").tap()
+                try driver.require(app.navigationBars["Integrations"], "the Integrations screen")
+                try driver.require(
+                    app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'octocat'")).firstMatch,
+                    "the signed-in login")
+                try driver.require(app.buttons.matching(NSPredicate(format: "label ENDSWITH 'Check again'")).firstMatch, "Check Again")
+            }),
+        RenderScenario(
+            name: "integrations-github-offline",
+            purpose: "Integrations: a computer that is not connected reads Offline",
+            arguments: secondMachineArguments + [
+                "-CC_GITHUB_ACCOUNT", githubAccountFrame("signed_in", login: "octocat"),
+            ],
+            reach: { app, driver in
+                try driver.openSettings(app)
+                try driver.require(app.buttons["Integrations"], "the Integrations row").tap()
+                try driver.require(app.navigationBars["Integrations"], "the Integrations screen")
+                try driver.require(
+                    app.descendants(matching: .any).matching(NSPredicate(format: "label ENDSWITH 'Offline'")).firstMatch,
+                    "the offline computer's state")
+            })
+    ]
 
     /// **The approved tool-call boards** (`design/tool-calls`, boards 1, 3, 4 and 5), drawn by the product's own call,
     /// group and window views from the Kit's `ToolCallBoards` (`ToolCallBoardScreen`), dark and light, as screenfuls from
