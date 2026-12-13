@@ -595,6 +595,58 @@ final class ToolLineTests: XCTestCase {
         XCTAssertEqual(line.target, .text("ToolSearch"))
     }
 
+    // MARK: A call the person allowed
+
+    private func allowed(_ tool: ToolItem) -> ToolItem {
+        var tool = tool
+        let asked = Date(timeIntervalSince1970: 1_800_000_000)
+        tool.approval = ToolApproval(verdict: .allowed, requestedAt: asked, answeredAt: asked.addingTimeInterval(2))
+        return tool
+    }
+
+    func testAnAllowedCommandOrMcpCallTradesItsTimeForAllowedAndItsTime() throws {
+        let command = ToolLine(allowed(item("Bash", input: try object(#"{"command":"rm -rf build"}"#), ms: 200)))
+        XCTAssertEqual(command.edge, "Allowed \u{00B7} 0.2s")
+        XCTAssertTrue(command.allowed)
+        XCTAssertEqual(command.spoken(now: Date()), "Ran rm -rf build, allowed, 0.2 seconds")
+        let mcp = ToolLine(allowed(item("mcp__linear__create_issue", input: try object("{}"), ms: 112_000)))
+        XCTAssertEqual(mcp.edge, "Allowed \u{00B7} 1m 52s")
+        XCTAssertTrue(mcp.allowed)
+    }
+
+    func testAnAllowedEditKeepsItsChangeSizeAndSaysAllowedOnlyOutLoud() throws {
+        var tool = item("Edit", input: try object(#"{"file_path":"/w/Sources/SidebarView.swift"}"#), ms: 100)
+        tool.details = ToolResultDetails(
+            payload: try object(#"{"result_details":{"structuredPatch":[{"oldStart":1,"oldLines":3,"newStart":1,"newLines":5,"lines":["+a","+b","-c"," x","+d","+e","-f"]}]}}"#))
+        let line = ToolLine(allowed(tool))
+        XCTAssertEqual(line.edge, "+4 \u{2212}2")
+        XCTAssertEqual(line.addedWords, "+4")
+        XCTAssertEqual(line.removedWords, "\u{2212}2")
+        XCTAssertFalse(line.allowed, "the edge is a measure, not words")
+        XCTAssertEqual(line.spoken(now: Date()), "Edited SidebarView.swift, 4 lines added, 2 removed, allowed")
+    }
+
+    func testAnAllowedCreateReadAndSubagentKeepTheirCost() throws {
+        let created = ToolLine(allowed(try claude("Write")))
+        XCTAssertEqual(created.edge, "+22")
+        XCTAssertEqual(created.addedWords, "+22")
+        XCTAssertEqual(
+            created.spoken(now: Date()), "Created qa-cap-04-wjdc-plan-the-smallest-functional-octopus.md, 22 lines added, allowed")
+        var read = item("Read", input: try object(#"{"file_path":"/w/a.swift"}"#), ms: 100)
+        read.details = ToolResultDetails(payload: try object(#"{"result_details":{"file":{"numLines":9}}}"#))
+        XCTAssertEqual(ToolLine(allowed(read)).edge, "9 lines")
+        let agent = ToolLine(allowed(try claude("Agent")))
+        XCTAssertEqual(agent.edge, "1 call")
+        XCTAssertTrue(agent.spoken(now: Date()).hasSuffix(", 1 call, allowed"), agent.spoken(now: Date()))
+    }
+
+    func testAnAllowedCallWhoseCostIsNotExactStillSaysAllowed() throws {
+        let cut = ToolLine(allowed(item("Edit", input: try object(#"{"file_path":"/w/a"}"#), ms: 100, truncatedResult: true)))
+        XCTAssertNil(cut.cost)
+        XCTAssertEqual(cut.edge, "Allowed \u{00B7} 0.1s")
+        XCTAssertTrue(cut.allowed)
+    }
+
     // MARK: What VoiceOver reads
 
     func testSpokenFailedCommand() throws {

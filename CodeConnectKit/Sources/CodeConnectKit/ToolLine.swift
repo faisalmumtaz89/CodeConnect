@@ -91,8 +91,18 @@ public struct ToolLine: Sendable, Hashable {
     private let measure: Measure?
     private let ms: Int?
     /// The call ran with the person's approval and finished well. A call that failed or was stopped reads as that, never
-    /// as allowed; its edge is words ("Allowed · 0.2s"), not a measure.
-    public let allowed: Bool
+    /// as allowed.
+    private let approved: Bool
+
+    /// The call's edge is words, "Allowed · 0.2s", in place of its cost: it was approved and its cost is only its running
+    /// time or nothing exact. A call that counts something (lines changed, lines read, calls made) keeps that count at its
+    /// edge and says it was allowed only out loud.
+    public var allowed: Bool {
+        switch measure {
+        case nil, .time?: approved
+        default: false
+        }
+    }
 
     /// What a settled call shows at the line's edge: "7 lines", "+4 −2", "+22", "1 call", "3 of 5 done", or a command's
     /// or MCP call's time. Nil when its source is not exact.
@@ -162,7 +172,7 @@ public struct ToolLine: Sendable, Hashable {
         case .running, .denied, .noResult: ms = nil
         }
         measure = state == .done ? Self.measure(of: tool, kind: kind, ms: ms) : nil
-        allowed = state == .done && tool.approval?.verdict == .allowed
+        approved = state == .done && tool.approval?.verdict == .allowed
     }
 
     /// How long a new call's line takes to fade in, in seconds.
@@ -188,7 +198,8 @@ public struct ToolLine: Sendable, Hashable {
         switch state {
         case .running(let since):
             parts = [verb, spokenTarget, since.map { "\(Format.spokenDuration(now.timeIntervalSince($0))) so far" }]
-        case .done: parts = allowed ? [action, "allowed", ms.map(Self.spokenTime)] : [action, measure?.spoken]
+        case .done:
+            parts = allowed ? [action, "allowed", ms.map(Self.spokenTime)] : [action, measure?.spoken, approved ? "allowed" : nil]
         case .failed, .stopped: parts = [stateWord, lowered, ms.map(Self.spokenTime)]
         case .denied, .noResult: parts = [stateWord, lowered]
         }
