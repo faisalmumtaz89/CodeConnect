@@ -40,6 +40,7 @@ struct PairingView: View {
     @State private var openMachineID: String?
     @State private var pairingStartedAt: Date?
     @State private var showFolders = false
+    @State private var showIntegrations = false
 
     var body: some View {
         Group {
@@ -264,6 +265,7 @@ struct PairingView: View {
                         }
                         .accessibilityIdentifier("pairing-sample-mode")
                     } else {
+                        integrationsSection
                         foldersSection
                     }
                     aboutSection
@@ -286,6 +288,7 @@ struct PairingView: View {
                 }
             }
             .navigationDestination(isPresented: $showFolders) { FoldersView().ccBackButton(to: "Settings") }
+            .navigationDestination(isPresented: $showIntegrations) { IntegrationsView().ccBackButton(to: "Settings") }
         }
     }
 
@@ -390,6 +393,13 @@ struct PairingView: View {
                     }
                 }
             }
+        }
+    }
+
+    /// The way to the services sessions use beyond their agents.
+    private var integrationsSection: some View {
+        CCCard(padding: 0) {
+            CCRow("Integrations", separator: false, action: { showIntegrations = true })
         }
     }
 

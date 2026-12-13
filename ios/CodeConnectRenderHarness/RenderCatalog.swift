@@ -1339,6 +1339,38 @@ enum RenderCatalog {
             }),
 
         RenderScenario(
+            name: "integrations-github",
+            purpose: "Integrations: each computer's gh account, one signed in, one signed out with Check Again",
+            arguments: secondMachineArguments + [
+                "-CC_FIXTURE_SECOND_LIVE", "YES",
+                "-CC_GITHUB_ACCOUNT", githubAccountFrame("signed_in", login: "octocat"),
+                "-CC_GITHUB_ACCOUNT_SECOND", githubAccountFrame("signed_out"),
+            ],
+            reach: { app, driver in
+                try driver.openSettings(app)
+                try driver.require(app.buttons["Integrations"], "the Integrations row").tap()
+                try driver.require(app.navigationBars["Integrations"], "the Integrations screen")
+                try driver.require(
+                    app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'octocat'")).firstMatch,
+                    "the signed-in login")
+                try driver.require(app.buttons.matching(NSPredicate(format: "label ENDSWITH 'Check again'")).firstMatch, "Check Again")
+            }),
+        RenderScenario(
+            name: "integrations-github-offline",
+            purpose: "Integrations: a computer that is not connected reads Offline",
+            arguments: secondMachineArguments + [
+                "-CC_GITHUB_ACCOUNT", githubAccountFrame("signed_in", login: "octocat"),
+            ],
+            reach: { app, driver in
+                try driver.openSettings(app)
+                try driver.require(app.buttons["Integrations"], "the Integrations row").tap()
+                try driver.require(app.navigationBars["Integrations"], "the Integrations screen")
+                try driver.require(
+                    app.descendants(matching: .any).matching(NSPredicate(format: "label ENDSWITH 'Offline'")).firstMatch,
+                    "the offline computer's state")
+            }),
+
+        RenderScenario(
             name: "machine",
             purpose: "one machine's own screen: its link, its encryption in plain words, Remove",
             arguments: secondMachineArguments,
@@ -1443,6 +1475,11 @@ enum RenderCatalog {
     static let secondMachineArguments = [
         "-CC_FIXTURE", "deck", "-CC_FIXTURE_SECOND_MACHINE", secondMachine,
     ]
+
+    /// A `github_account` frame, as `-CC_GITHUB_ACCOUNT` takes it.
+    static func githubAccountFrame(_ state: String, login: String? = nil) -> String {
+        #"{"type":"github_account","request_id":"fixture","gh":"\#(state)""# + (login.map { #","login":"\#($0)""# } ?? "") + "}"
+    }
 
     /// Today at 9:41 in this device's time zone, as `-CC_FIXTURE_NOW` takes it: the time a status bar shows in the
     /// website's pictures.

@@ -17,6 +17,11 @@ public enum GitHubAccount: Sendable, Hashable {
     /// GitHub did not answer, or asked to wait.
     case unknown
 
+    /// Who it is signed in as; nil when it is not.
+    public var login: String? {
+        if case .signedIn(let login) = self { login } else { nil }
+    }
+
     /// The state, in the agents' sign-in words.
     public var words: String {
         switch self {
@@ -35,6 +40,15 @@ public enum GitHubAccount: Sendable, Hashable {
         case .missing: [.words("Install gh from cli.github.com.")]
         case .unknown: [.words("GitHub didn’t answer.")]
         }
+    }
+
+    /// The reason as one plain sentence, for a surface that cannot draw a command as code.
+    public var reasonSentence: String? {
+        reason?.map { phrase in
+            switch phrase {
+            case .words(let words), .command(let words): words
+            }
+        }.joined()
     }
 
     /// A piece of a reason: plain words, or a command to type, drawn as code.

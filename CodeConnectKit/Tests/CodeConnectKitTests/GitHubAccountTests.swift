@@ -47,6 +47,10 @@ final class GitHubAccountTests: XCTestCase {
             GitHubAccount.signedOut.reason, [.words("Run "), .command("gh auth login"), .words(" there.")])
         XCTAssertEqual(GitHubAccount.missing.reason, [.words("Install gh from cli.github.com.")])
         XCTAssertEqual(GitHubAccount.unknown.reason, [.words("GitHub didn’t answer.")])
+        XCTAssertEqual(GitHubAccount.signedOut.reasonSentence, "Run gh auth login there.")
+        XCTAssertNil(GitHubAccount.signedIn(login: "octocat").reasonSentence)
+        XCTAssertEqual(GitHubAccount.signedIn(login: "octocat").login, "octocat")
+        XCTAssertNil(GitHubAccount.signedOut.login)
     }
 
     func testNoRequestLeavesWithoutTheCapability() async {
