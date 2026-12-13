@@ -82,6 +82,7 @@ public struct ToolLine: Sendable, Hashable {
         case added(Int)
         case calls(Int)
         case time(ms: Int)
+        case steps(done: Int, of: Int)
     }
 
     public let kind: Kind
@@ -93,8 +94,8 @@ public struct ToolLine: Sendable, Hashable {
     /// as allowed; its edge is words ("Allowed · 0.2s"), not a measure.
     public let allowed: Bool
 
-    /// What a settled call shows at the line's edge: "7 lines", "+4 −2", "+22", "1 call", or a command's or MCP call's
-    /// time. Nil when its source is not exact.
+    /// What a settled call shows at the line's edge: "7 lines", "+4 −2", "+22", "1 call", "3 of 5 done", or a command's
+    /// or MCP call's time. Nil when its source is not exact.
     public var cost: String? { measure?.text }
 
     /// The line counts of a cost made of them, drawn apart from each other: "+4" and "\u{2212}2" for an edit, "+48" for a
@@ -317,6 +318,8 @@ public struct ToolLine: Sendable, Hashable {
             return tool.input?["content"]?.stringValue.map { .added(lineCount($0)) }
         case .subagent where !tool.isCutShort:
             return tool.details?.subagentCalls.map { .calls($0) }
+        case .plan:
+            return planSteps(of: tool).map { steps in .steps(done: steps.filter { $0.step == .done }.count, of: steps.count) }
         default:
             return nil
         }
@@ -331,6 +334,24 @@ public struct ToolLine: Sendable, Hashable {
         guard files.count == changes.count else { return nil }
         let added = files.reduce(0) { $0 + $1.additions }
         return requiresAdd ? .added(added) : .changed(added: added, removed: files.reduce(0) { $0 + $1.deletions })
+    }
+
+    /// The steps of a plan as Claude's todo list sends them, in order: `todos`, each with its `content` and its `status`
+    /// (completed, in_progress or pending). Nil when the call was cut short, the list is missing or empty, or any step
+    /// lacks its text or holds a status this build does not know: a count of some of the steps would be wrong.
+    static func planSteps(of tool: ToolItem) -> [(text: String, step: ToolDetail.Line.Step)]? {
+        guard !tool.isCutShort, let todos = tool.input?["todos"]?.arrayValue, !todos.isEmpty else { return nil }
+        var steps: [(text: String, step: ToolDetail.Line.Step)] = []
+        for todo in todos {
+            guard let text = todo["content"]?.stringValue else { return nil }
+            switch todo["status"]?.stringValue {
+            case "completed": steps.append((text, .done))
+            case "in_progress": steps.append((text, .running))
+            case "pending": steps.append((text, .open))
+            default: return nil
+            }
+        }
+        return steps
     }
 
     private static func lineCount(_ text: String) -> Int {
@@ -363,12 +384,13 @@ extension ToolLine.Measure {
         case .added(let count): "+\(count)"
         case .calls(let count): ToolLine.plural(count, "call")
         case .time(let ms): Format.duration(ms: ms) ?? ""
+        case .steps(let done, let count): "\(done) of \(count) done"
         }
     }
 
     fileprivate var spoken: String {
         switch self {
-        case .lines, .calls: text
+        case .lines, .calls, .steps: text
         case .changed(let added, let removed): "\(ToolLine.plural(added, "line")) added, \(removed) removed"
         case .added(let count): "\(ToolLine.plural(count, "line")) added"
         case .time(let ms): ToolLine.spokenTime(ms)

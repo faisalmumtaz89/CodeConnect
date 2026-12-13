@@ -391,7 +391,6 @@ final class ToolLineTests: XCTestCase {
             item("Glob", input: try object(#"{"pattern":"*"}"#), output: "a\nb"),
             item("WebSearch", input: try object(#"{"query":"x"}"#), output: "r1\nr2"),
             item("WebFetch", input: try object(#"{"url":"https://a.b"}"#), output: "text"),
-            item("TodoWrite", input: try object(#"{"todos":[{"content":"a","status":"completed"}]}"#), output: "ok"),
             item("ToolSearch", input: try object("{}"), output: "ok"),
         ]
         for tool in others { XCTAssertNil(ToolLine(tool).cost, tool.name) }
@@ -444,6 +443,53 @@ final class ToolLineTests: XCTestCase {
         var tool = item("Read", input: try object(#"{"file_path":"/w/a"}"#), output: "1\tx\n2\ty")
         tool.source = nil
         XCTAssertNil(ToolLine(tool).cost)
+    }
+
+    // MARK: Plan
+
+    private func todos(_ statuses: [String]) throws -> JSONValue {
+        let rows = statuses.enumerated().map { #"{"content":"step \#($0.offset)","status":"\#($0.element)","activeForm":"Doing \#($0.offset)"}"# }
+        return try object(#"{"todos":[\#(rows.joined(separator: ","))]}"#)
+    }
+
+    func testAPlanCountsItsDoneStepsFromItsInput() throws {
+        let board = ToolLine(ToolCallBoards.openedOthers[3])
+        XCTAssertEqual(board.kind, .plan)
+        XCTAssertEqual(board.cost, "3 of 5 done")
+        XCTAssertEqual(ToolLine(item("TodoWrite", input: try todos(["pending", "pending"]))).cost, "0 of 2 done")
+        XCTAssertEqual(ToolLine(item("TodoWrite", input: try todos(["completed", "completed"]))).cost, "2 of 2 done")
+        XCTAssertEqual(ToolLine(item("TodoWrite", input: try todos(["completed", "in_progress", "pending"]))).cost, "1 of 3 done")
+    }
+
+    func testAPlanOfClaudesRealShapeIsCountedAndSpoken() throws {
+        let input = try object(
+            #"{"todos":[{"content":"Fix the parser","status":"completed","activeForm":"Fixing the parser"},"#
+                + #"{"content":"Add tests","status":"in_progress","activeForm":"Adding tests"},"#
+                + #"{"content":"Ship it","status":"pending","activeForm":"Shipping it"}]}"#)
+        let line = ToolLine(item("TodoWrite", input: input, output: "Todos have been modified successfully."))
+        XCTAssertEqual(line.cost, "1 of 3 done")
+        XCTAssertEqual(line.edge, "1 of 3 done")
+        XCTAssertEqual(line.spoken(now: Date()), "Updated the plan, 1 of 3 done")
+    }
+
+    func testAPlanWithoutAnExactSourceHasNoCost() throws {
+        XCTAssertNil(ToolLine(item("TodoWrite")).cost, "no input")
+        XCTAssertNil(ToolLine(item("TodoWrite", input: try object("{}"))).cost, "no todos")
+        XCTAssertNil(ToolLine(item("TodoWrite", input: try object(#"{"todos":"a"}"#))).cost, "todos that are not a list")
+        XCTAssertNil(ToolLine(item("TodoWrite", input: try object(#"{"todos":[]}"#))).cost, "no steps to count")
+        XCTAssertNil(ToolLine(item("TodoWrite", input: try todos(["completed", "paused"]))).cost, "a status this build does not know")
+        XCTAssertNil(ToolLine(item("TodoWrite", input: try object(#"{"todos":[{"content":"a"}]}"#))).cost, "a step with no status")
+        XCTAssertNil(ToolLine(item("TodoWrite", input: try object(#"{"todos":[{"status":"completed"}]}"#))).cost, "a step with no text")
+        XCTAssertNil(ToolLine(item("TodoWrite", input: try todos(["completed"]), truncatedCall: true)).cost, "a cut call")
+        XCTAssertNil(ToolLine(item("TodoWrite", input: try todos(["completed"]), truncatedResult: true)).cost, "a cut result")
+        XCTAssertNil(ToolLine(item("TodoWrite", input: try todos(["completed"]), status: .failed)).cost)
+    }
+
+    func testACodexPlanUpdateCarriesNoSteps() throws {
+        let input = try object(#"{"explanation":"e","plan":[{"step":"Read","status":"completed"},{"step":"Edit","status":"pending"}]}"#)
+        let line = ToolLine(item("update_plan", input: input))
+        XCTAssertEqual(line.kind, .plan)
+        XCTAssertNil(line.cost)
     }
 
     // MARK: Time, state and edge

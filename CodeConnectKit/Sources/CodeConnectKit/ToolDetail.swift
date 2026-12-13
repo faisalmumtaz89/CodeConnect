@@ -1,7 +1,8 @@
 import Foundation
 
 /// What an opened tool call shows: its diff with new line numbers, created lines, command output, read lines,
-/// matches, results, request and result, a subagent's answer, or its error; the footer beside them; and its raw input.
+/// matches, results, request and result, a subagent's answer, a plan's steps, or its error; the footer beside them; and
+/// its raw input.
 ///
 /// Built by an app when a call is opened (`ToolDetail(tool)`), once per opened call, and held there: no `ToolItem` or
 /// `ToolLine` holds one, so nothing is parsed while calls are built, folded or drawn. The text is `displaySafe`, split
@@ -24,6 +25,21 @@ public struct ToolDetail: Sendable, Hashable {
             case heading
             /// A web result's address.
             case link
+            /// A step of a plan, with where it stands.
+            case step(Step)
+        }
+
+        public enum Step: Sendable, Hashable {
+            case done, running, open
+
+            /// What VoiceOver says before the step's words.
+            public var spoken: String {
+                switch self {
+                case .done: "Done"
+                case .running: "In progress"
+                case .open: "Not done"
+                }
+            }
         }
 
         public let kind: Kind
@@ -82,7 +98,7 @@ public struct ToolDetail: Sendable, Hashable {
             case .mcp: lines = Self.exchange(tool)
             case .subagent: lines = Self.answer(tool.output)
             case .search, .list, .fetch, .other: lines = Self.text(tool.output)
-            case .plan: break
+            case .plan: lines = Self.steps(tool)
             }
         }
         all = lines
@@ -131,6 +147,11 @@ public struct ToolDetail: Sendable, Hashable {
         let result = text(tool.output)
         if !result.isEmpty { lines += [Line(kind: .heading, number: nil, text: resultTitle)] + result }
         return lines
+    }
+
+    /// A plan's steps, each one line with where it stands.
+    private static func steps(_ tool: ToolItem) -> [Line] {
+        (ToolLine.planSteps(of: tool) ?? []).map { Line(kind: .step($0.step), number: nil, text: cut($0.text).oneLine) }
     }
 
     /// A web search's results (title, address) where its input carries them.

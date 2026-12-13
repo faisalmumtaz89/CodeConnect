@@ -65,7 +65,7 @@ private struct LineButtonStyle: ButtonStyle {
 /// The turning arc of a call at work: a quarter of a ring turning once each 0.9 s, drawn and moved by Core Animation so
 /// the row is never redrawn for it, and gone with the row when it leaves the screen; a still half ring under Reduce
 /// Motion.
-private struct Spinner: NSViewRepresentable {
+struct Spinner: NSViewRepresentable {
     var size: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 

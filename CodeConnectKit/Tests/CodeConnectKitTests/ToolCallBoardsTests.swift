@@ -11,7 +11,7 @@ final class ToolCallBoardsTests: XCTestCase {
         let costs: [(verb: String, cost: String?)] = [
             ("Read", "214 lines"), ("Searched", nil), ("Listed", nil), ("Ran", "4.2s"), ("Edited", "+4 \(minus)2"),
             ("Created", "+48"), ("Searched the web", nil), ("Fetched", nil), ("Used", "1.1s"),
-            ("Ran a subagent", "14 calls"), ("Updated the plan", nil),
+            ("Ran a subagent", "14 calls"), ("Updated the plan", "3 of 5 done"),
         ]
         XCTAssertEqual(ToolCallBoards.kinds.count, costs.count)
         for (tool, expected) in zip(ToolCallBoards.kinds, costs) {
@@ -228,12 +228,6 @@ final class ToolCallBoardsTests: XCTestCase {
         ])
         XCTAssertEqual(detail.time, "1m 12s")
         XCTAssertEqual(ToolLine(ToolCallBoards.openedOthers[2]).cost, "14 calls")
-    }
-
-    func testTheOpenedPlanHasNoBodyAndItsRawInput() {
-        let detail = ToolDetail(ToolCallBoards.openedOthers[3])
-        XCTAssertTrue(detail.all.isEmpty)
-        XCTAssertNotNil(detail.rawInput)
     }
 
     func testTheOpenedFailureShowsItsErrorAndItsExitWithoutItsCommand() {

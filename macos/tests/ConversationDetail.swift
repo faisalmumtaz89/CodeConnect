@@ -176,6 +176,21 @@ struct ConversationDetail {
         press("session.tool.more.last-edit")
         expect("and when its lines expand (\(place(of: foot)))", abs(place(of: foot) - atFoot) < 0.5)
 
+        // A plan opens to its steps, each read with where it stands.
+        var plan = ToolCallBoards.openedOthers[3]
+        plan.toolUseID = "plan"
+        items = []
+        add(.tool(plan))
+        column.show(items, drawnThrough: UInt64(items.count + 1), gap: nil, working: nil, model: model,
+                    machines: Machines(holding: model), folder: nil, openSession: OpenSession { _ in },
+                    rowMenu: RowMenu(), edit: nil)
+        settle()
+        press("session.tool.plan")
+        let steps = labels().filter { $0.hasPrefix("Done, ") || $0.hasPrefix("In progress, ") || $0.hasPrefix("Not done, ") }
+        expect("an opened plan reads its five steps in order, each with its state (\(steps))",
+               steps == ["Done, Read the sidebar and its model", "Done, Group sessions by project", "Done, Keep rows 2pt apart",
+                         "In progress, Test the sidebar", "Not done, Update the screenshots"])
+
         // The detail is built when a call is opened and held for it.
         let openings = RowOpenings()
         var builds = 0

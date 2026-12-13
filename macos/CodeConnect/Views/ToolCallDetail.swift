@@ -136,6 +136,32 @@ private struct CodeText: View {
     }
 }
 
+/// One step of a plan: a check once done, the turning arc while in progress, an open circle before; a done step's words in
+/// the second text colour, the others in the first.
+private struct PlanStep: View {
+    let step: ToolDetail.Line.Step
+    let text: String
+
+    var body: some View {
+        HStack(spacing: Theme.size(8)) {
+            mark.frame(width: Theme.size(12), height: Theme.size(12))
+            Fading { Text(text).font(Theme.ui(12.5)).foregroundStyle(step == .done ? Ink.t2 : Ink.t1) }
+        }
+        .padding(.horizontal, Theme.size(12))
+        .frame(maxWidth: .infinity, minHeight: Theme.size(23), maxHeight: Theme.size(23), alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(step.spoken), \(text)")
+    }
+
+    @ViewBuilder private var mark: some View {
+        switch step {
+        case .done: Image(systemName: "checkmark").font(.system(size: Theme.size(9), weight: .semibold)).foregroundStyle(Ink.t3)
+        case .running: Spinner(size: Theme.size(12))
+        case .open: Circle().strokeBorder(Ink.t3, lineWidth: Theme.size(1.3))
+        }
+    }
+}
+
 /// A call's lines, in the order and with the gaps its kind reads best in.
 private struct DetailLines: View {
     let lines: [ToolDetail.Line]
@@ -180,6 +206,8 @@ private struct DetailLines: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Theme.size(12))
+        case .step(let step):
+            PlanStep(step: step, text: line.text)
         case .command:
             CodeText(Text("$ ").foregroundStyle(Ink.t3) + Text(line.text).foregroundStyle(Ink.t1), color: Ink.t1)
                 .frame(height: Theme.size(17)).padding(.horizontal, Theme.size(12))

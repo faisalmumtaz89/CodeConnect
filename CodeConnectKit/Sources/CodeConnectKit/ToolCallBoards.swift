@@ -5,7 +5,7 @@
     /// for the apps' render checks. Each call carries the data the rules turn into the board's words, so a line reads
     /// what the board prints wherever a rule has an exact source: "214 lines" from the result's own count, "+4 −2" from
     /// the patch, "14 calls" from the subagent's own total, a time from the call's duration. Where the rules leave a cost
-    /// empty (a search's matches, a listing's items, a web search's results, a fetch's size, a plan's steps) the call
+    /// empty (a search's matches, a listing's items, a web search's results, a fetch's size) the call
     /// carries nothing for it and its line shows the empty slot. The content is invented.
     public enum ToolCallBoards {
         // MARK: Board 1: call lines
@@ -399,8 +399,14 @@
         }
 
         private static func plan(id: String) -> ToolItem {
-            tool(
-                "TodoWrite", "", .plan, input: .object(["todos": .array([])]), output: "Updated", status: .succeeded,
+            let steps = [
+                ("Read the sidebar and its model", "completed"), ("Group sessions by project", "completed"),
+                ("Keep rows 2pt apart", "completed"), ("Test the sidebar", "in_progress"),
+                ("Update the screenshots", "pending"),
+            ]
+            let todos = steps.map { JSONValue.object(["content": .string($0.0), "status": .string($0.1)]) }
+            return tool(
+                "TodoWrite", "", .plan, input: .object(["todos": .array(todos)]), output: "Updated", status: .succeeded,
                 ms: nil, id: id)
         }
     }

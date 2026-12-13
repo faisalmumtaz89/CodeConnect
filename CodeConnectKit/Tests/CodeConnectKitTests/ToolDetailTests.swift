@@ -456,10 +456,70 @@ final class ToolDetailTests: XCTestCase {
         XCTAssertEqual(texts(detail.all), ["403"])
     }
 
-    func testAPlanHasNoBodyAndStillOffersItsRawInput() throws {
-        let detail = ToolDetail(item("TodoWrite", input: try object(#"{"todos":[{"content":"a"}]}"#), output: "Todos updated"))
-        XCTAssertTrue(detail.all.isEmpty)
+    // MARK: Plan
+
+    private func todos(_ statuses: [String]) throws -> JSONValue {
+        let rows = statuses.enumerated().map { #"{"content":"step \#($0.offset)","status":"\#($0.element)","activeForm":"Doing \#($0.offset)"}"# }
+        return try object(#"{"todos":[\#(rows.joined(separator: ","))]}"#)
+    }
+
+    func testAPlanShowsItsStepsInOrderEachWithItsState() throws {
+        let input = try object(
+            #"{"todos":[{"content":"Fix the parser","status":"completed","activeForm":"Fixing the parser"},"#
+                + #"{"content":"Add tests","status":"in_progress","activeForm":"Adding tests"},"#
+                + #"{"content":"Ship it","status":"pending","activeForm":"Shipping it"},"#
+                + #"{"content":"Tell everyone","status":"pending"}]}"#)
+        let detail = ToolDetail(item("TodoWrite", input: input, output: "Todos have been modified successfully."))
+        XCTAssertEqual(texts(detail.all), ["Fix the parser", "Add tests", "Ship it", "Tell everyone"])
+        XCTAssertEqual(kinds(detail.all), [.step(.done), .step(.running), .step(.open), .step(.open)])
+        XCTAssertEqual(numbers(detail.all), [nil, nil, nil, nil])
+        XCTAssertNil(detail.footer)
         XCTAssertNotNil(detail.rawInput)
+    }
+
+    func testTheBoardsPlanShowsItsFiveSteps() {
+        let detail = ToolDetail(ToolCallBoards.openedOthers[3])
+        XCTAssertEqual(
+            texts(detail.all),
+            ["Read the sidebar and its model", "Group sessions by project", "Keep rows 2pt apart", "Test the sidebar", "Update the screenshots"])
+        XCTAssertEqual(kinds(detail.all), [.step(.done), .step(.done), .step(.done), .step(.running), .step(.open)])
+        XCTAssertNotNil(detail.rawInput)
+    }
+
+    func testAPlanOfLongTextHoldsEachStepOnOneLine() throws {
+        let detail = ToolDetail(item("TodoWrite", input: try object(#"{"todos":[{"content":"a\n\tb  c","status":"pending"}]}"#)))
+        XCTAssertEqual(texts(detail.all), ["a b c"])
+    }
+
+    func testAPlanWithoutAnExactSourceShowsNoStepsAndStillOffersItsRawInput() throws {
+        let unknown = ToolDetail(item("TodoWrite", input: try todos(["completed", "paused"])))
+        XCTAssertTrue(unknown.all.isEmpty, "a status this build does not know")
+        XCTAssertNotNil(unknown.rawInput)
+        XCTAssertTrue(ToolDetail(item("TodoWrite", input: try object(#"{"todos":[{"content":"a"}]}"#))).all.isEmpty)
+        XCTAssertTrue(ToolDetail(item("TodoWrite", input: try object(#"{"todos":[]}"#))).all.isEmpty)
+        XCTAssertTrue(ToolDetail(item("TodoWrite", input: try object("{}"))).all.isEmpty)
+        let cut = ToolDetail(item("TodoWrite", input: try todos(["completed"]), truncatedCall: true))
+        XCTAssertTrue(cut.all.isEmpty)
+        XCTAssertNil(cut.rawInput)
+        XCTAssertTrue(ToolDetail(item("TodoWrite", input: try todos(["completed"]), truncatedResult: true)).all.isEmpty)
+    }
+
+    func testALongPlanStopsAtFortyStepsAndOffersTheRest() throws {
+        let detail = ToolDetail(item("TodoWrite", input: try todos(Array(repeating: "pending", count: 45))))
+        XCTAssertEqual(detail.all.count, 45)
+        XCTAssertEqual(detail.body.count, 40)
+        XCTAssertEqual(detail.showMore, SessionWords.showMoreLines(5))
+    }
+
+    func testACodexPlanDrawsNoSteps() throws {
+        let input = try object(#"{"explanation":"e","plan":[{"step":"Read","status":"completed"},{"step":"Edit","status":"pending"}]}"#)
+        XCTAssertTrue(ToolDetail(item("update_plan", input: input)).all.isEmpty)
+        let wire = try XCTUnwrap(json("fixtures/codex/plan-item-wire.json") as? [String: Any])
+        let frames = try XCTUnwrap((wire["completed"] as? [String: Any])?["frames"] as? [[String: Any]])
+        let events = try frames.map {
+            try JSONDecoder().decode(Event.self, from: JSONSerialization.data(withJSONObject: try XCTUnwrap($0["event"])))
+        }
+        XCTAssertFalse(tools(events).contains { $0.category == .plan }, "Codex's plan reaches the timeline as prose, not as a call")
     }
 
     func testACallWithNoInputHasNoRawInput() {
