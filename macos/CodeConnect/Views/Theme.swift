@@ -41,6 +41,7 @@ enum Theme {
     static var buttonFillActive: Color { palette.buttonFillActive }
     static var buttonBorder: Color { palette.buttonBorder }
     static var strongRule: Color { palette.strongRule }
+    static var switchTrack: Color { palette.switchTrack }
     static var selected: Color { palette.selected }
     static var selectedBorder: Color { palette.selectedBorder }
     static var tagFill: Color { palette.tagFill }

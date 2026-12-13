@@ -370,8 +370,9 @@ struct SettingsSegmented<Option: Equatable>: View {
     }
 }
 
-/// The page type's switch, 30×18: off, the strong rule's fill with the text colour's knob at the left; on, the accent
-/// with the window's colour as its knob at the right.
+/// The page type's switch, 30×18: off, the chrome ink at 14% (the strong rule's with Increase Contrast) with its knob at
+/// the left; on, the accent with its knob at the right. The knob is white in light; in dark it is the text colour off and
+/// the window's on.
 struct SettingsSwitch: View {
     let label: String
     let id: String
@@ -382,9 +383,9 @@ struct SettingsSwitch: View {
             isOn.toggle()
         } label: {
             ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule().fill(isOn ? Theme.accent : Theme.strongRule)
+                Capsule().fill(isOn ? Theme.accent : Theme.switchTrack)
                 Circle()
-                    .fill(isOn ? Theme.window : Theme.text)
+                    .fill(Theme.palette.isDark ? (isOn ? Theme.window : Theme.text) : .white)
                     .frame(width: Theme.size(14), height: Theme.size(14))
                     .padding(Theme.size(2))
             }
