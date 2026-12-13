@@ -943,7 +943,7 @@ struct AccountsPage: View {
         ScrollView {
             SettingsColumn(
                 title: SettingsSection.accounts.title,
-                intro: AccountSwitchWords.intro(spreading: agents.contains { book.placement(for: $0).spread })
+                intro: AccountSwitchWords.intro(spreading: book.everyAgentSpreads)
             ) {
                 if let problem = model.accountsProblem ?? model.projectsProblem {
                     Text(problem).font(Theme.ui(13)).foregroundStyle(Theme.red)

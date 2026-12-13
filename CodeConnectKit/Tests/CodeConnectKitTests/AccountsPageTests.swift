@@ -178,7 +178,8 @@ final class UseForNewSessionsTests: XCTestCase {
     }
 }
 
-/// The page's intro: what a click on a row does, or, with Spread usage on, what the checks mean.
+/// The page's intro: what a click on a row does, or, with Spread usage on for every agent of several accounts, what the
+/// checks mean.
 final class AccountsIntroTests: XCTestCase {
     func testTheIntroFollowsSpreadUsage() {
         XCTAssertEqual(
@@ -186,5 +187,26 @@ final class AccountsIntroTests: XCTestCase {
             "Each agent uses its Active account. Click another to move its sessions to it.")
         XCTAssertEqual(
             AccountSwitchWords.intro(spreading: true), "Each agent spreads its sessions across its checked accounts.")
+    }
+
+    /// The checks are spoken of only when every agent with more than one account spreads its usage; an agent with one
+    /// account counts for neither, and with no agent of several accounts the page says what a click does.
+    func testTheSpreadIntroWantsEveryAgentOfSeveralAccountsSpreading() throws {
+        func intro(_ groups: [(agent: StartAgent, accounts: Int, spread: Bool)]) throws -> String {
+            let accounts = try groups.flatMap { group in
+                try (0..<group.accounts).map { n in
+                    try JSONDecoder().decode(AgentAccount.self, from: Data(
+                        #"{"id":"\#(group.agent.rawValue)\#(n)","agent":"\#(group.agent.rawValue)","label":"L","signed_in":true}"#.utf8))
+                }
+            }
+            let settings = groups.map { AgentAccountSettings(agent: $0.agent.rawValue, spread: $0.spread, rows: []) }
+            return AccountSwitchWords.intro(spreading: AccountBook(accounts: accounts, active: [], settings: settings).everyAgentSpreads)
+        }
+        let normal = AccountSwitchWords.intro(spreading: false), spread = AccountSwitchWords.intro(spreading: true)
+        XCTAssertEqual(try intro([(.claude, 2, true), (.codex, 2, false)]), normal, "one agent of several accounts does not spread")
+        XCTAssertEqual(try intro([(.claude, 2, true), (.codex, 3, true)]), spread)
+        XCTAssertEqual(try intro([(.claude, 1, true), (.codex, 1, false)]), normal, "no agent has several accounts")
+        XCTAssertEqual(try intro([]), normal, "no accounts")
+        XCTAssertEqual(try intro([(.claude, 2, true), (.codex, 1, false)]), spread, "an agent of one account counts for neither")
     }
 }
