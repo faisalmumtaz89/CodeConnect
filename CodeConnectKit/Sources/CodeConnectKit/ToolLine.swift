@@ -368,8 +368,10 @@ public struct ToolLine: Sendable, Hashable {
         return steps
     }
 
+    /// The lines the detail draws: a final newline ends the last line, and `\r\n` ends one as `\n` does (split on the
+    /// newline scalar, since `\r\n` is one `Character`).
     private static func lineCount(_ text: String) -> Int {
-        var lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        var lines = text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false)
         if lines.last?.isEmpty == true { lines.removeLast() }
         return lines.count
     }

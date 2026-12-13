@@ -196,6 +196,15 @@ final class ToolLineTests: XCTestCase {
         XCTAssertEqual(line.cost, "+22")
     }
 
+    func testACreatedFileWithCRLFLinesCountsTheLinesTheDetailNumbers() throws {
+        let tool = item(
+            "Write", input: try object(#"{"file_path":"/w/a","content":"one\r\ntwo\r\n"}"#), output: "File created successfully")
+        let line = ToolLine(tool)
+        XCTAssertEqual(line.kind, .create)
+        XCTAssertEqual(line.cost, "+2")
+        XCTAssertEqual(ToolDetail(tool).all.compactMap(\.number), [1, 2])
+    }
+
     func testClaudeWriteThatUpdatedIsAnEdit() throws {
         var tool = try claude("Write")
         tool.details = ToolResultDetails(
