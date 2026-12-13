@@ -127,7 +127,7 @@ final class AccountsWireTests: XCTestCase {
 
     private func requestID(_ message: ClientMessage?) -> String? {
         switch message {
-        case .listAccounts(let id)?, .addAccount(let id, _, _, _, _)?, .activateAccount(let id, _, _)?,
+        case .listAccounts(let id)?, .addAccount(let id, _, _, _, _)?, .activateAccount(let id, _, _, _)?,
             .signInAccount(let id, _, _, _)?, .removeAccount(let id, _)?:
             id
         default: nil
@@ -233,7 +233,7 @@ final class AccountsWireTests: XCTestCase {
         model.connection.injectForTesting(.accounts(requestID: listID, book: initial))
         await listed
         await waitUntil({ sent.sent.count >= 2 }, "the queued activation")
-        guard case .activateAccount(let changeID, let agent, let accountID)? = sent.sent.dropFirst().first else {
+        guard case .activateAccount(let changeID, let agent, let accountID, _)? = sent.sent.dropFirst().first else {
             return XCTFail("Expected activateAccount immediately after listAccounts")
         }
         XCTAssertEqual(agent, "codex")
@@ -623,7 +623,7 @@ final class AccountsWireTests: XCTestCase {
         let unread = try account("Lab", in: book)
         async let used = model.choose(unread)
         await waitUntil({ sent.sent.count == 2 }, "the second click to send")
-        guard case .activateAccount(_, _, let picked)? = sent.sent.last else { return XCTFail("\(String(describing: sent.sent.last))") }
+        guard case .activateAccount(_, _, let picked, _)? = sent.sent.last else { return XCTFail("\(String(describing: sent.sent.last))") }
         XCTAssertEqual(picked, unread.id)
         model.connection.injectForTesting(.accounts(requestID: try XCTUnwrap(requestID(sent.sent.last)), book: book))
         _ = await used

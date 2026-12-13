@@ -96,16 +96,17 @@ final class AccountsPageTests: XCTestCase {
     }
 }
 
-/// The menu item "Use for New Sessions": under Spread usage it enables or disables the account; otherwise it chooses it.
+/// The menu item "Use for New Sessions": under Spread usage it enables or disables the account; otherwise it makes it the
+/// one new sessions use, and running sessions stay where they are (a row click moves them: `AppModel.choose`).
 @MainActor
 final class UseForNewSessionsTests: XCTestCase {
-    private func staged(spread: Bool) throws -> (AppModel, AgentAccount) {
+    private func staged(spread: Bool, minor: UInt32 = Wire.newSessionsOnlyMinor) throws -> (AppModel, AgentAccount) {
         let service = Keychain.service
         Keychain.service = nil
         defer { Keychain.service = service }
         let model = AppModel()
         model.connection.simulateCapabilitiesForTesting(
-            Capabilities(extra: ["accounts": .bool(true)]), minor: Wire.accountSettingsMinor)
+            Capabilities(extra: ["accounts": .bool(true)]), minor: minor)
         model.connection.simulateConnectedForTesting()
         model.connection.injectForTesting(try frame(spread: spread, active: "a"))
         return (model, try XCTUnwrap(model.accountBook?.accounts.first { $0.id == "b" }))
@@ -133,7 +134,7 @@ final class UseForNewSessionsTests: XCTestCase {
         let message = sent[0]
         let id: String
         switch message {
-        case .activateAccount(let requestID, _, _), .updateAccountSettings(let requestID, _, _, _, _, _): id = requestID
+        case .activateAccount(let requestID, _, _, _), .updateAccountSettings(let requestID, _, _, _, _, _): id = requestID
         default: throw XCTSkip("\(message)")
         }
         model.connection.injectForTesting(try frame(spread: spread, active: active, requestID: id))
@@ -142,12 +143,30 @@ final class UseForNewSessionsTests: XCTestCase {
         return message
     }
 
-    func testWithoutSpreadUsageItChoosesTheAccount() async throws {
+    func testWithoutSpreadUsageItChoosesTheAccountForNewSessionsOnly() async throws {
         let (model, account) = try staged(spread: false)
         let message = try await sentOnce(model, { await model.setUsedForNewSessions(account, true) }, spread: false, active: "b")
-        guard case .activateAccount(_, "claude", "b") = message else { return XCTFail("\(message)") }
+        guard case .activateAccount(_, "claude", "b", true) = message else { return XCTFail("\(message)") }
         let left = await model.setUsedForNewSessions(account, false)
         XCTAssertFalse(left, "the one in use is never left out: another is chosen instead")
+    }
+
+    /// A row's click is the move: it asks the computer to move the agent's running sessions too.
+    func testAClickOnARowMovesItsSessions() async throws {
+        let (model, account) = try staged(spread: false)
+        let message = try await sentOnce(model, { await model.choose(account) }, spread: false, active: "b")
+        guard case .activateAccount(_, "claude", "b", false) = message else { return XCTFail("\(message)") }
+    }
+
+    /// A computer below minor 91 would move the sessions whatever the menu said, so nothing is sent to it.
+    func testAComputerThatWouldMoveTheSessionsIsNotAsked() async throws {
+        let (model, account) = try staged(spread: false, minor: Wire.newSessionsOnlyMinor - 1)
+        var sent: [ClientMessage] = []
+        model.connection.sendStub = { sent.append($0) }
+        let used = await model.setUsedForNewSessions(account, true)
+        XCTAssertFalse(used)
+        XCTAssertTrue(sent.isEmpty, "\(sent)")
+        XCTAssertEqual(model.accountsProblem, "Update CodeConnect on this computer to use an account for new sessions only.")
     }
 
     func testWithSpreadUsageItEnablesOrDisablesTheAccount() async throws {
@@ -156,5 +175,16 @@ final class UseForNewSessionsTests: XCTestCase {
         guard case .updateAccountSettings(_, "claude", "b"?, true?, nil, nil) = message else { return XCTFail("\(message)") }
         let off = try await sentOnce(model, { await model.setUsedForNewSessions(account, false) }, spread: true, active: "a")
         guard case .updateAccountSettings(_, "claude", "b"?, false?, nil, nil) = off else { return XCTFail("\(off)") }
+    }
+}
+
+/// The page's intro: what a click on a row does, or, with Spread usage on, what the checks mean.
+final class AccountsIntroTests: XCTestCase {
+    func testTheIntroFollowsSpreadUsage() {
+        XCTAssertEqual(
+            AccountSwitchWords.intro(spreading: false),
+            "Each agent uses its Active account. Click another to move its sessions to it.")
+        XCTAssertEqual(
+            AccountSwitchWords.intro(spreading: true), "Each agent spreads its sessions across its checked accounts.")
     }
 }

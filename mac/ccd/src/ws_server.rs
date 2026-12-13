@@ -9009,6 +9009,7 @@ mod tests {
                 request_id: id.into(),
                 agent,
                 account_id: account.unwrap_or("missing-account").to_owned(),
+                new_sessions_only: false,
             })
         };
 

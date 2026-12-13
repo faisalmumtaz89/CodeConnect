@@ -273,7 +273,7 @@ final class ToolCallRowsTests: XCTestCase {
 
     func testAWaitingApprovalIsThePlainCardWithNoBadgeOrWaitingWord() throws {
         let card = try show(ApprovalRow(approval: try waitingApproval(), risk: .high, agent: .claude, onOpen: {}))
-        XCTAssertTrue(card.drawn.contains("Claude wants to run"), card.drawn)
+        XCTAssertTrue(card.drawn.contains("Claude asks to use Bash"), card.drawn)
         XCTAssertTrue(card.drawn.contains("rm -rf .build/sidebar-cache"), card.drawn)
         for old in ["WAITING FOR YOU", "HIGH", "waiting"] {
             XCTAssertFalse(card.drawn.contains(old), "\(old) is on the old card: \(card.drawn)")
@@ -282,7 +282,7 @@ final class ToolCallRowsTests: XCTestCase {
     }
 
     func testAWaitingCallTheCardAnswersOffersDenyAndAllowAs44PointTargets() throws {
-        let answering = ApprovalRow.Answering(blockedReason: nil, failure: nil, send: { _ in })
+        let answering = ApprovalRow.Answering(blockedReason: nil, failure: nil, allowForSession: false, send: { _ in })
         let card = try show(
             ApprovalRow(approval: try waitingApproval(), risk: .high, agent: .claude, answering: answering, onOpen: {}))
         let buttons = card.stops.filter { $0.identifier.hasPrefix("approval-card-") }
@@ -291,13 +291,35 @@ final class ToolCallRowsTests: XCTestCase {
         XCTAssertFalse(card.drawn.contains("Review"), card.drawn)
     }
 
+    /// The board's card: Allow for This Session across the card's width, then Deny and Allow side by side under it.
+    func testASessionGrantTheCardOffersIsAWideButtonAboveDenyAndAllow() throws {
+        let answering = ApprovalRow.Answering(blockedReason: nil, failure: nil, allowForSession: true, send: { _ in })
+        let card = try show(
+            ApprovalRow(approval: try waitingApproval(), risk: .high, agent: .claude, answering: answering, onOpen: {}))
+        let buttons = card.stops.filter { $0.identifier.hasPrefix("approval-card-") }
+        XCTAssertEqual(buttons.map(\.label), ["Allow for This Session", "Deny", "Allow"])
+        let (session, deny, allow) = (buttons[0], buttons[1], buttons[2])
+        XCTAssertLessThan(session.frame.maxY, deny.frame.minY, "the grant is the row above")
+        XCTAssertEqual(deny.frame.minY, allow.frame.minY, accuracy: 0.5, "Deny and Allow share a row")
+        XCTAssertEqual(session.frame.minX, deny.frame.minX, accuracy: 0.5)
+        XCTAssertEqual(session.frame.maxX, allow.frame.maxX, accuracy: 0.5, "it spans both")
+        for button in buttons { XCTAssertGreaterThanOrEqual(button.frame.height, 44, button.label) }
+    }
+
     func testAllowWaitsForAWholeCallItOffersAndReviewTakesItsPlace() throws {
-        let answering = ApprovalRow.Answering(blockedReason: nil, failure: nil, send: { _ in })
+        let answering = ApprovalRow.Answering(blockedReason: nil, failure: nil, allowForSession: false, send: { _ in })
         let long = "echo " + String(repeating: "a", count: 500)
         let card = try show(
             ApprovalRow(approval: try waitingApproval(command: long), risk: .high, agent: .claude, answering: answering, onOpen: {}),
             height: 1200)
         XCTAssertEqual(card.stops.filter { $0.identifier.hasPrefix("approval-card-") }.map(\.label), ["Deny", "Review"])
+        let grant = ApprovalRow.Answering(blockedReason: nil, failure: nil, allowForSession: true, send: { _ in })
+        let withGrant = try show(
+            ApprovalRow(approval: try waitingApproval(command: long), risk: .high, agent: .claude, answering: grant, onOpen: {}),
+            height: 1200)
+        XCTAssertEqual(
+            withGrant.stops.filter { $0.identifier.hasPrefix("approval-card-") }.map(\.label), ["Deny", "Review"],
+            "a grant waits for the call to be read as Allow does")
     }
 
     // MARK: An answered approval

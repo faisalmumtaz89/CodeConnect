@@ -26,6 +26,8 @@ public enum Wire {
     static let defaultEffortMinor: UInt32 = 87
     /// First daemon minor that starts an agent in the permission mode a start names.
     static let startModeMinor: UInt32 = 88
+    /// First daemon minor that can make an account the one new starts use without moving running sessions to it.
+    static let newSessionsOnlyMinor: UInt32 = 91
     /// Matches `MAX_CLIENT_MESSAGE_BYTES`; the daemon closes anything larger.
     public static let maxClientMessageBytes = 1024 * 1024
     /// `MAX_COMPOSE_BYTES` (`ws.rs`), enforced at the Mac on `text.len()` —
@@ -3011,9 +3013,9 @@ public enum ClientMessage: Sendable {
     case addAccount(requestID: String, agent: String, label: String, inApp: Bool = false, method: String? = nil)
     case updateAccountSettings(requestID: String, agent: String, accountID: String?, enabled: Bool?, position: Int?, spread: Bool?)
     case continueAccount(requestID: String, sessionUID: String, accountID: String?)
-    /// Makes `accountID` the account `agent`'s next starts use. Answered `accounts` or
-    /// `accounts_refused`.
-    case activateAccount(requestID: String, agent: String, accountID: String)
+    /// Makes `accountID` the account `agent`'s next starts use; its running sessions move to it with their next message,
+    /// unless `newSessionsOnly` (minor 91). Answered `accounts` or `accounts_refused`.
+    case activateAccount(requestID: String, agent: String, accountID: String, newSessionsOnly: Bool = false)
     /// Signs `accountID` in with its agent's own login in a browser on the computer. Answered at once with `accounts`,
     /// that account `signing_in`; its end (finished, replaced, or after ten minutes) comes in a pushed `accounts`.
     case signInAccount(requestID: String, accountID: String, inApp: Bool = false, method: String? = nil)
@@ -3098,6 +3100,7 @@ extension ClientMessage: Encodable {
         case turnID = "turn_id"
         case trust
         case accountID = "account_id"
+        case newSessionsOnly = "new_sessions_only"
         case attachments
         case uploadID = "upload_id"
         case size
@@ -3375,11 +3378,12 @@ extension ClientMessage: Encodable {
             try c.encode("add_account", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(agent, forKey: .agent)
-        case .activateAccount(let requestID, let agent, let accountID):
+        case .activateAccount(let requestID, let agent, let accountID, let newSessionsOnly):
             try c.encode("activate_account", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(agent, forKey: .agent)
             try c.encode(accountID, forKey: .accountID)
+            if newSessionsOnly { try c.encode(true, forKey: .newSessionsOnly) }
         case .signInAccount(let requestID, let accountID, let inApp, let method):
             if inApp { try c.encode(true, forKey: .inApp) }
             try c.encodeIfPresent(method, forKey: .method)

@@ -85,9 +85,10 @@ import SwiftUI
         var removed: String?
         var reconnected: String?
         var activated: String?
+        var activatedForNewSessionsOnly: Bool?
         model.connection.sendStub = { message in
             if case .removeAccount(_, let id) = message { removed = id }
-            if case .activateAccount(_, "codex", let id) = message { activated = id }
+            if case .activateAccount(_, "codex", let id, let only) = message { activated = id; activatedForNewSessionsOnly = only }
             if case .signInAccount(_, let id, true, nil) = message { reconnected = id }
             throw ConnectionError.notConnected
         }
@@ -103,6 +104,21 @@ import SwiftUI
         precondition(pressed(onlyCodex), "A row not in use must be pressable.")
         try await Task.sleep(for: .milliseconds(100))
         precondition(activated == "work-codex", "Pressing an account that is not in use must move the agent's sessions to it.")
+        precondition(activatedForNewSessionsOnly == false, "Pressing the row must move the sessions, not only new ones.")
+
+        // Use for New Sessions in its ⋯ makes the account the one new sessions use and moves no running session.
+        activated = nil
+        model.connection.simulateCapabilitiesForTesting(Capabilities(canApproveReliably: true, sendText: true),
+                                                        minor: Wire.newSessionsOnlyMinor)
+        precondition(pressed(onlyCodex + ".more"), "The ⋯ of a row must open its menu.")
+        guard let use = menu.shown?.items.first(where: { $0.id == onlyCodex + ".use" }) else { fatalError("Missing Use for New Sessions") }
+        use.perform()
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(activated == "work-codex" && activatedForNewSessionsOnly == true,
+                     "Use for New Sessions must choose the account for new sessions only.")
+        menu.close()
+        model.connection.simulateCapabilitiesForTesting(Capabilities(canApproveReliably: true, sendText: true),
+                                                        minor: Wire.accountLoginMinor)
 
         remove.perform()
         try await Task.sleep(for: .milliseconds(100))

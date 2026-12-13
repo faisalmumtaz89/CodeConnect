@@ -1518,10 +1518,11 @@ enum Fixtures {
                 "new_string": .string("case .home, .settings"),
             ]),
             riskClass: "medium", matchedPattern: "edit outside worktree", ageSeconds: 70)
-        let push = Card(
+        var push = Card(
             sessionID: "fx-2", requestID: "toolu_fixture_push", tool: "Bash",
             input: .object(["command": .string("git push origin fix-settings-router")]),
             riskClass: "high", matchedPattern: nil, ageSeconds: 40)
+        push.permissionSuggestions = sessionGrantCard.permissionSuggestions
         return [
             event(1, 200, "user_message", "transcript", said("Add a settings case to the router and test it.")),
             event(2, 195, "agent_message", "transcript", reply("I'll write the feature file first.")),
