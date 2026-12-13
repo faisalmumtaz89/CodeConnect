@@ -61,6 +61,11 @@ public enum ToolCallTokens {
     public static let detailGround = ToolCallToken(dark: (0xFFFFFF, 0.045), light: (0x000000, 0.035))
     public static let detailHair = ToolCallToken(dark: (0xFFFFFF, 0.08), light: (0x000000, 0.09))
 
+    /// An approval waiting in the conversation: its card's ground, and the inverted ground and text of its Allow.
+    public static let iphoneCardGround = ToolCallToken(0x1C1C1E, 0xF2F2F7)
+    public static let iphoneAnswerGround = ToolCallToken(0xEDEDED, 0x1D1D1F)
+    public static let iphoneAnswerText = ToolCallToken(0x111111, 0xFFFFFF)
+
     public static let hover = ToolCallToken(dark: (0xFFFFFF, 0.045), light: (0x000000, 0.04))
     public static let pressed = ToolCallToken(dark: (0xFFFFFF, 0.11), light: (0x000000, 0.10))
 

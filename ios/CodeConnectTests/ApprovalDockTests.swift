@@ -75,6 +75,18 @@ final class ApprovalDockTests: XCTestCase {
                 try waiting(resolved: true), agent: .claude, surface: .allowDeny(allowForSession: false)))
     }
 
+    // MARK: What a waiting card says
+
+    func testAWaitingCardSaysWhatTheAgentWantsToDo() throws {
+        func wants(_ tool: String, _ input: String) throws -> String {
+            CardWords.wants("Claude", card: try waiting(tool: tool, input: input).card, kind: .claude)
+        }
+        XCTAssertEqual(try wants("Bash", #"{"command":"ls"}"#), "Claude wants to run")
+        XCTAssertEqual(try wants("file change", "{}"), "Claude wants to change files")
+        XCTAssertEqual(try wants("mcp__linear__create_issue", "{}"), "Claude wants to use mcp__linear__create_issue")
+        XCTAssertEqual(try wants("Edit", #"{"file_path":"/w/a"}"#), "Claude wants to use Edit")
+    }
+
     // MARK: The answered line
 
     /// Kit's icon names become the phone's marks; an ending that is neither an allow nor a deny is the dashed circle.

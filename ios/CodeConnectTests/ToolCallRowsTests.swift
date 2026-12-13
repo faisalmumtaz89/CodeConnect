@@ -258,6 +258,48 @@ final class ToolCallRowsTests: XCTestCase {
         XCTAssertTrue(settled.drawn.contains("test the sidebar when you"), settled.drawn)
     }
 
+    // MARK: A waiting approval
+
+    private func waitingApproval(command: String = "rm -rf .build/sidebar-cache") throws -> ApprovalItem {
+        let card = try JSONDecoder().decode(
+            ApprovalCard.self,
+            from: JSONSerialization.data(withJSONObject: [
+                "request_id": "wait", "payload_hash": "hash", "tool_name": "Bash",
+                "tool_input": ["command": command], "display_text": command,
+            ]))
+        return ApprovalItem(
+            card: card, requestedAt: .now, sessionKey: "board", outcome: nil, codexResolution: nil, risk: nil)
+    }
+
+    func testAWaitingApprovalIsThePlainCardWithNoBadgeOrWaitingWord() throws {
+        let card = try show(ApprovalRow(approval: try waitingApproval(), risk: .high, agent: .claude, onOpen: {}))
+        XCTAssertTrue(card.drawn.contains("Claude wants to run"), card.drawn)
+        XCTAssertTrue(card.drawn.contains("rm -rf .build/sidebar-cache"), card.drawn)
+        for old in ["WAITING FOR YOU", "HIGH", "waiting"] {
+            XCTAssertFalse(card.drawn.contains(old), "\(old) is on the old card: \(card.drawn)")
+        }
+        XCTAssertEqual(card.stops.map(\.label).filter { $0 == "Review" }.count, 1, "a card nothing answers opens its screen")
+    }
+
+    func testAWaitingCallTheCardAnswersOffersDenyAndAllowAs44PointTargets() throws {
+        let answering = ApprovalRow.Answering(blockedReason: nil, failure: nil, send: { _ in })
+        let card = try show(
+            ApprovalRow(approval: try waitingApproval(), risk: .high, agent: .claude, answering: answering, onOpen: {}))
+        let buttons = card.stops.filter { $0.identifier.hasPrefix("approval-card-") }
+        XCTAssertEqual(buttons.map(\.label), ["Deny", "Allow"])
+        for button in buttons { XCTAssertGreaterThanOrEqual(button.frame.height, 44, button.label) }
+        XCTAssertFalse(card.drawn.contains("Review"), card.drawn)
+    }
+
+    func testAllowWaitsForAWholeCallItOffersAndReviewTakesItsPlace() throws {
+        let answering = ApprovalRow.Answering(blockedReason: nil, failure: nil, send: { _ in })
+        let long = "echo " + String(repeating: "a", count: 500)
+        let card = try show(
+            ApprovalRow(approval: try waitingApproval(command: long), risk: .high, agent: .claude, answering: answering, onOpen: {}),
+            height: 1200)
+        XCTAssertEqual(card.stops.filter { $0.identifier.hasPrefix("approval-card-") }.map(\.label), ["Deny", "Review"])
+    }
+
     // MARK: An answered approval
 
     func testAnAnsweredApprovalIsOneCallLineWithItsVerdictAndNoRowOfItsOwn() throws {

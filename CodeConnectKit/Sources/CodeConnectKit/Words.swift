@@ -360,6 +360,14 @@ public enum CardWords {
         // A card named by its own command (agy titles a command card so) says the act, as a Codex command card does.
         return asks(agent, card.isNamedByItsCommand ? "command" : card.toolName)
     }
+    /// The line above the call on a waiting card in the conversation: "Claude wants to run" over its command, "Claude
+    /// wants to change files", "Claude wants to use Linear".
+    public static func wants(_ agent: String, card: ApprovalCard, kind: AgentKind?) -> String {
+        if let step = MessageCard.step(card: card, agent: kind) { return "\(agent) wants to \(step.purpose)" }
+        if isCommandTool(card.toolName) || card.isNamedByItsCommand { return "\(agent) wants to run" }
+        if card.toolName == "file change" { return "\(agent) wants to change files" }
+        return "\(agent) wants to use \(card.toolName)"
+    }
     public static let cantBeVerified = "Can’t be verified"
     public static let allow = "Allow"
     public static let allowForSession = "Allow for this session"

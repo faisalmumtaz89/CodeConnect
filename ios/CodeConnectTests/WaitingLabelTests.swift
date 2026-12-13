@@ -85,7 +85,8 @@ final class WaitingLabelTests: XCTestCase {
     }
 
     func testAPendingApprovalRowSpeaksHowLongItHasWaited() throws {
-        let row = ApprovalRow(approval: try approval("minor-22-wire", "held_request"), risk: .medium, onOpen: {})
+        let waiting = try approval("minor-22-wire", "held_request")
+        let row = ApprovalRow(approval: waiting, risk: .medium, onOpen: {}).environment(\.dockedApprovals, [waiting.id])
         let found = try spoken(row)
         XCTAssertEqual(found.count, 1, "\(found)")
         XCTAssertTrue(found.first?.hasSuffix(", waiting 1 minute") == true, "\(found)")

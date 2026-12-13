@@ -233,7 +233,10 @@
                             Text(text).font(.system(size: 15)).foregroundStyle(ink).fixedSize(horizontal: false, vertical: true)
                                 .padding(.vertical, 12)
                         case .approval(let approval):
-                            ApprovalRow(approval: approval, risk: .medium) {}.padding(.top, 8)
+                            ApprovalRow(
+                                approval: approval, risk: .medium, agent: .claude,
+                                answering: ApprovalRow.Answering(blockedReason: nil, failure: nil, send: { _ in })
+                            ) {}
                         case .notice:
                             EmptyView()
                         }

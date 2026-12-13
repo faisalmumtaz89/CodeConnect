@@ -20,6 +20,9 @@ final class ToolCallTokensTests: XCTestCase {
         "deleteFill": ((0xE5636A, 0.13), (0xC4313A, 0.10)),
         "detailGround": ((0xFFFFFF, 0.045), (0x000000, 0.035)),
         "detailHair": ((0xFFFFFF, 0.08), (0x000000, 0.09)),
+        "iphoneCardGround": ((0x1C1C1E, 1), (0xF2F2F7, 1)),
+        "iphoneAnswerGround": ((0xEDEDED, 1), (0x1D1D1F, 1)),
+        "iphoneAnswerText": ((0x111111, 1), (0xFFFFFF, 1)),
         "hover": ((0xFFFFFF, 0.045), (0x000000, 0.04)),
         "pressed": ((0xFFFFFF, 0.11), (0x000000, 0.10)),
     ]
@@ -30,6 +33,8 @@ final class ToolCallTokensTests: XCTestCase {
         "iphoneText3": ToolCallTokens.iphoneText3, "link": ToolCallTokens.link, "red": ToolCallTokens.red,
         "green": ToolCallTokens.green, "addFill": ToolCallTokens.addFill, "deleteFill": ToolCallTokens.deleteFill,
         "detailGround": ToolCallTokens.detailGround, "detailHair": ToolCallTokens.detailHair,
+        "iphoneCardGround": ToolCallTokens.iphoneCardGround, "iphoneAnswerGround": ToolCallTokens.iphoneAnswerGround,
+        "iphoneAnswerText": ToolCallTokens.iphoneAnswerText,
         "hover": ToolCallTokens.hover, "pressed": ToolCallTokens.pressed,
     ]
 

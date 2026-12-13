@@ -71,7 +71,7 @@ final class ApprovalRowSpeechTests: XCTestCase {
         ] {
             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
             window.rootViewController = UIHostingController(
-                rootView: ApprovalRow(approval: row, risk: .medium, onOpen: {}))
+                rootView: ApprovalRow(approval: row, risk: .medium, onOpen: {}).environment(\.dockedApprovals, [row.id]))
             window.isHidden = false
             window.rootViewController?.view.layoutIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(1))

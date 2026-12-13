@@ -58,7 +58,8 @@ extension ReadCardUITests {
             XCTAssertTrue(review.waitForExistence(timeout: 20))
             let heading = "Claude asks to \(step) a message"
             let rows = app.descendants(matching: .any)
-            XCTAssertTrue(rows.matching(NSPredicate(format: "label CONTAINS %@", heading)).firstMatch.exists, heading)
+            let cardHeading = "Claude wants to \(step) a message"
+            XCTAssertTrue(rows.matching(NSPredicate(format: "label CONTAINS %@", cardHeading)).firstMatch.exists, cardHeading)
             XCTAssertFalse(rows.matching(NSPredicate(format: "label CONTAINS 'mcp__codeconnect__'")).firstMatch.exists)
             if step == "send" {
                 review.tap()

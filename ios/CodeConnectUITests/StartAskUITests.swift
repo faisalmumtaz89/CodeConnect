@@ -41,7 +41,7 @@ final class StartAskUITests: XCTestCase {
         let app = launch("startAsk", deeplink: "codeconnect://session/\(main)", link: "stale")
         let row = labelled(app, beginningWith: "Start 2 sessions?")
         XCTAssertTrue(row.waitForExistence(timeout: 25), "the ask's row")
-        row.buttons["Review"].tap()
+        app.buttons["Review"].firstMatch.tap()
         let start = app.buttons["Start 2 Sessions"]
         XCTAssertTrue(start.waitForExistence(timeout: 10), "Start")
         XCTAssertFalse(start.isEnabled, "Start, on a stale link")
@@ -54,7 +54,7 @@ final class StartAskUITests: XCTestCase {
         let app = launch("startAsk", deeplink: "codeconnect://session/\(main)")
         let row = labelled(app, beginningWith: "Start 2 sessions?")
         XCTAssertTrue(row.waitForExistence(timeout: 25), "the ask's row")
-        row.buttons["Review"].tap()
+        app.buttons["Review"].firstMatch.tap()
         let start = app.buttons["Start 2 Sessions"]
         XCTAssertTrue(start.waitForExistence(timeout: 10), "Start")
         XCTAssertTrue(start.isEnabled, "Start works at once")

@@ -32,6 +32,9 @@ struct Ink {
     var addFill: Color { color(ToolCallTokens.addFill) }
     var deleteFill: Color { color(ToolCallTokens.deleteFill) }
     var pressed: Color { color(ToolCallTokens.pressed) }
+    var cardGround: Color { color(ToolCallTokens.iphoneCardGround) }
+    var answerGround: Color { color(ToolCallTokens.iphoneAnswerGround) }
+    var answerText: Color { color(ToolCallTokens.iphoneAnswerText) }
 }
 
 /// The sizes of a line's parts at the current Dynamic Type setting, from their size at the default one.

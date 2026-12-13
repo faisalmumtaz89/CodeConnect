@@ -41,6 +41,7 @@ struct TimelineRow: View {
     /// Fired when the reader asks to rewind the session back to a user prompt (`item.seq`).
     var onRewind: ((UInt64) -> Void)? = nil
     let onOpenApproval: (ApprovalItem) -> Void
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         switch item.content {
@@ -70,7 +71,8 @@ struct TimelineRow: View {
                 ) { onOpenApproval(approval) }
             } else {
                 ApprovalRow(
-                    approval: approval, risk: approval.shownRisk(profile: profile) ?? .low, agent: agent
+                    approval: approval, risk: approval.shownRisk(profile: profile) ?? .low, agent: agent,
+                    answering: answering(approval)
                 ) { onOpenApproval(approval) }
             }
         case .notice(let notice):
@@ -95,6 +97,20 @@ struct TimelineRow: View {
 }
 
 extension TimelineRow {
+    /// How a waiting call's card answers it in the conversation: Deny and Allow, for a call they answer (the dock's own
+    /// rule, `ApprovalDockRule.dockable`); nil for every other card, which opens its decision screen.
+    private func answering(_ approval: ApprovalItem) -> ApprovalRow.Answering? {
+        guard ApprovalDockRule.dockable(approval, agent: agent, surface: model.answerSurface(for: approval)) else {
+            return nil
+        }
+        return ApprovalRow.Answering(
+            blockedReason: model.answerBlockedReason(for: approval, inFlight: model.isAnswering(approval)),
+            failure: model.lastAttempt(for: approval).map {
+                DecisionCard.resultBanner(for: $0, agent: agent ?? .claude).message
+            },
+            send: { decision in Task { _ = await DecisionCardView.send(decision, for: approval, model: model) } })
+    }
+
     /// A session's start on one line, as the composer names its agent and model (board 51): "Session started · Claude
     /// Code · Opus 5.5" (`SessionWords.started`, as the Mac draws it).
     static func startLine(_ notice: NoticeItem, summary: SessionSummary) -> NoticeItem {
@@ -485,20 +501,29 @@ struct WorkingFoot: View {
 
 // MARK: - Approvals
 
-/// An approval is a document, not a dialog — this row is the *preview* of that
-/// document, and it never becomes the tap target for the decision itself.
-///
-/// One card fill plus a coloured hairline, never an orange-tinted background:
-/// fills are for the Decision Card's action bar, not for list rows. The card's
-/// own surface is `CCCard`'s single construction — against the timeline's `bg`
-/// ground it already reads as raised, and a second fill invented for one
-/// component is how a kit ends up with two ways to draw one object.
+/// An approval in the conversation. One still waiting is the board's plain card (board 3): what the agent wants to
+/// do, the call, and Deny and Allow where they answer it, else Review, which opens the decision screen; the dock
+/// answers the ones it takes at the foot, and this row only says where to look. An answered one is a quiet line, or,
+/// for an ending that needs its words, a card whose single fill and hairline are `CCCard`'s: against the timeline's
+/// ground it already reads as raised, and a second fill invented for one component is how a kit ends up with two ways
+/// to draw one object.
 struct ApprovalRow: View {
+    /// How the card answers a waiting call: why it cannot act now, how the last answer failed, and the send of a decision.
+    struct Answering {
+        let blockedReason: String?
+        let failure: String?
+        let send: (AnswerDecision) -> Void
+    }
+
     let approval: ApprovalItem
     let risk: RiskClass
     var agent: AgentKind? = nil
+    var answering: Answering? = nil
     let onOpen: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .callout) private var headingSize: CGFloat = 14.5
+    @ScaledMetric(relativeTo: .footnote) private var callSize: CGFloat = 13
     /// See `CCToolColumn` — one left edge for every command on this screen.
     @Environment(\.ccToolLabelWidths) private var toolLabelWidths
     /// Whether this waiting approval is the dock's: answered at the foot of the screen, so its row says where to look.
@@ -542,21 +567,27 @@ struct ApprovalRow: View {
     }
 
     var body: some View {
-        content
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(accessibilityLabel)
-            .accessibilityAddTraits(approval.isPending ? [.isButton] : [])
-            .accessibilityAction { if approval.isPending { onOpen() } }
-            // Restarted whenever the timestamp this row counts from changes — a card
-            // being answered moves it from `requestedAt` to `resolvedDate` and from
-            // seconds to a coarsening age — because the old deadline was computed
-            // from the old anchor and the old resolution.
-            .task(id: clock) { await AgeTick.follow(clock) { lastTick = $0 } }
+        if showsWaitingCard {
+            waitingCard
+        } else {
+            content
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(accessibilityLabel)
+                .accessibilityAddTraits(approval.isPending ? [.isButton] : [])
+                .accessibilityAction { if approval.isPending { onOpen() } }
+                // Restarted whenever the timestamp this row counts from changes — a card
+                // being answered moves it from `requestedAt` to `resolvedDate` and from
+                // seconds to a coarsening age — because the old deadline was computed
+                // from the old anchor and the old resolution.
+                .task(id: clock) { await AgeTick.follow(clock) { lastTick = $0 } }
+        }
     }
 
+    /// A waiting approval the dock does not answer at the foot of the screen.
+    private var showsWaitingCard: Bool { approval.isPending && !dockedApprovals.contains(approval.id) }
+
     /// An answered approval is one quiet line and a waiting one the dock answers at the foot is a line saying so; every
-    /// other card (a question, a message, an ask, an ending that needs its words, an approval the dock does not answer)
-    /// is drawn whole.
+    /// other card (an ending that needs its words) is drawn whole.
     @ViewBuilder private var content: some View {
         if let record = answeredRecord {
             answeredLine(record)
@@ -568,9 +599,7 @@ struct ApprovalRow: View {
     }
 
     private var card: some View {
-        CCCard(
-            border: approval.isPending ? CC.color.warning.opacity(0.45) : CC.color.border
-        ) {
+        CCCard {
             VStack(alignment: .leading, spacing: CC.space.sm) {
                 headerLine
                 summaryLine
@@ -592,13 +621,10 @@ struct ApprovalRow: View {
         CCAdaptiveStack(horizontalSpacing: CC.space.xs, verticalSpacing: CC.space.xs) {
             Text(Self.headerTitle(for: approval))
                 .ccType(CC.type.micro.weight(.semibold))
-                .foregroundStyle(approval.isPending ? CC.color.warning : CC.text.tertiary)
+                .foregroundStyle(CC.text.tertiary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(alignment: .leading) {
-                    CCStatusDot(
-                        color: approval.isPending ? CC.color.warning : CC.text.tertiary,
-                        size: CCStatusDot.Size.cardHeader.rawValue,
-                        pulses: approval.isPending)
+                    CCStatusDot(color: CC.text.tertiary, size: CCStatusDot.Size.cardHeader.rawValue)
                     .offset(x: dotOffset)
                     .accessibilityHidden(true)
                 }
@@ -625,17 +651,7 @@ struct ApprovalRow: View {
     @ViewBuilder
     private var summaryLine: some View {
         if let startAsk {
-            VStack(alignment: .leading, spacing: CC.space.xxs) {
-                Text(StartAskWords.heading(startAsk.rows.count))
-                    .ccType(CC.type.reading)
-                    .foregroundStyle(CC.text.primary)
-                if approval.isPending {
-                    Text(StartAskWords.trail(startAsk.trail))
-                        .ccType(CC.type.footnote)
-                        .foregroundStyle(CC.text.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+            Text(StartAskWords.heading(startAsk.rows.count)).ccType(CC.type.reading).foregroundStyle(CC.text.primary)
         } else if let messageHeading {
             Text(messageHeading).ccType(CC.type.reading).foregroundStyle(CC.text.primary)
         } else {
@@ -675,12 +691,6 @@ struct ApprovalRow: View {
             resolvedFooter(outcome)
         } else if let resolution = approval.codexResolution {
             codexResolvedFooter(resolution)
-        } else {
-            CCAdaptiveStack(horizontalSpacing: CC.space.sm, verticalSpacing: CC.space.xs) {
-                CCWaitClock(since: approval.requestedAt, now: now, prefix: "waiting")
-                CCAdaptiveSpacer(minLength: CC.space.xs)
-                CCButton("Review", variant: .primary, size: .sm, action: onOpen)
-            }
         }
     }
 
@@ -745,9 +755,9 @@ struct ApprovalRow: View {
         }
     }
 
-    /// The persisted approval row's header word. Pending is the fleet's own
-    /// word for a run held on a card, `FleetStatus.blocked`'s label, set as a
-    /// badge ("WAITING FOR YOU");
+    /// The persisted approval row's header word. A card with no ending is
+    /// waiting, the fleet's own word for a run held on a card,
+    /// `FleetStatus.blocked`'s label;
     /// otherwise the row carries a recorded outcome, and an `indeterminate` one —
     /// which the daemon could not confirm reached the agent — reads "UNCONFIRMED",
     /// never the definitive "RESOLVED". Static and pure so the string is testable
@@ -886,6 +896,91 @@ extension ApprovalRow {
         case "checkmark.shield": return "check-circle"
         case "xmark.shield": return "x-circle"
         default: return "circle-dashed"
+        }
+    }
+
+    /// The board's plain card for a waiting approval: what the agent wants to do, the call whole, and Deny and Allow,
+    /// or Review where they do not answer it. Allow waits for the call to have been on screen (`ApprovalDockRule`).
+    private var waitingCard: some View {
+        let ink = Ink(isDark: colorScheme == .dark)
+        let call = approval.card.primaryText(verification: approval.card.verification, agent: agent)
+        let heading = startAsk.map { StartAskWords.heading($0.rows.count) }
+            ?? CardWords.wants(agent?.displayName ?? "The agent", card: approval.card, kind: agent)
+        let shape = RoundedRectangle(cornerRadius: 14)
+        return VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(heading).font(CC.type.callout.font(ofSize: headingSize)).foregroundStyle(ink.t2)
+                if let startAsk {
+                    Text(StartAskWords.trail(startAsk.trail)).font(CC.type.footnote.font(ofSize: callSize)).foregroundStyle(ink.t1)
+                } else if messageHeading == nil {
+                    Text(call).font(CC.type.footnote.monospaced().font(ofSize: callSize)).foregroundStyle(ink.t1)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            CCAdaptiveStack(horizontalSpacing: 8, verticalSpacing: 8) {
+                if let answering {
+                    AnswerButton(CardWords.deny, ink: ink, inverted: false, blocked: answering.blockedReason != nil) {
+                        answering.send(.deny)
+                    }
+                    if ApprovalDockRule.offersAllow(call: call, wholeCallShown: true) {
+                        AnswerButton(CardWords.allow, ink: ink, inverted: true, blocked: answering.blockedReason != nil) {
+                            answering.send(.allow)
+                        }
+                    } else {
+                        AnswerButton("Review", ink: ink, inverted: true, blocked: false, action: onOpen)
+                    }
+                } else {
+                    AnswerButton("Review", ink: ink, inverted: true, blocked: false, action: onOpen)
+                }
+            }
+            if let note = answering?.failure ?? answering?.blockedReason {
+                Text(note).font(CC.type.footnote.font(ofSize: callSize)).foregroundStyle(ink.t3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(ink.cardGround, in: shape)
+        .overlay(shape.strokeBorder(ink.hair, lineWidth: 1))
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("approval-card")
+    }
+
+    /// One of the card's buttons: 44 points tall, Deny on the card's own ground, Allow and Review inverted.
+    private struct AnswerButton: View {
+        let title: String
+        let ink: Ink
+        let inverted: Bool
+        let blocked: Bool
+        let action: () -> Void
+        @ScaledMetric(relativeTo: .callout) private var size: CGFloat = 15
+
+        init(_ title: String, ink: Ink, inverted: Bool, blocked: Bool, action: @escaping () -> Void) {
+            self.title = title
+            self.ink = ink
+            self.inverted = inverted
+            self.blocked = blocked
+            self.action = action
+        }
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: 12)
+            Button(action: action) {
+                Text(title).font(CC.type.callout.weight(.medium).font(ofSize: size))
+                    .foregroundStyle(inverted ? ink.answerText : ink.t1)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .padding(.horizontal, 18)
+                    .background(inverted ? ink.answerGround : ink.cardGround, in: shape)
+                    .overlay(shape.strokeBorder(ink.hair, lineWidth: 1))
+                    .contentShape(shape)
+            }
+            .buttonStyle(.plain)
+            .disabled(blocked)
+            .opacity(blocked ? 0.4 : 1)
+            .accessibilityIdentifier("approval-card-\(title.lowercased())")
         }
     }
 
