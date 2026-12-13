@@ -373,6 +373,35 @@ final class ToolCallRowsTests: XCTestCase {
             ])
     }
 
+    /// The brightest red value anywhere in the window, 0...255.
+    private func brightestRed(in window: UIWindow) -> Int {
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        guard let cg = image.cgImage else { return -1 }
+        let width = cg.width, height = cg.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        bytes.withUnsafeMutableBytes { buffer in
+            let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(cg, in: CGRect(x: 0, y: height - cg.height, width: cg.width, height: cg.height))
+        }
+        return stride(from: 0, to: bytes.count, by: 4).map { Int(bytes[$0]) }.max() ?? -1
+    }
+
+    func testADoneStepsWordsAreInTheSecondTextColourAndTheOthersInTheFirst() throws {
+        func brightest(_ step: ToolDetail.Line.Step) throws -> Int {
+            var red = 0
+            _ = try show(PlanStep(step: step, text: "Write the notes"), dark: true, height: 300) { red = brightestRed(in: $0) }
+            return red
+        }
+        let second = Int((ToolCallTokens.iphoneText2.ink(isDark: true).hex >> 16) & 0xFF)
+        let first = Int((ToolCallTokens.iphoneText1.ink(isDark: true).hex >> 16) & 0xFF)
+        XCTAssertEqual(try brightest(.done), second, accuracy: 6, "a done step reads in t2 (\(second)), not t1 (\(first))")
+        XCTAssertEqual(try brightest(.open), first, accuracy: 6, "a step not done reads in t1")
+    }
+
     func testAFailedCommandOpensToItsErrorWithoutACommandLine() throws {
         let shown = try opened([ToolCallBoards.openedOthers[4]])
         let labels = shown.stops.map(\.label)

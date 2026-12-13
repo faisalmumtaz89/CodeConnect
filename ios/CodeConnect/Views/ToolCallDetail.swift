@@ -399,8 +399,9 @@ private struct DetailLines: View {
     }
 }
 
-/// One step of a plan: a check once done, the turning arc while in progress, an open circle before it, then its words.
-private struct PlanStep: View {
+/// One step of a plan: a check once done, the turning arc while in progress, an open circle before it, then its words,
+/// in the second text colour once done and the first otherwise.
+struct PlanStep: View {
     let step: ToolDetail.Line.Step
     let text: String
     @Environment(\.colorScheme) private var scheme
@@ -411,7 +412,7 @@ private struct PlanStep: View {
     var body: some View {
         HStack(spacing: 8) {
             mark.frame(width: size, height: size)
-            Text(text).font(CC.type.callout.font(ofSize: size)).foregroundStyle(ink.t1).ccFade()
+            Text(text).font(CC.type.callout.font(ofSize: size)).foregroundStyle(step == .done ? ink.t2 : ink.t1).ccFade()
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, minHeight: size + 9, alignment: .leading)
