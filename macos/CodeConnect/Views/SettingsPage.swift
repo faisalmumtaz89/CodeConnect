@@ -370,8 +370,9 @@ struct SettingsSegmented<Option: Equatable>: View {
     }
 }
 
-/// The page type's switch, 30×18: off, the strong rule's fill with the text colour's knob at the left; on, the accent
-/// with the window's colour as its knob at the right.
+/// The page type's switch, 30×18: off, the chrome ink at 14% (the strong rule's with Increase Contrast) with its knob at
+/// the left; on, the accent with its knob at the right. The knob is white in light; in dark it is the text colour off and
+/// the window's on.
 struct SettingsSwitch: View {
     let label: String
     let id: String
@@ -382,9 +383,9 @@ struct SettingsSwitch: View {
             isOn.toggle()
         } label: {
             ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule().fill(isOn ? Theme.accent : Theme.strongRule)
+                Capsule().fill(isOn ? Theme.accent : Theme.switchTrack)
                 Circle()
-                    .fill(isOn ? Theme.window : Theme.text)
+                    .fill(Theme.palette.isDark ? (isOn ? Theme.window : Theme.text) : .white)
                     .frame(width: Theme.size(14), height: Theme.size(14))
                     .padding(Theme.size(2))
             }
@@ -926,8 +927,9 @@ private extension AgentAccount {
 
 /// Settings › Accounts: each agent a group of its accounts, with a column for each usage window its accounts report, then
 /// Add Account; under the card, Spread usage where the agent has more than one account. The account in use wears Active:
-/// clicking another moves the agent's sessions to it (a signed-out one asks to sign in again instead), dragging a row
-/// reorders it, and its ⋯ holds Use for New Sessions, which leaves running sessions where they are, and Remove.
+/// clicking a row, the Active one too, moves the agent's sessions still on another account to it (a signed-out one asks
+/// to sign in again instead), dragging a row reorders it, and its ⋯ holds Use for New Sessions, which leaves running
+/// sessions where they are, and Remove.
 struct AccountsPage: View {
     let model: AppModel
     let book: AccountBook
@@ -943,7 +945,7 @@ struct AccountsPage: View {
         ScrollView {
             SettingsColumn(
                 title: SettingsSection.accounts.title,
-                intro: AccountSwitchWords.intro(spreading: agents.contains { book.placement(for: $0).spread })
+                intro: AccountSwitchWords.intro(spreading: book.everyAgentSpreads)
             ) {
                 if let problem = model.accountsProblem ?? model.projectsProblem {
                     Text(problem).font(Theme.ui(13)).foregroundStyle(Theme.red)
@@ -1127,8 +1129,9 @@ private struct AccountRow: View {
     private func choose() {
         if row.needsSignIn {
             if !model.accountsBusy { reconnecting = row }
-        } else if !book.placement(for: agent).spread, !book.usesForNewSessions(row, for: agent) {
-            // With Spread usage on several accounts are in use, so there is none to move the sessions to.
+        } else if !book.placement(for: agent).spread {
+            // The Active row too: its agent's sessions still on another account move to it, and the computer moves none
+            // already there. With Spread usage on several accounts are in use, so there is none to move the sessions to.
             Task { await model.choose(row) }
         }
     }

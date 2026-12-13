@@ -260,13 +260,13 @@ final class ToolCallRowsTests: XCTestCase {
 
     // MARK: A waiting approval
 
-    private func waitingApproval(command: String = "rm -rf .build/sidebar-cache") throws -> ApprovalItem {
-        let card = try JSONDecoder().decode(
-            ApprovalCard.self,
-            from: JSONSerialization.data(withJSONObject: [
-                "request_id": "wait", "payload_hash": "hash", "tool_name": "Bash",
-                "tool_input": ["command": command], "display_text": command,
-            ]))
+    private func waitingApproval(command: String = "rm -rf .build/sidebar-cache", suggestions: [Any] = []) throws -> ApprovalItem {
+        var fields: [String: Any] = [
+            "request_id": "wait", "payload_hash": "hash", "tool_name": "Bash",
+            "tool_input": ["command": command], "display_text": command,
+        ]
+        if !suggestions.isEmpty { fields["permission_suggestions"] = suggestions }
+        let card = try JSONDecoder().decode(ApprovalCard.self, from: JSONSerialization.data(withJSONObject: fields))
         return ApprovalItem(
             card: card, requestedAt: .now, sessionKey: "board", outcome: nil, codexResolution: nil, risk: nil)
     }
@@ -304,6 +304,23 @@ final class ToolCallRowsTests: XCTestCase {
         XCTAssertEqual(session.frame.minX, deny.frame.minX, accuracy: 0.5)
         XCTAssertEqual(session.frame.maxX, allow.frame.maxX, accuracy: 0.5, "it spans both")
         for button in buttons { XCTAssertGreaterThanOrEqual(button.frame.height, 44, button.label) }
+    }
+
+    /// The rule the grant covers is read above Allow for This Session, as on the dock and the decision screen.
+    func testASessionGrantTheCardOffersSaysWhatItGrantsAboveItsButton() throws {
+        let answering = ApprovalRow.Answering(blockedReason: nil, failure: nil, allowForSession: true, send: { _ in })
+        let rule: [String: Any] = [
+            "type": "addRules", "behavior": "allow", "destination": "session",
+            "rules": [["toolName": "Bash", "ruleContent": "rm -rf:*"]],
+        ]
+        let card = try show(
+            ApprovalRow(
+                approval: try waitingApproval(suggestions: [rule]), risk: .high, agent: .claude, answering: answering, onOpen: {}))
+        let caption = try XCTUnwrap(
+            card.stops.first { $0.label == "Allowing for this session grants Bash(rm -rf:*)" }, "\(card.stops.map(\.label))")
+        let session = try XCTUnwrap(card.stops.first { $0.identifier == "approval-card-allow for this session" })
+        XCTAssertLessThanOrEqual(caption.frame.maxY, session.frame.minY, "the caption is read before the button")
+        XCTAssertTrue(card.drawn.contains("Allowing for this session grants"), card.drawn)
     }
 
     func testAllowWaitsForAWholeCallItOffersAndReviewTakesItsPlace() throws {

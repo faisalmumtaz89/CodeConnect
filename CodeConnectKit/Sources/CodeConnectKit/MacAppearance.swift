@@ -1110,6 +1110,8 @@ public struct ResolvedPalette: Equatable, Sendable {
     public let buttonFillActive: Color
     public let buttonBorder: Color
     public let strongRule: Color
+    /// The page switch's track while off: the chrome ink at 14%, the strong rule's with Increase Contrast.
+    public let switchTrack: Color
     public let selected: Color
     public let selectedBorder: Color
     /// The chosen row's tag (Active, Default): the theme's chrome ink at 6%, no outline.
@@ -1290,6 +1292,7 @@ public struct ResolvedPalette: Equatable, Sendable {
         self.buttonFillActive = baseChromeInk.color(opacity: dark ? 0.13 : 0.11)
         self.buttonBorder = baseChromeInk.color(opacity: increasedContrast ? (dark ? 0.34 : 0.46) : (dark ? 0.06 : 0.11))
         self.strongRule = baseChromeInk.color(opacity: increasedContrast ? (dark ? 0.34 : 0.46) : (dark ? 0.14 : 0.18))
+        self.switchTrack = baseChromeInk.color(opacity: increasedContrast ? (dark ? 0.34 : 0.46) : 0.14)
         self.selected = baseChromeInk.color(opacity: increasedContrast ? 0.14 : (dark ? 0.075 : 0.085))
         self.selectedBorder = increasedContrast ? baseChromeInk.color(opacity: dark ? 0.34 : 0.46) : .clear
         self.tagFill = baseChromeInk.color(opacity: increasedContrast ? 0.14 : 0.06)

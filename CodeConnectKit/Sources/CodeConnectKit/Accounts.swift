@@ -205,6 +205,13 @@ public struct AccountBook: Hashable, Sendable {
         Set(accounts(for: agent).filter { !$0.needsSignIn }.flatMap { $0.facts?.windows.map(\.windowMinutes) ?? [] }).sorted()
     }
 
+    /// Whether every agent with more than one account spreads its usage, there being at least one such agent: then the
+    /// Accounts page's intro speaks of checked accounts. An agent with one account counts for neither.
+    public var everyAgentSpreads: Bool {
+        let several = StartAgent.allCases.filter { accounts(for: $0).count > 1 }
+        return !several.isEmpty && several.allSatisfy { placement(for: $0).spread }
+    }
+
     public func placement(for agent: StartAgent) -> AgentAccountSettings {
         if let saved = settings.first(where: { $0.agent == agent.rawValue }) { return saved }
         return AgentAccountSettings(agent: agent.rawValue, spread: false,
@@ -247,7 +254,8 @@ public struct AccountsRefusal: LocalizedError, Sendable, Equatable {
 /// The Accounts page's words for a switch in progress and for a row's quiet second line (design A). A switch is lazy:
 /// each open session moves with its next message, once nothing is running in it.
 public enum AccountSwitchWords {
-    /// Under the page's title: what a click on a row does, or, while an agent spreads its usage, what the checks mean.
+    /// Under the page's title: what a click on a row does, or, while every agent of several accounts spreads its usage
+    /// (`AccountBook.everyAgentSpreads`), what the checks mean.
     public static func intro(spreading: Bool) -> String {
         spreading
             ? "Each agent spreads its sessions across its checked accounts."
