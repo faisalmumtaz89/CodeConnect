@@ -98,6 +98,22 @@ struct ConversationDetail {
             return element(id).map(count) ?? 0
         }
 
+        /// The text views a drag selects in, below the table, and the text ⌘C copies from one with all of it selected.
+        func selectables() -> [NSTextView] {
+            var found: [NSTextView] = []
+            func walk(_ view: NSView) {
+                if let text = view as? NSTextView, text.isSelectable, !text.isEditable { found.append(text) }
+                view.subviews.forEach(walk)
+            }
+            walk(table)
+            return found
+        }
+        func copied(_ view: NSTextView) -> String {
+            view.selectAll(nil)
+            return (view.string as NSString).substring(with: view.selectedRange())
+        }
+        func copies(containing words: String) -> [String] { selectables().map(copied).filter { $0.contains(words) } }
+
         let call = "session.tool.large-edit", more = "session.tool.more.large-edit", raw = "session.tool.raw.large-edit"
         let detail = "session.tool.detail.large-edit"
         settle()
@@ -112,8 +128,10 @@ struct ConversationDetail {
         let placed = place(of: call)
         press(call)
         let opened = height(of: call)
-        expect("the opened call's lines fade and cannot be selected (\(selectable(in: detail)) text views)",
-               selectable(in: detail) == 0 && selectable(in: call) == 0)
+        let diff = copies(containing: "List(groups) { group in")
+        expect("the opened call's lines are selected as text: the diff copies whole, without its numbers or marks (\(diff.count) text views)",
+               diff.count == 1 && diff[0].hasPrefix("        List(sessions) { row in\n        List(groups) { group in\n")
+                   && !diff[0].contains("\u{2026}") && diff[0].split(separator: "\n").count == 40)
         expect("opening shows the detail, Show 498 more lines and Raw input as three controls",
                attribute(call, "accessibilityValue") == "Open" && element(detail) != nil
                    && attribute(more, "accessibilityLabel") == "Show 498 more lines"
@@ -131,8 +149,8 @@ struct ConversationDetail {
                abs(place(of: call) - placed) < 0.5)
 
         press(raw)
-        expect("the raw input's lines fade and cannot be selected either (\(selectable(in: detail)) text views)",
-               selectable(in: detail) == 0)
+        let input = copies(containing: "\"file_path\"")
+        expect("the raw input's lines are selected as text too (\(input.count) text views)", input.count == 1 && !input[0].contains("\u{2026}"))
         expect("Raw input shows the call's input in place of its lines, with its own heading",
                element(raw) == nil && element(more) == nil && labels().contains("Raw input")
                    && height(of: call) < opened)
@@ -153,6 +171,9 @@ struct ConversationDetail {
             }
             press(id)
         }
+        let wideCopy = copies(containing: "wide output")
+        expect("a line longer than the column copies whole, not cut where it fades (\(wideCopy.first?.count ?? 0) characters)",
+               wideCopy.count == 1 && wideCopy[0] == String(repeating: "wide output ", count: 80) + "\nsecond line")
         expect("a line longer than the column takes no more height than a short one (\(height(of: "session.tool.wide")) and \(height(of: "session.tool.narrow")))",
                abs(height(of: "session.tool.wide") - height(of: "session.tool.narrow")) < 0.5)
 
@@ -192,7 +213,7 @@ struct ConversationDetail {
                steps == ["Done, Read the sidebar and its model", "Done, Group sessions by project", "Done, Keep rows 2pt apart",
                          "In progress, Test the sidebar", "Not done, Update the screenshots"])
 
-        // A subagent's answer wraps, so it is the one detail text that can be selected.
+        // A subagent's answer wraps and is selected as text, and so is the footer under it.
         var agent = ToolCallBoards.openedOthers[2]
         agent.toolUseID = "agent"
         items = []
@@ -202,8 +223,8 @@ struct ConversationDetail {
                     rowMenu: RowMenu(), edit: nil)
         settle()
         press("session.tool.agent")
-        expect("a subagent's answer is selectable text (\(selectable(in: "session.tool.detail.agent")) text views)",
-               selectable(in: "session.tool.detail.agent") == 1)
+        expect("a subagent's answer and its footer are selectable text (\(selectable(in: "session.tool.detail.agent")) text views)",
+               selectable(in: "session.tool.detail.agent") == 2)
 
         // Show more draws thousands of lines in a moment: a 3,000-line output expands in under half a second.
         for count in [538, 3000] {

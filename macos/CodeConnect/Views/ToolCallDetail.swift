@@ -5,10 +5,9 @@ import SwiftUI
 // call is opened (`ToolDetail`, held by `RowOpenings`); these views only draw them.
 
 /// An opened call's detail: its lines in a box on the detail ground, indented 20, then its footer with "Raw input ›"
-/// last. Code is never wrapped; a line too long for the box fades over its last 24 pt, so the lines cannot be selected
-/// (selectable text ends in an ellipsis where it is cut); only a subagent's answer, which wraps, can. The first 40 lines
-/// are drawn, then "Show N more lines", which draws the rest in place. "Raw input ›" draws the call's input in place of
-/// the lines.
+/// last. Code is never wrapped; a line too long for the box fades over its last 24 pt, and a drag selects and ⌘C copies
+/// it whole (`CodeLines`). The first 40 lines are drawn, then "Show N more lines", which draws the rest in place. "Raw
+/// input ›" draws the call's input in place of the lines.
 struct CallDetail: View {
     let line: ToolLine
     let detail: ToolDetail
@@ -53,7 +52,7 @@ struct CallDetail: View {
             VStack(alignment: .leading, spacing: 0) {
                 if hasLines { Ink.hair.frame(height: 1).padding(.horizontal, Theme.size(12)).padding(.top, Theme.size(8)) }
                 HStack(spacing: Theme.size(10)) {
-                    Text(words).font(Theme.ui(11)).foregroundStyle(Ink.t3).lineLimit(1)
+                    Text(words).font(Theme.ui(11)).foregroundStyle(Ink.t3).lineLimit(1).textSelection(.enabled)
                     Spacer(minLength: 0)
                     if detail.rawInput != nil {
                         Button { reveal(); openings.raw = true } label: {
@@ -107,17 +106,9 @@ private struct RawInput: View {
         let shown = openings.allLines ? lines[...] : lines.prefix(FoldWords.lineLimit)
         Text("Raw input").font(Theme.ui(11)).foregroundStyle(Ink.t3)
             .padding(.horizontal, Theme.size(12)).padding(.bottom, Theme.size(4))
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(shown.prefix(FoldWords.lineLimit).indices, id: \.self) { index in
-                CodeText(Text(String(shown[index])), color: Ink.t2)
-                    .frame(height: Theme.size(17)).padding(.horizontal, Theme.size(12))
-            }
-            if shown.count > FoldWords.lineLimit {
-                CodeLines(rows: shown.dropFirst(FoldWords.lineLimit).map {
-                    CodeRow(spoken: String($0), text: Text(String($0)), color: Ink.t2)
-                }, gutter: false)
-            }
-        }
+        CodeLines(
+            rows: shown.map { CodeRow(spoken: String($0), plain: String($0), text: Text(String($0)), color: Ink.t2) },
+            gutter: false)
         if lines.count > shown.count {
             MoreLines(words: SessionWords.showMoreLines(lines.count - shown.count), id: id) {
                 reveal()
@@ -127,59 +118,58 @@ private struct RawInput: View {
     }
 }
 
-/// One line of code or output in the mono face, on one line, faded over its last 24 pt where the box cuts it.
-private struct CodeText: View {
-    let text: Text
-    let color: Color
-
-    init(_ text: Text, color: Color) {
-        self.text = text
-        self.color = color
-    }
-
-    var body: some View {
-        Fading(clearEnd: 0) { text.font(Theme.mono(11.5)).foregroundStyle(color) }
-    }
-}
-
 /// One line of code or output as `CodeLines` draws it: its new line number and +/- mark when the lines are numbered, its
 /// text in `color`, on the fill an added or removed line has.
 private struct CodeRow {
     var number: Int?
     var mark = ""
     var markColor = Color.clear
+    /// What VoiceOver reads for the line, and `plain` what a copy holds: the words `text` draws.
     let spoken: String
+    let plain: String
     let text: Text
     let color: Color
     var fill = Color.clear
 }
 
-/// The lines past the first 40, drawn as one view of 17 pt lines instead of one view each, which a few thousand lines
-/// would take seconds to lay out. Each line is as `CodeText` draws it: never wrapped, and faded over its last 24 pt where
-/// the box cuts it. VoiceOver reads the lines as one text.
+/// A run of code or output lines drawn as one view of 17 pt lines instead of one view each, which a few thousand lines
+/// would take seconds to lay out: never wrapped, and faded over the last 24 pt where the box cuts a line. VoiceOver reads
+/// the lines as one text. A drag selects them and ⌘C copies them whole, as the lines were sent (`SelectableLines`).
 private struct CodeLines: View {
     let rows: [CodeRow]
     let gutter: Bool
 
+    private let height = Theme.size(17)
+    private let edge = Theme.size(12)
+
+    /// The number column is as wide as its widest number, so every line's text starts at one x.
+    private var numberWidth: CGFloat {
+        let widest = rows.compactMap(\.number).max().map { String($0).count } ?? 0
+        let digit = NSAttributedString(string: "0", attributes: [.font: Theme.monoFont(11.5)]).size().width
+        return max(Theme.size(24), CGFloat(widest) * digit)
+    }
+
+    /// Where a line's text starts: after the number and the mark when the lines are numbered.
+    private var textLeft: CGFloat {
+        gutter ? edge + numberWidth + Theme.size(10) + Theme.size(8) + Theme.size(10) : edge
+    }
+
     var body: some View {
-        let height = Theme.size(17)
+        let numberWidth = numberWidth, left = textLeft
         Canvas { context, size in
             for (index, row) in rows.enumerated() {
                 let top = CGFloat(index) * height, middle = top + height / 2
-                var left = Theme.size(12)
                 context.fill(Path(CGRect(x: 0, y: top, width: size.width, height: height)), with: .color(row.fill))
                 if gutter {
-                    let number = context.resolve(Text(row.number.map(String.init) ?? "").font(Theme.mono(11.5)).foregroundStyle(Ink.t3))
-                    let width = max(Theme.size(24), number.measure(in: CGSize(width: .infinity, height: height)).width)
-                    context.draw(number, at: CGPoint(x: left + width, y: middle), anchor: .trailing)
-                    left += width + Theme.size(10)
+                    context.draw(
+                        context.resolve(Text(row.number.map(String.init) ?? "").font(Theme.mono(11.5)).foregroundStyle(Ink.t3)),
+                        at: CGPoint(x: edge + numberWidth, y: middle), anchor: .trailing)
                     context.draw(
                         context.resolve(Text(row.mark).font(Theme.mono(11.5)).foregroundStyle(row.markColor)),
-                        at: CGPoint(x: left + Theme.size(4), y: middle), anchor: .center)
-                    left += Theme.size(8) + Theme.size(10)
+                        at: CGPoint(x: edge + numberWidth + Theme.size(10) + Theme.size(4), y: middle), anchor: .center)
                 }
                 let line = context.resolve(row.text.font(Theme.mono(11.5)).foregroundStyle(row.color))
-                let room = CGRect(x: left, y: top, width: max(0, size.width - Theme.size(12) - left), height: height)
+                let room = CGRect(x: left, y: top, width: max(0, size.width - edge - left), height: height)
                 if line.measure(in: CGSize(width: .infinity, height: height)).width > room.width + 0.5 {
                     context.drawLayer { layer in
                         layer.clip(to: Path(room))
@@ -195,9 +185,47 @@ private struct CodeLines: View {
                 }
             }
         }
+        .allowsHitTesting(false)
+        .background { SelectableLines(text: rows.map(\.plain).joined(separator: "\n"), left: left, lineHeight: height) }
         .frame(height: height * CGFloat(rows.count))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(rows.map(\.spoken).joined(separator: "\n"))
+    }
+}
+
+/// The text of a run of lines under the canvas that draws it, for a drag to select and ⌘C to copy: the canvas fades a long
+/// line where the box cuts it, so this holds the line whole and draws only the selection. Its lines are `lineHeight` tall,
+/// never wrapped, and start at `left`, where the canvas draws its own; the box clips what lies past its edge.
+private struct SelectableLines: NSViewRepresentable {
+    let text: String
+    let left: CGFloat
+    let lineHeight: CGFloat
+
+    func makeNSView(context: Context) -> NSTextView {
+        let view = NSTextView(frame: .zero)
+        view.isEditable = false
+        view.isSelectable = true
+        view.drawsBackground = false
+        view.isHorizontallyResizable = false
+        view.isVerticallyResizable = false
+        view.clipsToBounds = true
+        view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.widthTracksTextView = false
+        view.textContainer?.size = NSSize(width: 1_000_000, height: CGFloat.greatestFiniteMagnitude)
+        view.setAccessibilityElement(false)
+        return view
+    }
+
+    func updateNSView(_ view: NSTextView, context: Context) {
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = lineHeight
+        style.maximumLineHeight = lineHeight
+        style.lineBreakMode = .byClipping
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: Theme.monoFont(11.5), .foregroundColor: NSColor.clear, .paragraphStyle: style,
+        ]
+        if view.string != text { view.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: attributes)) }
+        view.textContainerInset = NSSize(width: left, height: 0)
     }
 }
 
@@ -237,24 +265,24 @@ private struct DetailLines: View {
         let result = lines.firstIndex { $0.kind == .heading && $0.text == ToolDetail.resultTitle }
         VStack(alignment: .leading, spacing: 0) {
             ForEach(runs, id: \.lowerBound) { run in
-                if run.lowerBound >= FoldWords.lineLimit, isCode(lines[run.lowerBound]) {
+                if isCode(lines[run.lowerBound]) {
                     CodeLines(rows: run.map { position in codeRow(lines[position], inResult: result.map { position > $0 } ?? true) }, gutter: gutter)
                         .padding(.top, gap(before: run.lowerBound))
                 } else {
-                    row(lines[run.lowerBound], gutter: gutter, inResult: result.map { run.lowerBound > $0 } ?? true)
+                    row(lines[run.lowerBound])
                         .padding(.top, gap(before: run.lowerBound))
                 }
             }
         }
     }
 
-    /// The lines in the order drawn: one line each up to the first 40, then every run of code lines as one range.
+    /// The lines in the order drawn: every run of code lines as one range, any other line alone.
     private var runs: [Range<Int>] {
         var runs: [Range<Int>] = []
         var start = 0
         while start < lines.count {
             var end = start + 1
-            if start >= FoldWords.lineLimit, isCode(lines[start]) {
+            if isCode(lines[start]) {
                 while end < lines.count, isCode(lines[end]) { end += 1 }
             }
             runs.append(start..<end)
@@ -283,18 +311,22 @@ private struct DetailLines: View {
         }
     }
 
-    @ViewBuilder private func row(_ line: ToolDetail.Line, gutter: Bool, inResult: Bool) -> some View {
+    /// A line drawn on its own: a heading, a web address, a plan step, a command, or a subagent's answer (the one text that
+    /// wraps). Every other line is code or output, drawn as a run by `CodeLines`.
+    @ViewBuilder private func row(_ line: ToolDetail.Line) -> some View {
         switch line.kind {
         case .heading where call.kind == .webSearch:
             Text(line.text).font(Theme.ui(12)).foregroundStyle(Ink.link).lineLimit(1)
                 .padding(.horizontal, Theme.size(12))
+                .textSelection(.enabled)
         case .heading:
             Text(line.text).font(Theme.ui(11)).foregroundStyle(Ink.t3).lineLimit(1)
                 .padding(.horizontal, Theme.size(12)).padding(.bottom, Theme.size(4))
         case .link:
             Text(line.text).font(Theme.mono(11)).foregroundStyle(Ink.t3).lineLimit(1)
                 .padding(.horizontal, Theme.size(12)).padding(.bottom, Theme.size(6))
-        case .plain where call.kind == .subagent:
+                .textSelection(.enabled)
+        case .plain, .context, .added, .removed:
             Text(line.text).font(Theme.ui(12.5)).foregroundStyle(Ink.t1).lineSpacing(Theme.size(2.5))
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -303,42 +335,28 @@ private struct DetailLines: View {
         case .step(let step):
             PlanStep(step: step, text: line.text)
         case .command:
-            CodeText(Text("$ ").foregroundStyle(Ink.t3) + Text(line.text).foregroundStyle(Ink.t1), color: Ink.t1)
-                .frame(height: Theme.size(17)).padding(.horizontal, Theme.size(12))
-        default:
-            codeRow(line, gutter: gutter, inResult: inResult)
+            CodeLines(
+                rows: [CodeRow(
+                    spoken: line.text, plain: "$ " + line.text,
+                    text: Text("$ ").foregroundStyle(Ink.t3) + Text(line.text).foregroundStyle(Ink.t1), color: Ink.t1)],
+                gutter: false)
         }
-    }
-
-    /// A diff's, a read's or an output's line: its new line number and +/- mark when the lines are numbered, on the
-    /// fill an added or removed line has.
-    private func codeRow(_ line: ToolDetail.Line, gutter: Bool, inResult: Bool) -> some View {
-        let code = codeRow(line, inResult: inResult)
-        return HStack(spacing: Theme.size(10)) {
-            if gutter {
-                Text(code.number.map(String.init) ?? "").font(Theme.mono(11.5)).foregroundStyle(Ink.t3)
-                    .frame(minWidth: Theme.size(24), alignment: .trailing).fixedSize()
-                Text(code.mark).font(Theme.mono(11.5)).foregroundStyle(code.markColor).frame(width: Theme.size(8))
-            }
-            CodeText(code.text, color: code.color)
-        }
-        .padding(.horizontal, Theme.size(12))
-        .frame(maxWidth: .infinity, minHeight: Theme.size(17), maxHeight: Theme.size(17), alignment: .leading)
-        .background(code.fill, in: Rectangle())
     }
 
     private func codeRow(_ line: ToolDetail.Line, inResult: Bool) -> CodeRow {
-        let text: Text, color: Color
+        let text: Text, color: Color, plain: String
         if let match = Self.match(line.text), call.kind == .search, call.state != .failed {
             text = Text(match.location).foregroundStyle(Ink.link) + Text("  " + match.text).foregroundStyle(Ink.t2)
+            plain = match.location + "  " + match.text
             color = Ink.t2
         } else {
             text = Text(line.text)
+            plain = line.text
             color = self.color(line.kind, inResult: inResult)
         }
         return CodeRow(
             number: line.number, mark: mark(line.kind), markColor: line.kind == .added ? Ink.green : Ink.red,
-            spoken: line.text, text: text, color: color, fill: fill(line.kind))
+            spoken: line.text, plain: plain, text: text, color: color, fill: fill(line.kind))
     }
 
     private func color(_ kind: ToolDetail.Line.Kind, inResult: Bool) -> Color {
