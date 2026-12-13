@@ -110,6 +110,14 @@ final class GitHubAccountTests: XCTestCase {
         }
     }
 
+    /// A read the link cannot carry reads Not known, as one GitHub does not answer does.
+    func testAReadThatFailsReadsNotKnown() async {
+        let model = staged()
+        model.connection.sendStub = { _ in throw ConnectionError.notConnected }
+        await model.loadGitHubAccount()
+        XCTAssertEqual(model.githubAccount, .unknown)
+    }
+
     /// An older computer is never asked, and reads Not known; a computer not connected is not asked either.
     func testAnOlderComputerReadsNotKnownWithoutBeingAsked() async {
         let model = staged(advertising: false)

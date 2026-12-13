@@ -170,14 +170,14 @@ fn branch_key(head: &Repo, target: &Repo, branch: &str) -> String {
     )
 }
 
-/// Why GitHub gave no answer to [`open_pr`].
+/// Why GitHub gave no answer to a call that asks it now ([`open_pr`], [`account`]).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unavailable {
     /// No `gh` on this computer.
     Missing,
     /// gh has no account for the host, or GitHub refused its token.
     SignedOut,
-    /// GitHub could not be reached, asked to wait, or gave no pulls list.
+    /// GitHub could not be reached, asked to wait, or gave an answer that is not the one asked for.
     Down,
 }
 
