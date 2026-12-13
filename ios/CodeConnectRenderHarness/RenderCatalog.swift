@@ -2126,16 +2126,34 @@ enum RenderCatalog {
     /// also with Reduce Motion. The screenfuls of each board at the default size; `render-screens.sh` stitches nothing,
     /// the tiles are cut and joined by whoever compares them with the board.
     static let toolCallBoards: [RenderScenario] =
-        toolCallBoardScenes(pages: ["lines": 2, "groups": 5, "settled": 2, "live": 1])
+        toolCallBoardScenes(pages: ["lines": 2, "groups": 6, "settled": 3, "live": 1])
         + toolCallBoardScenes(pages: ["lines": 2], arguments: ["-CC_REDUCE_MOTION"], suffix: "-reduce-motion")
+        + toolCallDetails
+
+    /// Board 2, the opened calls, and board 3's full-screen sheet: the sheet's board is drawn with its call's foot on the
+    /// screen so "Show 498 more lines" can be pressed.
+    static let toolCallDetails: [RenderScenario] = toolCallBoardScenes(pages: ["opened": 5, "sheet": 1])
 
     /// Board 3 at AX2, where a call takes two lines and a summary wraps to more: the same scene, more screenfuls.
     static let toolCallBoardsAX2: [RenderScenario] = toolCallBoardScenes(pages: ["groups": 10])
 
+    /// Board 2's last scene is the raw input of its MCP call and board 3's sheet is the one "Show 498 more lines" opens:
+    /// each is reached by pressing the real control where it is on screen.
+    private static func pressInBoard(_ board: String, _ app: XCUIApplication, _ driver: RenderDriver) throws {
+        let controls = ["opened": "session.detail.raw.opened-mcp-raw", "sheet": "session.detail.more.large-edit"]
+        guard let id = controls[board] else { return }
+        let control = app.descendants(matching: .any)[id]
+        guard control.exists, control.isHittable else { return }
+        control.tap()
+        if board == "sheet" {
+            _ = try driver.requireExists(app.descendants(matching: .any)["session.detail.sheet.large-edit"], "the sheet")
+        }
+    }
+
     private static func toolCallBoardScenes(
         pages: [String: Int], arguments: [String] = [], suffix: String = ""
     ) -> [RenderScenario] {
-        ["lines", "groups", "settled", "live"].flatMap { board -> [RenderScenario] in
+        ["lines", "opened", "groups", "sheet", "settled", "live"].flatMap { board -> [RenderScenario] in
             guard let count = pages[board] else { return [] }
             return ["dark", "light"].flatMap { tone in
                 (0..<count).map { page in
@@ -2147,6 +2165,7 @@ enum RenderCatalog {
                         reach: { app, driver in
                             try driver.requireExists(
                                 app.descendants(matching: .any)["tool-board"], "the \(board) board")
+                            try pressInBoard(board, app, driver)
                         })
                 }
             }

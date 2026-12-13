@@ -2,18 +2,24 @@
     import CodeConnectKit
     import SwiftUI
 
-    /// **The approved tool-call boards, drawn by the product's own views** (`design/tool-calls`, boards 1, 3, 4 and 5),
-    /// for the render harness: `CC_TOOL_BOARD=<board>-<dark|light>` boots the app into one board instead of the product,
+    /// **The approved tool-call boards, drawn by the product's own views** (`design/tool-calls`, boards 1 to 5, and
+    /// board 3's full-screen sheet as `sheet`), for the render harness: `CC_TOOL_BOARD=<board>-<dark|light>` boots the app into one board instead of the product,
     /// `CC_TOOL_BOARD_PAGE=<n>` shows its n-th screenful from the top, and `-CC_REDUCE_MOTION` stills its moving marks. The
     /// product is dark; the light boards draw the same views in the light tokens on the board's own white ground. The
     /// board's prose rows and its band are the scene's own, small stand-ins: the conversation's rows are not under test.
     struct ToolCallBoardScreen: View {
-        enum Board: String { case lines, groups, settled, live }
+        enum Board: String { case lines, opened, groups, sheet, settled, live }
 
         let board: Board
         let dark: Bool
         let page: Int
         private let now = Date.now
+
+        init(board: Board, dark: Bool, page: Int = 0) {
+            self.board = board
+            self.dark = dark
+            self.page = page
+        }
 
         /// The board named by the launch environment, or nil when the app is not asked to draw one.
         init?() {
@@ -39,7 +45,9 @@
                     .frame(width: screen.size.width, alignment: .topLeading)
                     .fixedSize(horizontal: false, vertical: true)
                     .offset(y: -CGFloat(page) * screen.size.height)
-                    .frame(width: screen.size.width, height: screen.size.height, alignment: .topLeading)
+                    .frame(
+                        width: screen.size.width, height: screen.size.height,
+                        alignment: board == .sheet ? .bottomLeading : .topLeading)
                     .clipped()
             }
             .background((dark ? Color.black : Color.white).ignoresSafeArea())
@@ -52,7 +60,9 @@
             VStack(alignment: .leading, spacing: 0) {
                 switch board {
                 case .lines: lines
+                case .opened: opened
                 case .groups: groups
+                case .sheet: largeDiff
                 case .settled: conversation(ToolCallBoards.settled, open: ["tool.n-16", "tool.n-17"], settled: true)
                 case .live: conversation(ToolCallBoards.liveConversation(now: now), open: [], settled: false)
                 }
@@ -70,7 +80,9 @@
             }
         }
 
-        private func call(_ tool: ToolItem) -> some View { CallLine(tool: tool, id: tool.toolUseID ?? "call") }
+        private func call(_ tool: ToolItem, open: Bool = false) -> some View {
+            CallLine(tool: tool, id: tool.toolUseID ?? "call").environment(\.callOpening, CallOpening(isOpen: open))
+        }
 
         private var lines: some View {
             VStack(alignment: .leading, spacing: 0) {
@@ -97,6 +109,27 @@
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+            }
+        }
+
+        private var opened: some View {
+            var raw = ToolCallBoards.openedOthers[1]
+            raw.toolUseID = "opened-mcp-raw"
+            return VStack(alignment: .leading, spacing: 0) {
+                section("Opened: an edit, a created file, a command, a read, a search and a web search") {
+                    ForEach(ToolCallBoards.opened, id: \.toolUseID) { call($0, open: true) }
+                }
+                section("Opened: a fetch, an MCP call, a subagent, a plan and a failed command") {
+                    ForEach(ToolCallBoards.openedOthers, id: \.toolUseID) { call($0, open: true) }
+                }
+                section("Raw input, from Raw input \u{203A}") { call(raw, open: true) }
+            }
+        }
+
+        /// A 538-line diff opened: its first 40 lines and \u{201C}Show 498 more lines\u{201D}, which opens the sheet.
+        private var largeDiff: some View {
+            section("A 538-line diff: inline it stops at 40 lines, then \u{201C}Show 498 more lines\u{201D}") {
+                call(ToolCallBoards.largeDiff, open: true)
             }
         }
 
@@ -130,7 +163,7 @@
                     ForEach(ToolCallBoards.edgeCases, id: \.toolUseID) { call($0) }
                 }
                 section("A group of 103 calls") { rows(ToolCallBoards.hundredAndThree) }
-                section("A 538-line diff: its line") { call(ToolCallBoards.largeDiff) }
+                largeDiff
             }
         }
 

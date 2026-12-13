@@ -191,7 +191,8 @@ release build:
 | `-CC_FIXTURE_REMOVE_HELD YES` | holds a removal's answer until the test's `remove` signal, then refuses it with no answer, as every fixture removal is refused. Without it a fixture refuses at once, so a removal still on its way ("Removing", and whatever happens around it, such as the link dropping) could not be shown |
 | `-CC_FIXTURE_CACHED <seconds>` | restages the fixture's fleet as one read off **disk** that many seconds ago, so the cached banner draws its age. Without it the cached fleet — the state where every wait clock ticks off data that arrived before launch, and a reader cannot tell a `5m40s` read off disk from a live one — could not be rendered or tested at all. Compose with `-CC_FIXTURE_LINK stale` for the **compound** banner the ladder was rebuilt for: the link's classification carrying the cache's age, one banner, both facts |
 | `-CC_RENDER_PROBE YES` | adds a 1pt invisible element carrying the content-size category this process actually resolved to (`cc-render-probe`). The render harness reads it before it photographs anything — see *The render harness* below. Off by default so it cannot appear in a tree a product test is counting |
-| `CC_TOOL_BOARD=<lines\|groups\|settled\|live>-<dark\|light>`, `CC_TOOL_BOARD_PAGE=<n>` | (environment) boots into one approved tool-call board, drawn by the product's own call, group and window views from the Kit's `ToolCallBoards`, showing its n-th screenful from the top (`ToolCallBoardScreen`). The render catalogue photographs each board's screenfuls, dark and light |
+| `CC_TOOL_BOARD=<lines\|opened\|groups\|sheet\|settled\|live>-<dark\|light>`, `CC_TOOL_BOARD_PAGE=<n>` | (environment) boots into one approved tool-call board, drawn by the product's own call, group and window views from the Kit's `ToolCallBoards`, showing its n-th screenful from the top (`ToolCallBoardScreen`). The render catalogue photographs each board's screenfuls, dark and light |
+| `-CC_FIXTURE_READ_LINES <n>` | with `-CC_FIXTURE_READS`, makes each Read's result n numbered lines long (Claude's `N<tab>text` shape) instead of "ok": an opened call with more than 40 lines, for the "Show N more lines" sheet |
 | `-CC_REDUCE_MOTION` | the tool-call views stand still, as under Reduce Motion: the spinner a still half ring, no shimmer, the running verb in the first text colour. Lets a render show the Reduce Motion state the simulator cannot be set to |
 | `-CC_ROW_RENDER_PROBE YES` | adds a 1pt invisible element (`cc-row-render-probe`) listing, per fleet row, how many times it has drawn other than on its own clock's tick, and how many times it has been made anew. `FleetRowRenderSerialUITests` reads it to prove one session's event redraws that session's row and no other |
 | `-CC_DEEPLINK codeconnect://…` | delivers a deep link at launch, the same way a tapped notification does. `…/deck/<request-id>` opens a **named** card — a URL can name one; a notification cannot, and does not try — which is the only way to assert the read gate on one card without three drags and a postpone standing between the test and the assertion |
@@ -882,9 +883,16 @@ smaller.
 and `ConversationRows`, in `ToolCallTokens`' colours): a call is one 44-point
 control (verb, target and cost; two lines at the accessibility sizes), a run of
 calls folds into one group row with its sentence, and an open group lists its
-latest five under a "Show all" row. `ToolCallBoardScreen` draws the approved
+latest five under a "Show all" row. A call opens in place to the Kit's `ToolDetail`
+(`ToolCallDetail.swift`, built once when it opens): the diff with new line numbers,
+the lines it created, the command and its output, what was read, the matches, the
+results, the request and result, a subagent's answer, a plan's steps or the error;
+then its footer and "Raw input ›" last. Code lines fade at the end instead of
+wrapping, and past 40 lines "Show N more lines ›" opens them all in a full-screen
+sheet that scrolls both ways (`session.detail.*` ids). A call that has only just
+begun fades in over 120 ms. `ToolCallBoardScreen` draws the approved
 boards from `ToolCallBoards` for the render catalogue
-(`CC_TOOL_BOARD=<lines|groups|settled|live>-<dark|light>`, `CC_TOOL_BOARD_PAGE=<n>`).
+(`CC_TOOL_BOARD=<lines|opened|groups|sheet|settled|live>-<dark|light>`, `CC_TOOL_BOARD_PAGE=<n>`).
 
 `.ccType` deliberately does **not** set colour — components apply the
 documented colour explicitly, so a call site's own `.foregroundStyle` is never

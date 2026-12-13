@@ -358,6 +358,14 @@ struct CallLine: View {
     @State private var own = RowOpenings()
     @Environment(RowOpenings.self) private var openings: RowOpenings?
     @Environment(\.conversationTail) private var tail
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown: Bool
+
+    init(tool: ToolItem, id: String) {
+        self.tool = tool
+        self.id = id
+        _shown = State(initialValue: !ToolLine(tool).isArriving(now: .now))
+    }
 
     private var state: RowOpenings { openings ?? own }
     private var open: Bool { state.tool }
@@ -381,6 +389,11 @@ struct CallLine: View {
                     .accessibilityLabel(line.spoken(now: .now))
                     .accessibilityIdentifier("session.tool.\(id)")
             }
+        }
+        .opacity(shown ? 1 : 0)
+        .onAppear {
+            guard !shown else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: ToolLine.fadeIn)) { shown = true }
         }
     }
 

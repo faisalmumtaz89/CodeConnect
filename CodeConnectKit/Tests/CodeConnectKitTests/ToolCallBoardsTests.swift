@@ -261,4 +261,14 @@ final class ToolCallBoardsTests: XCTestCase {
         XCTAssertEqual(failure.footer, "exit 1")
         XCTAssertEqual(failure.all.count, 2)
     }
+
+    func testOnlyACallThatBeganJustNowIsArriving() {
+        let now = Date()
+        var call = ToolCallBoards.states(now: now)[0].tool
+        call.startedAt = now.addingTimeInterval(-0.5)
+        XCTAssertTrue(ToolLine(call).isArriving(now: now), "running, begun half a second ago")
+        call.startedAt = now.addingTimeInterval(-4.4)
+        XCTAssertFalse(ToolLine(call).isArriving(now: now), "running, begun 4 seconds ago: already on screen")
+        XCTAssertFalse(ToolLine(ToolCallBoards.edited).isArriving(now: now), "settled when it came")
+    }
 }

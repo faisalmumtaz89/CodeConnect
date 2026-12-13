@@ -247,6 +247,125 @@ final class ToolCallRowsTests: XCTestCase {
         XCTAssertEqual(large.top, verb.top, accuracy: 0.01, "at the default size the cost shares the verb's line")
     }
 
+    // MARK: The boards' own scenes
+
+    func testNoSceneTextOrProseRowOfBoardsThreeAndFourIsCutWithAnEllipsis() throws {
+        for board in [ToolCallBoardScreen.Board.groups, .settled] {
+            let shown = try show(ToolCallBoardScreen(board: board, dark: true), height: 874)
+            XCTAssertFalse(shown.drawn.contains("\u{2026}"), "\(board): \(shown.drawn)")
+        }
+        let settled = try show(ToolCallBoardScreen(board: .settled, dark: true), height: 874)
+        XCTAssertTrue(settled.drawn.contains("test the sidebar when you"), settled.drawn)
+    }
+
+    // MARK: An answered approval
+
+    func testAnAnsweredApprovalIsOneCallLineWithItsVerdictAndNoRowOfItsOwn() throws {
+        var folding = ConversationRows.Folding()
+        let folded = folding.fold(ToolCallBoards.settled, places: TimelineItem.places(ToolCallBoards.settled), latest: 5)
+        var approved: ToolItem?
+        for case .item(let item, _) in folded.rows {
+            if case .approval = item.content { XCTFail("an answered approval drew a card row") }
+            if case .tool(let tool) = item.content, tool.toolUseID == "settled-approved" { approved = tool }
+        }
+        let allowed = try XCTUnwrap(approved, "the approved call stands between the runs as its own line")
+        let shown = try calls([allowed])
+        XCTAssertEqual(try XCTUnwrap(shown.stops.first).label, ToolLine(allowed).spoken(now: .now))
+        XCTAssertTrue(shown.drawn.contains("Allowed"), shown.drawn)
+        XCTAssertTrue(shown.stops[0].label.contains("0.2 seconds"), shown.stops[0].label)
+        let denied = try calls([ToolCallBoards.states(now: Date())[4].tool])
+        XCTAssertTrue(denied.drawn.replacingOccurrences(of: " ", with: "").contains("Wantedtorun"), denied.drawn)
+        XCTAssertTrue(denied.drawn.contains("Denied"), denied.drawn)
+    }
+
+    // MARK: Opened calls
+
+    private func opened(_ tools: [ToolItem], height: CGFloat = 3000) throws -> Shown {
+        try show(
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(tools.enumerated()), id: \.offset) { _, tool in
+                    CallLine(tool: tool, id: tool.toolUseID ?? "call").environment(\.callOpening, CallOpening(isOpen: true))
+                }
+            }, height: height)
+    }
+
+    func testAnOpenedEditDrawsTheBoardsDiffWithNewLineNumbersAndAFooter() throws {
+        let shown = try opened([ToolCallBoards.edited], height: 1000)
+        let labels = shown.stops.map(\.label)
+        XCTAssertEqual(
+            labels.filter { $0.hasPrefix("Added, ") || $0.hasPrefix("Removed, ") }.count, 6, "four added, two removed")
+        XCTAssertTrue(labels.contains("Added, \(String(repeating: " ", count: 8))List(groups) { group in"), "\(labels)")
+        XCTAssertTrue(labels.contains("Sources/Sidebar/"), "the footer carries the folder the line leaves out")
+        for number in ["41", "42", "46"] { XCTAssertTrue(shown.drawn.contains(number), "line \(number): \(shown.drawn)") }
+        XCTAssertFalse(shown.drawn.contains("\u{2026}"), "nothing is cut with an ellipsis: \(shown.drawn)")
+        XCTAssertEqual(shown.stops.last?.identifier, "session.detail.raw.interactive-edit", "Raw input is last")
+        XCTAssertEqual(shown.stops.last?.label, "Raw input")
+    }
+
+    func testAnOpenedLargeDiffDrawsFortyLinesThenShowMoreAndRawInputAsTwoSeparateControls() throws {
+        let shown = try opened([ToolCallBoards.largeDiff], height: 4000)
+        let lines = shown.stops.filter {
+            $0.label.hasPrefix("Added, ") || $0.label.hasPrefix("Removed, ") || $0.identifier.isEmpty && !$0.label.isEmpty
+                && !$0.label.hasPrefix("Edited")
+        }
+        let more = try XCTUnwrap(shown.stops.first { $0.identifier == "session.detail.more.large-edit" })
+        let raw = try XCTUnwrap(shown.stops.first { $0.identifier == "session.detail.raw.large-edit" })
+        XCTAssertEqual(more.label, "Show 498 more lines")
+        XCTAssertEqual(raw.label, "Raw input")
+        XCTAssertGreaterThanOrEqual(more.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(raw.frame.height, 44)
+        XCTAssertLessThan(more.frame.minY, raw.frame.minY, "Raw input stands after Show more lines")
+        XCTAssertEqual(shown.stops.last?.identifier, "session.detail.raw.large-edit")
+        let drawn = shown.stops.filter { $0.label.hasPrefix("Added, ") || $0.label.hasPrefix("Removed, ") }.count
+            + shown.stops.filter { $0.identifier.isEmpty && $0.label.hasPrefix("    ") }.count
+        XCTAssertEqual(drawn, 40, "40 lines inline (\(lines.count) stops)")
+    }
+
+    func testTheSheetDrawsEveryLineOfTheCall() throws {
+        let tool = ToolCallBoards.largeDiff
+        let detail = ToolDetail(tool)
+        XCTAssertEqual(detail.all.count, 538)
+        let shown = try show(CallSheet(line: ToolLine(tool), detail: detail, id: "large-edit"), height: 800)
+        XCTAssertTrue(
+            shown.stops.contains { $0.identifier == "session.detail.sheet.done" && $0.label == "Done" },
+            "\(shown.stops.prefix(6).map { "\($0.identifier)|\($0.label)" })")
+        let lines = shown.stops.filter { $0.label.hasPrefix("Added, ") || $0.label.hasPrefix("Removed, ") }
+        let context = shown.stops.filter { $0.identifier.isEmpty && $0.label.hasPrefix("    ") }
+        XCTAssertEqual(lines.count + context.count, 538, "the sheet holds all of them")
+    }
+
+    func testAPlanOpensToItsStepsEachReadWithWhereItStands() throws {
+        let shown = try opened([ToolCallBoards.openedOthers[3]])
+        let steps = shown.stops.map(\.label).filter {
+            $0.hasPrefix("Done, ") || $0.hasPrefix("In progress, ") || $0.hasPrefix("Not done, ")
+        }
+        XCTAssertEqual(
+            steps,
+            [
+                "Done, Read the sidebar and its model", "Done, Group sessions by project", "Done, Keep rows 2pt apart",
+                "In progress, Test the sidebar", "Not done, Update the screenshots",
+            ])
+    }
+
+    func testAFailedCommandOpensToItsErrorWithoutACommandLine() throws {
+        let shown = try opened([ToolCallBoards.openedOthers[4]])
+        let labels = shown.stops.map(\.label)
+        XCTAssertTrue(labels.contains("FAIL  src/sidebar.test.ts"), "\(labels)")
+        XCTAssertFalse(labels.contains { $0.hasPrefix("$") }, "the command is on the line above")
+        XCTAssertTrue(labels.contains("exit 1"), "the footer carries the exit code")
+        XCTAssertEqual(shown.stops.last?.label, "Raw input")
+    }
+
+    func testAnMCPCallOpensToItsRequestThenItsResultThenRawInputLast() throws {
+        let shown = try opened([ToolCallBoards.openedOthers[1]])
+        let labels = shown.stops.map(\.label)
+        let request = try XCTUnwrap(labels.firstIndex(of: "Request"))
+        let result = try XCTUnwrap(labels.firstIndex(of: "Result"))
+        XCTAssertLessThan(request, result)
+        XCTAssertTrue(labels.contains("Created MAC-412 \u{00B7} Sidebar groups jump on reorder"))
+        XCTAssertEqual(shown.stops.last?.identifier, "session.detail.raw.opened-mcp")
+    }
+
     // MARK: The clock
 
     /// A running call's label is made when the row is drawn, so a label that does not change while the digits do is a

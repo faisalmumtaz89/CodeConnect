@@ -11,12 +11,12 @@ final class ToolCallGroupsUITests: XCTestCase {
     private let large = "UICTContentSizeCategoryL"
     private let ax5 = "UICTContentSizeCategoryAccessibilityXXXL"
 
-    private func launch(reads: Int, size: String = "UICTContentSizeCategoryL") -> XCUIApplication {
+    private func launch(reads: Int, lines: Int = 0, size: String = "UICTContentSizeCategoryL") -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
             "-CC_FIXTURE", "deck", "-CC_FIXTURE_READS", "\(reads)", "-CC_OPEN", "fx-2",
             "-CC_DEEPLINK", "codeconnect://session/fx-2", "-UIPreferredContentSizeCategoryName", size,
-        ]
+        ] + (lines > 0 ? ["-CC_FIXTURE_READ_LINES", "\(lines)"] : [])
         app.launch()
         XCTAssertTrue(group(in: app).waitForExistence(timeout: 25), "the group's row")
         return app
@@ -237,5 +237,81 @@ final class ToolCallGroupsUITests: XCTestCase {
         last.tap()
         settle()
         assertStays(lastBefore, last.frame, "a call opening its body at AX5")
+    }
+
+    // MARK: An opened call's detail
+
+    /// Three Reads of 60 numbered lines each and two searches: the run is open and the last Read is opened, which holds
+    /// 40 lines, "Show 20 more lines" and "Raw input".
+    private func openedRead(size: String = "UICTContentSizeCategoryL") -> (app: XCUIApplication, read: XCUIElement) {
+        let app = launch(reads: 3, lines: 60, size: size)
+        group(in: app).tap()
+        settle()
+        let read = call(app, "Read Route3.swift")
+        reach(read, in: app, up: false)
+        read.tap()
+        settle()
+        return (app, read)
+    }
+
+    func testOpeningACallDrawsItsDetailInPlaceAndKeepsTheReadersPlace() {
+        let app = launch(reads: 3, lines: 60)
+        group(in: app).tap()
+        settle()
+        let read = call(app, "Read Route3.swift")
+        let before = read.frame
+        read.tap()
+        settle()
+        assertStays(before, read.frame, "the call's line, opening")
+        XCTAssertEqual(read.value as? String, "Open")
+        XCTAssertTrue(element(app, prefix: "session.detail.more.").exists, "the first 40 lines stop at the more control")
+        XCTAssertEqual(element(app, prefix: "session.detail.more.").label, "Show 20 more lines")
+        read.tap()
+        settle()
+        assertStays(before, read.frame, "the call's line, closing")
+        XCTAssertFalse(element(app, prefix: "session.detail.more.").exists, "closing takes the detail away")
+    }
+
+    func testShowMoreLinesOpensTheSheetAndDoneClosesItWhereTheReaderWas() {
+        let (app, read) = openedRead()
+        let more = element(app, prefix: "session.detail.more.")
+        reach(more, in: app, up: false)
+        let before = read.frame
+        more.tap()
+        let done = app.buttons["session.detail.sheet.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5), "the sheet's Done")
+        XCTAssertEqual(done.label, "Done")
+        done.tap()
+        settle(1.2)
+        XCTAssertFalse(done.exists, "Done closed the sheet")
+        assertStays(before, read.frame, "the call's line, after the sheet")
+        XCTAssertEqual(read.value as? String, "Open", "the call stays open under the sheet")
+    }
+
+    func testRawInputExpandsInPlaceAndShowMoreIsSeparateFromIt() {
+        let (app, _) = openedRead()
+        let more = element(app, prefix: "session.detail.more.")
+        let raw = element(app, prefix: "session.detail.raw.")
+        XCTAssertEqual(raw.label, "Raw input")
+        XCTAssertNotEqual(more.identifier, raw.identifier, "two controls")
+        XCTAssertGreaterThanOrEqual(more.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(raw.frame.height, 44)
+        XCTAssertGreaterThan(raw.frame.minY, more.frame.minY, "Raw input is last")
+        raw.tap()
+        settle()
+        XCTAssertTrue(element(app, prefix: "session.detail.rawText.").exists, "the call's input in place")
+        XCTAssertFalse(more.exists, "the lines made way for it")
+    }
+
+    func testTheDetailKeepsItsControlsAtTheLargestType() {
+        let (app, _) = openedRead(size: ax5)
+        let more = element(app, prefix: "session.detail.more.")
+        let raw = element(app, prefix: "session.detail.raw.")
+        reach(more, in: app, up: false)
+        XCTAssertEqual(more.label, "Show 20 more lines")
+        reach(raw, in: app, up: false)
+        XCTAssertEqual(raw.label, "Raw input")
+        let screen = app.windows.firstMatch.frame
+        XCTAssertLessThanOrEqual(raw.frame.maxX, screen.maxX + 1, "the control stays on the screen")
     }
 }

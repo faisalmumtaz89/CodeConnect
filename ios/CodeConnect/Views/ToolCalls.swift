@@ -17,7 +17,7 @@ extension EnvironmentValues {
 
 /// The inks of every tool-call view, the boards' own; the product is dark and the boards' light set is drawn by the
 /// renders of the light boards.
-private struct Ink {
+struct Ink {
     let isDark: Bool
 
     private func color(_ token: ToolCallToken) -> Color { token.color(isDark: isDark) }
@@ -28,6 +28,9 @@ private struct Ink {
     var red: Color { color(ToolCallTokens.red) }
     var green: Color { color(ToolCallTokens.green) }
     var hair: Color { color(ToolCallTokens.detailHair) }
+    var ground: Color { color(ToolCallTokens.detailGround) }
+    var addFill: Color { color(ToolCallTokens.addFill) }
+    var deleteFill: Color { color(ToolCallTokens.deleteFill) }
     var pressed: Color { color(ToolCallTokens.pressed) }
 }
 
@@ -77,7 +80,7 @@ private enum Motion {
 
 /// The turning arc of a call at work: a quarter of a ring turning once each 0.9 s while it is on screen, a still half
 /// ring under Reduce Motion.
-private struct Spinner: View {
+struct Spinner: View {
     let size: CGFloat
     let color: Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -400,8 +403,15 @@ struct CallLine: View {
     let tool: ToolItem
     let id: String
     @Environment(\.callOpening) private var opening
-    @Environment(\.colorScheme) private var scheme
-    private let scale = Sizes()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var held = HeldDetail()
+    @State private var shown: Bool
+
+    init(tool: ToolItem, id: String) {
+        self.tool = tool
+        self.id = id
+        _shown = State(initialValue: !ToolLine(tool).isArriving(now: .now))
+    }
 
     /// What it was sent, what came back, or that the computer cut it short: something to open.
     private var opens: Bool {
@@ -410,8 +420,6 @@ struct CallLine: View {
 
     var body: some View {
         let line = ToolLine(tool)
-        let ink = Ink(isDark: scheme == .dark)
-        let sizes = scale.metrics
         VStack(alignment: .leading, spacing: CC.space.xs) {
             if opens {
                 Button(action: opening.toggle) { CallFace(line: line) }
@@ -419,7 +427,7 @@ struct CallLine: View {
                     .accessibilityLabel(line.spoken(now: .now))
                     .accessibilityValue(SessionWords.disclosure(open: opening.isOpen))
                     .accessibilityIdentifier("session.tool.\(id)")
-                if opening.isOpen { opened(ink, sizes) }
+                if opening.isOpen { CallDetail(line: line, detail: held.detail(of: tool), id: id) }
             } else {
                 CallFace(line: line)
                     .accessibilityElement(children: .ignore)
@@ -427,25 +435,11 @@ struct CallLine: View {
                     .accessibilityIdentifier("session.tool.\(id)")
             }
         }
-    }
-
-    /// The call's own body: what it was sent and what came back, set in under the line's words.
-    @ViewBuilder private func opened(_ ink: Ink, _ sizes: Metrics) -> some View {
-        VStack(alignment: .leading, spacing: CC.space.xs) {
-            if let input = tool.input, !input.isNull {
-                CCMonoBlock(input.prettyJSONString, lineLimit: FoldWords.lineLimit)
-            }
-            if let output = tool.output, !output.isEmpty {
-                CCMonoBlock(
-                    output, lineLimit: FoldWords.lineLimit, tone: tool.status == .failed ? .danger : .neutral)
-            }
-            if tool.isCutShort {
-                Text(SessionWords.cutShort)
-                    .font(sizes.wordFont()).foregroundStyle(ink.t3)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        .opacity(shown ? 1 : 0)
+        .onAppear {
+            guard !shown else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: ToolLine.fadeIn)) { shown = true }
         }
-        .padding(.leading, 4 + sizes.icon + 9)
     }
 }
 

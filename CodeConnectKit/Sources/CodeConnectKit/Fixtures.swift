@@ -493,8 +493,11 @@ enum Fixtures {
             }
             // `-CC_FIXTURE_READS <n>`: `fx-2` holds one finished turn that read n files and searched twice before its
             // reply, each call with its result, in the shapes Claude Code's hooks and transcript file them; after its
-            // card's seq (3), so the two never share one.
+            // card's seq (3), so the two never share one. `-CC_FIXTURE_READ_LINES <n>` makes each result n numbered lines
+            // long (Claude's `N<tab>text` shape) instead of "ok".
             let reads = UserDefaults.standard.integer(forKey: "CC_FIXTURE_READS")
+            let resultLines = UserDefaults.standard.integer(forKey: "CC_FIXTURE_READ_LINES")
+            let result = resultLines > 0 ? (1...resultLines).map { "\($0)\\tline \($0)" }.joined(separator: "\\n") : "ok"
             if reads > 0 {
                 let stamp = rfc3339(now.addingTimeInterval(-30))
                 var lines: [(String, String, String)] = [
@@ -507,7 +510,7 @@ enum Fixtures {
                         "{\"tool_use_id\":\"toolu_read_\(index)\",\"tool_name\":\"\(tool)\",\"tool_input\":\(input)}"))
                     lines.append(("tool_result", "transcript",
                         "{\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_read_\(index)\","
-                            + "\"is_error\":false,\"content\":\"ok\"}]}}"))
+                            + "\"is_error\":false,\"content\":\"\(result)\"}]}}"))
                 }
                 lines.append(("agent_message", "transcript",
                     "{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"The routes are built in Router.swift.\"}]}}"))

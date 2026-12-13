@@ -74,6 +74,8 @@ final class RenderPass: XCTestCase {
     /// The approved tool-call boards, and board 3 at AX2, where a call takes two lines and a summary wraps to more.
     func testRendersTheToolCallBoardsAtLarge() throws { try render(at: .large, RenderCatalog.toolCallBoards) }
 
+    func testRendersTheOpenedToolCallsAtLarge() throws { try render(at: .large, RenderCatalog.toolCallDetails) }
+
     func testRendersTheToolCallBoardsAtAX2() throws { try render(at: .ax2, RenderCatalog.toolCallBoardsAX2) }
 
     /// The single-line label sizes (xxLarge, xxxLarge) and the two-line boundary just above (AX1), for

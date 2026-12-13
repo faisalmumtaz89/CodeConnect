@@ -165,6 +165,17 @@ public struct ToolLine: Sendable, Hashable {
         allowed = state == .done && tool.approval?.verdict == .allowed
     }
 
+    /// How long a new call's line takes to fade in, in seconds.
+    public static let fadeIn: TimeInterval = 0.12
+
+    /// Whether the call has only just begun, which an app draws as its line fading in over `fadeIn` instead of
+    /// appearing: a call that is running and began within the last two seconds. A call that arrives already settled,
+    /// as when the history loads, is not arriving.
+    public func isArriving(now: Date) -> Bool {
+        guard case .running(let since?) = state else { return false }
+        return now.timeIntervalSince(since) < 2
+    }
+
     /// The live timer's text, "0:04", "1:12", "1:02:03". The apps call it from one clock.
     public static func timer(since: Date, now: Date) -> String { SessionWords.clock(since: since, now: now) }
 
