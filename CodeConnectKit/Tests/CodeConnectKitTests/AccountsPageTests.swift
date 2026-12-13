@@ -64,6 +64,23 @@ final class AccountsPageTests: XCTestCase {
             [true, false, false, false])
     }
 
+    /// A row is called by the label the person gave it, with its address and plan beneath; with no label of its own it
+    /// is called by its address, with the plan beneath. A signed-out row says nothing of a plan.
+    func testARowIsCalledByItsLabelWithItsAddressAndPlanBeneath() throws {
+        func account(_ fields: String) throws -> AgentAccount {
+            try JSONDecoder().decode(AgentAccount.self, from: Data(("{\"id\":\"a\",\"agent\":\"codex\"," + fields + "}").utf8))
+        }
+        let plan = #""facts":{"plan":"Max","read_at":"t"}"#
+        let labelled = try account(#""label":"Default","email":"fm@example.test","signed_in":true,"# + plan)
+        XCTAssertEqual([labelled.rowTitle, labelled.rowDetail ?? ""], ["Default", "fm@example.test · Max"])
+        let byAddress = try account(#""label":"fm@example.test","email":"fm@example.test","signed_in":true,"# + plan)
+        XCTAssertEqual([byAddress.rowTitle, byAddress.rowDetail ?? ""], ["fm@example.test", "Max"])
+        let unread = try account(#""label":"Default","signed_in":true"#)
+        XCTAssertEqual([unread.rowTitle, unread.rowDetail ?? "none"], ["Default", "none"])
+        let signedOut = try account(#""label":"Old","email":"old@example.test","signed_in":false,"# + plan)
+        XCTAssertEqual([signedOut.rowTitle, signedOut.rowDetail ?? ""], ["Old", "old@example.test"])
+    }
+
     /// A group has one column per window length its accounts report, shortest first, whatever order each reports them in.
     func testAGroupsColumnsAreTheWindowLengthsItsAccountsReport() throws {
         let book = try book()

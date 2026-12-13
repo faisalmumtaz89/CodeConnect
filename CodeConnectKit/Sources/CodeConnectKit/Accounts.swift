@@ -31,6 +31,20 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
         return email ?? facts?.email ?? label
     }
 
+    /// What a row calls it: the label the person gave it, or its address when it has no label of its own.
+    public var rowTitle: String {
+        label.isEmpty || label == displayName ? displayName : label
+    }
+
+    /// Under its name on a row: its address, when the name is a label, and its plan, as "fm@example.com · Max"; a row that
+    /// needs signing in says nothing of a plan.
+    public var rowDetail: String? {
+        let address = rowTitle == displayName ? nil : displayName
+        let plan = needsSignIn ? nil : facts?.plan.flatMap { $0.isEmpty ? nil : $0 }
+        let parts = [address, plan].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     /// Its agent has to be signed in to it again before it can be used: signed out, or signed in as another person.
     public var needsSignIn: Bool { signedOut || reconnectRequired }
 
