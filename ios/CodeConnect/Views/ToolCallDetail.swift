@@ -21,7 +21,7 @@ import SwiftUI
 /// An opened call's detail: its lines in a box on the detail ground, indented 24, then its footer with "Raw input ›"
 /// last. Code is never wrapped; a line too long for the box fades over its last 24 pt, and the box scrolls nothing
 /// sideways. The first 40 lines are drawn, then "Show N more lines ›", which opens them all in a full-screen sheet.
-/// "Raw input ›" draws the call's input in place of the lines.
+/// "Raw input ›" draws the call's input in place of the lines, capped the same way.
 struct CallDetail: View {
     let line: ToolLine
     let detail: ToolDetail
@@ -38,29 +38,11 @@ struct CallDetail: View {
         let shape = RoundedRectangle(cornerRadius: 12)
         VStack(alignment: .leading, spacing: 0) {
             if showsRaw, let raw = detail.rawInput {
-                Text("Raw input").font(CC.type.footnote.font(ofSize: word)).foregroundStyle(ink.t3)
-                    .padding(.horizontal, 12).padding(.bottom, 4)
-                Text(raw).font(CC.type.footnote.monospaced().font(ofSize: 12.5)).foregroundStyle(ink.t2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .accessibilityIdentifier("session.detail.rawText.\(id)")
+                RawInput(text: raw, id: id) { showsSheet = true }
             } else {
                 if !detail.body.isEmpty {
                     DetailLines(lines: detail.body, call: line, id: id, inSheet: false)
-                    if let more = detail.showMore {
-                        Button {
-                            CCHaptic.light.fire()
-                            showsSheet = true
-                        } label: {
-                            Text("\(more) \u{203A}").font(CC.type.footnote.font(ofSize: word)).foregroundStyle(ink.t2)
-                                .frame(minHeight: CC.size.hitTarget, alignment: .leading)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(more)
-                        .accessibilityIdentifier("session.detail.more.\(id)")
-                        .padding(.horizontal, 12)
-                    }
+                    if let more = detail.showMore { ShowMoreLines(words: more, id: id) { showsSheet = true } }
                 }
                 if detail.isCutShort {
                     Text(SessionWords.cutShort).font(CC.type.footnote.font(ofSize: word)).foregroundStyle(ink.t3)
@@ -79,7 +61,7 @@ struct CallDetail: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("session.detail.\(id)")
         .sheet(isPresented: $showsSheet) {
-            CallSheet(line: line, detail: detail, id: id).ccTallSheet()
+            CallSheet(line: line, detail: detail, id: id, showsRaw: showsRaw).ccTallSheet()
         }
     }
 
@@ -116,12 +98,65 @@ struct CallDetail: View {
     }
 }
 
-/// The full-screen sheet of "Show N more lines ›": every line of the call, the way the box draws them but never cut,
-/// scrolling both ways, under the file's name, its counts and "Done".
+/// "Show N more lines ›", a control of its own under the lines it follows.
+private struct ShowMoreLines: View {
+    let words: String
+    let id: String
+    let open: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    @ScaledMetric(relativeTo: .footnote) private var word: CGFloat = 13
+
+    var body: some View {
+        Button {
+            CCHaptic.light.fire()
+            open()
+        } label: {
+            Text("\(words) \u{203A}").font(CC.type.footnote.font(ofSize: word))
+                .foregroundStyle(Ink(isDark: scheme == .dark).t2)
+                .frame(minHeight: CC.size.hitTarget, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(words)
+        .accessibilityIdentifier("session.detail.more.\(id)")
+        .padding(.horizontal, 12)
+    }
+}
+
+/// A call's input as JSON under its own heading: the first 40 lines, then "Show N more lines ›".
+struct RawInput: View {
+    let text: String
+    let id: String
+    let open: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    @ScaledMetric(relativeTo: .footnote) private var word: CGFloat = 13
+
+    private var ink: Ink { Ink(isDark: scheme == .dark) }
+
+    var body: some View {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Raw input").font(CC.type.footnote.font(ofSize: word)).foregroundStyle(ink.t3)
+                .padding(.horizontal, 12).padding(.bottom, 4)
+            Text(lines.prefix(FoldWords.lineLimit).joined(separator: "\n"))
+                .font(CC.type.footnote.monospaced().font(ofSize: 12.5)).foregroundStyle(ink.t2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .accessibilityIdentifier("session.detail.rawText.\(id)")
+            if lines.count > FoldWords.lineLimit {
+                ShowMoreLines(words: SessionWords.showMoreLines(lines.count - FoldWords.lineLimit), id: id, open: open)
+            }
+        }
+    }
+}
+
+/// The full-screen sheet of "Show N more lines ›": every line of the call, or of its raw input when that is what the box
+/// draws, never cut, scrolling both ways, under the file's name, its counts and "Done".
 struct CallSheet: View {
     let line: ToolLine
     let detail: ToolDetail
     let id: String
+    var showsRaw = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @ScaledMetric(relativeTo: .callout) private var title: CGFloat = 14
@@ -137,9 +172,17 @@ struct CallSheet: View {
             ink.hair.frame(height: 1)
             GeometryReader { box in
                 ScrollView([.horizontal, .vertical]) {
-                    DetailLines(lines: detail.all, call: line, id: id, inSheet: true)
-                        .padding(.vertical, 10)
-                        .frame(minWidth: box.size.width, alignment: .leading)
+                    Group {
+                        if showsRaw, let raw = detail.rawInput {
+                            Text(raw).font(CC.type.footnote.monospaced().font(ofSize: 12.5)).foregroundStyle(ink.t2)
+                                .fixedSize().padding(.horizontal, 12)
+                                .accessibilityIdentifier("session.detail.rawText.\(id)")
+                        } else {
+                            DetailLines(lines: detail.all, call: line, id: id, inSheet: true)
+                        }
+                    }
+                    .padding(.vertical, 10)
+                    .frame(minWidth: box.size.width, alignment: .leading)
                 }
             }
             .background(Color(uiColor: .systemBackground))

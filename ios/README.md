@@ -889,8 +889,9 @@ the lines it created, the command and its output, what was read, the matches, th
 results, the request and result, a subagent's answer, a plan's steps or the error;
 then its footer and "Raw input ›" last. Code lines fade at the end instead of
 wrapping, and past 40 lines "Show N more lines ›" opens them all in a full-screen
-sheet that scrolls both ways (`session.detail.*` ids). A call that has only just
-begun fades in over 120 ms. `ToolCallBoardScreen` draws the approved
+sheet that scrolls both ways (`session.detail.*` ids); "Raw input ›" draws the
+input the same way, its first 40 lines, then the same control. A call that has
+only just begun fades in over 120 ms. `ToolCallBoardScreen` draws the approved
 boards from `ToolCallBoards` for the render catalogue
 (`CC_TOOL_BOARD=<lines|opened|groups|sheet|settled|live>-<dark|light>`, `CC_TOOL_BOARD_PAGE=<n>`).
 

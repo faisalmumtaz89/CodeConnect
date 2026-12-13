@@ -321,6 +321,27 @@ final class ToolCallRowsTests: XCTestCase {
         XCTAssertEqual(drawn, 40, "40 lines inline (\(lines.count) stops)")
     }
 
+    func testRawInputDrawsFortyLinesThenShowMoreLinesAsItsOwnControl() throws {
+        let keys = (0..<50).map { String(format: "key%02d", $0) }
+        let tool = ToolItem(
+            toolUseID: "wide", name: "mcp__wide__call", argument: "", status: .succeeded, durationMS: nil,
+            input: .object(Dictionary(uniqueKeysWithValues: keys.map { ($0, JSONValue.string("value")) })),
+            output: nil, isTruncated: false, category: .other, details: nil)
+        let raw = try XCTUnwrap(ToolDetail(tool).rawInput)
+        XCTAssertEqual(raw.split(separator: "\n", omittingEmptySubsequences: false).count, 52)
+        var opened = 0
+        let shown = try show(RawInput(text: raw, id: "wide") { opened += 1 }, height: 1200)
+        let text = try XCTUnwrap(shown.stops.first { $0.identifier == "session.detail.rawText.wide" })
+        XCTAssertEqual(text.label.split(separator: "\n", omittingEmptySubsequences: false).count, 40)
+        XCTAssertFalse(text.label.contains(keys[49]), "the lines past the 40th are not drawn inline")
+        let more = try XCTUnwrap(shown.stops.first { $0.identifier == "session.detail.more.wide" })
+        XCTAssertEqual(more.label, "Show 12 more lines")
+        XCTAssertGreaterThanOrEqual(more.frame.height, 44)
+        let sheet = try show(CallSheet(line: ToolLine(tool), detail: ToolDetail(tool), id: "wide", showsRaw: true), height: 1200)
+        let all = try XCTUnwrap(sheet.stops.first { $0.identifier == "session.detail.rawText.wide" })
+        XCTAssertTrue(all.label.contains(keys[49]), "the sheet holds every line of the input")
+    }
+
     func testTheSheetDrawsEveryLineOfTheCall() throws {
         let tool = ToolCallBoards.largeDiff
         let detail = ToolDetail(tool)
