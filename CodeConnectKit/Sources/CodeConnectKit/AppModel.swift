@@ -1399,6 +1399,25 @@ public final class AppModel {
         return accepted ? nil : accountsProblem ?? "The account is busy. Try again."
     }
 
+    /// Who this computer's `gh` is signed in as on github.com, as it last read: nil before the first read.
+    public private(set) var githubAccount: GitHubAccount?
+    private var readingGitHubAccount = false
+
+    /// Reads this computer's GitHub account again, unless a read is on its way or the link is down. A computer that cannot
+    /// say reads not known, as one that does not answer does.
+    public func loadGitHubAccount() async {
+        guard connection.phase.isConnected, !readingGitHubAccount else { return }
+        #if DEBUG
+            if fixturesActive {
+                githubAccount = fixtureGitHubAccount
+                return
+            }
+        #endif
+        readingGitHubAccount = true
+        defer { readingGitHubAccount = false }
+        githubAccount = (try? await connection.githubAccount()) ?? .unknown
+    }
+
     /// Asks this computer for its accounts.
     public func loadAccounts(quietly: Bool = false) async {
         #if DEBUG
@@ -1446,6 +1465,19 @@ public final class AppModel {
     /// accounts is signing in (its row's line says so), so a second click never ends that sign-in for another account.
     public func canAddAccount(agent: StartAgent) -> Bool {
         !accountsBusy && !(accountBook?.accounts(for: agent).contains(where: \.signingIn) ?? false)
+    }
+
+    /// Makes new starts use `account`, or, with Spread usage on, stop using it (`used` false); true once the computer
+    /// has it. Without Spread usage exactly one account is in use, so it can only be chosen, never left out.
+    @discardableResult
+    public func setUsedForNewSessions(_ account: AgentAccount, _ used: Bool) async -> Bool {
+        guard let agent = StartAgent(rawValue: account.agent), let book = accountBook else { return false }
+        if book.placement(for: agent).spread {
+            return await accountsRequest {
+                try await $0.updateAccountSettings(agent: agent, id: account.id, enabled: used, position: nil, spread: nil)
+            }
+        }
+        return used ? await choose(account) : false
     }
 
     /// Choose a signed-in row. Reconnecting requires its explicit Sign In Again action.
@@ -1517,6 +1549,18 @@ public final class AppModel {
     }
 
     #if DEBUG
+        /// `-CC_GITHUB_ACCOUNT <frame>` (this computer) or `-CC_GITHUB_ACCOUNT_SECOND <frame>` (the second fixture
+        /// computer): a `github_account` frame this computer is taken to answer with, read from the arguments as given.
+        private var fixtureGitHubAccount: GitHubAccount? {
+            let flag = machineID == "fixture-second-machine" ? "-CC_GITHUB_ACCOUNT_SECOND" : "-CC_GITHUB_ACCOUNT"
+            let arguments = ProcessInfo.processInfo.arguments
+            guard let at = arguments.firstIndex(of: flag), at + 1 < arguments.count,
+                case .githubAccount(_, let account)? = try? JSONDecoder().decode(
+                    ServerMessage.self, from: Data(arguments[at + 1].utf8))
+            else { return nil }
+            return account
+        }
+
         /// `-CC_ACCOUNTS_WIRE <frame>`: a recorded `accounts` reply (fixtures/accounts/minor-48-wire.json) this computer
         /// is taken to answer with, read from the arguments as given, so a fixture launch draws its accounts.
         private var fixtureAccountBook: AccountBook? {
@@ -2641,10 +2685,10 @@ public final class AppModel {
         case .accounts(nil, let book):
             // Pushed when the list changes on the computer (from any device, or a sign-in's end): the latest is kept.
             accountBook = book
-        case .folderTrust, .accounts, .accountsRefused, .accountLoginStarted:
+        case .folderTrust, .accounts, .accountsRefused, .accountLoginStarted, .githubAccount:
             // The same again: `listFolderTrust`, `setFolderTrust` and
-            // `forgetFolderTrust`, and the accounts requests (answered or refused), each await
-            // their reply by id.
+            // `forgetFolderTrust`, the accounts requests (answered or refused) and the GitHub account's
+            // read, each await their reply by id.
             break
         case .error("projects_unavailable", let message):
             projectsProblem = message

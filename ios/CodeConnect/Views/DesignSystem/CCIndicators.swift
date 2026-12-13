@@ -332,6 +332,28 @@ private struct CCBadgePressStyle: ButtonStyle {
     }
 }
 
+// MARK: - Chosen-row tag
+
+/// The tag after the name of the row in use (Active in the account list): a capsule of the text ink at 6%, the second
+/// grey in medium, no outline. It scales with the label's ramp.
+struct CCSelectedTag: View {
+    let words: String
+    @ScaledMetric(relativeTo: .caption) private var inset: CGFloat = CC.space.xs
+    @ScaledMetric(relativeTo: .caption) private var lift: CGFloat = 2
+
+    init(_ words: String) { self.words = words }
+
+    var body: some View {
+        Text(words)
+            .ccType(CC.type.footnote.weight(.medium))
+            .foregroundStyle(CC.text.secondary)
+            .padding(.horizontal, inset)
+            .padding(.vertical, lift)
+            .background(CC.text.primary.opacity(0.06), in: Capsule())
+            .fixedSize()
+    }
+}
+
 // MARK: - Status dot
 
 /// One 8pt component carrying **three independent bits**.

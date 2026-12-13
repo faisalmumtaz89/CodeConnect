@@ -71,6 +71,8 @@ final class RenderPass: XCTestCase {
         try render(at: .ax5)
     }
 
+    func testRendersIntegrationsAtLarge() throws { try render(at: .large, RenderCatalog.integrations) }
+
     /// The approved tool-call boards, and board 3 at AX2, where a call takes two lines and a summary wraps to more.
     func testRendersTheToolCallBoardsAtLarge() throws { try render(at: .large, RenderCatalog.toolCallBoards) }
 

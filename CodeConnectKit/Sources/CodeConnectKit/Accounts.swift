@@ -31,6 +31,23 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
         return email ?? facts?.email ?? label
     }
 
+    /// What a row calls it: the label the person gave it, or its address when it has no label of its own.
+    public var rowTitle: String {
+        label.isEmpty || label == displayName ? displayName : label
+    }
+
+    /// Under its name on a row: its address, when the name is a label, and its plan, as "fm@example.com · Max"; a row that
+    /// needs signing in says nothing of a plan.
+    public var rowDetail: String? {
+        let address = rowTitle == displayName ? nil : displayName
+        let plan = needsSignIn ? nil : facts?.plan.flatMap { $0.isEmpty ? nil : $0 }
+        let parts = [address, plan].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Its agent has to be signed in to it again before it can be used: signed out, or signed in as another person.
+    public var needsSignIn: Bool { signedOut || reconnectRequired }
+
     /// Signed out, as a row says it: its agent says it isn't signed in, and no sign-in for it is going on (the computer
     /// says `signed_in: false` while the person is still in the browser). A pending check has no signed-out status.
     public var signedOut: Bool { signedIn == false && !signingIn }
@@ -165,6 +182,27 @@ public struct AccountBook: Hashable, Sendable {
             if prefs.spread { return prefs.rows.contains { $0.accountID == row.id && $0.enabled } }
             return row.id == active
         }
+    }
+
+    /// Whether `agent`'s new starts use `row`: the account in use, or, with Spread usage on, an enabled one. An account
+    /// that needs signing in again, or is being signed in, is never used.
+    public func usesForNewSessions(_ row: AgentAccount, for agent: StartAgent) -> Bool {
+        guard !row.needsSignIn, !row.signingIn else { return false }
+        let prefs = placement(for: agent)
+        if prefs.spread { return prefs.rows.contains { $0.accountID == row.id && $0.enabled } }
+        return activeID(for: agent) == row.id
+    }
+
+    /// Whether `row` wears the Active tag: it is the account in use, and Spread usage is off, since with it on several
+    /// accounts are in use and none is the one.
+    public func showsActive(_ row: AgentAccount, for agent: StartAgent) -> Bool {
+        !placement(for: agent).spread && usesForNewSessions(row, for: agent)
+    }
+
+    /// The usage window lengths, in minutes, that `agent`'s accounts report, shortest first: the columns of its group. An
+    /// account that needs signing in again shows no figures, so its windows make no column.
+    public func usageColumns(for agent: StartAgent) -> [Int] {
+        Set(accounts(for: agent).filter { !$0.needsSignIn }.flatMap { $0.facts?.windows.map(\.windowMinutes) ?? [] }).sorted()
     }
 
     public func placement(for agent: StartAgent) -> AgentAccountSettings {

@@ -1,6 +1,7 @@
 //! A run's GitHub state for its Changes panel: whether this computer's `gh` can read the
 //! repository on github.com, and the branch's pull request. Read only, through `gh api`, and at
-//! most once per [`WINDOW`] per branch and commit, whatever asks.
+//! most once per [`WINDOW`] per branch and commit, whatever asks. And, asked of GitHub every
+//! time, the login this computer's `gh` is signed in as ([`account`]).
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -169,14 +170,14 @@ fn branch_key(head: &Repo, target: &Repo, branch: &str) -> String {
     )
 }
 
-/// Why GitHub gave no answer to [`open_pr`].
+/// Why GitHub gave no answer to a call that asks it now ([`open_pr`], [`account`]).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unavailable {
     /// No `gh` on this computer.
     Missing,
     /// gh has no account for the host, or GitHub refused its token.
     SignedOut,
-    /// GitHub could not be reached, asked to wait, or gave no pulls list.
+    /// GitHub could not be reached, asked to wait, or gave an answer that is not the one asked for.
     Down,
 }
 
@@ -202,6 +203,22 @@ pub async fn open_pr(
     .await
     {
         Ok(open) => Ok(open_from(&open, head, branch).flatten()),
+        Err(Failed::NoAccount | Failed::TokenRefused) => Err(Unavailable::SignedOut),
+        Err(Failed::RateLimited | Failed::Other) => Err(Unavailable::Down),
+    }
+}
+
+/// The login this computer's `gh` is signed in as on github.com, asked of GitHub now (no cache).
+pub async fn account(gh_bin: Option<&str>) -> Result<String, Unavailable> {
+    let environment = &crate::start_session::phone_environment();
+    let Some(gh) = crate::start_session::gh_path(environment, gh_bin).await else {
+        return Err(Unavailable::Missing);
+    };
+    match get(&gh, environment, "github.com", "user", &[]).await {
+        Ok(user) => user["login"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or(Unavailable::Down),
         Err(Failed::NoAccount | Failed::TokenRefused) => Err(Unavailable::SignedOut),
         Err(Failed::RateLimited | Failed::Other) => Err(Unavailable::Down),
     }
@@ -625,14 +642,19 @@ async fn pulls(
     query: &[&str],
 ) -> Result<Vec<serde_json::Value>, Failed> {
     let path = format!("repos/{}/{}/pulls", target.owner, target.name);
-    let mut args = vec![
-        "api",
-        "--hostname",
-        target.host.as_str(),
-        "--method",
-        "GET",
-        path.as_str(),
-    ];
+    let list = get(gh, environment, &target.host, &path, query).await?;
+    serde_json::from_value(list).map_err(|_| Failed::Other)
+}
+
+/// GitHub's answer to a GET of `path` on `host`, through gh with `query`'s fields.
+async fn get(
+    gh: &Path,
+    environment: &HashMap<OsString, OsString>,
+    host: &str,
+    path: &str,
+    query: &[&str],
+) -> Result<serde_json::Value, Failed> {
+    let mut args = vec!["api", "--hostname", host, "--method", "GET", path];
     for field in query {
         args.extend(["-f", field]);
     }

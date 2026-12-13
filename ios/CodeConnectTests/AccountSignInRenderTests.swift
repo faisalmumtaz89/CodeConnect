@@ -160,7 +160,7 @@ final class AccountSignInRenderTests: XCTestCase {
         for _ in 0..<100 where finished == nil { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(finished, row)
         #if os(macOS)
-        let page = AccountInspectorPage(model: model, book: try XCTUnwrap(model.accountBook))
+        let page = AccountsPage(model: model, book: try XCTUnwrap(model.accountBook))
             .mainCard().confirmationHost().environment(RowMenu())
         #else
         let page = CCSheetChrome("Account for new sessions", subtitle: "Claude", onClose: {}) {

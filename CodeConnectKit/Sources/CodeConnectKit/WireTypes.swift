@@ -1483,6 +1483,8 @@ public struct Capabilities: Codable, Sendable, Hashable {
     /// This daemon continues a conversation with another agent (`provider_handoff`, minor 89), for a paired device on
     /// a private connection. Absent is false.
     public var supportsProviderHandoff: Bool { advertises(["provider_handoff"]) }
+    /// `get_github_account` is answerable (`github_account`, minor 90, paired devices only). Absent is false.
+    public var readsGitHubAccount: Bool { advertises(["github_account"]) }
     /// Which agents this daemon hosts. **Omitted entirely while it would only
     /// name Claude** (`ws.rs`), so empty and absent both read as `["claude"]`.
     var supportedAgents: [String] {
@@ -3031,6 +3033,9 @@ public enum ClientMessage: Sendable {
     /// One sample of the computer's CPU, memory and disk. Minor 31, sent only
     /// when `Capabilities.reportsMachineStats`.
     case getMachineStats
+    /// The account this computer's `gh` is signed in as on github.com, read from GitHub now (minor 90,
+    /// `github_account`); answered `githubAccount`.
+    case getGitHubAccount(requestID: String)
     /// Rewind `session` back to before `promptSeq` and send `editedPrompt` as the next turn (minor 77, `rewind`),
     /// fenced by `expectedEpoch`. Idempotent per `(session, requestID)`.
     case rewind(session: String, requestID: String, promptSeq: UInt64, editedPrompt: String, expectedEpoch: UInt64, restoreFiles: RewindFiles? = nil)
@@ -3408,6 +3413,9 @@ extension ClientMessage: Encodable {
             try c.encode(name, forKey: .name)
         case .getMachineStats:
             try c.encode("get_machine_stats", forKey: .type)
+        case .getGitHubAccount(let requestID):
+            try c.encode("get_github_account", forKey: .type)
+            try c.encode(requestID, forKey: .requestID)
         case .previewRewind(let session, let requestID, let promptSeq, let expectedEpoch):
             try c.encode("preview_rewind", forKey: .type)
             try c.encode(session, forKey: .sessionID)
@@ -3740,6 +3748,8 @@ public enum ServerMessage: Sendable {
     case createFolderResult(requestID: String, refusal: String?)
     /// The answer to `get_machine_stats`.
     case machineStats(MachineStats)
+    /// The answer to `get_github_account` (minor 90).
+    case githubAccount(requestID: String, account: GitHubAccount)
     /// The daemon's list of the owner's other computers, after `hello_ack` and
     /// whenever it changes.
     case peers(PeerDirectory)
@@ -3810,6 +3820,7 @@ extension ServerMessage: Decodable {
         case conflicts
         case hunks
         case hunksComplete = "hunks_complete"
+        case gh, login
     }
 
     public init(from decoder: Decoder) throws {
@@ -3997,6 +4008,12 @@ extension ServerMessage: Decodable {
                 refusal: result.status == "created" ? nil : result.detail ?? result.status)
         case "machine_stats":
             self = .machineStats(try MachineStats(from: decoder))
+        case "github_account":
+            self = .githubAccount(
+                requestID: try c.decode(String.self, forKey: .requestID),
+                account: GitHubAccount(
+                    gh: try c.decode(RunGit.GhState.self, forKey: .gh),
+                    login: try c.decodeIfPresent(String.self, forKey: .login)))
         case "peers":
             self = .peers(try PeerDirectory(from: decoder))
         case "rewind_result":

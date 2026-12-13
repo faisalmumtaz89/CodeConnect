@@ -16,8 +16,7 @@ struct StartAccounts: View {
                     let accounts = book.accounts(for: agent)
                     ForEach(prefs.rows, id: \.accountID) { entry in
                         if let row = accounts.first(where: { $0.id == entry.accountID }) {
-                            accountRow(row, active: !row.signingIn && !prefs.spread && book.activeID(for: agent) == row.id,
-                                       showsMark: accounts.count > 1, selectable: !prefs.spread)
+                            accountRow(row, active: book.showsActive(row, for: agent), selectable: !prefs.spread)
                             CCHairline().padding(.leading, CC.space.md)
                         }
                     }
@@ -43,7 +42,7 @@ struct StartAccounts: View {
         }
     }
 
-    private func accountRow(_ row: AgentAccount, active: Bool, showsMark: Bool, selectable: Bool) -> some View {
+    private func accountRow(_ row: AgentAccount, active: Bool, selectable: Bool) -> some View {
         let reconnect = row.signedOut || row.reconnectRequired
         return HStack(spacing: 0) {
             Button {
@@ -60,9 +59,7 @@ struct StartAccounts: View {
                     VStack(alignment: .leading, spacing: CC.space.xxs) {
                         HStack(alignment: .firstTextBaseline, spacing: CC.space.xs) {
                             Text(row.displayName).ccType(CC.type.body).ccFade()
-                            if active, !reconnect, showsMark {
-                                Image(systemName: "checkmark").accessibilityLabel("Active account")
-                            }
+                            if active { CCSelectedTag("Active") }
                         }
                         if !reconnect, let plan = row.facts?.plan, !plan.isEmpty {
                             Text(plan).ccType(CC.type.footnote).foregroundStyle(CC.text.secondary)

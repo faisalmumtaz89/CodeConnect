@@ -727,6 +727,11 @@ pub enum ClientMessage {
     /// **This computer's CPU, memory and disk, as one sample** (minor 31,
     /// `machine_stats`), answered with one [`ServerMessage::MachineStats`].
     GetMachineStats,
+    /// **The GitHub account this computer's `gh` is signed in as** (minor 90, `github_account`), asked of GitHub
+    /// now and answered with one [`ServerMessage::GithubAccount`].
+    GetGithubAccount {
+        request_id: String,
+    },
     /// **Rewind `session_id`'s conversation back to `prompt_seq`** (minor 77, `rewind`), answered
     /// with [`ServerMessage::RewindResult`]: the prompt and everything after it leave the agent's
     /// conversation and the timeline; no file on disk changes. Refused while a turn runs or a card
@@ -1128,6 +1133,15 @@ pub enum ServerMessage {
     CreateFolderResult {
         request_id: String,
         result: CreateFolderResult,
+    },
+    /// The answer to [`ClientMessage::GetGithubAccount`] (minor 90): whether this computer's `gh` is signed in
+    /// on github.com ([`GhState`], never `no_github_remote`: no repository is asked about), and as whom.
+    GithubAccount {
+        request_id: String,
+        gh: GhState,
+        /// The login, present only when `gh` is `signed_in`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        login: Option<String>,
     },
     /// The answer to [`ClientMessage::GetMachineStats`]: one sample, taken when
     /// asked. Each value is absent when this computer could not read it. The same
@@ -2272,6 +2286,10 @@ pub struct Capabilities {
     /// own text. Absent decodes `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub provider_handoff: bool,
+    /// **This daemon answers [`ClientMessage::GetGithubAccount`]** (minor 90), to a paired device. Absent decodes
+    /// `false`: an older daemon answers it with `bad_request`, so a client asks only when this is advertised.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub github_account: bool,
 }
 
 /// What became of a message a Stop cancelled ([`ClientMessage::SettleNotSent`]).
@@ -3525,10 +3543,14 @@ mod tests {
             crate::PROTOCOL_MINOR >= 88,
             "a start's permission mode (`permission_mode` on `start_session`, and the `modes` an agent's availability lists) is minor 88"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 89,
+            "continuing a conversation with another agent (`preview_handoff`, `confirm_handoff`, `cancel_handoff`, `provider_handoff`) is minor 89"
+        );
         assert_eq!(
             crate::PROTOCOL_MINOR,
-            89,
-            "continuing a conversation with another agent (`preview_handoff`, `confirm_handoff`, `cancel_handoff`, `provider_handoff`) is minor 89"
+            90,
+            "a computer's GitHub account (`get_github_account`, `github_account`) is minor 90"
         );
     }
 
@@ -4255,6 +4277,7 @@ mod tests {
             rewind: false,
             rewind_files: false,
             provider_handoff: false,
+            github_account: false,
         }
     }
 
@@ -5442,6 +5465,59 @@ mod tests {
             panic!("wrong message");
         };
         assert_eq!((cpu, disk_used), (None, None));
+    }
+
+    /// `github_account` (minor 90): absent from an older ack, so a client there never asks; the request
+    /// and its answer read as written, and a login is left off when there is none.
+    #[test]
+    fn github_account_is_gated_and_reads_as_written() {
+        let old: Capabilities = serde_json::from_str(
+            r#"{"can_approve_reliably":true,"fail_mode":"fail_open",
+                "answer_path":"hook_return","hold_secs":0,"send_text":true,
+                "capture":true,"push":false,"tls":true}"#,
+        )
+        .unwrap();
+        assert!(!old.github_account);
+        let current = serde_json::to_value(capabilities_fixture()).unwrap();
+        assert!(current.get("github_account").is_none(), "false is left off");
+
+        let request: ClientMessage =
+            serde_json::from_str(r#"{"type":"get_github_account","request_id":"r1"}"#).unwrap();
+        assert!(matches!(
+            request,
+            ClientMessage::GetGithubAccount { request_id } if request_id == "r1"
+        ));
+
+        let signed_in = ServerMessage::GithubAccount {
+            request_id: "r1".into(),
+            gh: GhState::SignedIn,
+            login: Some("octocat".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&signed_in).unwrap(),
+            serde_json::json!({"type": "github_account", "request_id": "r1",
+                "gh": "signed_in", "login": "octocat"}),
+        );
+        let signed_out = ServerMessage::GithubAccount {
+            request_id: "r2".into(),
+            gh: GhState::SignedOut,
+            login: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&signed_out).unwrap(),
+            serde_json::json!({"type": "github_account", "request_id": "r2", "gh": "signed_out"}),
+        );
+        let back: ServerMessage =
+            serde_json::from_str(r#"{"type":"github_account","request_id":"r2","gh":"missing"}"#)
+                .unwrap();
+        assert!(matches!(
+            back,
+            ServerMessage::GithubAccount {
+                gh: GhState::Missing,
+                login: None,
+                ..
+            }
+        ));
     }
 
     #[test]

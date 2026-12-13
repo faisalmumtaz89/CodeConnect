@@ -157,6 +157,7 @@
       "merge",
       "archive"
     ],
+    "github_account": true,
     "history_pages": true,
     "hook_only_approvals": true,
     "machine_stats": true,

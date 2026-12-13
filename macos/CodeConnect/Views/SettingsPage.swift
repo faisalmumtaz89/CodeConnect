@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Settings' sections, in the list's order, under their group headings.
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case general, appearance, computers, folders, accounts
+    case general, appearance, integrations, computers, folders, accounts
 
     var id: String { "settings.section.\(rawValue)" }
 
@@ -12,18 +12,25 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .general: "General"
         case .appearance: "Appearance"
+        case .integrations: "Integrations"
         case .computers: "Computers"
         case .folders: FolderWords.paneTitle
         case .accounts: "Accounts"
         }
     }
 
-    var icon: Image { Image(self == .general ? "nut" : "settings-\(rawValue)") }
+    var icon: Image {
+        switch self {
+        case .general: Image("nut")
+        case .integrations: Image(systemName: "puzzlepiece.extension")
+        default: Image("settings-\(rawValue)")
+        }
+    }
 
     /// The heading a section starts, when it is the first under it.
     var group: String? {
         switch self {
-        case .general, .appearance: nil
+        case .general, .appearance, .integrations: nil
         case .computers, .folders: "Your computers"
         case .accounts: "Agents"
         }
@@ -171,6 +178,7 @@ struct SettingsPage: View {
                 switch section {
                 case .general: SettingsColumn(title: section.title) { GeneralSettings() }
                 case .appearance: EmptyView()
+                case .integrations: SettingsColumn(title: section.title) { IntegrationsSettings() }
                 case .computers: SettingsColumn(title: section.title) { ComputerSettings(add: add, pairAgain: pairAgain) }
                 case .folders: FoldersPane()
                 case .accounts: EmptyView()
@@ -395,7 +403,6 @@ struct SettingsSwitch: View {
 /// The name and first-line check for the item in use.
 struct SettingsItemName<Name: View>: View {
     let active: Bool
-    var account = false
     @ViewBuilder let name: Name
 
     var body: some View {
@@ -412,16 +419,31 @@ struct SettingsItemName<Name: View>: View {
                     .stroke(style: StrokeStyle(lineWidth: 1.4 * unit, lineCap: .round, lineJoin: .round))
                     .frame(width: Theme.size(11), height: Theme.size(11))
                     .accessibilityHidden(true)
-                    if !account { Text("Active").font(Theme.ui(11, .medium)) }
+                    Text("Active").font(Theme.ui(11, .medium))
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(account ? "Active account" : "Active")
+                .accessibilityLabel("Active")
                 .foregroundStyle(Theme.text2)
                 .frame(height: Theme.size(17))
                 .fixedSize()
             }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// The chosen row's tag, after its name (Active in Accounts): a capsule of the theme's chrome ink at 6%, 11.5 pt
+/// medium in the second grey, no outline.
+struct SelectedRowTag: View {
+    let words: String
+
+    init(_ words: String) { self.words = words }
+
+    var body: some View {
+        Text(words).font(Theme.ui(11.5, .medium)).foregroundStyle(Theme.text2)
+            .padding(.horizontal, Theme.size(8)).frame(height: Theme.size(18))
+            .background(Theme.tagFill, in: Capsule())
+            .fixedSize()
     }
 }
 
@@ -816,8 +838,8 @@ private struct AccountSettings: View {
             && model?.linkHealth.notice == nil
         ZStack {
             if let model, let book {
-                // Keep selection, scroll position and presented sheets across a request.
-                AccountInspectorPage(model: model, book: book)
+                // Keep the scroll position and presented sheets across a request.
+                AccountsPage(model: model, book: book)
                     .opacity(ready ? 1 : 0).disabled(!ready).accessibilityHidden(!ready)
             }
             if !ready {
@@ -901,189 +923,302 @@ extension AppModel {
 
 private extension AgentAccount {
     var settingsID: String { "settings.accounts.\(agent).\(id)" }
-    var needsSignIn: Bool { signedOut || reconnectRequired }
 }
 
-private extension AccountBook {
-    func showsActive(_ row: AgentAccount, for agent: StartAgent) -> Bool {
-        let prefs = placement(for: agent)
-        return accounts(for: agent).count > 1 && !row.needsSignIn && !row.signingIn
-            && !prefs.spread && activeID(for: agent) == row.id
-    }
-}
-
-private extension UsageWindow {
-    var usedLimit: String { "\(usedPercent)% of \(AccountSwitchWords.caption(minutes: windowMinutes).lowercased()) limit used" }
-}
-
-struct AccountInspectorPage: View {
+/// Settings › Accounts: each agent a group of its accounts, with a column for each usage window its accounts report, then
+/// Add Account; under the card, Spread usage where the agent has more than one account. The account in use wears Active:
+/// clicking another moves the agent's sessions to it (a signed-out one asks to sign in again instead), dragging a row
+/// reorders it, and its ⋯ holds Use for New Sessions and Remove.
+struct AccountsPage: View {
     let model: AppModel
     let book: AccountBook
-    @State private var selection: (id: String, agent: StartAgent)?
     @State private var reconnecting: AgentAccount?
+    @State private var removing: AgentAccount?
 
     private var agents: [StartAgent] {
         [.claude, .codex, .antigravity, .grok, .hermes, .omp, .opencode, .qwenCode, .copilot]
             .filter { model.starter.availableAgents.contains($0) || !book.accounts(for: $0).isEmpty }
     }
 
-    private var selected: AgentAccount? {
-        if let selection, let row = book.accounts.first(where: { $0.id == selection.id }) { return row }
-        let preferred = selection.map { [$0.agent] } ?? []
-        for agent in preferred + agents {
-            let rows = book.accounts(for: agent)
-            if let row = rows.first(where: { $0.id == book.activeID(for: agent) }) ?? rows.first { return row }
-        }
-        return nil
-    }
-
     var body: some View {
-        ScrollViewReader { page in
-            GeometryReader { size in
-                let narrow = size.size.width < Theme.size(690)
-                let width = min(size.size.width - Theme.size(64), Theme.size(900))
-                let gap = Theme.size(22)
-                let layout = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.size(16))) :
-                    AnyLayout(HStackLayout(alignment: .top, spacing: gap))
-                let inset = Theme.size(10)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Theme.size(26)) {
-                        Text("Accounts").font(Theme.ui(22, .medium)).tracking(Theme.size(-0.22))
-                            .accessibilityAddTraits(.isHeader)
-                        if let problem = model.accountsProblem ?? model.projectsProblem {
-                            Text(problem).font(Theme.ui(13)).foregroundStyle(Theme.red)
-                                .accessibilityIdentifier("settings.accounts.problem").id("settings.accounts.problem")
-                        }
-                        layout {
-                            VStack(spacing: Theme.size(5)) {
-                                if agents.isEmpty, model.projectsProblem == nil {
-                                    Text("No agents available").font(Theme.ui(13)).padding(Theme.size(8))
-                                }
-                                ForEach(agents) { agent in
-                                    if agent != agents.first { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.top, Theme.size(1)) }
-                                    group(agent) { choice in
-                                        selection = (choice.id, agent)
-                                        if narrow { page.scrollTo("settings.accounts.inspector", anchor: .top) }
-                                    }
-                                }
-                            }
-                            .padding(Theme.size(7))
-                            .frame(maxWidth: .infinity)
-                            .frame(width: narrow || selected == nil ? nil : (width - gap) * 1.15 / 2.15)
-                            .accountSurface()
-                            if let selected, let agent = StartAgent(rawValue: selected.agent) {
-                                AccountInspector(model: model, book: book, agent: agent, row: selected)
-                                    .id(selected.id).frame(maxWidth: .infinity, alignment: .leading)
-                                    .visualEffect { inspector, proxy in
-                                        let visible = proxy.bounds(of: .scrollView) ?? .zero
-                                        // A tall inspector travels with the list until its last control fits.
-                                        let top = visible.minY + min(inset, visible.height - proxy.size.height - inset)
-                                        return inspector.offset(y: narrow ? 0 : max(0, top))
-                                    }
-                                    .id("settings.accounts.inspector")
-                            }
-                        }
-                    }
-                    .foregroundStyle(Theme.text).frame(maxWidth: Theme.size(900), alignment: .leading)
-                    .padding(.horizontal, Theme.size(32)).padding(.top, Theme.size(64)).padding(.bottom, inset)
-                    .frame(maxWidth: .infinity)
+        ScrollView {
+            SettingsColumn(
+                title: SettingsSection.accounts.title,
+                intro: "Each agent uses its Active account. Click another to move its sessions to it."
+            ) {
+                if let problem = model.accountsProblem ?? model.projectsProblem {
+                    Text(problem).font(Theme.ui(13)).foregroundStyle(Theme.red)
+                        .accessibilityIdentifier("settings.accounts.problem")
                 }
-                .onChange(of: model.accountsProblem) { _, problem in
-                    if narrow, problem != nil { page.scrollTo("settings.accounts.problem", anchor: .top) }
+                if agents.isEmpty, model.projectsProblem == nil {
+                    SettingsRow(title: "No agents available", line: nil) { EmptyView() }
                 }
+                ForEach(agents) { AgentAccounts(model: model, book: book, agent: $0, reconnecting: $reconnecting, removing: $removing) }
             }
         }
-        .padding(.vertical, 1)
         .sheet(item: $reconnecting) { row in
             if let agent = StartAgent(rawValue: row.agent) {
                 AddAccountSheet(model: model, agent: agent, reconnecting: row)
             }
         }
+        .confirmation($removing) { account in
+            Confirmation(
+                title: "Remove \(account.rowTitle)?", message: "This removes \(account.rowTitle) from CodeConnect.",
+                answers: [
+                    .init(title: "Cancel", kind: .cancel, id: "settings.accounts.remove.cancel"),
+                    .init(title: "Remove", kind: .destructive, id: "settings.accounts.remove.confirm") {
+                        Task { await model.removeAccount(accountID: account.id) }
+                    },
+                ])
+        }
     }
+}
 
-    private func group(_ agent: StartAgent, select: @escaping (AgentAccount) -> Void) -> some View {
-        let placement = book.placement(for: agent)
-        let rows = placement.rows.compactMap { entry in book.accounts.first { $0.id == entry.accountID } }
-        return VStack(spacing: 0) {
-            HStack(spacing: Theme.size(8)) {
-                AgentIcon(AgentKind(agent), size: Theme.size(15)).frame(width: Theme.size(17))
-                Text(agent.displayName).font(Theme.ui(14, .medium)).accessibilityAddTraits(.isHeader)
-                Spacer()
-                let signingIn = book.accounts(for: agent).contains(where: \.signingIn)
-                AddAccountButton(model: model, agent: agent, added: select)
-                    .opacity(signingIn ? 0 : 1).accessibilityHidden(signingIn)
-                    .overlay(alignment: .trailing) {
-                        if signingIn { ProgressView().controlSize(.small).accessibilityLabel("Signing in") }
-                    }
-            }.padding(.horizontal, Theme.size(8)).frame(height: Theme.size(36))
-            ForEach(rows) { row in
-                let reconnectLabel = Text("Sign in again").accountAction()
-                Button { select(row) } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
-                        if rows.count > 1 {
-                            Image(systemName: "line.3.horizontal").font(Theme.ui(10)).foregroundStyle(Theme.text3)
-                                .draggable(row.id).help("Drag to reorder").accessibilityHidden(true)
+/// One agent's group: its name over the headings of its usage columns, its accounts in the order the person put them,
+/// Add Account, and under the card the switch and the move in progress.
+private struct AgentAccounts: View {
+    let model: AppModel
+    let book: AccountBook
+    let agent: StartAgent
+    @Binding var reconnecting: AgentAccount?
+    @Binding var removing: AgentAccount?
+
+    var body: some View {
+        let prefs = book.placement(for: agent)
+        let rows = prefs.rows.compactMap { entry in book.accounts.first { $0.id == entry.accountID } }
+        let columns = book.usageColumns(for: agent)
+        let signingIn = rows.contains(where: \.signingIn)
+        VStack(alignment: .leading, spacing: Theme.size(12)) {
+            SettingsGroup(
+                title: agent.displayName,
+                accessory: {
+                    HStack(spacing: 0) {
+                        ForEach(columns, id: \.self) { minutes in
+                            Text("\(AccountSwitchWords.caption(minutes: minutes)) used").font(Theme.ui(12.5)).foregroundStyle(Theme.text3)
+                                .frame(width: AccountRow.columnWidth, alignment: .trailing)
                         }
-                        VStack(alignment: .leading, spacing: Theme.size(3)) {
-                            SettingsItemName(active: book.showsActive(row, for: agent), account: true) {
-                                Text(row.displayName).font(Theme.ui(13)).fadingLine()
-                            }
-                            if !row.needsSignIn, let plan = row.facts?.plan, !plan.isEmpty {
-                                Text(plan).font(Theme.ui(12)).foregroundStyle(Theme.text3).fadingLine()
-                            }
-                        }
-                        Spacer(minLength: 0)
-                        if !row.needsSignIn, let window = row.facts?.windows.max(by: { $0.usedPercent < $1.usedPercent }) {
-                            Text(window.usedLimit).font(Theme.ui(11.5)).foregroundStyle(usageColor(window.usedPercent)).fadingLine()
-                        } else if !row.needsSignIn, row.facts?.limitsAvailable == false {
-                            Text(AccountSwitchWords.noPlanLimits).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
-                        } else if row.factsPending && !row.needsSignIn {
-                            UsageLoadingBar(index: rows.firstIndex(of: row) ?? 0)
-                                .frame(width: Theme.size(104), height: Theme.size(8))
-                                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + Theme.size(4.2) }
-                                .accessibilityElement(children: .ignore)
-                                .accessibilityLabel("Loading usage")
-                        }
-                        // Reserve the trailing button’s width so a long account name ends before it.
-                        if row.needsSignIn { reconnectLabel.fixedSize().hidden() }
-                    }
-                    .padding(.horizontal, Theme.size(7))
-                    .frame(maxWidth: .infinity, minHeight: Theme.size(48), alignment: .leading)
-                    .background(selected?.id == row.id ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(6)))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.hover(radius: Theme.size(6), id: row.settingsID))
-                .accessibilityIdentifier(row.settingsID)
-                .overlay(alignment: .trailing) {
-                    if row.needsSignIn && !row.signingIn {
-                        Button {
-                            select(row)
-                            reconnecting = row
-                        } label: { reconnectLabel }
-                        .buttonStyle(.hover(radius: Theme.size(7), id: row.settingsID + ".reconnect"))
-                        .disabled(model.accountsBusy)
-                        .accessibilityIdentifier(row.settingsID + ".reconnect")
-                        .padding(.trailing, Theme.size(7))
+                        Color.clear.frame(width: AccountRow.trailingSpace, height: 1)
                     }
                 }
-                .modifier(AccountMenu(model: model, book: book, agent: agent, row: row, inRow: true))
-                .dropDestination(for: String.self) { ids, _ in
-                    guard let source = rows.first(where: { $0.id == ids.first }), source.id != row.id,
-                        let index = rows.firstIndex(of: row) else { return false }
-                    Task { await model.updateAccountSettings(agent: agent, id: source.id, position: index) }
-                    return true
+            ) {
+                ForEach(rows) { row in
+                    AccountRow(
+                        model: model, book: book, agent: agent, row: row, rows: rows, columns: columns,
+                        reconnecting: $reconnecting, removing: $removing)
                 }
-                .padding(.bottom, Theme.size(2))
+                HStack {
+                    AddAccountButton(model: model, agent: agent)
+                        .opacity(signingIn ? 0 : 1).accessibilityHidden(signingIn)
+                        .overlay(alignment: .leading) {
+                            if signingIn { ProgressView().controlSize(.small).accessibilityLabel("Signing in") }
+                        }
+                    Spacer()
+                }
+                .padding(.horizontal, Theme.size(16))
+                .frame(minHeight: Theme.size(46))
             }
-            if rows.count > 1 {
-                Text("Drag to reorder").font(Theme.ui(11)).foregroundStyle(Theme.text3)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(Theme.size(8))
+            // Also while Spread usage is on with one account left: the computer keeps the setting, and this is where it ends.
+            if rows.count > 1 || prefs.spread {
+                HStack {
+                    Text("Spread usage across my subscriptions").font(Theme.ui(13)).foregroundStyle(Theme.text2)
+                    Spacer()
+                    SettingsSwitch(
+                        label: "Spread usage across my subscriptions", id: "settings.accounts.\(agent.rawValue).spread",
+                        isOn: Binding(
+                            get: { prefs.spread },
+                            set: { value in Task { await model.updateAccountSettings(agent: agent, spread: value) } })
+                    )
+                    .disabled(model.accountsBusy)
+                }
+                .padding(.leading, Theme.size(2)).padding(.trailing, Theme.size(16))
+            }
+            if let move = model.accountSwitch(for: agent) {
+                if let sentence = move.sentence {
+                    Text(sentence).font(Theme.ui(13)).foregroundStyle(Theme.text3).padding(.leading, Theme.size(2))
+                }
+                if let failure = move.failure {
+                    Text(failure).font(Theme.ui(13)).foregroundStyle(Theme.amber).padding(.leading, Theme.size(2))
+                }
             }
         }
     }
 }
 
-@MainActor private func usageColor(_ percent: Int) -> Color { percent >= 100 ? Theme.red : percent >= 90 ? Theme.amber : Theme.text2 }
+/// An account's row: its name, with the Active tag when it is the one in use, over its address and plan (or, signed
+/// out, that in amber); a figure over its reset time for each usage column; and its ⋯.
+private struct AccountRow: View {
+    let model: AppModel
+    let book: AccountBook
+    let agent: StartAgent
+    let row: AgentAccount
+    let rows: [AgentAccount]
+    let columns: [Int]
+    @Binding var reconnecting: AgentAccount?
+    @Binding var removing: AgentAccount?
+    @Environment(RowMenu.self) private var menu
+
+    static var columnWidth: CGFloat { Theme.size(118) }
+    /// The gap before the ⋯ and the ⋯ itself, at the row's trailing end.
+    static var trailingSpace: CGFloat { Theme.size(14) + AccountMore.side }
+
+    var body: some View {
+        Button(action: choose) {
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: Theme.size(3)) {
+                    HStack(spacing: Theme.size(8)) {
+                        Text(row.rowTitle).font(Theme.ui(13)).foregroundStyle(Theme.text).fadingLine()
+                        if book.showsActive(row, for: agent) { SelectedRowTag("Active") }
+                    }
+                    if row.needsSignIn {
+                        Text("Signed out").font(Theme.ui(13)).foregroundStyle(Theme.amber)
+                    } else if let detail = row.rowDetail {
+                        Text(detail).font(Theme.ui(13)).foregroundStyle(Theme.text3).fadingLine()
+                    }
+                }
+                Spacer(minLength: Theme.size(12))
+                figures
+                Color.clear.frame(width: Self.trailingSpace, height: 1)
+            }
+            .padding(.horizontal, Theme.size(10))
+            .padding(.vertical, Theme.size(11))
+            .frame(maxWidth: .infinity, minHeight: Theme.size(60), alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.hover(radius: Theme.size(6), id: row.settingsID))
+        .disabled(row.signingIn)
+        .accessibilityIdentifier(row.settingsID)
+        .draggable(row.id)
+        .dropDestination(for: String.self) { ids, _ in
+            guard let source = rows.first(where: { $0.id == ids.first }), source.id != row.id,
+                let index = rows.firstIndex(of: row) else { return false }
+            Task { await model.updateAccountSettings(agent: agent, id: source.id, position: index) }
+            return true
+        }
+        .onRightClick { open(at: CGRect(origin: $0, size: .zero), trailing: false) }
+        .overlay(alignment: .trailing) {
+            AccountMore(
+                id: moreID, name: row.rowTitle, pressed: menu.shown?.owner == moreID || removing?.id == row.id,
+                disabled: model.accountsBusy
+            ) { open(at: $0, trailing: true) }
+            .padding(.trailing, Theme.size(10))
+        }
+        .padding(.horizontal, Theme.size(6))
+    }
+
+    private var moreID: String { row.settingsID + ".more" }
+
+    /// The row's menu: Use for New Sessions, checked when new sessions use the account, and Remove, in red and set apart.
+    private func open(at rect: CGRect, trailing: Bool) {
+        guard !model.accountsBusy else { return }
+        let used = book.usesForNewSessions(row, for: agent)
+        let spread = book.placement(for: agent).spread
+        let items: [RowMenu.Item] = [
+            .init(
+                id: row.settingsID + ".use", title: "Use for New Sessions", symbol: used ? "checkmark" : "", destructive: false,
+                // Without Spread usage the account in use can only be left by choosing another.
+                enabled: !row.needsSignIn && !row.signingIn && (spread || !used)
+            ) { Task { await model.setUsedForNewSessions(row, !used) } },
+            .init(
+                id: row.settingsID + ".remove", title: "Remove \(row.rowTitle)", symbol: PanelSymbol.remove, destructive: true
+            ) { removing = row },
+        ]
+        menu.toggle(rect, owner: moreID, items: items, trailing: trailing)
+    }
+
+    private func choose() {
+        if row.needsSignIn {
+            if !model.accountsBusy { reconnecting = row }
+        } else if !book.placement(for: agent).spread, !book.usesForNewSessions(row, for: agent) {
+            // With Spread usage on several accounts are in use, so there is none to move the sessions to.
+            Task { await model.choose(row) }
+        }
+    }
+
+    /// One column per window length of the group; a row with none of its own says why or waits.
+    @ViewBuilder private var figures: some View {
+        if row.needsSignIn {
+            EmptyView()
+        } else if columns.isEmpty || row.facts?.windows.isEmpty != false {
+            note
+        } else {
+            TimelineView(.everyMinute) { time in
+                HStack(spacing: 0) {
+                    ForEach(columns, id: \.self) { minutes in
+                        figure(row.facts?.windows.first { $0.windowMinutes == minutes }, now: time.date)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func figure(_ window: UsageWindow?, now: Date) -> some View {
+        VStack(alignment: .trailing, spacing: Theme.size(2)) {
+            if let window {
+                Text("\(window.usedPercent)%").font(Theme.ui(13.5)).foregroundStyle(window.usedPercent >= 100 ? Theme.red : Theme.text)
+                if let reset = AccountSwitchWords.resets(window, now: now) {
+                    Text(reset).font(Theme.ui(12.5)).foregroundStyle(Theme.text3)
+                }
+            }
+        }
+        .frame(width: Self.columnWidth, alignment: .trailing)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(window.map { "\($0.usedPercent)% of \(AccountSwitchWords.caption(minutes: $0.windowMinutes).lowercased()) limit used" } ?? "")
+        .accessibilityValue(window.flatMap { AccountSwitchWords.resets($0, now: now) } ?? "")
+    }
+
+    /// What stands where figures would: the agent's word that its plan has no limits or that it reports no usage, or, while
+    /// they are being read, a placeholder.
+    @ViewBuilder private var note: some View {
+        if row.facts?.limitsAvailable == false {
+            Text(AccountSwitchWords.noPlanLimits).font(Theme.ui(12.5)).foregroundStyle(Theme.text3)
+        } else if row.factsPending {
+            UsageLoadingBar(index: rows.firstIndex(of: row) ?? 0)
+                .frame(width: Theme.size(104), height: Theme.size(8))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Loading usage")
+        } else if let note = AccountSwitchWords.noUsageNote(for: agent) {
+            Text(note).font(Theme.ui(12.5)).foregroundStyle(Theme.text3)
+        }
+    }
+}
+
+/// A row's ⋯ (28 pt, t2); it stays pressed while its menu is open.
+private struct AccountMore: View {
+    let id: String
+    let name: String
+    let pressed: Bool
+    let disabled: Bool
+    let open: (CGRect) -> Void
+    @State private var frame: CGRect = .zero
+
+    static var side: CGFloat { Theme.size(28) }
+
+    var body: some View {
+        Button { open(frame) } label: {
+            Image(systemName: "ellipsis").font(.system(size: Theme.size(12), weight: .semibold))
+                .foregroundStyle(pressed ? Theme.text : Theme.text2)
+                .frame(width: Self.side, height: Self.side)
+                .background(pressed ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(7)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.hover(radius: Theme.size(7), id: id))
+        .focusable(false)
+        .disabled(disabled)
+        .help("More")
+        .accessibilityLabel("Account menu for \(name)")
+        .accessibilityIdentifier(id)
+        .accessibilityValue(pressed ? "open" : "closed")
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+        #if DEBUG
+            .task {
+                guard RenderWindow.openAccountMenu == id else { return }
+                // After the render has sized and placed its window, as a click comes on a window at rest.
+                try? await Task.sleep(for: .seconds(1))
+                open(frame)
+            }
+        #endif
+    }
+}
 
 /// Shimmer skeleton bar for pending account usage; stands still as a plain placeholder when Reduce Motion is on.
 private struct UsageLoadingBar: View {
@@ -1142,194 +1277,3 @@ private struct UsageLoadingBar: View {
     }
 }
 
-private extension View {
-    func accountAction() -> some View {
-        font(Theme.ui(12.5)).foregroundStyle(Theme.text).padding(.horizontal, Theme.size(10))
-            .frame(height: Theme.size(27)).background(Theme.selected, in: RoundedRectangle(cornerRadius: Theme.size(7)))
-    }
-
-    func accountSurface() -> some View {
-        background(Theme.cardGround, in: RoundedRectangle(cornerRadius: Theme.size(10)))
-            .overlay(RoundedRectangle(cornerRadius: Theme.size(10)).strokeBorder(Theme.hairline))
-    }
-}
-
-struct AccountInspector: View {
-    let model: AppModel
-    let book: AccountBook
-    let agent: StartAgent
-    let row: AgentAccount
-
-    private var usageHeading: String { agent == .antigravity ? "Usage this period · Gemini" : "Usage this period" }
-    private var prefs: AgentAccountSettings { book.placement(for: agent) }
-    private var divider: some View { Rectangle().fill(Theme.hairline).frame(height: 1) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Theme.size(16)) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: Theme.size(10)) {
-                    AgentIcon(AgentKind(agent), size: Theme.size(18)).frame(width: Theme.size(30), height: Theme.size(30))
-                        .background(Theme.hover, in: RoundedRectangle(cornerRadius: Theme.size(8)))
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(agent.displayName).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).frame(height: Theme.size(16))
-                        SettingsItemName(active: book.showsActive(row, for: agent), account: true) {
-                            Text(row.displayName).font(Theme.ui(14, .medium)).fadingLine().frame(height: Theme.size(20))
-                        }
-                        if !row.needsSignIn, let plan = row.facts?.plan, !plan.isEmpty {
-                            Text(plan).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fadingLine().frame(height: Theme.size(16))
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    Image(systemName: "ellipsis").frame(width: Theme.size(26), height: Theme.size(26))
-                        .modifier(AccountMenu(model: model, book: book, agent: agent, row: row, inRow: false))
-                }.padding(Theme.size(18))
-                if !row.needsSignIn, let windows = row.facts?.windows, !windows.isEmpty {
-                    divider
-                    VStack(alignment: .leading, spacing: Theme.size(14)) {
-                        heading(usageHeading)
-                        TimelineView(.everyMinute) { time in
-                            VStack(spacing: Theme.size(16)) {
-                                ForEach(windows, id: \.windowMinutes) { window in meter(window, now: time.date) }
-                            }
-                        }
-                    }.padding(Theme.size(18))
-                } else if !row.needsSignIn, row.facts?.limitsAvailable == false {
-                    divider
-                    Text(AccountSwitchWords.noPlanLimits).foregroundStyle(Theme.text3).padding(Theme.size(18))
-                } else if row.factsPending && !row.needsSignIn {
-                    divider
-                    VStack(alignment: .leading, spacing: Theme.size(14)) {
-                        heading(usageHeading)
-                        VStack(alignment: .leading, spacing: Theme.size(8)) {
-                            UsageLoadingBar(index: 0)
-                                .frame(width: Theme.size(104), height: Theme.size(8))
-                            UsageLoadingBar(index: 1, fill: Theme.codeGround, peak: 0.28)
-                                .frame(height: Theme.size(5))
-                        }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Loading usage")
-                    }.padding(Theme.size(18))
-                } else if !row.needsSignIn, let note = AccountSwitchWords.noUsageNote(for: agent) {
-                    divider
-                    Text(note).foregroundStyle(Theme.text3).padding(Theme.size(18))
-                }
-                if let move = model.accountSwitch(for: agent) {
-                    if let sentence = move.sentence { Text(sentence).foregroundStyle(Theme.text3).padding(Theme.size(12)) }
-                    if let failure = move.failure { Text(failure).foregroundStyle(Theme.amber).padding(Theme.size(12)) }
-                }
-                if prefs.spread {
-                    divider
-                    HStack {
-                        Text("Use for new sessions")
-                        Spacer()
-                        if row.signingIn {
-                            ProgressView().controlSize(.small).accessibilityLabel("Signing in")
-                        } else {
-                            SettingsSwitch(label: "Use for new sessions", id: row.settingsID + ".enabled", isOn: Binding(
-                                get: { !row.needsSignIn && prefs.rows.first(where: { $0.accountID == row.id })?.enabled == true },
-                                set: { value in Task { await model.updateAccountSettings(agent: agent, id: row.id, enabled: value) } }))
-                                .disabled(row.needsSignIn || model.accountsBusy)
-                        }
-                    }.padding(.horizontal, Theme.size(18)).padding(.vertical, Theme.size(13))
-                }
-            }.accountSurface()
-            if prefs.spread || book.accounts(for: agent).count > 1 {
-                VStack(alignment: .leading, spacing: Theme.size(4)) {
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: Theme.size(4)) {
-                            heading("Spread usage across my subscriptions")
-                            Text("\(agent.displayName) on this Mac").foregroundStyle(Theme.text3).frame(minHeight: Theme.size(18))
-                        }
-                        Spacer()
-                        SettingsSwitch(label: "Spread usage across my subscriptions", id: row.settingsID + ".spread", isOn: Binding(
-                            get: { prefs.spread }, set: { value in Task { await model.updateAccountSettings(agent: agent, spread: value) } }))
-                            .disabled(model.accountsBusy)
-                    }
-                    Text(!prefs.spread ? "New sessions use the active account." : [.claude, .codex, .antigravity].contains(agent) ?
-                        "New sessions use the enabled account with the most room for the model. Your order breaks ties." :
-                        "\(agent.displayName) uses enabled accounts in the order shown.")
-                        .foregroundStyle(Theme.text3).lineSpacing(Theme.size(3)).fixedSize(horizontal: false, vertical: true)
-                }.padding(.horizontal, Theme.size(18)).padding(.top, Theme.size(16)).padding(.bottom, Theme.size(15)).accountSurface()
-            }
-        }
-        .font(Theme.ui(12.5)).foregroundStyle(Theme.text)
-    }
-
-    private func heading(_ text: String) -> some View { Text(text).font(Theme.ui(13, .medium)).frame(minHeight: Theme.size(20)).accessibilityAddTraits(.isHeader) }
-
-    private func meter(_ window: UsageWindow, now: Date) -> some View {
-        let color = usageColor(window.usedPercent)
-        return VStack(alignment: .leading, spacing: Theme.size(6)) {
-            Text(window.usedLimit).foregroundStyle(color)
-                .frame(maxWidth: .infinity, minHeight: Theme.size(16), alignment: .leading)
-            GeometryReader { size in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Theme.codeGround)
-                    Capsule().fill(color).frame(width: size.size.width * CGFloat(max(0, min(100, window.usedPercent))) / 100)
-                }
-            }.frame(height: Theme.size(5))
-            if let reset = AccountSwitchWords.resets(window, now: now) {
-                Text(reset.prefix(1).uppercased() + reset.dropFirst()).font(Theme.ui(11.5)).frame(height: Theme.size(16))
-            }
-        }.foregroundStyle(Theme.text3)
-    }
-}
-
-private struct AccountMenu: ViewModifier {
-    let model: AppModel
-    let book: AccountBook
-    let agent: StartAgent
-    let row: AgentAccount
-    let inRow: Bool
-    @Environment(RowMenu.self) private var menu
-    @State private var rect = CGRect.zero
-    @State private var removing: AgentAccount?
-
-    func body(content: Content) -> some View {
-        Group {
-            if inRow {
-                content.onRightClick { show(at: CGRect(origin: $0, size: .zero)) }
-            } else {
-                Button { show(at: rect) } label: { content }
-                    .buttonStyle(.hover(radius: Theme.size(6), id: row.settingsID + ".more"))
-                    .disabled(model.accountsBusy)
-                    .accessibilityLabel("Account menu for \(row.displayName)").accessibilityIdentifier(row.settingsID + ".more")
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect = $0 }
-            }
-        }
-        .confirmation($removing) { account in
-            Confirmation(title: "Remove \(account.displayName)?", message: "This removes \(account.displayName) from CodeConnect.",
-                answers: [.init(title: "Cancel", kind: .cancel, id: "settings.accounts.remove.cancel"),
-                    .init(title: "Remove", kind: .destructive, id: "settings.accounts.remove.confirm") { Task { await model.removeAccount(accountID: account.id) } }])
-        }
-    }
-
-    private func show(at rect: CGRect) {
-        guard !model.accountsBusy else { return }
-        let prefs = book.placement(for: agent)
-        var actions: [RowMenu.Item] = []
-        func add(_ key: String, _ title: String, _ symbol: String, enabled: Bool = true,
-                 destructive: Bool = false, _ perform: @escaping () -> Void) {
-            actions.append(.init(id: row.settingsID + "." + key, title: title, symbol: symbol,
-                                 destructive: destructive, enabled: enabled, perform: perform))
-        }
-        let rows = book.accounts(for: agent)
-        if let index = prefs.rows.firstIndex(where: { $0.accountID == row.id }) {
-            if !prefs.spread, book.activeID(for: agent) != row.id {
-                add("activate", "Use this account", "checkmark", enabled: !row.needsSignIn && !row.signingIn) {
-                    Task { await model.activateAccount(agent: agent, accountID: row.id) }
-                }
-            }
-            if rows.count > 1 {
-                add("moveUp", "Move up", "arrow.up", enabled: index > 0) {
-                    Task { await model.updateAccountSettings(agent: agent, id: row.id, position: index - 1) }
-                }
-                add("moveDown", "Move down", "arrow.down", enabled: index + 1 < prefs.rows.count) {
-                    Task { await model.updateAccountSettings(agent: agent, id: row.id, position: index + 1) }
-                }
-            }
-        }
-        add("remove", "Remove account", PanelSymbol.remove, destructive: true) { removing = row }
-        menu.toggle(rect, owner: row.settingsID + ".more", items: actions, trailing: !inRow)
-    }
-}

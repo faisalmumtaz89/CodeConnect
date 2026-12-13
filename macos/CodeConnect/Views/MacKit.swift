@@ -934,13 +934,18 @@ struct PanelItem: View {
     var body: some View {
         Button(action: perform) {
             MenuRow {
-                PanelGlyph(symbol, size: symbol == "pencil" ? 13 : 11)
-                    .foregroundStyle(destructive ? Theme.red : Theme.text3)
-                    .frame(width: Theme.size(14))
-                    .accessibilityHidden(true)
+                // An item with no mark keeps its slot, so the words of a menu that marks one choice line up.
+                Group {
+                    if !symbol.isEmpty { PanelGlyph(symbol, size: symbol == "pencil" ? 13 : 11) }
+                }
+                .foregroundStyle(destructive ? Theme.red : Theme.text3)
+                .frame(width: Theme.size(14))
+                .accessibilityHidden(true)
                 Text(title).font(Theme.ui(12.5)).foregroundStyle(destructive ? Theme.red : Theme.text).fadingLine()
             }
         }
+        // A checked item (its mark is the check) says so to VoiceOver as well.
+        .accessibilityValue(symbol == "checkmark" ? "Checked" : "")
         .buttonStyle(.panelRow)
         .panelRow(index, id: id, choosable: enabled, gap: gap, choose: perform)
         .disabled(!enabled)

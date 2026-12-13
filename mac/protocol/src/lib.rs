@@ -1122,7 +1122,10 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     [`ws::ClientMessage::CancelHandoff`] gives up on one that is still waiting.
 ///     A model change to an ACP agent while a turn runs is answered `next_turn`: the new model holds no later than
 ///     the next message, and the running turn may or may not have it.
-pub const PROTOCOL_MINOR: u32 = 89;
+///   * `90` — A computer's GitHub account when `capabilities.github_account`: [`ws::ClientMessage::GetGithubAccount`] asks
+///     GitHub now, through the computer's `gh`, who it is signed in as, and [`ws::ServerMessage::GithubAccount`] answers
+///     with the [`ws::GhState`] (never `no_github_remote`) and, when signed in, the login.
+pub const PROTOCOL_MINOR: u32 = 90;
 
 /// The effort that stands for an agent's own default (minor 87): no level of a run's menu, but the way back to that
 /// default for a running Claude Code or Codex run ([`ws::ClientMessage::SetModel`] `effort`).

@@ -548,6 +548,17 @@ where
             )
             .await?
         }
+        // Not advertised (`github_account` is false): answered as a daemon below minor 90 answers it.
+        ClientMessage::GetGithubAccount { .. } => {
+            send(
+                sink,
+                &ServerMessage::Error {
+                    code: "bad_request".into(),
+                    message: "the demo daemon has no GitHub account".into(),
+                },
+            )
+            .await?
+        }
         ClientMessage::PreviewHandoff { session_id, request_id, .. }
         | ClientMessage::ConfirmHandoff {
             session_id,
@@ -647,6 +658,7 @@ fn capabilities() -> Capabilities {
         rewind: false,
         rewind_files: false,
         provider_handoff: false,
+        github_account: false,
     }
 }
 
