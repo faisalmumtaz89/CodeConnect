@@ -3,6 +3,18 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.68, with the iPhone app 1.1.55 [PENDING: whether an iPhone build ships, and its version]
+
+- On the Mac, consecutive tool calls fold into one sentence such as "Read 9 files, searched 2 times, ran 3 commands, and edited 5 files", closed by default; the kinds come in the order read, searched, listed, ran, edited, then the rest, one search reads "searched once", ", 1 failed" in red follows when a call failed or was denied, and a single call keeps its own line. The iPhone's sentences use the same words.
+- On the Mac, an opened group lists one line per call with its kind, verb, file, command or query, cost and state: a spinner while it goes, a red cross and "Failed", "Stopped" with its time, "Wanted to run … · Denied", or "No result". [PENDING: the iPhone's call lines]
+- On the Mac, an opened group of more than five calls lists the latest five with "Show all N calls" above them, then "Show fewer"; the reader's place in the conversation stays put when a group opens. [PENDING: the iPhone's latest five]
+- On the Mac, a group that is still going reads in the present tense and counts every call so far, with a spinner, the time so far and the latest call named after a dot; Reduce Motion stops the shimmer. [PENDING: the iPhone's spinner, timer and shimmer]
+- On the Mac, an opened call shows what it did: the diff with new line numbers where the agent reports them, a created file's first lines, a command with its output, exit code and time, the lines read, the matches, a web search's results, an integration's request and result, a subagent's answer, a Claude Code to-do list's steps ("3 of 5 done" on the line), or the error, with Raw input last; its lines can be selected. [PENDING: the iPhone's opened calls]
+- On the Mac, output and diffs stop at 40 lines, and "Show N more lines" draws the rest in place. [PENDING: the iPhone opens the rest in a full-screen sheet]
+- On the Mac, an answered approval is one line on its call ("Ran … · Allowed · 0.2s", or "Wanted to run … · Denied") instead of a row of its own, for calls the agent names in its approval request. [PENDING: the iPhone's one-line approvals]
+- On the Mac, a call's whole line is the button, with a pointing hand, a fill under the pointer and a focus ring, and VoiceOver reads each line once with its state. [PENDING: the iPhone's 44-point lines and two-line layout at the largest text sizes]
+- On the Mac and the iPhone, an opened call whose result the computer cut short says so, and no longer shows the cut part as the whole output.
+
 ## CodeConnect 0.19.67
 
 - A computer the app has reached over TLS, or one paired with a `wss://` or `https://` address, is always reached over TLS again, so its credentials are never sent unencrypted.
