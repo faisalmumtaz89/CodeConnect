@@ -944,6 +944,8 @@ struct PanelItem: View {
                 Text(title).font(Theme.ui(12.5)).foregroundStyle(destructive ? Theme.red : Theme.text).fadingLine()
             }
         }
+        // A checked item (its mark is the check) says so to VoiceOver as well.
+        .accessibilityValue(symbol == "checkmark" ? "Checked" : "")
         .buttonStyle(.panelRow)
         .panelRow(index, id: id, choosable: enabled, gap: gap, choose: perform)
         .disabled(!enabled)

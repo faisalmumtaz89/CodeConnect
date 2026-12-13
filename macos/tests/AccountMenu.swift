@@ -84,8 +84,10 @@ import SwiftUI
                                                         minor: Wire.accountLoginMinor)
         var removed: String?
         var reconnected: String?
+        var activated: String?
         model.connection.sendStub = { message in
             if case .removeAccount(_, let id) = message { removed = id }
+            if case .activateAccount(_, "codex", let id) = message { activated = id }
             if case .signInAccount(_, let id, true, nil) = message { reconnected = id }
             throw ConnectionError.notConnected
         }
@@ -97,6 +99,10 @@ import SwiftUI
             try await Task.sleep(for: .milliseconds(200))
         }
         precondition(reconnected == "changed", "Sign in again must reconnect the row that was pressed.")
+
+        precondition(pressed(onlyCodex), "A row not in use must be pressable.")
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(activated == "work-codex", "Pressing an account that is not in use must move the agent's sessions to it.")
 
         remove.perform()
         try await Task.sleep(for: .milliseconds(100))

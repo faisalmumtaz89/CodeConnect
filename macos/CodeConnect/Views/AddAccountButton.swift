@@ -4,7 +4,6 @@ import SwiftUI
 struct AddAccountButton: View {
     let model: AppModel
     let agent: StartAgent
-    var added: (AgentAccount) -> Void = { _ in }
     @State private var showing = false
 
     var body: some View {
@@ -16,9 +15,7 @@ struct AddAccountButton: View {
         .accessibilityLabel("Add Account")
         .accessibilityIdentifier("settings.accounts.\(agent.rawValue).add")
         .sheet(isPresented: $showing) {
-            AddAccountSheet(model: model, agent: agent) { row in
-                if let row { added(row) }
-            }
+            AddAccountSheet(model: model, agent: agent)
         }
     }
 }

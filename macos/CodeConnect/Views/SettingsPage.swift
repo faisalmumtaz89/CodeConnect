@@ -441,7 +441,7 @@ struct SelectedRowTag: View {
 
     var body: some View {
         Text(words).font(Theme.ui(11.5, .medium)).foregroundStyle(Theme.text2)
-            .padding(.horizontal, Theme.size(8)).frame(height: Theme.size(20))
+            .padding(.horizontal, Theme.size(8)).frame(height: Theme.size(18))
             .background(Theme.tagFill, in: Capsule())
             .fixedSize()
     }
@@ -838,7 +838,7 @@ private struct AccountSettings: View {
             && model?.linkHealth.notice == nil
         ZStack {
             if let model, let book {
-                // Keep selection, scroll position and presented sheets across a request.
+                // Keep the scroll position and presented sheets across a request.
                 AccountsPage(model: model, book: book)
                     .opacity(ready ? 1 : 0).disabled(!ready).accessibilityHidden(!ready)
             }
@@ -1017,7 +1017,8 @@ private struct AgentAccounts: View {
                 .padding(.horizontal, Theme.size(16))
                 .frame(minHeight: Theme.size(46))
             }
-            if rows.count > 1 {
+            // Also while Spread usage is on with one account left: the computer keeps the setting, and this is where it ends.
+            if rows.count > 1 || prefs.spread {
                 HStack {
                     Text("Spread usage across my subscriptions").font(Theme.ui(13)).foregroundStyle(Theme.text2)
                     Spacer()
@@ -1126,7 +1127,7 @@ private struct AccountRow: View {
 
     private func choose() {
         if row.needsSignIn {
-            reconnecting = row
+            if !model.accountsBusy { reconnecting = row }
         } else if !book.placement(for: agent).spread, !book.usesForNewSessions(row, for: agent) {
             // With Spread usage on several accounts are in use, so there is none to move the sessions to.
             Task { await model.choose(row) }
@@ -1160,6 +1161,9 @@ private struct AccountRow: View {
             }
         }
         .frame(width: Self.columnWidth, alignment: .trailing)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(window.map { "\($0.usedPercent)% of \(AccountSwitchWords.caption(minutes: $0.windowMinutes).lowercased()) limit used" } ?? "")
+        .accessibilityValue(window.flatMap { AccountSwitchWords.resets($0, now: now) } ?? "")
     }
 
     /// What stands where figures would: the agent's word that its plan has no limits or that it reports no usage, or, while

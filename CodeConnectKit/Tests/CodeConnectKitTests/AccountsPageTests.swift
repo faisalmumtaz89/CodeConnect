@@ -54,7 +54,7 @@ final class AccountsPageTests: XCTestCase {
         XCTAssertTrue(book.usesForNewSessions(try row(book, "a"), for: .claude))
         XCTAssertFalse(book.usesForNewSessions(try row(book, "b"), for: .claude), "disabled")
         XCTAssertFalse(book.usesForNewSessions(try row(book, "c"), for: .claude), "enabled but signed out")
-        XCTAssertTrue(book.usesForNewSessions(try row(book, "x"), for: .codex), "the other agent's own setting")
+        XCTAssertTrue(book.usesForNewSessions(try row(book, "x"), for: .codex), "the other agent, not in spread: its account in use")
     }
 
     func testWithoutSpreadOnlyTheActiveAccountIsInUse() throws {
@@ -85,6 +85,13 @@ final class AccountsPageTests: XCTestCase {
     func testAGroupsColumnsAreTheWindowLengthsItsAccountsReport() throws {
         let book = try book()
         XCTAssertEqual(book.usageColumns(for: .claude), [300, 10080])
+        XCTAssertEqual(book.usageColumns(for: .codex), [])
+    }
+
+    /// An account that has to sign in again shows no figures, so what it once reported makes no column.
+    func testASignedOutAccountsWindowsMakeNoColumn() throws {
+        let window = #"{"used_percent":1,"window_minutes":60,"resets_at":0}"#
+        let book = try book(extra: #",{"id":"s","agent":"codex","label":"Old","signed_in":false,"facts":{"windows":[\#(window)],"read_at":"t"}}"#)
         XCTAssertEqual(book.usageColumns(for: .codex), [])
     }
 }
@@ -147,5 +154,7 @@ final class UseForNewSessionsTests: XCTestCase {
         let (model, account) = try staged(spread: true)
         let message = try await sentOnce(model, { await model.setUsedForNewSessions(account, true) }, spread: true, active: "a")
         guard case .updateAccountSettings(_, "claude", "b"?, true?, nil, nil) = message else { return XCTFail("\(message)") }
+        let off = try await sentOnce(model, { await model.setUsedForNewSessions(account, false) }, spread: true, active: "a")
+        guard case .updateAccountSettings(_, "claude", "b"?, false?, nil, nil) = off else { return XCTFail("\(off)") }
     }
 }

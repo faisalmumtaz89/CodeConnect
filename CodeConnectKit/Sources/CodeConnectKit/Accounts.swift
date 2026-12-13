@@ -199,9 +199,10 @@ public struct AccountBook: Hashable, Sendable {
         !placement(for: agent).spread && usesForNewSessions(row, for: agent)
     }
 
-    /// The usage window lengths, in minutes, that `agent`'s accounts report, shortest first: the columns of its group.
+    /// The usage window lengths, in minutes, that `agent`'s accounts report, shortest first: the columns of its group. An
+    /// account that needs signing in again shows no figures, so its windows make no column.
     public func usageColumns(for agent: StartAgent) -> [Int] {
-        Set(accounts(for: agent).flatMap { $0.facts?.windows.map(\.windowMinutes) ?? [] }).sorted()
+        Set(accounts(for: agent).filter { !$0.needsSignIn }.flatMap { $0.facts?.windows.map(\.windowMinutes) ?? [] }).sorted()
     }
 
     public func placement(for agent: StartAgent) -> AgentAccountSettings {
