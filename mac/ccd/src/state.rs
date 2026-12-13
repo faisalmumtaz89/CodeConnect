@@ -10564,6 +10564,7 @@ mod tests {
              \"pr merge\"*) touch \"$d/merged\"; cat \"$d/merge.err\" >&2; cat \"$d/merge.out\"; exit $(cat \"$d/merge.exit\");;\n\
              *\"/pulls/\"[0-9]*) if [ -f \"$d/merged\" ] && [ -f \"$d/pull.after\" ]; then cat \"$d/pull.after\"; else cat \"$d/pull.json\"; fi; exit 0;;\n\
              \"api graphql\"*) cat \"$d/api.err\" >&2; cat \"$d/checks.json\"; exit $(cat \"$d/api.exit\");;\n\
+             *\" GET user\") cat \"$d/api.err\" >&2; cat \"$d/user.json\"; exit $(cat \"$d/api.exit\");;\n\
              \"pr create\"*) touch \"$d/created\"; pwd -P > \"$d/create.cwd\"; cat \"$d/create.err\" >&2; cat \"$d/create.out\"; exit $(cat \"$d/create.exit\");;\n\
              *state=open*) cat \"$d/api.err\" >&2; if [ -f \"$d/created\" ] && [ -f \"$d/open.after\" ]; then cat \"$d/open.after\"; else cat \"$d/open.json\"; fi; exit $(cat \"$d/api.exit\");;\n\
              *state=closed*) cat \"$d/api.err\" >&2; cat \"$d/closed.json\"; exit $(cat \"$d/api.exit\");;\n\
@@ -10579,6 +10580,7 @@ mod tests {
             dir.join("checks.json"),
         )
         .unwrap();
+        std::fs::copy(fixtures.join("user.json"), dir.join("user.json")).unwrap();
         std::fs::write(dir.join("api.err"), "").unwrap();
         std::fs::write(dir.join("api.exit"), "0").unwrap();
         for (name, text) in [
@@ -10913,6 +10915,54 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **This computer's GitHub account is what `gh api user` answers**, asked of GitHub on each
+    /// call: the login when signed in (GitHub's own answer for octocat), signed out for gh with no
+    /// account and for a refused token (gh's own captures), unknown for a network that does not
+    /// answer, a rate limit and an answer with no login, and missing without gh.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn this_computers_github_account_is_its_ghs_login() {
+        use crate::github::{account, Unavailable};
+        let _env = crate::ProcessEnvRead::take();
+        let gh = stand_in_gh();
+        let configured = gh.to_str().unwrap();
+
+        assert_eq!(account(Some(configured)).await, Ok("octocat".to_string()));
+        assert_eq!(account(Some(configured)).await, Ok("octocat".to_string()));
+        let calls = gh_calls(&gh);
+        assert_eq!(calls.len(), 2, "each call asks GitHub: {calls:?}");
+        assert_eq!(
+            calls[0],
+            "prompt=1 api --hostname github.com --method GET user"
+        );
+
+        for (capture, want) in [
+            ("api-signed-out", Unavailable::SignedOut),
+            ("api-token-refused", Unavailable::SignedOut),
+            ("api-offline", Unavailable::Down),
+        ] {
+            gh_answers_as(&gh, capture);
+            assert_eq!(account(Some(configured)).await, Err(want), "{capture}");
+        }
+        let said = |gh: &std::path::Path, err: &str, exit: &str, body: &str| {
+            std::fs::write(gh.with_file_name("api.err"), err).unwrap();
+            std::fs::write(gh.with_file_name("api.exit"), exit).unwrap();
+            std::fs::write(gh.with_file_name("user.json"), body).unwrap();
+        };
+        said(&gh, "gh: API rate limit exceeded (HTTP 403)\n", "1", "");
+        assert_eq!(account(Some(configured)).await, Err(Unavailable::Down));
+        for body in ["{}", "<html>", "[]", r#"{"login":7}"#] {
+            said(&gh, "", "0", body);
+            assert_eq!(
+                account(Some(configured)).await,
+                Err(Unavailable::Down),
+                "{body}"
+            );
+        }
+        assert_eq!(account(None).await, Err(Unavailable::Missing));
+        let _ = std::fs::remove_dir_all(gh.parent().unwrap());
     }
 
     /// A run on `branch` (one commit past the first) whose `origin` is cli/cli over SSH, its
