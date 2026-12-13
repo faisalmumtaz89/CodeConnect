@@ -368,6 +368,10 @@ final class ToolCallRowsTests: XCTestCase {
         let result = try XCTUnwrap(labels.firstIndex(of: "Result"))
         XCTAssertLessThan(request, result)
         XCTAssertTrue(labels.contains("Created MAC-412 \u{00B7} Sidebar groups jump on reorder"))
+        XCTAssertEqual(
+            labels[request + 1], "{ \"team\": \"MAC\", \"title\": \"Sidebar groups jump on reorder\" }",
+            "the request is one line of compact JSON")
+        XCTAssertEqual(result, request + 2, "and nothing else stands between the request and the result")
         XCTAssertEqual(shown.stops.last?.identifier, "session.detail.raw.opened-mcp")
     }
 
