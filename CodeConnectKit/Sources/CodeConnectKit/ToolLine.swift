@@ -216,17 +216,18 @@ public struct ToolLine: Sendable, Hashable {
     // MARK: Kind
 
     private static func kind(of tool: ToolItem) -> Kind {
-        switch tool.category {
+        if tool.isFetch { return .fetch }
+        return switch tool.category {
         case .read: .read
         case .search: .search
         case .list: .list
         case .command: .command
         case .edit: isCreate(tool) ? .create : .edit
-        case .web: tool.name.lowercased() == "webfetch" ? .fetch : .webSearch
+        case .web: .webSearch
         case .mcp: .mcp
         case .agent: .subagent
         case .plan: .plan
-        case .other: tool.name == "Fetch" ? .fetch : .other
+        case .other: .other
         }
     }
 

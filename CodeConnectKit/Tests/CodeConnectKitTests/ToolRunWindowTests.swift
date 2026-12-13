@@ -114,6 +114,31 @@ final class ToolRunWindowTests: XCTestCase {
         XCTAssertEqual(words([.search, .search], live: true), "Searching 2 times")
     }
 
+    /// A run's words for calls named as their agents name them, filed in the category the timeline files them in.
+    private func wordsOfNamed(_ calls: [(name: String, source: EventSource, acpKind: String?)], live: Bool = false) -> String {
+        SessionWords.run(calls.enumerated().map { index, call in
+            ToolItem(toolUseID: "t\(index)", name: call.name, argument: "https://a.b/c", status: .succeeded, durationMS: nil,
+                input: nil, output: "x", isTruncated: false,
+                category: .of(name: call.name, source: call.source, acpKind: call.acpKind, input: nil))
+        }, live: live)
+    }
+
+    func testFetchesAreCountedAsPagesApartFromWebSearches() {
+        let fetch = (name: "WebFetch", source: EventSource.sdk, acpKind: String?.none)
+        let search = (name: "WebSearch", source: EventSource.sdk, acpKind: String?.none)
+        let acpFetch = (name: "Fetch", source: EventSource.acp, acpKind: String?.some("fetch"))
+        XCTAssertEqual(wordsOfNamed([fetch]), "Fetched 1 page")
+        XCTAssertEqual(wordsOfNamed([fetch, fetch]), "Fetched 2 pages")
+        XCTAssertEqual(wordsOfNamed([fetch, search]), "Searched the web 1 time and fetched 1 page")
+        XCTAssertEqual(wordsOfNamed([search, fetch, fetch, search], live: true),
+            "Searching the web 2 times and fetching 2 pages")
+        XCTAssertEqual(wordsOfNamed([acpFetch, acpFetch]), "Fetched 2 pages")
+        XCTAssertEqual(wordsOfNamed([search, acpFetch]), "Searched the web 1 time and fetched 1 page")
+        let read = (name: "Read", source: EventSource.sdk, acpKind: String?.none)
+        let mcp = (name: "mcp__linear__create_issue", source: EventSource.sdk, acpKind: String?.none)
+        XCTAssertEqual(wordsOfNamed([mcp, fetch, read]), "Read 1 file, fetched 1 page, and used 1 integration")
+    }
+
     func testTheOtherKindsKeepTheirWords() {
         XCTAssertEqual(words([.web, .mcp, .agent]), "Searched the web 1 time, used 1 integration, and ran 1 agent")
         XCTAssertEqual(words([.plan, .plan, .other, .list]), "Listed 1 directory, updated the plan 2 times, and used 1 tool")

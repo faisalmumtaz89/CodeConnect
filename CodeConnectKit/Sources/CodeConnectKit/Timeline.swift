@@ -45,6 +45,10 @@ public struct ToolItem: Sendable, Hashable {
         return Int(((endedAt.timeIntervalSince(startedAt) - wait) * 1000).rounded())
     }
 
+    /// A page fetched, not a web search: Claude's WebFetch, ACP's Fetch. The call's line and its run's sentence both
+    /// tell the two apart by this.
+    public var isFetch: Bool { name.lowercased() == "webfetch" || name == "Fetch" }
+
     /// The kinds of call. The declaration order is the order a run's sentence names them (`SessionWords.run`).
     public enum Category: Sendable, Hashable, CaseIterable {
         case read, search, list, command, edit, web, mcp, agent, plan, other
