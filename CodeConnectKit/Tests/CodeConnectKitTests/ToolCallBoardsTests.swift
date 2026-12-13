@@ -217,6 +217,11 @@ final class ToolCallBoardsTests: XCTestCase {
     func testTheOpenedMcpShowsItsRequestThenItsResult() {
         let detail = ToolDetail(ToolCallBoards.openedOthers[1])
         XCTAssertEqual(detail.all.filter { $0.kind == .heading }.map(\.text), ["Request", "Result"])
+        XCTAssertEqual(
+            detail.all.map(\.text),
+            ["Request", "{ \"team\": \"MAC\", \"title\": \"Sidebar groups jump on reorder\" }", "Result",
+                "Created MAC-412 \u{00B7} Sidebar groups jump on reorder"],
+            "the request is one line of compact JSON, as board 2 prints it")
         XCTAssertEqual(detail.all.last?.text, "Created MAC-412 \u{00B7} Sidebar groups jump on reorder")
         XCTAssertEqual(detail.rawInput, "{\n  \"team\": \"MAC\",\n  \"title\": \"Sidebar groups jump on reorder\"\n}")
     }

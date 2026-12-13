@@ -1,8 +1,8 @@
 import Foundation
 
 /// What an opened tool call shows: its diff with new line numbers, created lines, command output, read lines,
-/// matches, results, request and result, a subagent's answer, a plan's steps, or its error; the footer beside them; and
-/// its raw input.
+/// matches, results, request (one line of compact JSON) and result, a subagent's answer, a plan's steps, or its error;
+/// the footer beside them; and its raw input.
 ///
 /// Built by an app when a call is opened (`ToolDetail(tool)`), once per opened call, and held there: no `ToolItem` or
 /// `ToolLine` holds one, so nothing is parsed while calls are built, folded or drawn. The text is `displaySafe`, split
@@ -143,7 +143,7 @@ public struct ToolDetail: Sendable, Hashable {
     private static func exchange(_ tool: ToolItem) -> [Line] {
         var lines: [Line] = []
         if !tool.isTruncated, let input = tool.input, !input.isNull {
-            lines = [Line(kind: .heading, number: nil, text: requestTitle)] + text(input.prettyJSONString)
+            lines = [Line(kind: .heading, number: nil, text: requestTitle)] + text(input.compactJSONString)
         }
         let result = text(tool.output)
         if !result.isEmpty { lines += [Line(kind: .heading, number: nil, text: resultTitle)] + result }

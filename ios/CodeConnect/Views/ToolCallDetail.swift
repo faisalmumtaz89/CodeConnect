@@ -200,7 +200,7 @@ private struct DetailLines: View {
         let result = lines.firstIndex { $0.kind == .heading && $0.text == ToolDetail.resultTitle }
         VStack(alignment: .leading, spacing: 0) {
             ForEach(lines.indices, id: \.self) { index in
-                row(lines[index], gutter: gutter, inResult: result.map { index > $0 } ?? true)
+                row(lines[index], gutter: gutter, inResult: result.map { index > $0 } ?? (call.kind != .mcp))
                     .padding(.top, gap(before: index))
             }
         }
@@ -278,7 +278,7 @@ private struct DetailLines: View {
     @ViewBuilder private func content(_ line: ToolDetail.Line, inResult: Bool) -> some View {
         if let match = Self.match(line.text), call.kind == .search, call.state != .failed {
             fitted(Text(match.location).foregroundStyle(ink.link) + Text("  " + match.text).foregroundStyle(ink.t2))
-        } else if wraps(line) {
+        } else if wraps(line, inResult: inResult) {
             Text(line.text).font(mono).foregroundStyle(color(line.kind, inResult: inResult))
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -299,11 +299,12 @@ private struct DetailLines: View {
 
     /// Output, a failure's error, an answer and a fetched excerpt are words that wrap in the box, as the board draws
     /// them; code, matches and the lines of a file or a request fade instead.
-    private func wraps(_ line: ToolDetail.Line) -> Bool {
+    private func wraps(_ line: ToolDetail.Line, inResult: Bool) -> Bool {
         guard !inSheet, line.kind == .plain else { return false }
         if call.state == .failed { return true }
         switch call.kind {
-        case .command, .fetch, .other, .mcp, .list: return true
+        case .command, .fetch, .other, .list: return true
+        case .mcp: return inResult
         default: return false
         }
     }

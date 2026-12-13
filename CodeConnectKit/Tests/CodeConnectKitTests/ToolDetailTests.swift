@@ -320,16 +320,22 @@ final class ToolDetailTests: XCTestCase {
         XCTAssertEqual(detail.footer, "/work/proj/ \u{00B7} exit 0")
     }
 
+    func testACompactRequestIsOneLineWhateverItHolds() throws {
+        let value = try object(#"{"b":[1,"x\ny",{}],"a":{"c":null,"d":[]},"e":true}"#)
+        XCTAssertEqual(value.compactJSONString, #"{ "a": { "c": null, "d": [] }, "b": [1, "x\ny", {}], "e": true }"#)
+    }
+
     func testCodexMcpShowsItsRequestAndItsResult() throws {
         let rows = try XCTUnwrap(json("ios/CodeConnectTests/Resources/codex-mcp-wire.json") as? [[String: Any]])
         let events = try JSONDecoder().decode([Event].self, from: JSONSerialization.data(withJSONObject: rows))
         let tool = try XCTUnwrap(tools(events).first)
         let detail = ToolDetail(tool)
-        let request = try XCTUnwrap(tool.input).prettyJSONString.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let request = try XCTUnwrap(tool.input).compactJSONString
+        XCTAssertFalse(request.contains("\n"))
         XCTAssertEqual(detail.all.first, ToolDetail.Line(kind: .heading, number: nil, text: "Request"))
-        XCTAssertEqual(texts(Array(detail.all.dropFirst().prefix(request.count))), request)
-        XCTAssertEqual(detail.all[safe: request.count + 1], ToolDetail.Line(kind: .heading, number: nil, text: "Result"))
-        XCTAssertEqual(detail.all[safe: request.count + 2]?.text.hasPrefix("Message 01M7DKY862BHQ6384W79JCS1TH from "), true)
+        XCTAssertEqual(texts(Array(detail.all.dropFirst().prefix(1))), [request])
+        XCTAssertEqual(detail.all[safe: 2], ToolDetail.Line(kind: .heading, number: nil, text: "Result"))
+        XCTAssertEqual(detail.all[safe: 3]?.text.hasPrefix("Message 01M7DKY862BHQ6384W79JCS1TH from "), true)
         XCTAssertEqual(try XCTUnwrap(detail.rawInput), tool.input?.prettyJSONString)
     }
 

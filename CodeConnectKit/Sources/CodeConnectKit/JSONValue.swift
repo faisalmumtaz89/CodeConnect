@@ -232,6 +232,37 @@ extension JSONValue {
         return out.displaySafe
     }
 
+    /// The same, on one line, as a request is printed in an opened call: `{ "team": "MAC", "title": "Spacing" }`.
+    public var compactJSONString: String {
+        var out = ""
+        writeCompact(into: &out)
+        return out.displaySafe
+    }
+
+    private func writeCompact(into out: inout String) {
+        switch self {
+        case .array(let items) where !items.isEmpty:
+            out += "["
+            for (index, item) in items.enumerated() {
+                if index > 0 { out += ", " }
+                item.writeCompact(into: &out)
+            }
+            out += "]"
+        case .object(let map) where !map.isEmpty:
+            out += "{ "
+            let keys = map.keys.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
+            for (index, key) in keys.enumerated() {
+                if index > 0 { out += ", " }
+                Self.writeEscaped(key, into: &out)
+                out += ": "
+                map[key]?.writeCompact(into: &out)
+            }
+            out += " }"
+        default:
+            writeCanonical(into: &out)
+        }
+    }
+
     private func writePretty(indent: Int, into out: inout String) {
         let pad = String(repeating: "  ", count: indent)
         let innerPad = String(repeating: "  ", count: indent + 1)
