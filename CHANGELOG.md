@@ -3,6 +3,17 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.69, with the iPhone app 1.1.55
+
+- On the Mac, Settings › Accounts shows each agent as a group of its accounts with a column for each usage window they report ("5-hour used", "Weekly used"): the percentage used over when it resets, in red at 100%. An account is named by the label you gave it with its address and plan beneath, the one new sessions use wears an Active tag (also when it is the only one), and an account that needs signing in says "Signed out" in place of its figures.
+- On the Mac, clicking an account in Settings › Accounts moves the agent's sessions to it (a signed-out account asks you to sign in again instead), and dragging a row reorders the accounts. Its ⋯ menu, also opened by a right-click, holds Use for New Sessions and Remove, which asks first. With Spread usage on, no account wears Active, a click moves nothing and Use for New Sessions turns the account on or off; the Spread usage switch also stays under the group while it is on with one account left, so it can be turned off.
+- On the iPhone, the account step of starting a session marks the account in use with the Active tag, also when it is the only one, in place of the check mark.
+- On the Mac and the iPhone, Settings gains Integrations with one GitHub row per paired computer: who the computer's gh is signed in as, or, when it is not, Not signed in ("Run gh auth login there."), Not installed or Not known, each with Check Again, and Offline for a computer that is not connected. A computer that has not been updated to this version reads Not known.
+- On the iPhone, a request that is waiting in the conversation and is not answered at the foot of the screen is a plain card: "Claude wants to run" over the command, with Deny and Allow; where they do not answer it the card has one Review button, and for a call longer than 400 characters or 6 lines Review takes Allow's place.
+- On the Mac and the iPhone, a reply you have typed and not sent is kept on the device, so it is still in the reply box after the app restarts; sending it clears it, and so does removing the session. Attached files are not kept.
+- On the Mac, the lines of an opened call (diffs, command output, the lines read, the matches, Raw input) can be selected by dragging across them and copied whole, even a line the box fades out.
+- On the Mac and the iPhone, an allowed edit, created file, read or subagent call keeps its count at the edge of its line ("+22 −4", "9 lines", "3 calls") instead of the word Allowed, and VoiceOver says it was allowed; a command or an integration's call still reads "Allowed" with its time.
+
 ## CodeConnect 0.19.68, with the iPhone app 1.1.55
 
 - On the Mac and the iPhone, consecutive tool calls fold into one sentence such as "Read 9 files, searched 2 times, ran 3 commands, and edited 5 files", closed by default; the kinds come in the order read, searched, listed, ran, edited, then the rest, one search reads "searched once", ", 1 failed" in red follows when a call failed or was denied, and a single call keeps its own line.
