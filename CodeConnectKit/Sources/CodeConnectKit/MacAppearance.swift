@@ -1112,6 +1112,8 @@ public struct ResolvedPalette: Equatable, Sendable {
     public let strongRule: Color
     public let selected: Color
     public let selectedBorder: Color
+    /// The chosen row's tag (Active, Default): the theme's chrome ink at 6%, no outline.
+    public let tagFill: Color
     public let hover: Color
     /// A grouped card's ground: the chrome's ink at 2.5%, a shade off the window it sits on.
     public let cardGround: Color
@@ -1290,6 +1292,7 @@ public struct ResolvedPalette: Equatable, Sendable {
         self.strongRule = baseChromeInk.color(opacity: increasedContrast ? (dark ? 0.34 : 0.46) : (dark ? 0.14 : 0.18))
         self.selected = baseChromeInk.color(opacity: increasedContrast ? 0.14 : (dark ? 0.075 : 0.085))
         self.selectedBorder = increasedContrast ? baseChromeInk.color(opacity: dark ? 0.34 : 0.46) : .clear
+        self.tagFill = baseChromeInk.color(opacity: increasedContrast ? 0.14 : 0.06)
         self.hover = baseChromeInk.color(opacity: increasedContrast ? 0.08 : (dark ? 0.04 : 0.045))
         self.cardGround = baseChromeInk.color(opacity: increasedContrast ? 0.05 : 0.025)
         if increasedContrast {

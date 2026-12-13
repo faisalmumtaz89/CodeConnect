@@ -31,6 +31,9 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
         return email ?? facts?.email ?? label
     }
 
+    /// Its agent has to be signed in to it again before it can be used: signed out, or signed in as another person.
+    public var needsSignIn: Bool { signedOut || reconnectRequired }
+
     /// Signed out, as a row says it: its agent says it isn't signed in, and no sign-in for it is going on (the computer
     /// says `signed_in: false` while the person is still in the browser). A pending check has no signed-out status.
     public var signedOut: Bool { signedIn == false && !signingIn }
@@ -165,6 +168,26 @@ public struct AccountBook: Hashable, Sendable {
             if prefs.spread { return prefs.rows.contains { $0.accountID == row.id && $0.enabled } }
             return row.id == active
         }
+    }
+
+    /// Whether `agent`'s new starts use `row`: the account in use, or, with Spread usage on, an enabled one. An account
+    /// that needs signing in again, or is being signed in, is never used.
+    public func usesForNewSessions(_ row: AgentAccount, for agent: StartAgent) -> Bool {
+        guard !row.needsSignIn, !row.signingIn else { return false }
+        let prefs = placement(for: agent)
+        if prefs.spread { return prefs.rows.contains { $0.accountID == row.id && $0.enabled } }
+        return activeID(for: agent) == row.id
+    }
+
+    /// Whether `row` wears the Active tag: it is the account in use, and Spread usage is off, since with it on several
+    /// accounts are in use and none is the one.
+    public func showsActive(_ row: AgentAccount, for agent: StartAgent) -> Bool {
+        !placement(for: agent).spread && usesForNewSessions(row, for: agent)
+    }
+
+    /// The usage window lengths, in minutes, that `agent`'s accounts report, shortest first: the columns of its group.
+    public func usageColumns(for agent: StartAgent) -> [Int] {
+        Set(accounts(for: agent).flatMap { $0.facts?.windows.map(\.windowMinutes) ?? [] }).sorted()
     }
 
     public func placement(for agent: StartAgent) -> AgentAccountSettings {

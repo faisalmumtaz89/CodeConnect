@@ -43,6 +43,7 @@ enum Theme {
     static var strongRule: Color { palette.strongRule }
     static var selected: Color { palette.selected }
     static var selectedBorder: Color { palette.selectedBorder }
+    static var tagFill: Color { palette.tagFill }
     static var hover: Color { palette.hover }
     static var cardGround: Color { palette.cardGround }
     static var faint: Color { palette.faint }

@@ -1467,6 +1467,19 @@ public final class AppModel {
         !accountsBusy && !(accountBook?.accounts(for: agent).contains(where: \.signingIn) ?? false)
     }
 
+    /// Makes new starts use `account`, or, with Spread usage on, stop using it (`used` false); true once the computer
+    /// has it. Without Spread usage exactly one account is in use, so it can only be chosen, never left out.
+    @discardableResult
+    public func setUsedForNewSessions(_ account: AgentAccount, _ used: Bool) async -> Bool {
+        guard let agent = StartAgent(rawValue: account.agent), let book = accountBook else { return false }
+        if book.placement(for: agent).spread {
+            return await accountsRequest {
+                try await $0.updateAccountSettings(agent: agent, id: account.id, enabled: used, position: nil, spread: nil)
+            }
+        }
+        return used ? await choose(account) : false
+    }
+
     /// Choose a signed-in row. Reconnecting requires its explicit Sign In Again action.
     @discardableResult
     public func choose(_ account: AgentAccount) async -> Bool {
