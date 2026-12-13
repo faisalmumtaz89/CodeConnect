@@ -205,6 +205,28 @@ struct ConversationDetail {
         expect("a subagent's answer is selectable text (\(selectable(in: "session.tool.detail.agent")) text views)",
                selectable(in: "session.tool.detail.agent") == 1)
 
+        // Show more draws thousands of lines in a moment: a 3,000-line output expands in under half a second.
+        for count in [538, 3000] {
+            var long = ToolCallBoards.opened[2]
+            long.toolUseID = "long\(count)"
+            long.output = (1...count).map { "output line \($0)" }.joined(separator: "\n")
+            items = []
+            add(.tool(long))
+            column.show(items, drawnThrough: UInt64(items.count + 1), gap: nil, working: nil, model: model,
+                        machines: Machines(holding: model), folder: nil, openSession: OpenSession { _ in },
+                        rowMenu: RowMenu(), edit: nil)
+            settle()
+            press("session.tool.long\(count)")
+            let started = Date()
+            guard let more = element("session.tool.more.long\(count)") else { fail("no Show more for \(count) lines") }
+            _ = more.perform(NSSelectorFromString("accessibilityPerformPress"))
+            table.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            table.layoutSubtreeIfNeeded()
+            let took = Date().timeIntervalSince(started)
+            expect("Show more draws \(count) lines in \(took) s (under 0.5 s)", took < 0.5)
+        }
+
         // The detail is built when a call is opened and held for it.
         let openings = RowOpenings()
         var builds = 0

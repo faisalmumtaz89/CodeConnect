@@ -1334,7 +1334,7 @@ private struct UpToWhole: Layout {
 }
 
 /// The stops for a 24 pt fade followed by the clear space at the edge of the line.
-private func fadeStops(room: CGFloat, clearEnd: CGFloat = 4) -> [Gradient.Stop] {
+func fadeStops(room: CGFloat, clearEnd: CGFloat = 4) -> [Gradient.Stop] {
     [
         .init(color: .black, location: 0),
         .init(color: .black, location: max(0, 1 - Theme.size(24 + clearEnd) / max(room, 1))),
