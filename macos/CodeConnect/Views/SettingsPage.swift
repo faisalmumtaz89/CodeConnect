@@ -1061,7 +1061,6 @@ private struct AccountRow: View {
     static var trailingSpace: CGFloat { Theme.size(14) + AccountMore.side }
 
     var body: some View {
-        let spread = book.placement(for: agent).spread
         Button(action: choose) {
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: Theme.size(3)) {
@@ -1085,7 +1084,7 @@ private struct AccountRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.hover(radius: Theme.size(6), id: row.settingsID))
-        .disabled(row.signingIn || spread && !row.needsSignIn)
+        .disabled(row.signingIn)
         .accessibilityIdentifier(row.settingsID)
         .draggable(row.id)
         .dropDestination(for: String.self) { ids, _ in
@@ -1128,7 +1127,8 @@ private struct AccountRow: View {
     private func choose() {
         if row.needsSignIn {
             reconnecting = row
-        } else if !book.usesForNewSessions(row, for: agent) {
+        } else if !book.placement(for: agent).spread, !book.usesForNewSessions(row, for: agent) {
+            // With Spread usage on several accounts are in use, so there is none to move the sessions to.
             Task { await model.choose(row) }
         }
     }
