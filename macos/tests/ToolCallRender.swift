@@ -371,5 +371,34 @@ private struct Rows: View {
         let probe = (0..<4).map { rep.colorAt(x: $0, y: mid)?.usingColorSpace(.sRGB) }
         let inked = probe.map { color in color.map { abs($0.redComponent - ring.redComponent) + abs($0.blueComponent - ring.blueComponent) < 0.12 } ?? false }
         ToolCallRender.check("a forced-focus line draws a 2 pt ring (edge pixels \(inked))", inked[0] && inked[1] && !inked[3])
+        measureOverflowingLine(wide: wide)
+    }
+
+    /// A detail line longer than the box fades out at its end and draws no ellipsis: the line is one word, then blanks past
+    /// the box's end, so anything drawn right of the word is the mark of a cut line.
+    private func measureOverflowingLine(wide: CGFloat) {
+        var failure = ToolCallBoards.openedOthers[4]
+        failure.toolUseID = "overflow"
+        failure.output = "start" + String(repeating: " ", count: 200) + "end"
+        let openings = RowOpenings()
+        openings.tool = true
+        let view = ThemeRoot(content: CallLine(tool: failure, id: "overflow").environment(openings).environment(model))
+        let host = NSHostingView(rootView: view)
+        let height = NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: wide, height: .greatestFiniteMagnitude)).height
+        host.frame = CGRect(x: 0, y: 0, width: wide, height: ceil(height))
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: true)
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        host.layoutSubtreeIfNeeded()
+        let rep = ToolCallMeasure.snapshot(host)
+        let size = Theme.size(1)
+        let edge = Int(wide - 12 * size)
+        var inked = 0
+        for y in Int(36 * size + 1)..<Int(53 * size - 1) {
+            for x in Int(70 * size)..<edge where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.05 { inked += 1 }
+        }
+        ToolCallRender.check("an overflowing detail line fades out and ends in no ellipsis (\(inked) inked pixels right of the line's one word)", inked == 0)
     }
 }

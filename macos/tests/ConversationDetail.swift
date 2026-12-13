@@ -112,8 +112,8 @@ struct ConversationDetail {
         let placed = place(of: call)
         press(call)
         let opened = height(of: call)
-        expect("the opened call's lines are selectable text, the call line is not (\(selectable(in: detail)) text views)",
-               selectable(in: detail) >= 40 && selectable(in: call) == 0)
+        expect("the opened call's lines fade and cannot be selected (\(selectable(in: detail)) text views)",
+               selectable(in: detail) == 0 && selectable(in: call) == 0)
         expect("opening shows the detail, Show 498 more lines and Raw input as three controls",
                attribute(call, "accessibilityValue") == "Open" && element(detail) != nil
                    && attribute(more, "accessibilityLabel") == "Show 498 more lines"
@@ -131,7 +131,8 @@ struct ConversationDetail {
                abs(place(of: call) - placed) < 0.5)
 
         press(raw)
-        expect("the raw input's lines are selectable text too (\(selectable(in: detail)) text views)", selectable(in: detail) > 0)
+        expect("the raw input's lines fade and cannot be selected either (\(selectable(in: detail)) text views)",
+               selectable(in: detail) == 0)
         expect("Raw input shows the call's input in place of its lines, with its own heading",
                element(raw) == nil && element(more) == nil && labels().contains("Raw input")
                    && height(of: call) < opened)
@@ -190,6 +191,19 @@ struct ConversationDetail {
         expect("an opened plan reads its five steps in order, each with its state (\(steps))",
                steps == ["Done, Read the sidebar and its model", "Done, Group sessions by project", "Done, Keep rows 2pt apart",
                          "In progress, Test the sidebar", "Not done, Update the screenshots"])
+
+        // A subagent's answer wraps, so it is the one detail text that can be selected.
+        var agent = ToolCallBoards.openedOthers[2]
+        agent.toolUseID = "agent"
+        items = []
+        add(.tool(agent))
+        column.show(items, drawnThrough: UInt64(items.count + 1), gap: nil, working: nil, model: model,
+                    machines: Machines(holding: model), folder: nil, openSession: OpenSession { _ in },
+                    rowMenu: RowMenu(), edit: nil)
+        settle()
+        press("session.tool.agent")
+        expect("a subagent's answer is selectable text (\(selectable(in: "session.tool.detail.agent")) text views)",
+               selectable(in: "session.tool.detail.agent") == 1)
 
         // The detail is built when a call is opened and held for it.
         let openings = RowOpenings()

@@ -5,8 +5,10 @@ import SwiftUI
 // call is opened (`ToolDetail`, held by `RowOpenings`); these views only draw them.
 
 /// An opened call's detail: its lines in a box on the detail ground, indented 20, then its footer with "Raw input ›"
-/// last. Code is never wrapped; a line too long for the box fades over its last 24 pt. The first 40 lines are drawn,
-/// then "Show N more lines", which draws the rest in place. "Raw input ›" draws the call's input in place of the lines.
+/// last. Code is never wrapped; a line too long for the box fades over its last 24 pt, so the lines cannot be selected
+/// (selectable text ends in an ellipsis where it is cut); only a subagent's answer, which wraps, can. The first 40 lines
+/// are drawn, then "Show N more lines", which draws the rest in place. "Raw input ›" draws the call's input in place of
+/// the lines.
 struct CallDetail: View {
     let line: ToolLine
     let detail: ToolDetail
@@ -111,7 +113,6 @@ private struct RawInput: View {
                     .frame(height: Theme.size(17)).padding(.horizontal, Theme.size(12))
             }
         }
-        .textSelection(.enabled)
         if lines.count > shown.count {
             MoreLines(words: SessionWords.showMoreLines(lines.count - shown.count), id: id) {
                 reveal()
@@ -176,7 +177,6 @@ private struct DetailLines: View {
                     .padding(.top, gap(before: index))
             }
         }
-        .textSelection(.enabled)
     }
 
     /// The space a line keeps from the one above: a command's output from its command, a heading from the block above.
@@ -206,6 +206,7 @@ private struct DetailLines: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Theme.size(12))
+                .textSelection(.enabled)
         case .step(let step):
             PlanStep(step: step, text: line.text)
         case .command:
