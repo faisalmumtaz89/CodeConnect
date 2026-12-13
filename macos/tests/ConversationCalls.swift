@@ -86,6 +86,20 @@ struct ConversationCalls {
         press(group)
         expect("and opens again where it was, its list back to the latest five",
                value(group) == "Open" && label(more) == "Show all 19 calls" && element(first) != nil)
+
+        // A call the reader keeps open outside the latest five: closing the group takes the window back to five, and
+        // the call stays open for Show all.
+        let oldest = "session.tool.n-1"
+        press(more)
+        press(oldest)
+        expect("the oldest call opens while every call is listed", value(oldest) == "Open")
+        press(group)
+        press(group)
+        expect("a reopened group lists the latest five with Show all, though the oldest call is still open",
+               value(group) == "Open" && label(more) == "Show all 19 calls" && element(oldest) == nil
+                   && table.numberOfRows - 2 == 7)
+        press(more)
+        expect("Show all brings the open call back open", value(oldest) == "Open" && label(more) == "Show fewer")
         print("Group, Show all and call controls passed")
         measureLiveWorkload(column: column, table: table, window: window, model: model)
     }

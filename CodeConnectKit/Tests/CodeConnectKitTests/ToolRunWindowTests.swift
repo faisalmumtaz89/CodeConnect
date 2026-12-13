@@ -338,6 +338,39 @@ final class ToolRunWindowTests: XCTestCase {
         XCTAssertEqual(listed(grown), calls(0..<9), "an open call pushed out by a new call keeps the run showing all")
     }
 
+    func testClosingARunTakesItsWindowBackToFiveWhateverCallsStayOpenOutsideIt() throws {
+        var folding = ConversationRows.Folding()
+        let open: (String) -> Bool = { $0 == "tool.c0" }
+        _ = fold(&folding, reads(6))
+        folding.toggle(run0)
+        folding.toggleAll(run0)
+        XCTAssertEqual(listed(fold(&folding, reads(6), callOpen: open)), calls(0..<6))
+        folding.toggle(run0)
+        XCTAssertEqual(fold(&folding, reads(6), callOpen: open).rows.map(\.place), [run0], "closed")
+        folding.toggle(run0)
+        let reopened = fold(&folding, reads(6), callOpen: open)
+        XCTAssertEqual(listed(reopened), calls(1..<6), "the next open lists the latest five")
+        XCTAssertEqual(window(reopened)?.words, "Show all 6 calls")
+        XCTAssertEqual(listed(fold(&folding, reads(7), callOpen: open)), calls(2..<7), "and a new call does not undo it")
+        folding.toggleAll(run0)
+        XCTAssertEqual(listed(fold(&folding, reads(7), callOpen: open)), calls(0..<7), "Show all brings the open call back")
+        XCTAssertTrue(open("tool.c0"))
+    }
+
+    func testAfterACloseANewCallStillKeepsAnOpenCallOnScreenThatItWouldDisplace() throws {
+        var folding = ConversationRows.Folding()
+        let open: (String) -> Bool = { $0 == "tool.c4" }
+        _ = fold(&folding, reads(8))
+        folding.toggle(run0)
+        XCTAssertEqual(listed(fold(&folding, reads(8), callOpen: open)), calls(3..<8))
+        folding.toggle(run0)
+        _ = fold(&folding, reads(8), callOpen: open)
+        folding.toggle(run0)
+        XCTAssertEqual(listed(fold(&folding, reads(8), callOpen: open)), calls(3..<8))
+        XCTAssertEqual(listed(fold(&folding, reads(9), callOpen: open)), calls(4..<9))
+        XCTAssertEqual(listed(fold(&folding, reads(10), callOpen: open)), calls(0..<10), "the call being read stays on screen")
+    }
+
     func testAnOpenCallInAClosedRunDoesNotOpenIt() throws {
         var folding = ConversationRows.Folding()
         _ = fold(&folding, reads(8))

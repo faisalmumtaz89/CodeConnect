@@ -138,6 +138,28 @@ final class PhoneFoldTests: XCTestCase {
         XCTAssertEqual(PhoneRows.listed(all, items: items).count, all.count)
     }
 
+    /// Closing a run takes its window back to the latest five: the call the reader still has open outside them (the
+    /// phone keeps `openCalls` across a close) waits behind "Show all" and comes back open.
+    func testAReopenedRunListsItsLatestFiveAndKeepsAnOpenOlderCallForShowAll() throws {
+        let items = TimelineBuilder.build(try reads(0, 6))
+        let run = ConversationRows.place(ofRunFrom: TimelineItem.places(items)[0])
+        let oldest = TimelineItem.places(items)[0]
+        var folding = ConversationRows.Folding()
+        _ = folded(items, folding: &folding)
+        folding.toggle(run)
+        folding.toggleAll(run)
+        XCTAssertEqual(folded(items, folding: &folding, open: [oldest]).rows.count, 1 + 1 + 6)
+        folding.toggle(run)
+        XCTAssertEqual(folded(items, folding: &folding, open: [oldest]).rows.count, 1)
+        folding.toggle(run)
+        let reopened = folded(items, folding: &folding, open: [oldest]).rows
+        XCTAssertEqual(reopened.count, 1 + 1 + 5, "the latest five under Show all")
+        guard case .window(let window)? = reopened.dropFirst().first else { return XCTFail("the window row") }
+        XCTAssertEqual(window.words, "Show all 6 calls")
+        folding.toggleAll(run)
+        XCTAssertEqual(folded(items, folding: &folding, open: [oldest]).rows.count, 1 + 1 + 6)
+    }
+
     func testTheNoticeGoesUnderAClosedRunAndUnderItsLastCallWhenOpen() throws {
         let items = TimelineBuilder.build(try reads(0, 3) + [try event(7, "agent_message", #"{"text":"ok"}"#)])
         let gap = GapNotice(cause: .logRewound, at: items[2].date)

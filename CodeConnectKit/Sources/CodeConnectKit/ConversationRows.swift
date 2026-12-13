@@ -155,8 +155,8 @@ public enum ConversationRows {
         public private(set) var open: Set<String> = []
         /// The open runs that list every call, not only their latest.
         public private(set) var showAll: Set<String> = []
-        /// The open runs whose reader went back to the latest calls while a call they have open is not among them,
-        /// so that call does not list every call again.
+        /// The runs whose reader went back to the latest calls, or closed the run, while a call they have open is not
+        /// among them, so that call does not list every call again.
         private var chosenFewer: Set<String> = []
 
         public init() {}
@@ -182,8 +182,8 @@ public enum ConversationRows {
         /// an open run lists (nil: every call). A call's own row stays open in `callOpen` whichever calls the window
         /// lists. A run lists every call when the reader asked for them, when it took in a run that did, and when a
         /// call the window would hide is open, so what the reader is reading stays on screen as calls arrive; the
-        /// reader's own "Show fewer" then stands while such a call is open, and closing the run takes the window
-        /// back.
+        /// reader's own "Show fewer" then stands while such a call is open, and so does closing the run: its next
+        /// open lists the latest calls again, the call it had open outside them kept for "Show all".
         public mutating func fold(
             _ items: [TimelineItem], places: [String], gapAfter: Int? = nil, hidden: Set<String> = [],
             turnRunning: Bool = false, breaksAfter: Set<Int> = [], latest: Int?,
@@ -212,7 +212,10 @@ public enum ConversationRows {
                     renamed[member] = place
                     if runOf[member] == nil, callOpen(member) { isOpen = true }
                 }
-                guard isOpen else { continue }
+                guard isOpen else {
+                    if fewer { nextFewer.insert(place) }
+                    continue
+                }
                 nextOpen.insert(place)
                 guard let latest, members.count > latest else {
                     if listsAll { nextShowAll.insert(place) }
@@ -247,9 +250,14 @@ public enum ConversationRows {
             return Folded(rows: rows, renamed: renamed, gapAfter: gapRow)
         }
 
-        /// The reader opened or closed the run at `place`.
+        /// The reader opened or closed the run at `place`: closing takes its window back to the latest calls.
         public mutating func toggle(_ place: String) {
-            if open.remove(place) == nil { open.insert(place) }
+            if open.remove(place) == nil {
+                open.insert(place)
+            } else {
+                showAll.remove(place)
+                chosenFewer.insert(place)
+            }
         }
 
         /// The reader asked an open run at `place` for every call, or for its latest again.
