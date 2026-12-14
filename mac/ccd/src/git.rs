@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+pub(crate) mod package;
 
 /// launchd gives the daemon no PATH, so git is looked for where it lives.
 const GIT_CANDIDATES: &[&str] = &[SHIM_GIT, "/opt/homebrew/bin/git", "/usr/local/bin/git"];
@@ -5298,5 +5299,98 @@ lint-only-in-bashrc
             }
         }
         assert_eq!(head_branch(&temp_dir("head").join("missing")), None);
+    }
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::package::*;
+    use std::{fs, path::Path, process::Command};
+
+    fn git(dir: &Path, args: &[&str]) -> Vec<u8> {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    }
+
+    fn fixture(root: &Path) {
+        fs::create_dir_all(root).unwrap();
+        git(root, &["init", "-b", "feature"]);
+        git(root, &["config", "user.name", "Transfer Test"]);
+        git(root, &["config", "user.email", "test@example.invalid"]);
+        for name in ["both", "deleted", "removed", "script"] {
+            fs::write(root.join(name), "original").unwrap();
+        }
+        fs::write(root.join(".gitignore"), "build/\n").unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-m", "base"]);
+        git(
+            root,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://name:password@example.invalid/repo",
+            ],
+        );
+        git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(
+            root,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        git(root, &["branch", "--set-upstream-to=origin/main"]);
+        fs::write(root.join("both"), "index").unwrap();
+        git(root, &["rm", "deleted"]);
+        git(root, &["add", "both"]);
+        fs::write(root.join("both"), "working").unwrap();
+        fs::remove_file(root.join("removed")).unwrap();
+        std::os::unix::fs::symlink("both", root.join("link")).unwrap();
+        fs::write(root.join("binary"), [0, 255, 1]).unwrap();
+        fs::set_permissions(
+            root.join("script"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn transfer_roundtrip() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().join("home");
+        let away = tmp.path().join("away");
+        fixture(&home);
+        let status = |p: &Path| git(p, &["status", "--porcelain=v2", "-z", "-uall", "--branch"]);
+        let before = status(&home);
+        let out = tmp.path().join("out");
+        let baseline = send(&home, &away, &out)?;
+        install(&away, &out)?;
+        assert_eq!(before, status(&away));
+        assert_eq!(
+            git(&away, &["remote", "get-url", "origin"]),
+            b"https://example.invalid/repo\n"
+        );
+        fs::write(away.join("both"), "new")?;
+        fs::create_dir(home.join("build"))?;
+        fs::write(home.join("build/ignored"), "keep")?;
+        let back = tmp.path().join("back");
+        pack_return(&away, &baseline.tip, &back)?;
+        let landed = land(&baseline, &back)?;
+        assert_eq!(landed.path, home);
+        assert_eq!(status(&home), status(&away));
+        assert_eq!(fs::read(home.join("both"))?, b"new");
+        assert_eq!(fs::read(home.join("build/ignored"))?, b"keep");
+        Ok(())
     }
 }
