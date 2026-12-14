@@ -117,6 +117,8 @@ final class SyncedKeychainTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["CC_SYNC_CHECK"] != nil else {
             throw XCTSkip("the two-device check runs on the person's own iPhone, with CC_SYNC_CHECK set")
         }
+        // Nothing is written here unless the Mac's item has arrived.
+        continueAfterFailure = false
         let previous = SyncedKeychain.service
         SyncedKeychain.service = "com.codeconnect.synced.check"
         addTeardownBlock { SyncedKeychain.service = previous }

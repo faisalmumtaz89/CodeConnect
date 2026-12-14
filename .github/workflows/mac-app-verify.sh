@@ -20,8 +20,9 @@
 #     runtime, are refused.
 # S3: the app claims the keychain group it shares with the iPhone app (its team's com.codeconnect.shared, alone),
 #     carries the Developer ID provisioning profile for its App ID that allows it, and runs: macOS kills an app that
-#     claims the group without such a profile at launch. The app runs for 3 seconds, then is stopped. Must-fail: a copy
-#     signed without the group, a copy without the profile, and a copy signed ad hoc with the group are refused.
+#     claims the group without such a profile at launch. A copy of the app runs for 3 seconds with an empty
+#     environment (no secret of the release step), then is stopped. Must-fail: a copy signed without the group, a
+#     copy without the profile, and a copy signed ad hoc with the group are refused.
 #
 # OPENSSL names an OpenSSL 3 or later (Ed25519 with -rawin); its version is printed.
 set -euo pipefail
@@ -128,10 +129,11 @@ allowed() {
     [ "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.application-identifier' "$decoded" 2>/dev/null)" = "$team.$id" ]
 }
 # launches <app>: its executable is still running 3 seconds after it starts. macOS kills an app whose restricted
-# entitlements no profile allows before it runs a line; one that is allowed is stopped here.
+# entitlements no profile allows before it runs a line; one that is allowed is stopped here. It starts with no
+# environment but a home and a path: the release steps that run this hold signing secrets in theirs.
 launches() {
   local pid status
-  "$1/Contents/MacOS/CodeConnect" >/dev/null 2>&1 &
+  env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$1/Contents/MacOS/CodeConnect" >/dev/null 2>&1 &
   pid=$!
   sleep 3
   if kill -0 "$pid" 2>/dev/null; then
