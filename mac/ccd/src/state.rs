@@ -665,12 +665,12 @@ impl Daemon {
         let db = Db::new(Arc::clone(&store));
         Arc::new(Daemon {
             config,
+            push_gate: Arc::clone(&store.push_gate),
             store,
             db,
             events_tx,
             revocations_tx,
             push,
-            push_gate: Arc::new(crate::push_gate::PushGate::new()),
             ring_order: tokio::sync::Mutex::new(()),
             endpoint,
             bind_ip: std::sync::OnceLock::new(),

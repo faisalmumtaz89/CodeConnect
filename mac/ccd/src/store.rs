@@ -169,6 +169,7 @@ impl Drop for Writing<'_> {
 }
 
 pub struct Store {
+    pub(crate) push_gate: std::sync::Arc<crate::push_gate::PushGate>,
     /// The only connection that writes. One, so `BEGIN IMMEDIATE` never has to
     /// wait out another in-process writer.
     writer: Mutex<Connection>,
@@ -1603,6 +1604,7 @@ impl Store {
             readers.push(Mutex::new(open_connection(path)?));
         }
         let store = Store {
+            push_gate: std::sync::Arc::new(crate::push_gate::PushGate::new()),
             writer: Mutex::new(writer),
             readers,
             next_reader: std::sync::atomic::AtomicUsize::new(0),

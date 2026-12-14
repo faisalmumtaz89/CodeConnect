@@ -10181,6 +10181,7 @@ mod tests {
                 "m-their",
                 1,
                 &crate::store_move::Package {
+                    registrations: Vec::new(),
                     session_uid: stranger,
                     at: "E2B".into(),
                     session: None,

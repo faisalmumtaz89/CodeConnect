@@ -200,6 +200,7 @@ mod tests {
             "the sandbox writes once home names it: {refused}"
         );
         let begun = crate::store_move::Package {
+            registrations: Vec::new(),
             session_uid: uid.clone(),
             at: "E2B".into(),
             session: None,

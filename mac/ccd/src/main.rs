@@ -151,7 +151,11 @@ async fn run(sandbox: Option<sandbox::Sandbox>) -> Result<()> {
         Some(sandbox) => sandbox.secret.clone(),
         None => load_or_create_token(&protocol::token_path())?,
     });
-    let push = crate::apns::build(&config, Arc::clone(&store));
+    let push = if sandbox.is_some() && config.push_enabled {
+        crate::relay_sender::build(Arc::clone(&store))
+    } else {
+        crate::apns::build(&config, Arc::clone(&store))
+    };
 
     let plan = resolve_bind(&config).await;
     let bind = plan.bind;
