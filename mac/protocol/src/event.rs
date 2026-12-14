@@ -686,6 +686,22 @@ pub struct SessionSummary {
     /// card open (the rule a rewind is refused by). Always sent; absent, from an older daemon, decodes `false`.
     #[serde(default)]
     pub rewind: crate::rewind::SessionRewindState,
+    /// Where a session that has moved is (minor 94): absent for one that never left this daemon, and from an older
+    /// daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<SessionPlace>,
+}
+
+/// Where a session that has moved runs ([`SessionSummary::place`], minor 94).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionPlace {
+    /// Where it runs: "home", or the sandbox provider's name ("E2B", "Daytona", "Vercel").
+    pub at: String,
+    /// This daemon writes the session. False on a copy another place writes now, which refuses every change.
+    pub here: bool,
+    /// The move under way, claimed and not over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<crate::ws::MoveDirection>,
 }
 
 fn is_zero_u64(v: &u64) -> bool {
@@ -1033,6 +1049,7 @@ mod tests {
             active_cuts: Vec::new(),
             rewind_epoch: 0,
             rewind: Default::default(),
+            place: None,
         };
         let dead = summary("01K1B3XQ8ZC0DE5FGH7JKMNPQR", Lifecycle::Exited);
         let live = summary("01K1B3XZZZC0DE5FGH7JKMNPQR", Lifecycle::Live);

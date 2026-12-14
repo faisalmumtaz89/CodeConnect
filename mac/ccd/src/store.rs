@@ -740,11 +740,13 @@ fn codex_relaunch_sql() -> String {
             AND (h.host_pid IS NOT NULL OR h.switching IS NOT NULL)
             AND s.codex_thread_id IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
+            AND {stays}
             AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
                                         WHERE session_uid = ?1 AND kind = ?3
                                         ORDER BY seq DESC LIMIT 1)
                          WHERE reason = ?4 OR reason GLOB '{switched}*')",
-        switched = crate::switch::SWITCHED
+        switched = crate::switch::SWITCHED,
+        stays = crate::store_move::stays_here("h")
     )
 }
 
@@ -795,11 +797,13 @@ fn claude_relaunch_sql() -> String {
                  OR EXISTS (SELECT 1 FROM rewind_ops r
                              WHERE r.session_uid = h.session_uid AND r.state = 'committed'))
             AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
+            AND {stays}
             AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
                                         WHERE session_uid = ?1 AND kind = ?3
                                         ORDER BY seq DESC LIMIT 1)
                          WHERE reason = ?4 OR reason GLOB '{switched}*')",
-        switched = crate::switch::SWITCHED
+        switched = crate::switch::SWITCHED,
+        stays = crate::store_move::stays_here("h")
     )
 }
 
@@ -904,6 +908,7 @@ const SESSION_SCOPED_TABLES: &[&str] = &[
     "prompt_checkpoints",
     "session_rewind_cuts",
     "rewind_ops",
+    "session_place",
 ];
 
 /// One run removed by `codeconnect sessions prune`, and what went with it.
@@ -4869,6 +4874,20 @@ impl Store {
             params![session_uid, Store::SWITCH_WAITING, Store::SWITCH_MOVED],
             |row| row.get(0),
         )?;
+        // A session moving, or written in another place, is that move's or that place's.
+        let placed: bool = tx.query_row(
+            &format!(
+                "SELECT NOT EXISTS(SELECT 1 FROM all_sessions AS s WHERE s.session_uid = ?1 AND {})",
+                crate::store_move::stays_here("s")
+            ),
+            params![session_uid],
+            |row| row.get(0),
+        )?;
+        if placed {
+            return Ok(DeleteOutcome::NotExited {
+                lifecycle: "moved".to_string(),
+            });
+        }
         if switching {
             return Ok(DeleteOutcome::NotExited {
                 lifecycle: lifecycle_str(Lifecycle::Live).to_string(),
@@ -5008,7 +5027,7 @@ impl Store {
             // candidate sweep goes from 0.76ms to 1.18ms, for a command a human
             // runs by hand.
             let mut stmt = tx.prepare(
-                "SELECT session_uid, session_id, cwd, created_at, updated_at
+                &"SELECT session_uid, session_id, cwd, created_at, updated_at
                    FROM all_sessions AS a
                   WHERE a.lifecycle IN (?1, ?2)
                     AND NOT EXISTS(SELECT 1 FROM all_sessions AS b
@@ -5019,7 +5038,9 @@ impl Store {
                     AND NOT EXISTS(SELECT 1 FROM rewind_ops AS r
                                     WHERE r.session_uid = a.session_uid
                                       AND r.state IN ('prepared', 'provider_rewound'))
-                  ORDER BY created_at ASC, session_uid ASC",
+                    AND {stays}
+                  ORDER BY created_at ASC, session_uid ASC"
+                    .replace("{stays}", &crate::store_move::stays_here("a")),
             )?;
             let ended = params![
                 lifecycle_str(Lifecycle::Exited),
@@ -8239,6 +8260,25 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             ON rewind_ops(created_at)
             WHERE state IN ('prepared', 'provider_rewound');
 
+        -- Where a session that has moved or is moving is written (minor 94, `store_move`): `here` when this daemon
+        -- writes it; `at`, home or the provider's name; `epoch`, the flips home's record has made. A session with no
+        -- row has never moved and is written here.
+        CREATE TABLE IF NOT EXISTS session_place(
+            session_uid TEXT PRIMARY KEY,
+            here        INTEGER NOT NULL,
+            at          TEXT    NOT NULL,
+            epoch       INTEGER NOT NULL,
+            arrived_seq INTEGER NOT NULL,
+            frozen_seq  INTEGER NOT NULL,
+            move_id     TEXT UNIQUE,
+            direction   TEXT,
+            going_to    TEXT,
+            home_mode   TEXT,
+            last_move   TEXT UNIQUE,
+            last_stage  TEXT,
+            baseline    TEXT
+        );
+
         CREATE TABLE IF NOT EXISTS run_hosts(
             session_uid     TEXT PRIMARY KEY,
             request_id      TEXT    NOT NULL UNIQUE,
@@ -9045,6 +9085,12 @@ fn append_in_tx(tx: &rusqlite::Transaction<'_>, pending: &PendingEvent) -> Resul
     if !known {
         return Ok(None);
     }
+    // A session another place writes now files nothing here: its events are that place's.
+    anyhow::ensure!(
+        !crate::store_move::written_elsewhere(tx, &pending.session_uid)?,
+        "{} is written in another place now: nothing is filed here",
+        pending.session_uid
+    );
 
     if let Some(source_event_id) = &pending.source_event_id {
         let existing: Option<i64> = tx

@@ -225,6 +225,25 @@ where
     match message {
         // A second hello is harmless; treat it as a no-op rather than an error.
         ClientMessage::Hello { .. } => {}
+        // Its runs are scripted on this computer: none moves to a sandbox.
+        ClientMessage::ClaimMove { move_id, .. }
+        | ClientMessage::RunMove { move_id, .. }
+        | ClientMessage::GetMove { move_id }
+        | ClientMessage::CancelMove { move_id }
+        | ClientMessage::StageMove { move_id, .. }
+        | ClientMessage::ActivateMove { move_id, .. }
+        | ClientMessage::FreezeMove { move_id }
+        | ClientMessage::FetchMove { move_id, .. }
+        | ClientMessage::ReleaseMove { move_id, .. } => {
+            send(
+                sink,
+                &ServerMessage::move_failed(
+                    &move_id,
+                    "this demonstration daemon does not move sessions",
+                ),
+            )
+            .await?
+        }
         // The demo daemon hosts scripted Claude runs only; compose is a Codex operation
         // and is refused honestly rather than dropped, exactly as its sibling below is.
         ClientMessage::Compose {

@@ -2686,6 +2686,9 @@ public final class AppModel {
             // Same shape: the sheet's own request awaits the reply by id, and a run's
             // repository is awaited by the Changes panel that asked for it.
             break
+        case .moveState:
+            // A move's own request awaits its state by the move's id (`DaemonConnection.move`).
+            break
         case .accounts(nil, let book):
             // Pushed when the list changes on the computer (from any device, or a sign-in's end): the latest is kept.
             accountBook = book

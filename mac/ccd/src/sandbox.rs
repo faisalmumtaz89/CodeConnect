@@ -90,6 +90,16 @@ impl Daemon {
         let Some(sandbox) = self.sandbox.get() else {
             return protocol::uid::new();
         };
+        // The sandbox writes its session only once home's record names it (minor 94).
+        match self.store.place(&sandbox.session_uid) {
+            Ok(Some(place)) if place.here => {}
+            Ok(_) => {
+                return Err(std::io::Error::other(
+                    "this sandbox has not been handed its session by its home",
+                ))
+            }
+            Err(err) => return Err(std::io::Error::other(format!("{err:#}"))),
+        }
         match self.db.get_session(sandbox.session_uid.clone()).await {
             Ok(None) => Ok(sandbox.session_uid.clone()),
             Ok(Some(_)) => Err(std::io::Error::other(
@@ -156,9 +166,10 @@ mod tests {
         assert!(values(Some(&uid), Some("")).is_err());
     }
 
-    /// **A sandbox's one start is its own session (minor 92).** A computer names every start afresh; a sandbox
-    /// starts its session under the uid it was given, and refuses a second start once that session exists.
-    /// Must-fail: with a fresh uid for every start, the sandbox's start is another session.
+    /// **A sandbox's one start is its own session (minor 92), once its home has named it (minor 94).** A computer
+    /// names every start afresh; a sandbox refuses a start until home's record names it, then starts its session under
+    /// the uid it was given, and refuses a second start once that session exists. Must-fail: with a fresh uid for
+    /// every start, the sandbox's start is another session; without the place's check, it starts before home's write.
     #[tokio::test]
     async fn a_sandbox_starts_its_own_session_and_no_other() {
         let daemon = Daemon::new(
@@ -183,6 +194,18 @@ mod tests {
                 secret: "s3cret".into(),
             })
             .is_ok());
+        let refused = daemon.new_session_uid().await.unwrap_err().to_string();
+        assert!(refused.contains("not been handed its session"), "the sandbox writes once home names it: {refused}");
+        let begun = crate::store_move::Package {
+            session_uid: uid.clone(),
+            at: "E2B".into(),
+            session: None,
+            rows: Default::default(),
+            after_seq: 0,
+            events: Vec::new(),
+            files: Vec::new(),
+        };
+        daemon.store.activate("m-begin", 1, &begun).unwrap();
         assert_eq!(daemon.new_session_uid().await.unwrap(), uid);
         let now = protocol::time::now_rfc3339();
         let row = crate::store::SessionRow {

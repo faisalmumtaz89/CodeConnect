@@ -68,7 +68,8 @@ public protocol SandboxClient: Sendable {
     func setTimer(_ box: ActiveSandbox) async throws
     func deadline(_ box: ActiveSandbox) async throws -> Date
     func command(_ script: String, in box: ActiveSandbox) async throws -> String
-    func startCCD(in box: ActiveSandbox, sessionID: String, secret: String) async throws
+    /// `root`: the state root the session's home keeps (minor 94), which a sandbox's daemon keeps too.
+    func startCCD(in box: ActiveSandbox, sessionID: String, secret: String, root: String?) async throws
     func list() async throws -> [SandboxListing]
     func delete(_ id: String) async throws
 }
@@ -106,13 +107,15 @@ extension SandboxClient {
             do { return try await open(box) }
             catch { try Task.checkCancellation() }
         }
-        try await startCCD(in: box, sessionID: record.sessionID, secret: record.secret)
+        try await startCCD(in: box, sessionID: record.sessionID, secret: record.secret, root: record.root)
         return try await open(box)
     }
 }
 
-func sandboxEnvironment(_ sessionID: String, _ secret: String) -> [String: String] {
-    ["CODECONNECT_SANDBOX_SESSION": sessionID, "CODECONNECT_SANDBOX_SECRET": secret]
+func sandboxEnvironment(_ sessionID: String, _ secret: String, root: String? = nil) -> [String: String] {
+    var environment = ["CODECONNECT_SANDBOX_SESSION": sessionID, "CODECONNECT_SANDBOX_SECRET": secret]
+    environment["CODECONNECT_HOME"] = root
+    return environment
 }
 
 enum SandboxError: LocalizedError {

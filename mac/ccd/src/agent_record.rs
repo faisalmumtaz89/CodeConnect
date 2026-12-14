@@ -1,0 +1,364 @@
+//! What a move carries of a session's agent and its attached files (minor 94): the agent's own record, read from the
+//! agent's home after the agent has stopped, and written into the other side's.
+//!
+//! Claude Code: every session file the session has had (a rewind goes on in a new one), with its folder of subagent
+//! transcripts, its file history, its tasks and its todos, and the project's memory beside them. Codex: every rollout
+//! file of the thread (a rewind at home writes a second one, which reads back into the first), and the thread's goal,
+//! read through SQLite so what its write-ahead log holds comes with it, and written into the other side's goal store
+//! without touching any other thread's. The files attached to the session's messages, under the state root, whose
+//! path is home's on both sides.
+
+use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::{bail, ensure, Context, Result};
+use base64::Engine;
+use protocol::agent::AgentKind;
+use serde::{Deserialize, Serialize};
+
+/// Codex's goal store, in its home.
+const GOALS: &str = "goals_1.sqlite";
+
+/// The column a Codex store keys a thread's rows by.
+const THREAD_COLUMN: &str = "thread_id";
+
+/// One file a move carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct File {
+    pub base: Base,
+    /// Its path under `base`, relative, with no `..`.
+    pub path: String,
+    pub mode: u32,
+    /// Its bytes, base64.
+    pub data: String,
+}
+
+/// The folder a carried file's path is under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Base {
+    /// The agent's home: Claude Code's configuration folder, Codex's home.
+    Agent,
+    /// The state root, which is home's path on both sides.
+    Root,
+}
+
+/// The agent's own record of a session.
+pub(crate) enum Record<'a> {
+    /// Claude Code's sessions, by id, in the folder they ran in.
+    Claude { sessions: &'a BTreeSet<String> },
+    /// Codex's thread.
+    Codex { thread: &'a str },
+}
+
+/// The home of `agent` where `account` (the run's account's folder) or else `environment` puts it: its variable, or
+/// its folder in HOME.
+pub(crate) fn agent_home(
+    agent: &AgentKind,
+    account: Option<&Path>,
+    environment: &std::collections::HashMap<OsString, OsString>,
+) -> Option<PathBuf> {
+    if let Some(folder) = account {
+        return Some(folder.to_path_buf());
+    }
+    let (variable, folder) = match agent {
+        AgentKind::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),
+        AgentKind::Codex => ("CODEX_HOME", ".codex"),
+        _ => return None,
+    };
+    environment
+        .get(OsStr::new(variable))
+        .map(PathBuf::from)
+        .or_else(|| environment.get(OsStr::new("HOME")).map(|home| Path::new(home).join(folder)))
+}
+
+/// Read the files of `record` from the agent's home `home`.
+pub(crate) fn read_record(home: &Path, record: &Record<'_>) -> Result<Vec<File>> {
+    let mut files = Vec::new();
+    match record {
+        Record::Claude { sessions } => {
+            let projects = home.join("projects");
+            let mut project_folders = BTreeSet::new();
+            for id in *sessions {
+                for project in children(&projects)? {
+                    if projects.join(&project).join(format!("{id}.jsonl")).is_file() {
+                        project_folders.insert(project);
+                    }
+                }
+            }
+            for project in &project_folders {
+                let folder = Path::new("projects").join(project);
+                for id in *sessions {
+                    read_tree(home, &folder.join(format!("{id}.jsonl")), &mut files)?;
+                    read_tree(home, &folder.join(id), &mut files)?;
+                }
+                read_tree(home, &folder.join("memory"), &mut files)?;
+            }
+            for id in *sessions {
+                read_tree(home, &Path::new("file-history").join(id), &mut files)?;
+                read_tree(home, &Path::new("tasks").join(id), &mut files)?;
+                for todo in children(&home.join("todos"))? {
+                    if todo.to_string_lossy().starts_with(&format!("{id}-")) {
+                        read_tree(home, &Path::new("todos").join(todo), &mut files)?;
+                    }
+                }
+            }
+            ensure!(
+                !project_folders.is_empty(),
+                "Claude Code's record of this session was not found in {}",
+                home.display()
+            );
+        }
+        Record::Codex { thread } => {
+            let suffix = format!("-{thread}.jsonl");
+            let mut rollouts = 0;
+            for relative in tree(home, Path::new("sessions"))? {
+                let name = relative.file_name().unwrap_or_default().to_string_lossy();
+                if name.starts_with("rollout-") && name.ends_with(&suffix) {
+                    read_tree(home, &relative, &mut files)?;
+                    rollouts += 1;
+                }
+            }
+            ensure!(
+                rollouts > 0,
+                "Codex's record of this thread was not found in {}",
+                home.display()
+            );
+            if home.join(GOALS).is_file() {
+                files.push(goal_of(&home.join(GOALS), thread)?);
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// The session `uid`'s attached files, under the state root `root`.
+pub(crate) fn read_uploads(root: &Path, uid: &str) -> Result<Vec<File>> {
+    let mut files = Vec::new();
+    read_under(root, Base::Root, &Path::new("uploads").join(uid), &mut files)?;
+    Ok(files)
+}
+
+/// Write `files` under the agent's home `home` and the state root `root`, each as carried: a file replaced whole, by
+/// rename; the goal store's thread written into the one there.
+pub(crate) fn write_files(home: Option<&Path>, root: &Path, files: &[File], thread: Option<&str>) -> Result<()> {
+    for file in files {
+        let base = match file.base {
+            Base::Agent => home.context("this agent keeps no record here")?,
+            Base::Root => root,
+        };
+        let relative = Path::new(&file.path);
+        ensure!(
+            relative.components().all(|c| matches!(c, Component::Normal(_))),
+            "a carried file's path leaves its folder: {}",
+            file.path
+        );
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&file.data)
+            .context("a carried file is not base64")?;
+        let target = base.join(relative);
+        if let Some(parent) = target.parent() {
+            make_private_dirs(base, parent)?;
+        }
+        if file.base == Base::Agent && file.path == GOALS && target.exists() {
+            let thread = thread.context("a goal store for no thread")?;
+            merge_goal(&target, &bytes, thread)?;
+            continue;
+        }
+        let temp = target.with_file_name(format!(
+            ".{}.move",
+            target.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        std::fs::write(&temp, &bytes)?;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(file.mode & 0o777))?;
+        std::fs::rename(&temp, &target)?;
+    }
+    Ok(())
+}
+
+fn make_private_dirs(base: &Path, dir: &Path) -> Result<()> {
+    let mut at = base.to_path_buf();
+    protocol::fsperm::private_dir(&at)?;
+    for part in dir.strip_prefix(base)?.components() {
+        at.push(part);
+        protocol::fsperm::private_dir(&at)?;
+    }
+    Ok(())
+}
+
+/// The names in `dir`, none when it is not there.
+fn children(dir: &Path) -> Result<Vec<OsString>> {
+    match std::fs::read_dir(dir) {
+        Ok(entries) => Ok(entries
+            .map(|entry| entry.map(|e| e.file_name()))
+            .collect::<std::io::Result<_>>()?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Every file under `relative` in `base`, relative to `base`: `relative` itself when it is a file. Symbolic links are
+/// not followed and not carried.
+fn tree(base: &Path, relative: &Path) -> Result<Vec<PathBuf>> {
+    let meta = match std::fs::symlink_metadata(base.join(relative)) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    if meta.is_file() {
+        return Ok(vec![relative.to_path_buf()]);
+    }
+    if !meta.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    let mut names = children(&base.join(relative))?;
+    names.sort();
+    for name in names {
+        out.extend(tree(base, &relative.join(name))?);
+    }
+    Ok(out)
+}
+
+fn read_tree(base: &Path, relative: &Path, files: &mut Vec<File>) -> Result<()> {
+    read_under(base, Base::Agent, relative, files)
+}
+
+fn read_under(base: &Path, which: Base, relative: &Path, files: &mut Vec<File>) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    for path in tree(base, relative)? {
+        let full = base.join(&path);
+        let data = std::fs::read(&full).with_context(|| format!("reading {}", full.display()))?;
+        files.push(File {
+            base: which,
+            path: path.to_string_lossy().into_owned(),
+            mode: std::fs::metadata(&full)?.permissions().mode() & 0o777,
+            data: base64::engine::general_purpose::STANDARD.encode(data),
+        });
+    }
+    Ok(())
+}
+
+/// The goal store at `store` holding the thread `thread`'s rows alone: read through SQLite, so what its write-ahead
+/// log holds is in it, into a copy whose other threads' rows are removed.
+fn goal_of(store: &Path, thread: &str) -> Result<File> {
+    let dir = tempfile_dir()?;
+    let copy = dir.join(GOALS);
+    let result = (|| {
+        let source = rusqlite::Connection::open_with_flags(
+            store,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        source.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
+        drop(source);
+        let conn = rusqlite::Connection::open(&copy)?;
+        for table in thread_tables(&conn, "main")? {
+            conn.execute(
+                &format!("DELETE FROM \"{table}\" WHERE {THREAD_COLUMN} IS NOT ?1"),
+                [thread],
+            )?;
+        }
+        conn.execute_batch("VACUUM")?;
+        drop(conn);
+        Ok::<_, anyhow::Error>(File {
+            base: Base::Agent,
+            path: GOALS.to_string(),
+            mode: 0o600,
+            data: base64::engine::general_purpose::STANDARD.encode(std::fs::read(&copy)?),
+        })
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+/// Write the thread `thread`'s rows of the goal store `bytes` into the one at `store`, replacing that thread's rows
+/// there and no other's.
+fn merge_goal(store: &Path, bytes: &[u8], thread: &str) -> Result<()> {
+    let dir = tempfile_dir()?;
+    let carried = dir.join(GOALS);
+    let result = (|| {
+        std::fs::write(&carried, bytes)?;
+        let mut conn = rusqlite::Connection::open(store)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.execute("ATTACH DATABASE ?1 AS carried", [carried.to_string_lossy()])?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for table in thread_tables(&tx, "carried")? {
+            let here = columns(&tx, "main", &table)?;
+            if here.is_empty() {
+                continue;
+            }
+            let shared: Vec<String> = columns(&tx, "carried", &table)?
+                .into_iter()
+                .filter(|c| here.contains(c))
+                .map(|c| format!("\"{c}\""))
+                .collect();
+            let list = shared.join(", ");
+            tx.execute(
+                &format!("DELETE FROM main.\"{table}\" WHERE {THREAD_COLUMN} = ?1"),
+                [thread],
+            )?;
+            tx.execute(
+                &format!(
+                    "INSERT INTO main.\"{table}\"({list}) SELECT {list} FROM carried.\"{table}\"
+                      WHERE {THREAD_COLUMN} = ?1"
+                ),
+                [thread],
+            )?;
+        }
+        tx.commit()?;
+        conn.execute("DETACH DATABASE carried", [])?;
+        Ok::<_, anyhow::Error>(())
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+/// The tables of `schema` that key rows by thread.
+fn thread_tables(conn: &rusqlite::Connection, schema: &str) -> Result<Vec<String>> {
+    let tables: Vec<String> = conn
+        .prepare(&format!(
+            "SELECT name FROM {schema}.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+        ))?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::new();
+    for table in tables {
+        if columns(conn, schema, &table)?.iter().any(|c| c == THREAD_COLUMN) {
+            out.push(table);
+        }
+    }
+    Ok(out)
+}
+
+fn columns(conn: &rusqlite::Connection, schema: &str, table: &str) -> Result<Vec<String>> {
+    let names: Vec<String> = conn
+        .prepare(&format!("PRAGMA {schema}.table_info(\"{table}\")"))?
+        .query_map([], |row| row.get(1))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(names)
+}
+
+/// A new private folder of its own under the system's temporary folder.
+fn tempfile_dir() -> Result<PathBuf> {
+    let dir = std::env::temp_dir().join(format!("cc-move-{}", protocol::uid::new()?));
+    std::fs::create_dir(&dir)?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    Ok(dir)
+}
+
+/// The session ids a Claude Code session has had, from its row's and its events', in order.
+pub(crate) fn claude_sessions(current: Option<&str>, named: Vec<String>) -> Result<BTreeSet<String>> {
+    let mut out: BTreeSet<String> = named.into_iter().collect();
+    if let Some(id) = current {
+        out.insert(id.to_string());
+    }
+    for id in &out {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            bail!("a Claude Code session id that is not one: {id}");
+        }
+    }
+    Ok(out)
+}

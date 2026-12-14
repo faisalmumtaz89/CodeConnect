@@ -690,6 +690,7 @@ impl Run {
             active_cuts: Vec::new(),
             rewind_epoch: 0,
             rewind: Default::default(),
+            place: None,
         }
     }
 

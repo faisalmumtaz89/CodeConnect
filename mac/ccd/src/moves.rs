@@ -1,0 +1,1126 @@
+//! Moving a session between its home and a sandbox, and beginning one in a sandbox (minor 94).
+//!
+//! **Home runs every move.** A device claims it at the session's home before it makes or wakes the sandbox
+//! ([`claim`]): from then the session takes no message and a second move is refused, "already moving". The device
+//! then hands home the sandbox's address, the provider's headers and its secret ([`run`]), which home keeps in memory
+//! for the move, and home's daemon reaches the sandbox's as one of its devices ([`crate::sandbox_link`]). Each move
+//! holds the session's move gate while it runs.
+//!
+//! **Out.** Home waits for the session's turn to end, stops its agent and its shell, and freezes at its log's last
+//! event. It sends the session's package (its row, its rewinds, its events, its agent's own record and its attached
+//! files), which the sandbox holds staged, writing nothing ([`stage`]). Once the sandbox has the whole package,
+//! checked, home's record names the sandbox, one write refused when home's log went on past the point it froze at
+//! ([`crate::store_move::Store::flip_out`]); the sandbox then takes the session over under that record's epoch
+//! ([`activate`]), its agent starting again, in Bypass or Full Access, on the next message. A session that begins in
+//! a sandbox is recorded at home first, with nothing in its log, and sends only its code; the device starts it there
+//! once it has moved.
+//!
+//! **Back.** The sandbox waits for its turn to end, stops its agent and its shell, stops writing, and packs what
+//! changed ([`freeze`]); home fetches it, checks that its own agent can start the session (installed, signed in),
+//! puts the agent's record and the attached files in place, and adds the sandbox's events with their numbers in the
+//! same write that names home again ([`crate::store_move::Store::flip_home`]); the sandbox's copy is then released
+//! ([`release`]), and the device deletes the sandbox. The agent starts again at home, on home's own sign-in, in the
+//! mode the session had before it left.
+//!
+//! **A step that fails leaves the session where it was**, in words. A move cut short (a lost answer, home's daemon
+//! restarted) is carried on by the device's next [`run`] with the same move id, from what each side holds: home asks
+//! the sandbox where it stands ([`get`]) and never assumes.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use base64::Engine;
+use protocol::agent::AgentKind;
+use protocol::event::Lifecycle;
+use protocol::ws::{ClientMessage, MoveDirection, MoveStage, SandboxStart, ServerMessage};
+use tokio::sync::{mpsc::UnboundedSender, Mutex};
+
+use crate::agent_record::{self, Record};
+use crate::sandbox_link::{Link, Target};
+use crate::state::Daemon;
+use crate::store_move::{Claim, Flip, Package, Place, HOME};
+
+/// The most bytes of a package one part carries before base64, so a part's message stays under what a daemon takes
+/// in one ([`protocol::ws::MAX_CLIENT_MESSAGE_BYTES`]).
+const PART_BYTES: usize = 512 * 1024;
+/// How long a sandbox has to answer one message of a move.
+const ASK_WAIT: Duration = Duration::from_secs(120);
+/// How often a move looks again at a turn it waits for, and home at a sandbox that is freezing.
+const POLL: Duration = Duration::from_millis(500);
+/// How long a stopped agent has to end before the move gives up.
+const STOP_WAIT: Duration = Duration::from_secs(30);
+
+/// The moves this daemon is running or taking part in, in memory.
+#[derive(Default)]
+pub(crate) struct Moves {
+    /// Home: each running move, by id, with the stage it is at and the way to stop it.
+    running: Mutex<HashMap<String, (MoveStage, tokio::task::AbortHandle)>>,
+    /// Home: the sandbox each move reaches, by id, as a device handed it.
+    targets: Mutex<HashMap<String, Arc<Target>>>,
+    /// A sandbox: the package each move is sending it, by id.
+    staging: Mutex<HashMap<String, Staging>>,
+    /// A sandbox: each move home's frozen package, by id; `None` while it is being made.
+    frozen: Mutex<HashMap<String, Option<Arc<Vec<u8>>>>>,
+}
+
+/// A package arriving in parts.
+struct Staging {
+    session_uid: String,
+    digest: String,
+    parts: Vec<Option<Vec<u8>>>,
+}
+
+/// How a move ended short of its end.
+enum Stop {
+    /// The session stays where it was and the move is over, in words.
+    Failed(String),
+    /// The move holds, and the device's next `run_move` carries it on, in words.
+    Again(String),
+}
+
+impl From<anyhow::Error> for Stop {
+    fn from(err: anyhow::Error) -> Stop {
+        Stop::Again(format!("{err:#}"))
+    }
+}
+
+fn state(move_id: &str, stage: MoveStage, uid: Option<&str>) -> ServerMessage {
+    let mut message = ServerMessage::move_state(move_id, stage);
+    if let ServerMessage::MoveState { session_uid, .. } = &mut message {
+        *session_uid = uid.map(str::to_string);
+    }
+    message
+}
+
+fn with_reason(mut message: ServerMessage, why: &str) -> ServerMessage {
+    if let ServerMessage::MoveState { reason, .. } = &mut message {
+        *reason = Some(why.to_string());
+    }
+    message
+}
+
+fn refused(move_id: &str, why: &str) -> ServerMessage {
+    ServerMessage::move_failed(move_id, why)
+}
+
+/// The moving messages a connection sends, answered: what is said at once, and what a running move says later on
+/// `replies`. `None` for a message that is not about a move.
+pub(crate) async fn handle(
+    daemon: &Arc<Daemon>,
+    message: &ClientMessage,
+    replies: &UnboundedSender<ServerMessage>,
+) -> Option<ServerMessage> {
+    Some(match message {
+        ClientMessage::ClaimMove {
+            move_id,
+            direction,
+            session_id,
+            start,
+            place,
+        } => claim(daemon, move_id, *direction, session_id.as_deref(), start.as_ref(), place).await,
+        ClientMessage::RunMove {
+            move_id,
+            address,
+            headers,
+            secret,
+        } => run(daemon, move_id, address, headers, secret, replies).await,
+        ClientMessage::GetMove { move_id } => get(daemon, move_id).await,
+        ClientMessage::CancelMove { move_id } => cancel(daemon, move_id).await,
+        ClientMessage::StageMove {
+            move_id,
+            session_uid,
+            part,
+            parts,
+            digest,
+            data,
+        } => stage(daemon, move_id, session_uid, *part, *parts, digest, data).await,
+        ClientMessage::ActivateMove { move_id, epoch } => activate(daemon, move_id, *epoch).await,
+        ClientMessage::FreezeMove { move_id } => freeze(daemon, move_id).await,
+        ClientMessage::FetchMove { move_id, part } => fetch(daemon, move_id, *part).await,
+        ClientMessage::ReleaseMove { move_id, epoch } => release(daemon, move_id, *epoch).await,
+        _ => return None,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Home
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Claim a move at the session's home ([`ClientMessage::ClaimMove`]).
+async fn claim(
+    daemon: &Arc<Daemon>,
+    move_id: &str,
+    direction: MoveDirection,
+    session_id: Option<&str>,
+    start: Option<&SandboxStart>,
+    place: &str,
+) -> ServerMessage {
+    if daemon.sandbox.get().is_some() {
+        return refused(move_id, "A move is claimed at the session's home.");
+    }
+    if move_id.is_empty()
+        || move_id.len() > 64
+        || !move_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return refused(move_id, "A move needs an id of its own: letters, digits, '-' and '_'.");
+    }
+    let row = match (direction, session_id, start) {
+        (MoveDirection::Out, None, Some(start)) => match begin(daemon, move_id, start, place).await {
+            Ok(row) => row,
+            Err(why) => return refused(move_id, &why),
+        },
+        (_, Some(reference), None) => match daemon.resolve_optional(reference).await {
+            Ok(Some(row)) => row,
+            Ok(None) => return refused(move_id, "There is no such session on this computer."),
+            Err(err) => return refused(move_id, &format!("This computer could not read its sessions: {err:#}")),
+        },
+        _ => return refused(move_id, "A move names its session, or a session to begin, not both."),
+    };
+    if !matches!(row.agent, AgentKind::Claude | AgentKind::Codex) {
+        return refused(move_id, &format!("Not with {} yet.", row.agent.display_name()));
+    }
+    let uid = row.session_uid.clone();
+    let claimed = daemon
+        .db
+        .run({
+            let (uid, move_id, place) = (uid.clone(), move_id.to_string(), place.to_string());
+            move |store| store.claim_move(&uid, &move_id, direction, &place)
+        })
+        .await;
+    match claimed {
+        Ok(Claim::Claimed) => {}
+        Ok(Claim::Busy) => return refused(move_id, "This session is already moving."),
+        Ok(Claim::Over) => return get(daemon, move_id).await,
+        Ok(Claim::Refused(why)) => return refused(move_id, &why),
+        Err(err) => return refused(move_id, &format!("The move could not be claimed: {err:#}")),
+    }
+    let mut message = state(move_id, MoveStage::Claimed, Some(&uid));
+    if let ServerMessage::MoveState { root, cwd, .. } = &mut message {
+        *root = Some(protocol::root_dir().to_string_lossy().into_owned());
+        *cwd = Some(row.cwd.clone());
+    }
+    message
+}
+
+/// Record the session `start` names, which begins in a sandbox under `move_id`: its row, ended and never run, and the
+/// move's claim, before anything is sent. Again for the same move, the session it recorded.
+async fn begin(
+    daemon: &Arc<Daemon>,
+    move_id: &str,
+    start: &SandboxStart,
+    place: &str,
+) -> Result<crate::store::SessionRow, String> {
+    if let Ok(Some((uid, _))) = daemon.store.place_of_move(move_id) {
+        return match daemon.db.get_session(uid).await {
+            Ok(Some(row)) => Ok(row),
+            _ => Err("This computer could not read the session it recorded.".into()),
+        };
+    }
+    if !Path::new(&start.cwd).is_absolute() || !Path::new(&start.cwd).is_dir() {
+        return Err(format!("There is no folder {} on this computer.", start.cwd));
+    }
+    let uid = protocol::uid::new().map_err(|err| err.to_string())?;
+    let now = protocol::time::now_rfc3339();
+    let row = crate::store::SessionRow {
+        session_uid: uid.clone(),
+        session_id: uid,
+        cwd: start.cwd.clone(),
+        claude_session_id: None,
+        transcript_path: None,
+        lifecycle: Lifecycle::Exited,
+        created_at: now.clone(),
+        updated_at: now,
+        agent: start.agent.clone(),
+        codex_thread_id: None,
+    };
+    // Home takes it in its agent's own default mode: the mode a new session starts in.
+    let kept = row.clone();
+    let (move_id, place) = (move_id.to_string(), place.to_string());
+    daemon
+        .db
+        .run(move |store| store.begin_in_sandbox(&kept, &move_id, &place, Some("{}")))
+        .await
+        .map_err(|err| format!("The session could not be recorded: {err:#}"))?;
+    Ok(row)
+}
+
+/// Run the claimed move `move_id` with the sandbox a device handed home ([`ClientMessage::RunMove`]): at once its
+/// stage, then each stage on `replies` as the move goes on.
+async fn run(
+    daemon: &Arc<Daemon>,
+    move_id: &str,
+    address: &str,
+    headers: &BTreeMap<String, String>,
+    secret: &str,
+    replies: &UnboundedSender<ServerMessage>,
+) -> ServerMessage {
+    if daemon.sandbox.get().is_some() {
+        return refused(move_id, "A move is run by the session's home.");
+    }
+    let Ok(Some((uid, place))) = daemon.store.place_of_move(move_id) else {
+        return refused(move_id, "There is no such move.");
+    };
+    let Some(direction) = place.direction.filter(|_| place.move_id.as_deref() == Some(move_id)) else {
+        return get(daemon, move_id).await;
+    };
+    let target = Arc::new(Target {
+        address: address.to_string(),
+        headers: headers.clone(),
+        secret: secret.to_string(),
+        token: Mutex::new(None),
+    });
+    daemon.moves.targets.lock().await.insert(move_id.to_string(), Arc::clone(&target));
+    let mut running = daemon.moves.running.lock().await;
+    if let Some((stage, _)) = running.get(move_id) {
+        return state(move_id, *stage, Some(&uid));
+    }
+    let task = {
+        let (daemon, move_id, uid, replies) =
+            (Arc::clone(daemon), move_id.to_string(), uid.clone(), replies.clone());
+        tokio::spawn(async move {
+            let tell = |stage: MoveStage| {
+                let daemon = Arc::clone(&daemon);
+                let (move_id, uid, replies) = (move_id.clone(), uid.clone(), replies.clone());
+                async move {
+                    if let Some(entry) = daemon.moves.running.lock().await.get_mut(&move_id) {
+                        entry.0 = stage;
+                    }
+                    let _ = replies.send(state(&move_id, stage, Some(&uid)));
+                }
+            };
+            let outcome = match direction {
+                MoveDirection::Out => go_out(&daemon, &uid, &move_id, &target, &tell).await,
+                MoveDirection::Home => come_home(&daemon, &uid, &move_id, &target, &tell).await,
+            };
+            daemon.moves.running.lock().await.remove(&move_id);
+            let said = match outcome {
+                Ok(stage) => {
+                    daemon.moves.targets.lock().await.remove(&move_id);
+                    state(&move_id, stage, Some(&uid))
+                }
+                Err(Stop::Failed(why)) => {
+                    daemon.moves.targets.lock().await.remove(&move_id);
+                    crate::log_warn!("{uid}: its move {move_id} failed: {why}");
+                    with_reason(state(&move_id, MoveStage::Failed, Some(&uid)), &why)
+                }
+                Err(Stop::Again(why)) => {
+                    crate::log_warn!("{uid}: its move {move_id} stopped short: {why}");
+                    with_reason(state(&move_id, MoveStage::Claimed, Some(&uid)), &why)
+                }
+            };
+            let _ = replies.send(said);
+        })
+    };
+    running.insert(move_id.to_string(), (MoveStage::Claimed, task.abort_handle()));
+    state(move_id, MoveStage::Claimed, Some(&uid))
+}
+
+/// The session `uid` goes to the sandbox `target` under `move_id`.
+async fn go_out<F, Fut>(
+    daemon: &Arc<Daemon>,
+    uid: &str,
+    move_id: &str,
+    target: &Target,
+    tell: &F,
+) -> Result<MoveStage, Stop>
+where
+    F: Fn(MoveStage) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let _gate = daemon.move_gate(uid).await.lock_owned().await;
+    let place = current(daemon, uid, move_id)?;
+    let mut link = None;
+    if place.here {
+        let begun = daemon.store.begun_for(uid, move_id)?;
+        let row = daemon.db.get_session(uid.to_string()).await?.context("the session is gone")?;
+        if !begun {
+            tell(MoveStage::Waiting).await;
+            until_quiet(daemon, uid).await;
+            stop_agent(daemon, uid).await?;
+        }
+        daemon.terminals.end(uid, protocol::ws::terminal_closed::MOVED);
+        let mode = mode_at_home(daemon, uid, &row.agent).await;
+        let (u, m) = (uid.to_string(), move_id.to_string());
+        daemon.db.run(move |store| store.freeze_out(&u, &m, mode.as_deref())).await?;
+        tell(MoveStage::Sending).await;
+        // The code first, at the same path there: its refusals, in words, end the move with nothing moved.
+        let folder = Path::new(&row.cwd);
+        let baseline = remote(target)
+            .send(move_id, folder, folder)
+            .await
+            .map_err(|err| Stop::Failed(format!("{err:#}")))?;
+        let (u, m, kept) = (uid.to_string(), move_id.to_string(), serde_json::to_string(&baseline).context("the baseline")?);
+        daemon.db.run(move |store| store.keep_baseline(&u, &m, &kept)).await?;
+        let pkg = if begun {
+            Package {
+                session_uid: uid.to_string(),
+                at: place.going_to.clone().unwrap_or_default(),
+                session: None,
+                rows: BTreeMap::new(),
+                after_seq: 0,
+                events: Vec::new(),
+                files: Vec::new(),
+            }
+        } else {
+            package_out(daemon, uid, move_id, &row).await?
+        };
+        let bytes = serde_json::to_vec(&pkg).context("the package")?;
+        let digest = protocol::hash::sha256_hex(&bytes);
+        let mut open = Link::open(target).await?;
+        let there = open
+            .ask(move_id, &ClientMessage::GetMove { move_id: move_id.into() }, ASK_WAIT)
+            .await?;
+        if !matches!(
+            there,
+            ServerMessage::MoveState { stage: MoveStage::Staged, digest: Some(ref held), .. } if *held == digest
+        ) {
+            send_package(&mut open, move_id, uid, &bytes, &digest).await?;
+        }
+        let (u, m) = (uid.to_string(), move_id.to_string());
+        match daemon.db.run(move |store| store.flip_out(&u, &m)).await? {
+            Flip::Done(_) => {}
+            Flip::Refused(why) => {
+                let _ = open
+                    .ask(move_id, &ClientMessage::CancelMove { move_id: move_id.into() }, ASK_WAIT)
+                    .await;
+                end(daemon, uid, move_id, "failed").await;
+                return Err(Stop::Failed(why));
+            }
+        }
+        link = Some(open);
+    }
+    let epoch = current(daemon, uid, move_id)?.epoch;
+    let mut link = match link {
+        Some(link) => link,
+        None => Link::open(target).await?,
+    };
+    match link
+        .ask(move_id, &ClientMessage::ActivateMove { move_id: move_id.into(), epoch }, ASK_WAIT)
+        .await?
+    {
+        ServerMessage::MoveState { stage: MoveStage::Active, .. } => {}
+        other => return Err(Stop::Again(format!("the sandbox did not take the session over: {other:?}"))),
+    }
+    end(daemon, uid, move_id, "moved").await;
+    Ok(MoveStage::Moved)
+}
+
+/// The session `uid` comes home from the sandbox `target` under `move_id`.
+async fn come_home<F, Fut>(
+    daemon: &Arc<Daemon>,
+    uid: &str,
+    move_id: &str,
+    target: &Target,
+    tell: &F,
+) -> Result<MoveStage, Stop>
+where
+    F: Fn(MoveStage) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let _gate = daemon.move_gate(uid).await.lock_owned().await;
+    let place = current(daemon, uid, move_id)?;
+    let mut link = Link::open(target).await?;
+    if !place.here {
+        tell(MoveStage::Waiting).await;
+        let (parts, digest) = loop {
+            match link
+                .ask(move_id, &ClientMessage::FreezeMove { move_id: move_id.into() }, ASK_WAIT)
+                .await?
+            {
+                ServerMessage::MoveState { stage: MoveStage::Frozen, parts: Some(parts), digest: Some(digest), .. } => {
+                    break (parts, digest)
+                }
+                ServerMessage::MoveState { stage: MoveStage::Waiting, .. } => tokio::time::sleep(POLL).await,
+                ServerMessage::MoveState { reason, .. } => {
+                    return Err(Stop::Again(reason.unwrap_or_else(|| "the sandbox did not stop".into())))
+                }
+                _ => return Err(Stop::Again("the sandbox answered something else".into())),
+            }
+        };
+        tell(MoveStage::Fetching).await;
+        let mut bytes = Vec::new();
+        for part in 0..parts {
+            match link
+                .ask(move_id, &ClientMessage::FetchMove { move_id: move_id.into(), part }, ASK_WAIT)
+                .await?
+            {
+                ServerMessage::MovePart { data, .. } => bytes.extend(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(data)
+                        .context("a part that is not base64")?,
+                ),
+                _ => return Err(Stop::Again("the sandbox did not send a part".into())),
+            }
+        }
+        if protocol::hash::sha256_hex(&bytes) != digest {
+            return Err(Stop::Again("the package home fetched is not the one the sandbox packed".into()));
+        }
+        let pkg: Package = serde_json::from_slice(&bytes).context("the package")?;
+        let row = daemon.db.get_session(uid.to_string()).await?.context("the session has no record at home")?;
+        if let Err(why) = can_start(daemon, uid, &row.agent).await {
+            let _ = link
+                .ask(move_id, &ClientMessage::CancelMove { move_id: move_id.into() }, ASK_WAIT)
+                .await;
+            end(daemon, uid, move_id, "failed").await;
+            return Err(Stop::Failed(format!("{why} It stays in the sandbox.")));
+        }
+        let baseline: crate::transfer::Baseline = serde_json::from_str(
+            place.baseline.as_deref().context("home kept no record of the code it sent")?,
+        )
+        .context("the baseline")?;
+        let landing = remote(target)
+            .receive(move_id, &baseline)
+            .await
+            .map_err(|err| Stop::Again(format!("{err:#}")))?;
+        let mut pkg = pkg;
+        if let Some(session) = pkg.session.as_mut() {
+            session.insert("cwd".into(), landing.path.to_string_lossy().into_owned().into());
+        }
+        let thread = pkg.session.as_ref().and_then(|s| s.get("codex_thread_id")?.as_str().map(str::to_string));
+        let home = agent_home(daemon, uid, &row.agent)?;
+        let files = pkg.files.clone();
+        tokio::task::spawn_blocking(move || {
+            agent_record::write_files(home.as_deref(), &protocol::root_dir(), &files, thread.as_deref())
+        })
+        .await
+        .context("putting the agent's record in place")??;
+        let m = move_id.to_string();
+        match daemon.db.run(move |store| store.flip_home(&m, &pkg)).await? {
+            Flip::Done(_) => {}
+            Flip::Refused(why) => {
+                let _ = link
+                    .ask(move_id, &ClientMessage::CancelMove { move_id: move_id.into() }, ASK_WAIT)
+                    .await;
+                end(daemon, uid, move_id, "failed").await;
+                return Err(Stop::Failed(why));
+            }
+        }
+    }
+    let epoch = current(daemon, uid, move_id)?.epoch;
+    match link
+        .ask(move_id, &ClientMessage::ReleaseMove { move_id: move_id.into(), epoch }, ASK_WAIT)
+        .await?
+    {
+        ServerMessage::MoveState { stage: MoveStage::Released, .. } => {}
+        other => return Err(Stop::Again(format!("the sandbox did not give the session up: {other:?}"))),
+    }
+    end(daemon, uid, move_id, "home").await;
+    Ok(MoveStage::Home)
+}
+
+/// The session's place, while `move_id` holds it.
+fn current(daemon: &Daemon, uid: &str, move_id: &str) -> Result<Place, Stop> {
+    match daemon.store.place(uid)? {
+        Some(place) if place.move_id.as_deref() == Some(move_id) => Ok(place),
+        _ => Err(Stop::Failed("This move is over.".into())),
+    }
+}
+
+/// The sandbox `target`, for its code.
+fn remote(target: &Target) -> crate::transfer::Remote {
+    crate::transfer::Remote {
+        address: target.address.clone(),
+        headers: target.headers.clone(),
+        secret: target.secret.clone(),
+    }
+}
+
+/// The move `move_id` of `uid` is over at `stage`, the session where it now is.
+async fn end(daemon: &Daemon, uid: &str, move_id: &str, stage: &'static str) {
+    let (u, m) = (uid.to_string(), move_id.to_string());
+    if let Err(err) = daemon.db.run(move |store| store.end_move(&u, &m, stage)).await {
+        crate::log_error!("{uid}: could not keep that its move {move_id} ended: {err:#}");
+    }
+}
+
+/// Send `bytes`, the package of `uid` with `digest`, in parts; the sandbox holds it whole and checked.
+async fn send_package(link: &mut Link, move_id: &str, uid: &str, bytes: &[u8], digest: &str) -> Result<()> {
+    let chunks: Vec<&[u8]> = if bytes.is_empty() { vec![&[][..]] } else { bytes.chunks(PART_BYTES).collect() };
+    let parts = chunks.len() as u32;
+    for (part, chunk) in chunks.into_iter().enumerate() {
+        let reply = link
+            .ask(
+                move_id,
+                &ClientMessage::StageMove {
+                    move_id: move_id.into(),
+                    session_uid: uid.into(),
+                    part: part as u32,
+                    parts,
+                    digest: digest.into(),
+                    data: base64::engine::general_purpose::STANDARD.encode(chunk),
+                },
+                ASK_WAIT,
+            )
+            .await?;
+        match reply {
+            ServerMessage::MoveState { stage: MoveStage::Staging | MoveStage::Staged, .. } => {}
+            ServerMessage::MoveState { reason, .. } => {
+                bail!("the sandbox did not keep the package: {}", reason.unwrap_or_default())
+            }
+            _ => bail!("the sandbox answered a part with something else"),
+        }
+    }
+    match link.ask(move_id, &ClientMessage::GetMove { move_id: move_id.into() }, ASK_WAIT).await? {
+        ServerMessage::MoveState { stage: MoveStage::Staged, digest: Some(held), .. } if held == digest => Ok(()),
+        other => bail!("the sandbox does not hold the whole package: {other:?}"),
+    }
+}
+
+/// The package of `row` going out under `move_id`: home's rows and events to the point it froze at, its agent's own
+/// record and its attached files.
+async fn package_out(
+    daemon: &Arc<Daemon>,
+    uid: &str,
+    move_id: &str,
+    row: &crate::store::SessionRow,
+) -> Result<Package> {
+    let (u, m) = (uid.to_string(), move_id.to_string());
+    let mut pkg = daemon.db.run(move |store| store.package_out(&u, &m)).await?;
+    let home = agent_home(daemon, uid, &row.agent)?.context("this agent keeps no record here")?;
+    let sessions = claude_sessions(daemon, uid, row).await?;
+    let (agent, thread) = (row.agent.clone(), row.codex_thread_id.clone());
+    let uid = uid.to_string();
+    pkg.files = tokio::task::spawn_blocking(move || {
+        let record = match agent {
+            AgentKind::Codex => Record::Codex { thread: thread.as_deref().context("Codex named no thread for this session")? },
+            _ => Record::Claude { sessions: &sessions },
+        };
+        let mut files = agent_record::read_record(&home, &record)?;
+        files.extend(agent_record::read_uploads(&protocol::root_dir(), &uid)?);
+        Ok::<_, anyhow::Error>(files)
+    })
+    .await
+    .context("reading the agent's record")??;
+    Ok(pkg)
+}
+
+/// The Claude Code session ids `row` has had: its own and every one its events name.
+async fn claude_sessions(
+    daemon: &Daemon,
+    uid: &str,
+    row: &crate::store::SessionRow,
+) -> Result<std::collections::BTreeSet<String>> {
+    if row.agent != AgentKind::Claude {
+        return Ok(Default::default());
+    }
+    let u = uid.to_string();
+    let named = daemon.db.run(move |store| store.claude_session_ids(&u)).await?;
+    agent_record::claude_sessions(row.claude_session_id.as_deref(), named)
+}
+
+/// The home of the session `uid`'s agent here: its account's folder, or the agent's own home.
+fn agent_home(daemon: &Daemon, uid: &str, agent: &AgentKind) -> Result<Option<PathBuf>> {
+    let account = if daemon.sandbox.get().is_some() {
+        None
+    } else {
+        crate::accounts::AccountEnv::for_session(&daemon.store, &protocol::root_dir(), agent, uid)?
+    };
+    Ok(agent_record::agent_home(
+        agent,
+        account.as_ref().map(|a| a.folder()),
+        &crate::start_session::phone_environment(),
+    ))
+}
+
+/// Whether home's own agent can start the session `uid` (installed, signed in), or why not.
+async fn can_start(daemon: &Daemon, uid: &str, agent: &AgentKind) -> Result<(), String> {
+    let environment = crate::start_session::phone_environment();
+    let account = crate::accounts::AccountEnv::for_session(&daemon.store, &protocol::root_dir(), agent, uid)
+        .map_err(|err| format!("Its account's folder could not be read: {err}."))?;
+    let configured = daemon.config.agent_bin(agent);
+    match agent {
+        AgentKind::Claude => crate::start_session::claude_preflight(&environment, account.as_ref(), configured)
+            .await
+            .map(|_| ())
+            .map_err(|refusal| match refusal {
+                protocol::ws::StartSessionResult::Failed { detail, .. } => detail,
+                _ => "Claude Code cannot start here.".into(),
+            }),
+        AgentKind::Codex => {
+            let ready = crate::start_session::codex_probe(&environment, configured)
+                .await
+                .map_err(|(_, detail)| detail)?;
+            if crate::start_session::codex_signed_in(&environment, account.as_ref(), &ready.path).await {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Codex on {} isn’t signed in.",
+                    crate::start_session::this_computer()
+                ))
+            }
+        }
+        other => Err(format!("Not with {} yet.", other.display_name())),
+    }
+}
+
+/// Where the move `move_id` stands ([`ClientMessage::GetMove`]), at home or in a sandbox.
+async fn get(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage {
+    if daemon.sandbox.get().is_some() {
+        return sandbox_stage(daemon, move_id).await;
+    }
+    if let Some((stage, _)) = daemon.moves.running.lock().await.get(move_id) {
+        return state(move_id, *stage, None);
+    }
+    match daemon.store.place_of_move(move_id) {
+        Ok(Some((uid, place))) if place.move_id.as_deref() == Some(move_id) => {
+            state(move_id, MoveStage::Claimed, Some(&uid))
+        }
+        Ok(Some((uid, place))) => {
+            let stage = match place.last_stage.as_deref() {
+                Some("moved") => MoveStage::Moved,
+                Some("home") => MoveStage::Home,
+                Some("cancelled") => MoveStage::Cancelled,
+                _ => MoveStage::Failed,
+            };
+            state(move_id, stage, Some(&uid))
+        }
+        _ => state(move_id, MoveStage::Unknown, None),
+    }
+}
+
+/// Give up the move `move_id` ([`ClientMessage::CancelMove`]): at home before its write, the session where it was; in a
+/// sandbox, what it staged, or its freeze.
+async fn cancel(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage {
+    if let Some(sandbox) = daemon.sandbox.get() {
+        daemon.moves.staging.lock().await.remove(move_id);
+        daemon.moves.frozen.lock().await.remove(move_id);
+        let (uid, m) = (sandbox.session_uid.clone(), move_id.to_string());
+        let _ = daemon.db.run(move |store| store.unfreeze(&uid, &m)).await;
+        return sandbox_stage(daemon, move_id).await;
+    }
+    let Ok(Some((uid, _))) = daemon.store.place_of_move(move_id) else {
+        return state(move_id, MoveStage::Unknown, None);
+    };
+    if let Some((_, task)) = daemon.moves.running.lock().await.remove(move_id) {
+        task.abort();
+    }
+    let _gate = daemon.move_gate(&uid).await.lock_owned().await;
+    let place = match daemon.store.place(&uid) {
+        Ok(Some(place)) if place.move_id.as_deref() == Some(move_id) => place,
+        _ => return get(daemon, move_id).await,
+    };
+    let flipped = match place.direction {
+        Some(MoveDirection::Out) => !place.here,
+        _ => place.here,
+    };
+    if flipped {
+        return with_reason(
+            state(move_id, MoveStage::Claimed, Some(&uid)),
+            "Too late to cancel: the session has changed place; the move finishes when it is run again.",
+        );
+    }
+    if place.direction == Some(MoveDirection::Home) {
+        if let Some(target) = daemon.moves.targets.lock().await.get(move_id).cloned() {
+            if let Ok(mut link) = Link::open(&target).await {
+                let _ = link
+                    .ask(move_id, &ClientMessage::CancelMove { move_id: move_id.into() }, ASK_WAIT)
+                    .await;
+            }
+        }
+    }
+    daemon.moves.targets.lock().await.remove(move_id);
+    end(daemon, &uid, move_id, "cancelled").await;
+    if daemon.store.begun_for(&uid, move_id).unwrap_or(false) {
+        if let Err(err) = daemon.db.run({
+            let uid = uid.clone();
+            move |store| store.delete_exited_session(&uid)
+        })
+        .await
+        {
+            crate::log_error!("{uid}: could not remove the session that never began: {err:#}");
+        }
+    }
+    state(move_id, MoveStage::Cancelled, Some(&uid))
+}
+
+/// Until the session `uid`'s turn has ended and no card of it is open.
+async fn until_quiet(daemon: &Arc<Daemon>, uid: &str) {
+    loop {
+        let running = match daemon.codex_commands(uid).await {
+            Some(commands) => {
+                let (reply, told) = tokio::sync::oneshot::channel();
+                commands
+                    .send(crate::codex_host::LinkCommand::TurnRunning(reply))
+                    .is_ok()
+                    && told.await.unwrap_or(true)
+            }
+            None => daemon.db.turn_running(uid.to_string()).await.unwrap_or(true),
+        };
+        if !running && !daemon.replaying(uid).await && !daemon.has_pending_card(uid).await {
+            return;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// End the session `uid`'s agent, when it runs: its end is filed as any process's end, which its next message starts
+/// again, wherever it is then.
+async fn stop_agent(daemon: &Arc<Daemon>, uid: &str) -> Result<()> {
+    if !daemon.stop_through_link(uid).await {
+        return Ok(());
+    }
+    let deadline = tokio::time::Instant::now() + STOP_WAIT;
+    if crate::switch::ended_for_move(daemon, uid, deadline).await {
+        Ok(())
+    } else {
+        bail!("the session's agent did not end")
+    }
+}
+
+/// The mode the session `uid` goes back to at home, as a move out finds it: Claude Code's mode, or Codex's approval
+/// policy and sandbox, as JSON; `None` when none was filed.
+async fn mode_at_home(daemon: &Daemon, uid: &str, agent: &AgentKind) -> Option<String> {
+    match agent {
+        AgentKind::Codex => {
+            let kept = daemon.db.newest_codex_settings(uid.to_string()).await.ok().flatten()?;
+            Some(
+                serde_json::json!({
+                    "approval_policy": kept["approval_policy"],
+                    "sandbox": kept["sandbox"],
+                })
+                .to_string(),
+            )
+        }
+        _ => {
+            let facts = daemon.db.session_facts(uid.to_string()).await.ok()?;
+            Some(serde_json::json!({"mode": facts.permission_mode?.value}).to_string())
+        }
+    }
+}
+
+/// The permission mode a Claude Code run of the session `uid` starts again in, where its place decides it: in a
+/// sandbox, Bypass, which asks nothing; at home, back from one, the mode it had before it left, until a mode is
+/// filed after its return. `None` when its place decides nothing.
+pub(crate) fn claude_mode(daemon: &Daemon, uid: &str, newest: Option<&protocol::event::Fact>) -> Option<Option<String>> {
+    if daemon.sandbox.get().is_some() {
+        return Some(Some(SANDBOX_CLAUDE_MODE.to_string()));
+    }
+    let place = daemon.store.place(uid).ok().flatten()?;
+    let home: serde_json::Value = serde_json::from_str(place.home_mode.as_deref()?).ok()?;
+    if !place.here || place.epoch == 0 || newest.is_some_and(|fact| fact.seq > place.arrived_seq) {
+        return None;
+    }
+    Some(home["mode"].as_str().map(str::to_string))
+}
+
+/// What a Codex run of the session `uid` resumes with, where its place decides it ([`claude_mode`]'s rule): its
+/// approval policy and sandbox set on `params`, `thread/resume`'s.
+pub(crate) async fn codex_mode(daemon: &Daemon, uid: &str, params: &mut serde_json::Value) {
+    if daemon.sandbox.get().is_some() {
+        params["approvalPolicy"] = "never".into();
+        params["sandbox"] = "danger-full-access".into();
+        return;
+    }
+    let Ok(Some(place)) = daemon.store.place(uid) else { return };
+    let Some(home) = place
+        .home_mode
+        .as_deref()
+        .and_then(|kept| serde_json::from_str::<serde_json::Value>(kept).ok())
+    else {
+        return;
+    };
+    if !place.here || place.epoch == 0 {
+        return;
+    }
+    let (u, at) = (uid.to_string(), place.arrived_seq);
+    let newer = daemon
+        .db
+        .run(move |store| store.settings_filed_after(&u, at))
+        .await
+        .unwrap_or(true);
+    if newer {
+        return;
+    }
+    let sandbox = match home["sandbox"].as_str() {
+        Some("workspaceWrite") => "workspace-write",
+        Some("readOnly") => "read-only",
+        Some("dangerFullAccess") => "danger-full-access",
+        _ => "workspace-write",
+    };
+    params["approvalPolicy"] = home["approval_policy"].as_str().unwrap_or("on-request").into();
+    params["sandbox"] = sandbox.into();
+}
+
+/// The mode a run in a sandbox starts in, by its agent: one that asks nothing.
+pub(crate) fn sandbox_mode(agent: &AgentKind) -> &'static str {
+    match agent {
+        AgentKind::Codex => "full-access",
+        _ => SANDBOX_CLAUDE_MODE,
+    }
+}
+
+const SANDBOX_CLAUDE_MODE: &str = "bypassPermissions";
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A sandbox
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// The session this sandbox serves, when this daemon is one.
+fn served(daemon: &Daemon) -> Option<String> {
+    daemon.sandbox.get().map(|sandbox| sandbox.session_uid.clone())
+}
+
+/// Where the move `move_id` stands in this sandbox.
+async fn sandbox_stage(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage {
+    let Some(uid) = served(daemon) else {
+        return state(move_id, MoveStage::Unknown, None);
+    };
+    if let Some(staging) = daemon.moves.staging.lock().await.get(move_id) {
+        let whole = staging.parts.iter().all(Option::is_some);
+        let mut message = state(
+            move_id,
+            if whole { MoveStage::Staged } else { MoveStage::Staging },
+            Some(&uid),
+        );
+        if let ServerMessage::MoveState { digest, parts, .. } = &mut message {
+            *digest = Some(staging.digest.clone());
+            *parts = Some(staging.parts.iter().filter(|p| p.is_some()).count() as u32);
+        }
+        return message;
+    }
+    if let Some(frozen) = daemon.moves.frozen.lock().await.get(move_id) {
+        return match frozen {
+            Some(bytes) => {
+                let mut message = state(move_id, MoveStage::Frozen, Some(&uid));
+                if let ServerMessage::MoveState { digest, parts, .. } = &mut message {
+                    *digest = Some(protocol::hash::sha256_hex(bytes));
+                    *parts = Some(bytes.len().div_ceil(PART_BYTES).max(1) as u32);
+                }
+                message
+            }
+            None => state(move_id, MoveStage::Waiting, Some(&uid)),
+        };
+    }
+    match daemon.store.place(&uid) {
+        Ok(Some(place))
+            if place.move_id.as_deref() == Some(move_id) || place.last_move.as_deref() == Some(move_id) =>
+        {
+            let stage = match place.last_stage.as_deref() {
+                _ if place.move_id.as_deref() == Some(move_id) => MoveStage::Waiting,
+                Some("released") => MoveStage::Released,
+                _ => MoveStage::Active,
+            };
+            let mut message = state(move_id, stage, Some(&uid));
+            if let ServerMessage::MoveState { epoch, .. } = &mut message {
+                *epoch = Some(place.epoch);
+            }
+            message
+        }
+        _ => state(move_id, MoveStage::Unknown, Some(&uid)),
+    }
+}
+
+/// Hold part `part` of the package `move_id` sends ([`ClientMessage::StageMove`]).
+async fn stage(
+    daemon: &Arc<Daemon>,
+    move_id: &str,
+    session_uid: &str,
+    part: u32,
+    parts: u32,
+    digest: &str,
+    data: &str,
+) -> ServerMessage {
+    let Some(uid) = served(daemon) else {
+        return refused(move_id, "Only a sandbox takes a session in.");
+    };
+    if session_uid != uid {
+        return refused(move_id, &format!("This sandbox serves only session {uid}."));
+    }
+    if matches!(daemon.store.place(&uid), Ok(Some(_))) {
+        return sandbox_stage(daemon, move_id).await;
+    }
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
+        return refused(move_id, "A part that is not base64.");
+    };
+    if parts == 0 || part >= parts || parts as usize > protocol::ws::MAX_CLIENT_MESSAGE_BYTES {
+        return refused(move_id, "A part out of its package.");
+    }
+    {
+        let mut staging = daemon.moves.staging.lock().await;
+        let entry = staging.entry(move_id.to_string()).or_insert_with(|| Staging {
+            session_uid: uid.clone(),
+            digest: digest.to_string(),
+            parts: vec![None; parts as usize],
+        });
+        if entry.digest != digest || entry.parts.len() != parts as usize {
+            *entry = Staging {
+                session_uid: uid.clone(),
+                digest: digest.to_string(),
+                parts: vec![None; parts as usize],
+            };
+        }
+        entry.parts[part as usize] = Some(bytes);
+        if entry.parts.iter().all(Option::is_some) {
+            let whole: Vec<u8> = entry.parts.iter().flatten().flatten().copied().collect();
+            if protocol::hash::sha256_hex(&whole) != entry.digest {
+                staging.remove(move_id);
+                return refused(move_id, "The package did not arrive whole.");
+            }
+        }
+    }
+    sandbox_stage(daemon, move_id).await
+}
+
+/// Take the staged session over under `epoch` ([`ClientMessage::ActivateMove`]): its agent's record and attached files
+/// in place, then its rows and events, one write.
+async fn activate(daemon: &Arc<Daemon>, move_id: &str, epoch: u64) -> ServerMessage {
+    let Some(uid) = served(daemon) else {
+        return refused(move_id, "Only a sandbox takes a session in.");
+    };
+    if let Ok(Some(place)) = daemon.store.place(&uid) {
+        if place.last_move.as_deref() == Some(move_id) && place.epoch == epoch {
+            return sandbox_stage(daemon, move_id).await;
+        }
+    }
+    let whole = match daemon.moves.staging.lock().await.get(move_id) {
+        Some(staging) if staging.parts.iter().all(Option::is_some) && staging.session_uid == uid => {
+            staging.parts.iter().flatten().flatten().copied().collect::<Vec<u8>>()
+        }
+        _ => return refused(move_id, "This sandbox holds no whole package for that move."),
+    };
+    let taken = async {
+        let pkg: Package = serde_json::from_slice(&whole).context("the package")?;
+        anyhow::ensure!(pkg.session_uid == uid, "a package of another session");
+        let agent = pkg
+            .session
+            .as_ref()
+            .and_then(|s| s.get("agent")?.as_str())
+            .map(AgentKind::from_str_lossy);
+        let thread = pkg.session.as_ref().and_then(|s| s.get("codex_thread_id")?.as_str().map(str::to_string));
+        let home = agent.as_ref().and_then(|agent| {
+            agent_record::agent_home(agent, None, &crate::start_session::phone_environment())
+        });
+        let files = pkg.files.clone();
+        tokio::task::spawn_blocking(move || {
+            agent_record::write_files(home.as_deref(), &protocol::root_dir(), &files, thread.as_deref())
+        })
+        .await??;
+        let m = move_id.to_string();
+        daemon.db.run(move |store| store.activate(&m, epoch, &pkg)).await
+    };
+    match taken.await {
+        Ok(()) => {
+            daemon.moves.staging.lock().await.remove(move_id);
+            sandbox_stage(daemon, move_id).await
+        }
+        Err(err) => refused(move_id, &format!("This sandbox could not take the session over: {err:#}")),
+    }
+}
+
+/// Stop writing the session and pack what goes home ([`ClientMessage::FreezeMove`]): once its turn has ended, its
+/// agent and its shell stopped. Answered at once with where the freeze stands; home asks again until it is `frozen`.
+async fn freeze(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage {
+    let Some(uid) = served(daemon) else {
+        return refused(move_id, "Only a sandbox sends a session home.");
+    };
+    match daemon.store.place(&uid) {
+        Ok(Some(place)) if place.here || place.move_id.as_deref() == Some(move_id) => {}
+        _ => return refused(move_id, "This sandbox does not write the session."),
+    }
+    {
+        let mut frozen = daemon.moves.frozen.lock().await;
+        if frozen.contains_key(move_id) {
+            drop(frozen);
+            return sandbox_stage(daemon, move_id).await;
+        }
+        frozen.insert(move_id.to_string(), None);
+    }
+    let (daemon2, move_id2) = (Arc::clone(daemon), move_id.to_string());
+    tokio::spawn(async move {
+        let daemon = daemon2;
+        let move_id = move_id2;
+        let packed = async {
+            let _gate = daemon.move_gate(&uid).await.lock_owned().await;
+            until_quiet(&daemon, &uid).await;
+            stop_agent(&daemon, &uid).await?;
+            daemon.terminals.end(&uid, protocol::ws::terminal_closed::MOVED);
+            let (u, m) = (uid.clone(), move_id.clone());
+            daemon.db.run(move |store| store.freeze_here(&u, &m)).await?;
+            let (u, m) = (uid.clone(), move_id.clone());
+            let mut pkg = daemon.db.run(move |store| store.package_home(&u, &m)).await?;
+            let row = daemon.db.get_session(uid.clone()).await?.context("the session is gone")?;
+            let home = agent_home(&daemon, &uid, &row.agent)?.context("this agent keeps no record here")?;
+            let sessions = claude_sessions(&daemon, &uid, &row).await?;
+            let (agent, thread, u) = (row.agent.clone(), row.codex_thread_id.clone(), uid.clone());
+            pkg.files = tokio::task::spawn_blocking(move || {
+                let record = match agent {
+                    AgentKind::Codex => Record::Codex {
+                        thread: thread.as_deref().context("Codex named no thread for this session")?,
+                    },
+                    _ => Record::Claude { sessions: &sessions },
+                };
+                let mut files = agent_record::read_record(&home, &record)?;
+                files.extend(agent_record::read_uploads(&protocol::root_dir(), &u)?);
+                Ok::<_, anyhow::Error>(files)
+            })
+            .await??;
+            Ok::<_, anyhow::Error>(serde_json::to_vec(&pkg)?)
+        };
+        match packed.await {
+            Ok(bytes) => {
+                daemon.moves.frozen.lock().await.insert(move_id, Some(Arc::new(bytes)));
+            }
+            Err(err) => {
+                crate::log_error!("{uid}: could not pack the session to send it home: {err:#}");
+                daemon.moves.frozen.lock().await.remove(&move_id);
+                let _ = daemon.db.run({
+                    let (u, m) = (uid.clone(), move_id.clone());
+                    move |store| store.unfreeze(&u, &m)
+                })
+                .await;
+            }
+        }
+    });
+    sandbox_stage(daemon, move_id).await
+}
+
+/// Part `part` of the frozen package `move_id` ([`ClientMessage::FetchMove`]).
+async fn fetch(daemon: &Arc<Daemon>, move_id: &str, part: u32) -> ServerMessage {
+    let bytes = match daemon.moves.frozen.lock().await.get(move_id) {
+        Some(Some(bytes)) => Arc::clone(bytes),
+        _ => return refused(move_id, "This sandbox has packed nothing for that move."),
+    };
+    let start = part as usize * PART_BYTES;
+    if start > bytes.len() || (start == bytes.len() && start > 0) {
+        return refused(move_id, "A part out of its package.");
+    }
+    let end = (start + PART_BYTES).min(bytes.len());
+    ServerMessage::MovePart {
+        move_id: move_id.to_string(),
+        part,
+        data: base64::engine::general_purpose::STANDARD.encode(&bytes[start..end]),
+    }
+}
+
+/// Home's record names home again under `epoch` ([`ClientMessage::ReleaseMove`]): this copy refuses every change.
+async fn release(daemon: &Arc<Daemon>, move_id: &str, epoch: u64) -> ServerMessage {
+    let Some(uid) = served(daemon) else {
+        return refused(move_id, "Only a sandbox gives a session back.");
+    };
+    if let Ok(Some(place)) = daemon.store.place(&uid) {
+        if place.last_move.as_deref() == Some(move_id) {
+            return sandbox_stage(daemon, move_id).await;
+        }
+    }
+    let (u, m) = (uid.clone(), move_id.to_string());
+    if let Err(err) = daemon.db.run(move |store| store.release(&u, &m, epoch)).await {
+        return refused(move_id, &format!("{err:#}"));
+    }
+    daemon.terminals.end(&uid, protocol::ws::terminal_closed::MOVED);
+    daemon.moves.frozen.lock().await.remove(move_id);
+    sandbox_stage(daemon, move_id).await
+}
+
+/// Why a message about the session `uid` is refused here, when its place refuses it: another place writes it now,
+/// or a move holds it.
+pub(crate) fn refusal(daemon: &Daemon, uid: &str) -> Option<String> {
+    let place = daemon.store.place(uid).ok().flatten()?;
+    if place.move_id.is_some() {
+        return Some("This session is moving.".to_string());
+    }
+    let at = if place.at == HOME { "its home".to_string() } else { place.at.clone() };
+    (!place.here).then(|| format!("This session is in {at} now: it changes only there."))
+}

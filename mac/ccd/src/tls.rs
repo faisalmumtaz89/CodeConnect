@@ -91,6 +91,21 @@ pub fn outbound_h2(what: &str) -> Result<TlsConnector> {
     Ok(TlsConnector::from(Arc::new(config)))
 }
 
+/// An outbound TLS client for a WebSocket over HTTP/1.1, with the platform's trust store: home's daemon reaching a
+/// sandbox's at its provider's public address ([`crate::sandbox_link`]).
+pub fn outbound_http1(what: &str) -> Result<TlsConnector> {
+    let mut roots = RootCertStore::empty();
+    let (added, _ignored) = roots.add_parsable_certificates(platform_roots());
+    if added == 0 {
+        bail!("no trust anchors available for the {what} connection");
+    }
+    let mut config = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(TlsConnector::from(Arc::new(config)))
+}
+
 /// [`outbound_h2`], built when a push first needs it rather than at start: loading the platform
 /// trust store was most of a daemon's start and much of its idle memory, and a daemon may send
 /// nothing for hours. Pushes that come together wait for one build; a build that fails is not

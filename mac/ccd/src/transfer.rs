@@ -170,8 +170,8 @@ pub(crate) async fn serve(stream: TcpStream, secret: Arc<String>) -> Result<()> 
     Ok(())
 }
 
-// The move coordinator constructs this in memory for one operation.
-#[allow(dead_code)]
+/// A sandbox's transfer endpoint, as the move that sends a session's code there holds it in memory
+/// ([`crate::moves`]).
 pub(crate) struct Remote {
     pub address: String,
     pub headers: BTreeMap<String, String>,
@@ -182,15 +182,16 @@ type Client = hyper_util::client::legacy::Client<
     Full<Bytes>,
 >;
 fn client() -> Result<Client> {
-    let connector = hyper_rustls::HttpsConnectorBuilder::new()
-        .with_native_roots()?
-        .https_only()
-        .enable_http1()
-        .build();
+    let connector = hyper_rustls::HttpsConnectorBuilder::new().with_native_roots()?;
+    // A test's sandbox listens on loopback without TLS.
+    #[cfg(test)]
+    let connector = connector.https_or_http();
+    #[cfg(not(test))]
+    let connector = connector.https_only();
+    let connector = connector.enable_http1().build();
     Ok(hyper_util::client::legacy::Client::builder(TokioExecutor::new()).build(connector))
 }
 
-#[allow(dead_code)] // Called by the move coordinator from minor 94.
 impl Remote {
     async fn request(&self, c: &Client, id: &str, action: &str, data: Bytes) -> Result<Incoming> {
         let mut req = Request::post(format!(

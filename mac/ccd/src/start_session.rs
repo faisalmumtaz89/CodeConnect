@@ -616,6 +616,11 @@ pub async fn answer(
             if let Some(result) = existing_run(&daemon.db, &request_id).await {
                 return ServerMessage::StartSessionResult { request_id, result };
             }
+            // A session in a sandbox asks nothing (minor 94): it starts in Bypass or Full Access.
+            let (permission_mode, mode_confirmed) = match daemon.sandbox.get() {
+                Some(_) => (Some(crate::moves::sandbox_mode(&agent).to_string()), true),
+                None => (permission_mode, mode_confirmed),
+            };
             let started = match Started::chosen(
                 &agent,
                 effort.as_deref(),

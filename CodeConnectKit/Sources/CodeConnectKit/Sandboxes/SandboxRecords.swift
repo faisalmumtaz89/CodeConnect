@@ -25,11 +25,14 @@ public struct SandboxRecord: Codable, Equatable, Sendable {
     public let sessionID: String
     public let home: String?
     public let secret: String
+    /// The state root of the session's home, which its sandbox's daemon keeps (minor 94); none for a record made
+    /// before moves.
+    public let root: String?
 
     public var name: String { "cc-" + sessionID }
 
     public init(provider: SandboxProvider, id: String, project: SandboxProject? = nil,
-                size: SandboxSize, sessionID: String, home: String?, secret: String) {
+                size: SandboxSize, sessionID: String, home: String?, secret: String, root: String? = nil) {
         self.provider = provider
         self.id = id
         self.project = project
@@ -37,6 +40,7 @@ public struct SandboxRecord: Codable, Equatable, Sendable {
         self.sessionID = sessionID
         self.home = home
         self.secret = secret
+        self.root = root
     }
 }
 

@@ -2623,6 +2623,7 @@ async fn resume_thread(
     if let Some(kept) = &kept {
         keep_settings(&mut params, kept);
     }
+    crate::moves::codex_mode(daemon, uid, &mut params).await;
     params["threadId"] = json!(run.thread);
     // A run started by another session starts none, resumed too.
     let starts = !daemon

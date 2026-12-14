@@ -346,6 +346,9 @@ public final class DaemonConnection {
     private var settingWaiters: [String: [Waiter<SettingResult>]] = [:]
     private var rewindWaiters: [String: [Waiter<RewindResult>]] = [:]
     private var handoffWaiters: [String: [Waiter<HandoffResult>]] = [:]
+    private var moveWaiters: [String: [Waiter<MoveState>]] = [:]
+    /// The moves whose `run_move` is waited on: their answer is the stage the move ends at, not the stages on the way.
+    private var movesRunning: Set<String> = []
     /// Which session each in-flight mutation was sent for, so the echoed
     /// `session_id` on its result can be checked rather than trusted.
     private var mutationSessions: [String: String] = [:]
@@ -1718,6 +1721,22 @@ public final class DaemonConnection {
             timeout: nil, expectedSession: session)
     }
 
+    /// Say a move message to this computer, the session's home (minor 94), and wait for the move's state that answers
+    /// it: for `runMove`, the stage the move ends at (`moved`, `home`, `failed`), or `claimed` with the words of a move
+    /// stopped short; for the others, the state at once.
+    public func move(_ message: ClientMessage) async throws -> MoveState {
+        let id: String
+        var running = false
+        switch message {
+        case .claimMove(let moveID, _, _, _, _), .getMove(let moveID), .cancelMove(let moveID): id = moveID
+        case .runMove(let moveID, _, _, _): (id, running) = (moveID, true)
+        default: throw ConnectionError.transport("Not a move")
+        }
+        if running { movesRunning.insert(id) }
+        defer { movesRunning.remove(id) }
+        return try await request(key: id, store: \.moveWaiters, send: message, timeout: running ? nil : Self.requestTimeout)
+    }
+
     /// Gives up on the confirmation `token` names while it waits for its conversation's reply to end; the computer says at
     /// once whether it could.
     public func cancelHandoff(token: String) async throws -> HandoffResult {
@@ -1936,6 +1955,10 @@ public final class DaemonConnection {
         handoffWaiters = [:]
         for queue in handoffs.values { for w in queue { w.continuation?.resume(throwing: error) } }
 
+        let moves = moveWaiters
+        moveWaiters = [:]
+        for queue in moves.values { for w in queue { w.continuation?.resume(throwing: error) } }
+
     }
 
     /// Why this `hello_ack` cannot be accepted, or `nil` when it can. Pure,
@@ -2111,6 +2134,11 @@ public final class DaemonConnection {
             } else {
                 deliverChecked(
                     store: \.handoffWaiters, key: requestID, sessionID: sessionID, kind: "handoff", value: result)
+            }
+        case .moveState(let state):
+            let onTheWay = [.claimed, .waiting, .sending, .fetching].contains(state.stage) && state.reason == nil
+            if !(movesRunning.contains(state.moveID) && onTheWay) {
+                deliver(store: \.moveWaiters, key: state.moveID, value: state)
             }
         case .error(let code, let message):
             lastErrorMessage = "\(message) (\(code))"

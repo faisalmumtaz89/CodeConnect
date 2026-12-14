@@ -65,7 +65,7 @@ impl Db {
     ///
     /// The closure takes `&Store` rather than capturing it, so no call site can
     /// accidentally hold a `MutexGuard` past the end of the operation.
-    async fn run<T, F>(&self, operation: F) -> Result<T>
+    pub(crate) async fn run<T, F>(&self, operation: F) -> Result<T>
     where
         F: FnOnce(&Store) -> Result<T> + Send + 'static,
         T: Send + 'static,
