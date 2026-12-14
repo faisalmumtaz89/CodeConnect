@@ -814,6 +814,28 @@ mod tests {
         assert!(done.link.is_none() && done.message.is_none());
     }
 
+    /// **Sign In Again restarts the agent only when the account approved is another (G6, SI4).** A Claude run is
+    /// live in the sandbox, signed in as `old@`; a sign-in that ends as `approved@` stops it, one that ends as the
+    /// account it was signed in as does not. Must-fail: a restart on every sign-in stops the run of the same account;
+    /// one that never restarts leaves Codex on the account it held.
+    #[tokio::test]
+    async fn a_new_sign_in_restarts_the_running_agent_only_for_another_account() {
+        for (before, restarted) in [("old@example.test", true), ("approved@example.test", false)] {
+            let rig = rig("restart");
+            let uid = rig.daemon.sandbox.get().unwrap().session_uid.clone();
+            let (link, mut stops) = tokio::sync::mpsc::unbounded_channel();
+            rig.daemon
+                .host_link_attached(&uid, crate::state::HostLink::Claude(link))
+                .await;
+            std::fs::write(rig.dir.join("credential"), format!("{before}\n")).unwrap();
+            start(&rig.daemon, AgentKind::Claude, true);
+            until(&rig.daemon, SignInStep::Waiting).await;
+            rig.daemon.sign_in.submit(Redacted::from("good#state"));
+            until(&rig.daemon, SignInStep::SignedIn).await;
+            assert_eq!(stops.try_recv().is_ok(), restarted, "signed in as {before}");
+        }
+    }
+
     /// **Cancel ends the sign-in and leaves no credential (SI2).** Its process ends and nothing is stored. Must-fail:
     /// a cancel that only changes what is shown leaves `claude auth login` waiting on stdin.
     #[tokio::test]
