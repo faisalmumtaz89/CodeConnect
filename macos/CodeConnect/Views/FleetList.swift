@@ -1181,7 +1181,10 @@ private struct ComputerFilter: View {
         let fleet = machines.fleet
         let all = RunList.activeCount(fleet, on: nil)
         return VStack(alignment: .leading, spacing: 0) {
-            choice(0, id: "fleet.computers.all", chosen: filter == nil, to: nil) {
+            choice(
+                0, id: "fleet.computers.all", chosen: filter == nil, to: nil, name: RunListWords.allTitle,
+                value: RunListWords.runs(all)
+            ) {
                 MenuRow(chosen: filter == nil) {
                     ComputerMark(os: nil).foregroundStyle(Theme.text2)
                     Text(RunListWords.allTitle).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
@@ -1192,11 +1195,12 @@ private struct ComputerFilter: View {
             MenuDivider().padding(.vertical, Theme.size(4))
             ForEach(Array(computers.enumerated()), id: \.element.machineID) { index, computer in
                 let id = computer.machineID ?? ""
-                choice(index + 1, id: "fleet.computers.\(id)", chosen: filter == .computer(id), to: .computer(id)) {
-                    ComputerChoice(
-                        computer: computer, chosen: filter == .computer(id),
-                        count: RunList.activeCount(fleet, on: id))
-                }
+                let item = ComputerChoice(
+                    computer: computer, chosen: filter == .computer(id), count: RunList.activeCount(fleet, on: id))
+                choice(
+                    index + 1, id: "fleet.computers.\(id)", chosen: filter == .computer(id), to: .computer(id),
+                    name: item.title, value: item.state
+                ) { item }
             }
             MenuDivider().padding(.vertical, Theme.size(4))
             Button(action: chooseAdd) {
@@ -1223,9 +1227,11 @@ private struct ComputerFilter: View {
         addComputer()
     }
 
-    /// The menu's row `index`: a click narrows the list to `to`, or to every run.
+    /// The menu's row `index`: a click narrows the list to `to`, or to every run. It reads as `name`, with what it says
+    /// of its computers as its value.
     private func choice(
-        _ index: Int, id: String, chosen: Bool, to narrowed: FleetFilter?, @ViewBuilder label: () -> some View
+        _ index: Int, id: String, chosen: Bool, to narrowed: FleetFilter?, name: String, value: String,
+        @ViewBuilder label: () -> some View
     ) -> some View {
         let choose = {
             filter = narrowed
@@ -1234,6 +1240,8 @@ private struct ComputerFilter: View {
         return Button(action: choose, label: label)
             .buttonStyle(.panelRow)
             .panelRow(index, id: id, choose: choose)
+            .accessibilityLabel(name)
+            .accessibilityValue(value)
             .accessibilityIdentifier(id)
             .accessibilityAddTraits(chosen ? .isSelected : [])
     }
@@ -1270,6 +1278,19 @@ private struct ComputerChoice: View {
             : RunListWords.offlineLine(lastSeen: computer.connection.lastContactAt, waiting: count, now: .now)
     }
 
+    var title: String { computer.machineName ?? "Unknown computer" }
+
+    /// What the row says of the computer, in its order: "Pair again, 3 sessions", "Offline", "2 sessions, CPU 34%".
+    var state: String {
+        let load = load
+        let trailing = live
+            ? [load?.cpu.map { "CPU \(MachineLoad.percent($0))" }, load?.memory.map { "RAM \(MachineLoad.percent($0))" },
+               load?.disk.map { "Disk \(MachineLoad.percent($0))" }]
+            : [computer.linkHealth.word]
+        let words = [live ? computer.linkHealth.machineWord : nil, second] + trailing
+        return words.compactMap { $0 }.joined(separator: ", ")
+    }
+
     var body: some View {
         let load = load
         Group {
@@ -1287,7 +1308,7 @@ private struct ComputerChoice: View {
     /// ("· Pair again", "· Blocked").
     @ViewBuilder private var name: some View {
         ComputerMark(os: computer.machineOS).foregroundStyle(live ? Theme.text2 : Theme.text3)
-        Text(computer.machineName ?? "Unknown computer").font(Theme.ui(12.5))
+        Text(title).font(Theme.ui(12.5))
             .foregroundStyle(live ? Theme.text : Theme.text3).fadingLine()
         if live, let word = computer.linkHealth.machineWord {
             Text("· \(word)").font(Theme.ui(12.5)).foregroundStyle(Theme.text3).fixedSize()
