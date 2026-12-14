@@ -240,6 +240,8 @@ pub struct Daemon {
     pub(crate) starts: crate::start_session::Starts,
     /// The conversations' summaries a person may confirm ([`crate::handoff`]).
     pub(crate) handoffs: crate::handoff::Handoffs,
+    /// The moves this daemon runs or takes part in ([`crate::moves`]).
+    pub(crate) moves: crate::moves::Moves,
     /// Files sent for runs' agents, by upload id ([`crate::uploads`]).
     pub(crate) uploads: crate::uploads::Uploads,
     /// The runs' shells (`run_terminal`).
@@ -699,6 +701,7 @@ impl Daemon {
             actuation_gates: Mutex::new(HashMap::new()),
             starts: crate::start_session::Starts::default(),
             handoffs: crate::handoff::Handoffs::default(),
+            moves: crate::moves::Moves::default(),
             uploads: crate::uploads::Uploads::default(),
             terminals: crate::terminal::Terminals::default(),
             agents: Arc::default(),
@@ -4155,6 +4158,7 @@ impl Daemon {
         let mut limits: HashMap<String, protocol::event::RunLimit> =
             self.db.run_limits().await?.into_iter().collect();
         let rows = self.db.list_sessions().await?;
+        let places = self.db.run(|store| store.places()).await?;
         // Read up front, before the lock is taken, one query per row.
         let mut last_seqs: HashMap<String, u64> = HashMap::with_capacity(rows.len());
         for row in &rows {
@@ -4351,6 +4355,13 @@ impl Daemon {
             {
                 fact.value = id.clone();
             }
+            session.place = places
+                .get(&session.session_uid)
+                .map(|place| protocol::event::SessionPlace {
+                    at: place.at.clone(),
+                    here: place.here,
+                    moving: place.direction,
+                });
             session.model_label = model_labels.remove(&session.session_uid);
             session.account = match accounts.get(&session.session_uid) {
                 Some(Some((id, Some(label)))) => Some(protocol::event::RunAccount {
@@ -4453,6 +4464,17 @@ impl Daemon {
         match self.inner.lock().await.host_links.get(session_uid) {
             Some(HostLink::Claude(link)) => link.send(command).is_ok(),
             _ => false,
+        }
+    }
+
+    /// The way to ask a Codex run's link about its turn, while it is linked.
+    pub(crate) async fn codex_commands(
+        &self,
+        session_uid: &str,
+    ) -> Option<tokio::sync::mpsc::UnboundedSender<crate::codex_host::LinkCommand>> {
+        match self.inner.lock().await.host_links.get(session_uid) {
+            Some(HostLink::Codex(_, commands)) => Some(commands.clone()),
+            _ => None,
         }
     }
 
@@ -5993,6 +6015,7 @@ impl Daemon {
                     available: prompts.contains_key(&row.session_uid),
                     prompts: prompts.get(&row.session_uid).cloned().unwrap_or_default(),
                 },
+                place: None,
             });
         }
         out

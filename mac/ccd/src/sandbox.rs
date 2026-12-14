@@ -90,6 +90,16 @@ impl Daemon {
         let Some(sandbox) = self.sandbox.get() else {
             return protocol::uid::new();
         };
+        // The sandbox writes its session only once home's record names it (minor 93).
+        match self.store.place(&sandbox.session_uid) {
+            Ok(Some(place)) if place.here => {}
+            Ok(_) => {
+                return Err(std::io::Error::other(
+                    "this sandbox has not been handed its session by its home",
+                ))
+            }
+            Err(err) => return Err(std::io::Error::other(format!("{err:#}"))),
+        }
         match self.db.get_session(sandbox.session_uid.clone()).await {
             Ok(None) => Ok(sandbox.session_uid.clone()),
             Ok(Some(_)) => Err(std::io::Error::other(

@@ -699,6 +699,37 @@ where
                     }
                 }
 
+                // A session that has moved, or is moving, changes only in the place that writes it: every change
+                // named to this copy is refused, from every client. Reading it is not a change.
+                if let Some(named) = named_session(&parsed).filter(|_| changes(&parsed)) {
+                    let uid = match daemon.resolve_optional(named).await {
+                        Ok(Some(row)) => Some(row.session_uid),
+                        _ => None,
+                    };
+                    if let Some(why) = uid.and_then(|uid| crate::moves::refusal(&daemon, &uid)) {
+                        send(&mut sink, &ServerMessage::Error { code: "moved".into(), message: why }).await?;
+                        continue;
+                    }
+                }
+
+                // A move's messages, off the loop: a move waits for a turn and sends a session.
+                if is_move(&parsed) {
+                    if device_id.is_none() {
+                        send(&mut sink, &ServerMessage::Error {
+                            code: "not_authorised".into(),
+                            message: "only a paired device moves a session".into(),
+                        }).await?;
+                        continue;
+                    }
+                    let (daemon, replies) = (Arc::clone(&daemon), replies_tx.clone());
+                    tokio::spawn(async move {
+                        if let Some(reply) = crate::moves::handle(&daemon, &parsed, &replies).await {
+                            let _ = replies.send(reply);
+                        }
+                    });
+                    continue;
+                }
+
                 // Off the loop: the sample waits half a second for the CPU, and
                 // nothing else on this connection may wait behind it.
                 if matches!(parsed, ClientMessage::GetMachineStats) {
@@ -1486,6 +1517,15 @@ where
         | ClientMessage::PreviewHandoff { .. }
         | ClientMessage::ConfirmHandoff { .. }
         | ClientMessage::CancelHandoff { .. }
+        | ClientMessage::ClaimMove { .. }
+        | ClientMessage::RunMove { .. }
+        | ClientMessage::GetMove { .. }
+        | ClientMessage::CancelMove { .. }
+        | ClientMessage::StageMove { .. }
+        | ClientMessage::ActivateMove { .. }
+        | ClientMessage::FreezeMove { .. }
+        | ClientMessage::FetchMove { .. }
+        | ClientMessage::ReleaseMove { .. }
         | ClientMessage::GetMachineStats => {}
         ClientMessage::RegisterPush {
             token,
@@ -2297,6 +2337,39 @@ fn named_session(message: &ClientMessage) -> Option<&str> {
         }
         _ => None,
     }
+}
+
+/// Whether a message naming a session changes it: everything but reading its log, its folder and its menus.
+fn changes(message: &ClientMessage) -> bool {
+    !matches!(
+        message,
+        ClientMessage::Subscribe { .. }
+            | ClientMessage::Unsubscribe { .. }
+            | ClientMessage::History { .. }
+            | ClientMessage::GetDiff { .. }
+            | ClientMessage::GetRunGit { .. }
+            | ClientMessage::GetConflicts { .. }
+            | ClientMessage::GetConflict { .. }
+            | ClientMessage::GetCommandCatalog { .. }
+            | ClientMessage::PreviewRewind { .. }
+            | ClientMessage::PreviewHandoff { .. }
+    )
+}
+
+/// Whether a message is a move's ([`crate::moves`]).
+fn is_move(message: &ClientMessage) -> bool {
+    matches!(
+        message,
+        ClientMessage::ClaimMove { .. }
+            | ClientMessage::RunMove { .. }
+            | ClientMessage::GetMove { .. }
+            | ClientMessage::CancelMove { .. }
+            | ClientMessage::StageMove { .. }
+            | ClientMessage::ActivateMove { .. }
+            | ClientMessage::FreezeMove { .. }
+            | ClientMessage::FetchMove { .. }
+            | ClientMessage::ReleaseMove { .. }
+    )
 }
 
 /// How a connection authenticated, for the log. Never includes a credential.
@@ -7018,6 +7091,7 @@ mod tests {
             active_cuts: Vec::new(),
             rewind_epoch: 0,
             rewind: Default::default(),
+            place: None,
         };
         serde_json::json!({
             "hello_ack_capabilities": ack["capabilities"],
@@ -7094,6 +7168,7 @@ mod tests {
                 active_cuts: Vec::new(),
                 rewind_epoch: 0,
                 rewind: Default::default(),
+                place: None,
             }
         };
         serde_json::json!({

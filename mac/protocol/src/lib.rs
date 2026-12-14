@@ -1133,7 +1133,22 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     paired device has, and reconnects with its own token; a pairing code is refused there, and so is a message for
 ///     any other session. A Codex message is edited only at home: a sandbox lists no Codex prompt to edit and refuses
 ///     a Codex rewind in words.
-pub const PROTOCOL_MINOR: u32 = 92;
+///   * `93` — A session moves between its home and a sandbox, and can begin in one. A device claims the move at home
+///     with [`ws::ClientMessage::ClaimMove`] before it makes the sandbox, then hands home the sandbox's address, the
+///     provider's headers and its secret with [`ws::ClientMessage::RunMove`], in memory. Home's daemon connects to the
+///     sandbox's as one of its devices and sends the session's log, its agent's own record and its attached files
+///     ([`ws::ClientMessage::StageMove`]); the sandbox holds them staged, writing nothing. The session changes place at
+///     one moment, one write in home's daemon, in both directions, once the other side has confirmed what it holds:
+///     out, home's record then names the sandbox, which takes the session over under that record's epoch
+///     ([`ws::ClientMessage::ActivateMove`]) and numbers its events on from home's last; back, the sandbox stops
+///     writing and packs what changed ([`ws::ClientMessage::FreezeMove`], [`ws::ClientMessage::FetchMove`]), and
+///     home adds its events with their numbers in the same write that names home again
+///     ([`ws::ClientMessage::ReleaseMove`]). The write is refused, and the move fails in words with the session where
+///     it was, when home's log moved past the point it froze at, or, coming home, when the agent cannot start there.
+///     Every stage is told to each device as [`ws::ServerMessage::MoveState`]; [`ws::ClientMessage::GetMove`] asks
+///     either side, and [`ws::ClientMessage::CancelMove`] gives up before the write. The copy the session left refuses
+///     every change, for every client. A session's listing names where it is ([`event::SessionPlace`]).
+pub const PROTOCOL_MINOR: u32 = 93;
 
 /// The effort that stands for an agent's own default (minor 87): no level of a run's menu, but the way back to that
 /// default for a running Claude Code or Codex run ([`ws::ClientMessage::SetModel`] `effort`).

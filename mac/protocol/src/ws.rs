@@ -65,6 +65,8 @@ pub mod terminal_closed {
     pub const EXITED: &str = "exited";
     /// The run ended, and its shell with it.
     pub const RUN_ENDED: &str = "run_ended";
+    /// The session moved to another place (minor 93), and its shell here ended with it.
+    pub const MOVED: &str = "moved";
     /// The daemon is stopping, and the shell with it.
     pub const STOPPING: &str = "stopping";
     /// Another viewer took the shell (an open with `takeover`), or held it when this open did not take over.
@@ -791,6 +793,63 @@ pub enum ClientMessage {
         request_id: String,
         token: String,
     },
+    /// **Claim a move of a session at its home** (minor 93), before any sandbox is made, answered with
+    /// [`ServerMessage::MoveState`] `claimed` (with home's state root and the session's folder, which the sandbox's
+    /// daemon is started at), or `failed` in words: "This session is already moving." when another move holds it.
+    /// `move_id` is the device's: a second claim with it is the same claim. `direction` `out` names the session by
+    /// `session_id`, or names none and carries `start` for a session that begins in a sandbox, which home records
+    /// first; `home` names the session that is in a sandbox. `place` is the provider's name ("E2B").
+    ClaimMove {
+        move_id: String,
+        direction: MoveDirection,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<SandboxStart>,
+        #[serde(default)]
+        place: String,
+    },
+    /// **Hand home the sandbox of a claimed move** (minor 93): its `https` address, the provider's headers that
+    /// reach it and its secret, which home keeps in memory for this move only. Home then moves the session, and
+    /// answers [`ServerMessage::MoveState`] at each stage to every device, ending `moved` (out) or `home` (back), or
+    /// `failed` in words with the session where it was. A second `run_move` for a move under way waits for it; one
+    /// after a lost answer or a restart of home's daemon carries the move on from where it stopped.
+    RunMove {
+        move_id: String,
+        address: String,
+        #[serde(default)]
+        headers: std::collections::BTreeMap<String, String>,
+        secret: String,
+    },
+    /// **Where a move stands** (minor 93), answered with [`ServerMessage::MoveState`]: home for the moves it claimed,
+    /// a sandbox for the move it took part in; `unknown` for one it never saw.
+    GetMove { move_id: String },
+    /// **Give up a move before the session changes place** (minor 93), answered with [`ServerMessage::MoveState`]
+    /// `cancelled`: the session stays where it was. Refused once home's record names the other place.
+    CancelMove { move_id: String },
+    /// **Part `part` of `parts` of a moving session's package** (minor 93), sent by its home to the sandbox: base64
+    /// of the package's bytes, whose sha256 is `digest`. The sandbox keeps it staged, apart from its sessions, and
+    /// answers [`ServerMessage::MoveState`] `staging`, then `staged` once every part is there and the whole matches.
+    StageMove {
+        move_id: String,
+        session_uid: String,
+        part: u32,
+        parts: u32,
+        digest: String,
+        data: String,
+    },
+    /// **Home's record names this sandbox** (minor 93): it takes the staged session over under `epoch` and writes
+    /// it from then on, answered with [`ServerMessage::MoveState`] `active`.
+    ActivateMove { move_id: String, epoch: u64 },
+    /// **Home takes the session back** (minor 93): the sandbox waits for its turn to end, ends its agent, stops
+    /// writing and packs what goes home, answered with [`ServerMessage::MoveState`] `frozen` with the package's
+    /// `parts` and `digest`.
+    FreezeMove { move_id: String },
+    /// **Part `part` of a frozen package** (minor 93), answered with [`ServerMessage::MovePart`].
+    FetchMove { move_id: String, part: u32 },
+    /// **Home's record names home again under `epoch`** (minor 93): the sandbox's copy refuses every change from
+    /// then on and its shell ends; answered with [`ServerMessage::MoveState`] `released`.
+    ReleaseMove { move_id: String, epoch: u64 },
 
     Ping,
 }
@@ -1200,8 +1259,113 @@ pub enum ServerMessage {
         request_id: String,
         result: HandoffResult,
     },
+    /// Where a move stands (minor 93), the answer to every move message and sent to each device as a move goes on.
+    /// `root` and `cwd` come with `claimed`: home's state root and the session's folder, the paths a sandbox's daemon
+    /// and its code take. `parts` and `digest` come with `frozen`. `epoch` names the record's flip a stage stands
+    /// under. `reason` is the words of `failed`, and of a refusal.
+    MoveState {
+        move_id: String,
+        stage: MoveStage,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_uid: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        root: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parts: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        digest: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<u64>,
+    },
+    /// Part `part` of a frozen package (minor 93), base64: the answer to [`ClientMessage::FetchMove`].
+    MovePart {
+        move_id: String,
+        part: u32,
+        data: String,
+    },
 
     Pong,
+}
+
+impl ServerMessage {
+    /// [`ServerMessage::MoveState`] at `stage`, with nothing else said.
+    pub fn move_state(move_id: &str, stage: MoveStage) -> ServerMessage {
+        ServerMessage::MoveState {
+            move_id: move_id.to_string(),
+            stage,
+            session_uid: None,
+            reason: None,
+            root: None,
+            cwd: None,
+            parts: None,
+            digest: None,
+            epoch: None,
+        }
+    }
+
+    /// [`ServerMessage::MoveState`] `failed`, in `reason`'s words.
+    pub fn move_failed(move_id: &str, reason: &str) -> ServerMessage {
+        let mut state = ServerMessage::move_state(move_id, MoveStage::Failed);
+        if let ServerMessage::MoveState { reason: said, .. } = &mut state {
+            *said = Some(reason.to_string());
+        }
+        state
+    }
+}
+
+/// Which way a move goes ([`ClientMessage::ClaimMove`], minor 93).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveDirection {
+    /// From home to a sandbox.
+    Out,
+    /// From a sandbox to home.
+    Home,
+}
+
+/// A session that begins in a sandbox ([`ClientMessage::ClaimMove`] `start`, minor 93): the folder at home its code
+/// comes from, and its agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxStart {
+    pub cwd: String,
+    pub agent: crate::agent::AgentKind,
+}
+
+/// A move's stage ([`ServerMessage::MoveState`], minor 93).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveStage {
+    /// Home holds the move; nothing has been sent.
+    Claimed,
+    /// Waiting for the session's turn to end.
+    Waiting,
+    /// Home is sending the session to the sandbox.
+    Sending,
+    /// Home is taking the session back from the sandbox.
+    Fetching,
+    /// The sandbox writes the session now.
+    Moved,
+    /// Home writes the session now.
+    Home,
+    /// The move ended with the session where it was.
+    Failed,
+    Cancelled,
+    /// A sandbox holds part of the package.
+    Staging,
+    /// A sandbox holds the whole package, checked, and writes nothing yet.
+    Staged,
+    /// A sandbox writes the session.
+    Active,
+    /// A sandbox stopped writing and packed what goes home.
+    Frozen,
+    /// A sandbox gave the session back: its copy refuses every change.
+    Released,
+    /// This daemon never saw the move.
+    Unknown,
 }
 
 /// Tailscale on this computer, as [`ServerMessage::Peers`] reports it.

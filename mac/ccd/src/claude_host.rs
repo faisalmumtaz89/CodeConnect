@@ -3127,11 +3127,15 @@ async fn relaunch(
     // whatever it is; Claude's when the apps offer it) and its effort.
     let (mode, effort) = match daemon.db.session_facts(uid.to_string()).await {
         Ok(facts) => {
+            // Where the session is decides it first: a sandbox's asks nothing, and one back from a sandbox goes on in
+            // the mode it had before it left (minor 93).
+            let placed = crate::moves::claude_mode(daemon, uid, facts.permission_mode.as_ref());
             let mode = facts.permission_mode.map(|fact| fact.value);
             (
-                match kept.agent {
-                    AgentKind::Acp(_) => mode,
-                    _ => relaunch_mode(mode),
+                match (&kept.agent, placed) {
+                    (AgentKind::Acp(_), _) => mode,
+                    (_, Some(placed)) => relaunch_mode(placed),
+                    (_, None) => relaunch_mode(mode),
                 },
                 facts.ended_with.map(|fact| fact.value),
             )
