@@ -41,6 +41,7 @@ struct ConversationCalls {
         func label(_ id: String) -> String? {
             element(id).flatMap { ToolCallMeasure.attribute($0, "accessibilityLabel") as? String }
         }
+        func expanded(_ id: String) -> Bool? { (element(id) as? NSAccessibilityProtocol)?.isAccessibilityExpanded() }
         func press(_ id: String) {
             guard let target = element(id) else { fail("no control \(id)") }
             _ = target.perform(NSSelectorFromString("accessibilityPerformPress"))
@@ -55,11 +56,11 @@ struct ConversationCalls {
             if !ok { exit(EXIT_FAILURE) }
         }
         settle()
-        expect("the group is a control named by its sentence and failure, collapsed",
-               label(group) == "Read 9 files, searched 2 times, ran 3 commands, and edited 5 files, 1 failed"
-                   && value(group) == "Collapsed")
+        expect("the group is a control named by its sentence, its failure its value, collapsed",
+               label(group) == "Read 9 files, searched 2 times, ran 3 commands, and edited 5 files"
+                   && value(group) == "1 failed" && expanded(group) == false)
         press(group)
-        expect("the open group says Open", value(group) == "Open")
+        expect("the open group is expanded", expanded(group) == true)
 
         // Reading order: the group, then Show all, then the calls, each its own control.
         var order: [String] = []
@@ -71,35 +72,35 @@ struct ConversationCalls {
         expect("controls stand in order: group, Show all, then the latest five calls (\(order))",
                order == [group, more] + (15...19).map { "session.tool.n-\($0)" })
         expect("the window row is named by its words", label(more) == "Show all 19 calls")
-        expect("a call is named by how it ended and says Collapsed",
-               label(last)?.hasPrefix("Ran swift test") == true && value(last) == "Collapsed")
+        expect("a call is named by its words, collapsed",
+               label(last)?.hasPrefix("Ran swift test") == true && expanded(last) == false)
 
         // Each control acts on itself.
         press(more)
-        expect("Show all changes the list, not the group", label(more) == "Show fewer" && value(group) == "Open")
+        expect("Show all changes the list, not the group", label(more) == "Show fewer" && expanded(group) == true)
         press(last)
         expect("a call opens itself, and leaves the group and the window as they were",
-               value(last) == "Open" && value(group) == "Open" && label(more) == "Show fewer")
+               expanded(last) == true && expanded(group) == true && label(more) == "Show fewer")
         press(last)
         press(group)
-        expect("the group closes alone, to one row", table.numberOfRows - 2 == 1 && value(group) == "Collapsed")
+        expect("the group closes alone, to one row", table.numberOfRows - 2 == 1 && expanded(group) == false)
         press(group)
         expect("and opens again where it was, its list back to the latest five",
-               value(group) == "Open" && label(more) == "Show all 19 calls" && element(first) != nil)
+               expanded(group) == true && label(more) == "Show all 19 calls" && element(first) != nil)
 
         // A call the reader keeps open outside the latest five: closing the group takes the window back to five, and
         // the call stays open for Show all.
         let oldest = "session.tool.n-1"
         press(more)
         press(oldest)
-        expect("the oldest call opens while every call is listed", value(oldest) == "Open")
+        expect("the oldest call opens while every call is listed", expanded(oldest) == true)
         press(group)
         press(group)
         expect("a reopened group lists the latest five with Show all, though the oldest call is still open",
-               value(group) == "Open" && label(more) == "Show all 19 calls" && element(oldest) == nil
+               expanded(group) == true && label(more) == "Show all 19 calls" && element(oldest) == nil
                    && table.numberOfRows - 2 == 7)
         press(more)
-        expect("Show all brings the open call back open", value(oldest) == "Open" && label(more) == "Show fewer")
+        expect("Show all brings the open call back open", expanded(oldest) == true && label(more) == "Show fewer")
         print("Group, Show all and call controls passed")
         measureLiveWorkload(column: column, table: table, window: window, model: model)
     }

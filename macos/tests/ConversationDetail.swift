@@ -133,7 +133,7 @@ struct ConversationDetail {
                diff.count == 1 && diff[0].hasPrefix("        List(sessions) { row in\n        List(groups) { group in\n")
                    && !diff[0].contains("\u{2026}") && diff[0].split(separator: "\n").count == 40)
         expect("opening shows the detail, Show 498 more lines and Raw input as three controls",
-               attribute(call, "accessibilityValue") == "Open" && element(detail) != nil
+               (element(call) as? NSAccessibilityProtocol)?.isAccessibilityExpanded() == true && element(detail) != nil
                    && attribute(more, "accessibilityLabel") == "Show 498 more lines"
                    && attribute(raw, "accessibilityLabel") == "Raw input")
         expect("the call opens 40 lines of 17 pt, the footer and its controls (\(opened - closed) pt taller)",

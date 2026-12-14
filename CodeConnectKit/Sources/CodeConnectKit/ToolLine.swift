@@ -192,7 +192,7 @@ public struct ToolLine: Sendable, Hashable {
     /// What VoiceOver reads for the line: "Failed, ran npm test, 2.3 seconds", "Edited SidebarView.swift, 4 lines
     /// added, 2 removed", "Running, swift build, 7 seconds so far". `now` is the moment it is asked.
     public func spoken(now: Date) -> String {
-        let action = [verb, spokenTarget].compactMap { $0 }.joined(separator: " ")
+        let action = spokenAction
         let lowered = action.prefix(1).lowercased() + action.dropFirst()
         let parts: [String?]
         switch state {
@@ -202,6 +202,23 @@ public struct ToolLine: Sendable, Hashable {
             parts = allowed ? [action, "allowed", ms.map(Self.spokenTime)] : [action, measure?.spoken, approved ? "allowed" : nil]
         case .failed, .stopped: parts = [stateWord, lowered, ms.map(Self.spokenTime)]
         case .denied, .noResult: parts = [stateWord, lowered]
+        }
+        return parts.compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// The line's words out loud as it reads, with no state: "Ran npm test", "Running swift build", "Edited
+    /// SidebarView.swift". A control's name, with `spokenState(now:)` as its value.
+    public var spokenAction: String { [verb, spokenTarget].compactMap { $0 }.joined(separator: " ") }
+
+    /// How the call stands, apart from its words: "Failed, 2.3 seconds", "4 lines added, 2 removed", "7 seconds so
+    /// far", "Denied"; empty for a call settled with nothing to add. `now` is the moment it is asked.
+    public func spokenState(now: Date) -> String {
+        let parts: [String?]
+        switch state {
+        case .running(let since): parts = [since.map { "\(Format.spokenDuration(now.timeIntervalSince($0))) so far" }]
+        case .done: parts = allowed ? ["allowed", ms.map(Self.spokenTime)] : [measure?.spoken, approved ? "allowed" : nil]
+        case .failed, .stopped: parts = [stateWord, ms.map(Self.spokenTime)]
+        case .denied, .noResult: parts = [stateWord]
         }
         return parts.compactMap { $0 }.joined(separator: ", ")
     }

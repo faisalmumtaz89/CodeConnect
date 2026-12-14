@@ -379,14 +379,14 @@ struct CallLine: View {
             if opens {
                 Button { toggle() } label: { CallFace(line: line, open: open) }
                     .buttonStyle(LineButtonStyle(id: "session.tool.\(id)"))
-                    .accessibilityLabel(line.spoken(now: .now))
-                    .accessibilityValue(SessionWords.disclosure(open: open))
+                    .expandable(line.spokenAction, value: line.spokenState(now: .now), open: open) { toggle() }
                     .accessibilityIdentifier("session.tool.\(id)")
                 if open { CallDetail(line: line, detail: state.detail(for: tool), id: id, openings: state) }
             } else {
                 CallFace(line: line, open: nil)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(line.spoken(now: .now))
+                    .accessibilityLabel(line.spokenAction)
+                    .accessibilityValue(line.spokenState(now: .now))
                     .accessibilityIdentifier("session.tool.\(id)")
             }
         }
@@ -445,8 +445,7 @@ struct GroupLine: View {
             .frame(height: Theme.size(24))
         }
         .buttonStyle(LineButtonStyle(id: "session.group.\(group.place)"))
-        .accessibilityLabel(group.spoken)
-        .accessibilityValue(SessionWords.disclosure(open: group.isOpen))
+        .expandable(group.words, value: group.failedWords ?? "", open: group.isOpen, press: toggle)
         .accessibilityIdentifier("session.group.\(group.place)")
     }
 
