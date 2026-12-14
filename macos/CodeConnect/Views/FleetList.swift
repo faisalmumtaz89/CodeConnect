@@ -610,11 +610,17 @@ struct FleetList: View {
             keepListFocus()
         }
         let act = { if endable { ending = row } else { removing = row } }
+        // What its mark and its choosing box stand for: "Your turn", "Done, Chosen".
+        let mark = entry?.markOf ?? row
+        let state = [
+            RowMark.word(status: mark.status, limited: mark.summary.atLimit),
+            selecting && choosable ? (chosen.contains(row.id) ? "Chosen" : "Not chosen") : nil,
+        ].compactMap { $0 }.joined(separator: ", ")
         return Button(action: activate) {
             FleetLine(
                 row: row, project: SessionList.projectName(row),
                 computerFirst: computerFirst, selected: selected,
-                bright: entry?.needsYou ?? SessionList.needsYou(row), mark: entry?.markOf ?? row,
+                bright: entry?.needsYou ?? SessionList.needsYou(row), mark: mark,
                 subSessions: parent.flatMap { $0.open ? nil : $0.children.count }, roomForMore: more && !selecting,
                 os: model?.machineOS, offline: offline,
                 chosen: selecting && choosable ? chosen.contains(row.id) : nil,
@@ -625,6 +631,7 @@ struct FleetList: View {
         .focusable(false)
         .accessibilityIdentifier("fleet.row.\(row.id)")
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityValue(state)
         // The session's "…" (decisions 185 and 217, board 46): on hover, its panel; for VoiceOver, which does not
         // hover, the same as the row's own actions.
         .accessibilityActions {
@@ -1543,12 +1550,12 @@ struct FleetLine: View {
                     .layoutPriority(1)
                 }
                 Spacer(minLength: 0)
-                // A row with no mark keeps it, with no width, for VoiceOver, which reads it as the session's state.
+                // A row with no mark keeps it, with no width; the row reads its state as its value.
                 let marked = RowMark.shows(mark)
                 HStack(spacing: 0) {
                     Group {
                         if let chosen {
-                            ChooseBox(on: chosen).accessibilityIdentifier("fleet.row.\(row.id).chosen")
+                            ChooseBox(on: chosen)
                         } else {
                             AgentIcon(row.summary.agent, size: Theme.size(12)).help(row.summary.agent.productName)
                                 .accessibilityElement(children: .ignore)
@@ -1568,7 +1575,6 @@ struct FleetLine: View {
                     RowMark(status: mark.status, limited: mark.summary.atLimit)
                         .frame(width: marked ? nil : 0)
                         .padding(.leading, marked ? Theme.size(6) : 0)
-                        .accessibilityIdentifier("fleet.row.\(row.id).status")
                 }
                 // The icons at the right never shrink: the text before them gives way.
                 .fixedSize()
@@ -1649,10 +1655,15 @@ private struct ProjectThenComputer: Layout {
 
 /// A session's state in the list, in a 10 pt slot at its second line's end: an amber dot when it needs the person,
 /// an amber ring when it is their turn, a red × when it failed, a red ring at its usage limit. A session that runs
-/// (its title shimmers) or is done draws none, and its row gives it no room (`shows`). Read as the word it stands for.
+/// (its title shimmers) or is done draws none, and its row gives it no room (`shows`). Its row reads the word it
+/// stands for (`word`) as its value.
 struct RowMark: View {
     let status: FleetStatus
     var limited = false
+
+    static func word(status: FleetStatus, limited: Bool) -> String {
+        limited ? "Usage limit reached" : status == .idle ? "Your turn" : status.label
+    }
 
     static func shows(_ row: FleetRow) -> Bool {
         shows(status: row.status, limited: row.summary.atLimit)
@@ -1685,8 +1696,7 @@ struct RowMark: View {
             }
         }
         .frame(width: Theme.size(10), height: Theme.size(10))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(limited ? "Usage limit reached" : status == .idle ? "Your turn" : status.label)
+        .accessibilityHidden(true)
     }
 }
 
@@ -1859,7 +1869,8 @@ struct RunMore: View {
 
 }
 
-/// A run's box while choosing runs to remove, in its agent icon's place.
+/// A run's box while choosing runs to remove, in its agent icon's place. Its row reads "Chosen" or "Not chosen" in its
+/// value.
 private struct ChooseBox: View {
     let on: Bool
 
@@ -1872,8 +1883,7 @@ private struct ChooseBox: View {
             }
         }
         .frame(width: Theme.size(13), height: Theme.size(13))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(on ? "Chosen" : "Not chosen")
+        .accessibilityHidden(true)
     }
 }
 
