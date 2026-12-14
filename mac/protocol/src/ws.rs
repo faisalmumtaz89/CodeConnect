@@ -851,6 +851,10 @@ pub enum ServerMessage {
         /// Absent when the daemon has no absolute home other than "/". Minor 68.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         machine_home: Option<String>,
+        /// Present when this daemon runs in a sandbox (minor 92): the one session it serves, and what it has ready.
+        /// Absent from a computer's daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sandbox: Option<SandboxReadiness>,
     },
     Sessions {
         sessions: Vec<SessionSummary>,
@@ -2042,6 +2046,24 @@ pub struct ChangedFiles {
     pub complete: bool,
 }
 
+/// A sandbox's daemon on [`ServerMessage::HelloAck`] (minor 92): the session it serves and whether each thing a
+/// session there needs answered when this connection said hello.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxReadiness {
+    /// The one session this daemon serves; every other is refused.
+    pub session_uid: String,
+    /// The agent host beside the daemon.
+    pub agent_host: bool,
+    /// Claude Code, and Codex, where a login shell finds them.
+    pub claude: bool,
+    pub codex: bool,
+    pub git: bool,
+    /// The account's login shell ran.
+    pub login_shell: bool,
+    /// A terminal opened.
+    pub pty: bool,
+}
+
 /// What CodeConnect can actually do, reported honestly rather than assumed.
 /// Mirrors ACP's capability shape; the iPhone disables affordances it does not
 /// see advertised instead of failing at tap time.
@@ -3135,6 +3157,7 @@ mod tests {
             machine_os: None,
             machine_id: None,
             machine_home: None,
+            sandbox: None,
         };
         let encoded = serde_json::to_string(&ack).unwrap();
         assert!(!encoded.contains("device_token"), "{encoded}");
@@ -3554,10 +3577,14 @@ mod tests {
             crate::PROTOCOL_MINOR >= 90,
             "a computer's GitHub account (`get_github_account`, `github_account`) is minor 90"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 91,
+            "choosing an account for new sessions only (`activate_account` `new_sessions_only`) is minor 91"
+        );
         assert_eq!(
             crate::PROTOCOL_MINOR,
-            91,
-            "choosing an account for new sessions only (`activate_account` `new_sessions_only`) is minor 91"
+            92,
+            "a daemon in a sandbox (`hello_ack` `sandbox`) is minor 92"
         );
     }
 

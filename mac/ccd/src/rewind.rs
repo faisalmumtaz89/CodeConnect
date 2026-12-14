@@ -62,6 +62,8 @@ const LOCAL_COMMAND_CAVEAT_OPEN: &str = "<local-command-caveat>";
 const REWIND_PROVIDER_TIMEOUT: Duration = Duration::from_secs(20);
 const REWIND_STOP_WAIT: Duration = Duration::from_secs(12);
 const CODEX_RECOVER_ATTACH_WAIT: Duration = Duration::from_secs(5);
+/// Why a Codex message is not edited in a sandbox: its rewind would not come home whole.
+const CODEX_AT_HOME: &str = "A Codex message is edited at home. Move this session home to edit it.";
 const HOSTED_RECOVER_SETTLE_WAIT: Duration = Duration::from_secs(5);
 const STOP_POLL: Duration = Duration::from_millis(50);
 
@@ -638,6 +640,9 @@ impl Daemon {
         epoch: u64,
     ) -> Result<RewindFiles, String> {
         let row = self.resolve(session_ref).await.map_err(|e| e.to_string())?;
+        if row.agent == AgentKind::Codex && self.sandbox.get().is_some() {
+            return Err(CODEX_AT_HOME.into());
+        }
         let uid = row.session_uid;
         let _guard = self.session_control_gate(&uid).await.read_owned().await;
         let row = self.resolve(&uid).await.map_err(|e| e.to_string())?;
@@ -865,6 +870,9 @@ impl Daemon {
         };
         if !matches!(row.agent, AgentKind::Claude | AgentKind::Codex) {
             return refuse("Only Claude and Codex sessions can be rewound.".into());
+        }
+        if row.agent == AgentKind::Codex && self.sandbox.get().is_some() {
+            return refuse(CODEX_AT_HOME.into());
         }
         if restore_files.is_some() && !row.agent.is_claude() {
             return refuse("Only Claude Code can restore files.".into());
@@ -1992,8 +2000,11 @@ impl Daemon {
                         && row.lifecycle == Lifecycle::Live
                         && self.host_attached(&row.session_uid).await
                 }
+                // A Codex rewind writes a rollout file that home's Codex would not resume from, so one in a
+                // sandbox is never offered.
                 AgentKind::Codex => {
-                    row.lifecycle == Lifecycle::Live
+                    self.sandbox.get().is_none()
+                        && row.lifecycle == Lifecycle::Live
                         && self.codex_has_paginated_history(&row.session_uid).await
                         && self.codex_link_commands(&row.session_uid).await.is_some()
                 }
@@ -2615,6 +2626,55 @@ mod tests {
             .unwrap()
             .rewind
             .available
+    }
+
+    /// **A Codex message is edited only at home (minor 92).** In a sandbox a Codex rewind would write a rollout file
+    /// home's Codex never resumes from, so the run lists no prompt to edit and a preview or a rewind is refused in
+    /// words, with nothing sent to Codex. Must-fail: without the sandbox rule both are offered and the rewind is
+    /// applied.
+    #[tokio::test]
+    async fn a_codex_message_is_edited_only_at_home() {
+        let tmp = TestDir::new("sbx");
+        let mock = codex_mock("thr-1", &["turn-2", "turn-1"]);
+        let (daemon, uid, _p1, p2) = codex_run_with_two_turns(
+            &tmp,
+            "rewind-codex-sandbox",
+            "01CODEXSANDBX0000000000001",
+            Arc::clone(&mock),
+        )
+        .await;
+        assert!(rewind_offered(&daemon, uid).await, "offered at home");
+        assert!(daemon
+            .sandbox
+            .set(crate::sandbox::Sandbox {
+                session_uid: uid.into(),
+                secret: "s3cret".into(),
+            })
+            .is_ok());
+        let listed = daemon
+            .sessions()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.session_uid == uid)
+            .unwrap();
+        assert!(
+            !listed.rewind.available && listed.rewind.prompts.is_empty(),
+            "{:?}",
+            listed.rewind
+        );
+        let at_home = RewindResult::Refused {
+            reason: CODEX_AT_HOME.into(),
+        };
+        assert_eq!(daemon.preview_rewind(uid, p2, 0).await, at_home);
+        assert_eq!(
+            daemon
+                .execute_rewind(uid, "req-sandbox", p2, 0, "x".into(), None)
+                .await,
+            at_home
+        );
+        assert!(mock.lock().unwrap().reverted_before.is_empty());
+        assert_eq!(daemon.store.rewind_epoch(uid).unwrap(), 0);
     }
 
     #[tokio::test]

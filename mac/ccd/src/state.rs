@@ -161,6 +161,9 @@ pub struct Daemon {
     /// `codeconnect pair` is refused with that reason instead of being handed a
     /// code no phone could use.
     pub listener_refusal: std::sync::OnceLock<String>,
+    /// The sandbox this daemon runs in and the one session it serves ([`crate::sandbox`]), told by `main`; unset on
+    /// a computer.
+    pub(crate) sandbox: std::sync::OnceLock<crate::sandbox::Sandbox>,
     /// What a message relaunches an engine Codex run with ([`crate::codex_host::relaunch`]),
     /// told by `main`: the state folder whose `runs/` holds the runs ccd starts (the one
     /// [`protocol::root_dir`] names), and the `codeconnect` a run's thread config names for its
@@ -674,6 +677,7 @@ impl Daemon {
             exe_identity: std::sync::OnceLock::new(),
             self_update: std::sync::OnceLock::new(),
             listener_refusal: std::sync::OnceLock::new(),
+            sandbox: std::sync::OnceLock::new(),
             relaunch_from: std::sync::OnceLock::new(),
             started_at: protocol::time::now_rfc3339(),
             launchd_label: launchd_label(),
@@ -7437,6 +7441,16 @@ impl Daemon {
         let tailnet_node = tailnet.ok();
         if let Some(token) = token.filter(|t| !t.is_empty()) {
             if constant_time_eq(token.as_bytes(), static_token.as_bytes()) {
+                // In a sandbox the secret is how every device comes in: each is admitted as a new device, as a
+                // pairing code admits one, and comes back with its own token.
+                if self.sandbox.get().is_some() {
+                    return match self.mint_device(client_name, None).await {
+                        Ok(outcome) => outcome,
+                        Err(err) => {
+                            AuthOutcome::Rejected(format!("sandbox admission failed: {err:#}"))
+                        }
+                    };
+                }
                 return AuthOutcome::Static;
             }
             let token_hash = sha256_hex(token.as_bytes());
@@ -7471,6 +7485,9 @@ impl Daemon {
         }
 
         if let Some(code) = pairing_code {
+            if self.sandbox.get().is_some() {
+                return AuthOutcome::Rejected("pairing is off in a sandbox".into());
+            }
             return self.pair(code, client_name, tailnet_node).await;
         }
         let node =

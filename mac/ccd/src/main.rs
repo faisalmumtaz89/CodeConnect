@@ -39,6 +39,7 @@ mod push_queue;
 mod question;
 mod relay_sender;
 mod rewind;
+mod sandbox;
 mod secret;
 mod self_update;
 mod spawn;
@@ -71,16 +72,18 @@ use protocol::config::Config;
 const MAX_WORKERS: usize = 4;
 
 fn main() -> Result<()> {
+    // Before the runtime starts a thread: it changes this process's environment.
+    let sandbox = sandbox::Sandbox::take_from_environment()?;
     let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get());
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers.min(MAX_WORKERS))
         .enable_all()
         .build()
         .context("starting the async runtime")?
-        .block_on(run())
+        .block_on(run(sandbox))
 }
 
-async fn run() -> Result<()> {
+async fn run(sandbox: Option<sandbox::Sandbox>) -> Result<()> {
     log::init_from_env();
     if std::env::args().any(|arg| arg == "--version") {
         println!(
@@ -118,7 +121,11 @@ async fn run() -> Result<()> {
     // daemon that already runs in this home, if one does.
     claim_home(&root)?;
 
-    let config = Config::load();
+    let mut config = Config::load();
+    if sandbox.is_some() {
+        // Every provider's proxy reaches a sandbox's ccd on loopback, and no second listener races it for the port.
+        config.ws_bind = Some(IpAddr::from([127, 0, 0, 1]).to_string());
+    }
     // `Store::open` and `report_log_integrity` below are the only synchronous
     // database calls left on a runtime thread, and deliberately so: they run
     // before a single listener is bound or task spawned, so there is nothing
@@ -134,13 +141,29 @@ async fn run() -> Result<()> {
             );
         }
     }
-    let token = Arc::new(load_or_create_token(&protocol::token_path())?);
+    // A sandbox's ccd is reached with the secret its device started it with, and keeps no token file.
+    let token = Arc::new(match &sandbox {
+        Some(sandbox) => sandbox.secret.clone(),
+        None => load_or_create_token(&protocol::token_path())?,
+    });
     let push = crate::apns::build(&config, Arc::clone(&store));
 
     let plan = resolve_bind(&config).await;
     let bind = plan.bind;
     tls::install_crypto_provider();
-    let (acceptor, endpoint, tls_until_ms) = resolve_transport(&config, &plan).await;
+    // A sandbox's provider holds the certificate and the name: ccd has neither to look for.
+    let (acceptor, endpoint, tls_until_ms) = match &sandbox {
+        Some(_) => (
+            None,
+            Endpoint {
+                host: bind.ip().to_string(),
+                port: bind.port(),
+                tls: false,
+            },
+            None,
+        ),
+        None => resolve_transport(&config, &plan).await,
+    };
     let certificate = acceptor.is_some();
     let daemon = Daemon::new(config, Arc::clone(&store), push, endpoint);
     if !store.slots_to_clean()?.is_empty() {
@@ -163,6 +186,12 @@ async fn run() -> Result<()> {
     if let Some(identity) = own_identity {
         let _ = daemon.exe_identity.set(identity);
     }
+    if let Some(sandbox) = sandbox {
+        crate::log_info!("serving session {} in a sandbox", sandbox.session_uid);
+        let _ = daemon.sandbox.set(sandbox);
+    }
+    // A sandbox's ccd is updated by the device that starts it, never by itself.
+    let managed = managed_by_codeconnect_job() && daemon.sandbox.get().is_none();
 
     crate::log_info!(
         "ccd {} (protocol {}.{}) starting; root={} bind={} host={} tls={} managed={}",
@@ -330,7 +359,7 @@ async fn run() -> Result<()> {
             .exe_identity
             .get()
             .map(|(path, _)| Path::new(path.as_str())),
-        managed_by_codeconnect_job(),
+        managed,
         &root,
     ));
     // Never returns: the daily check runs for the life of the daemon.
@@ -344,10 +373,7 @@ async fn run() -> Result<()> {
     });
     // An update swaps the binaries and leaves the restart to this daemon
     // (`DaemonInfo::restarts_when_idle`).
-    let binary_watch = tokio::spawn(watch_own_binary(
-        Arc::clone(&daemon),
-        managed_by_codeconnect_job(),
-    ));
+    let binary_watch = tokio::spawn(watch_own_binary(Arc::clone(&daemon), managed));
 
     // Every one of these is meant to run for the life of the process. A task
     // *returning* is therefore a failure, whatever it returned — and it has to
