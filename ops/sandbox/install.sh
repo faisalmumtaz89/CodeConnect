@@ -1,4 +1,5 @@
 #!/bin/bash
+# Installs ccd, the codeconnect wrapper it starts Codex with, and cc-agent-host.
 # Run as root with versions alongside, e.g. sudo ./install.sh 0.19.70 ubuntu
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -34,7 +35,7 @@ for suffix in '' -agent-host; do
   sha256sum "$archive" | cmp - "$archive.sha256"
   tar -xzf "$archive"
 done
-install -m755 "$dir/ccd" "$dir/cc-agent-host" /usr/local/bin/
+install -m755 "$dir/ccd" "$dir/codeconnect" "$dir/cc-agent-host" /usr/local/bin/
 install -Dm644 -t /usr/local/share/doc/codeconnect "$dir/LICENSE" "$dir/AGENT_HOST_NOTICES"
 
 # Keep provider-installed npm packages out of the release toolchain.
