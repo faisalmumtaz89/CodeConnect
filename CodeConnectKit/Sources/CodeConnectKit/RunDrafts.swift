@@ -50,6 +50,14 @@ public final class RunDrafts {
         reply = store.text(for: sessionKey)
     }
 
+    /// Keeps each of `replies`, by `SessionSummary.sessionKey`, as its run's reply where this device keeps none.
+    public static func keepReplies(_ replies: [String: String], defaults: UserDefaults = .standard) {
+        let store = KeptReplies(defaults: defaults)
+        for (sessionKey, text) in replies where store.text(for: sessionKey).isEmpty {
+            store.keep(text, for: sessionKey)
+        }
+    }
+
     /// Drops what was typed for requests no longer waiting. Each dictionary is assigned only when something goes:
     /// `@Observable` fires on the assignment.
     func keep(waiting: Set<String>) {
