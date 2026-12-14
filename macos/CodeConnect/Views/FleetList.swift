@@ -69,8 +69,9 @@ struct FleetList: View {
     /// The session Remove is asking about, and what its computer said when it was not removed.
     @State private var removing: FleetRow?
     @State private var removeNote: String?
-    /// Choosing ended sessions to remove together (⌘-click on one): what is chosen, the batch asked about, whether it
-    /// is on its way, and what the last batch did not remove, by session, with the computer's reason.
+    /// Choosing ended sessions to remove together (⌘-click on one, or its Select action): what is chosen, the batch
+    /// asked about, whether it is on its way, and what the last batch did not remove, by session, with the computer's
+    /// reason.
     @State private var selecting = false
     @State private var chosen: Set<String> = []
     @State private var removingMany: [String]?
@@ -593,12 +594,16 @@ struct FleetList: View {
         let more = hovered == row.id || menu.shown?.owner == "fleet.row.\(row.id).more"
             || HoverButtonStyle.forced("fleet.row.\(row.id)")
             || HoverButtonStyle.forced("fleet.row.\(row.id).more")
+        // Chooses it or lets it go, starting to choose with it when none is being chosen.
+        let choose = {
+            guard choosable, !batchRunning else { return }
+            if !selecting { startSelection() }
+            if chosen.contains(row.id) { chosen.remove(row.id) } else { chosen.insert(row.id) }
+        }
         let activate = {
             if selecting || (choosable && NSEvent.modifierFlags.contains(.command)) {
                 // Choosing: a click chooses or lets go; ⌘-click starts choosing with it.
-                guard choosable, !batchRunning else { return }
-                if !selecting { startSelection() }
-                if chosen.contains(row.id) { chosen.remove(row.id) } else { chosen.insert(row.id) }
+                choose()
                 return
             }
             opened = selected ? nil : row.id
@@ -618,8 +623,6 @@ struct FleetList: View {
         }
         .buttonStyle(.hover(radius: Theme.size(8), choosable: !selecting || (choosable && !batchRunning), id: "fleet.row.\(row.id)"))
         .focusable(false)
-        .accessibilityElement(children: .contain)
-        .accessibilityAction { activate() }
         .accessibilityIdentifier("fleet.row.\(row.id)")
         .accessibilityAddTraits(selected ? .isSelected : [])
         // The session's "…" (decisions 185 and 217, board 46): on hover, its panel; for VoiceOver, which does not
@@ -627,6 +630,10 @@ struct FleetList: View {
         .accessibilityActions {
             ForEach(rowMenu(row, context: context, endable: endable, removable: removable, perform: act)) { item in
                 Button(item.title, action: item.perform).accessibilityIdentifier("\(item.id)Action")
+            }
+            // Starts choosing with it, as ⌘-click does, for accessibility, which has no ⌘-click.
+            if choosable, !selecting, !batchRunning {
+                Button("Select", action: choose).accessibilityIdentifier("fleet.row.\(row.id).selectAction")
             }
         }
         // In its age's place on the first line.
@@ -975,9 +982,8 @@ private struct SessionsMenu: View {
         .buttonStyle(.hover(radius: Theme.size(7), id: Self.id))
         .focusable(false)
         .help(RunListWords.sessions)
-        .accessibilityLabel(RunListWords.sessions)
+        .expandable(RunListWords.sessions, value: "", help: RunListWords.sessions, open: open, press: toggle)
         .accessibilityIdentifier(Self.id)
-        .accessibilityValue(open ? "open" : "closed")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
         #if DEBUG
             .task {
@@ -1118,6 +1124,9 @@ private struct ComputerFilter: View {
         return machines.models.first { $0.machineID == id }
     }
 
+    /// What the button shows: the computer the list is narrowed to, else all of them.
+    private var shown: String { chosen?.machineName ?? RunListWords.allTitle }
+
     var body: some View {
         Button { open.toggle() } label: {
             HStack(spacing: Theme.size(5)) {
@@ -1128,7 +1137,7 @@ private struct ComputerFilter: View {
                         .foregroundStyle(Theme.text2).accessibilityHidden(true)
                 }
                 // The name cut at its end.
-                Text(chosen?.machineName ?? RunListWords.allTitle).font(Theme.ui(13))
+                Text(shown).font(Theme.ui(13))
                     .foregroundStyle(chosen == nil ? Theme.text2 : Theme.text)
                     .fadingLine()
                 Image(.sidebarChevron).resizable().frame(width: Theme.size(8), height: Theme.size(8))
@@ -1141,9 +1150,9 @@ private struct ComputerFilter: View {
         }
         .buttonStyle(.hover(radius: Theme.size(7), id: "fleet.computers"))
         .focusable(false)
-        .help(chosen?.machineName ?? RunListWords.allTitle)
+        .help(shown)
+        .expandable("Computer", value: shown, help: shown, open: open) { open.toggle() }
         .accessibilityIdentifier("fleet.computers")
-        .accessibilityValue(open ? "open" : "closed")
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .overlay(alignment: .topLeading) {
             if open { menu.openPanel().offset(y: height + Theme.panelGap) }
@@ -1164,7 +1173,10 @@ private struct ComputerFilter: View {
         let fleet = machines.fleet
         let all = RunList.activeCount(fleet, on: nil)
         return VStack(alignment: .leading, spacing: 0) {
-            choice(0, id: "fleet.computers.all", chosen: filter == nil, to: nil) {
+            choice(
+                0, id: "fleet.computers.all", chosen: filter == nil, to: nil, name: RunListWords.allTitle,
+                value: RunListWords.runs(all)
+            ) {
                 MenuRow(chosen: filter == nil) {
                     ComputerMark(os: nil).foregroundStyle(Theme.text2)
                     Text(RunListWords.allTitle).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
@@ -1175,11 +1187,12 @@ private struct ComputerFilter: View {
             MenuDivider().padding(.vertical, Theme.size(4))
             ForEach(Array(computers.enumerated()), id: \.element.machineID) { index, computer in
                 let id = computer.machineID ?? ""
-                choice(index + 1, id: "fleet.computers.\(id)", chosen: filter == .computer(id), to: .computer(id)) {
-                    ComputerChoice(
-                        computer: computer, chosen: filter == .computer(id),
-                        count: RunList.activeCount(fleet, on: id))
-                }
+                let item = ComputerChoice(
+                    computer: computer, chosen: filter == .computer(id), count: RunList.activeCount(fleet, on: id))
+                choice(
+                    index + 1, id: "fleet.computers.\(id)", chosen: filter == .computer(id), to: .computer(id),
+                    name: item.title, value: item.state
+                ) { item }
             }
             MenuDivider().padding(.vertical, Theme.size(4))
             Button(action: chooseAdd) {
@@ -1206,9 +1219,11 @@ private struct ComputerFilter: View {
         addComputer()
     }
 
-    /// The menu's row `index`: a click narrows the list to `to`, or to every run.
+    /// The menu's row `index`: a click narrows the list to `to`, or to every run. It reads as `name`, with what it says
+    /// of its computers as its value.
     private func choice(
-        _ index: Int, id: String, chosen: Bool, to narrowed: FleetFilter?, @ViewBuilder label: () -> some View
+        _ index: Int, id: String, chosen: Bool, to narrowed: FleetFilter?, name: String, value: String,
+        @ViewBuilder label: () -> some View
     ) -> some View {
         let choose = {
             filter = narrowed
@@ -1217,6 +1232,8 @@ private struct ComputerFilter: View {
         return Button(action: choose, label: label)
             .buttonStyle(.panelRow)
             .panelRow(index, id: id, choose: choose)
+            .accessibilityLabel(name)
+            .accessibilityValue(value)
             .accessibilityIdentifier(id)
             .accessibilityAddTraits(chosen ? .isSelected : [])
     }
@@ -1253,6 +1270,19 @@ private struct ComputerChoice: View {
             : RunListWords.offlineLine(lastSeen: computer.connection.lastContactAt, waiting: count, now: .now)
     }
 
+    var title: String { computer.machineName ?? "Unknown computer" }
+
+    /// What the row says of the computer, in its order: "Pair again, 3 sessions", "Offline", "2 sessions, CPU 34%".
+    var state: String {
+        let load = load
+        let trailing = live
+            ? [load?.cpu.map { "CPU \(MachineLoad.percent($0))" }, load?.memory.map { "RAM \(MachineLoad.percent($0))" },
+               load?.disk.map { "Disk \(MachineLoad.percent($0))" }]
+            : [computer.linkHealth.word]
+        let words = [live ? computer.linkHealth.machineWord : nil, second] + trailing
+        return words.compactMap { $0 }.joined(separator: ", ")
+    }
+
     var body: some View {
         let load = load
         Group {
@@ -1270,7 +1300,7 @@ private struct ComputerChoice: View {
     /// ("· Pair again", "· Blocked").
     @ViewBuilder private var name: some View {
         ComputerMark(os: computer.machineOS).foregroundStyle(live ? Theme.text2 : Theme.text3)
-        Text(computer.machineName ?? "Unknown computer").font(Theme.ui(12.5))
+        Text(title).font(Theme.ui(12.5))
             .foregroundStyle(live ? Theme.text : Theme.text3).fadingLine()
         if live, let word = computer.linkHealth.machineWord {
             Text("· \(word)").font(Theme.ui(12.5)).foregroundStyle(Theme.text3).fixedSize()
@@ -1503,6 +1533,7 @@ struct FleetLine: View {
                     .font(Theme.ui(12))
                     .foregroundStyle(Theme.text3)
                     .monospacedDigit()
+                    .accessibilityHidden(true)
                     // The menu needs its full hit area only while it stands in for the age.
                     .frame(minWidth: roomForMore ? RunMore.width : nil, alignment: .trailing)
                     .opacity(roomForMore ? 0 : 1)
@@ -1533,14 +1564,16 @@ struct FleetLine: View {
                     .layoutPriority(1)
                 }
                 Spacer(minLength: 0)
-                // A row with no mark keeps it, with no width, for VoiceOver, which reads it as the session's state.
+                // A row with no mark keeps it, with no width; the row reads its state as its value.
                 let marked = RowMark.shows(mark)
                 HStack(spacing: 0) {
                     Group {
                         if let chosen {
-                            ChooseBox(on: chosen).accessibilityIdentifier("fleet.row.\(row.id).chosen")
+                            ChooseBox(on: chosen)
                         } else {
                             AgentIcon(row.summary.agent, size: Theme.size(12)).help(row.summary.agent.productName)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(row.summary.agent.productName)
                         }
                     }
                     .frame(height: Theme.size(16))
@@ -1550,11 +1583,12 @@ struct FleetLine: View {
                             Text("\(subSessions)").monospacedDigit()
                         }
                         .padding(.leading, Theme.size(6))
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(RunListWords.subSessionCount(subSessions))
                     }
                     RowMark(status: mark.status, limited: mark.summary.atLimit)
                         .frame(width: marked ? nil : 0)
                         .padding(.leading, marked ? Theme.size(6) : 0)
-                        .accessibilityIdentifier("fleet.row.\(row.id).status")
                 }
                 // The icons at the right never shrink: the text before them gives way.
                 .fixedSize()
@@ -1568,6 +1602,14 @@ struct FleetLine: View {
         .frame(height: Self.height)
         .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(8)))
         .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(selected ? Theme.selectedBorder : .clear))
+        // One reading for its row: the name its words make, and as its value, so the name stays the same while it moves,
+        // what its mark and its choosing box stand for, then its age as drawn ("Your turn, 3m", "Done, Chosen, 58s").
+        .accessibilityElement(children: .combine)
+        .accessibilityValue([
+            RowMark.word(status: mark.status, limited: mark.summary.atLimit),
+            chosen.map { $0 ? "Chosen" : "Not chosen" },
+            time(now: AgeTick.renderTime(lastTick: lastTick)),
+        ].compactMap { $0 }.joined(separator: ", "))
         .task(id: AgeClock(since: since, scale: .age)) {
             await AgeTick.follow(AgeClock(since: since, scale: .age)) { lastTick = $0 }
         }
@@ -1635,10 +1677,15 @@ private struct ProjectThenComputer: Layout {
 
 /// A session's state in the list, in a 10 pt slot at its second line's end: an amber dot when it needs the person,
 /// an amber ring when it is their turn, a red × when it failed, a red ring at its usage limit. A session that runs
-/// (its title shimmers) or is done draws none, and its row gives it no room (`shows`). Read as the word it stands for.
+/// (its title shimmers) or is done draws none, and its row gives it no room (`shows`). Its row reads the word it
+/// stands for (`word`) as its value.
 struct RowMark: View {
     let status: FleetStatus
     var limited = false
+
+    static func word(status: FleetStatus, limited: Bool) -> String {
+        limited ? "Usage limit reached" : status == .idle ? "Your turn" : status.label
+    }
 
     static func shows(_ row: FleetRow) -> Bool {
         shows(status: row.status, limited: row.summary.atLimit)
@@ -1671,8 +1718,7 @@ struct RowMark: View {
             }
         }
         .frame(width: Theme.size(10), height: Theme.size(10))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(limited ? "Usage limit reached" : status == .idle ? "Your turn" : status.label)
+        .accessibilityHidden(true)
     }
 }
 
@@ -1817,7 +1863,8 @@ struct RunMore: View {
     private var open: Bool { menu.shown?.owner == id }
 
     var body: some View {
-        Button { menu.toggle(frame, owner: id, items: items) } label: {
+        let show = { menu.toggle(frame, owner: id, items: items) }
+        Button(action: show) {
             Image(systemName: "ellipsis")
                 .font(.system(size: Theme.size(12), weight: .semibold))
                 .foregroundStyle(Theme.text2)
@@ -1829,9 +1876,8 @@ struct RunMore: View {
         // Inside a list that is one stop for the keyboard: reached by the pointer and by VoiceOver's action.
         .focusable(false)
         .help("More")
-        .accessibilityLabel("More")
+        .expandable("More", value: "", help: "More", open: open, press: show)
         .accessibilityIdentifier(id)
-        .accessibilityValue(open ? "open" : "closed")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
         #if DEBUG
             .task {
@@ -1845,7 +1891,8 @@ struct RunMore: View {
 
 }
 
-/// A run's box while choosing runs to remove, in its agent icon's place.
+/// A run's box while choosing runs to remove, in its agent icon's place. Its row reads "Chosen" or "Not chosen" in its
+/// value.
 private struct ChooseBox: View {
     let on: Bool
 
@@ -1858,8 +1905,7 @@ private struct ChooseBox: View {
             }
         }
         .frame(width: Theme.size(13), height: Theme.size(13))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(on ? "Chosen" : "Not chosen")
+        .accessibilityHidden(true)
     }
 }
 

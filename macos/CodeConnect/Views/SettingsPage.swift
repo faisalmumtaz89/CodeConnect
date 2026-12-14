@@ -556,11 +556,13 @@ private struct GeneralSettings: View {
                     SettingsButton(title: "Open", id: "settings.support") {
                         NSWorkspace.shared.open(Self.support)
                     }
+                    .accessibilityLabel("Open support page")
                 }
                 SettingsRow(title: "Privacy policy", line: "What CodeConnect keeps, and where.") {
                     SettingsButton(title: "Open", id: "settings.privacy") {
                         NSWorkspace.shared.open(Self.privacy)
                     }
+                    .accessibilityLabel("Open privacy policy")
                 }
             }
         }
@@ -724,9 +726,8 @@ private struct ComputerMore: View {
         .buttonStyle(.hover(radius: Theme.size(7), id: owner))
         .focusable(false)
         .help("More")
-        .accessibilityLabel("More")
+        .expandable("More for \(computer.machineName ?? id)", value: "", help: "More", open: pressed, press: show)
         .accessibilityIdentifier(owner)
-        .accessibilityValue(pressed ? "open" : "closed")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
         #if DEBUG
             .task {
@@ -1205,11 +1206,10 @@ private struct AccountMore: View {
         }
         .buttonStyle(.hover(radius: Theme.size(7), id: id))
         .focusable(false)
-        .disabled(disabled)
         .help("More")
-        .accessibilityLabel("Account menu for \(name)")
+        .expandable("Account menu for \(name)", value: "", help: "More", open: pressed) { open(frame) }
+        .disabled(disabled)
         .accessibilityIdentifier(id)
-        .accessibilityValue(pressed ? "open" : "closed")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
         #if DEBUG
             .task {

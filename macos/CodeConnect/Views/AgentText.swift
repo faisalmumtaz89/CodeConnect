@@ -261,7 +261,7 @@ struct CodeBlock: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(8)))
             .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.hairline))
-            .overlay(alignment: .trailing) { CopyButton(text: text, id: "conversation.code.copy") }
+            .overlay(alignment: .trailing) { CopyButton(text: text, label: "Copy code", id: "conversation.code.copy") }
     }
 }
 

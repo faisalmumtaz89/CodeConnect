@@ -385,6 +385,8 @@ struct NoticeLine: View {
             VStack(alignment: .leading, spacing: Theme.size(3)) {
                 Text(title).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
                     .fixedSize(horizontal: false, vertical: true)
+                    // What its mark's colour says, in words: a failure's red, a warning's amber.
+                    .accessibilityLabel(severity == .failure ? "Failed, \(title)" : severity == .warning ? "Warning, \(title)" : title)
                 if firstMessage {
                     Text("Waiting for your first message. Its title names the session.")
                         .font(Theme.ui(12)).foregroundStyle(Theme.text3)

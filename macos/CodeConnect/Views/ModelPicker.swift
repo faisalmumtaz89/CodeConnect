@@ -43,10 +43,10 @@ struct ModelButton: View {
         }
         .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, fades: checking || context.modelChoices.isEmpty, id: "start.model"))
         .help(label)
+        .expandable("Model", value: label, help: label, open: open) { open.toggle() }
         // Nothing to choose while the computer is asked, or when no agent can start here (the form says why).
         .disabled(checking || context.modelChoices.isEmpty)
         .accessibilityIdentifier("start.model")
-        .accessibilityValue(open ? "open" : "closed")
         // Above the button, clear of it by the panels' one gap.
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(StartForm.space)) } action: { chip = $0 }
         .overlay(alignment: .bottomLeading) {

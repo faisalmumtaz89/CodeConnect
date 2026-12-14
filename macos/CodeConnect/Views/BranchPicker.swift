@@ -44,6 +44,7 @@ struct BranchRow: View {
                     Text(StartWords.readingBranches(folder.name)).font(Theme.ui(12)).foregroundStyle(Theme.text2)
                         .fadingLine()
                 }
+                .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("start.branch.reading")
             }
         }
@@ -123,8 +124,8 @@ struct BranchRow: View {
         }
         .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, fades: false, id: "start.branch"))
         .help(title)
+        .expandable(StartWords.branch, value: title, help: title, open: open) { open.toggle() }
         .accessibilityIdentifier("start.branch")
-        .accessibilityValue(open ? "open" : "closed")
     }
 }
 

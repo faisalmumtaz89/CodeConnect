@@ -53,7 +53,7 @@ import SwiftUI
 
 /// A hunk's `@@ … @@` line. With actions, a "…" in its trailing slot while the pointer is on it (the slot is kept
 /// when it is empty, so nothing moves), and a right-click on the line, open the window's row menu with the hunk's
-/// acts.
+/// acts; for accessibility, which does not hover, those acts are the line's own actions.
 struct HunkHeader: View {
     let file: UnifiedDiff.FileDiff
     let hunk: UnifiedDiff.Hunk
@@ -73,6 +73,12 @@ struct HunkHeader: View {
             .padding(.vertical, Theme.size(4))
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.text.opacity(0.025))
+            .accessibilityIdentifier(id)
+            .accessibilityActions {
+                ForEach(actions.items(file: file, hunk: hunk, id: id)) { item in
+                    Button(item.title, action: item.perform).accessibilityIdentifier("\(item.id)Action")
+                }
+            }
             .overlay(alignment: .trailing) {
                 // The dots' ink ends on the file header's +N −M above (12 pt in); their plate stands 6 pt in.
                 if hovered || open || HoverButtonStyle.forced(id) { more.padding(.trailing, Theme.size(6)) }
@@ -112,9 +118,8 @@ struct HunkHeader: View {
         }
         .buttonStyle(.hover(radius: Theme.size(5), id: "\(id).more"))
         .help("More")
-        .accessibilityLabel("Hunk actions")
+        .expandable("Hunk actions", value: "", help: "More", open: open) { openMenu() }
         .accessibilityIdentifier("\(id).more")
-        .accessibilityValue(open ? "open" : "closed")
         .background(MenuAnchor(position: anchor).allowsHitTesting(false).accessibilityHidden(true))
     }
 

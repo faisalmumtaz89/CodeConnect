@@ -405,7 +405,8 @@ struct ThemeRoot<Content: View>: View {
 }
 
 /// A key as a hint prints it: a small raised cap, or on a prominent accent/button face (`onLight`)
-/// a subtle translucent cap keyed to `Theme.palette.onProminent`.
+/// a subtle translucent cap keyed to `Theme.palette.onProminent`. Always beside the words of the button it sits in,
+/// so accessibility leaves it out of that button's name.
 struct KeyCap: View {
     let key: String
     let onLight: Bool
@@ -426,6 +427,7 @@ struct KeyCap: View {
             .frame(height: Theme.size(16))
             .background(onLight ? p.keyCapOnProminentFill : p.keyCapRestFill, in: shape)
             .overlay(shape.strokeBorder(onLight ? p.keyCapOnProminentBorder : p.keyCapRestBorder, lineWidth: Theme.size(1)))
+            .accessibilityHidden(true)
     }
 }
 

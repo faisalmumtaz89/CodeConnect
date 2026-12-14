@@ -369,6 +369,8 @@ struct DecisionBlock: View {
             ? approval.card.shownToolInput : CodexCard.callArguments(approval.card)?.displaySafe
     }
 
+    private static let fullInputTitle = "Full tool input"
+
     /// What the call is given (`inputShown`), as the iPhone offers it under "Full tool input", and the ids the answer
     /// is checked against. Display-safe: JSON leaves direction marks as they are.
     @ViewBuilder private var fullInput: some View {
@@ -376,14 +378,14 @@ struct DecisionBlock: View {
             HStack(spacing: Theme.size(6)) {
                 Image(systemName: showInput ? "chevron.down" : "chevron.right").font(.system(size: Theme.size(9), weight: .semibold))
                     .accessibilityHidden(true)
-                Text("Full tool input").font(Theme.ui(12))
+                Text(Self.fullInputTitle).font(Theme.ui(12))
                     .lineHeight(.exact(points: Theme.size(14.5)))
             }
             .foregroundStyle(Theme.text2)
         }
         .buttonStyle(.hover(bare: true, id: "\(id).input"))
+        .expandable(Self.fullInputTitle, value: "", open: showInput) { toggleInput() }
         .accessibilityIdentifier("\(id).input")
-        .accessibilityValue(showInput ? "open" : "closed")
         #if DEBUG
             .onAppear { if RenderWindow.opensToolInput, !showInput { toggleInput() } }
         #endif
@@ -393,6 +395,7 @@ struct DecisionBlock: View {
                     .font(Theme.code(11.5))
                     .foregroundStyle(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("\(id).input.text")
                 // The ids the answer is checked against, and what the computer said of the call, as the iPhone lists
                 // them: one line each, a long value faded at its start; selecting copies it whole.
                 Grid(alignment: .leading, horizontalSpacing: Theme.size(10), verticalSpacing: Theme.size(2)) {
@@ -410,9 +413,8 @@ struct DecisionBlock: View {
             .padding(.vertical, Theme.size(10))
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
-            .accessibilityIdentifier("\(id).input.text")
             .overlay(alignment: .trailing) {
-                CopyButton(text: inputShown ?? "", id: "\(id).input.copy")
+                CopyButton(text: inputShown ?? "", label: "Copy tool input", id: "\(id).input.copy")
             }
         }
     }

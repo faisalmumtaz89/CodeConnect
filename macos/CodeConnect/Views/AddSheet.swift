@@ -186,19 +186,20 @@ private struct ComputerForm: View {
                 Text(AttributedString(macMarkdown: "Get CodeConnect for the other computer at [codeconnect.sh](https://codeconnect.sh/#install)."))
                     .font(Theme.ui(12.5))
                     .foregroundStyle(Theme.text)
+                let useCode = "Use the pairing code from the other computer"
                 Button {
                     usesCode.toggle()
                 } label: {
                     HStack(spacing: Theme.size(6)) {
                         Image(systemName: usesCode ? "chevron.down" : "chevron.right").font(.system(size: Theme.size(9), weight: .semibold))
-                        Text("Use the pairing code from the other computer").font(Theme.ui(12.5))
+                        Text(useCode).font(Theme.ui(12.5))
                     }
                     .foregroundStyle(Theme.text2)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.hover(bare: true, flush: .leading, id: "computer.useCode"))
+                .expandable(useCode, value: "", open: usesCode) { usesCode.toggle() }
                 .accessibilityIdentifier("computer.useCode")
-                .accessibilityValue(usesCode ? "open" : "closed")
                 if usesCode {
                     HStack(alignment: .top, spacing: Theme.size(12)) {
                         field(
@@ -344,13 +345,16 @@ private struct IPhoneSide: View {
                     .padding(.top, Theme.size(14))
                 // For what can't scan: an iPhone pairing by hand, or a Mac on another Tailscale account.
                 if case .pairingCode(let pairingCode) = payload.endpoint.credential {
+                    let address = payload.endpoint.port == DaemonEndpoint.defaultPort ? payload.endpoint.displayAddress : payload.endpoint.typedAddress
                     VStack(spacing: Theme.size(4)) {
                         Text("Or enter this address and code:").font(Theme.ui(12)).foregroundStyle(Theme.text2)
-                        Text("\(payload.endpoint.port == DaemonEndpoint.defaultPort ? payload.endpoint.displayAddress : payload.endpoint.typedAddress) · \(pairingCode)").font(Theme.mono(11.5)).foregroundStyle(Theme.text2)
+                        Text("\(address) · \(pairingCode)").font(Theme.mono(11.5)).foregroundStyle(Theme.text2)
                             .textSelection(.enabled)
                     }
                     .multilineTextAlignment(.center)
                     .accessibilityElement(children: .combine)
+                    // A selectable text is dropped from the combined element: the address and code are named here.
+                    .accessibilityLabel("Or enter this address and code: \(address) · \(pairingCode)")
                     .accessibilityIdentifier("iphone.code")
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, Theme.size(20))

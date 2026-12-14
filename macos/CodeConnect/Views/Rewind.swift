@@ -104,9 +104,8 @@ struct MessageMore: ViewModifier {
                     .help("More")
                     .background(MenuAnchor(position: anchor).allowsHitTesting(false).accessibilityHidden(true))
                     .padding(.trailing, Theme.size(6) + 1)
-                    .accessibilityLabel("Message actions")
+                    .expandable("Message actions", value: "", help: "More", open: open, press: showMenu)
                     .accessibilityIdentifier(id)
-                    .accessibilityValue(open ? "open" : "closed")
                 }
             }
             .onHover { hovering = $0 }

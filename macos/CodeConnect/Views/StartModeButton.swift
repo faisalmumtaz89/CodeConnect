@@ -22,6 +22,7 @@ struct StartModeButton: View {
     /// The mode a start runs in: the one chosen, else the first of the list (`RunSettings.standingMode`'s asking default).
     private var inForce: MenuMode? { selected ?? modes.first }
     private var label: String { inForce?.label ?? RunSettingWords.permissionMode }
+    private var help: String { "\(RunSettingWords.permissionMode): \(label)" }
 
     /// The list, its trailing edge on the chip's and inside the box.
     private var placed: (x: CGFloat, width: CGFloat) {
@@ -42,10 +43,9 @@ struct StartModeButton: View {
             .inputBoxChip(open: open)
         }
         .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, id: "start.mode"))
-        .help("\(RunSettingWords.permissionMode): \(label)")
-        .accessibilityLabel(label)
+        .help(help)
+        .expandable(RunSettingWords.permissionMode, value: label, help: help, open: open) { open.toggle() }
         .accessibilityIdentifier("start.mode")
-        .accessibilityValue(open ? "open" : "closed")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(StartForm.space)) } action: { chip = $0 }
         .overlay(alignment: .bottomLeading) {
             if open {

@@ -686,6 +686,27 @@ final class ToolLineTests: XCTestCase {
         XCTAssertEqual(spoken(.succeeded, ms: 184_000), "Ran rm -rf build, 3 minutes 4 seconds")
     }
 
+    func testSpokenActionAndStateSplitTheLineWithTheStateOutOfTheName() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let failed = ToolLine(item("Bash", input: try object(#"{"command":"npm test"}"#), status: .failed, ms: 2300))
+        XCTAssertEqual(failed.spokenAction, "Ran npm test")
+        XCTAssertEqual(failed.spokenState(now: start), "Failed, 2.3 seconds")
+        let running = ToolLine(
+            item("Bash", input: try object(#"{"command":"swift build"}"#), status: .running, started: start))
+        XCTAssertEqual(running.spokenAction, "Running swift build")
+        XCTAssertEqual(running.spokenState(now: start.addingTimeInterval(7)), "7 seconds so far")
+        let denied = ToolLine(item("Bash", input: try object(#"{"command":"rm -rf build"}"#), status: .denied))
+        XCTAssertEqual(denied.spokenAction, "Wanted to run rm -rf build")
+        XCTAssertEqual(denied.spokenState(now: start), "Denied")
+        var edit = item("Edit", input: try object(#"{"file_path":"/w/Sources/SidebarView.swift"}"#))
+        edit.details = ToolResultDetails(
+            payload: try object(#"{"result_details":{"structuredPatch":[{"oldStart":1,"oldLines":3,"newStart":1,"newLines":5,"lines":["+a","+b","-c"," x","+d","+e","-f"]}]}}"#))
+        XCTAssertEqual(ToolLine(edit).spokenAction, "Edited SidebarView.swift")
+        XCTAssertEqual(ToolLine(edit).spokenState(now: start), "4 lines added, 2 removed")
+        let plain = ToolLine(item("Bash", input: try object(#"{"command":"ls"}"#), status: .succeeded))
+        XCTAssertEqual(plain.spokenState(now: start), "")
+    }
+
     func testSpokenCostsAndTargets() throws {
         var read = item("Read", input: try object(#"{"file_path":"/w/a.swift"}"#))
         read.details = ToolResultDetails(payload: try object(#"{"result_details":{"file":{"numLines":1}}}"#))

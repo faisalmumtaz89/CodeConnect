@@ -33,7 +33,7 @@ import SwiftUI
                 return object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() : nil
             }
             if attribute("accessibilityIdentifier") as? String == "mail.copy" {
-                return attribute("accessibilityRole") as? String == "AXButton" && attribute("accessibilityLabel") as? String == "Copy"
+                return attribute("accessibilityRole") as? String == "AXButton" && attribute("accessibilityLabel") as? String == "Copy message from a session"
             }
             return (attribute("accessibilityChildren") as? [NSObject] ?? []).contains(where: hasCopyButton)
         }

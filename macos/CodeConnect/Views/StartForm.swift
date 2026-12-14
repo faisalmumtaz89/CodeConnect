@@ -445,7 +445,8 @@ struct StartForm: View {
     /// The folder it starts in, a picker: its panel holds the recent folders and their search, or the computer's
     /// folders while browsing them.
     private func folderButton(_ context: StartContext) -> some View {
-        Button {
+        let help = folder?.path ?? Self.chooseFolder
+        return Button {
             folderOpen.toggle()
         } label: {
             HStack(spacing: Theme.size(5)) {
@@ -459,9 +460,9 @@ struct StartForm: View {
             .inputBoxChip(open: folderOpen, bordered: folder == nil)
         }
         .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, fades: false, id: "start.folder"))
-        .help(folder?.path ?? Self.chooseFolder)
+        .help(help)
+        .expandable("Folder", value: folder?.name ?? Self.chooseFolder, help: help, open: folderOpen) { folderOpen.toggle() }
         .accessibilityIdentifier("start.folder")
-        .accessibilityValue(folderOpen ? "open" : "closed")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { folderChip = $0 }
         // Above the chip, as every menu of the box's bar opens (screen 32).
         .overlay(alignment: .bottomLeading) {
@@ -714,6 +715,8 @@ struct StartForm: View {
 /// A sent start: its steps while the computer starts it, and Kit's words when it couldn't (the computer's own
 /// words too, for a launch that failed). Started, it waits for the run to be in the list.
 private struct StartProgress: View {
+    private static let detailsTitle = "Details"
+
     let start: SessionStart
     let shown: (String) -> Bool
     let again: () -> Void
@@ -842,14 +845,14 @@ private struct StartProgress: View {
                     } label: {
                         HStack(spacing: Theme.size(6)) {
                             Image(systemName: details ? "chevron.down" : "chevron.right").font(.system(size: Theme.size(9), weight: .semibold))
-                            Text("Details").font(Theme.ui(12.5))
+                            Text(Self.detailsTitle).font(Theme.ui(12.5))
                         }
                         .foregroundStyle(Theme.text2)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.hover(bare: true, flush: .leading, id: "start.failed.details"))
+                    .expandable(Self.detailsTitle, value: "", open: details) { details.toggle() }
                     .accessibilityIdentifier("start.failed.details")
-                    .accessibilityValue(details ? "open" : "closed")
                     if details {
                         // As tall as the words, up to a box that scrolls.
                         ViewThatFits(in: .vertical) {
@@ -984,8 +987,8 @@ private struct ComputerButton: View {
         }
         .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, fades: false, id: "start.computer"))
         .help(chosen.machineName)
+        .expandable("Computer", value: chosen.machineName, help: chosen.machineName, open: open) { open.toggle() }
         .accessibilityIdentifier("start.computer")
-        .accessibilityValue(open ? "open" : "closed")
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(StartForm.space)).minX } action: { minX = $0 }
         // Above the chip, as every menu of the box's bar opens.
         .overlay(alignment: .bottomLeading) {
