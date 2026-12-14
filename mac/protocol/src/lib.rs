@@ -1133,7 +1133,9 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     paired device has, and reconnects with its own token; a pairing code is refused there, and so is a message for
 ///     any other session. A Codex message is edited only at home: a sandbox lists no Codex prompt to edit and refuses
 ///     a Codex rewind in words.
-///   * `93` — A session moves between its home and a sandbox, and can begin in one. A device claims the move at home
+///   * `93` — A sandbox accepts checked Git transfer parts and serves an incremental return bundle
+///     over HTTP on the same port, authenticated with its sandbox secret.
+///   * `94` — A session moves between its home and a sandbox, and can begin in one. A device claims the move at home
 ///     with [`ws::ClientMessage::ClaimMove`] before it makes the sandbox, then hands home the sandbox's address, the
 ///     provider's headers and its secret with [`ws::ClientMessage::RunMove`], in memory. Home's daemon connects to the
 ///     sandbox's as one of its devices and sends the session's log, its agent's own record and its attached files
@@ -1148,7 +1150,7 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     Every stage is told to each device as [`ws::ServerMessage::MoveState`]; [`ws::ClientMessage::GetMove`] asks
 ///     either side, and [`ws::ClientMessage::CancelMove`] gives up before the write. The copy the session left refuses
 ///     every change, for every client. A session's listing names where it is ([`event::SessionPlace`]).
-pub const PROTOCOL_MINOR: u32 = 93;
+pub const PROTOCOL_MINOR: u32 = 94;
 
 /// The effort that stands for an agent's own default (minor 87): no level of a run's menu, but the way back to that
 /// default for a running Claude Code or Codex run ([`ws::ClientMessage::SetModel`] `effort`).

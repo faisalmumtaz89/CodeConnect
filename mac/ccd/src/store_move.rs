@@ -1,4 +1,4 @@
-//! Where a session is written, and the store's half of moving it between its home and a sandbox (minor 93).
+//! Where a session is written, and the store's half of moving it between its home and a sandbox (minor 94).
 //!
 //! A session has one writer. `session_place` says, for each session that has moved or is moving, whether this daemon
 //! writes it (`here`), where it runs (`at`: "home" or the provider's name), and how many times home's record has

@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+pub(crate) mod package;
 
 /// launchd gives the daemon no PATH, so git is looked for where it lives.
 const GIT_CANDIDATES: &[&str] = &[SHIM_GIT, "/opt/homebrew/bin/git", "/usr/local/bin/git"];
@@ -5298,5 +5299,276 @@ lint-only-in-bashrc
             }
         }
         assert_eq!(head_branch(&temp_dir("head").join("missing")), None);
+    }
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::package::*;
+    use std::{fs, path::Path, process::Command};
+
+    fn git(dir: &Path, args: &[&str]) -> Vec<u8> {
+        let out =
+            crate::spawn::output_std(Command::new("git").current_dir(dir).args(args)).unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    }
+
+    fn fixture(root: &Path) {
+        fs::create_dir_all(root).unwrap();
+        git(root, &["init", "-b", "feature"]);
+        git(root, &["config", "user.name", "Transfer Test"]);
+        git(root, &["config", "user.email", "test@example.invalid"]);
+        for name in ["both", "deleted", "removed", "script"] {
+            fs::write(root.join(name), "original").unwrap();
+        }
+        fs::write(root.join(".gitignore"), "build/\n").unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-m", "base"]);
+        git(
+            root,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://name:password@example.invalid/repo",
+            ],
+        );
+        git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(
+            root,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        git(root, &["branch", "--set-upstream-to=origin/main"]);
+        fs::write(root.join("both"), "index").unwrap();
+        git(root, &["rm", "deleted"]);
+        git(root, &["add", "both"]);
+        fs::write(root.join("both"), "working").unwrap();
+        fs::remove_file(root.join("removed")).unwrap();
+        std::os::unix::fs::symlink("both", root.join("link")).unwrap();
+        fs::write(root.join("binary"), [0, 255, 1]).unwrap();
+        fs::set_permissions(
+            root.join("script"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn transfer_roundtrip() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().join("home");
+        let away = tmp.path().join("away");
+        fixture(&home);
+        let status = |p: &Path| git(p, &["status", "--porcelain=v2", "-z", "-uall", "--branch"]);
+        let before = status(&home);
+        let out = tmp.path().join("out");
+        let baseline = send(&home, &away, &out)?;
+        install(&away, &out)?;
+        assert_eq!(before, status(&away));
+        assert_eq!(
+            git(&away, &["remote", "get-url", "origin"]),
+            b"https://example.invalid/repo\n"
+        );
+        fs::write(away.join("both"), "new")?;
+        fs::create_dir(home.join("build"))?;
+        fs::write(home.join("build/ignored"), "keep")?;
+        let back = tmp.path().join("back");
+        pack_return(&away, &baseline.tip, &back)?;
+        let landed = land(&baseline, &back)?;
+        assert_eq!(landed.path, home);
+        assert_eq!(status(&home), status(&away));
+        assert_eq!(fs::read(home.join("both"))?, b"new");
+        assert_eq!(fs::read(home.join("build/ignored"))?, b"keep");
+        Ok(())
+    }
+
+    #[test]
+    fn transfer_refuses_before_packaging() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("home");
+        let away = tmp.path().join("away");
+        let out = tmp.path().join("out");
+        let refused = |word: &str| {
+            let error = send(&dir, &away, &out)
+                .err()
+                .expect("transfer must be refused");
+            assert!(error.to_string().contains(word), "{error:#}");
+            assert!(!out.exists());
+        };
+        fs::create_dir(&dir)?;
+        git(&dir, &["init", "-b", "feature"]);
+        refused("first commit");
+        fixture(&dir);
+        for (marker, word) in [
+            ("MERGE_HEAD", "merge"),
+            ("rebase-merge", "rebase"),
+            ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ] {
+            let marker = dir.join(".git").join(marker);
+            fs::write(&marker, "")?;
+            refused(word);
+            fs::remove_file(marker)?;
+        }
+        fs::write(dir.join(".gitattributes"), "both filter=lfs\n")?;
+        refused("both");
+        fs::remove_file(dir.join(".gitattributes"))?;
+        git(&dir, &["checkout", "--detach"]);
+        refused("detached");
+        git(&dir, &["symbolic-ref", "HEAD", "refs/heads/feature"]);
+        git(&dir, &["config", "core.ignorecase", "true"]);
+        let id = String::from_utf8(git(&dir, &["rev-parse", "HEAD:both"]))?;
+        git(
+            &dir,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("100644,{},BOTH", id.trim()),
+            ],
+        );
+        refused("case");
+        git(&dir, &["update-index", "--force-remove", "BOTH"]);
+        let long = "a".repeat(256);
+        git(
+            &dir,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("100644,{},{long}", id.trim()),
+            ],
+        );
+        refused("cannot create");
+        Ok(())
+    }
+
+    #[test]
+    fn transfer_branches_stash_and_resume() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().join("home");
+        let away = tmp.path().join("away");
+        fixture(&home);
+        git(&home, &["update-ref", "refs/stash", "HEAD"]);
+        let out = tmp.path().join("out");
+        let b = send(&home, &away, &out)?;
+        install(&away, &out)?;
+        assert!(git(&away, &["stash", "list"]).is_empty());
+        git(&away, &["switch", "-c", "topic"]);
+        git(&away, &["commit", "-am", "sandbox work"]);
+        git(&away, &["branch", "other"]);
+        fs::write(away.join("both"), "stashed")?;
+        git(&away, &["stash", "push"]);
+        fs::write(home.join("fresh"), "keep")?;
+        let back = tmp.path().join("back");
+        pack_return(&away, &b.tip, &back)?;
+        let l = land(&b, &back)?;
+        assert_eq!(l.branch, "topic-2");
+        assert!(l.stash);
+        assert_eq!(
+            git(&home, &["rev-parse", "refs/stash"]),
+            git(&home, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(
+            git(&home, &["rev-parse", "other"]),
+            git(&away, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(fs::read(home.join("fresh"))?, b"keep");
+        assert_eq!(land(&b, &back)?.path, l.path);
+        Ok(())
+    }
+
+    #[test]
+    fn transfer_missing_checkout_and_repository() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let main = temp.path().join("main");
+        let home = temp.path().join("linked");
+        let away = temp.path().join("away");
+        let out = temp.path().join("out");
+        let back = temp.path().join("back");
+        fixture(&main);
+        git(
+            &main,
+            &["worktree", "add", "-b", "linked", home.to_str().unwrap()],
+        );
+        let b = send(&home, &away, &out)?;
+        install(&away, &out)?;
+        fs::write(away.join("new"), "back")?;
+        pack_return(&away, &b.tip, &back)?;
+        fs::remove_dir_all(&home)?;
+        let target = land(&b, &back)?;
+        assert_eq!(fs::read(target.path.join("new"))?, b"back");
+        fs::rename(&main, temp.path().join("gone"))?;
+        assert!(land(&b, &back).err().unwrap().to_string().contains("gone"));
+        Ok(())
+    }
+
+    #[test]
+    fn transfer_verifies_before_touching_home() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("home");
+        let away = temp.path().join("away");
+        let out = temp.path().join("out");
+        let back = temp.path().join("back");
+        fixture(&home);
+        let baseline = send(&home, &away, &out)?;
+        install(&away, &out)?;
+        git(&away, &["switch", "-c", "topic"]);
+        fs::write(away.join("both"), "new")?;
+        fs::remove_file(away.join("binary"))?;
+        pack_return(&away, &baseline.tip, &back)?;
+        let bytes = fs::read(back.join("bundle"))?;
+        fs::write(back.join("bundle"), &bytes[..bytes.len() / 2])?;
+        assert!(land(&baseline, &back).is_err());
+        assert_eq!(fs::read(home.join("both"))?, b"working");
+        assert!(home.join("binary").exists());
+        assert!(!back.join("landing").exists());
+        fs::write(back.join("bundle"), bytes)?;
+        let landed = land(&baseline, &back)?;
+        assert_eq!(landed.branch, "topic");
+        assert_eq!(landed.path, home);
+        assert!(!home.join("binary").exists());
+        // Simulate the cut between the two read-tree commands.
+        git(&home, &["add", "-A"]);
+        land(&baseline, &back)?;
+        assert_eq!(
+            git(&home, &["ls-files", "-s"]),
+            git(&away, &["ls-files", "-s"])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn transfer_protects_an_ignored_file_in_the_way() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("home");
+        let away = temp.path().join("away");
+        let out = temp.path().join("out");
+        let back = temp.path().join("back");
+        fixture(&home);
+        let baseline = send(&home, &away, &out)?;
+        install(&away, &out)?;
+        for d in [&home, &away] {
+            fs::create_dir(d.join("build"))?;
+        }
+        fs::write(home.join("build/keep"), "private")?;
+        fs::write(away.join("build/keep"), "tracked")?;
+        git(&away, &["add", "-f", "build/keep"]);
+        pack_return(&away, &baseline.tip, &back)?;
+        assert!(land(&baseline, &back)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("build/keep"));
+        assert_eq!(fs::read(home.join("build/keep"))?, b"private");
+        Ok(())
     }
 }

@@ -999,6 +999,10 @@ fn free_branch(branch: &str, title: &str, taken: &[String]) -> String {
     let room = BRANCH_BYTES.saturating_sub(branch.len() + 1 + 3).max(1);
     slug.truncate(room);
     let base = format!("{branch}-{}", slug.trim_end_matches('-'));
+    available_branch(base, taken)
+}
+
+pub(crate) fn available_branch(base: String, taken: &[String]) -> String {
     let mut name = base.clone();
     let mut n = 2;
     while taken.contains(&name) {

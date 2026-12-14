@@ -8259,7 +8259,7 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             ON rewind_ops(created_at)
             WHERE state IN ('prepared', 'provider_rewound');
 
-        -- Where a session that has moved or is moving is written (minor 93, `store_move`): `here` when this daemon
+        -- Where a session that has moved or is moving is written (minor 94, `store_move`): `here` when this daemon
         -- writes it; `at`, home or the provider's name; `epoch`, the flips home's record has made. A session with no
         -- row has never moved and is written here.
         CREATE TABLE IF NOT EXISTS session_place(

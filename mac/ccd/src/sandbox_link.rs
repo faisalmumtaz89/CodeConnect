@@ -1,4 +1,4 @@
-//! Home's daemon reaching a sandbox's (minor 93): at the provider's address, with the provider's headers that reach
+//! Home's daemon reaching a sandbox's (minor 94): at the provider's address, with the provider's headers that reach
 //! it, saying hello with the sandbox's secret as any device does. The address, headers and secret a device handed
 //! home are kept in memory for the move alone, as is the device token the first hello is given, which every later
 //! connection of the move says hello with.

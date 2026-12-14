@@ -90,7 +90,7 @@ impl Daemon {
         let Some(sandbox) = self.sandbox.get() else {
             return protocol::uid::new();
         };
-        // The sandbox writes its session only once home's record names it (minor 93).
+        // The sandbox writes its session only once home's record names it (minor 94).
         match self.store.place(&sandbox.session_uid) {
             Ok(Some(place)) if place.here => {}
             Ok(_) => {

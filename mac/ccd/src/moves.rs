@@ -1,4 +1,4 @@
-//! Moving a session between its home and a sandbox, and beginning one in a sandbox (minor 93).
+//! Moving a session between its home and a sandbox, and beginning one in a sandbox (minor 94).
 //!
 //! **Home runs every move.** A device claims it at the session's home before it makes or wakes the sandbox
 //! ([`claim`]): from then the session takes no message and a second move is refused, "already moving". The device

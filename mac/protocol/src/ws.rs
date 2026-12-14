@@ -65,7 +65,7 @@ pub mod terminal_closed {
     pub const EXITED: &str = "exited";
     /// The run ended, and its shell with it.
     pub const RUN_ENDED: &str = "run_ended";
-    /// The session moved to another place (minor 93), and its shell here ended with it.
+    /// The session moved to another place (minor 94), and its shell here ended with it.
     pub const MOVED: &str = "moved";
     /// The daemon is stopping, and the shell with it.
     pub const STOPPING: &str = "stopping";
@@ -793,7 +793,7 @@ pub enum ClientMessage {
         request_id: String,
         token: String,
     },
-    /// **Claim a move of a session at its home** (minor 93), before any sandbox is made, answered with
+    /// **Claim a move of a session at its home** (minor 94), before any sandbox is made, answered with
     /// [`ServerMessage::MoveState`] `claimed` (with home's state root and the session's folder, which the sandbox's
     /// daemon is started at), or `failed` in words: "This session is already moving." when another move holds it.
     /// `move_id` is the device's: a second claim with it is the same claim. `direction` `out` names the session by
@@ -809,7 +809,7 @@ pub enum ClientMessage {
         #[serde(default)]
         place: String,
     },
-    /// **Hand home the sandbox of a claimed move** (minor 93): its `https` address, the provider's headers that
+    /// **Hand home the sandbox of a claimed move** (minor 94): its `https` address, the provider's headers that
     /// reach it and its secret, which home keeps in memory for this move only. Home then moves the session, and
     /// answers [`ServerMessage::MoveState`] at each stage to every device, ending `moved` (out) or `home` (back), or
     /// `failed` in words with the session where it was. A second `run_move` for a move under way waits for it; one
@@ -821,13 +821,13 @@ pub enum ClientMessage {
         headers: std::collections::BTreeMap<String, String>,
         secret: String,
     },
-    /// **Where a move stands** (minor 93), answered with [`ServerMessage::MoveState`]: home for the moves it claimed,
+    /// **Where a move stands** (minor 94), answered with [`ServerMessage::MoveState`]: home for the moves it claimed,
     /// a sandbox for the move it took part in; `unknown` for one it never saw.
     GetMove { move_id: String },
-    /// **Give up a move before the session changes place** (minor 93), answered with [`ServerMessage::MoveState`]
+    /// **Give up a move before the session changes place** (minor 94), answered with [`ServerMessage::MoveState`]
     /// `cancelled`: the session stays where it was. Refused once home's record names the other place.
     CancelMove { move_id: String },
-    /// **Part `part` of `parts` of a moving session's package** (minor 93), sent by its home to the sandbox: base64
+    /// **Part `part` of `parts` of a moving session's package** (minor 94), sent by its home to the sandbox: base64
     /// of the package's bytes, whose sha256 is `digest`. The sandbox keeps it staged, apart from its sessions, and
     /// answers [`ServerMessage::MoveState`] `staging`, then `staged` once every part is there and the whole matches.
     StageMove {
@@ -838,16 +838,16 @@ pub enum ClientMessage {
         digest: String,
         data: String,
     },
-    /// **Home's record names this sandbox** (minor 93): it takes the staged session over under `epoch` and writes
+    /// **Home's record names this sandbox** (minor 94): it takes the staged session over under `epoch` and writes
     /// it from then on, answered with [`ServerMessage::MoveState`] `active`.
     ActivateMove { move_id: String, epoch: u64 },
-    /// **Home takes the session back** (minor 93): the sandbox waits for its turn to end, ends its agent, stops
+    /// **Home takes the session back** (minor 94): the sandbox waits for its turn to end, ends its agent, stops
     /// writing and packs what goes home, answered with [`ServerMessage::MoveState`] `frozen` with the package's
     /// `parts` and `digest`.
     FreezeMove { move_id: String },
-    /// **Part `part` of a frozen package** (minor 93), answered with [`ServerMessage::MovePart`].
+    /// **Part `part` of a frozen package** (minor 94), answered with [`ServerMessage::MovePart`].
     FetchMove { move_id: String, part: u32 },
-    /// **Home's record names home again under `epoch`** (minor 93): the sandbox's copy refuses every change from
+    /// **Home's record names home again under `epoch`** (minor 94): the sandbox's copy refuses every change from
     /// then on and its shell ends; answered with [`ServerMessage::MoveState`] `released`.
     ReleaseMove { move_id: String, epoch: u64 },
 
@@ -1259,7 +1259,7 @@ pub enum ServerMessage {
         request_id: String,
         result: HandoffResult,
     },
-    /// Where a move stands (minor 93), the answer to every move message and sent to each device as a move goes on.
+    /// Where a move stands (minor 94), the answer to every move message and sent to each device as a move goes on.
     /// `root` and `cwd` come with `claimed`: home's state root and the session's folder, the paths a sandbox's daemon
     /// and its code take. `parts` and `digest` come with `frozen`. `epoch` names the record's flip a stage stands
     /// under. `reason` is the words of `failed`, and of a refusal.
@@ -1281,7 +1281,7 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         epoch: Option<u64>,
     },
-    /// Part `part` of a frozen package (minor 93), base64: the answer to [`ClientMessage::FetchMove`].
+    /// Part `part` of a frozen package (minor 94), base64: the answer to [`ClientMessage::FetchMove`].
     MovePart {
         move_id: String,
         part: u32,
@@ -1317,7 +1317,7 @@ impl ServerMessage {
     }
 }
 
-/// Which way a move goes ([`ClientMessage::ClaimMove`], minor 93).
+/// Which way a move goes ([`ClientMessage::ClaimMove`], minor 94).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MoveDirection {
@@ -1327,7 +1327,7 @@ pub enum MoveDirection {
     Home,
 }
 
-/// A session that begins in a sandbox ([`ClientMessage::ClaimMove`] `start`, minor 93): the folder at home its code
+/// A session that begins in a sandbox ([`ClientMessage::ClaimMove`] `start`, minor 94): the folder at home its code
 /// comes from, and its agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxStart {
@@ -1335,7 +1335,7 @@ pub struct SandboxStart {
     pub agent: crate::agent::AgentKind,
 }
 
-/// A move's stage ([`ServerMessage::MoveState`], minor 93).
+/// A move's stage ([`ServerMessage::MoveState`], minor 94).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MoveStage {

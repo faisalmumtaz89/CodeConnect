@@ -3128,7 +3128,7 @@ async fn relaunch(
     let (mode, effort) = match daemon.db.session_facts(uid.to_string()).await {
         Ok(facts) => {
             // Where the session is decides it first: a sandbox's asks nothing, and one back from a sandbox goes on in
-            // the mode it had before it left (minor 93).
+            // the mode it had before it left (minor 94).
             let placed = crate::moves::claude_mode(daemon, uid, facts.permission_mode.as_ref());
             let mode = facts.permission_mode.map(|fact| fact.value);
             (

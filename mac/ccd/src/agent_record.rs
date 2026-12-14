@@ -1,4 +1,4 @@
-//! What a move carries of a session's agent and its attached files (minor 93): the agent's own record, read from the
+//! What a move carries of a session's agent and its attached files (minor 94): the agent's own record, read from the
 //! agent's home after the agent has stopped, and written into the other side's.
 //!
 //! Claude Code: every session file the session has had (a rewind goes on in a new one), with its folder of subagent
