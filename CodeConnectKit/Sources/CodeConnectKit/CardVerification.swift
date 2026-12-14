@@ -89,6 +89,13 @@ extension ApprovalCard {
         return argument?.firstLine == toolName.firstLine ? nil : argument
     }
 
+    /// Whether the card asks to change files: a call the conversation draws as an edit (`ToolItem.Category.edit`), as
+    /// Claude's Edit, MultiEdit, Write and NotebookEdit and Codex's file change are.
+    public func isFileChange(agent: AgentKind?) -> Bool {
+        ToolItem.Category.of(name: toolName, source: agent == .codex ? .codex : .hook, acpKind: nil, input: toolInput)
+            == .edit
+    }
+
     /// Whether the card is named by the command it runs, as agy names a command card by its own command line.
     var isNamedByItsCommand: Bool {
         toolInput.firstString("command", "CommandLine")?.firstLine == toolName.firstLine

@@ -11,20 +11,23 @@ extension EnvironmentValues {
 ///
 /// An answer that says yes needs the call on screen first (`DecisionCard.ReadGate`). The dock draws the call whole and
 /// unfaded, so Allow is offered for a call this short that has room, and Review, which opens the decision card that
-/// reads the call in its own scroll, for a longer one. Deny is never gated.
+/// reads the call in its own scroll, for a longer one. A file change always says Review: its call is a path or a count
+/// of files, and the decision card shows the change. Deny is never gated.
 enum ApprovalDockRule {
     static let maxCharacters = 400
     static let maxLines = 6
 
-    static func offersAllow(call: String, wholeCallShown: Bool) -> Bool {
-        wholeCallShown && call.count <= maxCharacters
+    static func offersAllow(card: ApprovalCard, agent: AgentKind?, call: String, wholeCallShown: Bool) -> Bool {
+        !card.isFileChange(agent: agent) && wholeCallShown && call.count <= maxCharacters
             && call.split(separator: "\n", omittingEmptySubsequences: false).count <= maxLines
     }
 
     /// Whether Allow for This Session is offered: a grant says yes beyond this call, so it is offered where the card
     /// offers it and Allow is, and waits as Allow waits.
-    static func offersAllowForSession(grantOffered: Bool, call: String, wholeCallShown: Bool) -> Bool {
-        grantOffered && offersAllow(call: call, wholeCallShown: wholeCallShown)
+    static func offersAllowForSession(
+        grantOffered: Bool, card: ApprovalCard, agent: AgentKind?, call: String, wholeCallShown: Bool
+    ) -> Bool {
+        grantOffered && offersAllow(card: card, agent: agent, call: call, wholeCallShown: wholeCallShown)
     }
 
     /// The waiting approvals the dock answers, oldest first.
@@ -221,8 +224,8 @@ private struct ApprovalAnswers: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CC.space.sm) {
             if ApprovalDockRule.offersAllowForSession(
-                grantOffered: model.answerSurface(for: approval).offersSessionGrant, call: call,
-                wholeCallShown: wholeCallShown)
+                grantOffered: model.answerSurface(for: approval).offersSessionGrant, card: approval.card, agent: agent,
+                call: call, wholeCallShown: wholeCallShown)
             {
                 SessionGrantCaption(card: approval.card, color: CC.text.secondary)
                 CCButton(
@@ -236,7 +239,9 @@ private struct ApprovalAnswers: View {
                     CardWords.deny, variant: .secondary, size: .md, fullWidth: true,
                     disabledReason: CCDisabledReason(blocked)
                 ) { answer(.deny) }
-                if ApprovalDockRule.offersAllow(call: call, wholeCallShown: wholeCallShown) {
+                if ApprovalDockRule.offersAllow(
+                    card: approval.card, agent: agent, call: call, wholeCallShown: wholeCallShown)
+                {
                     CCButton(
                         CardWords.allow, variant: .primary, size: .md, fullWidth: true,
                         disabledReason: CCDisabledReason(blocked)
