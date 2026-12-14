@@ -24,6 +24,7 @@ pub(crate) struct Baseline {
     pub sandbox: PathBuf,
     pub tip: String,
     snapshot: Snapshot,
+    branches: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -91,8 +92,11 @@ fn snapshot(dir: &Path, insensitive: bool) -> Result<Snapshot> {
             "Finish the {op} before moving this session."
         );
     }
-    let branch = git(dir, &["symbolic-ref", "--short", "HEAD"])
-        .context("Check out a branch before moving a detached HEAD.")?;
+    let branch = git(dir, &["symbolic-ref", "HEAD"])
+        .context("Check out a branch before moving a detached HEAD.")?
+        .strip_prefix("refs/heads/")
+        .context("Check out a local branch before moving.")?
+        .to_owned();
     let head = git(dir, &["rev-parse", "--verify", "HEAD"])
         .context("Make the first commit before moving this branch.")?;
     let changed = git(dir, &["diff", "--name-only", "--no-renames", "-z", "HEAD"])?;
@@ -176,6 +180,23 @@ fn alternate(dir: &Path, objects: &Path) -> Result<()> {
     )?;
     Ok(())
 }
+fn branches(dir: &Path) -> Result<BTreeMap<String, String>> {
+    git(
+        dir,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/heads/",
+        ],
+    )?
+    .lines()
+    .map(|line| {
+        let (name, id) = line.split_once(' ').context("Unreadable branch")?;
+        Ok((name.to_owned(), id.to_owned()))
+    })
+    .collect()
+}
+
 fn pack(dir: &Path, s: Snapshot, base: Option<&str>, dest: &Path) -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let repo = tmp.path();
@@ -187,19 +208,7 @@ fn pack(dir: &Path, s: Snapshot, base: Option<&str>, dest: &Path) -> Result<()> 
     let mut default = None;
     let mut upstream = None;
     if base.is_some() {
-        for row in git(
-            dir,
-            &[
-                "for-each-ref",
-                "--format=%(refname) %(objectname)",
-                "refs/heads/",
-            ],
-        )?
-        .lines()
-        {
-            let (name, id) = row.split_once(' ').context("Unreadable branch")?;
-            refs.insert(name.to_owned(), id.to_owned());
-        }
+        refs.extend(branches(dir)?);
     } else {
         for name in git(dir, &["remote"])?.lines() {
             remotes.insert(
@@ -284,6 +293,7 @@ pub(crate) fn send(home: &Path, sandbox: &Path, dest: &Path) -> Result<Baseline>
         common: common(home)?,
         tip: snapshot.head.clone(),
         snapshot: snapshot.clone(),
+        branches: branches(home)?,
     };
     pack(home, snapshot, None, dest)?;
     Ok(b)
@@ -382,15 +392,24 @@ pub(crate) fn install(dir: &Path, src: &Path) -> Result<()> {
     Ok(())
 }
 
-fn plan(b: &Baseline, m: &Manifest) -> Result<Landing> {
+#[derive(Serialize, Deserialize)]
+struct Plan {
+    landing: Landing,
+    // Full ref name -> (expected home tip, incoming tip). A zero tip creates a ref.
+    updates: BTreeMap<String, (String, String)>,
+}
+
+const ABSENT: &str = "0000000000000000000000000000000000000000";
+
+fn plan(b: &Baseline, m: &Manifest) -> Result<Plan> {
     let s = &m.snapshot;
-    let mut taken: Vec<String> = git(
-        &b.common,
-        &["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"],
-    )?
-    .lines()
-    .map(str::to_owned)
-    .collect();
+    let current = branches(&b.common)?;
+    // A suffix must not take the name of a later incoming branch.
+    let mut taken: Vec<_> = current
+        .keys()
+        .chain(m.refs.keys())
+        .filter_map(|name| name.strip_prefix("refs/heads/").map(str::to_owned))
+        .collect();
     let exists = b.home.exists();
     let changed = if exists {
         ensure!(
@@ -399,25 +418,39 @@ fn plan(b: &Baseline, m: &Manifest) -> Result<Landing> {
         );
         snapshot(&b.home, false)? != b.snapshot
     } else {
-        git(
-            &b.common,
-            &[
-                "rev-parse",
-                "--verify",
-                &format!("refs/heads/{}", b.snapshot.branch),
-            ],
-        )
-        .ok()
-        .as_ref()
-            != Some(&b.tip)
+        current.get(&format!("refs/heads/{}", b.snapshot.branch)) != Some(&b.tip)
     };
-    let conflict = changed || (s.branch != b.snapshot.branch && taken.contains(&s.branch));
-    let branch = if conflict {
-        taken.push(s.branch.clone());
-        crate::starts::available_branch(s.branch.clone(), &taken)
-    } else {
-        s.branch.clone()
-    };
+    let mut updates = BTreeMap::new();
+    let mut branch = s.branch.clone();
+    for (name, tip) in &m.refs {
+        let Some(short) = name.strip_prefix("refs/heads/") else {
+            continue;
+        };
+        let primary = short == s.branch;
+        if !primary && short == b.snapshot.branch && tip == &b.tip {
+            continue;
+        }
+        let old = current.get(name);
+        let diverged = old != b.branches.get(name)
+            || old.is_some_and(|id| {
+                id != tip && git(&b.common, &["merge-base", "--is-ancestor", id, tip]).is_err()
+            });
+        let separate = diverged || (changed && (primary || short == b.snapshot.branch));
+        if separate {
+            let free = crate::starts::available_branch(short.to_owned(), &taken);
+            taken.push(free.clone());
+            updates.insert(format!("refs/heads/{free}"), (ABSENT.into(), tip.clone()));
+            if primary {
+                branch = free;
+            }
+        } else if old != Some(tip) {
+            updates.insert(
+                name.clone(),
+                (old.cloned().unwrap_or_else(|| ABSENT.into()), tip.clone()),
+            );
+        }
+    }
+    let conflict = branch != s.branch;
     if exists && !conflict {
         // Ignored files are outside the baseline. A path added away must
         // not replace one of them or a directory containing one of them.
@@ -434,20 +467,24 @@ fn plan(b: &Baseline, m: &Manifest) -> Result<Landing> {
             ],
         )?;
         if !added.is_empty() {
-            let added: BTreeSet<_> = added.split_terminator('\0').collect();
+            let added: BTreeSet<_> = added
+                .split_terminator('\0')
+                .map(str::to_lowercase)
+                .collect();
             let ignored = git(
                 &b.home,
                 &["ls-files", "-oz", "--ignored", "--exclude-standard"],
             )?;
             for file in ignored.split_terminator('\0') {
-                let prefix = format!("{file}/");
+                let folded = file.to_lowercase();
+                let prefix = format!("{folded}/");
                 let below = added
-                    .range(prefix.as_str()..)
+                    .range(prefix.clone()..)
                     .next()
                     .is_some_and(|p| p.starts_with(&prefix));
                 ensure!(
                     !below
-                        && !Path::new(file)
+                        && !Path::new(&folded)
                             .ancestors()
                             .any(|p| added.contains(p.to_str().unwrap_or_default())),
                     "The return would overwrite the ignored file {file}."
@@ -463,11 +500,87 @@ fn plan(b: &Baseline, m: &Manifest) -> Result<Landing> {
     } else {
         b.home.clone()
     };
-    Ok(Landing {
-        path,
-        branch,
-        stash: m.stash,
+    Ok(Plan {
+        landing: Landing {
+            path,
+            branch,
+            stash: m.stash,
+        },
+        updates,
     })
+}
+
+// One Git transaction for all branches. A lock or ref-name conflict rejects
+// the whole set before any checkout changes. Replays accept already applied tips.
+fn update_branches(repo: &Path, plan: &Plan, undo: bool) -> Result<()> {
+    let current = branches(repo)?;
+    let mut commands = String::new();
+    for (name, (old, new)) in &plan.updates {
+        let (from, to) = if undo { (new, old) } else { (old, new) };
+        if current.get(name).map_or(ABSENT, String::as_str) != to {
+            commands.push_str(&format!("update {name} {to} {from}\n"));
+        }
+    }
+    if !commands.is_empty() {
+        let input = tempfile::NamedTempFile::new()?;
+        fs::write(input.path(), commands)?;
+        output(
+            command(repo)?
+                .args(["update-ref", "--stdin"])
+                .stdin(input.reopen()?),
+        )?;
+    }
+    Ok(())
+}
+
+fn apply(b: &Baseline, plan: &Plan, s: &Snapshot) -> Result<()> {
+    let dir = &plan.landing.path;
+    let created = !dir.exists();
+    let name = format!("refs/heads/{}", plan.landing.branch);
+    if created {
+        git(
+            &b.common,
+            &[
+                "worktree",
+                "add",
+                "--force",
+                "--detach",
+                "--no-checkout",
+                path(dir)?,
+                &s.head,
+            ],
+        )?;
+    }
+    if created || dir != &b.home {
+        let result = git(dir, &["symbolic-ref", "HEAD", &name]).and_then(|_| checkout(dir, s));
+        if created && result.is_err() {
+            git(&b.common, &["worktree", "remove", "--force", path(dir)?])?;
+        }
+        return result;
+    }
+
+    // Track old untracked files for deletions using a private index. The
+    // user's real index stays intact until Git atomically writes it last.
+    let scratch = tempfile::tempdir()?;
+    let read = |args: &[&str]| {
+        output(
+            command(dir)?
+                .env("GIT_INDEX_FILE", scratch.path().join("index"))
+                .arg("read-tree")
+                .args(args),
+        )
+    };
+    read(&[&b.snapshot.work])?;
+    let old_head = git(dir, &["symbolic-ref", "HEAD"])?;
+    git(dir, &["symbolic-ref", "HEAD", &name])?;
+    let result = read(&["-u", "--reset", &s.work]).and_then(|_| git(dir, &["read-tree", &s.index]));
+    if let Err(error) = result {
+        git(dir, &["symbolic-ref", "HEAD", &old_head])?;
+        read(&[&s.work])?;
+        read(&["-u", "--reset", &b.snapshot.work])?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub(crate) fn land(b: &Baseline, src: &Path) -> Result<Landing> {
@@ -482,7 +595,7 @@ pub(crate) fn land(b: &Baseline, src: &Path) -> Result<Landing> {
     // Keep the chosen destination next to the verified download. Replaying the
     // same operation after a cut must never allocate another worktree.
     let journal = src.join("landing");
-    let target: Landing = if journal.exists() {
+    let target: Plan = if journal.exists() {
         serde_json::from_slice(&fs::read(&journal)?)?
     } else {
         let target = plan(b, &m)?;
@@ -490,38 +603,10 @@ pub(crate) fn land(b: &Baseline, src: &Path) -> Result<Landing> {
         fs::rename(src.join("pending"), journal)?;
         target
     };
-    let dir = &target.path;
-    if !dir.exists() {
-        git(
-            &b.common,
-            &[
-                "worktree",
-                "add",
-                // The missing checkout can still be registered at this path.
-                "--force",
-                "--detach",
-                "--no-checkout",
-                path(dir)?,
-                &m.snapshot.head,
-            ],
-        )?;
-    } else if dir == &b.home {
-        // Include the old untracked files so a deletion away also deletes them here.
-        git(dir, &["read-tree", &b.snapshot.work])?;
+    update_branches(&b.common, &target, false)?;
+    if let Err(error) = apply(b, &target, &m.snapshot) {
+        update_branches(&b.common, &target, true).context("Could not restore home branches")?;
+        return Err(error);
     }
-    let name = format!("refs/heads/{}", target.branch);
-    git(dir, &["update-ref", &name, &m.snapshot.head])?;
-    git(dir, &["symbolic-ref", "HEAD", &name])?;
-    checkout(dir, &m.snapshot)?;
-    for (name, id) in &m.refs {
-        if let Some(branch) = name.strip_prefix("refs/heads/") {
-            if branch != m.snapshot.branch
-                && branch != b.snapshot.branch
-                && git(dir, &["show-ref", "--verify", name]).is_err()
-            {
-                git(dir, &["update-ref", name, id, ""])?;
-            }
-        }
-    }
-    Ok(target)
+    Ok(target.landing)
 }

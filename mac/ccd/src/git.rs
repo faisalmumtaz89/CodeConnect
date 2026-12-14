@@ -5571,4 +5571,194 @@ mod transfer_tests {
         assert_eq!(fs::read(home.join("build/keep"))?, b"private");
         Ok(())
     }
+
+    fn review_case(
+        before: &[&str],
+        check: impl FnOnce(&Path, &Path, &Baseline, &Path) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().join("home");
+        let away = tmp.path().join("away");
+        let out = tmp.path().join("out");
+        fixture(&home);
+        if !before.is_empty() {
+            git(&home, before);
+        }
+        let b = send(&home, &away, &out)?;
+        install(&away, &out)?;
+        check(&home, &away, &b, &tmp.path().join("back"))
+    }
+
+    #[test]
+    fn transfer_case_variant_of_ignored_file() -> anyhow::Result<()> {
+        review_case(&[], |home, away, b, back| {
+            for dir in [home, away] {
+                fs::create_dir(dir.join("build"))?;
+            }
+            fs::write(home.join("build/Keep"), "private")?;
+            fs::write(away.join("build/keep"), "tracked")?;
+            git(away, &["add", "-f", "build/keep"]);
+            pack_return(away, &b.tip, back)?;
+            let error = land(b, back)
+                .err()
+                .expect("ignored case variant must refuse");
+            assert!(error.to_string().contains("build/Keep"));
+            assert_eq!(fs::read(home.join("build/Keep"))?, b"private");
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn transfer_failed_ref_preserves_staging() -> anyhow::Result<()> {
+        review_case(&["branch", "topic/one"], |home, away, b, back| {
+            let status = || {
+                git(
+                    home,
+                    &["status", "--porcelain=v2", "-z", "-uall", "--branch"],
+                )
+            };
+            let before = status();
+            let index = git(home, &["ls-files", "-s", "-z"]);
+            git(away, &["switch", "-c", "topic"]);
+            pack_return(away, &b.tip, back)?;
+            assert!(land(b, back).is_err());
+            assert_eq!(status(), before);
+            assert_eq!(git(home, &["ls-files", "-s", "-z"]), index);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn transfer_original_branch_commit_survives_switch() -> anyhow::Result<()> {
+        review_case(&[], |home, away, b, back| {
+            git(away, &["commit", "-am", "away work"]);
+            git(away, &["switch", "-c", "topic", "HEAD~1"]);
+            pack_return(away, &b.tip, back)?;
+            assert_eq!(land(b, back)?.branch, "topic");
+            assert_eq!(
+                git(home, &["rev-parse", "feature"]),
+                git(away, &["rev-parse", "feature"])
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn transfer_existing_secondary_branch_fast_forwards() -> anyhow::Result<()> {
+        review_case(&["branch", "topic"], |home, away, b, back| {
+            git(away, &["switch", "-c", "topic"]);
+            git(away, &["commit", "-am", "away work"]);
+            git(away, &["switch", "feature"]);
+            pack_return(away, &b.tip, back)?;
+            assert_eq!(land(b, back)?.branch, "feature");
+            assert_eq!(
+                git(home, &["rev-parse", "topic"]),
+                git(away, &["rev-parse", "topic"])
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn transfer_changed_secondary_branch_gets_suffix() -> anyhow::Result<()> {
+        review_case(&["branch", "topic"], |home, away, b, back| {
+            git(away, &["switch", "-c", "topic"]);
+            git(away, &["commit", "-am", "away work"]);
+            git(away, &["switch", "feature"]);
+            git(home, &["commit", "--allow-empty", "-m", "home work"]);
+            git(home, &["branch", "-f", "topic", "HEAD"]);
+            let local = git(home, &["rev-parse", "topic"]);
+            pack_return(away, &b.tip, back)?;
+            assert_eq!(land(b, back)?.branch, "feature-2");
+            assert_eq!(git(home, &["rev-parse", "topic"]), local);
+            assert_eq!(
+                git(home, &["rev-parse", "topic-2"]),
+                git(away, &["rev-parse", "topic"])
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn transfer_tag_named_like_branch() -> anyhow::Result<()> {
+        review_case(&["tag", "feature"], |home, away, b, back| {
+            assert_eq!(
+                git(away, &["symbolic-ref", "HEAD"]),
+                b"refs/heads/feature\n"
+            );
+            pack_return(away, &b.tip, back)?;
+            assert_eq!(land(b, back)?.branch, "feature");
+            assert_eq!(
+                git(home, &["symbolic-ref", "HEAD"]),
+                b"refs/heads/feature\n"
+            );
+            Ok(())
+        })
+    }
+    #[test]
+    fn transfer_secondary_ref_failure_leaves_home_untouched() -> anyhow::Result<()> {
+        review_case(&[], |home, away, b, back| {
+            let status = || {
+                git(
+                    home,
+                    &["status", "--porcelain=v2", "-z", "-uall", "--branch"],
+                )
+            };
+            let before = status();
+            git(away, &["commit", "-am", "away work"]);
+            git(away, &["branch", "extra"]);
+            fs::write(away.join("both"), "return")?;
+            pack_return(away, &b.tip, back)?;
+            let lock = home.join(".git/refs/heads/extra.lock");
+            fs::write(&lock, "")?;
+            assert!(land(b, back).is_err());
+            assert_eq!(status(), before);
+            assert_eq!(fs::read(home.join("both"))?, b"working");
+            fs::remove_file(lock)?;
+            land(b, back)?;
+            assert_eq!(
+                git(home, &["rev-parse", "extra"]),
+                git(away, &["rev-parse", "extra"])
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn transfer_index_failure_restores_checkout_and_refs() -> anyhow::Result<()> {
+        review_case(&[], |home, away, b, back| {
+            git(away, &["commit", "-am", "away work"]);
+            git(away, &["switch", "-c", "topic"]);
+            fs::write(away.join("both"), "return")?;
+            fs::write(away.join("incoming"), "new")?;
+            pack_return(away, &b.tip, back)?;
+            let state = || {
+                (
+                    git(
+                        home,
+                        &["status", "--porcelain=v2", "-z", "-uall", "--branch"],
+                    ),
+                    git(home, &["show-ref", "--heads"]),
+                    git(home, &["ls-files", "-s", "-z"]),
+                )
+            };
+            let before = state();
+            // Leave a verified journal so the retry reaches the final index write
+            // without first running write-tree against the locked index.
+            let head_lock = home.join(".git/HEAD.lock");
+            fs::write(&head_lock, "")?;
+            assert!(land(b, back).is_err());
+            fs::remove_file(head_lock)?;
+            assert!(back.join("landing").exists());
+            let lock = home.join(".git/index.lock");
+            fs::write(&lock, "")?;
+            let err = land(b, back).err().expect("the real index is locked");
+            fs::remove_file(lock)?;
+            assert!(err.to_string().contains("index.lock"), "{err:#}");
+            assert_eq!(state(), before);
+            assert_eq!(fs::read(home.join("both"))?, b"working");
+            assert!(!home.join("incoming").exists());
+            Ok(())
+        })
+    }
 }
