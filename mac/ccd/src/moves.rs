@@ -669,7 +669,7 @@ where
         let m = move_id.to_string();
         match daemon
             .db
-            .run(move |store| store.flip_home(&m, &pkg))
+            .run(move |store| store.flip_home(&m, &pkg, Some(&landing)))
             .await?
         {
             Flip::Done(epoch) => {

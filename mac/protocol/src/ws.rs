@@ -291,6 +291,17 @@ pub enum ClientMessage {
     GetRunGit {
         session_id: String,
     },
+    /// Paired device to home only. Omit action and request_id for repository facts with home's GitHub state.
+    /// The address, headers and secret live only for this request. Replies use RunGit or GitActionResult.
+    SandboxGithub {
+        session_uid: String,
+        epoch: u64,
+        address: String,
+        headers: std::collections::BTreeMap<String, String>,
+        secret: String,
+        request_id: Option<String>,
+        action: Option<GitAction>,
+    },
     /// **What became of a message a Stop cancelled** (minor 75, [`Capabilities::settle_not_sent`]): the card for the
     /// session's `send_not_sent {reason: "stopped"}` notice naming `request_id` was sent again (after its send came
     /// back `sent`) or deleted. Paired devices only. The daemon files one
@@ -1918,6 +1929,7 @@ pub struct FromBase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GhState {
+    NoAccess,
     SignedIn,
     SignedOut,
     /// No `gh` on this computer.
@@ -2047,9 +2059,11 @@ pub enum GitAction {
     /// [`crate::event::notice::COMMITTED`] notice into the run's conversation.
     Commit { message: String },
     /// The branch pushed to its push remote (no force) and a pull request opened from it into
-    /// [`RunGit::gh_repo`], titled and described by gh from its commits (minor 61). An open one
+    /// [`RunGit::gh_repo`], titled and described from its commits (minor 61). An open one
     /// from the branch already there is the answer, and nothing is pushed.
     CreatePr,
+    /// Update only this open PR at the head the person saw.
+    Push { number: u64, head_oid: String },
     /// The run's open pull request merged by `method` on GitHub, only while its head is
     /// `head_oid`, the commit the panel showed, when GitHub accepts the merge (minor 64). On a
     /// branch whose merge queue is required that is when it is queued: a later push to the queued
@@ -2123,6 +2137,8 @@ pub mod git_refusal {
     /// git did not answer after it may have committed). Never tried again under this id: the
     /// run's repository, read again, shows what git has.
     pub const INDETERMINATE: &str = "indeterminate";
+    /// GitHub refused access to this repository.
+    pub const GH_NO_ACCESS: &str = "gh_no_access";
     /// No `gh` on this computer.
     pub const GH_MISSING: &str = "gh_missing";
     /// `gh` has no account for the repository's host, or GitHub refused its token.
@@ -3768,11 +3784,11 @@ mod tests {
             crate::PROTOCOL_MINOR >= 93,
             "transferring a Git checkout to and from a sandbox is minor 93"
         );
-        assert_eq!(
-            crate::PROTOCOL_MINOR,
-            94,
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 94,
             "moving a session between its home and a sandbox is minor 94"
         );
+        assert_eq!(crate::PROTOCOL_MINOR, 99, "GitHub through home is minor 99");
     }
 
     /// **The tags, pinned on this side too.**

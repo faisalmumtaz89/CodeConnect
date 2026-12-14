@@ -1150,7 +1150,13 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     Every stage is told to each device as [`ws::ServerMessage::MoveState`]; [`ws::ClientMessage::GetMove`] asks
 ///     either side, and [`ws::ClientMessage::CancelMove`] gives up before the write. The copy the session left refuses
 ///     every change, for every client. A session's listing names where it is ([`event::SessionPlace`]).
-pub const PROTOCOL_MINOR: u32 = 94;
+///   * `95` — Reserved for sandbox timers.
+///   * `96` — Reserved for sandbox sign-in.
+///   * `97` — Reserved for ending sandbox sessions.
+///   * `98` — Reserved for sandbox notifications.
+///   * `99` — Home reads GitHub and handles Create PR, Push and Merge for a sandbox session
+///     ([`ws::ClientMessage::SandboxGithub`]). Push names the open PR and its expected head.
+pub const PROTOCOL_MINOR: u32 = 99;
 
 /// The effort that stands for an agent's own default (minor 87): no level of a run's menu, but the way back to that
 /// default for a running Claude Code or Codex run ([`ws::ClientMessage::SetModel`] `effort`).

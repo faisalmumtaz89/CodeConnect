@@ -173,6 +173,7 @@ fn branch_key(head: &Repo, target: &Repo, branch: &str) -> String {
 /// Why GitHub gave no answer to a call that asks it now ([`open_pr`], [`account`]).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unavailable {
+    NoAccess,
     /// No `gh` on this computer.
     Missing,
     /// gh has no account for the host, or GitHub refused its token.
@@ -204,6 +205,7 @@ pub async fn open_pr(
     {
         Ok(open) => Ok(open_from(&open, head, branch).flatten()),
         Err(Failed::NoAccount | Failed::TokenRefused) => Err(Unavailable::SignedOut),
+        Err(Failed::NoAccess) => Err(Unavailable::NoAccess),
         Err(Failed::RateLimited | Failed::Other) => Err(Unavailable::Down),
     }
 }
@@ -220,6 +222,7 @@ pub async fn account(gh_bin: Option<&str>) -> Result<String, Unavailable> {
             .map(str::to_string)
             .ok_or(Unavailable::Down),
         Err(Failed::NoAccount | Failed::TokenRefused) => Err(Unavailable::SignedOut),
+        Err(Failed::NoAccess) => Err(Unavailable::NoAccess),
         Err(Failed::RateLimited | Failed::Other) => Err(Unavailable::Down),
     }
 }
@@ -241,6 +244,7 @@ pub async fn merged_at(
     match pull_request(&gh, environment, head, target, branch, Some(head_oid)).await {
         Ok(pr) => Ok(pr.is_some_and(|pr| pr.state == protocol::ws::PrState::Merged)),
         Err(Failed::NoAccount | Failed::TokenRefused) => Err(Unavailable::SignedOut),
+        Err(Failed::NoAccess) => Err(Unavailable::NoAccess),
         Err(Failed::RateLimited | Failed::Other) => Err(Unavailable::Down),
     }
 }
@@ -299,6 +303,7 @@ pub async fn merge_methods(
     match details(&gh, environment, target, pr).await {
         Ok(answer) => merge_from(&answer).1.ok_or(Unavailable::Down),
         Err(Failed::NoAccount | Failed::TokenRefused) => Err(Unavailable::SignedOut),
+        Err(Failed::NoAccess) => Err(Unavailable::NoAccess),
         Err(Failed::RateLimited | Failed::Other) => Err(Unavailable::Down),
     }
 }
@@ -402,9 +407,7 @@ pub enum Created {
     Unknown,
 }
 
-/// `gh pr create` from `branch` of `head` into `target` onto `base`, titled `title` when given, its
-/// body (and else its title) gh's own from the branch's commits, which it reads with git in `cwd`,
-/// the run's folder.
+/// Explicit text lets gh open the same PR without reading the checkout.
 pub async fn create_pr(
     cwd: &str,
     gh_bin: Option<&str>,
@@ -412,7 +415,7 @@ pub async fn create_pr(
     target: &Repo,
     branch: &str,
     base: &str,
-    title: Option<&str>,
+    text: &(String, String),
 ) -> Created {
     let environment = &crate::start_session::phone_environment();
     let Some(gh) = crate::start_session::gh_path(environment, gh_bin).await else {
@@ -426,8 +429,9 @@ pub async fn create_pr(
     } else {
         format!("{}:{branch}", head.owner)
     };
-    let titled = title.map(|title| format!("--title={title}"));
-    let mut args = vec![
+    let title = format!("--title={}", text.0);
+    let body = format!("--body={}", text.1);
+    let args = [
         "pr",
         "create",
         "--repo",
@@ -436,9 +440,9 @@ pub async fn create_pr(
         from.as_str(),
         "--base",
         base,
-        "--fill",
+        &title,
+        &body,
     ];
-    args.extend(titled.as_deref());
     let mut command = gh_command(&gh, environment, &args);
     command.current_dir(cwd);
     match crate::git::run_program(command, &args, CREATE_TIMEOUT, CREATE_CAP).await {
@@ -551,6 +555,7 @@ async fn read_github(
             (signed_out, false)
         }
         Err(Failed::RateLimited) => (read(GhState::Unknown, None), true),
+        Err(Failed::NoAccess) => (read(GhState::NoAccess, None), false),
         Err(Failed::Other) => (read(GhState::Unknown, None), false),
     }
 }
@@ -562,6 +567,7 @@ fn said(out: &crate::git::Output, words: &[&str]) -> bool {
 
 /// Why a pulls call gave no answer.
 enum Failed {
+    NoAccess,
     /// gh has no account for the host: it says to run `gh auth login` without asking GitHub.
     NoAccount,
     /// GitHub refused gh's token (HTTP 401).
@@ -673,6 +679,8 @@ async fn get(
         Failed::RateLimited
     } else if said(&out, &["http 401"]) {
         Failed::TokenRefused
+    } else if said(&out, &["http 403", "http 404", "resource not accessible"]) {
+        Failed::NoAccess
     } else if said(&out, &["gh auth login"]) {
         Failed::NoAccount
     } else {
