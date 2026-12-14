@@ -332,6 +332,63 @@ extension View {
     func takesKeyboardWhenShown(_ focused: FocusState<Bool>.Binding) -> some View {
         self.focused(focused).onAppear { DispatchQueue.main.async { focused.wrappedValue = true } }
     }
+
+    /// A control that opens something (its panel, or what it holds under it), as VoiceOver and agents read it: `label`
+    /// names it and stays the same, `value` is what it shows or how it stands now, and whether it is `open` is its
+    /// expanded state. SwiftUI publishes no expanded state, so an AppKit element stands for the control; pressing it
+    /// calls `press`, the control's own action. `help` is the control's tooltip (`.help`), which the element reads out
+    /// as the control did. Comes before `.disabled`, whose state the element reads, and before
+    /// `.accessibilityIdentifier`, which then names it.
+    func expandable(
+        _ label: String, value: String, help: String? = nil, open: Bool, press: @escaping () -> Void
+    ) -> some View {
+        accessibilityRepresentation {
+            ExpandableElement(label: label, value: value, help: help, open: open, press: press)
+        }
+    }
+}
+
+/// The element an `expandable` control stands in with: a button with a value and an expanded state.
+private struct ExpandableElement: NSViewRepresentable {
+    let label: String
+    let value: String
+    let help: String?
+    let open: Bool
+    let press: () -> Void
+
+    func makeNSView(context: Context) -> Element { Element() }
+
+    func updateNSView(_ element: Element, context: Context) {
+        element.label = label
+        element.value = value
+        element.help = help
+        element.open = open
+        element.enabled = context.environment.isEnabled
+        element.press = press
+    }
+
+    final class Element: NSView {
+        var label = ""
+        var value = ""
+        var help: String?
+        var open = false
+        var enabled = true
+        var press: () -> Void = {}
+
+        override func isAccessibilityElement() -> Bool { true }
+        override func accessibilityRole() -> NSAccessibility.Role? { .button }
+        override func accessibilityLabel() -> String? { label }
+        override func accessibilityValue() -> Any? { value }
+        override func accessibilityHelp() -> String? { help }
+        override func isAccessibilityExpanded() -> Bool { open }
+        override func isAccessibilityEnabled() -> Bool { enabled }
+
+        override func accessibilityPerformPress() -> Bool {
+            guard enabled else { return false }
+            press()
+            return true
+        }
+    }
 }
 
 /// Where a control and its open panel are, in the window's coordinates (top-left origin).

@@ -94,7 +94,7 @@ struct HostedSettingsButton: View {
 
     private var modelButton: some View {
         control(
-            .model, id: "session.composer.commands", label: effort.map { "\(name), \($0) effort" } ?? name,
+            .model, id: "session.composer.commands", label: "Model", value: effort.map { "\(name), \($0) effort" } ?? name,
             help: "Model and effort: " + (effort.map { "\(name) · \($0)" } ?? name)
         ) {
             HStack(spacing: Theme.size(5)) {
@@ -119,7 +119,8 @@ struct HostedSettingsButton: View {
         let label = inForce?.label ?? RunSettingWords.permissionMode
         let spoken = settings.planMark ? "\(label), \(RunSettingWords.planMark)" : label
         return control(
-            .mode, id: "session.composer.modes", label: spoken, help: "\(RunSettingWords.permissionMode): \(spoken)"
+            .mode, id: "session.composer.modes", label: RunSettingWords.permissionMode, value: spoken,
+            help: "\(RunSettingWords.permissionMode): \(spoken)"
         ) {
             HStack(spacing: Theme.size(5)) {
                 Text(label).foregroundStyle(inForce?.confirm == true ? Theme.red : Theme.text)
@@ -134,7 +135,7 @@ struct HostedSettingsButton: View {
 
     private var moreButton: some View {
         control(
-            .more, id: "session.composer.more", label: "More",
+            .more, id: "session.composer.more", label: "More", value: "",
             help: agent == .claude ? RunSettingWords.compactOrClear : RunSettingWords.compactOnly
         ) {
             Image(systemName: "ellipsis").font(.system(size: Theme.size(9), weight: .semibold))
@@ -146,14 +147,14 @@ struct HostedSettingsButton: View {
         Image(systemName: "chevron.down").font(.system(size: Theme.size(8), weight: .semibold))
     }
 
-    /// One control of the reply box's bar, which opens its panel.
+    /// One control of the reply box's bar, which opens its panel: `label` names it, `value` is what it shows.
     private func control<Label: View>(
-        _ which: SettingsPanel, id: String, label: String, help: String, @ViewBuilder content: () -> Label
+        _ which: SettingsPanel, id: String, label: String, value: String, help: String,
+        @ViewBuilder content: () -> Label
     ) -> some View {
         let isOpen = open == which
-        return Button {
-            open = isOpen ? nil : which
-        } label: {
+        let toggle = { open = isOpen ? nil : which }
+        return Button(action: toggle) {
             content()
                 .font(InputBoxChip.font)
                 .foregroundStyle(Theme.text2)
@@ -161,9 +162,8 @@ struct HostedSettingsButton: View {
         }
         .buttonStyle(.hover(radius: Theme.size(8), id: id))
         .help(blocked ?? help)
-        .accessibilityLabel(label)
+        .expandable(label, value: value, help: blocked ?? help, open: isOpen, press: toggle)
         .accessibilityIdentifier(id)
-        .accessibilityValue(isOpen ? "open" : "closed")
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).minX } action: { leading[which] = $0 }
     }
 

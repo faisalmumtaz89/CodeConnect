@@ -549,10 +549,11 @@ struct AppearanceSettings: View {
     }
 
     private func codeFontPicker(current: CodeFont) -> some View {
-        Button {
+        let toggle = {
             fonts.loadIfNeeded()
             fontMenuOpen.toggle()
-        } label: {
+        }
+        return Button(action: toggle) {
             HStack(spacing: Theme.size(6)) {
                 Text(current.displayName)
                     .font(Theme.ui(13))
@@ -569,8 +570,7 @@ struct AppearanceSettings: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.hover(radius: Theme.size(7), id: "settings.appearance.codeFont"))
-        .accessibilityLabel("Code font, \(current.displayName)")
-        .accessibilityValue(fontMenuOpen ? "open" : "closed")
+        .expandable("Code font", value: current.displayName, open: fontMenuOpen, press: toggle)
         .accessibilityIdentifier("settings.appearance.codeFont")
         .popover(isPresented: $fontMenuOpen, arrowEdge: .bottom) {
             ThemeRoot(content: codeFontMenu(current: current))

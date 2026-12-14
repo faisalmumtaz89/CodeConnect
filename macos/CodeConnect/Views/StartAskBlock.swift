@@ -23,6 +23,8 @@ struct StartAskBlock: View {
     /// A row's chip that opens a menu: its model's or its mode's.
     private enum Chip: Hashable {
         case model(Int), mode(Int)
+
+        var isModel: Bool { if case .model = self { true } else { false } }
     }
 
     private var key: String { approval.sessionKey }
@@ -248,19 +250,20 @@ struct StartAskBlock: View {
         .frame(height: Theme.size(24))
         if let opens {
             let words = [text, after].compactMap { $0 }.joined(separator: " · ")
-            Button {
+            let name = opens.isModel ? "Model" : RunSettingWords.permissionMode
+            let toggle = {
                 guard let session else { return }
                 let chip = chipFrames[opens] ?? .zero
                 rowMenu.toggle(chip, owner: id) { room in AnyView(panel(opens, session: session, room: room)) }
-            } label: {
+            }
+            Button(action: toggle) {
                 label
             }
             .buttonStyle(.hover(radius: Theme.size(6), id: id))
+            .expandable(name, value: words, open: rowMenu.shown?.owner == id, press: toggle)
             .disabled(!editable || disabled)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { chipFrames[opens] = $0 }
-            .accessibilityLabel(words)
             .accessibilityIdentifier(id)
-            .accessibilityValue(rowMenu.shown?.owner == id ? "open" : "closed")
         } else {
             label
                 .accessibilityElement(children: .combine)

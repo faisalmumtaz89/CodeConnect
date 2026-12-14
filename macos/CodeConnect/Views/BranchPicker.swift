@@ -124,8 +124,8 @@ struct BranchRow: View {
         }
         .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, fades: false, id: "start.branch"))
         .help(title)
+        .expandable(StartWords.branch, value: title, help: title, open: open) { open.toggle() }
         .accessibilityIdentifier("start.branch")
-        .accessibilityValue(open ? "open" : "closed")
     }
 }
 

@@ -1125,6 +1125,9 @@ private struct ComputerFilter: View {
         return machines.models.first { $0.machineID == id }
     }
 
+    /// What the button shows: the computer the list is narrowed to, else all of them.
+    private var shown: String { chosen?.machineName ?? RunListWords.allTitle }
+
     var body: some View {
         Button { open.toggle() } label: {
             HStack(spacing: Theme.size(5)) {
@@ -1135,7 +1138,7 @@ private struct ComputerFilter: View {
                         .foregroundStyle(Theme.text2).accessibilityHidden(true)
                 }
                 // The name cut at its end.
-                Text(chosen?.machineName ?? RunListWords.allTitle).font(Theme.ui(13))
+                Text(shown).font(Theme.ui(13))
                     .foregroundStyle(chosen == nil ? Theme.text2 : Theme.text)
                     .fadingLine()
                 Image(.sidebarChevron).resizable().frame(width: Theme.size(8), height: Theme.size(8))
@@ -1148,9 +1151,9 @@ private struct ComputerFilter: View {
         }
         .buttonStyle(.hover(radius: Theme.size(7), id: "fleet.computers"))
         .focusable(false)
-        .help(chosen?.machineName ?? RunListWords.allTitle)
+        .help(shown)
+        .expandable("Computer", value: shown, help: shown, open: open) { open.toggle() }
         .accessibilityIdentifier("fleet.computers")
-        .accessibilityValue(open ? "open" : "closed")
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .overlay(alignment: .topLeading) {
             if open { menu.openPanel().offset(y: height + Theme.panelGap) }
