@@ -10243,6 +10243,49 @@ mod tests {
         );
     }
 
+    /// **Turning Spread on drops a move a click asked for and the run has not made yet** (306, Spread): a quiet Codex
+    /// run on its account, B clicked, then Spread turned on through the app's settings ask: the person's next message is
+    /// a turn on the same app-server, and the run is no longer listed due to move.
+    #[tokio::test]
+    async fn turning_spread_on_drops_a_move_not_made_yet() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let (uid, mut ws) = engine_run(&rig, "req-spread", "thr-spread", "turn-1").await;
+        turn_over(&rig.daemon, &uid, &mut ws, "thr-spread", "turn-1", &[]).await;
+        let leader = leader_of(&rig.daemon, &uid).await;
+        let b = rig.daemon.store.add_account("codex", "B").unwrap();
+        choose(&rig.daemon, &b).await;
+        let marked =
+            serde_json::to_value(summary_of(&rig.daemon, &uid).await).unwrap()["switching"].clone();
+        let told = crate::start_session::answer(
+            &rig.daemon,
+            0,
+            protocol::ws::ClientMessage::UpdateAccountSettings {
+                request_id: "spread-on".into(),
+                agent: AgentKind::Codex,
+                account_id: None,
+                enabled: None,
+                position: None,
+                spread: Some(true),
+            },
+        )
+        .await;
+        assert!(
+            matches!(told, protocol::ws::ServerMessage::Accounts { .. }),
+            "{told:?}"
+        );
+        let (turn_on_it, alive, _) =
+            next_message_stays(&rig.daemon, &uid, ("say-1", "go on", "turn-2"), ws, leader).await;
+        let listed =
+            serde_json::to_value(summary_of(&rig.daemon, &uid).await).unwrap()["switching"].clone();
+        end_run(&rig, &uid).await;
+        assert_eq!(
+            (marked, turn_on_it, alive, listed),
+            (json!("waiting"), true, true, json!(null)),
+            "(listed after the click, message a turn on its app-server, app-server alive, listed after the message)"
+        );
+    }
+
     fn home_of(root: &Path, account: &crate::store::Account) -> String {
         crate::accounts::AccountEnv::for_account(root, account)
             .unwrap()
