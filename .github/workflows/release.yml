@@ -618,7 +618,9 @@ jobs:
           # (macos/CodeConnect/CodeConnect.entitlements), and macOS launches it
           # only beside a provisioning profile that allows the group: the
           # Developer ID profile for com.codeconnect.mac, installed where Xcode
-          # finds profiles and named by its UUID to the archive and the export.
+          # finds profiles and named by its UUID to the export and to the app
+          # target alone, through CODECONNECT_MAC_PROFILE (the package targets
+          # the archive also builds refuse a profile named for every target).
           profile="$RUNNER_TEMP/mac.provisionprofile"
           printf '%s' "$PROFILE" | base64 --decode > "$profile"
           uuid="$(security cms -D -i "$profile" | plutil -extract UUID raw -o - -)"
@@ -631,7 +633,7 @@ jobs:
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/packages" \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$VERSION" \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Developer ID Application" DEVELOPMENT_TEAM="$TEAM_ID" \
-            PROVISIONING_PROFILE_SPECIFIER="$uuid" \
+            CODECONNECT_MAC_PROFILE="$uuid" \
             OTHER_CODE_SIGN_FLAGS="--keychain $RUNNER_TEMP/signing.keychain-db --timestamp" \
             CODECONNECT_HELPERS="$GITHUB_WORKSPACE/$DIR"
           # Export for Developer ID re-signs the app and the code nested in it,

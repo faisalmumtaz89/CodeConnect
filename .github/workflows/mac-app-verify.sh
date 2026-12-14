@@ -146,7 +146,9 @@ launches() {
 }
 claims "$app" || { echo "::error::S3: the app does not claim the keychain group $group"; exit 1; }
 allowed "$app" || { echo "::error::S3: the app carries no Developer ID provisioning profile for its App ID"; exit 1; }
-launches "$app" || { echo "::error::S3: macOS did not let the app run"; exit 1; }
+# A copy runs, never the app on the image: what it starts would keep the image from being detached.
+cp -R "$app" "$work/run.app"
+launches "$work/run.app" || { echo "::error::S3: macOS did not let the app run"; exit 1; }
 cp -R "$app" "$work/unclaimed.app"
 codesign --force --sign - "$work/unclaimed.app" 2>/dev/null
 if claims "$work/unclaimed.app"; then echo "::error::S3 must-fail: an app signed without the group passed"; exit 1; fi
