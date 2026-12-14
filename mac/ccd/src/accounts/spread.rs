@@ -162,9 +162,12 @@ impl Store {
                 )?))
             }
             Some(_) => Ok(ResumeHome::Choose),
-            None if !self.spread_enabled(uid) => {
-                Ok(ResumeHome::Use(AccountEnv::active(self, root, agent)?))
-            }
+            None if !self.spread_enabled(uid) => Ok(ResumeHome::Use(
+                match self.switch_destination(uid, agent.as_str())? {
+                    Some(account) => AccountEnv::for_account(root, &account)?,
+                    None => None,
+                },
+            )),
             None => match self.run_account_id(uid)? {
                 None => Ok(ResumeHome::Choose),
                 Some(_) => match self.run_account(uid)? {

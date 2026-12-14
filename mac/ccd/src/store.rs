@@ -4462,7 +4462,7 @@ impl Store {
             return Ok(false);
         }
         tx.execute(
-            "UPDATE run_hosts SET switching = NULL
+            "UPDATE run_hosts SET switching = NULL, switch_to = NULL
               WHERE switching IS ?2 AND session_uid IN
                     (SELECT session_uid FROM all_sessions WHERE agent = ?1 AND lifecycle = 'live')",
             params![agent, Store::SWITCH_WAITING],
@@ -4488,12 +4488,22 @@ impl Store {
             return Ok(false);
         }
         // Its live runs are due to move to it, each at its next message ([`crate::switch::moves`]), but a run already
-        // on it; a run already moving goes on moving, and starts on the account active then.
+        // on it.
         tx.execute(
-            "UPDATE run_hosts SET switching = CASE WHEN account_id IS ?4 THEN NULL ELSE ?2 END
+            "UPDATE run_hosts SET switching = CASE WHEN account_id IS ?4 THEN NULL ELSE ?2 END,
+                                  switch_to = CASE WHEN account_id IS ?4 THEN NULL ELSE ?4 END
               WHERE switching IS NOT ?3 AND session_uid IN
                     (SELECT session_uid FROM all_sessions WHERE agent = ?1 AND lifecycle = 'live')",
             params![agent, Store::SWITCH_WAITING, Store::SWITCH_MOVED, id],
+        )?;
+        // A run already moving, or retrying a failed move, goes on moving, now to it; a run starting is due to move to
+        // it once live, unless it started on it ([`crate::switch::settle`]).
+        tx.execute(
+            "UPDATE run_hosts SET switch_to = ?2
+              WHERE (switching IN (?3, ?4)
+                     OR session_uid IN (SELECT session_uid FROM all_sessions WHERE lifecycle = 'starting'))
+                AND session_uid IN (SELECT session_uid FROM all_sessions WHERE agent = ?1)",
+            params![agent, id, Store::SWITCH_MOVED, Store::SWITCH_FAILED],
         )?;
         tx.commit()?;
         Ok(true)
@@ -4557,11 +4567,45 @@ impl Store {
             )?;
         }
         tx.execute(
-            "UPDATE run_hosts SET switching = ?2 WHERE session_uid = ?1",
+            "UPDATE run_hosts SET switching = ?2, switch_to = CASE WHEN ?2 IS NULL THEN NULL ELSE switch_to END
+              WHERE session_uid = ?1",
             params![session_uid, state],
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// The account the run `session_uid`'s switch goes to, as the choice that marked it named it; `None` when no
+    /// choice named one.
+    pub fn switch_to(&self, session_uid: &str) -> Result<Option<String>> {
+        Ok(self
+            .read()
+            .query_row(
+                "SELECT switch_to FROM run_hosts WHERE session_uid = ?1",
+                params![session_uid],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// Where a message relaunches the run `session_uid` of `agent`: the account its switch goes to while that account
+    /// is still here, else `agent`'s active account.
+    pub fn switch_destination(&self, session_uid: &str, agent: &str) -> Result<Option<Account>> {
+        let to = self
+            .read()
+            .query_row(
+                "SELECT a.id, a.agent, a.label, a.slot_id, a.provider_id, a.email
+                   FROM run_hosts AS h JOIN accounts AS a ON a.id = h.switch_to
+                  WHERE h.session_uid = ?1 AND h.switching IS NOT NULL AND a.agent = ?2",
+                params![session_uid, agent],
+                account_from,
+            )
+            .optional()?;
+        match to {
+            Some(account) => Ok(Some(account)),
+            None => self.active_account(agent),
+        }
     }
 
     /// Every run with a switch of account, and where it stands.
@@ -8200,6 +8244,7 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             account_id      TEXT,
             slot_id         TEXT,
             switching       INTEGER,
+            switch_to       TEXT,
             launch_account  TEXT,
             launch_slot     TEXT,
             acp_usage       TEXT,
@@ -8488,6 +8533,8 @@ const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
     ("run_hosts", "account_id", "TEXT"),
     ("run_hosts", "slot_id", "TEXT"),
     ("run_hosts", "switching", "INTEGER"),
+    // The account a run's switch goes to, as the choice that marked it named it.
+    ("run_hosts", "switch_to", "TEXT"),
     ("run_hosts", "launch_account", "TEXT"),
     ("run_hosts", "launch_slot", "TEXT"),
     // An ACP run's context not yet filed, kept with its cursor.

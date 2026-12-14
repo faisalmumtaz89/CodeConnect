@@ -1,4 +1,4 @@
-//! Moving a computer's open runs to an agent's active account (decision 306, Slice E; decision 311).
+//! Moving a computer's open runs to the account chosen for them (decision 306, Slice E; decision 311).
 //!
 //! Choosing an account (`ActivateAccount`) marks every live run of that agent due to move, in the same write that
 //! makes the choice, unless the choice is for new sessions only (`new_sessions_only`); nothing is stopped then. A due
@@ -6,12 +6,13 @@
 //! message, if it is certainly quiet ([`moves`]): its turn over,
 //! no message of the person's still to answer, no card waiting, no wake outstanding, and nothing it started in its
 //! last turn that may still be running. ccd then ends its process and files that end typed as a switch
-//! (`switched_to`), and the message relaunches it, as a message relaunches any ended run, on the agent's ACTIVE
-//! account as of that message, resuming its session with its model, its mode (Bypass and Full Access included,
-//! decision 308) and its effort, with no effort notice. That relaunch going live ends the switch; one that does not
-//! go through leaves the run ended and relaunchable, its own line saying why, `failed`. A run not certainly quiet
-//! takes the message on the account it is on and stays due: any doubt waits. A run already on the active account
-//! when a message comes only loses its mark, so choosing again, or choosing back, is never a lock.
+//! (`switched_to`), and the message relaunches it, as a message relaunches any ended run, on the account the latest
+//! choice that marked it named ([`Store::switch_destination`]), resuming its session with its model, its mode (Bypass
+//! and Full Access included, decision 308) and its effort, with no effort notice. That relaunch going live ends the
+//! switch; one that does not go through leaves the run ended and relaunchable, its own line saying why, `failed`. A run
+//! not certainly quiet takes the message on the account it is on and stays due: any doubt waits. A run already on the
+//! account its switch goes to when a message comes only loses its mark, so choosing again, or choosing back, is never a
+//! lock.
 //!
 //! The decision and the send are one step under the run's move gate ([`crate::state::Daemon::move_gate`]): a
 //! second message, a mail wake, a settings change or a Stop waits for it. A background task claude runs (a command
@@ -42,7 +43,7 @@ pub(crate) fn switched_reason(label: &str) -> String {
 /// message relaunches it once it has ([`ended_for_move`]). A run due to move moves only when certainly quiet
 /// ([`crate::store::Store::certainly_quiet`], a card, `turn_running`, a Codex link's own word on its turn, and a
 /// Claude link's replay read to its end, [`Daemon::replaying`]); a
-/// run on the active account already loses its mark and is not moved. A run already moving goes on moving.
+/// run already on the account its switch goes to loses its mark and is not moved. A run already moving goes on moving.
 pub(crate) async fn moves(
     daemon: &Arc<Daemon>,
     uid: &str,
@@ -66,13 +67,13 @@ pub(crate) async fn moves(
         if state != Some(Store::SWITCH_WAITING) {
             return false;
         }
-        let active = daemon
+        let to = daemon
             .store
-            .active_account(row.agent.as_str())
+            .switch_destination(uid, row.agent.as_str())
             .ok()
             .flatten()
             .map(|a| a.id);
-        if active == daemon.store.run_account_id(uid).ok().flatten() {
+        if to == daemon.store.run_account_id(uid).ok().flatten() {
             set(daemon, uid, None).await;
             return false;
         }
@@ -105,8 +106,9 @@ pub(crate) async fn moves(
     true
 }
 
-/// The run `uid`, live on the account it records: due to move when that is not its agent's active account (a choice
-/// made while it was starting or moving, which marked nothing), or when `doubt`; otherwise its switch is over.
+/// The run `uid`, live on the account it records: due to move when that is not the account a choice named for it (a
+/// choice made while it was starting or moving), when that account was removed, or when `doubt`; otherwise its switch
+/// is over.
 pub(crate) async fn settle(daemon: &Daemon, uid: &str, doubt: bool) {
     let Ok(Some(row)) = daemon.db.get_session(uid.to_string()).await else {
         return;
@@ -138,14 +140,11 @@ pub(crate) async fn settle(daemon: &Daemon, uid: &str, doubt: bool) {
         set(daemon, uid, None).await;
         return;
     }
-    let active = daemon
-        .store
-        .active_account(row.agent.as_str())
-        .ok()
-        .flatten()
-        .map(|account| account.id);
     let current = daemon.store.run_account_id(uid).ok().flatten();
-    let due = (doubt || active != current).then_some(Store::SWITCH_WAITING);
+    let removed = current.is_some() && matches!(daemon.store.run_account(uid), Ok(None));
+    let to = daemon.store.switch_to(uid).ok().flatten();
+    let due = (doubt || removed || to.is_some_and(|to| Some(to) != current))
+        .then_some(Store::SWITCH_WAITING);
     set(daemon, uid, due).await;
 }
 
@@ -271,7 +270,7 @@ pub(crate) async fn relaunch_failed(daemon: &Arc<Daemon>, uid: &str, why: String
         .or_else(|| {
             daemon
                 .store
-                .active_account(agent.as_str())
+                .switch_destination(uid, agent.as_str())
                 .ok()
                 .flatten()
                 .map(|a| (a.id, a.label))
@@ -299,18 +298,23 @@ pub(crate) async fn relaunch_failed(daemon: &Arc<Daemon>, uid: &str, why: String
     }
 }
 
-/// A switched run's end: the account it goes on, its agent's active one, typed
+/// A switched run's end: the account it goes on ([`Store::switch_destination`]), typed
 /// ([`protocol::event::SWITCHED_TO`]) and in words.
 pub(crate) fn switched_end(daemon: &Daemon, agent: &AgentKind, uid: &str) -> serde_json::Value {
     if let Ok(Some(next)) = daemon.store.destination(uid) {
         return serde_json::json!({"exit_code":null,"reason":switched_reason(&next.label),
             protocol::event::SWITCHED_TO:{"account_id":next.id,"label":next.label}});
     }
-    let Some(active) = daemon.store.active_account(agent.as_str()).ok().flatten() else {
+    let Some(next) = daemon
+        .store
+        .switch_destination(uid, agent.as_str())
+        .ok()
+        .flatten()
+    else {
         return serde_json::json!({"exit_code":null,"reason":"The selected account was removed."});
     };
-    serde_json::json!({"exit_code":null,"reason":switched_reason(&active.label),
-        protocol::event::SWITCHED_TO:{"account_id":active.id,"label":active.label}})
+    serde_json::json!({"exit_code":null,"reason":switched_reason(&next.label),
+        protocol::event::SWITCHED_TO:{"account_id":next.id,"label":next.label}})
 }
 
 /// What a connected device is sent across a switch, for the tests that pin it.

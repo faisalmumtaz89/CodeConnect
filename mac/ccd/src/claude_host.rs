@@ -1415,7 +1415,7 @@ async fn link(
                         turns.start_effort = held;
                         live = lifecycle == Lifecycle::Live;
                         // Live on the account it was launched on, whether or not anyone still waits for the answer;
-                        // then due to move unless that is the active one ([`crate::switch::settle`]). One whose
+                        // then due to move when a choice named another for it ([`crate::switch::settle`]). One whose
                         // launch account is not known (attached again after a restart) is due when it was moving.
                         if live {
                             if has_email {
@@ -16770,6 +16770,84 @@ mod tests {
             rig.daemon.store.switch_state(&uid).unwrap(),
             Some(Store::SWITCH_WAITING),
             "a run on removed A is due to move"
+        );
+    }
+
+    /// A run of `agent` on `account`, filed `lifecycle`.
+    fn run_on(
+        rig: &Rig,
+        agent: AgentKind,
+        account: &crate::store::Account,
+        lifecycle: Lifecycle,
+    ) -> String {
+        let uid = protocol::uid::new().unwrap();
+        let now = protocol::time::now_rfc3339();
+        let row = crate::store::SessionRow {
+            session_uid: uid.clone(),
+            session_id: "run-1".into(),
+            cwd: "/tmp".into(),
+            claude_session_id: None,
+            transcript_path: None,
+            lifecycle,
+            created_at: now.clone(),
+            updated_at: now,
+            agent,
+            codex_thread_id: None,
+        };
+        assert_eq!(
+            rig.daemon
+                .store
+                .begin_run(&row, &uid, None, Some((&account.id, &account.slot_id)))
+                .unwrap(),
+            None
+        );
+        uid
+    }
+
+    /// **A choice for new sessions only leaves a live run where it is** (306, minor 91): a Claude run on A, B chosen for
+    /// new sessions only: settled live, as after a restart, the run is not due to move.
+    #[tokio::test]
+    async fn a_choice_for_new_sessions_only_leaves_a_live_run_where_it_is() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let a = rig.daemon.store.add_account("claude", "A").unwrap();
+        let b = rig.daemon.store.add_account("claude", "B").unwrap();
+        assert!(rig.daemon.store.activate_account("claude", &a.id).unwrap());
+        let uid = run_on(&rig, AgentKind::Claude, &a, Lifecycle::Live);
+        assert!(rig.daemon.store.select_account("claude", &b.id).unwrap());
+        crate::switch::settle(&rig.daemon, &uid, false).await;
+        assert_eq!(
+            rig.daemon.store.switch_state(&uid).unwrap(),
+            None,
+            "the run stays on A"
+        );
+    }
+
+    /// **A click while a run starts leaves it due to move once live** (306): a Claude run starting on A, B clicked:
+    /// settled live on A, the run is due to move to B.
+    #[tokio::test]
+    async fn a_click_while_a_run_starts_leaves_it_due_once_live() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let a = rig.daemon.store.add_account("claude", "A").unwrap();
+        let b = rig.daemon.store.add_account("claude", "B").unwrap();
+        assert!(rig.daemon.store.activate_account("claude", &a.id).unwrap());
+        let uid = run_on(&rig, AgentKind::Claude, &a, Lifecycle::Starting);
+        assert!(rig.daemon.store.activate_account("claude", &b.id).unwrap());
+        assert_eq!(
+            rig.daemon.store.switch_state(&uid).unwrap(),
+            None,
+            "a starting run is not marked"
+        );
+        rig.daemon
+            .store
+            .set_lifecycle(&uid, Lifecycle::Live)
+            .unwrap();
+        crate::switch::settle(&rig.daemon, &uid, false).await;
+        assert_eq!(
+            rig.daemon.store.switch_state(&uid).unwrap(),
+            Some(Store::SWITCH_WAITING),
+            "due to move to B"
         );
     }
 

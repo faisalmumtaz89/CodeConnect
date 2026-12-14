@@ -872,7 +872,7 @@ impl Store {
             "UPDATE run_hosts
                 SET host_pid = NULL, host_start_sec = NULL, host_start_usec = NULL,
                     boot_sec = NULL, boot_usec = NULL, cursor = 0, start = ?2,
-                    switching = NULL
+                    switching = NULL, switch_to = NULL
               WHERE session_uid = ?1",
             params![session_uid, start,],
         )?;
