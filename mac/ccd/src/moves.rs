@@ -1141,6 +1141,11 @@ pub(crate) fn sandbox_mode(agent: &AgentKind) -> &'static str {
 
 const SANDBOX_CLAUDE_MODE: &str = "bypassPermissions";
 
+/// The line a start in a sandbox carries in its brief (GT8): git there never asks for a sign-in, and pull requests are
+/// opened from home.
+pub(crate) const NO_GITHUB: &str =
+    "No GitHub access here; CodeConnect\u{2019}s Create PR opens pull requests.";
+
 // ---------------------------------------------------------------------------------------------------------------------
 // A sandbox
 // ---------------------------------------------------------------------------------------------------------------------

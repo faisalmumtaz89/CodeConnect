@@ -616,10 +616,19 @@ pub async fn answer(
             if let Some(result) = existing_run(&daemon.db, &request_id).await {
                 return ServerMessage::StartSessionResult { request_id, result };
             }
-            // A session in a sandbox asks nothing (minor 94): it starts in Bypass or Full Access.
-            let (permission_mode, mode_confirmed) = match daemon.sandbox.get() {
-                Some(_) => (Some(crate::moves::sandbox_mode(&agent).to_string()), true),
-                None => (permission_mode, mode_confirmed),
+            // A session in a sandbox asks nothing (minor 94): it starts in Bypass or Full Access, and its brief says
+            // where GitHub is.
+            let (permission_mode, mode_confirmed, prompt) = match daemon.sandbox.get() {
+                Some(_) => (
+                    Some(crate::moves::sandbox_mode(&agent).to_string()),
+                    true,
+                    prompt
+                        .filter(|prompt| !prompt.trim().is_empty())
+                        .map(|prompt| {
+                            format!("{}\n\n{}", prompt.trim_end(), crate::moves::NO_GITHUB)
+                        }),
+                ),
+                None => (permission_mode, mode_confirmed, prompt),
             };
             let started = match Started::chosen(
                 &agent,
