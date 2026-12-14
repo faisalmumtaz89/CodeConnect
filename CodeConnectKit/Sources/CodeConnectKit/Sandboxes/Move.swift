@@ -48,8 +48,8 @@ public struct SandboxMove: Sendable {
     let records: Records
 
     public init(provider: SandboxProvider, client: any SandboxClient, records: Records = .synced,
-                budget: SandboxBudget = SandboxBudget(used: 0), home: @escaping Home) {
-        self.budget = budget
+                budget: SandboxBudget? = nil, home: @escaping Home) {
+        self.budget = budget ?? .current(for: provider)
         self.provider = provider
         self.client = client
         self.records = records

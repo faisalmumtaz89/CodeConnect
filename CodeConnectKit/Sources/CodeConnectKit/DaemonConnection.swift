@@ -388,12 +388,12 @@ public final class DaemonConnection {
 
     /// A fresh start, or Try Again on a paused session, may wake it. A redial cannot.
     public func startSandbox(_ record: SandboxRecord, client: any SandboxClient,
-                             wake: Bool, budget: @escaping () -> SandboxBudget) {
+                             wake: Bool, budget: (() -> SandboxBudget)? = nil) {
         stop()
         endpoint = nil
         dialIsForPairing = false
         usingTLS = true
-        let link = SandboxLink(client: client, record: record, budget: budget)
+        let link = SandboxLink(client: client, record: record, budget: budget ?? { .current(for: record.provider) })
         sandbox = link
         superviseSandbox(link, wake: wake)
     }
@@ -909,6 +909,8 @@ public final class DaemonConnection {
             if let sandbox, let time = try? decoder.decode(SandboxTime.self, from: payload),
                time.type == "sandbox_time" {
                 sandboxHours = Double(time.vcpu_ms) / 3_600_000
+                do { try SandboxBudget.record(time, for: sandbox.record) }
+                catch { lastErrorMessage = error.localizedDescription }
                 if time.quiet || time.capped {
                     try await sandbox.client.pause(sandbox.record.id)
                     sandbox.pausing = true
@@ -1020,9 +1022,11 @@ public final class DaemonConnection {
                 return
             }
             ticks += 1
-            if ticks % 6 == 0, let sandbox, self.socket === socket, phase.isConnected {
+            // A quiet check halfway through the minute leaves time for the provider to finish pausing.
+            if ticks % 3 == 0, let sandbox, self.socket === socket, phase.isConnected {
+                let renew = ticks % 6 == 0
                 Task {
-                    do { try await sandbox.refresh(socket, starting: false) }
+                    do { try await sandbox.refresh(socket, starting: false, renew: renew) }
                     catch { socket.cancel(with: .goingAway, reason: nil) }
                 }
             }

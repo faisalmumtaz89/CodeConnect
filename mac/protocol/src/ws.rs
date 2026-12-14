@@ -879,6 +879,8 @@ pub struct SandboxTimer {
     pub starts_turn: bool,
     #[serde(default)]
     pub resumed: bool,
+    #[serde(default)]
+    pub observed_ms: u64,
     pub deadline_ms: i64,
     pub allowance_seconds: Option<u64>,
     pub cpus: u32,
@@ -1320,6 +1322,7 @@ pub enum ServerMessage {
     },
 
     SandboxTime {
+        month: String,
         quiet: bool,
         capped: bool,
         vcpu_ms: u64,

@@ -5,6 +5,38 @@ public struct SandboxBudget: Sendable {
     public let cap: Double
     public let used: Double
 
+    private var readings: [String: UInt64] = [:]
+
+    /// Each reading is cumulative for one sandbox, so a redial never counts an interval twice.
+    public static func current(for provider: SandboxProvider, at date: Date = .now) -> Self {
+        let month = String(date.ISO8601Format().prefix(7))
+        let readings = usage(provider, month)
+        var cap = 500.0
+        if case .value(let data) = SyncedKeychain.entry("cap." + provider.rawValue),
+           let saved = try? JSONDecoder().decode(Double.self, from: data) { cap = saved }
+        var budget = Self(cap: cap, used: readings.values.reduce(0.0) { $0 + Double($1) } / 3_600_000)
+        budget.readings = readings
+        return budget
+    }
+
+    public static func setCap(_ cap: Double, for provider: SandboxProvider) throws {
+        try SyncedKeychain.set(JSONEncoder().encode(cap), for: "cap." + provider.rawValue)
+    }
+
+    private static func usage(_ provider: SandboxProvider, _ month: String) -> [String: UInt64] {
+        guard case .value(let data) = SyncedKeychain.entry("usage.\(provider.rawValue).\(month)") else { return [:] }
+        return (try? JSONDecoder().decode([String: UInt64].self, from: data)) ?? [:]
+    }
+
+    static func record(_ time: SandboxTime, for box: SandboxRecord) throws {
+        var readings = usage(box.provider, time.month)
+        guard readings[box.id, default: 0] < time.vcpu_ms else { return }
+        readings[box.id] = time.vcpu_ms
+        try SyncedKeychain.set(JSONEncoder().encode(readings), for: "usage.\(box.provider.rawValue).\(time.month)")
+    }
+
+    func observed(_ id: String) -> UInt64 { readings[id, default: 0] }
+
     public init(cap: Double = 500, used: Double) {
         self.cap = cap
         self.used = used
@@ -29,6 +61,7 @@ extension SandboxProvider {
 
 struct SandboxTime: Decodable {
     let type: String
+    let month: String
     let quiet: Bool
     let capped: Bool
     let vcpu_ms: UInt64
@@ -38,6 +71,7 @@ public struct SandboxTimer: Encodable, Sendable {
     let type = "sandbox_timer"
     let starts_turn: Bool
     let resumed: Bool
+    let observed_ms: UInt64
     let deadline_ms: Int64
     let allowance_seconds: Int?
     let cpus: Int
@@ -45,6 +79,7 @@ public struct SandboxTimer: Encodable, Sendable {
 
     init(record: SandboxRecord, box: ActiveSandbox, deadline: Date, budget: SandboxBudget?, startsTurn: Bool = false, resumed: Bool = false) {
         self.resumed = resumed
+        observed_ms = budget?.observed(record.id) ?? 0
         starts_turn = startsTurn
         deadline_ms = Int64(deadline.timeIntervalSince1970 * 1000)
         cpus = record.size.cpus
@@ -66,6 +101,8 @@ final class SandboxLink {
     var token: String
     var pausing = false
     private var resumed = false
+    private var currentDeadline: Date?
+    private var month = ""
 
     init(client: any SandboxClient, record: SandboxRecord, budget: @escaping () -> SandboxBudget) {
         self.client = client
@@ -92,12 +129,18 @@ final class SandboxLink {
         return active.address.replacingSchemeWithWSS
     }
 
-    func refresh(_ socket: URLSessionWebSocketTask, starting: Bool, startsTurn: Bool = false) async throws {
+    func refresh(_ socket: URLSessionWebSocketTask, starting: Bool, startsTurn: Bool = false,
+                 renew: Bool = true) async throws {
         guard let box, !pausing else { return }
-        let deadline = try await client.deadline(box)
-        let timer = SandboxTimer(record: record, box: box, deadline: deadline, budget: starting ? budget() : nil, startsTurn: startsTurn, resumed: resumed)
+        if renew { currentDeadline = try await client.deadline(box) }
+        guard let deadline = currentDeadline else { return }
+        let period = String(Date.now.ISO8601Format().prefix(7))
+        let allowance = starting || month != period ? budget() : nil
+        let timer = SandboxTimer(record: record, box: box, deadline: deadline, budget: allowance,
+                                 startsTurn: startsTurn, resumed: resumed)
         try await socket.send(.string(String(decoding: JSONEncoder().encode(timer), as: UTF8.self)))
         resumed = false
+        month = period
     }
 }
 

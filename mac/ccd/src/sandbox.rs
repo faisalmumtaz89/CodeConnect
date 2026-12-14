@@ -270,6 +270,8 @@ pub(crate) struct Timer {
     login: Option<Instant>,
     sign_ins: usize,
     job: Option<(i32, Instant)>,
+    month: String,
+    previous: u64,
     start: Option<Instant>,
     allowance: Duration,
     cpus: u32,
@@ -322,6 +324,49 @@ impl Timer {
         now.duration_since(*self.last.get_or_insert(now)) >= Duration::from_secs(300)
     }
 
+    /// The synced total may predate work done with every device asleep. Deduct only that difference.
+    fn begin(
+        &mut self,
+        store: &crate::store::Store,
+        month: &str,
+        now: Instant,
+        cpus: u32,
+        seconds: u64,
+        observed: u64,
+    ) -> Result<()> {
+        self.previous = store.read().query_row(
+            "SELECT coalesce(max(vcpu_ms),0) FROM sandbox_usage WHERE month=?1",
+            [month],
+            |row| row.get(0),
+        )?;
+        self.month = month.to_string();
+        self.start = Some(now);
+        self.cpus = cpus;
+        self.last = Some(now);
+        let unseen = self
+            .previous
+            .saturating_sub(observed)
+            .div_ceil(u64::from(cpus));
+        self.allowance = Duration::from_secs(seconds).saturating_sub(Duration::from_millis(unseen));
+        self.capped = self.allowance.is_zero();
+        Ok(())
+    }
+
+    fn total(&self, now: Instant) -> u64 {
+        self.previous.saturating_add(self.usage(now))
+    }
+
+    fn save(&self, store: &crate::store::Store, now: Instant) -> Result<()> {
+        if self.start.is_some() {
+            store.write().execute(
+                "INSERT INTO sandbox_usage(month, vcpu_ms) VALUES(?1, ?2)
+                ON CONFLICT(month) DO UPDATE SET vcpu_ms=max(vcpu_ms,excluded.vcpu_ms)",
+                rusqlite::params![self.month, self.total(now)],
+            )?;
+        }
+        Ok(())
+    }
+
     fn usage(&self, now: Instant) -> u64 {
         self.start.map_or(0, |start| {
             (now.duration_since(start).min(self.allowance).as_millis() as u64)
@@ -337,6 +382,7 @@ pub(crate) async fn refresh(daemon: &Daemon, update: protocol::ws::SandboxTimer)
         cpus,
         warning,
         resumed,
+        observed_ms,
         ..
     } = update;
     let uid = &daemon.sandbox.get().unwrap().session_uid;
@@ -351,28 +397,39 @@ pub(crate) async fn refresh(daemon: &Daemon, update: protocol::ws::SandboxTimer)
     let mut timer = daemon.timer.lock().unwrap();
     let now = Instant::now();
     if let Some(seconds) = seconds {
-        if timer.start.is_none() || resumed || timer.deadline <= protocol::time::now_unix_ms() {
-            timer.start = Some(now);
-            timer.allowance = Duration::from_secs(seconds);
-            timer.cpus = cpus;
-            timer.last = Some(now);
-            timer.capped = false;
+        let month = protocol::time::now_rfc3339();
+        if timer.start.is_none()
+            || timer.month != month[..7]
+            || resumed
+            || timer.deadline <= protocol::time::now_unix_ms()
+        {
+            if let Err(err) =
+                timer.begin(&daemon.store, &month[..7], now, cpus, seconds, observed_ms)
+            {
+                crate::log_error!("could not read sandbox use: {err:#}");
+                timer.capped = true;
+            }
         }
     }
     if timer.deadline != deadline {
         timer.deadline = deadline;
         timer.warning = warning;
     }
+    if let Err(err) = timer.save(&daemon.store, now) {
+        crate::log_error!("could not record sandbox use: {err:#}");
+    }
     ServerMessage::SandboxTime {
+        month: timer.month.clone(),
         quiet: !moving && timer.quiet(now, working, waiting, job),
         capped: timer.capped,
-        vcpu_ms: timer.usage(now),
+        vcpu_ms: timer.total(now),
     }
 }
 
 /// The cap must still fire when the last socket has gone away.
 pub(crate) async fn watch(daemon: Arc<Daemon>) {
     let uid = &daemon.sandbox.get().unwrap().session_uid;
+    let mut saved = Instant::now();
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let (stop, notice) = {
@@ -387,12 +444,21 @@ pub(crate) async fn watch(daemon: Arc<Daemon>) {
             } else {
                 None
             };
+            if !timer.capped && saved.elapsed() >= Duration::from_secs(60) {
+                if let Err(err) = timer.save(&daemon.store, now) {
+                    crate::log_error!("could not record sandbox use: {err:#}");
+                }
+                saved = now;
+            }
             if !timer.capped
                 && timer
                     .start
                     .is_some_and(|start| now.duration_since(start) >= timer.allowance)
             {
                 timer.capped = true;
+                if let Err(err) = timer.save(&daemon.store, now) {
+                    crate::log_error!("could not record sandbox use: {err:#}");
+                }
                 crate::log_info!(
                     "{uid}: monthly cap reached at {:.6} vCPU-hours",
                     timer.usage(now) as f64 / 3_600_000.0
@@ -470,6 +536,23 @@ mod clock_tests {
         assert_eq!(timer.usage(t + Duration::from_secs(89)), 178_000);
         assert_eq!(timer.usage(t + Duration::from_secs(90)), 180_000);
         assert_eq!(timer.usage(t + Duration::from_secs(95)), 180_000);
+    }
+
+    #[test]
+    fn a_wake_keeps_the_months_usage_across_daemon_restarts() {
+        let store = crate::store::Store::open_temp("sandbox-month");
+        let mut timer = Timer::default();
+        let now = Instant::now();
+        timer.begin(&store, "2026-12", now, 2, 90, 0).unwrap();
+        timer.save(&store, now + Duration::from_secs(30)).unwrap();
+        let mut wake = Timer::default();
+        wake.begin(&store, "2026-12", now, 2, 90, 0).unwrap();
+        assert_eq!(wake.allowance, Duration::from_secs(60));
+        assert_eq!(wake.total(now), 60000);
+        wake.begin(&store, "2026-12", now, 2, 60, 60000).unwrap();
+        assert_eq!(wake.allowance, Duration::from_secs(60));
+        wake.begin(&store, "2027-01", now, 2, 90, 0).unwrap();
+        assert_eq!(wake.total(now), 0);
     }
 
     #[test]
