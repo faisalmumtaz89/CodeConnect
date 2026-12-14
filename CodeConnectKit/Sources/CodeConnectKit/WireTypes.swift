@@ -3094,6 +3094,12 @@ public enum MoveStage: String, Codable, Sendable {
 /// Where a move stands (minor 94): `root` and `cwd` with `claimed`, home's state root and the session's folder, the
 /// paths a sandbox's daemon and its code take; `reason`, the words of `failed` and of a refusal.
 public struct MoveState: Decodable, Equatable, Sendable {
+    struct Usage: Decodable, Equatable, Sendable {
+        let month: String
+        let vcpu_ms: UInt64
+    }
+
+    let usage: Usage?
     public let moveID: String
     public let stage: MoveStage
     public let sessionUID: String?
@@ -3103,6 +3109,7 @@ public struct MoveState: Decodable, Equatable, Sendable {
 
     public init(moveID: String, stage: MoveStage, sessionUID: String? = nil, reason: String? = nil,
                 root: String? = nil, cwd: String? = nil) {
+        usage = nil
         self.moveID = moveID
         self.stage = stage
         self.sessionUID = sessionUID
@@ -3115,7 +3122,7 @@ public struct MoveState: Decodable, Equatable, Sendable {
         case moveID = "move_id"
         case stage
         case sessionUID = "session_uid"
-        case reason, root, cwd
+        case reason, root, cwd, usage
     }
 }
 

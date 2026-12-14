@@ -28,11 +28,11 @@ public struct SandboxBudget: Sendable {
         return (try? JSONDecoder().decode([String: UInt64].self, from: data)) ?? [:]
     }
 
-    static func record(_ time: SandboxTime, for box: SandboxRecord) throws {
-        var readings = usage(box.provider, time.month)
-        guard readings[box.id, default: 0] < time.vcpu_ms else { return }
-        readings[box.id] = time.vcpu_ms
-        try SyncedKeychain.set(JSONEncoder().encode(readings), for: "usage.\(box.provider.rawValue).\(time.month)")
+    static func record(month: String, vcpuMS: UInt64, for box: SandboxRecord) throws {
+        var readings = usage(box.provider, month)
+        guard readings[box.id, default: 0] < vcpuMS else { return }
+        readings[box.id] = vcpuMS
+        try SyncedKeychain.set(JSONEncoder().encode(readings), for: "usage.\(box.provider.rawValue).\(month)")
     }
 
     func observed(_ id: String) -> UInt64 { readings[id, default: 0] }

@@ -885,6 +885,12 @@ pub enum ClientMessage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SandboxUsage {
+    pub month: String,
+    pub vcpu_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SandboxTimer {
     #[serde(default)]
     pub starts_turn: bool,
@@ -1324,6 +1330,9 @@ pub enum ServerMessage {
         digest: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         epoch: Option<u64>,
+        /// Final reading on release and on the corresponding move home.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<SandboxUsage>,
     },
     /// Part `part` of a frozen package (minor 94), base64: the answer to [`ClientMessage::FetchMove`].
     MovePart {
@@ -1354,6 +1363,7 @@ impl ServerMessage {
             parts: None,
             digest: None,
             epoch: None,
+            usage: None,
         }
     }
 

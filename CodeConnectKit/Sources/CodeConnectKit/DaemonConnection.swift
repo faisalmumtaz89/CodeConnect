@@ -909,7 +909,7 @@ public final class DaemonConnection {
             if let sandbox, let time = try? decoder.decode(SandboxTime.self, from: payload),
                time.type == "sandbox_time" {
                 sandboxHours = Double(time.vcpu_ms) / 3_600_000
-                do { try SandboxBudget.record(time, for: sandbox.record) }
+                do { try SandboxBudget.record(month: time.month, vcpuMS: time.vcpu_ms, for: sandbox.record) }
                 catch { lastErrorMessage = error.localizedDescription }
                 if time.quiet || time.capped {
                     try await sandbox.client.pause(sandbox.record.id)
