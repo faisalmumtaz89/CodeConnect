@@ -506,6 +506,7 @@
     "git_actions": [
       "commit",
       "create_pr",
+      "push",
       "merge",
       "archive"
     ],

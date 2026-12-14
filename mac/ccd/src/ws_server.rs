@@ -4520,8 +4520,15 @@ mod tests {
             acks[0]["device_id"], acks[2]["device_id"],
             "the Mac and the iPhone are two devices"
         );
+        // GitHub runs at home for a sandbox's session: the sandbox commits, and names no GitHub account.
+        let mut expected = paired["capabilities"].clone();
+        expected["git_actions"] = serde_json::json!(["commit"]);
+        expected
+            .as_object_mut()
+            .expect("capabilities are an object")
+            .remove("github_account");
         for ack in &acks {
-            assert_eq!(ack["capabilities"], paired["capabilities"], "{ack}");
+            assert_eq!(ack["capabilities"], expected, "{ack}");
             assert_eq!(ack["sandbox"]["session_uid"], session_uid.as_str(), "{ack}");
             assert!(ack.get("peers").is_none());
         }

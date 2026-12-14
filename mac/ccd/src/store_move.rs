@@ -1221,7 +1221,10 @@ mod tests {
         );
         assert_eq!(sandbox.freeze_here(&uid, "m-home-2").unwrap(), 4);
         let back = sandbox.package_home(&uid, "m-home-2").unwrap();
-        assert_eq!(home.flip_home("m-home-2", &back).unwrap(), Flip::Done(2));
+        assert_eq!(
+            home.flip_home("m-home-2", &back, None).unwrap(),
+            Flip::Done(2)
+        );
         sandbox.release(&uid, "m-home-2", 2).unwrap();
         assert_eq!(log(&home, &uid), log(&sandbox, &uid));
     }
@@ -1290,7 +1293,10 @@ mod tests {
             .unwrap();
         sandbox.freeze_here(&uid, "m-home").unwrap();
         let back = sandbox.package_home(&uid, "m-home").unwrap();
-        assert_eq!(home.flip_home("m-home", &back).unwrap(), Flip::Done(2));
+        assert_eq!(
+            home.flip_home("m-home", &back, None).unwrap(),
+            Flip::Done(2)
+        );
         home.end_move(&uid, "m-home", "home").unwrap();
         assert!(
             home.relaunchable(&uid).unwrap(),

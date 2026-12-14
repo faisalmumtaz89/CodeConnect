@@ -6485,7 +6485,11 @@ impl Daemon {
         let local = branch;
         let remembered = self.store.pr_head(&row.session_uid, &local)?;
         let branch = remembered.as_deref().unwrap_or(&local);
-        let urls = crate::git::push_remote_urls(&row.cwd, git_bin, branch, timeout).await;
+        let urls = {
+            let gate = self.git_gate(&row.cwd).await;
+            let _one_at_a_time = gate.lock().await;
+            crate::git::push_remote_urls(&row.cwd, git_bin, branch, timeout).await
+        };
         // Asked of GitHub outside the folder's gate: it is the network, not the folder.
         let repos = urls.and_then(|remotes| {
             Some((
