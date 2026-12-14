@@ -55,10 +55,16 @@ jobs:
 
   # pb1-keychain's Mac app, built by release.yml's own "Build the Mac app" script (read from that branch) with the
   # 0.19.69 release's helpers, and checked by that branch's mac-app-verify.sh. One change to the script: a throwaway
-  # Sparkle key replaces CodeConnect's, so no Sparkle secret is read; the .dmg is signed with it. Then the Mac half
-  # of the two-device check, built from the branch's Kit files, run here once and kept as an artifact for 7 days.
+  # Sparkle key replaces CodeConnect's, so no Sparkle secret is read; the .dmg is signed with it.
+  # Two ways the archive can name the profile, tried side by side: export-only (the archive names none; the export's
+  # provisioningProfiles embeds it) and target-setting (only the app target's Release names it, through a setting the
+  # command line fills). Each edits the checked-out branch before building.
   release-build:
     runs-on: xcode-27
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [export-only, target-setting]
     steps:
       - uses: actions/checkout@v4
 
@@ -109,7 +115,20 @@ jobs:
           "$openssl" genpkey -algorithm ed25519 -out "$RUNNER_TEMP/sparkle.pem"
           key="$("$openssl" pkey -in "$RUNNER_TEMP/sparkle.pem" -pubout -outform DER | tail -c 32 | base64)"
           sed -i '' "s|CODECONNECT_HELPERS=\"\$GITHUB_WORKSPACE/\$DIR\"|& SPARKLE_PUBLIC_KEY=\"$key\"|" build.sh
-          echo "--- the script run, release.yml's with the throwaway key"
+          if [ "${{ matrix.variant }}" = export-only ]; then
+            sed -i '' '/PROVISIONING_PROFILE_SPECIFIER="\$uuid" \\$/d' build.sh
+          else
+            sed -i '' 's|PROVISIONING_PROFILE_SPECIFIER="\$uuid"|CODECONNECT_MAC_PROFILE="$uuid"|' build.sh
+            python3 - src/macos/CodeConnect.xcodeproj/project.pbxproj <<'PY'
+          import sys
+          p = sys.argv[1]; s = open(p).read()
+          line = "\t\t\t\tCODE_SIGN_ENTITLEMENTS = CodeConnect/CodeConnect.entitlements;\n"
+          assert s.count(line) == 1
+          open(p, "w").write(s.replace(line, line + '\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "$(CODECONNECT_MAC_PROFILE)";\n'))
+          PY
+            git -C src diff
+          fi
+          echo "--- the script run (${{ matrix.variant }}), release.yml's with the throwaway key"
           cat build.sh
           (cd src && VERSION=0.19.69 DIR=helpers bash -e ../build.sh)
 
@@ -125,6 +144,43 @@ jobs:
           "$openssl" pkeyutl -sign -inkey "$RUNNER_TEMP/sparkle.pem" -rawin -in CodeConnect.dmg -out dmg.sig
           printf '<enclosure sparkle:edSignature="%s"/>\n' "$(base64 -i dmg.sig)" > appcast.xml
           OPENSSL="$openssl" bash src/.github/workflows/mac-app-verify.sh CodeConnect.dmg appcast.xml
+
+      - name: Delete the keychain and the profile
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/mac.provisionprofile" "$RUNNER_TEMP/sparkle.pem" "$RUNNER_TEMP/cert.p12"
+          rm -rf "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+
+  # The Mac half of the two-device check, built from pb1-keychain's Kit files, run here once and kept for 7 days.
+  check-app:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          ref: pb1-keychain
+          path: src
+
+      - name: Import the signing certificate
+        env:
+          CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 900 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          curl -fsSL -o "$RUNNER_TEMP/DeveloperIDG2CA.cer" \
+            "https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer"
+          security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$keychain" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychain -d user -s "$keychain" login.keychain-db
 
       - name: The two-device check app
         env:
@@ -159,9 +215,6 @@ jobs:
           path: SyncCheck.zip
           retention-days: 7
 
-      - name: Delete the keychain and the profile
+      - name: Delete the keychain
         if: always()
-        run: |
-          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
-          rm -f "$RUNNER_TEMP/mac.provisionprofile" "$RUNNER_TEMP/sparkle.pem" "$RUNNER_TEMP/cert.p12"
-          rm -rf "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
