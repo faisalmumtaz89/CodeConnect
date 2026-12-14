@@ -3812,10 +3812,6 @@ mod tests {
             crate::PROTOCOL_MINOR >= 94,
             "moving a session between its home and a sandbox is minor 94"
         );
-        assert!(
-            crate::PROTOCOL_MINOR >= 95,
-            "sandbox timers are minor 95"
-        );
         assert_eq!(crate::PROTOCOL_MINOR, 99, "GitHub through home is minor 99");
     }
 

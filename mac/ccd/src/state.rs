@@ -11490,7 +11490,7 @@ mod tests {
         let address = format!("http://{}", listener.local_addr()?);
         let server = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
-                crate::transfer::serve(socket, Arc::new("test".into()))
+                crate::transfer::serve(socket, Arc::new("test".into()), None)
                     .await
                     .unwrap();
             }
