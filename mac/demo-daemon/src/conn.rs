@@ -263,6 +263,7 @@ where
             )
             .await?
         }
+        ClientMessage::SandboxTimer { .. } => {},
         ClientMessage::Ping => send(sink, &ServerMessage::Pong).await?,
         // Not advertised (`start_session` is false): answered as a daemon below
         // minor 28 answers them.

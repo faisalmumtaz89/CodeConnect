@@ -1135,7 +1135,9 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     a Codex rewind in words.
 ///   * `93` — A sandbox accepts checked Git transfer parts and serves an incremental return bundle
 ///     over HTTP on the same port, authenticated with its sandbox secret.
-pub const PROTOCOL_MINOR: u32 = 93;
+///   * `94` — Session moves between home and a sandbox.
+///   * `95` — A device sets the sandbox deadline and allowance and learns when it is quiet or capped.
+pub const PROTOCOL_MINOR: u32 = 95;
 
 /// The effort that stands for an agent's own default (minor 87): no level of a run's menu, but the way back to that
 /// default for a running Claude Code or Codex run ([`ws::ClientMessage::SetModel`] `effort`).

@@ -69,6 +69,7 @@ pub(crate) struct Terminals {
 
 /// One run's shell, as its task and its viewers share it.
 pub(crate) struct Shell {
+    job: Option<(OwnedFd, i32)>,
     folder: String,
     state: Mutex<State>,
     /// Bumped on every change a viewer waits for.
@@ -390,6 +391,12 @@ impl Drop for Attachment {
 }
 
 impl Terminals {
+    pub(crate) fn foreground_job(&self, uid: &str) -> Option<i32> {
+        let shells = self.lock();
+        let (master, shell) = shells.get(uid)?.job.as_ref()?;
+        foreground(master.as_raw_fd()).filter(|group| group != shell)
+    }
+
     /// End the run `session_uid`'s shell, if it has one, viewers told `reason`. The hang-up runs on the shell's
     /// own task.
     pub(crate) fn end(&self, session_uid: &str, reason: &'static str) {
@@ -566,6 +573,11 @@ fn start(
     // names a place in this one.
     let base = daemon.terminals.generation.fetch_add(1, Ordering::Relaxed) << 40;
     let shell = Arc::new(Shell {
+        job: if daemon.sandbox.get().is_some() {
+            Some((master.get_ref().try_clone()?, child.id().unwrap() as i32))
+        } else {
+            None
+        },
         folder: folder.to_string(),
         state: Mutex::new(State {
             start: base,
@@ -1628,6 +1640,7 @@ mod tests {
     #[test]
     fn a_viewer_stalled_past_the_deadline_is_closed() {
         let shell = Arc::new(Shell {
+            job: None,
             folder: "/".into(),
             state: Mutex::new(State::default()),
             version: watch::channel(0).0,

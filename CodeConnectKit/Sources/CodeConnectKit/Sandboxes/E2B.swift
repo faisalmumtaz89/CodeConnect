@@ -117,6 +117,17 @@ struct E2B: SandboxClient {
         }
     }
 
+    func deadline(_ box: ActiveSandbox) async throws -> Date {
+        try await setTimer(box)
+        let end = try await api("GET", "/sandboxes/\(box.id)").string("endAt")
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions.insert(.withFractionalSeconds)
+        guard let date = formatter.date(from: end) ?? ISO8601DateFormatter().date(from: end) else {
+            throw SandboxError.invalidResponse
+        }
+        return date
+    }
+
     func setTimer(_ box: ActiveSandbox) async throws {
         try await api("POST", "/sandboxes/\(box.id)/timeout", ["timeout": box.timerSeconds])
     }

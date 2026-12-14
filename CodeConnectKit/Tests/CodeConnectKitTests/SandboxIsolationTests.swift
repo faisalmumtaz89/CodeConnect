@@ -43,3 +43,13 @@ final class SandboxPolicyTests: XCTestCase {
         }
     }
 }
+
+final class SandboxTimerTests: XCTestCase {
+    func testCapAndReconnect() {
+        XCTAssertEqual(SandboxBudget(cap: 0.05, used: 0).seconds(cpus: 2), 90)
+        XCTAssertEqual(SandboxBudget(cap: 1, used: 2).seconds(cpus: 2), 0)
+        XCTAssertTrue(SandboxProvider.daytona.paused("stopped"))
+        XCTAssertTrue(SandboxProvider.e2b.paused("paused"))
+        XCTAssertTrue(SandboxProvider.vercel.paused("stopped"))
+    }
+}

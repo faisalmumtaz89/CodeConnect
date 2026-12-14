@@ -406,6 +406,7 @@ where
     let mut last_login: Option<tokio::task::JoinHandle<()>> = None;
     let mut accounts_pushed: Option<broadcast::Receiver<ServerMessage>> = None;
     let mut reads_titles = false;
+    let mut timer_rx = daemon.timer_tx.subscribe();
     let mut titles_pushed: Option<broadcast::Receiver<ServerMessage>> = None;
     let mut watermarks: HashMap<String, u64> = HashMap::new();
     let mut authed = false;
@@ -704,6 +705,10 @@ where
                         }).await?;
                         continue;
                     }
+                }
+
+                if daemon.sandbox.get().is_some() && crate::sandbox::meaningful(&parsed) {
+                    daemon.timer.lock().unwrap().touch();
                 }
 
                 // Off the loop: the sample waits half a second for the CPU, and
@@ -1055,7 +1060,9 @@ where
                             let previous = last_login.take();
                             last_login = Some(tokio::spawn(async move {
                                 if let Some(previous) = previous { let _ = previous.await; }
+                                daemon.timer.lock().unwrap().signing_in(true);
                                 let result = crate::start_session::account_change(&daemon, parsed, Some(flow)).await;
+                                daemon.timer.lock().unwrap().signing_in(false);
                                 let _ = replies.send(result);
                             }));
                             continue;
@@ -1265,6 +1272,7 @@ where
                 }
             }
 
+            Ok(notice) = timer_rx.recv(), if device_id.is_some() && daemon.sandbox.get().is_some() => send(&mut sink, &notice).await?,
             titled = async {
                 match titles_pushed.as_mut() {
                     Some(titles) => titles.recv().await,
@@ -1447,6 +1455,22 @@ where
         | ClientMessage::TerminalCredit { .. }
         | ClientMessage::TerminalDetach { .. } => {
             unreachable!("a terminal frame is served by handle_terminal")
+        }
+        ClientMessage::SandboxTimer {
+            deadline_ms,
+            allowance_seconds,
+            cpus,
+            warning,
+        } => {
+            let reply = if daemon.sandbox.get().is_some() && device_id.is_some() && cpus > 0 {
+                crate::sandbox::refresh(daemon, deadline_ms, allowance_seconds, cpus, warning).await
+            } else {
+                ServerMessage::Error {
+                    code: "not_authorised".into(),
+                    message: "Only a sandbox has a timer.".into(),
+                }
+            };
+            send(sink, &reply).await?;
         }
         ClientMessage::Ping => {
             send(sink, &ServerMessage::Pong).await?;

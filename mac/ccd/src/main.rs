@@ -190,6 +190,7 @@ async fn run(sandbox: Option<sandbox::Sandbox>) -> Result<()> {
     if let Some(sandbox) = sandbox {
         crate::log_info!("serving session {} in a sandbox", sandbox.session_uid);
         let _ = daemon.sandbox.set(sandbox);
+        tokio::spawn(crate::sandbox::watch(Arc::clone(&daemon)));
     }
     // A sandbox's ccd is updated by the device that starts it, never by itself.
     let managed = managed_by_codeconnect_job() && daemon.sandbox.get().is_none();

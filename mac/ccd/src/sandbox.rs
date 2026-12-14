@@ -205,3 +205,181 @@ mod tests {
         assert_eq!(refused, "this sandbox already runs its session");
     }
 }
+
+use protocol::ws::{ClientMessage, ServerMessage};
+use std::time::{Duration, Instant};
+
+pub(crate) fn meaningful(message: &ClientMessage) -> bool {
+    use ClientMessage::*;
+    !matches!(
+        message,
+        Hello { .. }
+            | Ping
+            | Sessions
+            | Subscribe { .. }
+            | Unsubscribe { .. }
+            | History { .. }
+            | RegisterPush { .. }
+            | GetMachineStats
+            | ListProjects
+            | ListAccounts { .. }
+            | GetRunGit { .. }
+            | GetProjectGit { .. }
+            | GetGithubAccount { .. }
+            | TerminalCredit { .. }
+            | TerminalResize { .. }
+            | TerminalDetach { .. }
+            | SandboxTimer { .. }
+    )
+}
+
+#[derive(Default)]
+pub(crate) struct Timer {
+    last: Option<Instant>,
+    waiting: Option<Instant>,
+    sign_ins: usize,
+    job: Option<(i32, Instant)>,
+    start: Option<Instant>,
+    allowance: Duration,
+    cpus: u32,
+    deadline: i64,
+    warning: String,
+    capped: bool,
+}
+
+impl Timer {
+    pub(crate) fn touch(&mut self) {
+        self.last = Some(Instant::now());
+    }
+
+    pub(crate) fn signing_in(&mut self, started: bool) {
+        if started {
+            self.sign_ins += 1;
+        } else {
+            self.sign_ins -= 1;
+        }
+    }
+
+    fn quiet(&mut self, now: Instant, working: bool, waiting: bool, job: Option<i32>) -> bool {
+        const HOUR: Duration = Duration::from_secs(3600);
+        if working && !waiting {
+            self.last = Some(now);
+        }
+        if !waiting && self.sign_ins == 0 {
+            self.waiting = None;
+        } else if now.duration_since(*self.waiting.get_or_insert(now)) < HOUR {
+            return false;
+        }
+        if self.job.map(|(id, _)| id) != job {
+            self.job = job.map(|id| (id, now));
+        }
+        if self
+            .job
+            .is_some_and(|(_, since)| now.duration_since(since) < HOUR)
+        {
+            return false;
+        }
+        now.duration_since(*self.last.get_or_insert(now)) >= Duration::from_secs(300)
+    }
+
+    fn usage(&self, now: Instant) -> u64 {
+        self.start.map_or(0, |start| {
+            (now.duration_since(start).min(self.allowance).as_millis() as u64)
+                .saturating_mul(self.cpus.into())
+        })
+    }
+}
+
+pub(crate) async fn refresh(
+    daemon: &Daemon,
+    deadline: i64,
+    seconds: Option<u64>,
+    cpus: u32,
+    warning: String,
+) -> ServerMessage {
+    let uid = &daemon.sandbox.get().unwrap().session_uid;
+    let working = match daemon.db.get_session(uid.clone()).await {
+        Ok(Some(row)) => daemon.may_be_working(&row).await,
+        Ok(None) => false,
+        Err(_) => true,
+    };
+    let waiting = daemon.has_pending_card(uid).await;
+    let job = daemon.terminals.foreground_job(uid);
+    let mut timer = daemon.timer.lock().unwrap();
+    let now = Instant::now();
+    if let Some(seconds) = seconds {
+        if timer.start.is_none() || timer.capped || timer.deadline <= protocol::time::now_unix_ms()
+        {
+            timer.start = Some(now);
+            timer.allowance = Duration::from_secs(seconds);
+            timer.cpus = cpus;
+            timer.last = Some(now);
+            timer.capped = false;
+        }
+    }
+    if timer.deadline != deadline {
+        timer.deadline = deadline;
+        timer.warning = warning;
+    }
+    ServerMessage::SandboxTime {
+        quiet: timer.quiet(now, working, waiting, job),
+        capped: timer.capped,
+        vcpu_ms: timer.usage(now),
+    }
+}
+
+/// The cap must still fire when the last socket has gone away.
+pub(crate) async fn watch(daemon: Arc<Daemon>) {
+    let uid = &daemon.sandbox.get().unwrap().session_uid;
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let stop = {
+            let mut timer = daemon.timer.lock().unwrap();
+            let now = Instant::now();
+            if !timer.warning.is_empty()
+                && timer.deadline.saturating_sub(protocol::time::now_unix_ms()) <= 60_000
+            {
+                let message = std::mem::take(&mut timer.warning);
+                crate::log_info!("{uid}: {message}");
+                let _ = daemon.timer_tx.send(ServerMessage::Error {
+                    code: "sandbox_deadline".into(),
+                    message,
+                });
+            }
+            if !timer.capped
+                && timer
+                    .start
+                    .is_some_and(|start| now.duration_since(start) >= timer.allowance)
+            {
+                timer.capped = true;
+                crate::log_info!(
+                    "{uid}: monthly cap reached at {:.6} vCPU-hours",
+                    timer.usage(now) as f64 / 3_600_000.0
+                );
+                true
+            } else {
+                false
+            }
+        };
+        if stop {
+            daemon.stop_run(uid).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+    use protocol::ws::ClientMessage;
+
+    #[test]
+    fn background_traffic_cannot_keep_a_sandbox_running() {
+        for request in [
+            ClientMessage::Ping,
+            ClientMessage::Sessions,
+            ClientMessage::GetMachineStats,
+        ] {
+            assert!(!meaningful(&request));
+        }
+    }
+}

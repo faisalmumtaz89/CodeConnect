@@ -91,15 +91,21 @@ struct VercelSandbox: SandboxClient {
     }
 
     func setTimer(_ box: ActiveSandbox) async throws {
+        _ = try await deadline(box)
+    }
+
+    func deadline(_ box: ActiveSandbox) async throws -> Date {
         let current = try await session(box.id)
         let sid = try current.string("id")
         let started: Int = try current.field("startedAt")
         let age = Int(Date.now.timeIntervalSince1970 * 1000) - started
-        let duration = try Self.extensionMS(age: age, timeout: current.field("timeout"), limit: limit)
+        let timeout: Int = try current.field("timeout")
+        let duration = Self.extensionMS(age: age, timeout: timeout, limit: limit)
         if duration > 0 {
             try await SandboxHTTP.request(url("/v2/sandboxes/sessions/\(sid)/extend-timeout"), "POST",
                                           headers: headers, body: ["duration": duration])
         }
+        return Date(timeIntervalSince1970: Double(started + timeout + duration) / 1000)
     }
 
     func list() async throws -> [SandboxListing] {

@@ -792,6 +792,13 @@ pub enum ClientMessage {
         token: String,
     },
 
+    /// Minor 95. Only a start or wake supplies a new allowance.
+    SandboxTimer {
+        deadline_ms: i64,
+        allowance_seconds: Option<u64>,
+        cpus: u32,
+        warning: String,
+    },
     Ping,
 }
 
@@ -1201,6 +1208,11 @@ pub enum ServerMessage {
         result: HandoffResult,
     },
 
+    SandboxTime {
+        quiet: bool,
+        capped: bool,
+        vcpu_ms: u64,
+    },
     Pong,
 }
 
@@ -3585,11 +3597,7 @@ mod tests {
             crate::PROTOCOL_MINOR >= 92,
             "a daemon in a sandbox (`hello_ack` `sandbox`) is minor 92"
         );
-        assert_eq!(
-            crate::PROTOCOL_MINOR,
-            93,
-            "transferring a Git checkout to and from a sandbox is minor 93"
-        );
+        assert_eq!(crate::PROTOCOL_MINOR, 95, "sandbox timers are minor 95");
     }
 
     /// **The tags, pinned on this side too.**
