@@ -255,7 +255,11 @@ pub(crate) fn meaningful(message: &ClientMessage) -> bool {
             | TerminalCredit { .. }
             | TerminalResize { .. }
             | TerminalDetach { .. }
-            | SandboxTimer { .. }
+            | GetMove { .. }
+            | SandboxTimer(protocol::ws::SandboxTimer {
+                starts_turn: false,
+                ..
+            })
     )
 }
 
@@ -263,6 +267,7 @@ pub(crate) fn meaningful(message: &ClientMessage) -> bool {
 pub(crate) struct Timer {
     last: Option<Instant>,
     waiting: Option<Instant>,
+    login: Option<Instant>,
     sign_ins: usize,
     job: Option<(i32, Instant)>,
     start: Option<Instant>,
@@ -274,15 +279,23 @@ pub(crate) struct Timer {
 }
 
 impl Timer {
+    pub(crate) fn capped(&self) -> bool {
+        self.capped
+    }
+
     pub(crate) fn touch(&mut self) {
         self.last = Some(Instant::now());
     }
 
     pub(crate) fn signing_in(&mut self, started: bool) {
         if started {
+            self.login.get_or_insert_with(Instant::now);
             self.sign_ins += 1;
         } else {
             self.sign_ins -= 1;
+            if self.sign_ins == 0 {
+                self.login = None;
+            }
         }
     }
 
@@ -291,17 +304,18 @@ impl Timer {
         if working && !waiting {
             self.last = Some(now);
         }
-        if !waiting && self.sign_ins == 0 {
+        if waiting {
+            self.waiting.get_or_insert(now);
+        } else {
             self.waiting = None;
-        } else if now.duration_since(*self.waiting.get_or_insert(now)) < HOUR {
-            return false;
         }
         if self.job.map(|(id, _)| id) != job {
             self.job = job.map(|id| (id, now));
         }
-        if self
-            .job
-            .is_some_and(|(_, since)| now.duration_since(since) < HOUR)
+        if [self.waiting, self.login, self.job.map(|(_, since)| since)]
+            .into_iter()
+            .flatten()
+            .any(|since| now.duration_since(since) < HOUR)
         {
             return false;
         }
@@ -316,13 +330,15 @@ impl Timer {
     }
 }
 
-pub(crate) async fn refresh(
-    daemon: &Daemon,
-    deadline: i64,
-    seconds: Option<u64>,
-    cpus: u32,
-    warning: String,
-) -> ServerMessage {
+pub(crate) async fn refresh(daemon: &Daemon, update: protocol::ws::SandboxTimer) -> ServerMessage {
+    let protocol::ws::SandboxTimer {
+        deadline_ms: deadline,
+        allowance_seconds: seconds,
+        cpus,
+        warning,
+        resumed,
+        ..
+    } = update;
     let uid = &daemon.sandbox.get().unwrap().session_uid;
     let working = match daemon.db.get_session(uid.clone()).await {
         Ok(Some(row)) => daemon.may_be_working(&row).await,
@@ -331,11 +347,11 @@ pub(crate) async fn refresh(
     };
     let waiting = daemon.has_pending_card(uid).await;
     let job = daemon.terminals.foreground_job(uid);
+    let moving = daemon.move_gate(uid).await.try_lock().is_err();
     let mut timer = daemon.timer.lock().unwrap();
     let now = Instant::now();
     if let Some(seconds) = seconds {
-        if timer.start.is_none() || timer.capped || timer.deadline <= protocol::time::now_unix_ms()
-        {
+        if timer.start.is_none() || resumed || timer.deadline <= protocol::time::now_unix_ms() {
             timer.start = Some(now);
             timer.allowance = Duration::from_secs(seconds);
             timer.cpus = cpus;
@@ -348,7 +364,7 @@ pub(crate) async fn refresh(
         timer.warning = warning;
     }
     ServerMessage::SandboxTime {
-        quiet: timer.quiet(now, working, waiting, job),
+        quiet: !moving && timer.quiet(now, working, waiting, job),
         capped: timer.capped,
         vcpu_ms: timer.usage(now),
     }
@@ -359,19 +375,18 @@ pub(crate) async fn watch(daemon: Arc<Daemon>) {
     let uid = &daemon.sandbox.get().unwrap().session_uid;
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let stop = {
+        let (stop, notice) = {
             let mut timer = daemon.timer.lock().unwrap();
             let now = Instant::now();
-            if !timer.warning.is_empty()
+            let notice = if !timer.warning.is_empty()
                 && timer.deadline.saturating_sub(protocol::time::now_unix_ms()) <= 60_000
             {
                 let message = std::mem::take(&mut timer.warning);
                 crate::log_info!("{uid}: {message}");
-                let _ = daemon.timer_tx.send(ServerMessage::Error {
-                    code: "sandbox_deadline".into(),
-                    message,
-                });
-            }
+                Some(("sandbox_deadline", message))
+            } else {
+                None
+            };
             if !timer.capped
                 && timer
                     .start
@@ -382,13 +397,32 @@ pub(crate) async fn watch(daemon: Arc<Daemon>) {
                     "{uid}: monthly cap reached at {:.6} vCPU-hours",
                     timer.usage(now) as f64 / 3_600_000.0
                 );
-                true
+                (
+                    true,
+                    Some(("sandbox_cap", "The monthly cap has been reached.".into())),
+                )
             } else {
-                false
+                (false, notice)
             }
         };
         if stop {
             daemon.stop_run(uid).await;
+        }
+        if let Some((kind, message)) = notice {
+            use protocol::event::{EventKind, PendingEvent, SessionKey, Source};
+            if let Ok(Some(row)) = daemon.db.get_session(uid.clone()).await {
+                if crate::moves::refusal(&daemon, uid).is_none() {
+                    let event = PendingEvent::new(
+                        &SessionKey::new(uid, &row.session_id),
+                        EventKind::Notification,
+                        serde_json::json!({"notification_type":kind,"message":message}),
+                        Source::Daemon,
+                    );
+                    if let Err(err) = daemon.ingest(event).await {
+                        crate::log_error!("could not record the sandbox notice: {err:#}");
+                    }
+                }
+            }
         }
     }
 }
@@ -397,6 +431,46 @@ pub(crate) async fn watch(daemon: Arc<Daemon>) {
 mod clock_tests {
     use super::*;
     use protocol::ws::ClientMessage;
+
+    #[test]
+    fn activity_windows_do_not_extend_each_other() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut timer = Timer {
+            last: Some(t),
+            ..Default::default()
+        };
+        assert!(!timer.quiet(at(299), false, false, None));
+        assert!(timer.quiet(at(300), false, false, None));
+        assert!(!timer.quiet(at(300), false, false, Some(42)));
+        assert!(!timer.quiet(at(3899), false, false, Some(42)));
+        assert!(timer.quiet(at(3900), false, false, Some(42)));
+        assert!(!timer.quiet(at(3901), false, false, Some(43)));
+        assert!(!timer.quiet(at(3902), true, true, None));
+        assert!(timer.quiet(at(7502), true, true, None));
+        timer.signing_in(true);
+        timer.login = Some(at(7503));
+        assert!(!timer.quiet(at(7503), false, false, None));
+        assert!(timer.quiet(at(11103), false, false, None));
+        timer.signing_in(false);
+        assert!(!timer.quiet(at(11104), true, false, None));
+        assert!(!timer.quiet(at(11403), false, false, None));
+        assert!(timer.quiet(at(11404), false, false, None));
+    }
+
+    #[test]
+    fn two_cpus_consume_five_hundredths_in_ninety_seconds() {
+        let t = Instant::now();
+        let timer = Timer {
+            start: Some(t),
+            cpus: 2,
+            allowance: Duration::from_secs(90),
+            ..Default::default()
+        };
+        assert_eq!(timer.usage(t + Duration::from_secs(89)), 178_000);
+        assert_eq!(timer.usage(t + Duration::from_secs(90)), 180_000);
+        assert_eq!(timer.usage(t + Duration::from_secs(95)), 180_000);
+    }
 
     #[test]
     fn background_traffic_cannot_keep_a_sandbox_running() {

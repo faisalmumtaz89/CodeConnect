@@ -23,6 +23,7 @@ pub(crate) struct Target {
     pub address: String,
     pub headers: BTreeMap<String, String>,
     pub secret: String,
+    pub timer: Option<protocol::ws::SandboxTimer>,
     /// The device token the sandbox gave home's first hello of this move.
     pub token: tokio::sync::Mutex<Option<String>>,
 }
@@ -98,7 +99,18 @@ impl Link {
         link.send(&hello).await?;
         loop {
             match link.next().await? {
-                ServerMessage::HelloAck { device_token, .. } => {
+                ServerMessage::HelloAck {
+                    device_token,
+                    protocol_minor,
+                    ..
+                } => {
+                    if let Some(timer) = &target.timer {
+                        if protocol_minor < 95 {
+                            bail!("Update the sandbox before moving this session.");
+                        }
+                        link.send(&ClientMessage::SandboxTimer(timer.clone()))
+                            .await?;
+                    }
                     if let Some(minted) = device_token {
                         *token = Some(minted);
                     }

@@ -69,7 +69,7 @@ pub(crate) struct Terminals {
 
 /// One run's shell, as its task and its viewers share it.
 pub(crate) struct Shell {
-    job: Option<(OwnedFd, i32)>,
+    job: Option<(std::sync::Weak<AsyncFd<OwnedFd>>, i32)>,
     folder: String,
     state: Mutex<State>,
     /// Bumped on every change a viewer waits for.
@@ -394,7 +394,7 @@ impl Terminals {
     pub(crate) fn foreground_job(&self, uid: &str) -> Option<i32> {
         let shells = self.lock();
         let (master, shell) = shells.get(uid)?.job.as_ref()?;
-        foreground(master.as_raw_fd()).filter(|group| group != shell)
+        foreground(master.upgrade()?.as_raw_fd()).filter(|group| group != shell)
     }
 
     /// End the run `session_uid`'s shell, if it has one, viewers told `reason`. The hang-up runs on the shell's
@@ -568,13 +568,13 @@ fn start(
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor");
     let child = crate::spawn::spawn_in_terminal(command, slave)?;
-    let master = AsyncFd::new(master)?;
+    let master = Arc::new(AsyncFd::new(master)?);
     // Each shell counts its output from a base of its own, so an offset a viewer kept from an earlier shell never
     // names a place in this one.
     let base = daemon.terminals.generation.fetch_add(1, Ordering::Relaxed) << 40;
     let shell = Arc::new(Shell {
         job: if daemon.sandbox.get().is_some() {
-            Some((master.get_ref().try_clone()?, child.id().unwrap() as i32))
+            child.id().map(|pid| (Arc::downgrade(&master), pid as i32))
         } else {
             None
         },
@@ -704,7 +704,7 @@ async fn run(
     uid: String,
     shell: Arc<Shell>,
     mut child: tokio::process::Child,
-    master: AsyncFd<OwnedFd>,
+    master: Arc<AsyncFd<OwnedFd>>,
 ) {
     let mut buffer = vec![0u8; MAX_TERMINAL_CHUNK_BYTES as usize];
     let mut hung_up = false;
@@ -831,7 +831,7 @@ async fn read_last_output(shell: &Shell, master: &AsyncFd<OwnedFd>, buffer: &mut
 /// A shell with job control runs each job in a group of its own, which only the shell itself would pass the hang-up
 /// on to, and a shell waiting on a foreground job that ignores it may be killed before it does. So the jobs' groups
 /// are read while the shell is alive (the groups its own children lead) and signalled with it.
-async fn hang_up(child: &mut tokio::process::Child, master: AsyncFd<OwnedFd>) {
+async fn hang_up(child: &mut tokio::process::Child, master: Arc<AsyncFd<OwnedFd>>) {
     // While unreaped, the shell's pid, which `setsid` made its session's and its group's id, cannot be reused.
     let shell_group = child.id().map(|pid| pid as i32);
     let jobs = shell_group

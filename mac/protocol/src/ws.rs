@@ -815,6 +815,8 @@ pub enum ClientMessage {
     /// `failed` in words with the session where it was. A second `run_move` for a move under way waits for it; one
     /// after a lost answer or a restart of home's daemon carries the move on from where it stopped.
     RunMove {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timer: Option<SandboxTimer>,
         move_id: String,
         address: String,
         #[serde(default)]
@@ -867,13 +869,20 @@ pub enum ClientMessage {
     },
 
     /// Minor 95. Only a start or wake supplies a new allowance.
-    SandboxTimer {
-        deadline_ms: i64,
-        allowance_seconds: Option<u64>,
-        cpus: u32,
-        warning: String,
-    },
+    SandboxTimer(SandboxTimer),
     Ping,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SandboxTimer {
+    #[serde(default)]
+    pub starts_turn: bool,
+    #[serde(default)]
+    pub resumed: bool,
+    pub deadline_ms: i64,
+    pub allowance_seconds: Option<u64>,
+    pub cpus: u32,
+    pub warning: String,
 }
 
 fn default_true() -> bool {

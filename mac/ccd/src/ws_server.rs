@@ -322,7 +322,7 @@ async fn accept(
             let mut first = [0];
             tokio::time::timeout(HANDSHAKE_TIMEOUT, stream.peek(&mut first)).await??;
             if first[0] == b'P' {
-                return crate::transfer::serve(stream, token).await;
+                return crate::transfer::serve(stream, token, Some(daemon)).await;
             }
         }
         return handle_client(daemon, stream, peer, token, false, trust).await;
@@ -406,7 +406,6 @@ where
     let mut last_login: Option<tokio::task::JoinHandle<()>> = None;
     let mut accounts_pushed: Option<broadcast::Receiver<ServerMessage>> = None;
     let mut reads_titles = false;
-    let mut timer_rx = daemon.timer_tx.subscribe();
     let mut titles_pushed: Option<broadcast::Receiver<ServerMessage>> = None;
     let mut watermarks: HashMap<String, u64> = HashMap::new();
     let mut authed = false;
@@ -708,7 +707,17 @@ where
                 }
 
                 if daemon.sandbox.get().is_some() && crate::sandbox::meaningful(&parsed) {
-                    daemon.timer.lock().unwrap().touch();
+                    let capped = {
+                        let mut timer = daemon.timer.lock().unwrap();
+                        timer.touch();
+                        timer.capped()
+                    };
+                    if capped && matches!(parsed, ClientMessage::StartSession { .. } | ClientMessage::Compose { .. } | ClientMessage::SendText { .. } | ClientMessage::Answer { .. }) {
+                        send(&mut sink, &ServerMessage::Error {
+                            code: "sandbox_cap".into(), message: "The monthly cap has been reached.".into()
+                        }).await?;
+                        continue;
+                    }
                 }
 
                 // A session that has moved, or is moving, changes only in the place that writes it: every change
@@ -1303,7 +1312,6 @@ where
                 }
             }
 
-            Ok(notice) = timer_rx.recv(), if device_id.is_some() && daemon.sandbox.get().is_some() => send(&mut sink, &notice).await?,
             titled = async {
                 match titles_pushed.as_mut() {
                     Some(titles) => titles.recv().await,
@@ -1487,14 +1495,9 @@ where
         | ClientMessage::TerminalDetach { .. } => {
             unreachable!("a terminal frame is served by handle_terminal")
         }
-        ClientMessage::SandboxTimer {
-            deadline_ms,
-            allowance_seconds,
-            cpus,
-            warning,
-        } => {
-            let reply = if daemon.sandbox.get().is_some() && device_id.is_some() && cpus > 0 {
-                crate::sandbox::refresh(daemon, deadline_ms, allowance_seconds, cpus, warning).await
+        ClientMessage::SandboxTimer(timer) => {
+            let reply = if daemon.sandbox.get().is_some() && device_id.is_some() && timer.cpus > 0 {
+                crate::sandbox::refresh(daemon, timer).await
             } else {
                 ServerMessage::Error {
                     code: "not_authorised".into(),

@@ -424,8 +424,6 @@ public final class DaemonConnection {
                     guard !Task.isCancelled else { return }
                     capabilities = nil
                     helloAck = nil
-                    failAllWaiters(with: ConnectionError.sentButUnanswered)
-                    onDisconnected?()
                     if link.pausing {
                         link.pausing = false
                         sandboxPaused = true
@@ -1060,7 +1058,7 @@ public final class DaemonConnection {
         if let sandbox {
             switch message {
             case .compose, .sendText, .answer, .startSession:
-                try await sandbox.refresh(socket, starting: false)
+                try await sandbox.refresh(socket, starting: false, startsTurn: true)
             default: break
             }
         }
@@ -1729,7 +1727,7 @@ public final class DaemonConnection {
         var running = false
         switch message {
         case .claimMove(let moveID, _, _, _, _), .getMove(let moveID), .cancelMove(let moveID): id = moveID
-        case .runMove(let moveID, _, _, _): (id, running) = (moveID, true)
+        case .runMove(let moveID, _, _, _, _): (id, running) = (moveID, true)
         default: throw ConnectionError.transport("Not a move")
         }
         if running { movesRunning.insert(id) }

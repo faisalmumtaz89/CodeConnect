@@ -75,7 +75,11 @@ fn assemble(dir: &Path, p: Package) -> Result<()> {
     package::install(&p.path, tmp.path())
 }
 
-async fn endpoint(req: Request<Incoming>, secret: &str) -> Result<Response<Body>> {
+async fn endpoint(
+    req: Request<Incoming>,
+    secret: &str,
+    daemon: Option<&crate::state::Daemon>,
+) -> Result<Response<Body>> {
     if !req
         .headers()
         .get(AUTH)
@@ -92,6 +96,9 @@ async fn endpoint(req: Request<Incoming>, secret: &str) -> Result<Response<Body>
         "Unknown transfer request"
     );
     let dir = folder(route[2])?;
+    if let Some(daemon) = daemon {
+        daemon.timer.lock().unwrap().touch();
+    }
     let data = Limited::new(body, PART)
         .collect()
         .await
@@ -151,15 +158,22 @@ async fn endpoint(req: Request<Incoming>, secret: &str) -> Result<Response<Body>
     Ok(full("ok"))
 }
 
-pub(crate) async fn serve(stream: TcpStream, secret: Arc<String>) -> Result<()> {
+pub(crate) async fn serve(
+    stream: TcpStream,
+    secret: Arc<String>,
+    daemon: Option<Arc<crate::state::Daemon>>,
+) -> Result<()> {
     let service = hyper::service::service_fn(move |req| {
         let secret = secret.clone();
+        let daemon = daemon.clone();
         async move {
-            let response = endpoint(req, &secret).await.unwrap_or_else(|e| {
-                let mut r = full(format!("{e:#}"));
-                *r.status_mut() = http::StatusCode::BAD_REQUEST;
-                r
-            });
+            let response = endpoint(req, &secret, daemon.as_deref())
+                .await
+                .unwrap_or_else(|e| {
+                    let mut r = full(format!("{e:#}"));
+                    *r.status_mut() = http::StatusCode::BAD_REQUEST;
+                    r
+                });
             Ok::<_, std::convert::Infallible>(response)
         }
     });
@@ -341,7 +355,7 @@ mod tests {
                 let listener = TcpListener::bind("127.0.0.1:0").await?;
                 let address = listener.local_addr()?;
                 let server = tokio::spawn(async move {
-                    serve(listener.accept().await?.0, Arc::new("right".into())).await
+                    serve(listener.accept().await?.0, Arc::new("right".into()), None).await
                 });
                 let mut stream = TcpStream::connect(address).await?;
                 let request=format!("POST {route} HTTP/1.1\r\nHost: localhost\r\n{AUTH}: {key}\r\nContent-Length: {}\r\n\r\n{data}",data.len());

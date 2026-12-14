@@ -34,12 +34,27 @@ struct SandboxTime: Decodable {
     let vcpu_ms: UInt64
 }
 
-struct SandboxTimer: Encodable {
+public struct SandboxTimer: Encodable, Sendable {
     let type = "sandbox_timer"
+    let starts_turn: Bool
+    let resumed: Bool
     let deadline_ms: Int64
     let allowance_seconds: Int?
     let cpus: Int
     let warning: String
+
+    init(record: SandboxRecord, box: ActiveSandbox, deadline: Date, budget: SandboxBudget?, startsTurn: Bool = false, resumed: Bool = false) {
+        self.resumed = resumed
+        starts_turn = startsTurn
+        deadline_ms = Int64(deadline.timeIntervalSince1970 * 1000)
+        cpus = record.size.cpus
+        allowance_seconds = budget?.seconds(cpus: cpus)
+        switch record.provider {
+        case .e2b where box.timerSeconds == 3600: warning = "Paused at E2B's 1-hour limit · open to continue"
+        case .vercel where box.timerSeconds == 2700: warning = "Paused at Vercel's 45-minute limit · open to continue"
+        default: warning = "Sandbox paused · open to continue"
+        }
+    }
 }
 
 @MainActor
@@ -50,6 +65,7 @@ final class SandboxLink {
     var box: ActiveSandbox?
     var token: String
     var pausing = false
+    private var resumed = false
 
     init(client: any SandboxClient, record: SandboxRecord, budget: @escaping () -> SandboxBudget) {
         self.client = client
@@ -59,12 +75,14 @@ final class SandboxLink {
     }
 
     func open(wake: Bool) async throws -> URL? {
-        guard record.project == client.project, budget().seconds(cpus: record.size.cpus) > 0 else { return nil }
-        if !wake {
-            guard let listed = try await client.list().first(where: { $0.id == record.id }) else {
-                throw SandboxError.invalidResponse
-            }
-            if record.provider.paused(listed.state) { return nil }
+        guard record.project == client.project else { throw SandboxError.invalidResponse }
+        guard budget().seconds(cpus: record.size.cpus) > 0 else { return nil }
+        guard let listed = try await client.list().first(where: { $0.id == record.id }) else {
+            throw SandboxError.invalidResponse
+        }
+        if record.provider.paused(listed.state) {
+            guard wake else { return nil }
+            resumed = true
         }
         let active = try await client.wake(record.id)
         try await client.connect(active, record: record) { box in
@@ -74,20 +92,12 @@ final class SandboxLink {
         return active.address.replacingSchemeWithWSS
     }
 
-    func refresh(_ socket: URLSessionWebSocketTask, starting: Bool) async throws {
+    func refresh(_ socket: URLSessionWebSocketTask, starting: Bool, startsTurn: Bool = false) async throws {
         guard let box, !pausing else { return }
         let deadline = try await client.deadline(box)
-        let warning: String
-        switch record.provider {
-        case .e2b where box.timerSeconds == 3600: warning = "Paused at E2B's 1-hour limit · open to continue"
-        case .vercel where box.timerSeconds == 2700: warning = "Paused at Vercel's 45-minute limit · open to continue"
-        default: warning = "Sandbox paused · open to continue"
-        }
-        let cpus = record.size.cpus
-        let timer = SandboxTimer(deadline_ms: Int64(deadline.timeIntervalSince1970 * 1000),
-                                 allowance_seconds: starting ? budget().seconds(cpus: cpus) : nil,
-                                 cpus: cpus, warning: warning)
+        let timer = SandboxTimer(record: record, box: box, deadline: deadline, budget: starting ? budget() : nil, startsTurn: startsTurn, resumed: resumed)
         try await socket.send(.string(String(decoding: JSONEncoder().encode(timer), as: UTF8.self)))
+        resumed = false
     }
 }
 
