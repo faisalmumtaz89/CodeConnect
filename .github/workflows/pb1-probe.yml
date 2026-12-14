@@ -52,3 +52,116 @@ jobs:
         run: |
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
           rm -f "$RUNNER_TEMP/probe.provisionprofile" "$RUNNER_TEMP/cert.p12"
+
+  # pb1-keychain's Mac app, built by release.yml's own "Build the Mac app" script (read from that branch) with the
+  # 0.19.69 release's helpers, and checked by that branch's mac-app-verify.sh. One change to the script: a throwaway
+  # Sparkle key replaces CodeConnect's, so no Sparkle secret is read; the .dmg is signed with it. Then the Mac half
+  # of the two-device check, built from the branch's Kit files, run here once and kept as an artifact for 7 days.
+  release-build:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          ref: pb1-keychain
+          path: src
+
+      - name: Import the signing certificate
+        env:
+          CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 900 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          curl -fsSL -o "$RUNNER_TEMP/DeveloperIDG2CA.cer" \
+            "https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer"
+          security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$keychain" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychain -d user -s "$keychain" login.keychain-db
+
+      - name: The 0.19.69 release's helpers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dl helpers
+          gh release download v0.19.69 -R "$GITHUB_REPOSITORY" -D dl \
+            -p 'codeconnect-0.19.69-macos-universal.tar.gz' -p 'codeconnect-0.19.69-agent-host-macos-universal.tar.gz'
+          for archive in dl/*.tar.gz; do tar -xzf "$archive" -C dl; done
+          find dl -type f \( -name ccd -o -name codeconnect -o -name cc-agent-host -o -name AGENT_HOST_NOTICES \) \
+            -exec cp {} helpers/ \;
+          ls -l helpers
+
+      - name: Build the Mac app with release.yml's script
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          PROFILE: ${{ secrets.MAC_PROVISIONING_PROFILE }}
+        run: |
+          openssl="$(brew --prefix openssl)/bin/openssl"
+          awk '/^      - name: Build the Mac app$/ {f = 1} f && /^        run: \|$/ {r = 1; next}
+            r && /^      - name: / {exit} r {sub(/^          /, ""); print}' src/.github/workflows/release.yml > build.sh
+          "$openssl" genpkey -algorithm ed25519 -out "$RUNNER_TEMP/sparkle.pem"
+          key="$("$openssl" pkey -in "$RUNNER_TEMP/sparkle.pem" -pubout -outform DER | tail -c 32 | base64)"
+          sed -i '' "s|CODECONNECT_HELPERS=\"\$GITHUB_WORKSPACE/\$DIR\"|& SPARKLE_PUBLIC_KEY=\"$key\"|" build.sh
+          echo "--- the script run, release.yml's with the throwaway key"
+          cat build.sh
+          (cd src && VERSION=0.19.69 DIR=helpers bash -e ../build.sh)
+
+      - name: Pack and verify with mac-app-verify.sh
+        run: |
+          openssl="$(brew --prefix openssl)/bin/openssl"
+          app="$RUNNER_TEMP/export/CodeConnect.app"
+          echo "--- the exported app's signature and entitlements"
+          codesign -dv --entitlements - "$app" 2>&1 | grep -v '^Executable='
+          mkdir dmg-root
+          cp -R "$app" dmg-root/
+          hdiutil create -quiet -volname CodeConnect -srcfolder dmg-root -format UDZO -o CodeConnect.dmg
+          "$openssl" pkeyutl -sign -inkey "$RUNNER_TEMP/sparkle.pem" -rawin -in CodeConnect.dmg -out dmg.sig
+          printf '<enclosure sparkle:edSignature="%s"/>\n' "$(base64 -i dmg.sig)" > appcast.xml
+          OPENSSL="$openssl" bash src/.github/workflows/mac-app-verify.sh CodeConnect.dmg appcast.xml
+
+      - name: The two-device check app
+        env:
+          PROFILE: ${{ secrets.MAC_PROVISIONING_PROFILE }}
+        run: |
+          kit=src/CodeConnectKit/Sources/CodeConnectKit
+          app=SyncCheck.app
+          mkdir -p "$app/Contents/MacOS"
+          swiftc -O -D DEBUG "$kit/Keychain.swift" "$kit/SyncedKeychain.swift" check/main.swift \
+            -o "$app/Contents/MacOS/SyncCheck"
+          for entry in "CFBundleIdentifier string com.codeconnect.mac" "CFBundleExecutable string SyncCheck" \
+            "CFBundlePackageType string APPL" "CFBundleVersion string 1" "CFBundleShortVersionString string 1.0"; do
+            /usr/libexec/PlistBuddy -c "Add :$entry" "$app/Contents/Info.plist" >/dev/null
+          done
+          printf '%s' "$PROFILE" | base64 --decode > "$app/Contents/embedded.provisionprofile"
+          entitlements="$RUNNER_TEMP/check.plist"
+          /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string 2XL2264MC8.com.codeconnect.mac" \
+            -c "Add :com.apple.developer.team-identifier string 2XL2264MC8" \
+            -c "Add :keychain-access-groups array" \
+            -c "Add :keychain-access-groups:0 string 2XL2264MC8.com.codeconnect.shared" "$entitlements" >/dev/null
+          codesign --force --options runtime --keychain "$RUNNER_TEMP/signing.keychain-db" \
+            --sign "Developer ID Application" --entitlements "$entitlements" "$app"
+          for command in write read pairing clean read; do
+            echo "\$ SyncCheck $command"
+            "$app/Contents/MacOS/SyncCheck" "$command"
+          done
+          ditto -c -k --keepParent "$app" SyncCheck.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pb1-sync-check
+          path: SyncCheck.zip
+          retention-days: 7
+
+      - name: Delete the keychain and the profile
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/mac.provisionprofile" "$RUNNER_TEMP/sparkle.pem" "$RUNNER_TEMP/cert.p12"
+          rm -rf "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
