@@ -48,14 +48,18 @@ npm install --cache "$work/npm" --global --prefix /opt/node --no-audit --no-fund
   "@anthropic-ai/claude-code@$CLAUDE_VERSION" "@openai/codex@$CODEX_VERSION" "pnpm@$PNPM_VERSION"
 ln -sfn -t /usr/local/bin /opt/node/bin/*
 fetch "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz" uv.tar.gz
+echo "$UV_SHA256  uv.tar.gz" | sha256sum -c -
 tar -xzf uv.tar.gz
 install -m755 uv-x86_64-unknown-linux-gnu/uv{,x} /usr/local/bin/
 
 # Rustup and the registry must be writable by the session account.
-fetch https://sh.rustup.rs rustup.sh
+fetch "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init" rustup-init
+echo "$RUSTUP_SHA256  rustup-init" | sha256sum -c -
+chmod 711 "$work"
+chmod 755 rustup-init
 cd /
-runuser -u "$account" -- sh -s -- -y --no-modify-path --profile minimal \
-  --default-toolchain "$RUST_VERSION" < "$work/rustup.sh"
+runuser -u "$account" -- "$work/rustup-init" -y --no-modify-path --profile minimal \
+  --default-toolchain "$RUST_VERSION"
 cat > /etc/profile.d/codeconnect.sh <<'PROFILE'
 export PATH="/usr/local/bin:$HOME/.cargo/bin:$PATH"
 PROFILE
