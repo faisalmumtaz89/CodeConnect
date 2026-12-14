@@ -85,12 +85,13 @@ struct Daytona: SandboxClient {
         return output
     }
 
-    func startCCD(in box: ActiveSandbox, sessionID: String, secret: String) async throws {
-        // The image and toolbox share the sandbox environment.
+    func startCCD(in box: ActiveSandbox, sessionID: String, secret: String, root: String?) async throws {
+        // The image and toolbox share the sandbox environment, which a moving session's state root joins.
         let session = box.commandURL.appending(path: "session")
         let id = UUID().uuidString
+        let start = root.map { "CODECONNECT_HOME=\(Shell.quoted($0)) exec ccd" } ?? "exec ccd"
         try await SandboxHTTP.request(session, "POST", headers: box.commandHeaders, body: ["sessionId": id])
         try await SandboxHTTP.request(session.appending(path: id + "/exec"), "POST", headers: box.commandHeaders,
-                                      body: ["command": "exec ccd", "runAsync": true])
+                                      body: ["command": start, "runAsync": true])
     }
 }

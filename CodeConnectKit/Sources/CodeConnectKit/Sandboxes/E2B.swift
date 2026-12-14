@@ -98,7 +98,7 @@ struct E2B: SandboxClient {
             "autoPause": true, "autoResume": ["enabled": false], "network": ["allowPublicTraffic": false]])
         return try await finishMaking(row.string("sandboxID")) {
             let box = try active(row, timeout: timeout)
-            try await startCCD(in: box, sessionID: sessionID, secret: secret)
+            try await startCCD(in: box, sessionID: sessionID, secret: secret, root: nil)
             return box
         }
     }
@@ -127,9 +127,9 @@ struct E2B: SandboxClient {
         try await process(script, in: box, environment: [:], background: false)
     }
 
-    func startCCD(in box: ActiveSandbox, sessionID: String, secret: String) async throws {
+    func startCCD(in box: ActiveSandbox, sessionID: String, secret: String, root: String?) async throws {
         _ = try await process("exec ccd >$HOME/ccd.log 2>&1", in: box,
-                              environment: sandboxEnvironment(sessionID, secret), background: true)
+                              environment: sandboxEnvironment(sessionID, secret, root: root), background: true)
     }
 
     /// Connect streaming JSON. Omit Connect-Timeout-Ms so envd doesn't kill ccd after a minute.

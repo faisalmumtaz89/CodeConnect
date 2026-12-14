@@ -1,0 +1,163 @@
+import Foundation
+
+/// The device's side of moving a session between its home and a sandbox (minor 94).
+///
+/// Home's daemon runs every move; the device makes or wakes the sandbox, which only it can, and hands home the
+/// sandbox's address, the provider's headers and the secret, which home keeps in memory for the move. A move is
+/// claimed at home before any sandbox is made, so a second device hears "already moving". The sandbox's daemon keeps
+/// home's state root and the session's folder at home's paths, which the device makes for it first. Nothing is
+/// deleted before home's record names the other place: a sandbox a session left is deleted only once home has taken
+/// it back, and one a move out made is deleted when home says the session stayed. An answer lost on the way is
+/// settled by asking home where the move stands, never by assuming.
+public struct SandboxMove: Sendable {
+    /// Says a message to the session's home and returns the move's state that answers it: for `runMove`, the stage
+    /// the move ends at (`moved`, `home`, `failed`), or `claimed` with the words of a move stopped short.
+    public typealias Home = @Sendable (ClientMessage) async throws -> MoveState
+
+    public enum Failure: LocalizedError, Equatable {
+        /// Home refused, or the move failed, in its words; the session is where it was and nothing is left behind.
+        case refused(String)
+        /// The move holds at home and the sandbox is kept: `run` it again, or `cancel` it.
+        case stoppedShort(moveID: String, reason: String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .refused(let reason), .stoppedShort(_, let reason): return reason
+            }
+        }
+    }
+
+    /// Where the device keeps a sandbox's record: the synced store, which every device of the person reads.
+    public struct Records: Sendable {
+        let save: @Sendable (SandboxRecord) throws -> Void
+        let remove: @Sendable (String) throws -> Void
+
+        public init(save: @escaping @Sendable (SandboxRecord) throws -> Void,
+                    remove: @escaping @Sendable (String) throws -> Void) {
+            self.save = save
+            self.remove = remove
+        }
+
+        public static let synced = Records(save: SandboxRecords.save, remove: SandboxRecords.remove)
+    }
+
+    let provider: SandboxProvider
+    let client: any SandboxClient
+    let home: Home
+    let records: Records
+
+    public init(provider: SandboxProvider, client: any SandboxClient, records: Records = .synced,
+                home: @escaping Home) {
+        self.provider = provider
+        self.client = client
+        self.records = records
+        self.home = home
+    }
+
+    /// A new move id: letters, digits and dashes, as home takes one.
+    public static func newID() -> String { UUID().uuidString.lowercased() }
+
+    /// Move `session` out to a new sandbox of `size`, or begin `start` in one, named `place` at home. The record of
+    /// the sandbox, kept in the synced store before anything is sent; its secret never leaves the device but to home
+    /// and the sandbox.
+    public func out(session: String?, start: SandboxStart? = nil, place: String, size: SandboxSize, homeName: String?,
+                    moveID: String = SandboxMove.newID()) async throws -> SandboxRecord {
+        let claimed = try await home(.claimMove(moveID: moveID, direction: .out, session: session, start: start,
+                                                place: place))
+        guard claimed.stage == .claimed, let uid = claimed.sessionUID, let root = claimed.root, let cwd = claimed.cwd else {
+            throw Failure.refused(claimed.reason ?? "The session's home did not take the move.")
+        }
+        let secret = Self.secret()
+        let box: ActiveSandbox
+        do {
+            box = try await client.make(sessionID: uid, secret: secret, size: size)
+        } catch {
+            _ = try? await home(.cancelMove(moveID: moveID))
+            throw error
+        }
+        let record = SandboxRecord(provider: provider, id: box.id, project: client.project, size: size, sessionID: uid,
+                                   home: homeName, secret: secret, root: root)
+        do {
+            try records.save(record)
+            _ = try await client.command(Self.paths(root: root, folder: cwd), in: box)
+            try await client.startCCD(in: box, sessionID: uid, secret: secret, root: root)
+        } catch {
+            _ = try? await home(.cancelMove(moveID: moveID))
+            await discard(record)
+            throw error
+        }
+        try await run(moveID: moveID, direction: .out, record: record, box: box)
+        return record
+    }
+
+    /// Bring the session `record` names home from its sandbox; the sandbox is deleted once home has taken it.
+    public func home(_ record: SandboxRecord, moveID: String = SandboxMove.newID()) async throws {
+        let claimed = try await home(.claimMove(moveID: moveID, direction: .home, session: record.sessionID, start: nil,
+                                                place: ""))
+        guard claimed.stage == .claimed else {
+            throw Failure.refused(claimed.reason ?? "The session's home did not take the move.")
+        }
+        try await run(moveID: moveID, direction: .home, record: record, box: try await client.wake(record.id))
+    }
+
+    /// Run, or carry on, the claimed move `moveID` in `direction` with the sandbox `record` names, woken as `box`. A
+    /// move out that failed leaves the session home and its sandbox is deleted; a move home that failed leaves the
+    /// session in its sandbox, kept.
+    public func run(moveID: String, direction: MoveDirection, record: SandboxRecord, box: ActiveSandbox) async throws {
+        let ran: MoveState
+        do {
+            ran = try await home(.runMove(moveID: moveID, address: box.address, headers: box.headers, secret: record.secret))
+        } catch {
+            ran = try await home(.getMove(moveID: moveID))
+        }
+        switch ran.stage {
+        case .moved:
+            return
+        case .home:
+            await discard(record)
+        case .failed, .cancelled:
+            if direction == .out { await discard(record) }
+            throw Failure.refused(ran.reason ?? "The move failed; the session is where it was.")
+        default:
+            throw Failure.stoppedShort(moveID: moveID, reason: ran.reason ?? "The move stopped before it finished.")
+        }
+    }
+
+    /// Give up the move `moveID` in `direction` before the session changes place: a sandbox made for a move out is
+    /// deleted.
+    public func cancel(moveID: String, direction: MoveDirection, record: SandboxRecord) async throws {
+        let said = try await home(.cancelMove(moveID: moveID))
+        guard said.stage == .cancelled else {
+            throw Failure.stoppedShort(moveID: moveID, reason: said.reason ?? "The move could not be cancelled.")
+        }
+        if direction == .out { await discard(record) }
+    }
+
+    private func discard(_ record: SandboxRecord) async {
+        do {
+            try await client.delete(record.id)
+            try records.remove(record.sessionID)
+        } catch {
+            // The record stays, so the sandbox is found and deleted later.
+        }
+    }
+
+    /// Home's state root and the folder its session's code lands beside, made in the sandbox for its account, and any
+    /// daemon the sandbox started before its session had its paths stopped.
+    static func paths(root: String, folder: String) -> String {
+        let parent = (folder as NSString).deletingLastPathComponent
+        return """
+        set -e
+        for d in \(Shell.quoted(root)) \(Shell.quoted(parent)); do
+          sudo mkdir -p "$d" && sudo chown "$(id -u):$(id -g)" "$d"
+        done
+        if pid=$(pgrep -x ccd); then kill $pid; while kill -0 $pid 2>/dev/null; do sleep 0.1; done; fi
+        """
+    }
+
+    static func secret() -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        for i in bytes.indices { bytes[i] = UInt8.random(in: 0...255) }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+}

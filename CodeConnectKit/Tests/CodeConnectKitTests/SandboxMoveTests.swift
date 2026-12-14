@@ -1,0 +1,173 @@
+import XCTest
+@testable import CodeConnectKit
+
+/// The device's side of a move (minor 94), against a stand-in provider and a stand-in home.
+final class SandboxMoveTests: XCTestCase {
+    /// What the device did, in order.
+    final class Log: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _steps: [String] = []
+        private var _kept: [String: SandboxRecord] = [:]
+        var steps: [String] { lock.withLock { _steps } }
+        var kept: [String: SandboxRecord] { lock.withLock { _kept } }
+        func add(_ step: String) { lock.withLock { _steps.append(step) } }
+        func keep(_ record: SandboxRecord) { lock.withLock { _kept[record.sessionID] = record } }
+        func drop(_ id: String) { lock.withLock { _kept[id] = nil } }
+    }
+
+    struct Provider: SandboxClient {
+        let log: Log
+        let release = SandboxRelease(version: "0.19.70", image: "image", installer: Data(), versions: Data())
+
+        var box: ActiveSandbox {
+            ActiveSandbox(id: "sbx-1", address: URL(string: "https://8787-sbx-1.example")!,
+                          headers: ["traffic": "token"], commandURL: URL(string: "https://command.example")!,
+                          commandHeaders: [:], timerSeconds: 3600)
+        }
+
+        func checkKey() async throws {}
+        func make(sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox {
+            log.add("make \(sessionID)")
+            return box
+        }
+        func wake(_ id: String) async throws -> ActiveSandbox {
+            log.add("wake \(id)")
+            return box
+        }
+        func pause(_ id: String) async throws {}
+        func setTimer(_ box: ActiveSandbox) async throws {}
+        func command(_ script: String, in box: ActiveSandbox) async throws -> String {
+            log.add("command " + script)
+            return ""
+        }
+        func startCCD(in box: ActiveSandbox, sessionID: String, secret: String, root: String?) async throws {
+            log.add("start \(sessionID) root=\(root ?? "none")")
+        }
+        func list() async throws -> [SandboxListing] { [] }
+        func delete(_ id: String) async throws { log.add("delete \(id)") }
+    }
+
+    /// A home that answers each move message with `answers`' state for its type, and logs what it was told.
+    func move(_ log: Log, _ answers: [String: MoveState], lost: Set<String> = []) -> SandboxMove {
+        let records = SandboxMove.Records(save: { log.keep($0) }, remove: { log.drop($0) })
+        return SandboxMove(provider: .e2b, client: Provider(log: log), records: records) { message in
+            let data = try JSONEncoder().encode(message)
+            let json = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+            let type = json["type"] as! String
+            var said = type
+            if let secret = json["secret"] as? String { said += " secret=\(secret.count)" }
+            if let address = json["address"] as? String { said += " \(address)" }
+            log.add("home " + said)
+            if lost.contains(type) { throw URLError(.networkConnectionLost) }
+            return answers[type] ?? MoveState(moveID: "m", stage: .unknown)
+        }
+    }
+
+    let claimed = MoveState(moveID: "m", stage: .claimed, sessionUID: "UID1", root: "/Users/me/.codeconnect",
+                            cwd: "/Users/me/code/app")
+    let record = SandboxRecord(provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: "UID1", home: "Mac",
+                               secret: "s3cret", root: "/Users/me/.codeconnect")
+
+    /// **A move out is claimed at home before a sandbox is made, and home gets the sandbox in memory (SR5, CV2).** The
+    /// record, with home's state root, is kept before anything is sent; home's paths are made in the sandbox and its
+    /// daemon started with that root; home is handed the address, the headers and the secret; nothing is deleted.
+    func testAMoveOutIsClaimedFirstAndHandsHomeTheSandbox() async throws {
+        let log = Log()
+        let made = try await move(log, ["claim_move": claimed, "run_move": MoveState(moveID: "m", stage: .moved)])
+            .out(session: "UID1", place: "E2B", size: SandboxSize(), homeName: "Mac", moveID: "m")
+        let steps = log.steps
+        XCTAssertEqual(steps.first, "home claim_move")
+        XCTAssertEqual(steps[1], "make UID1")
+        XCTAssertTrue(steps[2].hasPrefix("command ") && steps[2].contains("'/Users/me/.codeconnect'")
+                      && steps[2].contains("'/Users/me/code'"), steps[2])
+        XCTAssertEqual(steps[3], "start UID1 root=/Users/me/.codeconnect")
+        XCTAssertEqual(steps[4], "home run_move secret=64 https://8787-sbx-1.example")
+        XCTAssertEqual(steps.count, 5, "\(steps)")
+        XCTAssertEqual(made.root, "/Users/me/.codeconnect")
+        let kept = log.kept["UID1"]
+        XCTAssertEqual(kept, made, "the record is kept before anything is sent")
+    }
+
+    /// **A refused claim makes no sandbox.** Another device's move holds the session: nothing is made.
+    func testARefusedClaimMakesNoSandbox() async {
+        let log = Log()
+        let busy = MoveState(moveID: "m", stage: .failed, reason: "This session is already moving.")
+        do {
+            _ = try await move(log, ["claim_move": busy]).out(session: "UID1", place: "E2B", size: SandboxSize(),
+                                                              homeName: nil, moveID: "m")
+            XCTFail("a refused claim went on")
+        } catch {
+            XCTAssertEqual(error as? SandboxMove.Failure, .refused("This session is already moving."))
+        }
+        let steps = log.steps
+        XCTAssertEqual(steps, ["home claim_move"])
+    }
+
+    /// **A sandbox is deleted only once home has written (gate G3).** Home's `home` deletes it; a lost answer is asked
+    /// of home, and a move that stopped short keeps it. A move home that failed keeps the sandbox, where the session
+    /// still is; a move out that failed deletes the one it made, the session home. Must-fail: deleting on a lost answer
+    /// without asking home loses a session the sandbox still writes.
+    func testASandboxIsDeletedOnlyOnceHomeHasWritten() async throws {
+        let back = MoveState(moveID: "m", stage: .home)
+        let log = Log()
+        try await move(log, ["claim_move": claimed, "run_move": back]).home(record, moveID: "m")
+        var steps = log.steps
+        XCTAssertEqual(steps, ["home claim_move", "wake sbx-1", "home run_move secret=6 https://8787-sbx-1.example",
+                               "delete sbx-1"])
+
+        let lost = Log()
+        try await move(lost, ["claim_move": claimed, "get_move": back], lost: ["run_move"]).home(record, moveID: "m")
+        steps = lost.steps
+        XCTAssertEqual(Array(steps.suffix(2)), ["home get_move", "delete sbx-1"], "\(steps)")
+
+        let short = Log()
+        let held = MoveState(moveID: "m", stage: .claimed, reason: "the sandbox did not answer in time")
+        do {
+            try await move(short, ["claim_move": claimed, "get_move": held], lost: ["run_move"]).home(record, moveID: "m")
+            XCTFail("a move that stopped short finished")
+        } catch {
+            XCTAssertEqual(error as? SandboxMove.Failure,
+                           .stoppedShort(moveID: "m", reason: "the sandbox did not answer in time"))
+        }
+        steps = short.steps
+        XCTAssertFalse(steps.contains("delete sbx-1"), "\(steps)")
+
+        let failedHome = Log()
+        let failed = MoveState(moveID: "m", stage: .failed, reason: "Claude Code on Mac isn’t signed in. It stays in the sandbox.")
+        do {
+            try await move(failedHome, ["claim_move": claimed, "run_move": failed]).home(record, moveID: "m")
+            XCTFail("a failed move home finished")
+        } catch {}
+        steps = failedHome.steps
+        XCTAssertFalse(steps.contains("delete sbx-1"), "the session is still in its sandbox: \(steps)")
+
+        let failedOut = Log()
+        do {
+            _ = try await move(failedOut, ["claim_move": claimed, "run_move": failed])
+                .out(session: "UID1", place: "E2B", size: SandboxSize(), homeName: nil, moveID: "m")
+            XCTFail("a failed move out finished")
+        } catch {}
+        steps = failedOut.steps
+        XCTAssertEqual(steps.last, "delete sbx-1", "the session stayed home: \(steps)")
+        let kept = failedOut.kept["UID1"]
+        XCTAssertNil(kept)
+    }
+
+    /// The move messages as home reads them.
+    func testTheMoveMessagesAreWrittenAsHomeReadsThem() throws {
+        let claim = ClientMessage.claimMove(moveID: "m", direction: .out, session: nil,
+                                            start: SandboxStart(cwd: "/Users/me/app", agent: "codex"), place: "Vercel")
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(claim)) as! [String: Any]
+        XCTAssertEqual(json["type"] as? String, "claim_move")
+        XCTAssertEqual(json["direction"] as? String, "out")
+        XCTAssertEqual((json["start"] as? [String: Any])?["agent"] as? String, "codex")
+        XCTAssertNil(json["session_id"])
+        let state = try JSONDecoder().decode(ServerMessage.self, from: Data(#"""
+            {"type":"move_state","move_id":"m","stage":"claimed","session_uid":"U","root":"/r","cwd":"/c","parts":2}
+            """#.utf8))
+        guard case .moveState(let decoded) = state else { return XCTFail("\(state)") }
+        XCTAssertEqual(decoded, MoveState(moveID: "m", stage: .claimed, sessionUID: "U", root: "/r", cwd: "/c"))
+        let later = try JSONDecoder().decode(MoveState.self, from: Data(#"{"move_id":"m","stage":"teleported"}"#.utf8))
+        XCTAssertEqual(later.stage, .unknown, "a stage this build does not know")
+    }
+}

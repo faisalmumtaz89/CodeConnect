@@ -68,7 +68,7 @@ struct VercelSandbox: SandboxClient {
         return try await finishMaking(name) {
             let box = try active(row)
             _ = try await command(release.install, in: box)
-            try await startCCD(in: box, sessionID: sessionID, secret: secret)
+            try await startCCD(in: box, sessionID: sessionID, secret: secret, root: nil)
             return box
         }
     }
@@ -122,10 +122,10 @@ struct VercelSandbox: SandboxClient {
         try await SandboxHTTP.request(url(path(id) + "&deleteOrphanSnapshots=true"), "DELETE", headers: headers)
     }
 
-    func startCCD(in box: ActiveSandbox, sessionID: String, secret: String) async throws {
+    func startCCD(in box: ActiveSandbox, sessionID: String, secret: String, root: String?) async throws {
         try await SandboxHTTP.request(url(box.commandURL.path), "POST", headers: headers, body: [
             "command": "setpriv", "args": ["--inh-caps=-all", "--ambient-caps=-all", "--", "ccd"],
-            "env": sandboxEnvironment(sessionID, secret),
+            "env": sandboxEnvironment(sessionID, secret, root: root),
         ])
     }
 

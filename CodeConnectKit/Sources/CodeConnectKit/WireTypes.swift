@@ -3052,7 +3052,71 @@ public enum ClientMessage: Sendable {
     /// answered `handoffResult`: `refused` "Cancelled. This conversation is unchanged." when nothing was started, and
     /// "Too late to cancel: the new session has started." when it was.
     case cancelHandoff(requestID: String, token: String)
+    /// Claim a move of a session at its home before any sandbox is made (minor 94), answered `moveState`: `session` to
+    /// move it, or `start` for one that begins in a sandbox; `place` is the provider's name.
+    case claimMove(moveID: String, direction: MoveDirection, session: String?, start: SandboxStart?, place: String)
+    /// Hand home the sandbox of a claimed move: its address, the provider's headers that reach it and its secret, which
+    /// home keeps in memory for the move (minor 94). Home answers `moveState` at each stage.
+    case runMove(moveID: String, address: URL, headers: [String: String], secret: String)
+    /// Where a move stands (minor 94), answered `moveState`.
+    case getMove(moveID: String)
+    /// Give up a move before the session changes place (minor 94), answered `moveState`.
+    case cancelMove(moveID: String)
     case ping
+}
+
+/// Which way a move goes (minor 94).
+public enum MoveDirection: String, Codable, Sendable {
+    case out, home
+}
+
+/// A session that begins in a sandbox (minor 94): its folder at home, and its agent.
+public struct SandboxStart: Codable, Equatable, Sendable {
+    public let cwd: String
+    public let agent: String
+
+    public init(cwd: String, agent: String) {
+        self.cwd = cwd
+        self.agent = agent
+    }
+}
+
+/// A move's stage, as home or a sandbox says it (minor 94).
+public enum MoveStage: String, Codable, Sendable {
+    case claimed, waiting, sending, fetching, moved, home, failed, cancelled
+    case staging, staged, active, frozen, released, unknown
+
+    public init(from decoder: Decoder) throws {
+        self = MoveStage(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
+}
+
+/// Where a move stands (minor 94): `root` and `cwd` with `claimed`, home's state root and the session's folder, the
+/// paths a sandbox's daemon and its code take; `reason`, the words of `failed` and of a refusal.
+public struct MoveState: Decodable, Equatable, Sendable {
+    public let moveID: String
+    public let stage: MoveStage
+    public let sessionUID: String?
+    public let reason: String?
+    public let root: String?
+    public let cwd: String?
+
+    public init(moveID: String, stage: MoveStage, sessionUID: String? = nil, reason: String? = nil,
+                root: String? = nil, cwd: String? = nil) {
+        self.moveID = moveID
+        self.stage = stage
+        self.sessionUID = sessionUID
+        self.reason = reason
+        self.root = root
+        self.cwd = cwd
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case moveID = "move_id"
+        case stage
+        case sessionUID = "session_uid"
+        case reason, root, cwd
+    }
 }
 
 extension ClientMessage: Encodable {
@@ -3121,6 +3185,8 @@ extension ClientMessage: Encodable {
         case editedPrompt = "edited_prompt"
         case expectedEpoch = "expected_epoch"
         case brief
+        case moveID = "move_id"
+        case direction, start, place, address, headers, secret
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -3452,6 +3518,25 @@ extension ClientMessage: Encodable {
             try c.encode("cancel_handoff", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(token, forKey: .token)
+        case .claimMove(let moveID, let direction, let session, let start, let place):
+            try c.encode("claim_move", forKey: .type)
+            try c.encode(moveID, forKey: .moveID)
+            try c.encode(direction, forKey: .direction)
+            try c.encodeIfPresent(session, forKey: .sessionID)
+            try c.encodeIfPresent(start, forKey: .start)
+            try c.encode(place, forKey: .place)
+        case .runMove(let moveID, let address, let headers, let secret):
+            try c.encode("run_move", forKey: .type)
+            try c.encode(moveID, forKey: .moveID)
+            try c.encode(address.absoluteString, forKey: .address)
+            try c.encode(headers, forKey: .headers)
+            try c.encode(secret, forKey: .secret)
+        case .getMove(let moveID):
+            try c.encode("get_move", forKey: .type)
+            try c.encode(moveID, forKey: .moveID)
+        case .cancelMove(let moveID):
+            try c.encode("cancel_move", forKey: .type)
+            try c.encode(moveID, forKey: .moveID)
         case .ping:
             try c.encode("ping", forKey: .type)
         }
@@ -3761,6 +3846,8 @@ public enum ServerMessage: Sendable {
     case rewindResult(sessionID: String, requestID: String, result: RewindResult)
     /// The answer to `preview_handoff`, `confirm_handoff` and `cancel_handoff` (minor 89).
     case handoffResult(sessionID: String, requestID: String, result: HandoffResult)
+    /// Where a move stands (minor 94), the answer to every move message and told at each stage of a running one.
+    case moveState(MoveState)
     case error(code: String, message: String)
     case pong
     /// A message type this build does not know. Kept rather than thrown away so
@@ -4025,6 +4112,8 @@ extension ServerMessage: Decodable {
                 sessionID: try c.decode(String.self, forKey: .sessionID),
                 requestID: try c.decode(String.self, forKey: .requestID),
                 result: try c.decode(RewindResult.self, forKey: .result))
+        case "move_state":
+            self = .moveState(try MoveState(from: decoder))
         case "handoff_result":
             self = .handoffResult(
                 sessionID: try c.decode(String.self, forKey: .sessionID),
