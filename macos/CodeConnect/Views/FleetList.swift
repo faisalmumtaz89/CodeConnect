@@ -982,9 +982,8 @@ private struct SessionsMenu: View {
         .buttonStyle(.hover(radius: Theme.size(7), id: Self.id))
         .focusable(false)
         .help(RunListWords.sessions)
-        .accessibilityLabel(RunListWords.sessions)
+        .expandable(RunListWords.sessions, value: "", help: RunListWords.sessions, open: open, press: toggle)
         .accessibilityIdentifier(Self.id)
-        .accessibilityValue(open ? "open" : "closed")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
         #if DEBUG
             .task {
@@ -1864,7 +1863,8 @@ struct RunMore: View {
     private var open: Bool { menu.shown?.owner == id }
 
     var body: some View {
-        Button { menu.toggle(frame, owner: id, items: items) } label: {
+        let show = { menu.toggle(frame, owner: id, items: items) }
+        Button(action: show) {
             Image(systemName: "ellipsis")
                 .font(.system(size: Theme.size(12), weight: .semibold))
                 .foregroundStyle(Theme.text2)
@@ -1876,9 +1876,8 @@ struct RunMore: View {
         // Inside a list that is one stop for the keyboard: reached by the pointer and by VoiceOver's action.
         .focusable(false)
         .help("More")
-        .accessibilityLabel("More")
+        .expandable("More", value: "", help: "More", open: open, press: show)
         .accessibilityIdentifier(id)
-        .accessibilityValue(open ? "open" : "closed")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
         #if DEBUG
             .task {

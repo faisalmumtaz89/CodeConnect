@@ -726,9 +726,8 @@ private struct ComputerMore: View {
         .buttonStyle(.hover(radius: Theme.size(7), id: owner))
         .focusable(false)
         .help("More")
-        .accessibilityLabel("More for \(computer.machineName ?? id)")
+        .expandable("More for \(computer.machineName ?? id)", value: "", help: "More", open: pressed, press: show)
         .accessibilityIdentifier(owner)
-        .accessibilityValue(pressed ? "open" : "closed")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
         #if DEBUG
             .task {
@@ -1207,11 +1206,10 @@ private struct AccountMore: View {
         }
         .buttonStyle(.hover(radius: Theme.size(7), id: id))
         .focusable(false)
-        .disabled(disabled)
         .help("More")
-        .accessibilityLabel("Account menu for \(name)")
+        .expandable("Account menu for \(name)", value: "", help: "More", open: pressed) { open(frame) }
+        .disabled(disabled)
         .accessibilityIdentifier(id)
-        .accessibilityValue(pressed ? "open" : "closed")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
         #if DEBUG
             .task {

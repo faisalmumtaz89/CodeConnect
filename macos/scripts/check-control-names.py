@@ -93,8 +93,9 @@ def chain(text, end):
 
 
 def named(kind, title, shown, after):
-    """Whether the control has a name: `shown` is its label closure, `after` the modifiers after it."""
-    if ".accessibilityLabel(" in shown + after:
+    """Whether the control has a name: `shown` is its label closure, `after` the modifiers after it. `.expandable`
+    names it with its first argument (MacKit.swift)."""
+    if ".accessibilityLabel(" in shown + after or ".expandable(" in after:
         return True
     if kind in ("TextField", "SecureField"):
         return False

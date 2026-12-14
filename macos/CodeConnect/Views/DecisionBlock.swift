@@ -369,6 +369,8 @@ struct DecisionBlock: View {
             ? approval.card.shownToolInput : CodexCard.callArguments(approval.card)?.displaySafe
     }
 
+    private static let fullInputTitle = "Full tool input"
+
     /// What the call is given (`inputShown`), as the iPhone offers it under "Full tool input", and the ids the answer
     /// is checked against. Display-safe: JSON leaves direction marks as they are.
     @ViewBuilder private var fullInput: some View {
@@ -376,14 +378,14 @@ struct DecisionBlock: View {
             HStack(spacing: Theme.size(6)) {
                 Image(systemName: showInput ? "chevron.down" : "chevron.right").font(.system(size: Theme.size(9), weight: .semibold))
                     .accessibilityHidden(true)
-                Text("Full tool input").font(Theme.ui(12))
+                Text(Self.fullInputTitle).font(Theme.ui(12))
                     .lineHeight(.exact(points: Theme.size(14.5)))
             }
             .foregroundStyle(Theme.text2)
         }
         .buttonStyle(.hover(bare: true, id: "\(id).input"))
+        .expandable(Self.fullInputTitle, value: "", open: showInput) { toggleInput() }
         .accessibilityIdentifier("\(id).input")
-        .accessibilityValue(showInput ? "open" : "closed")
         #if DEBUG
             .onAppear { if RenderWindow.opensToolInput, !showInput { toggleInput() } }
         #endif

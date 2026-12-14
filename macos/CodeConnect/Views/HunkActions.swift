@@ -118,9 +118,8 @@ struct HunkHeader: View {
         }
         .buttonStyle(.hover(radius: Theme.size(5), id: "\(id).more"))
         .help("More")
-        .accessibilityLabel("Hunk actions")
+        .expandable("Hunk actions", value: "", help: "More", open: open) { openMenu() }
         .accessibilityIdentifier("\(id).more")
-        .accessibilityValue(open ? "open" : "closed")
         .background(MenuAnchor(position: anchor).allowsHitTesting(false).accessibilityHidden(true))
     }
 

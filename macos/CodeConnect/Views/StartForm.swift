@@ -715,6 +715,8 @@ struct StartForm: View {
 /// A sent start: its steps while the computer starts it, and Kit's words when it couldn't (the computer's own
 /// words too, for a launch that failed). Started, it waits for the run to be in the list.
 private struct StartProgress: View {
+    private static let detailsTitle = "Details"
+
     let start: SessionStart
     let shown: (String) -> Bool
     let again: () -> Void
@@ -843,14 +845,14 @@ private struct StartProgress: View {
                     } label: {
                         HStack(spacing: Theme.size(6)) {
                             Image(systemName: details ? "chevron.down" : "chevron.right").font(.system(size: Theme.size(9), weight: .semibold))
-                            Text("Details").font(Theme.ui(12.5))
+                            Text(Self.detailsTitle).font(Theme.ui(12.5))
                         }
                         .foregroundStyle(Theme.text2)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.hover(bare: true, flush: .leading, id: "start.failed.details"))
+                    .expandable(Self.detailsTitle, value: "", open: details) { details.toggle() }
                     .accessibilityIdentifier("start.failed.details")
-                    .accessibilityValue(details ? "open" : "closed")
                     if details {
                         // As tall as the words, up to a box that scrolls.
                         ViewThatFits(in: .vertical) {

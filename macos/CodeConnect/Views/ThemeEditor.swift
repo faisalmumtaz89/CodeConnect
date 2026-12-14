@@ -595,6 +595,9 @@ struct ThemeEditor: View {
 
     // MARK: - Tier 2 Advanced Disclosure (7 Live Optional Overrides)
 
+    private static let advancedTitle = "Advanced colors"
+    private static let advancedNote = "Optional overrides for elevated surfaces, muted text, and terminal"
+
     private func advancedSection(palette p: ThemePalette, resolved res: ResolvedPalette) -> some View {
         let dark = polarity == .dark
         return VStack(alignment: .leading, spacing: Theme.size(10)) {
@@ -607,10 +610,10 @@ struct ThemeEditor: View {
                         .foregroundStyle(Theme.text3)
                         .frame(width: Theme.size(12))
                         .accessibilityHidden(true)
-                    Text("Advanced colors")
+                    Text(Self.advancedTitle)
                         .font(Theme.ui(12, .semibold))
                         .foregroundStyle(Theme.text2)
-                    Text("Optional overrides for elevated surfaces, muted text, and terminal")
+                    Text(Self.advancedNote)
                         .font(Theme.ui(11.5))
                         .foregroundStyle(Theme.text3)
                         .fadingLine()
@@ -620,7 +623,7 @@ struct ThemeEditor: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.hover(bare: true, flush: .leading, id: "settings.appearance.editor.advanced"))
-            .accessibilityValue(showAdvanced ? "open" : "closed")
+            .expandable(Self.advancedTitle, value: "", help: Self.advancedNote, open: showAdvanced) { showAdvanced.toggle() }
             .accessibilityIdentifier("settings.appearance.editor.advanced")
 
             if showAdvanced {
