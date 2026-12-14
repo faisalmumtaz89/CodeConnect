@@ -140,6 +140,8 @@ public struct SandboxMove: Sendable {
         case .moved:
             return
         case .home:
+            guard let usage = ran.usage else { throw SandboxError.invalidResponse }
+            try SandboxBudget.record(month: usage.month, vcpuMS: usage.vcpu_ms, for: record)
             await discard(record)
         case .failed, .cancelled:
             if direction == .out { await discard(record) }

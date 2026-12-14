@@ -362,7 +362,7 @@ impl Timer {
 
     fn quiet(&mut self, now: Instant, working: bool, waiting: bool, job: Option<i32>) -> bool {
         const HOUR: Duration = Duration::from_secs(3600);
-        if working && !waiting {
+        if (working && !waiting) || (self.job.is_some() && job.is_none()) {
             self.last = Some(now);
         }
         if waiting {
@@ -424,6 +424,27 @@ impl Timer {
             )?;
         }
         Ok(())
+    }
+
+    /// Stop counting at release. A restarted daemon still has the last saved reading.
+    pub(crate) fn finish(
+        &mut self,
+        store: &crate::store::Store,
+    ) -> Result<protocol::ws::SandboxUsage> {
+        use rusqlite::OptionalExtension;
+        self.save(store, Instant::now())?;
+        self.start = None;
+        let (month, vcpu_ms) = store
+            .read()
+            .query_row(
+                "SELECT month, vcpu_ms FROM sandbox_usage ORDER BY month DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or_else(|| (protocol::time::now_rfc3339()[..7].to_string(), 0));
+        self.previous = vcpu_ms;
+        Ok(protocol::ws::SandboxUsage { month, vcpu_ms })
     }
 
     fn usage(&self, now: Instant) -> u64 {
@@ -556,6 +577,21 @@ pub(crate) async fn watch(daemon: Arc<Daemon>) {
 mod clock_tests {
     use super::*;
     use protocol::ws::ClientMessage;
+
+    #[test]
+    fn a_finished_command_starts_five_minutes_of_activity() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut timer = Timer {
+            last: Some(t),
+            ..Default::default()
+        };
+        assert!(!timer.quiet(t, false, false, Some(42)));
+        assert!(!timer.quiet(at(1200), false, false, Some(42)));
+        assert!(!timer.quiet(at(1230), false, false, None));
+        assert!(!timer.quiet(at(1529), false, false, None));
+        assert!(timer.quiet(at(1530), false, false, None));
+    }
 
     #[test]
     fn activity_windows_do_not_extend_each_other() {

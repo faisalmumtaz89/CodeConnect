@@ -102,6 +102,7 @@ pub(crate) struct Place {
     /// The last move that ended, and how: "moved", "home", "failed" or "cancelled".
     pub last_move: Option<String>,
     pub last_stage: Option<String>,
+    pub last_usage: Option<String>,
 }
 
 /// What a claim found ([`Store::claim_move`]).
@@ -164,7 +165,7 @@ fn place_in(conn: &Connection, uid: &str) -> Result<Option<Place>> {
     Ok(conn
         .prepare_cached(
             "SELECT here, at, epoch, arrived_seq, frozen_seq, move_id, direction, going_to, home_mode,
-                    last_move, last_stage, baseline
+                    last_move, last_stage, baseline, last_usage
                FROM session_place WHERE session_uid = ?1",
         )?
         .query_row(params![uid], |row| {
@@ -183,6 +184,7 @@ fn place_in(conn: &Connection, uid: &str) -> Result<Option<Place>> {
                 last_move: row.get(9)?,
                 last_stage: row.get(10)?,
                 baseline: row.get(11)?,
+                last_usage: row.get(12)?,
             })
         })
         .optional()?)
@@ -426,11 +428,21 @@ impl Store {
 
     /// Home: the move `move_id` is over at `stage`, with the session where it now is.
     pub(crate) fn end_move(&self, uid: &str, move_id: &str, stage: &str) -> Result<()> {
+        self.end_move_with_usage(uid, move_id, stage, None)
+    }
+
+    pub(crate) fn end_move_with_usage(
+        &self,
+        uid: &str,
+        move_id: &str,
+        stage: &str,
+        usage: Option<&protocol::ws::SandboxUsage>,
+    ) -> Result<()> {
         self.write().execute(
             "UPDATE session_place SET move_id = NULL, direction = NULL, going_to = NULL, last_move = ?2,
-                                      last_stage = ?3
+                                      last_stage = ?3, last_usage = ?4
               WHERE session_uid = ?1 AND move_id = ?2",
-            params![uid, move_id, stage],
+            params![uid, move_id, stage, usage.map(serde_json::to_string).transpose()?],
         )?;
         Ok(())
     }

@@ -8280,6 +8280,7 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             home_mode   TEXT,
             last_move   TEXT UNIQUE,
             last_stage  TEXT,
+            last_usage  TEXT,
             baseline    TEXT
         );
 
@@ -8558,6 +8559,7 @@ const RECORD_PROJECTS_NEWEST: &str = "ON CONFLICT(path) DO UPDATE SET
 /// NULL` column without one, and a migration that fails leaves a daemon that
 /// cannot open its own database.
 const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
+    ("session_place", "last_usage", "TEXT"),
     ("accounts", "slot_id", "TEXT"),
     ("account_cleanup", "process", "TEXT"),
     ("accounts", "provider_id", "TEXT"),

@@ -10022,6 +10022,53 @@ mod tests {
         Message::Text(frame.to_string())
     }
 
+    #[tokio::test]
+    async fn a_move_home_reports_the_sandbox_total_even_on_retry() {
+        let _env = crate::ProcessEnvRead::take();
+        let (_home, sandbox, uid, root, mut device) = moving_pair("usage").await;
+        for direction in ["out", "home"] {
+            device
+                .send(ask_frame(serde_json::json!({
+                    "type":"claim_move", "move_id":direction, "direction":direction,
+                    "session_id":uid, "place":"E2B"
+                })))
+                .await
+                .unwrap();
+            move_state_at(&mut device, direction, &["claimed"]).await;
+            device.send(ask_frame(serde_json::json!({
+                "type":"run_move", "move_id":direction, "address":format!("http://{}", sandbox.addr),
+                "secret":sandbox.token.as_str(), "timer":{
+                    "starts_turn":false, "resumed":false, "observed_ms":0, "cpus":2,
+                    "deadline_ms":protocol::time::now_unix_ms()+3_600_000,
+                    "allowance_seconds":(direction == "out").then_some(3600), "warning":""
+                }
+            }))).await.unwrap();
+            if direction == "out" {
+                move_state_at(&mut device, direction, &["moved"]).await;
+            }
+        }
+        let done = move_state_at(&mut device, "home", &["home"]).await;
+        device
+            .send(ask_frame(
+                serde_json::json!({"type":"get_move","move_id":"home"}),
+            ))
+            .await
+            .unwrap();
+        let retry = move_state_at(&mut device, "home", &["home"]).await;
+        let (month, total): (String, u64) = sandbox
+            .store
+            .read()
+            .query_row("SELECT month, vcpu_ms FROM sandbox_usage", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(total > 0);
+        let usage = serde_json::json!({"month":month,"vcpu_ms":total});
+        assert_eq!(done["usage"], usage);
+        assert_eq!(retry["usage"], usage);
+    }
+
     /// **Every connection that runs a move hears its end, and a move carried on after its flip finishes (review F4,
     /// F3).** Home's record names the sandbox while the sandbox holds nothing (its daemon started again and lost what it
     /// staged); a device that runs the move again, on a second connection too, hears `moved`, and the sandbox writes
