@@ -638,6 +638,7 @@ where
         })
         .await
         .context("putting the agent's record in place")??;
+        run_folder(daemon, uid)?;
         let m = move_id.to_string();
         match daemon
             .db
@@ -697,6 +698,22 @@ fn current(daemon: &Daemon, uid: &str, move_id: &str) -> Result<Place, Stop> {
         Some(place) if place.move_id.as_deref() == Some(move_id) => Ok(place),
         _ => Err(Stop::Failed("This move is over.".into())),
     }
+}
+
+/// The run's folder under the state root, which its agent's next start launches into: made for a session this daemon
+/// takes over without one, as a start makes it.
+fn run_folder(daemon: &Daemon, uid: &str) -> Result<()> {
+    let root = daemon
+        .relaunch_from
+        .get()
+        .map(|(root, _)| root.clone())
+        .unwrap_or_else(protocol::root_dir);
+    let dir = crate::claude_host::run_dir(&root, uid);
+    if !dir.join("host.log").is_file() {
+        crate::start_session::make_run_dir(&root, &dir)
+            .with_context(|| format!("making the session's folder {}", dir.display()))?;
+    }
+    Ok(())
 }
 
 /// The sandbox `target`, for its code.
@@ -836,13 +853,28 @@ async fn claude_sessions(
     agent_record::claude_sessions(row.claude_session_id.as_deref(), named)
 }
 
+/// The account the session `uid`'s agent runs on here: in a sandbox none; at home, the run's own, or, for a run that
+/// has none recorded (one that began in a sandbox), the agent's active account, which its next start takes.
+fn account(
+    daemon: &Daemon,
+    uid: &str,
+    agent: &AgentKind,
+) -> Result<Option<crate::accounts::AccountEnv>> {
+    if daemon.sandbox.get().is_some() {
+        return Ok(None);
+    }
+    let root = protocol::root_dir();
+    Ok(
+        match crate::accounts::AccountEnv::for_session(&daemon.store, &root, agent, uid)? {
+            Some(account) => Some(account),
+            None => crate::accounts::AccountEnv::active(&daemon.store, &root, agent)?,
+        },
+    )
+}
+
 /// The home of the session `uid`'s agent here: its account's folder, or the agent's own home.
 fn agent_home(daemon: &Daemon, uid: &str, agent: &AgentKind) -> Result<Option<PathBuf>> {
-    let account = if daemon.sandbox.get().is_some() {
-        None
-    } else {
-        crate::accounts::AccountEnv::for_session(&daemon.store, &protocol::root_dir(), agent, uid)?
-    };
+    let account = account(daemon, uid, agent)?;
     Ok(agent_record::agent_home(
         agent,
         account.as_ref().map(|a| a.folder()),
@@ -853,9 +885,8 @@ fn agent_home(daemon: &Daemon, uid: &str, agent: &AgentKind) -> Result<Option<Pa
 /// Whether home's own agent can start the session `uid` (installed, signed in), or why not.
 async fn can_start(daemon: &Daemon, uid: &str, agent: &AgentKind) -> Result<(), String> {
     let environment = crate::start_session::phone_environment();
-    let account =
-        crate::accounts::AccountEnv::for_session(&daemon.store, &protocol::root_dir(), agent, uid)
-            .map_err(|err| format!("Its account's folder could not be read: {err}."))?;
+    let account = account(daemon, uid, agent)
+        .map_err(|err| format!("Its account's folder could not be read: {err}."))?;
     let configured = daemon.config.agent_bin(agent);
     match agent {
         AgentKind::Claude => {
@@ -1285,6 +1316,9 @@ async fn activate(daemon: &Arc<Daemon>, move_id: &str, epoch: u64) -> ServerMess
             )
         })
         .await??;
+        if pkg.session.is_some() {
+            run_folder(daemon, &uid)?;
+        }
         let m = move_id.to_string();
         daemon
             .db

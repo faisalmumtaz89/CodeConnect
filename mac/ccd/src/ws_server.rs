@@ -9871,6 +9871,12 @@ mod tests {
             "the sandbox holds home's log"
         );
         assert_eq!(sandbox.store.place(&uid).unwrap().unwrap().epoch, 1);
+        assert!(
+            crate::claude_host::run_dir(&protocol::root_dir(), &uid)
+                .join("host.log")
+                .is_file(),
+            "the run's folder its next message launches into"
+        );
 
         device
             .send(ask(
