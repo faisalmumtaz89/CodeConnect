@@ -231,10 +231,11 @@ mod tests {
         assert_eq!(refused, "this sandbox already runs its session");
     }
 
-    /// **A sandbox's agent starts again on the sign-in on the sandbox's disk (minor 94, SI6).** A sandbox keeps no
-    /// accounts: a session that came from home with an account resumes there on the agent's own home, not refused for
-    /// want of one. Must-fail: without the sandbox's answer, its relaunch is refused "Add an account before resuming
-    /// this session."
+    /// **A sandbox's agent starts, and starts again, on the sign-in on the sandbox's disk (minor 94, SI6).** A sandbox
+    /// keeps no accounts: a session that came from home with an account resumes there on the agent's own home, and one
+    /// that begins there starts on it, neither refused for want of an account. Must-fail: without the sandbox's
+    /// answer, its relaunch is refused "Add an account before resuming this session." and its start "Add an account
+    /// before starting a session."
     #[tokio::test]
     async fn a_sandbox_resumes_its_agent_on_its_own_sign_in() {
         let daemon = Daemon::new(
@@ -273,5 +274,19 @@ mod tests {
             })
             .is_ok());
         assert!(matches!(resumed(Arc::clone(&daemon), uid).await, Ok(None)));
+        let environment = std::collections::HashMap::new();
+        let started = crate::accounts::spread::choose(
+            &daemon,
+            &std::env::temp_dir(),
+            &AgentKind::Claude,
+            None,
+            &environment,
+            None,
+        )
+        .await;
+        assert!(
+            matches!(started, Ok(None)),
+            "a start in a sandbox: {started:?}"
+        );
     }
 }

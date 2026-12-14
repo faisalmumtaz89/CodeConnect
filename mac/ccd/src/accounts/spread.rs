@@ -427,6 +427,10 @@ pub(crate) async fn choose(
     env: &HashMap<OsString, OsString>,
     current: Option<&str>,
 ) -> Result<Option<AccountEnv>> {
+    // A sandbox keeps no accounts: its agent starts on the sign-in on the sandbox's own disk (minor 94).
+    if daemon.sandbox.get().is_some() {
+        return Ok(None);
+    }
     let Some(prefs) = daemon.store.placement(agent)?.filter(|p| p.spread) else {
         return Ok(Some(
             AccountEnv::active(&daemon.store, root, agent)?
