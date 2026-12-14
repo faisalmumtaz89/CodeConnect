@@ -553,6 +553,7 @@ where
             }
         };
         tell(MoveStage::Fetching).await;
+        crate::log_info!("{uid}: its move {move_id} fetches its package, {parts} parts");
         let mut bytes = Vec::new();
         for part in 0..parts {
             match link

@@ -58,6 +58,10 @@ pub(crate) async fn spread_home(
     uid: &str,
     model: impl std::future::Future<Output = Result<Option<String>>>,
 ) -> Result<Option<AccountEnv>> {
+    // A sandbox keeps no accounts: its agent resumes on the sign-in on the sandbox's own disk (minor 94).
+    if daemon.sandbox.get().is_some() {
+        return Ok(None);
+    }
     match daemon
         .db
         .resume_home(root.to_owned(), agent.clone(), uid.to_owned())
