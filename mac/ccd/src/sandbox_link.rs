@@ -29,7 +29,9 @@ pub(crate) struct Target {
 
 impl std::fmt::Debug for Target {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Target").field("address", &self.address).finish_non_exhaustive()
+        f.debug_struct("Target")
+            .field("address", &self.address)
+            .finish_non_exhaustive()
     }
 }
 
@@ -56,7 +58,10 @@ impl Link {
             Some("http") => false,
             _ => bail!("the sandbox's address is not http or https"),
         };
-        let host = uri.host().context("the sandbox's address names no host")?.to_string();
+        let host = uri
+            .host()
+            .context("the sandbox's address names no host")?
+            .to_string();
         let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
         let tcp = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
         let stream: Box<dyn Io> = if tls {
@@ -99,7 +104,9 @@ impl Link {
                     }
                     return Ok(link);
                 }
-                ServerMessage::Error { message, .. } => bail!("the sandbox refused home: {message}"),
+                ServerMessage::Error { message, .. } => {
+                    bail!("the sandbox refused home: {message}")
+                }
                 _ => continue,
             }
         }
@@ -155,9 +162,8 @@ impl Link {
 
 fn answers(reply: &ServerMessage, move_id: &str) -> bool {
     match reply {
-        ServerMessage::MoveState { move_id: id, .. } | ServerMessage::MovePart { move_id: id, .. } => {
-            id == move_id
-        }
+        ServerMessage::MoveState { move_id: id, .. }
+        | ServerMessage::MovePart { move_id: id, .. } => id == move_id,
         _ => false,
     }
 }

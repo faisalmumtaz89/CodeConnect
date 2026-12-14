@@ -823,10 +823,14 @@ pub enum ClientMessage {
     },
     /// **Where a move stands** (minor 94), answered with [`ServerMessage::MoveState`]: home for the moves it claimed,
     /// a sandbox for the move it took part in; `unknown` for one it never saw.
-    GetMove { move_id: String },
+    GetMove {
+        move_id: String,
+    },
     /// **Give up a move before the session changes place** (minor 94), answered with [`ServerMessage::MoveState`]
     /// `cancelled`: the session stays where it was. Refused once home's record names the other place.
-    CancelMove { move_id: String },
+    CancelMove {
+        move_id: String,
+    },
     /// **Part `part` of `parts` of a moving session's package** (minor 94), sent by its home to the sandbox: base64
     /// of the package's bytes, whose sha256 is `digest`. The sandbox keeps it staged, apart from its sessions, and
     /// answers [`ServerMessage::MoveState`] `staging`, then `staged` once every part is there and the whole matches.
@@ -840,16 +844,27 @@ pub enum ClientMessage {
     },
     /// **Home's record names this sandbox** (minor 94): it takes the staged session over under `epoch` and writes
     /// it from then on, answered with [`ServerMessage::MoveState`] `active`.
-    ActivateMove { move_id: String, epoch: u64 },
+    ActivateMove {
+        move_id: String,
+        epoch: u64,
+    },
     /// **Home takes the session back** (minor 94): the sandbox waits for its turn to end, ends its agent, stops
     /// writing and packs what goes home, answered with [`ServerMessage::MoveState`] `frozen` with the package's
     /// `parts` and `digest`.
-    FreezeMove { move_id: String },
+    FreezeMove {
+        move_id: String,
+    },
     /// **Part `part` of a frozen package** (minor 94), answered with [`ServerMessage::MovePart`].
-    FetchMove { move_id: String, part: u32 },
+    FetchMove {
+        move_id: String,
+        part: u32,
+    },
     /// **Home's record names home again under `epoch`** (minor 94): the sandbox's copy refuses every change from
     /// then on and its shell ends; answered with [`ServerMessage::MoveState`] `released`.
-    ReleaseMove { move_id: String, epoch: u64 },
+    ReleaseMove {
+        move_id: String,
+        epoch: u64,
+    },
 
     Ping,
 }
@@ -3749,10 +3764,14 @@ mod tests {
             crate::PROTOCOL_MINOR >= 92,
             "a daemon in a sandbox (`hello_ack` `sandbox`) is minor 92"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 93,
+            "transferring a Git checkout to and from a sandbox is minor 93"
+        );
         assert_eq!(
             crate::PROTOCOL_MINOR,
-            93,
-            "transferring a Git checkout to and from a sandbox is minor 93"
+            94,
+            "moving a session between its home and a sandbox is minor 94"
         );
     }
 
