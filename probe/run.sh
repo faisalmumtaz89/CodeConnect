@@ -4,6 +4,7 @@
 #   B  keychain-access-groups only, no profile (the entitlements file PB-1 adds)
 #   D  what Xcode signs beside a profile (application-identifier, team-identifier, the group), no profile
 #   C  D's entitlements with PROFILE embedded (only when PROFILE is given)
+#   E  B's entitlements, signed ad hoc (as the Mac app's Debug configuration signs)
 # For each: the signed entitlements, the exit status (137 = killed at launch) and what AMFI logged.
 set -u
 keychain=$1
@@ -33,10 +34,10 @@ probe() { # probe NAME [ENTITLEMENTS] [PROFILE]
   plist "$app/Contents/Info.plist" CFBundleIdentifier string com.codeconnect.mac CFBundleExecutable string Probe \
     CFBundlePackageType string APPL CFBundleVersion string 1 CFBundleShortVersionString string 1.0
   [ -n "${3:-}" ] && cp "$3" "$app/Contents/embedded.provisionprofile"
-  codesign --force --options runtime --keychain "$keychain" --sign "Developer ID Application" \
+  codesign --force --options runtime --keychain "$keychain" --sign "${SIGN:-Developer ID Application}" \
     ${2:+--entitlements "$2"} "$app" || return
   echo "== $1: entitlements signed"
-  codesign -d --entitlements - --xml "$app" 2>/dev/null | plutil -p - 2>/dev/null || echo "(none)"
+  codesign -d --entitlements - "$app" 2>&1 | grep -v '^Executable='
   [ -n "${3:-}" ] && echo "profile embedded: $(ls "$app/Contents/embedded.provisionprofile")"
   start=$(date '+%Y-%m-%d %H:%M:%S')
   "$app/Contents/MacOS/Probe"
@@ -45,12 +46,13 @@ probe() { # probe NAME [ENTITLEMENTS] [PROFILE]
   sleep 2
   log show --style compact --start "$start" \
     --predicate 'process == "amfid" OR sender == "AppleMobileFileIntegrity" OR process == "taskgated-helper"' \
-    | grep -v '^Timestamp' | tail -8
+    | grep -v '^Timestamp' | grep -v 'SecTrustCopyAppleTrustAnchors\|unable to accelerate\|_process_matches_constraint' | tail -12
 }
 
 probe A
 probe B "$work/B.plist"
 probe D "$work/D.plist"
+SIGN=- probe E "$work/B.plist"
 if [ -n "$profile" ]; then
   echo "== the profile's entitlements, team and certificate serials"
   security cms -D -i "$profile" > "$work/profile.plist"
