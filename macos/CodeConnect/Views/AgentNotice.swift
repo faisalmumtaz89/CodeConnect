@@ -11,7 +11,7 @@ struct AgentNotice: View {
             Label(notice.sentence, systemImage: "exclamationmark.circle")
                 .font(Theme.ui(13)).foregroundStyle(Theme.text2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("agent.notice.sentence")
+                .accessibilityIdentifier("agent.notice.sentence.\(notice.agent.rawValue)")
         }
     }
 }
