@@ -219,22 +219,24 @@ extension AppModel {
         drafts.files.removeAll { ids.contains($0.id) }
     }
 
-    /// The link dropped, and the computer removed every upload no message had carried: each must go again.
+    /// The link dropped, and the computer removed every upload no message had carried: each that went over this link
+    /// must go again. A file another model sent again, under an id of its own, went over that model's link and stays.
     func filesLostWithLink() {
+        let lost = uploadsOnLink
+        uploadsOnLink = []
         for drafts in shownDrafts where !drafts.files.isEmpty {
             drafts.files = drafts.files.map { file in
-                guard case .refused = file.state else {
-                    var lost = file
-                    lost.state = .failed("The link dropped before it was sent.")
-                    return lost
-                }
-                return file
+                guard lost.contains(file.id) else { return file }
+                var failed = file
+                failed.state = .failed("The link dropped before it was sent.")
+                return failed
             }
         }
     }
 
     private func upload(_ id: String, of key: String, in drafts: RunDrafts) async {
         guard let file = drafts.files.first(where: { $0.id == id }) else { return }
+        uploadsOnLink.insert(id)
         let end = await sendFile(file, session: key) { setFile(id, in: drafts, to: $0) }
         setFile(id, in: drafts, to: end)
     }

@@ -410,6 +410,9 @@ public final class AppModel {
     private var cacheWriteTask: Task<Void, Never>?
     private var tickTask: Task<Void, Never>?
     private var fleetRefreshTask: Task<Void, Never>?
+    /// The uploads this model's link carried since it last dropped: the only files its drop loses
+    /// (`filesLostWithLink`).
+    @ObservationIgnored var uploadsOnLink: Set<String> = []
 
     /// `cache` is every machine's; this model reads and writes its own folder of
     /// it. A sandbox's model is handed its session's home's folder.

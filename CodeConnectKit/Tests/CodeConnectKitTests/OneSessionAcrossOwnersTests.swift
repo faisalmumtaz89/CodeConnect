@@ -305,6 +305,54 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(afterDrop, [1])
     }
 
+    /// A file attached at home, gone out to the sandbox and home again, arrived at home each time; the sandbox has not
+    /// yet said the session is a copy.
+    private func returnedWithAFile(_ machines: Machines) async throws -> (
+        home: AppModel, sandbox: AppModel, homeUploads: Uploads
+    ) {
+        let home = machines.models[0]
+        live(home, minor: 94)
+        let homeUploads = uploads(home)
+        home.connection.injectForTesting(listing(nil, lastSeq: 1))
+        home.connection.injectForTesting(message(1, "start"))
+        home.attach(data: Data("trace".utf8), name: "trace.log", to: uid)
+        await until { home.files(for: uid).first?.state == .arrived }
+        XCTAssertEqual(homeUploads.ids.count, 1)
+
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let sandbox = try sandbox(of: machines)
+        live(sandbox, minor: 94)
+        let sandboxUploads = uploads(sandbox)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 2))
+        await until { sandbox.files(for: uid).first?.state == .arrived }
+        XCTAssertEqual(sandboxUploads.ids.count, 1, "out: the file went to the sandbox")
+
+        home.connection.injectForTesting(listing(back, lastSeq: 2))
+        await until { homeUploads.ids.count == 2 && home.files(for: uid).first?.state == .arrived }
+        XCTAssertTrue(machines.model(forSession: uid) === home, "home writes it again")
+        XCTAssertEqual(home.files(for: uid).first?.state, .arrived, "back: the file arrived at home")
+        XCTAssertNil(home.filesBlockedReason(for: uid), "back: nothing holds the message back")
+        return (home, sandbox, homeUploads)
+    }
+
+    /// The sandbox's link dropping after the return loses only what went over it: the file home took is still there.
+    func testTheSandboxsLinkDroppingAfterTheReturnLeavesHomesArrivedFileArrived() async throws {
+        let (machines, _) = machines()
+        let (home, sandbox, _) = try await returnedWithAFile(machines)
+        sandbox.connection.simulateDisconnectForTesting()
+        XCTAssertEqual(home.files(for: uid).first?.state, .arrived, "home's file, which arrived at home")
+        XCTAssertNil(home.filesBlockedReason(for: uid), "home's message is not held back")
+    }
+
+    /// The sandbox's model let go after the return, its link closing with it, leaves home's file as it arrived.
+    func testDroppingTheSandboxAfterTheReturnLeavesHomesArrivedFileArrived() async throws {
+        let (machines, _) = machines()
+        let (home, _, _) = try await returnedWithAFile(machines)
+        dropSandbox(of: machines)
+        XCTAssertEqual(home.files(for: uid).first?.state, .arrived, "home's file, which arrived at home")
+        XCTAssertNil(home.filesBlockedReason(for: uid), "home's message is not held back")
+    }
+
     // MARK: - T6: the shell's replay offset
 
     /// A daemon that writes the session anew opens its shell from no replay offset: the sandbox after the move out, and
