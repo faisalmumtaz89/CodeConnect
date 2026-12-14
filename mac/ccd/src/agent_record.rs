@@ -3,7 +3,8 @@
 //!
 //! Claude Code: every session file the session has had (a rewind goes on in a new one), with its folder of subagent
 //! transcripts, its file history, its tasks and its todos, and the project's memory beside them. Codex: every rollout
-//! file of the thread (a rewind at home writes a second one, which reads back into the first), and the thread's goal,
+//! file of the thread (a rewind at home writes a second one, named after the thread and the rewind, which reads back
+//! into the first), and the thread's goal,
 //! read through SQLite so what its write-ahead log holds comes with it, and written into the other side's goal store
 //! without touching any other thread's. The files attached to the session's messages, under the state root, whose
 //! path is home's on both sides.
@@ -119,11 +120,10 @@ pub(crate) fn read_record(home: &Path, record: &Record<'_>) -> Result<Vec<File>>
             );
         }
         Record::Codex { thread } => {
-            let suffix = format!("-{thread}.jsonl");
             let mut rollouts = 0;
             for relative in tree(home, Path::new("sessions"))? {
                 let name = relative.file_name().unwrap_or_default().to_string_lossy();
-                if name.starts_with("rollout-") && name.ends_with(&suffix) {
+                if rollout_of(&name, thread) {
                     read_tree(home, &relative, &mut files)?;
                     rollouts += 1;
                 }
@@ -153,15 +153,25 @@ pub(crate) fn read_uploads(root: &Path, uid: &str) -> Result<Vec<File>> {
     Ok(files)
 }
 
-/// Write `files` under the agent's home `home` and the state root `root`, each as carried: a file replaced whole, by
-/// rename; the goal store's thread written into the one there.
+/// Write `files` of the session `uid`, whose agent's record is `record`, under the agent's home `home` and the state
+/// root `root`, each as carried: a file replaced whole, by rename; the goal store's thread written into the one there.
 pub(crate) fn write_files(
     home: Option<&Path>,
     root: &Path,
     files: &[File],
-    thread: Option<&str>,
+    uid: &str,
+    record: &Record<'_>,
 ) -> Result<()> {
+    let thread = match record {
+        Record::Codex { thread } => Some(*thread),
+        Record::Claude { .. } => None,
+    };
     for file in files {
+        ensure!(
+            ours(file, uid, record),
+            "a carried file that is not this session's record: {}",
+            file.path
+        );
         let base = match file.base {
             Base::Agent => home.context("this agent keeps no record here")?,
             Base::Root => root,
@@ -196,6 +206,44 @@ pub(crate) fn write_files(
         std::fs::rename(&temp, &target)?;
     }
     Ok(())
+}
+
+/// Whether `file` is one of the session `uid`'s own: its attached files under the state root, or, in the agent's home,
+/// its record: Claude Code's transcripts of the sessions it has had, their folders, file history, tasks and todos, and
+/// its project's memory; Codex's rollouts of its thread and its goal store.
+fn ours(file: &File, uid: &str, record: &Record<'_>) -> bool {
+    let parts: Vec<&str> = file.path.split('/').collect();
+    let digits =
+        |part: &str, width: usize| part.len() == width && part.bytes().all(|b| b.is_ascii_digit());
+    match (file.base, record) {
+        (Base::Root, _) => parts.len() > 2 && parts[0] == "uploads" && parts[1] == uid,
+        (Base::Agent, Record::Claude { sessions }) => match parts.as_slice() {
+            ["projects", _, name] => name
+                .strip_suffix(".jsonl")
+                .is_some_and(|id| sessions.contains(id)),
+            ["projects", _, folder, _, ..] => *folder == "memory" || sessions.contains(*folder),
+            ["file-history" | "tasks", id, _, ..] => sessions.contains(*id),
+            ["todos", name] => sessions
+                .iter()
+                .any(|id| name.starts_with(&format!("{id}-"))),
+            _ => false,
+        },
+        (Base::Agent, Record::Codex { thread }) => match parts.as_slice() {
+            [name] => *name == GOALS,
+            ["sessions", year, month, day, name] => {
+                digits(year, 4) && digits(month, 2) && digits(day, 2) && rollout_of(name, thread)
+            }
+            _ => false,
+        },
+    }
+}
+
+/// Whether `name` is a rollout file of the Codex thread `thread`: the one it began in, `rollout-<time>-<thread>.jsonl`,
+/// or one a rewind wrote, `rollout-<time>-<thread>_<rewind>.jsonl`.
+fn rollout_of(name: &str, thread: &str) -> bool {
+    name.starts_with("rollout-")
+        && name.ends_with(".jsonl")
+        && (name.contains(&format!("-{thread}.")) || name.contains(&format!("-{thread}_")))
 }
 
 fn make_private_dirs(base: &Path, dir: &Path) -> Result<()> {
@@ -387,4 +435,150 @@ pub(crate) fn claude_sessions(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use base64::Engine;
+
+    use super::{write_files, Base, File, Record};
+
+    fn file(base: Base, path: &str) -> File {
+        File {
+            base,
+            path: path.into(),
+            mode: 0o600,
+            data: base64::engine::general_purpose::STANDARD.encode("x"),
+        }
+    }
+
+    /// **Home writes only the session's own record and attached files (review F5).** A package from a sandbox, whose
+    /// agent runs asking nothing, names its files: a Claude Code settings file with a hook, another session's upload
+    /// and the daemon's own configuration are refused, and nothing of them is written; the session's transcript, file
+    /// history, memory and uploads are written. Must-fail: without the check, a hook lands in Claude Code's settings.
+    #[test]
+    fn a_package_writes_only_its_sessions_record_and_uploads() {
+        let dir = std::env::temp_dir().join(format!("cc-record-{}", protocol::uid::new().unwrap()));
+        let (home, root) = (dir.join("claude"), dir.join("root"));
+        let sessions: BTreeSet<String> =
+            ["5f0c1e2a-0000-4000-8000-000000000001".to_string()].into();
+        let record = Record::Claude {
+            sessions: &sessions,
+        };
+        for planted in [
+            file(Base::Agent, "settings.json"),
+            file(Base::Agent, "projects/-p/other-session.jsonl"),
+            file(Base::Root, "config.json"),
+            file(Base::Root, "uploads/01OTHERSESSIONUID0000000000/u/x.txt"),
+        ] {
+            let path = planted.path.clone();
+            assert!(
+                write_files(
+                    Some(&home),
+                    &root,
+                    &[planted],
+                    "01THISSESSIONUID00000000000",
+                    &record
+                )
+                .is_err(),
+                "{path} was written"
+            );
+        }
+        assert!(!home.join("settings.json").exists() && !root.join("config.json").exists());
+        let own = [
+            file(
+                Base::Agent,
+                "projects/-p/5f0c1e2a-0000-4000-8000-000000000001.jsonl",
+            ),
+            file(Base::Agent, "projects/-p/memory/MEMORY.md"),
+            file(
+                Base::Agent,
+                "file-history/5f0c1e2a-0000-4000-8000-000000000001/a@v1",
+            ),
+            file(
+                Base::Root,
+                "uploads/01THISSESSIONUID00000000000/u/notes.bin",
+            ),
+        ];
+        write_files(
+            Some(&home),
+            &root,
+            &own,
+            "01THISSESSIONUID00000000000",
+            &record,
+        )
+        .unwrap();
+        assert!(home.join("projects/-p/memory/MEMORY.md").is_file());
+        assert!(root
+            .join("uploads/01THISSESSIONUID00000000000/u/notes.bin")
+            .is_file());
+        let thread = "019b0000-0000-7000-8000-00000000abcd";
+        let codex = Record::Codex { thread };
+        assert!(write_files(
+            Some(&home),
+            &root,
+            &[file(Base::Agent, "config.toml")],
+            "U",
+            &codex
+        )
+        .is_err());
+        write_files(
+            Some(&home),
+            &root,
+            &[file(
+                Base::Agent,
+                &format!("sessions/2026/12/14/rollout-2026-12-14T10-00-00-{thread}.jsonl"),
+            )],
+            "U",
+            &codex,
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **Every rollout file of a Codex thread travels (attack G9).** A thread rewound at home has a second rollout,
+    /// named after the thread and the rewind; both are read, and both may be written back. Must-fail: reading only the
+    /// file named after the thread alone moves the original, and the sandbox resumes the turns the rewind removed.
+    #[test]
+    fn every_rollout_of_a_codex_thread_travels() {
+        let dir =
+            std::env::temp_dir().join(format!("cc-rollouts-{}", protocol::uid::new().unwrap()));
+        let thread = "01a2755a-22c9-7db1-b55d-e418b40b2f6a";
+        let day = dir.join("sessions/2026/12/14");
+        std::fs::create_dir_all(&day).unwrap();
+        let first = format!("rollout-2026-12-14T16-19-31-{thread}.jsonl");
+        let rewound = format!(
+            "rollout-2026-12-14T16-19-41-{thread}_01a2755a-4ce6-7451-a755-2c6325a41270.jsonl"
+        );
+        let other = "rollout-2026-12-14T16-20-00-01a2755a-0000-7000-8000-000000000000.jsonl";
+        for name in [&first, &rewound, &other.to_string()] {
+            std::fs::write(day.join(name), "{}\n").unwrap();
+        }
+        let record = Record::Codex { thread };
+        let mut read: Vec<String> = super::read_record(&dir, &record)
+            .unwrap()
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        read.sort();
+        assert_eq!(
+            read,
+            vec![
+                format!("sessions/2026/12/14/{first}"),
+                format!("sessions/2026/12/14/{rewound}")
+            ]
+        );
+        let back = dir.join("back");
+        write_files(
+            Some(&back),
+            &dir,
+            &[file(Base::Agent, &format!("sessions/2026/12/14/{rewound}"))],
+            "U",
+            &record,
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

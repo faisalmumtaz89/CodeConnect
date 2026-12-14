@@ -51,8 +51,20 @@ const HOME_ONLY_HOST_COLUMNS: &[&str] = &[
     "limit_at",
 ];
 
-/// The columns of `run_hosts` the session brings home: how its agent starts again and what it said of its commands.
-const RETURNING_HOST_COLUMNS: &[&str] = &["start", "commands", "commands_at", "screen_only"];
+/// The columns of `run_hosts` the session brings home: how its agent starts again, what it said of its commands, and
+/// the host that last ran it, which a Codex start relaunches from. Home reads that host as gone: it ran under another
+/// machine's boot.
+const RETURNING_HOST_COLUMNS: &[&str] = &[
+    "start",
+    "commands",
+    "commands_at",
+    "screen_only",
+    "host_pid",
+    "host_start_sec",
+    "host_start_usec",
+    "boot_sec",
+    "boot_usec",
+];
 
 /// The columns of a session's row it brings home: its agent's own session and folder, and its lifecycle. Its name,
 /// agent and creation are home's.
@@ -433,6 +445,18 @@ impl Store {
         Ok(())
     }
 
+    /// Home: give up the move `move_id` of the session `uid`, in one write that only a move whose flip has not been
+    /// made can win: whether it was given up. A flip made first leaves it to finish; one tried after finds no move.
+    pub(crate) fn cancel_move(&self, uid: &str, move_id: &str) -> Result<bool> {
+        Ok(self.write().execute(
+            "UPDATE session_place SET move_id = NULL, direction = NULL, going_to = NULL, last_move = ?2,
+                                      last_stage = 'cancelled'
+              WHERE session_uid = ?1 AND move_id = ?2
+                AND ((direction = 'out' AND here = 1) OR (direction = 'home' AND here = 0))",
+            params![uid, move_id],
+        )? == 1)
+    }
+
     /// The Claude Code session ids the session `uid`'s events name.
     pub(crate) fn claude_session_ids(&self, uid: &str) -> Result<Vec<String>> {
         let conn = self.read();
@@ -599,11 +623,11 @@ impl Store {
         Ok(())
     }
 
-    /// Home: whether the session `uid` was recorded for `move_id` to begin in a sandbox and never left.
+    /// Home: whether the session `uid` was recorded for `move_id` to begin in a sandbox: that move sends no record of
+    /// it, only its code.
     pub(crate) fn begun_for(&self, uid: &str, move_id: &str) -> Result<bool> {
         Ok(self.read().query_row(
-            "SELECT EXISTS(SELECT 1 FROM run_hosts h JOIN session_place p USING(session_uid)
-                            WHERE h.session_uid = ?1 AND h.request_id = ?2 AND p.epoch = 0)",
+            "SELECT EXISTS(SELECT 1 FROM run_hosts WHERE session_uid = ?1 AND request_id = ?2)",
             params![uid, format!("move:{move_id}")],
             |row| row.get(0),
         )?)
@@ -663,16 +687,22 @@ impl Store {
     }
 
     /// A sandbox: stop writing the session `uid` to send it home under `move_id`. The point it froze at; again for
-    /// the same move, the same point.
+    /// the same move, the same point. A freeze for a move home that was given up passes to this one: home's record
+    /// names this sandbox, and only one move home is under way at a time.
     pub(crate) fn freeze_here(&self, uid: &str, move_id: &str) -> Result<u64> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let place = place_in(&tx, uid)?.context("this sandbox has not taken the session over")?;
         if !place.here {
             ensure!(
-                place.move_id.as_deref() == Some(move_id),
+                place.move_id.is_some() && place.at != HOME,
                 "this sandbox no longer writes the session"
             );
+            tx.execute(
+                "UPDATE session_place SET move_id = ?2 WHERE session_uid = ?1",
+                params![uid, move_id],
+            )?;
+            tx.commit()?;
             return Ok(place.frozen_seq);
         }
         let seq = max_seq_in(&tx, uid)?;
@@ -1083,7 +1113,9 @@ mod tests {
         assert_eq!(home.flip_out(&uid, "m-s1").unwrap(), Flip::Done(1));
         sandbox.activate("m-s1", 1, &pkg).unwrap();
         home.end_move(&uid, "m-s1", "moved").unwrap();
-        assert!(!home.begun_for(&uid, "m-s1").unwrap(), "it has left");
+        assert!(
+            home.begun_for(&uid, "m-s1").unwrap() && !home.begun_for(&uid, "m-s1-home").unwrap()
+        );
         let mut there = row.clone();
         there.session_id = "cc-1".into();
         there.claude_session_id = Some("claude-s1".into());
@@ -1104,5 +1136,144 @@ mod tests {
             "its agent's session came home"
         );
         assert_eq!(log(&home, &uid), log(&sandbox, &uid));
+    }
+
+    /// **A cancel is one write that loses to a flip already made (review F2).** Cancelled before the flip, the flip
+    /// is refused; after the flip, the cancel changes nothing and the session is where the flip put it. Must-fail: an
+    /// end that does not look at the flip records a cancelled move while home's record names the sandbox.
+    #[test]
+    fn a_cancel_loses_to_a_flip_already_made() {
+        let home = Store::open_temp("move-cancel");
+        let uid = ended_session(&home);
+        out(&home, &uid, "m-flipped");
+        assert_eq!(home.flip_out(&uid, "m-flipped").unwrap(), Flip::Done(1));
+        assert!(
+            !home.cancel_move(&uid, "m-flipped").unwrap(),
+            "too late: the record names the sandbox"
+        );
+        let place = home.place(&uid).unwrap().unwrap();
+        assert!(
+            !place.here && place.move_id.as_deref() == Some("m-flipped"),
+            "{place:?}"
+        );
+
+        let other = ended_session(&home);
+        out(&home, &other, "m-cancelled");
+        assert!(home.cancel_move(&other, "m-cancelled").unwrap());
+        assert!(
+            home.flip_out(&other, "m-cancelled").is_err(),
+            "a cancelled move flips nothing"
+        );
+        let place = home.place(&other).unwrap().unwrap();
+        assert!(
+            place.here
+                && place.move_id.is_none()
+                && place.last_stage.as_deref() == Some("cancelled"),
+            "{place:?}"
+        );
+    }
+
+    /// **A sandbox frozen for a move home that was given up is taken over by the next one (review F1).** The next move
+    /// home freezes it at the same point under its own id, and home takes the session. Must-fail: a sandbox that
+    /// answers only the move it froze for stays frozen with nobody writing.
+    #[test]
+    fn a_sandbox_frozen_for_an_abandoned_move_home_goes_home_with_the_next() {
+        let home = Store::open_temp("move-abandoned-home");
+        let sandbox = Store::open_temp("move-abandoned-sandbox");
+        let uid = ended_session(&home);
+        let pkg = out(&home, &uid, "m-out");
+        home.flip_out(&uid, "m-out").unwrap();
+        sandbox.activate("m-out", 1, &pkg).unwrap();
+        home.end_move(&uid, "m-out", "moved").unwrap();
+        say(&sandbox, &uid, "there").unwrap();
+        assert_eq!(
+            home.claim_move(&uid, "m-home-1", MoveDirection::Home, "")
+                .unwrap(),
+            Claim::Claimed
+        );
+        assert_eq!(sandbox.freeze_here(&uid, "m-home-1").unwrap(), 4);
+        assert!(home.cancel_move(&uid, "m-home-1").unwrap());
+        assert_eq!(
+            home.claim_move(&uid, "m-home-2", MoveDirection::Home, "")
+                .unwrap(),
+            Claim::Claimed
+        );
+        assert_eq!(sandbox.freeze_here(&uid, "m-home-2").unwrap(), 4);
+        let back = sandbox.package_home(&uid, "m-home-2").unwrap();
+        assert_eq!(home.flip_home("m-home-2", &back).unwrap(), Flip::Done(2));
+        sandbox.release(&uid, "m-home-2", 2).unwrap();
+        assert_eq!(log(&home, &uid), log(&sandbox, &uid));
+    }
+
+    /// **A Codex session that began in a sandbox starts again at home (S1).** Home's record of it never had an
+    /// app-server; the return brings the one that last ran it, which Codex's next start at home needs as the run it
+    /// relaunches. Must-fail: with only the start line coming home, home's next message has no run to relaunch.
+    #[test]
+    fn a_codex_session_begun_in_a_sandbox_starts_again_at_home() {
+        let home = Store::open_temp("move-s1-codex-home");
+        let sandbox = Store::open_temp("move-s1-codex-sandbox");
+        let uid = protocol::uid::new().unwrap();
+        let now = protocol::time::now_rfc3339();
+        let mut row = SessionRow {
+            session_uid: uid.clone(),
+            session_id: uid.clone(),
+            cwd: "/tmp/project".into(),
+            claude_session_id: None,
+            transcript_path: None,
+            lifecycle: Lifecycle::Exited,
+            created_at: now.clone(),
+            updated_at: now,
+            agent: AgentKind::Codex,
+            codex_thread_id: None,
+        };
+        home.begin_in_sandbox(&row, "m-s1", "E2B", Some("{}"))
+            .unwrap();
+        home.freeze_out(&uid, "m-s1", None).unwrap();
+        home.flip_out(&uid, "m-s1").unwrap();
+        let begun = super::Package {
+            session_uid: uid.clone(),
+            at: "E2B".into(),
+            session: None,
+            rows: Default::default(),
+            after_seq: 0,
+            events: Vec::new(),
+            files: Vec::new(),
+        };
+        sandbox.activate("m-s1", 1, &begun).unwrap();
+        home.end_move(&uid, "m-s1", "moved").unwrap();
+        row.lifecycle = Lifecycle::Starting;
+        sandbox
+            .begin_run(&row, "r-there", Some(r#"{"type":"start"}"#), None)
+            .unwrap();
+        let host = protocol::proc_identity::current_identity().unwrap();
+        sandbox.record_host(&uid, &host, None).unwrap();
+        assert!(sandbox
+            .record_hosted_thread(&uid, "019b0000-0000-7000-8000-00000000abcd")
+            .unwrap());
+        sandbox.set_lifecycle(&uid, Lifecycle::Live).unwrap();
+        say(&sandbox, &uid, "begun there").unwrap();
+        sandbox
+            .append_event(&PendingEvent::new(
+                &SessionKey::new(&uid, &uid),
+                EventKind::SessionEnd,
+                json!({"exit_code": null, "reason": crate::claude_host::PROCESS_ENDED}),
+                Source::Daemon,
+            ))
+            .unwrap();
+        sandbox.set_lifecycle(&uid, Lifecycle::Exited).unwrap();
+        assert!(
+            sandbox.relaunchable(&uid).unwrap(),
+            "the premise: the sandbox's next message relaunches it"
+        );
+        home.claim_move(&uid, "m-home", MoveDirection::Home, "")
+            .unwrap();
+        sandbox.freeze_here(&uid, "m-home").unwrap();
+        let back = sandbox.package_home(&uid, "m-home").unwrap();
+        assert_eq!(home.flip_home("m-home", &back).unwrap(), Flip::Done(2));
+        home.end_move(&uid, "m-home", "home").unwrap();
+        assert!(
+            home.relaunchable(&uid).unwrap(),
+            "home's next message relaunches it"
+        );
     }
 }

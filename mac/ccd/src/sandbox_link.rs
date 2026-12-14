@@ -23,6 +23,7 @@ pub(crate) struct Target {
     pub address: String,
     pub headers: BTreeMap<String, String>,
     pub secret: String,
+    pub session_uid: String,
     pub timer: Option<protocol::ws::SandboxTimer>,
     /// The device token the sandbox gave home's first hello of this move.
     pub token: tokio::sync::Mutex<Option<String>>,
@@ -42,6 +43,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 /// One connection to a sandbox's daemon, past its hello.
 pub(crate) struct Link {
     socket: WebSocketStream<Box<dyn Io>>,
+    /// The session the sandbox serves, as its hello's answer names it.
+    pub serves: Option<String>,
 }
 
 impl Link {
@@ -84,7 +87,10 @@ impl Link {
             );
         }
         let (socket, _) = tokio_tungstenite::client_async(request, stream).await?;
-        let mut link = Link { socket };
+        let mut link = Link {
+            socket,
+            serves: None,
+        };
         let mut token = target.token.lock().await;
         let hello = ClientMessage::Hello {
             protocol_version: protocol::PROTOCOL_VERSION,
@@ -101,10 +107,15 @@ impl Link {
             match link.next().await? {
                 ServerMessage::HelloAck {
                     device_token,
+                    sandbox,
                     protocol_minor,
                     ..
                 } => {
-                    if let Some(timer) = &target.timer {
+                    if let Some(timer) = target.timer.as_ref().filter(|_| {
+                        sandbox
+                            .as_ref()
+                            .is_some_and(|s| s.session_uid == target.session_uid)
+                    }) {
                         if protocol_minor < 95 {
                             bail!("Update the sandbox before moving this session.");
                         }
@@ -114,6 +125,7 @@ impl Link {
                     if let Some(minted) = device_token {
                         *token = Some(minted);
                     }
+                    link.serves = sandbox.map(|sandbox| sandbox.session_uid);
                     return Ok(link);
                 }
                 ServerMessage::Error { message, .. } => {

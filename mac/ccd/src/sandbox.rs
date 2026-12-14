@@ -230,6 +230,65 @@ mod tests {
         let refused = daemon.new_session_uid().await.unwrap_err().to_string();
         assert_eq!(refused, "this sandbox already runs its session");
     }
+
+    /// **A sandbox's agent starts, and starts again, on the sign-in on the sandbox's disk (minor 94, SI6).** A sandbox
+    /// keeps no accounts: a session that came from home with an account resumes there on the agent's own home, and one
+    /// that begins there starts on it, neither refused for want of an account. Must-fail: without the sandbox's
+    /// answer, its relaunch is refused "Add an account before resuming this session." and its start "Add an account
+    /// before starting a session."
+    #[tokio::test]
+    async fn a_sandbox_resumes_its_agent_on_its_own_sign_in() {
+        let daemon = Daemon::new(
+            protocol::config::Config::default(),
+            Arc::new(crate::store::Store::open_temp("ccd-sandbox-resume")),
+            Arc::new(crate::apns::LoggingPushSender::new()),
+            crate::state::Endpoint {
+                host: "127.0.0.1".into(),
+                port: 8787,
+                tls: false,
+            },
+        );
+        let uid = protocol::uid::new().unwrap();
+        let resumed = |daemon: Arc<Daemon>, uid: String| async move {
+            crate::accounts::spread::spread_home(
+                &daemon,
+                &std::env::temp_dir(),
+                &AgentKind::Claude,
+                &uid,
+                async { Ok(None) },
+            )
+            .await
+        };
+        let at_home = resumed(Arc::clone(&daemon), uid.clone()).await;
+        assert!(
+            at_home
+                .as_ref()
+                .is_err_and(|err| err.to_string().contains("Add an account")),
+            "the premise: a computer resumes a run on an account: {at_home:?}"
+        );
+        assert!(daemon
+            .sandbox
+            .set(Sandbox {
+                session_uid: uid.clone(),
+                secret: "s3cret".into(),
+            })
+            .is_ok());
+        assert!(matches!(resumed(Arc::clone(&daemon), uid).await, Ok(None)));
+        let environment = std::collections::HashMap::new();
+        let started = crate::accounts::spread::choose(
+            &daemon,
+            &std::env::temp_dir(),
+            &AgentKind::Claude,
+            None,
+            &environment,
+            None,
+        )
+        .await;
+        assert!(
+            matches!(started, Ok(None)),
+            "a start in a sandbox: {started:?}"
+        );
+    }
 }
 
 use protocol::ws::{ClientMessage, ServerMessage};
