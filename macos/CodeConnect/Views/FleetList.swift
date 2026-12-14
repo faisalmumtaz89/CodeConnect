@@ -69,8 +69,9 @@ struct FleetList: View {
     /// The session Remove is asking about, and what its computer said when it was not removed.
     @State private var removing: FleetRow?
     @State private var removeNote: String?
-    /// Choosing ended sessions to remove together (⌘-click on one): what is chosen, the batch asked about, whether it
-    /// is on its way, and what the last batch did not remove, by session, with the computer's reason.
+    /// Choosing ended sessions to remove together (⌘-click on one, or its Select action): what is chosen, the batch
+    /// asked about, whether it is on its way, and what the last batch did not remove, by session, with the computer's
+    /// reason.
     @State private var selecting = false
     @State private var chosen: Set<String> = []
     @State private var removingMany: [String]?
@@ -593,12 +594,16 @@ struct FleetList: View {
         let more = hovered == row.id || menu.shown?.owner == "fleet.row.\(row.id).more"
             || HoverButtonStyle.forced("fleet.row.\(row.id)")
             || HoverButtonStyle.forced("fleet.row.\(row.id).more")
+        // Chooses it or lets it go, starting to choose with it when none is being chosen.
+        let choose = {
+            guard choosable, !batchRunning else { return }
+            if !selecting { startSelection() }
+            if chosen.contains(row.id) { chosen.remove(row.id) } else { chosen.insert(row.id) }
+        }
         let activate = {
             if selecting || (choosable && NSEvent.modifierFlags.contains(.command)) {
                 // Choosing: a click chooses or lets go; ⌘-click starts choosing with it.
-                guard choosable, !batchRunning else { return }
-                if !selecting { startSelection() }
-                if chosen.contains(row.id) { chosen.remove(row.id) } else { chosen.insert(row.id) }
+                choose()
                 return
             }
             opened = selected ? nil : row.id
@@ -625,6 +630,10 @@ struct FleetList: View {
         .accessibilityActions {
             ForEach(rowMenu(row, context: context, endable: endable, removable: removable, perform: act)) { item in
                 Button(item.title, action: item.perform).accessibilityIdentifier("\(item.id)Action")
+            }
+            // Starts choosing with it, as ⌘-click does, for accessibility, which has no ⌘-click.
+            if choosable, !selecting, !batchRunning {
+                Button("Select", action: choose).accessibilityIdentifier("fleet.row.\(row.id).selectAction")
             }
         }
         // In its age's place on the first line.
