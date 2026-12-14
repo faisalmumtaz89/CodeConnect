@@ -3,7 +3,8 @@
 //!
 //! Claude Code: every session file the session has had (a rewind goes on in a new one), with its folder of subagent
 //! transcripts, its file history, its tasks and its todos, and the project's memory beside them. Codex: every rollout
-//! file of the thread (a rewind at home writes a second one, which reads back into the first), and the thread's goal,
+//! file of the thread (a rewind at home writes a second one, named after the thread and the rewind, which reads back
+//! into the first), and the thread's goal,
 //! read through SQLite so what its write-ahead log holds comes with it, and written into the other side's goal store
 //! without touching any other thread's. The files attached to the session's messages, under the state root, whose
 //! path is home's on both sides.
@@ -119,11 +120,10 @@ pub(crate) fn read_record(home: &Path, record: &Record<'_>) -> Result<Vec<File>>
             );
         }
         Record::Codex { thread } => {
-            let suffix = format!("-{thread}.jsonl");
             let mut rollouts = 0;
             for relative in tree(home, Path::new("sessions"))? {
                 let name = relative.file_name().unwrap_or_default().to_string_lossy();
-                if name.starts_with("rollout-") && name.ends_with(&suffix) {
+                if rollout_of(&name, thread) {
                     read_tree(home, &relative, &mut files)?;
                     rollouts += 1;
                 }
@@ -231,15 +231,19 @@ fn ours(file: &File, uid: &str, record: &Record<'_>) -> bool {
         (Base::Agent, Record::Codex { thread }) => match parts.as_slice() {
             [name] => *name == GOALS,
             ["sessions", year, month, day, name] => {
-                digits(year, 4)
-                    && digits(month, 2)
-                    && digits(day, 2)
-                    && name.starts_with("rollout-")
-                    && name.ends_with(&format!("-{thread}.jsonl"))
+                digits(year, 4) && digits(month, 2) && digits(day, 2) && rollout_of(name, thread)
             }
             _ => false,
         },
     }
+}
+
+/// Whether `name` is a rollout file of the Codex thread `thread`: the one it began in, `rollout-<time>-<thread>.jsonl`,
+/// or one a rewind wrote, `rollout-<time>-<thread>_<rewind>.jsonl`.
+fn rollout_of(name: &str, thread: &str) -> bool {
+    name.starts_with("rollout-")
+        && name.ends_with(".jsonl")
+        && (name.contains(&format!("-{thread}.")) || name.contains(&format!("-{thread}_")))
 }
 
 fn make_private_dirs(base: &Path, dir: &Path) -> Result<()> {
@@ -529,6 +533,50 @@ mod tests {
             )],
             "U",
             &codex,
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **Every rollout file of a Codex thread travels (attack G9).** A thread rewound at home has a second rollout,
+    /// named after the thread and the rewind; both are read, and both may be written back. Must-fail: reading only the
+    /// file named after the thread alone moves the original, and the sandbox resumes the turns the rewind removed.
+    #[test]
+    fn every_rollout_of_a_codex_thread_travels() {
+        let dir =
+            std::env::temp_dir().join(format!("cc-rollouts-{}", protocol::uid::new().unwrap()));
+        let thread = "01a2755a-22c9-7db1-b55d-e418b40b2f6a";
+        let day = dir.join("sessions/2026/12/14");
+        std::fs::create_dir_all(&day).unwrap();
+        let first = format!("rollout-2026-12-14T16-19-31-{thread}.jsonl");
+        let rewound = format!(
+            "rollout-2026-12-14T16-19-41-{thread}_01a2755a-4ce6-7451-a755-2c6325a41270.jsonl"
+        );
+        let other = "rollout-2026-12-14T16-20-00-01a2755a-0000-7000-8000-000000000000.jsonl";
+        for name in [&first, &rewound, &other.to_string()] {
+            std::fs::write(day.join(name), "{}\n").unwrap();
+        }
+        let record = Record::Codex { thread };
+        let mut read: Vec<String> = super::read_record(&dir, &record)
+            .unwrap()
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        read.sort();
+        assert_eq!(
+            read,
+            vec![
+                format!("sessions/2026/12/14/{first}"),
+                format!("sessions/2026/12/14/{rewound}")
+            ]
+        );
+        let back = dir.join("back");
+        write_files(
+            Some(&back),
+            &dir,
+            &[file(Base::Agent, &format!("sessions/2026/12/14/{rewound}"))],
+            "U",
+            &record,
         )
         .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
