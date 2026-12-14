@@ -52,6 +52,7 @@ mod switch;
 mod terminal;
 mod titler;
 mod tls;
+mod transfer;
 mod uploads;
 mod ws_server;
 

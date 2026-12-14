@@ -1,0 +1,318 @@
+//! Minor 93. One sandbox listener, with the device-supplied traffic headers used
+//! only for HTTPS and the sandbox secret checked separately on every request.
+use crate::{git::package, secret::hex};
+use anyhow::{bail, ensure, Context, Result};
+use bytes::Bytes;
+use futures_util::{stream, TryStreamExt};
+use http::{Request, Response};
+use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, Limited, StreamBody};
+use hyper::body::{Frame, Incoming};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+pub(crate) use package::{Baseline, Landing};
+use ring::digest::{digest, SHA256};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    task::spawn_blocking,
+};
+
+const PART: usize = 16 * 1024 * 1024;
+const AUTH: &str = "x-codeconnect-transfer";
+type Body = UnsyncBoxBody<Bytes, io::Error>;
+
+#[derive(Serialize, Deserialize)]
+struct Package {
+    path: PathBuf,
+    manifest: Vec<u8>,
+    hashes: Vec<String>,
+}
+
+fn hash(data: &[u8]) -> String {
+    hex(digest(&SHA256, data).as_ref())
+}
+
+fn folder(id: &str) -> Result<PathBuf> {
+    ensure!(
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "Invalid transfer id"
+    );
+    let dir = protocol::root_dir().join("transfers").join(id);
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+fn part(dir: &Path, key: &str) -> Result<PathBuf> {
+    ensure!(
+        key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid part digest"
+    );
+    Ok(dir.join(key))
+}
+fn full(b: impl Into<Bytes>) -> Response<Body> {
+    Response::new(Full::new(b.into()).map_err(|e| match e {}).boxed_unsync())
+}
+fn assemble(dir: &Path, p: Package) -> Result<()> {
+    let tmp = tempfile::tempdir_in(dir)?;
+    fs::write(tmp.path().join("manifest"), p.manifest)?;
+    let mut file = fs::File::create(tmp.path().join("bundle"))?;
+    for key in p.hashes {
+        let data = fs::read(part(dir, &key)?)?;
+        ensure!(hash(&data) == key, "Damaged transfer part");
+        file.write_all(&data)?;
+    }
+    package::install(&p.path, tmp.path())
+}
+
+async fn endpoint(req: Request<Incoming>, secret: &str) -> Result<Response<Body>> {
+    let given = req.headers().get(AUTH).context("Missing sandbox secret")?;
+    ensure!(
+        crate::state::constant_time_eq(given.as_bytes(), secret.as_bytes()),
+        "Incorrect sandbox secret"
+    );
+    let (head, body) = req.into_parts();
+    let route: Vec<_> = head.uri.path().split('/').collect();
+    ensure!(
+        head.method == http::Method::POST && route.len() >= 4 && route[..2] == ["", "transfer"],
+        "Unknown transfer request"
+    );
+    let dir = folder(route[2])?;
+    let data = Limited::new(body, PART)
+        .collect()
+        .await
+        .map_err(|_| anyhow::anyhow!("Incomplete or oversized transfer part"))?
+        .to_bytes();
+    match &route[3..] {
+        ["has", key] => {
+            let file = part(&dir, key)?;
+            let valid = tokio::fs::read(file).await.is_ok_and(|v| hash(&v) == *key);
+            return Ok(full(if valid { "yes" } else { "no" }));
+        }
+        ["put", key] => {
+            ensure!(hash(&data) == *key, "Damaged transfer part");
+            let file = part(&dir, key)?;
+            spawn_blocking(move || -> Result<()> {
+                let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+                tmp.write_all(&data)?;
+                tmp.persist(file)?;
+                Ok(())
+            })
+            .await??;
+        }
+        ["install"] => {
+            let p = serde_json::from_slice(&data)?;
+            spawn_blocking(move || assemble(&dir, p)).await??;
+        }
+        ["prepare"] => {
+            let (path, tip): (PathBuf, String) = serde_json::from_slice(&data)?;
+            let bytes = spawn_blocking(move || -> Result<Vec<u8>> {
+                let dest = dir.join("return");
+                if !dest.exists() {
+                    let tmp = tempfile::tempdir_in(&dir)?;
+                    let stage = tmp.path().join("stage");
+                    package::pack_return(&path, &tip, &stage)?;
+                    fs::rename(stage, &dest)?;
+                }
+                Ok(fs::read(dest.join("manifest"))?)
+            })
+            .await??;
+            return Ok(full(bytes));
+        }
+        ["download"] => {
+            let file = tokio::fs::File::open(dir.join("return/bundle")).await?;
+            let size = file.metadata().await?.len();
+            let frames = stream::try_unfold(file, |mut file| async move {
+                let mut data = vec![0; 128 * 1024];
+                let n = file.read(&mut data).await?;
+                data.truncate(n);
+                Ok::<_, io::Error>((n > 0).then(|| (Frame::data(Bytes::from(data)), file)))
+            });
+            return Ok(Response::builder()
+                .header("content-length", size)
+                .body(StreamBody::new(frames).boxed_unsync())?);
+        }
+        _ => bail!("Unknown transfer request"),
+    }
+    Ok(full("ok"))
+}
+
+pub(crate) async fn serve(stream: TcpStream, secret: Arc<String>) -> Result<()> {
+    let service = hyper::service::service_fn(move |req| {
+        let secret = secret.clone();
+        async move {
+            let response = endpoint(req, &secret).await.unwrap_or_else(|e| {
+                let mut r = full(format!("{e:#}"));
+                *r.status_mut() = http::StatusCode::BAD_REQUEST;
+                r
+            });
+            Ok::<_, std::convert::Infallible>(response)
+        }
+    });
+    hyper::server::conn::http1::Builder::new()
+        .keep_alive(false)
+        .serve_connection(TokioIo::new(stream), service)
+        .await?;
+    Ok(())
+}
+
+// The move coordinator constructs this in memory for one operation.
+#[allow(dead_code)]
+pub(crate) struct Remote {
+    pub address: String,
+    pub headers: BTreeMap<String, String>,
+    pub secret: String,
+}
+type Client = hyper_util::client::legacy::Client<
+    hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
+    Full<Bytes>,
+>;
+fn client() -> Result<Client> {
+    let connector = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_native_roots()?
+        .https_only()
+        .enable_http1()
+        .build();
+    Ok(hyper_util::client::legacy::Client::builder(TokioExecutor::new()).build(connector))
+}
+
+#[allow(dead_code)] // Called by the move coordinator from minor 94.
+impl Remote {
+    async fn request(&self, c: &Client, id: &str, action: &str, data: Bytes) -> Result<Incoming> {
+        let mut req = Request::post(format!(
+            "{}/transfer/{id}/{action}",
+            self.address.trim_end_matches('/')
+        ));
+        for (key, value) in &self.headers {
+            req = req.header(key, value);
+        }
+        let response = c
+            .request(req.header(AUTH, &self.secret).body(Full::new(data))?)
+            .await?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let bytes = limited(response.into_body()).await?;
+            bail!(
+                "Transfer refused ({status}): {}",
+                String::from_utf8_lossy(&bytes)
+            )
+        }
+        Ok(response.into_body())
+    }
+    async fn upload(&self, c: &Client, id: &str, data: Bytes) -> Result<String> {
+        let key = hash(&data);
+        for attempt in 0..3 {
+            let result = tokio::time::timeout(Duration::from_secs(330), async {
+                let found = self
+                    .request(c, id, &format!("has/{key}"), Bytes::new())
+                    .await?;
+                if limited(found).await? != "yes" {
+                    let ack = self
+                        .request(c, id, &format!("put/{key}"), data.clone())
+                        .await?;
+                    ensure!(
+                        limited(ack).await? == "ok",
+                        "Missing transfer acknowledgement"
+                    );
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await;
+            if matches!(result, Ok(Ok(()))) {
+                break;
+            }
+            if attempt == 2 {
+                result??;
+            }
+        }
+        Ok(key)
+    }
+
+    pub(crate) async fn send(&self, id: &str, home: &Path, sandbox: &Path) -> Result<Baseline> {
+        let dir = folder(id)?;
+        let (home, sandbox) = (home.to_owned(), sandbox.to_owned());
+        let (baseline, temp) = spawn_blocking(move || -> Result<_> {
+            let temp = tempfile::tempdir_in(dir)?;
+            let b = package::send(&home, &sandbox, &temp.path().join("out"))?;
+            Ok((b, temp))
+        })
+        .await??;
+        let src = temp.path().join("out");
+        let file = tokio::fs::File::open(src.join("bundle")).await?;
+        let c = client()?;
+        let parts = stream::try_unfold(file, |mut file| async move {
+            let mut data = Vec::with_capacity(PART);
+            (&mut file).take(PART as u64).read_to_end(&mut data).await?;
+            Ok::<_, anyhow::Error>((!data.is_empty()).then(|| (Bytes::from(data), file)))
+        });
+        let hashes = parts
+            .map_ok(|data| self.upload(&c, id, data))
+            .try_buffered(4)
+            .try_collect()
+            .await?;
+        let p = Package {
+            path: baseline.sandbox.clone(),
+            manifest: fs::read(src.join("manifest"))?,
+            hashes,
+        };
+        let ack = self
+            .request(&c, id, "install", serde_json::to_vec(&p)?.into())
+            .await?;
+        ensure!(
+            limited(ack).await? == "ok",
+            "Sandbox did not confirm the checkout."
+        );
+        Ok(baseline)
+    }
+
+    pub(crate) async fn receive(&self, id: &str, baseline: &Baseline) -> Result<Landing> {
+        let dir = folder(id)?;
+        let done = dir.join("done");
+        if done.exists() {
+            return Ok(serde_json::from_slice(&fs::read(done)?)?);
+        }
+        let src = dir.join("in");
+        if !src.exists() {
+            let tmp = tempfile::tempdir_in(&dir)?;
+            let c = client()?;
+            let data = serde_json::to_vec(&(&baseline.sandbox, &baseline.tip))?;
+            let m = limited(self.request(&c, id, "prepare", data.into()).await?).await?;
+            fs::write(tmp.path().join("manifest"), m)?;
+            let mut body = self.request(&c, id, "download", Bytes::new()).await?;
+            let mut file = tokio::fs::File::create(tmp.path().join("bundle")).await?;
+            while let Some(frame) = body.frame().await {
+                if let Ok(bytes) = frame?.into_data() {
+                    file.write_all(&bytes).await?;
+                }
+            }
+            file.flush().await?;
+            fs::rename(tmp.path(), &src)?;
+        }
+        let baseline = baseline.clone();
+        spawn_blocking(move || {
+            let landing = package::land(&baseline, &src)?;
+            fs::write(dir.join("pending"), serde_json::to_vec(&landing)?)?;
+            fs::rename(dir.join("pending"), done)?;
+            fs::remove_dir_all(src)?;
+            Ok(landing)
+        })
+        .await?
+    }
+}
+async fn limited(body: Incoming) -> Result<Bytes> {
+    Ok(Limited::new(body, PART)
+        .collect()
+        .await
+        .map_err(|_| anyhow::anyhow!("Incomplete transfer response"))?
+        .to_bytes())
+}

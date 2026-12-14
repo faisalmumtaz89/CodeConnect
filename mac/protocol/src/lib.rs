@@ -1133,7 +1133,9 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     paired device has, and reconnects with its own token; a pairing code is refused there, and so is a message for
 ///     any other session. A Codex message is edited only at home: a sandbox lists no Codex prompt to edit and refuses
 ///     a Codex rewind in words.
-pub const PROTOCOL_MINOR: u32 = 92;
+///   * `93` — A sandbox accepts checked Git transfer parts and serves an incremental return bundle
+///     over HTTP on the same port, authenticated with its sandbox secret.
+pub const PROTOCOL_MINOR: u32 = 93;
 
 /// The effort that stands for an agent's own default (minor 87): no level of a run's menu, but the way back to that
 /// default for a running Claude Code or Codex run ([`ws::ClientMessage::SetModel`] `effort`).

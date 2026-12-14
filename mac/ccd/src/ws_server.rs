@@ -318,6 +318,13 @@ async fn accept(
             // address can keep private, and what `capabilities.tls` reports.
             anyhow::bail!("plaintext is refused on this listener and no certificate is available");
         }
+        if daemon.sandbox.get().is_some() {
+            let mut first = [0];
+            tokio::time::timeout(HANDSHAKE_TIMEOUT, stream.peek(&mut first)).await??;
+            if first[0] == b'P' {
+                return crate::transfer::serve(stream, token).await;
+            }
+        }
         return handle_client(daemon, stream, peer, token, false, trust).await;
     };
 
