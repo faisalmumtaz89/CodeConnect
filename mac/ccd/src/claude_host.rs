@@ -830,6 +830,9 @@ async fn apply_sdk(
     // account's are read again, through the host, once what is held is old (at most once a FACTS_FRESH per account,
     // however many runs and turns), and pushed. The event's own figures are not read: their units are not part of
     // the SDK's word.
+    if let Some(words) = crate::sandbox_signin::claude_refused(message) {
+        crate::sandbox_signin::refused(daemon, AgentKind::Claude, words).await;
+    }
     if text("type") == Some("rate_limit_event") {
         if let Some(which) = claude_limit(&message["rate_limit_info"]) {
             set_limit(

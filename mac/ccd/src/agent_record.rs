@@ -538,6 +538,84 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **No sign-in is carried home (SI3).** A sandbox's agent homes hold its credential, its configuration and its
+    /// session; the record read from them for the way home holds the session and not the credential, whatever the
+    /// pasted code or token was. Must-fail: the same marker in the session's own transcript is found in what is read.
+    #[test]
+    fn a_session_record_never_carries_the_sign_in() {
+        const MARK: &str = "MARKER-SIGN-IN-SECRET";
+        let dir =
+            std::env::temp_dir().join(format!("cc-nosignin-{}", protocol::uid::new().unwrap()));
+        let (claude, codex) = (dir.join("claude"), dir.join("codex"));
+        let id = "5f0c1e2a-0000-4000-8000-000000000001";
+        let thread = "019b0000-0000-7000-8000-00000000abcd";
+        for (folder, files) in [
+            (
+                &claude,
+                vec![
+                    ".credentials.json",
+                    ".claude.json",
+                    "settings.json",
+                    &format!("projects/-p/{id}.jsonl"),
+                ],
+            ),
+            (
+                &codex,
+                vec![
+                    "auth.json",
+                    "config.toml",
+                    &format!("sessions/2026/12/14/rollout-2026-12-14T10-00-00-{thread}.jsonl"),
+                ],
+            ),
+        ] {
+            for file in files {
+                let path = folder.join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                let planted = if file.contains("jsonl") {
+                    "{}\n".to_string()
+                } else {
+                    format!("{{\"token\":\"{MARK}\"}}")
+                };
+                std::fs::write(path, planted).unwrap();
+            }
+        }
+        let sessions: BTreeSet<String> = [id.to_string()].into();
+        let carried = |files: &[File]| {
+            files.iter().any(|file| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(&file.data)
+                    .is_ok_and(|bytes| {
+                        String::from_utf8_lossy(&bytes).contains(MARK)
+                            || file.path.contains("credentials")
+                            || file.path.ends_with("auth.json")
+                    })
+            })
+        };
+        let claude_record = super::read_record(
+            &claude,
+            &Record::Claude {
+                sessions: &sessions,
+            },
+        )
+        .unwrap();
+        let codex_record = super::read_record(&codex, &Record::Codex { thread }).unwrap();
+        assert!(!claude_record.is_empty() && !codex_record.is_empty());
+        assert!(!carried(&claude_record) && !carried(&codex_record));
+        std::fs::write(claude.join(format!("projects/-p/{id}.jsonl")), MARK).unwrap();
+        let tainted = super::read_record(
+            &claude,
+            &Record::Claude {
+                sessions: &sessions,
+            },
+        )
+        .unwrap();
+        assert!(
+            carried(&tainted),
+            "the check can find a marker that is there"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// **Every rollout file of a Codex thread travels (attack G9).** A thread rewound at home has a second rollout,
     /// named after the thread and the rewind; both are read, and both may be written back. Must-fail: reading only the
     /// file named after the thread alone moves the original, and the sandbox resumes the turns the rewind removed.

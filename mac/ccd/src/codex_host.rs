@@ -956,6 +956,9 @@ async fn link(
                             running = None;
                         }
                         let status = frame["params"]["turn"]["status"].as_str().unwrap_or_default();
+                        if let Some(words) = crate::sandbox_signin::codex_refused(&frame["params"]["turn"]["error"]) {
+                            crate::sandbox_signin::refused(&daemon, protocol::agent::AgentKind::Codex, words).await;
+                        }
                         if frame["params"]["turn"]["error"]["codexErrorInfo"] == "usageLimitExceeded" {
                             crate::claude_host::set_limit(&daemon, &uid, codex_limit(&limits), crate::accounts::codex_windows(&limits).iter().filter(|w|w.used_percent>=100).map(|w|w.resets_at).max()).await;
                         }

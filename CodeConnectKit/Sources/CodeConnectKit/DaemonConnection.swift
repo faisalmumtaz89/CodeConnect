@@ -385,6 +385,9 @@ public final class DaemonConnection {
     private var sandbox: SandboxLink?
     public private(set) var sandboxPaused = false
     public private(set) var sandboxHours = 0.0
+    /// Where the sandbox's sign-in stands (minor 96): the latest `sandbox_sign_in` frame, every device told alike. Held
+    /// in memory only, never cached or kept, and dropped with the connection.
+    public private(set) var sandboxSignIn: SandboxSignInState?
 
     /// A fresh start, or Try Again on a paused session, may wake it. A redial cannot.
     public func startSandbox(_ record: SandboxRecord, client: any SandboxClient,
@@ -1355,6 +1358,24 @@ public final class DaemonConnection {
         try await send(.submitAccountLoginCode(requestID: requestID, code: code))
     }
 
+    /// Starts `agent`'s sign-in on this sandbox, or Try Again, or Sign In Again with `again`. Its answer is
+    /// `sandboxSignIn`, which every device of the sandbox sees.
+    public func startSandboxSignIn(agent: String, again: Bool = false) async throws {
+        try await send(.sandboxSignIn(agent: agent, again: again))
+    }
+
+    /// Carries the code Claude's page showed to the sign-in's prompt; it is not kept.
+    public func submitSandboxSignInCode(_ code: String) async throws {
+        guard !code.isEmpty, code.utf8.count <= 8192, !code.contains(where: { $0.isNewline }) else {
+            throw ConnectionError.transport("Sign-in cannot accept this code.")
+        }
+        try await send(.sandboxSignInCode(SandboxSignInCode(code)))
+    }
+
+    public func cancelSandboxSignIn() async throws {
+        try await send(.cancelSandboxSignIn)
+    }
+
     public func cancelAccountLogin(requestID: String) async throws {
         guard logins[requestID] != nil else { return }
         try await send(.cancelAccountLogin(requestID: requestID))
@@ -1872,6 +1893,7 @@ public final class DaemonConnection {
     /// socket that dies mid-flight leaves the app genuinely unable to say
     /// whether the bytes left. See `ConnectionError.sentButUnanswered`.
     private func failAllWaiters(with error: Error) {
+        sandboxSignIn = nil
         let answers = answerWaiters
         answerWaiters = [:]
         for queue in answers.values { for w in queue { w.continuation?.resume(throwing: error) } }
@@ -2067,6 +2089,8 @@ public final class DaemonConnection {
             deliver(store: \.folderTrustWaiters, key: requestID, value: folders)
         case .githubAccount(let requestID, let account):
             deliver(store: \.githubAccountWaiters, key: requestID, value: account)
+        case .sandboxSignIn(let state):
+            sandboxSignIn = state
         case .accountLoginStarted(let id, let link, let needsCode, let hint, let userCode):
             logins[id]?.yield(.started(link: link, needsCode: needsCode, hint: hint, userCode: userCode))
         case .accounts(let requestID, let book):

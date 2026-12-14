@@ -165,6 +165,8 @@ pub struct Daemon {
     /// a computer.
     pub(crate) sandbox: std::sync::OnceLock<crate::sandbox::Sandbox>,
     pub(crate) timer: std::sync::Mutex<crate::sandbox::Timer>,
+    /// The sandbox's agent sign-in, which every device sees ([`crate::sandbox_signin`]).
+    pub(crate) sign_in: crate::sandbox_signin::SignIn,
     /// What a message relaunches an engine Codex run with ([`crate::codex_host::relaunch`]),
     /// told by `main`: the state folder whose `runs/` holds the runs ccd starts (the one
     /// [`protocol::root_dir`] names), and the `codeconnect` a run's thread config names for its
@@ -681,6 +683,7 @@ impl Daemon {
             self_update: std::sync::OnceLock::new(),
             listener_refusal: std::sync::OnceLock::new(),
             timer: Default::default(),
+            sign_in: Default::default(),
             sandbox: std::sync::OnceLock::new(),
             relaunch_from: std::sync::OnceLock::new(),
             started_at: protocol::time::now_rfc3339(),

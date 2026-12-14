@@ -3050,6 +3050,11 @@ public enum ClientMessage: Sendable {
     case signInAccount(requestID: String, accountID: String, inApp: Bool = false, method: String? = nil)
     case submitAccountLoginCode(requestID: String, code: String)
     case cancelAccountLogin(requestID: String)
+    /// Minor 96, a sandbox's daemon only: signs `agent` in with its own flow. Every device is told where it stands
+    /// as `sandbox_sign_in`. `again` asks for a new sign-in of an agent already signed in.
+    case sandboxSignIn(agent: String, again: Bool)
+    case sandboxSignInCode(SandboxSignInCode)
+    case cancelSandboxSignIn
     /// Removes `accountID` after its agent's own sign-out. Answered `accounts`, or `accounts_refused`
     /// (`accounts_in_use` while a session runs on it, `accounts_unavailable` when it could not be signed out).
     case removeAccount(requestID: String, accountID: String)
@@ -3117,6 +3122,66 @@ public enum MoveStage: String, Codable, Sendable {
 
     public init(from decoder: Decoder) throws {
         self = MoveStage(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
+}
+
+/// The code Claude's page showed, carried to the sign-in's prompt and never kept: it prints as nothing in any
+/// description, log or dump of a message.
+public struct SandboxSignInCode: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    let value: String
+    public init(_ value: String) { self.value = value }
+    public var customMirror: Mirror { Mirror(self, children: []) }
+    public var description: String { "<redacted>" }
+    public var debugDescription: String { "<redacted>" }
+}
+
+public enum SandboxSignInStep: String, Decodable, Equatable, Sendable {
+    case waiting, checking, signedIn = "signed_in", failed, cancelled, expired
+}
+
+/// How a sandbox's sign-in stands (minor 96): what a device draws, whichever device it is. `link` is where the person
+/// signs in in their own browser; `userCode` is Codex's one-time code, entered there; `needsCode` says Claude waits for
+/// the code its page shows; `secondsLeft` was the time left on a code that expires when this was sent; `message` is
+/// the agent's own words for a refusal.
+public struct SandboxSignInState: Decodable, Equatable, Sendable {
+    public let agent: String
+    public let step: SandboxSignInStep
+    public let link: URL?
+    public let userCode: String?
+    public let needsCode: Bool
+    public let secondsLeft: Int?
+    public let email: String?
+    public let message: String?
+
+    public init(agent: String, step: SandboxSignInStep, link: URL? = nil, userCode: String? = nil, needsCode: Bool = false,
+                secondsLeft: Int? = nil, email: String? = nil, message: String? = nil) {
+        self.agent = agent
+        self.step = step
+        self.link = link
+        self.userCode = userCode
+        self.needsCode = needsCode
+        self.secondsLeft = secondsLeft
+        self.email = email
+        self.message = message
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case agent, step, link, email, message
+        case userCode = "user_code"
+        case needsCode = "needs_code"
+        case secondsLeft = "seconds_left"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        agent = try c.decode(String.self, forKey: .agent)
+        step = try c.decode(SandboxSignInStep.self, forKey: .step)
+        link = try c.decodeIfPresent(URL.self, forKey: .link)
+        userCode = try c.decodeIfPresent(String.self, forKey: .userCode)
+        needsCode = try c.decodeIfPresent(Bool.self, forKey: .needsCode) ?? false
+        secondsLeft = try c.decodeIfPresent(Int.self, forKey: .secondsLeft)
+        email = try c.decodeIfPresent(String.self, forKey: .email)
+        message = try c.decodeIfPresent(String.self, forKey: .message)
     }
 }
 
@@ -3201,6 +3266,7 @@ extension ClientMessage: Encodable {
         case trust
         case accountID = "account_id"
         case newSessionsOnly = "new_sessions_only"
+        case again
         case attachments
         case uploadID = "upload_id"
         case size
@@ -3499,6 +3565,15 @@ extension ClientMessage: Encodable {
         case .cancelAccountLogin(let requestID):
             try c.encode("cancel_account_login", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
+        case .sandboxSignIn(let agent, let again):
+            try c.encode("sandbox_sign_in", forKey: .type)
+            try c.encode(agent, forKey: .agent)
+            if again { try c.encode(true, forKey: .again) }
+        case .sandboxSignInCode(let code):
+            try c.encode("sandbox_sign_in_code", forKey: .type)
+            try c.encode(code.value, forKey: .code)
+        case .cancelSandboxSignIn:
+            try c.encode("cancel_sandbox_sign_in", forKey: .type)
         case .removeAccount(let requestID, let accountID):
             try c.encode("remove_account", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
@@ -3885,6 +3960,8 @@ public enum ServerMessage: Sendable {
     case handoffResult(sessionID: String, requestID: String, result: HandoffResult)
     /// Where a move stands (minor 94), the answer to every move message and told at each stage of a running one.
     case moveState(MoveState)
+    /// Where a sandbox's sign-in stands (minor 96), pushed to every device as it changes.
+    case sandboxSignIn(SandboxSignInState)
     case error(code: String, message: String)
     case pong
     /// A message type this build does not know. Kept rather than thrown away so
@@ -4151,6 +4228,8 @@ extension ServerMessage: Decodable {
                 result: try c.decode(RewindResult.self, forKey: .result))
         case "move_state":
             self = .moveState(try MoveState(from: decoder))
+        case "sandbox_sign_in":
+            self = .sandboxSignIn(try SandboxSignInState(from: decoder))
         case "handoff_result":
             self = .handoffResult(
                 sessionID: try c.decode(String.self, forKey: .sessionID),

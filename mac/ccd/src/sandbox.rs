@@ -349,6 +349,16 @@ impl Timer {
         self.last = Some(Instant::now());
     }
 
+    #[cfg(test)]
+    pub(crate) fn cap(&mut self) {
+        self.capped = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn signing(&self) -> bool {
+        self.sign_ins > 0
+    }
+
     pub(crate) fn signing_in(&mut self, started: bool) {
         if started {
             self.login.get_or_insert_with(Instant::now);
