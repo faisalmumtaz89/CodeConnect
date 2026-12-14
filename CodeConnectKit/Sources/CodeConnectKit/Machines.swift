@@ -28,6 +28,8 @@ public final class Machines {
     private let cache: EventCache
     private let relayEnrollment: RelayEnrollment
     private let codexSpentLedger: CodexSpentLedger
+    /// Every run's drafts, one per run, which every model takes them from.
+    private let draftsBook = RunDraftsBook()
     /// Makes each model its own push registrar. Nil: no model registers for push.
     private let makePushRegistrar: (@MainActor () -> any PushRegistrar)?
 
@@ -88,7 +90,7 @@ public final class Machines {
     private func makeModel(_ machineID: String?) -> AppModel {
         let model = AppModel(
             machineID: machineID, pairing: pairing, cache: cache, settings: settings,
-            relayEnrollment: relayEnrollment, codexSpentLedger: codexSpentLedger,
+            relayEnrollment: relayEnrollment, codexSpentLedger: codexSpentLedger, draftsBook: draftsBook,
             pushRegistrar: makePushRegistrar?())
         model.onIdentified = { [weak self, weak model] in
             guard let self, let model else { return }
@@ -304,7 +306,7 @@ public final class Machines {
         guard let home = models.first(where: { $0.lists(session) }) else { return nil }
         let model = AppModel(
             sandboxSession: session, pairing: pairing, cache: home.cache, settings: settings,
-            relayEnrollment: relayEnrollment, codexSpentLedger: codexSpentLedger)
+            relayEnrollment: relayEnrollment, codexSpentLedger: codexSpentLedger, draftsBook: draftsBook)
         model.start()
         sandboxes.append(model)
         return model
@@ -683,7 +685,7 @@ public final class Machines {
             store.noteMachine(name: name, os: "linux", daemonID: nil, id: id)
             let second = AppModel(
                 machineID: id, pairing: store, cache: cache, settings: settings,
-                relayEnrollment: relayEnrollment, codexSpentLedger: codexSpentLedger,
+                relayEnrollment: relayEnrollment, codexSpentLedger: codexSpentLedger, draftsBook: draftsBook,
                 pushRegistrar: makePushRegistrar?())
             models.append(second)
             // `-CC_FIXTURE_SECOND_LIVE` puts it online with its own fleet.

@@ -5,10 +5,11 @@ import Observation
 /// way and what became of the last one, the command typed last and where it stands, and for each request still waiting, by `ApprovalItem.id`, the reason a Deny
 /// would carry and a question's answers.
 ///
-/// Held by the run's `SessionState`, not by the views that show it, so the words outlive the pane being closed,
-/// another run being opened and a trip to another tab, for as long as the app is open and the run is listed. The reply
-/// is also kept on this device as text (`KeptReplies`), so a restart finds it; nothing else is written to disk. What
-/// was typed for a request goes once the screen no longer shows it waiting.
+/// Held for the run by the app's `RunDraftsBook`, and by the run's `SessionState`, not by the views that show it, so the
+/// words outlive the pane being closed, another run being opened, a trip to another tab and the run moving between its
+/// home and a sandbox, for as long as the app is open and the run is listed. The reply is also kept on this device as
+/// text (`KeptReplies`), so a restart finds it; nothing else is written to disk. What was typed for a request goes
+/// once the screen no longer shows it waiting.
 @MainActor
 @Observable
 public final class RunDrafts {
@@ -71,6 +72,24 @@ public final class RunDrafts {
             starts = starts.filter { waiting.contains($0.key) }
         }
     }
+}
+
+/// **Every run's drafts on this device, one per run**, which every machine's model, a sandbox's too, takes a run's
+/// drafts from: what was typed on a run and the files going with it stay with the run whichever daemon writes it. A run
+/// that is gone takes its drafts with it (`forget`).
+@MainActor
+final class RunDraftsBook {
+    private var drafts: [String: RunDrafts] = [:]
+
+    /// The drafts of the run `sessionKey`, made the first time from the reply this device kept for it.
+    func drafts(for sessionKey: String) -> RunDrafts {
+        if let held = drafts[sessionKey] { return held }
+        let made = RunDrafts(keptAs: sessionKey)
+        drafts[sessionKey] = made
+        return made
+    }
+
+    func forget(_ sessionKey: String) { drafts[sessionKey] = nil }
 }
 
 /// A command typed in a run's reply box (`NativeCommand`), where it stands, and how far the run's events had got when it

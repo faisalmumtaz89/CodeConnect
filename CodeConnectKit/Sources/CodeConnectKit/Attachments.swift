@@ -160,7 +160,7 @@ extension AppModel {
         guard let drafts = drafts(for: key) else { return }
         let file = Attachment.taking(name: name, size: size, count: drafts.files.count, read: read)
         drafts.files.append(file)
-        if case .uploading = file.state { Task { await upload(file.id, of: key) } }
+        if case .uploading = file.state { Task { await upload(file.id, of: key, in: drafts) } }
     }
 
     public func attach(data: Data, name: String, to key: String) {
@@ -178,7 +178,17 @@ extension AppModel {
         else { return }
         let again = drafts.files[index].again()
         drafts.files[index] = again
-        Task { await upload(again.id, of: key) }
+        Task { await upload(again.id, of: key, in: drafts) }
+    }
+
+    /// A run this model takes from another daemon: the files going with its next message went to that one, and none of
+    /// them is here, so each goes again, under a new id. A file refused before it was read has no bytes, and stays.
+    func sendFilesAgain(_ drafts: RunDrafts, of key: String) {
+        for index in drafts.files.indices where drafts.files[index].data != nil {
+            let again = drafts.files[index].again()
+            drafts.files[index] = again
+            Task { await upload(again.id, of: key, in: drafts) }
+        }
     }
 
     /// Why the files hold this run's message back, or nil when every one has arrived (or there are none): a file over a
@@ -223,10 +233,10 @@ extension AppModel {
         }
     }
 
-    private func upload(_ id: String, of key: String) async {
-        guard let file = files(for: key).first(where: { $0.id == id }) else { return }
-        let end = await sendFile(file, session: key) { setFile(id, of: key, to: $0) }
-        setFile(id, of: key, to: end)
+    private func upload(_ id: String, of key: String, in drafts: RunDrafts) async {
+        guard let file = drafts.files.first(where: { $0.id == id }) else { return }
+        let end = await sendFile(file, session: key) { setFile(id, in: drafts, to: $0) }
+        setFile(id, in: drafts, to: end)
     }
 
     /// Sends one file to the computer in chunks, for `session`'s run or, with none, for a start on this connection:
@@ -261,12 +271,11 @@ extension AppModel {
         }
     }
 
-    /// Sets one file's state while it is still in the tray: false once it was removed or sent, so its upload stops.
+    /// Sets one file's state while it is still in the tray: false once it was removed, sent or sent again under a new
+    /// id, so its upload stops.
     @discardableResult
-    private func setFile(_ id: String, of key: String, to state: Attachment.State) -> Bool {
-        guard let drafts = drafts(for: key), let index = drafts.files.firstIndex(where: { $0.id == id }) else {
-            return false
-        }
+    private func setFile(_ id: String, in drafts: RunDrafts, to state: Attachment.State) -> Bool {
+        guard let index = drafts.files.firstIndex(where: { $0.id == id }) else { return false }
         drafts.files[index].state = state
         return true
     }

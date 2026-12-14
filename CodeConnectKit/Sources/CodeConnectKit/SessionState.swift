@@ -387,10 +387,11 @@ public final class SessionState {
     /// arrive inside it.
     static let coalesceWindow: Duration = .milliseconds(16)
 
-    init(sessionKey: String, recordsReviewMarks: Bool = true) {
+    /// `drafts` are the run's as the app's book holds them; with none, its own, kept unless the run is a sample.
+    init(sessionKey: String, recordsReviewMarks: Bool = true, drafts: RunDrafts? = nil) {
         self.sessionKey = sessionKey
         self.recordsReviewMarks = recordsReviewMarks
-        drafts = recordsReviewMarks ? RunDrafts(keptAs: sessionKey) : RunDrafts()
+        self.drafts = drafts ?? (recordsReviewMarks ? RunDrafts(keptAs: sessionKey) : RunDrafts())
     }
 
     /// The highest `seq` held. Buffered events are by construction at or below

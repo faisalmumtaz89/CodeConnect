@@ -115,6 +115,27 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         return written
     }
 
+    /// The uploads a daemon took, by id, each answered whole.
+    private final class Uploads {
+        var ids: [String] = []
+    }
+
+    private func uploads(_ model: AppModel) -> Uploads {
+        let uploads = Uploads()
+        model.connection.putFileStub = { message in
+            guard case .putFile(_, let id, _, let size, _, _) = message else { return .refused("Not a file.") }
+            if !uploads.ids.contains(id) { uploads.ids.append(id) }
+            return .received(size)
+        }
+        return uploads
+    }
+
+    /// The session pinned in the Mac's list, as it lays it out: once, whatever daemon writes it.
+    private func pinned(_ machines: Machines) -> [String] {
+        let list = SessionList(machines.fleet, pinned: [uid])
+        return list.pinned.map(\.id) + list.groups.flatMap(\.entries).map(\.id).filter { $0 == uid }
+    }
+
     // MARK: - T1: one row
 
     /// Before, in the gap before the sandbox lists it, while it is out and after it is home, the session is one row,
@@ -176,6 +197,112 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         dropSandbox(of: machines)
         XCTAssertTrue(machines.model(forSession: uid) === home, "the sandbox let go")
         XCTAssertEqual(machines.profile(forSession: "01K8N0ZZZZZZZZZZZZZZZZZZZZ").protocolMinor, 94, "listed nowhere")
+    }
+
+    // MARK: - T3: what this device keeps for the session
+
+    /// The reply typed and not sent, the file going with it, the review mark, the pin and the cache are the session's,
+    /// whichever daemon writes it: each is there on the sandbox after the move out and at home after the return, and
+    /// the file goes again, under a new id, to the daemon that writes the session now. The sandbox's copy leaving its
+    /// list, and its model let go, take none of it.
+    func testWhatThisDeviceKeepsForTheSessionFollowsItOutAndBack() async throws {
+        defer {
+            KeptReplies().forget(sessionKey: uid)
+            ReviewMarks.forget(sessionKey: uid)
+        }
+        let (machines, root) = machines()
+        let home = machines.models[0]
+        live(home, minor: 94)
+        let homeUploads = uploads(home)
+        home.connection.injectForTesting(listing(nil, lastSeq: 1))
+        home.connection.injectForTesting(message(1, "start"))
+        try XCTUnwrap(home.drafts(for: uid)).reply = "half a thought"
+        home.attach(data: Data("trace".utf8), name: "trace.log", to: uid)
+        await until { home.files(for: uid).first?.state == .arrived }
+        ReviewMarks.markReviewed(sessionKey: uid, seq: 1)
+        home.flushCache()
+        await home.cacheSettledForTesting()
+        XCTAssertEqual(homeUploads.ids.count, 1)
+        XCTAssertEqual(pinned(machines), [uid])
+
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let sandbox = try sandbox(of: machines)
+        live(sandbox, minor: 94)
+        let sandboxUploads = uploads(sandbox)
+        let sent = written(sandbox)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 2))
+        await until { sent.subscribed && sandbox.files(for: uid).first?.state == .arrived }
+        XCTAssertEqual(sandbox.drafts(for: uid)?.reply, "half a thought", "out: the reply")
+        XCTAssertEqual(sandbox.files(for: uid).map(\.name), ["trace.log"], "out: the file")
+        XCTAssertEqual(sandboxUploads.ids.count, 1, "out: the file went again, to the sandbox")
+        XCTAssertEqual(sandbox.files(for: uid).map(\.id), sandboxUploads.ids)
+        XCTAssertFalse(homeUploads.ids.contains(sandboxUploads.ids.first ?? ""), "under a new id")
+        XCTAssertEqual(ReviewMarks.reviewedSeq(for: uid), 1, "out: the review mark")
+        XCTAssertEqual(pinned(machines), [uid], "out: the pin")
+        sandbox.connection.injectForTesting(message(2, "in the sandbox"))
+        try XCTUnwrap(sandbox.drafts(for: uid)).reply = "half a thought, and more"
+        sandbox.flushCache()
+        await sandbox.cacheSettledForTesting()
+        let whileOut = try await cached(root, home)
+        XCTAssertEqual(whileOut, [1, 2], "out: one cache, home's, written by the sandbox")
+
+        home.connection.injectForTesting(listing(back, lastSeq: 2))
+        sandbox.connection.injectForTesting(listing(left, lastSeq: 2))
+        await until { homeUploads.ids.count == 2 && home.files(for: uid).first?.state == .arrived }
+        XCTAssertEqual(home.drafts(for: uid)?.reply, "half a thought, and more", "back: the reply")
+        XCTAssertEqual(home.files(for: uid).map(\.name), ["trace.log"], "back: the file")
+        XCTAssertEqual(homeUploads.ids.count, 2, "back: the file went again, home")
+        XCTAssertEqual(home.files(for: uid).map(\.id), Array(homeUploads.ids.suffix(1)))
+        XCTAssertEqual(ReviewMarks.reviewedSeq(for: uid), 1, "back: the review mark")
+        XCTAssertEqual(pinned(machines), [uid], "back: the pin")
+        let afterReturn = try await cached(root, home)
+        XCTAssertEqual(afterReturn, [1, 2], "back: the cache")
+
+        sandbox.connection.injectForTesting(.sessions([]))
+        dropSandbox(of: machines)
+        await home.cacheSettledForTesting()
+        XCTAssertEqual(KeptReplies().text(for: uid), "half a thought, and more")
+        XCTAssertEqual(home.drafts(for: uid)?.reply, "half a thought, and more")
+        XCTAssertEqual(home.files(for: uid).map(\.name), ["trace.log"])
+        XCTAssertEqual(ReviewMarks.reviewedSeq(for: uid), 1)
+        let atTheEnd = try await cached(root, home)
+        XCTAssertEqual(atTheEnd, [1, 2])
+    }
+
+    /// A sandbox that stops listing the session it writes, and its model let go, forget nothing this device keeps for
+    /// the session: only its home decides that it is gone.
+    func testASandboxThatStopsListingItsSessionOrIsLetGoForgetsNothing() async throws {
+        defer {
+            KeptReplies().forget(sessionKey: uid)
+            ReviewMarks.forget(sessionKey: uid)
+        }
+        let (machines, root) = machines()
+        let home = machines.models[0]
+        live(home, minor: 94)
+        home.connection.injectForTesting(listing(out, lastSeq: 0))
+        let sandbox = try sandbox(of: machines)
+        live(sandbox, minor: 94)
+        let sent = written(sandbox)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        await until { sent.subscribed }
+        sandbox.connection.injectForTesting(message(1, "in the sandbox"))
+        try XCTUnwrap(sandbox.drafts(for: uid)).reply = "kept"
+        ReviewMarks.markReviewed(sessionKey: uid, seq: 1)
+        sandbox.flushCache()
+        await sandbox.cacheSettledForTesting()
+
+        sandbox.connection.injectForTesting(.sessions([]))
+        await sandbox.cacheSettledForTesting()
+        XCTAssertEqual(KeptReplies().text(for: uid), "kept", "its list without the session")
+        XCTAssertEqual(ReviewMarks.reviewedSeq(for: uid), 1)
+        let afterLeaving = try await cached(root, home)
+        XCTAssertEqual(afterLeaving, [1])
+
+        dropSandbox(of: machines)
+        XCTAssertEqual(KeptReplies().text(for: uid), "kept", "its model let go")
+        XCTAssertEqual(ReviewMarks.reviewedSeq(for: uid), 1)
+        let afterDrop = try await cached(root, home)
+        XCTAssertEqual(afterDrop, [1])
     }
 
     // MARK: - T4: a late frame from the old owner

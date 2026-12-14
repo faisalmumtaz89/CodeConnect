@@ -189,6 +189,8 @@ public final class AppModel {
     public let settings: AppSettings
     /// This machine's folder of the event cache.
     let cache: EventCache
+    /// Every run's drafts, which every model shares (`RunDraftsBook`).
+    private let draftsBook: RunDraftsBook
     /// Called once this machine's pairing is saved: its daemon has answered it.
     @ObservationIgnored var onPaired: (() -> Void)?
     /// Called at the end of every `hello_ack`, once what the daemon said about
@@ -415,11 +417,12 @@ public final class AppModel {
         machineID: String? = nil, sandboxSession: String? = nil, pairing: PairingStore = PairingStore(),
         cache: EventCache = EventCache(), settings: AppSettings = AppSettings(),
         relayEnrollment: RelayEnrollment = RelayEnrollment(),
-        codexSpentLedger: CodexSpentLedger = CodexSpentLedger(),
+        codexSpentLedger: CodexSpentLedger = CodexSpentLedger(), draftsBook: RunDraftsBook = RunDraftsBook(),
         pushRegistrar: (any PushRegistrar)? = nil
     ) {
         self.machineID = machineID
         self.sandboxSession = sandboxSession
+        self.draftsBook = draftsBook
         self.pairing = pairing
         self.connection = DaemonConnection()
         self.terminal = RunTerminal(connection: connection)
@@ -2401,7 +2404,9 @@ public final class AppModel {
     /// `shown(for:)`.
     private func state(for key: String) -> SessionState {
         if let existing = states[key] { return existing }
-        let fresh = SessionState(sessionKey: key, recordsReviewMarks: !fixturesActive)
+        let fresh = SessionState(
+            sessionKey: key, recordsReviewMarks: !fixturesActive,
+            drafts: fixturesActive ? nil : draftsBook.drafts(for: key))
         fresh.onTimelineRebuilt = { [weak self] in
             guard let self else { return }
             self.fillWindow(of: key)
@@ -2419,6 +2424,7 @@ public final class AppModel {
         } else {
             fresh.holdsPresentation = true
         }
+        sendFilesAgain(fresh.drafts, of: key)
         return fresh
     }
 
@@ -3367,10 +3373,11 @@ public final class AppModel {
         if !launchSettled { settleLaunch() }
     }
 
-    /// What this device kept for a run that is gone: its review mark and the reply typed and not sent.
+    /// What this device kept for a run that is gone: its review mark, the reply typed and not sent, and its drafts.
     private func forgetKept(for key: String) {
         ReviewMarks.forget(sessionKey: key)
         KeptReplies().forget(sessionKey: key)
+        draftsBook.forget(key)
     }
 
     /// What this device kept for each run this machine holds, as the machine is removed from it.
