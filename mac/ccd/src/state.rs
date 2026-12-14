@@ -6448,19 +6448,6 @@ impl Daemon {
         }
     }
 
-    fn pr_branch(&self, uid: &str, local: &str) -> Result<String> {
-        Ok(self
-            .store
-            .pr_head(uid)?
-            .filter(|b| {
-                local
-                    .strip_prefix(b)
-                    .and_then(|s| s.strip_prefix('-'))
-                    .is_some_and(|n| n.parse::<u32>().is_ok_and(|i| i >= 2))
-            })
-            .unwrap_or_else(|| local.to_owned()))
-    }
-
     /// A run's repository for its Changes panel, read in the run's own folder from our
     /// registry, as [`Self::diff`] is. The inner `Err` is the note saying why git gave none.
     pub async fn run_git(
@@ -6495,8 +6482,10 @@ impl Daemon {
         if self.sandbox.get().is_some() {
             return Ok(Ok(git));
         }
-        let branch = self.pr_branch(&row.session_uid, &branch)?;
-        let urls = crate::git::push_remote_urls(&row.cwd, git_bin, &branch, timeout).await;
+        let local = branch;
+        let remembered = self.store.pr_head(&row.session_uid, &local)?;
+        let branch = remembered.as_deref().unwrap_or(&local);
+        let urls = crate::git::push_remote_urls(&row.cwd, git_bin, branch, timeout).await;
         // Asked of GitHub outside the folder's gate: it is the network, not the folder.
         let repos = urls.and_then(|remotes| {
             Some((
@@ -6512,7 +6501,7 @@ impl Daemon {
                         self.config.gh_bin.as_deref(),
                         &head,
                         &target,
-                        &branch,
+                        branch,
                         git.head_oid.as_deref(),
                     )
                     .await;
@@ -6523,8 +6512,8 @@ impl Daemon {
                 if let Some(pr) = &mut git.pr {
                     if pr.state == protocol::ws::PrState::Open {
                         git.pushed = git.head_oid.as_deref() == Some(pr.head_oid.as_str());
-                        if self.store.pr_head(&row.session_uid)?.as_deref() != Some(&branch) {
-                            self.store.remember_pr(&row.session_uid, &branch)?;
+                        if remembered.is_none() {
+                            self.store.remember_pr(&row.session_uid, branch, &local)?;
                         }
                     }
                     if let Some(oid) = &pr.merge_oid {
@@ -7227,8 +7216,8 @@ impl Daemon {
         let Some(local) = git.branch.as_deref() else {
             return ActionOutcome::Refused(code::DETACHED, None);
         };
-        let branch = match self.pr_branch(&row.session_uid, local) {
-            Ok(b) => b,
+        let branch = match self.store.pr_head(&row.session_uid, local) {
+            Ok(b) => b.unwrap_or_else(|| local.to_owned()),
             Err(e) => return ActionOutcome::Refused(code::GIT_FAILED, Some(e.to_string())),
         };
         if let GitAction::Merge {
@@ -7402,6 +7391,7 @@ impl Daemon {
         use protocol::ws::{git_refusal as code, GitAction};
         let git_bin = self.config.git_bin.as_deref();
         let gh_bin = self.config.gh_bin.as_deref();
+        let local = git.branch.as_deref().unwrap_or(&branch);
         if git.unmerged {
             return ActionOutcome::Refused(code::UNMERGED, None);
         }
@@ -7444,7 +7434,7 @@ impl Daemon {
                     break 'outcome ActionOutcome::Refused(code::HEAD_MOVED, None);
                 }
             } else if let Some(pr) = existing {
-                if let Err(e) = self.store.remember_pr(&row.session_uid, &branch) {
+                if let Err(e) = self.store.remember_pr(&row.session_uid, &branch, local) {
                     break 'outcome ActionOutcome::Refused(code::GIT_FAILED, Some(e.to_string()));
                 }
                 break 'outcome done(link(pr));
@@ -7473,7 +7463,7 @@ impl Daemon {
             };
             if let Err(e) = self
                 .store
-                .proposing(&row.session_uid, &branch, request_id, oid)
+                .proposing(&row.session_uid, &branch, local, request_id, oid)
             {
                 break 'outcome ActionOutcome::Refused(code::GIT_FAILED, Some(e.to_string()));
             }
@@ -7483,6 +7473,7 @@ impl Daemon {
                 &remotes.push,
                 &source,
                 &branch,
+                existing.as_ref().map(|pr| pr.head_oid.as_str()),
                 &crate::start_session::phone_environment(),
             )
             .await;
@@ -11306,6 +11297,157 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn review_fork_keeps_the_same_base_after_transfer() -> anyhow::Result<()> {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (dir, bare) = run_pushing_to_a_bare(&daemon, "01K1B3XQ8ZC0DE5FGH7JKMNP33", "feature");
+        git_in(
+            &dir,
+            &[
+                "remote",
+                "add",
+                "upstream",
+                "https://github.com/parent/cli.git",
+            ],
+        );
+        git_in(
+            &dir,
+            &["update-ref", "refs/remotes/upstream/develop", "HEAD"],
+        );
+        git_in(
+            &dir,
+            &[
+                "symbolic-ref",
+                "refs/remotes/upstream/HEAD",
+                "refs/remotes/upstream/develop",
+            ],
+        );
+        git_in(&dir, &["commit", "--allow-empty", "-qm", "feature work"]);
+        let tmp = tempfile::tempdir()?;
+        let sandbox = tmp.path().join("checkout");
+        let out = tmp.path().join("out");
+        crate::git::package::send(&dir, &sandbox, &out)?;
+        crate::git::package::install(&sandbox, &out)?;
+        let facts = |path: &std::path::Path| {
+            let cwd = path.to_str().unwrap().to_owned();
+            async move {
+                crate::git::run_git(&cwd, None, None, Duration::from_secs(10))
+                    .await
+                    .unwrap()
+            }
+        };
+        let home = facts(&dir).await;
+        let away = facts(&sandbox).await;
+        assert_eq!(home.base.as_ref().unwrap().name, "develop");
+        assert_eq!((away.base, away.ahead), (home.base, home.ahead));
+        std::fs::remove_file(dir.with_extension("ssh"))?;
+        std::fs::remove_dir_all(dir)?;
+        std::fs::remove_dir_all(bare)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn review_open_feature(gh: &std::path::Path, sha: &str) -> anyhow::Result<()> {
+        let pull = serde_json::json!([{
+            "number":42,"state":"open","html_url":"https://github.com/cli/cli/pull/42",
+            "merged_at":null,"base":{"ref":"main"},
+            "head":{"ref":"feature","sha":sha,"repo":{"full_name":"cli/cli"}}
+        }]);
+        std::fs::write(gh.with_file_name("open.json"), pull.to_string())?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn review_push_refuses_an_intervening_fast_forward() -> anyhow::Result<()> {
+        use protocol::ws::{GitAction, GitActionResult};
+        let _env = crate::ProcessEnvRead::take();
+        let gh = stand_in_gh();
+        let daemon = daemon_on(
+            shared_store(),
+            Config {
+                gh_bin: Some(gh.display().to_string()),
+                ..Config::default()
+            },
+        );
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNP34";
+        let (dir, bare) = run_pushing_to_a_bare(&daemon, uid, "feature");
+        git_in(&dir, &["push", "-q", "origin", "feature"]);
+        let a = git_in(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+        review_open_feature(&gh, &a)?;
+        git_in(&dir, &["commit", "--allow-empty", "-qm", "B"]);
+        let b = git_in(&dir, &["rev-parse", "HEAD"]);
+        git_in(&dir, &["commit", "--allow-empty", "-qm", "C"]);
+        // GitHub still reports A when the other writer has published B.
+        git_in(&dir, &["push", "-q", "origin", "HEAD~1:refs/heads/feature"]);
+        let result = daemon
+            .git_action(
+                uid,
+                "push",
+                &GitAction::Push {
+                    number: 42,
+                    head_oid: a,
+                },
+            )
+            .await;
+        assert_eq!(git_in(&bare, &["rev-parse", "feature"]), b, "{result:?}");
+        assert!(matches!(result, GitActionResult::Refused { .. }));
+        std::fs::remove_file(dir.with_extension("ssh"))?;
+        for path in [dir, bare, gh.parent().unwrap().to_owned()] {
+            std::fs::remove_dir_all(path)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn review_deliberate_suffix_is_a_separate_pr() -> anyhow::Result<()> {
+        use protocol::ws::GitAction;
+        let _env = crate::ProcessEnvRead::take();
+        let gh = stand_in_gh();
+        let daemon = daemon_on(
+            shared_store(),
+            Config {
+                gh_bin: Some(gh.display().to_string()),
+                ..Config::default()
+            },
+        );
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNP35";
+        let (dir, bare) = run_pushing_to_a_bare(&daemon, uid, "feature");
+        let create = |n| {
+            std::fs::write(
+                gh.with_file_name("create.out"),
+                format!("https://github.com/cli/cli/pull/{n}\n"),
+            )
+        };
+        create(42)?;
+        assert_eq!(
+            daemon.git_action(uid, "one", &GitAction::CreatePr).await,
+            pr(42)
+        );
+        let first = git_in(&bare, &["rev-parse", "feature"]);
+        review_open_feature(&gh, first.trim())?;
+        git_in(&dir, &["switch", "-qc", "feature-2"]);
+        git_in(&dir, &["commit", "--allow-empty", "-qm", "unrelated"]);
+        create(43)?;
+        assert_eq!(
+            daemon.git_action(uid, "two", &GitAction::CreatePr).await,
+            pr(43)
+        );
+        assert_eq!(git_in(&bare, &["rev-parse", "feature"]), first);
+        assert_eq!(
+            git_in(&bare, &["rev-parse", "feature-2"]),
+            git_in(&dir, &["rev-parse", "HEAD"])
+        );
+        std::fs::remove_file(dir.with_extension("ssh"))?;
+        for path in [dir, bare, gh.parent().unwrap().to_owned()] {
+            std::fs::remove_dir_all(path)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn sandbox_github_pushes_the_import_and_remembers_the_pr_after_landing(
     ) -> anyhow::Result<()> {
         use crate::git::package;
@@ -11361,9 +11503,7 @@ mod tests {
             git_in(dir, &["commit", "-q", "--allow-empty", "-m", name]);
             tip(dir, "HEAD")
         };
-        let open = |sha: &str| {
-            std::fs::write(gh.with_file_name("open.json"),serde_json::json!([{"number":42,"state":"open","html_url":"https://github.com/cli/cli/pull/42","merged_at":null,"base":{"ref":"main"},"head":{"ref":"feature","sha":sha,"repo":{"full_name":"cli/cli"}}}]).to_string())
-        };
+        let open = |sha: &str| review_open_feature(&gh, sha);
         let push = |sha: &str| GitAction::Push {
             number: 42,
             head_oid: sha.into(),
@@ -11469,7 +11609,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .insert("cwd".into(), landed.path.display().to_string().into());
-        store.flip_home("back", &pkg)?;
+        store.flip_home("back", &pkg, Some(&landed))?;
         store.end_move(uid, "back", "home")?;
         assert_eq!(calls, gh_calls(&gh));
         open(&last)?;

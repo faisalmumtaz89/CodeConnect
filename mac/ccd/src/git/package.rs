@@ -31,6 +31,8 @@ pub(crate) struct Baseline {
 pub(crate) struct Landing {
     pub path: PathBuf,
     pub branch: String,
+    #[serde(default)]
+    pub renamed_from: Option<String>,
     pub stash: bool,
 }
 
@@ -40,6 +42,8 @@ struct Manifest {
     refs: BTreeMap<String, String>,
     remotes: BTreeMap<String, String>,
     default: Option<String>,
+    #[serde(default)]
+    other_defaults: BTreeMap<String, String>,
     upstream: Option<String>,
     name: Option<String>,
     email: Option<String>,
@@ -205,7 +209,7 @@ fn pack(dir: &Path, s: Snapshot, base: Option<&str>, dest: &Path) -> Result<()> 
     let mut refs = BTreeMap::new();
     refs.insert(format!("refs/heads/{}", s.branch), s.head.clone());
     let mut remotes = BTreeMap::new();
-    let mut default = None;
+    let mut other_defaults = BTreeMap::new();
     let mut upstream = None;
     if base.is_some() {
         refs.extend(branches(dir)?);
@@ -219,9 +223,15 @@ fn pack(dir: &Path, s: Snapshot, base: Option<&str>, dest: &Path) -> Result<()> 
                 )?),
             );
         }
-        default = git(dir, &["symbolic-ref", "refs/remotes/origin/HEAD"]).ok();
+        // Base discovery considers every remote HEAD, including a fork's upstream.
+        for remote in remotes.keys() {
+            let sym = format!("refs/remotes/{remote}/HEAD");
+            if let Ok(target) = git(dir, &["symbolic-ref", &sym]) {
+                other_defaults.insert(remote.clone(), target);
+            }
+        }
         upstream = git(dir, &["rev-parse", "--symbolic-full-name", "@{upstream}"]).ok();
-        for name in default.iter().chain(&upstream) {
+        for name in other_defaults.values().chain(&upstream) {
             refs.insert(name.clone(), git(dir, &["rev-parse", "--verify", name])?);
         }
     }
@@ -255,7 +265,8 @@ fn pack(dir: &Path, s: Snapshot, base: Option<&str>, dest: &Path) -> Result<()> 
         snapshot: s,
         refs,
         remotes,
-        default,
+        default: other_defaults.remove("origin"),
+        other_defaults,
         upstream,
         name: git(dir, &["config", "user.name"]).ok(),
         email: git(dir, &["config", "user.email"]).ok(),
@@ -358,6 +369,20 @@ fn stage(dir: &Path, src: &Path, m: &Manifest, base: Option<&Path>) -> Result<()
     )?;
     if let Some(name) = &m.default {
         git(dir, &["symbolic-ref", "refs/remotes/origin/HEAD", name])?;
+    }
+    for (remote, target) in &m.other_defaults {
+        ensure!(
+            m.remotes.contains_key(remote) && m.refs.contains_key(target),
+            "Unknown remote default"
+        );
+        git(
+            dir,
+            &[
+                "symbolic-ref",
+                &format!("refs/remotes/{remote}/HEAD"),
+                target,
+            ],
+        )?;
     }
     if let Some(name) = &m.upstream {
         git(dir, &["branch", &format!("--set-upstream-to={name}")])?;
@@ -503,6 +528,7 @@ fn plan(b: &Baseline, m: &Manifest) -> Result<Plan> {
     Ok(Plan {
         landing: Landing {
             path,
+            renamed_from: conflict.then(|| s.branch.clone()),
             branch,
             stash: m.stash,
         },

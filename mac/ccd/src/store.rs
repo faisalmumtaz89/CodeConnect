@@ -1527,12 +1527,12 @@ impl Store {
             .context("The session moved or is moving.")?;
         Ok(serde_json::from_str(&baseline)?)
     }
-    pub(crate) fn pr_head(&self, uid: &str) -> Result<Option<String>> {
+    pub(crate) fn pr_head(&self, uid: &str, local: &str) -> Result<Option<String>> {
         Ok(self
             .read()
             .query_row(
-                "SELECT branch FROM pr_heads WHERE session_uid=?1",
-                [uid],
+                "SELECT branch FROM pr_heads WHERE session_uid=?1 AND COALESCE(local_branch,branch)=?2",
+                [uid,local],
                 |row| row.get(0),
             )
             .optional()?)
@@ -1556,20 +1556,21 @@ impl Store {
         &self,
         uid: &str,
         branch: &str,
+        local: &str,
         request: &str,
         oid: &str,
     ) -> Result<()> {
         self.write().execute(
-            "INSERT OR REPLACE INTO pr_heads(session_uid,branch,request_id,proposed) VALUES (?1,?2,?3,?4)",
-            [uid,branch,request,oid],
+            "INSERT OR REPLACE INTO pr_heads(session_uid,branch,local_branch,request_id,proposed) VALUES (?1,?2,?3,?4,?5)",
+            [uid,branch,local,request,oid],
         )?;
         Ok(())
     }
 
-    pub(crate) fn remember_pr(&self, uid: &str, branch: &str) -> Result<()> {
+    pub(crate) fn remember_pr(&self, uid: &str, branch: &str, local: &str) -> Result<()> {
         self.write().execute(
-            "INSERT OR REPLACE INTO pr_heads(session_uid,branch) VALUES (?1,?2)",
-            [uid, branch],
+            "INSERT OR REPLACE INTO pr_heads(session_uid,branch,local_branch) VALUES (?1,?2,?3)",
+            [uid, branch, local],
         )?;
         Ok(())
     }
@@ -8222,6 +8223,7 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
         CREATE TABLE IF NOT EXISTS pr_heads(
             session_uid TEXT PRIMARY KEY,
             branch TEXT NOT NULL,
+            local_branch TEXT,
             request_id TEXT,
             proposed TEXT
         );
@@ -8667,6 +8669,7 @@ const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
     ("mail_sent", "noticed", "TEXT"),
     // The kind of device, by the app its hello names (minor 68).
     ("devices", "kind", "TEXT"),
+    ("pr_heads", "local_branch", "TEXT"),
     // Where a run's title came from (minor 78): its first message (`seed`), an AI (`ai`), or a start (`started`).
     ("run_titles", "source", "TEXT NOT NULL DEFAULT 'seed'"),
 ];

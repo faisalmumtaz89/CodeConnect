@@ -767,16 +767,49 @@ pub async fn push(
     remote: &str,
     source: &str,
     branch: &str,
+    expected: Option<&str>,
     environment: &std::collections::HashMap<std::ffi::OsString, std::ffi::OsString>,
 ) -> std::result::Result<(), PushFailure> {
     let Some(git) = git_bin(configured_bin) else {
         return Err(PushFailure::Refused("git is not installed".into()));
     };
-    let refspec = format!("{source}:refs/heads/{branch}");
     let mut args = vec!["push", "--no-follow-tags"];
-    if source == format!("refs/heads/{branch}") {
-        args.push("-u");
-    }
+    let lease;
+    let tip;
+    // A lease alone permits rewrites. Prove this is a fast-forward and push
+    // that exact commit so the local source cannot move after the check.
+    let send = if let Some(old) = expected {
+        tip = run(
+            &git,
+            cwd,
+            &["rev-parse", "--verify", source],
+            PUSH_TIMEOUT,
+            PROBE_CAP,
+        )
+        .await
+        .ok()
+        .filter(|out| out.ok)
+        .map(|out| out.stdout.trim().to_owned())
+        .ok_or_else(|| PushFailure::Refused("The local branch is gone.".into()))?;
+        if merge_base(&git, cwd, &tip, old, PUSH_TIMEOUT)
+            .await
+            .as_deref()
+            != Some(old)
+        {
+            return Err(PushFailure::Refused(
+                "The push would overwrite remote commits.".into(),
+            ));
+        }
+        lease = format!("--force-with-lease=refs/heads/{branch}:{old}");
+        args.push(&lease);
+        tip.as_str()
+    } else {
+        if source == format!("refs/heads/{branch}") {
+            args.push("-u");
+        }
+        source
+    };
+    let refspec = format!("{send}:refs/heads/{branch}");
     args.extend(["--", remote, refspec.as_str()]);
     match run_write(&git, cwd, &args, PUSH_TIMEOUT, environment).await {
         Ok(out) if out.ok => Ok(()),

@@ -523,7 +523,12 @@ impl Store {
     /// Home: the session coming home under `move_id` takes `pkg`, the sandbox's events and rows, and home's record
     /// names home again, in one write; the move holds the session until the sandbox has given it up. Refused when
     /// home's log is not where the session left it. Again for a flip already made, its epoch.
-    pub(crate) fn flip_home(&self, move_id: &str, pkg: &Package) -> Result<Flip> {
+    pub(crate) fn flip_home(
+        &self,
+        move_id: &str,
+        pkg: &Package,
+        landing: Option<&crate::transfer::Landing>,
+    ) -> Result<Flip> {
         let uid = pkg.session_uid.as_str();
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -563,6 +568,16 @@ impl Store {
             )?;
             for row in rows {
                 insert_row(&tx, table, uid, row, &[])?;
+            }
+        }
+        // Only a collision during this landing can rename the local side of a PR.
+        if let Some(landing) = landing {
+            if let Some(from) = &landing.renamed_from {
+                tx.execute(
+                    "UPDATE pr_heads SET local_branch=?3
+                     WHERE session_uid=?1 AND COALESCE(local_branch,branch)=?2",
+                    params![uid, from, landing.branch],
+                )?;
             }
         }
         let epoch = place.epoch + 1;
@@ -909,9 +924,12 @@ mod tests {
         );
         let back = sandbox.package_home(&uid, "m-home").unwrap();
         assert_eq!((back.after_seq, back.last_seq()), (3, 5));
-        assert_eq!(home.flip_home("m-home", &back).unwrap(), Flip::Done(2));
         assert_eq!(
-            home.flip_home("m-home", &back).unwrap(),
+            home.flip_home("m-home", &back, None).unwrap(),
+            Flip::Done(2)
+        );
+        assert_eq!(
+            home.flip_home("m-home", &back, None).unwrap(),
             Flip::Done(2),
             "a flip again is the same flip"
         );
@@ -1095,7 +1113,10 @@ mod tests {
             .unwrap();
         sandbox.freeze_here(&uid, "m-s1-home").unwrap();
         let back = sandbox.package_home(&uid, "m-s1-home").unwrap();
-        assert_eq!(home.flip_home("m-s1-home", &back).unwrap(), Flip::Done(2));
+        assert_eq!(
+            home.flip_home("m-s1-home", &back, None).unwrap(),
+            Flip::Done(2)
+        );
         let kept = home.get_session(&uid).unwrap().unwrap();
         assert_eq!(kept.session_id, uid, "its name is home's");
         assert_eq!(
