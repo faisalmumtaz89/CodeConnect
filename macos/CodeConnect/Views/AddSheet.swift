@@ -344,13 +344,16 @@ private struct IPhoneSide: View {
                     .padding(.top, Theme.size(14))
                 // For what can't scan: an iPhone pairing by hand, or a Mac on another Tailscale account.
                 if case .pairingCode(let pairingCode) = payload.endpoint.credential {
+                    let address = payload.endpoint.port == DaemonEndpoint.defaultPort ? payload.endpoint.displayAddress : payload.endpoint.typedAddress
                     VStack(spacing: Theme.size(4)) {
                         Text("Or enter this address and code:").font(Theme.ui(12)).foregroundStyle(Theme.text2)
-                        Text("\(payload.endpoint.port == DaemonEndpoint.defaultPort ? payload.endpoint.displayAddress : payload.endpoint.typedAddress) · \(pairingCode)").font(Theme.mono(11.5)).foregroundStyle(Theme.text2)
+                        Text("\(address) · \(pairingCode)").font(Theme.mono(11.5)).foregroundStyle(Theme.text2)
                             .textSelection(.enabled)
                     }
                     .multilineTextAlignment(.center)
                     .accessibilityElement(children: .combine)
+                    // A selectable text is dropped from the combined element: the address and code are named here.
+                    .accessibilityLabel("Or enter this address and code: \(address) · \(pairingCode)")
                     .accessibilityIdentifier("iphone.code")
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, Theme.size(20))
