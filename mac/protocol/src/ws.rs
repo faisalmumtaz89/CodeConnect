@@ -3745,10 +3745,14 @@ mod tests {
             crate::PROTOCOL_MINOR >= 91,
             "choosing an account for new sessions only (`activate_account` `new_sessions_only`) is minor 91"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 92,
+            "a daemon in a sandbox (`hello_ack` `sandbox`) is minor 92"
+        );
         assert_eq!(
             crate::PROTOCOL_MINOR,
-            92,
-            "a daemon in a sandbox (`hello_ack` `sandbox`) is minor 92"
+            93,
+            "transferring a Git checkout to and from a sandbox is minor 93"
         );
     }
 
