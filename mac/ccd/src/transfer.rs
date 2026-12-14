@@ -1,7 +1,7 @@
 //! Minor 93. One sandbox listener, with the device-supplied traffic headers used
 //! only for HTTPS and the sandbox secret checked separately on every request.
 use crate::{git::package, secret::hex};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{bail, ensure, Result};
 use bytes::Bytes;
 use futures_util::{stream, TryStreamExt};
 use http::{Request, Response};
@@ -76,11 +76,15 @@ fn assemble(dir: &Path, p: Package) -> Result<()> {
 }
 
 async fn endpoint(req: Request<Incoming>, secret: &str) -> Result<Response<Body>> {
-    let given = req.headers().get(AUTH).context("Missing sandbox secret")?;
-    ensure!(
-        crate::state::constant_time_eq(given.as_bytes(), secret.as_bytes()),
-        "Incorrect sandbox secret"
-    );
+    if !req
+        .headers()
+        .get(AUTH)
+        .is_some_and(|given| crate::state::constant_time_eq(given.as_bytes(), secret.as_bytes()))
+    {
+        let mut denied = full("Incorrect sandbox secret");
+        *denied.status_mut() = http::StatusCode::FORBIDDEN;
+        return Ok(denied);
+    }
     let (head, body) = req.into_parts();
     let route: Vec<_> = head.uri.path().split('/').collect();
     ensure!(
@@ -197,7 +201,11 @@ impl Remote {
             req = req.header(key, value);
         }
         let response = c
-            .request(req.header(AUTH, &self.secret).body(Full::new(data))?)
+            .request(
+                req.header(AUTH, &self.secret)
+                    .header(http::header::CONTENT_LENGTH, data.len())
+                    .body(Full::new(data))?,
+            )
             .await?;
         if !response.status().is_success() {
             let status = response.status();
@@ -315,4 +323,46 @@ async fn limited(body: Incoming) -> Result<Bytes> {
         .await
         .map_err(|_| anyhow::anyhow!("Incomplete transfer response"))?
         .to_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn transfer_authentication_and_resumption() -> Result<()> {
+        let id = crate::secret::device_id()?;
+        let digest = hash(b"chunk");
+        let call = |key: &'static str, action: &'static str, data: &'static str| {
+            let route = format!("/transfer/{id}/{action}/{digest}");
+            async move {
+                let listener = TcpListener::bind("127.0.0.1:0").await?;
+                let address = listener.local_addr()?;
+                let server = tokio::spawn(async move {
+                    serve(listener.accept().await?.0, Arc::new("right".into())).await
+                });
+                let mut stream = TcpStream::connect(address).await?;
+                let request=format!("POST {route} HTTP/1.1\r\nHost: localhost\r\n{AUTH}: {key}\r\nContent-Length: {}\r\n\r\n{data}",data.len());
+                stream.write_all(request.as_bytes()).await?;
+                let mut response = String::new();
+                stream.read_to_string(&mut response).await?;
+                server.await??;
+                Ok::<_, anyhow::Error>(response)
+            }
+        };
+        assert!(call("wrong", "put", "chunk")
+            .await?
+            .starts_with("HTTP/1.1 403"));
+        assert!(call("right", "put", "broken")
+            .await?
+            .starts_with("HTTP/1.1 400"));
+        assert!(call("right", "has", "").await?.ends_with("no"));
+        assert!(call("right", "put", "chunk").await?.ends_with("ok"));
+        assert!(call("right", "has", "").await?.ends_with("yes"));
+        fs::write(part(&folder(&id)?, &digest)?, b"broken")?;
+        assert!(call("right", "has", "").await?.ends_with("no"));
+        fs::remove_dir_all(folder(&id)?)?;
+        Ok(())
+    }
 }

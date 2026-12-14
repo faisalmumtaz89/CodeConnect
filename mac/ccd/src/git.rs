@@ -5308,11 +5308,8 @@ mod transfer_tests {
     use std::{fs, path::Path, process::Command};
 
     fn git(dir: &Path, args: &[&str]) -> Vec<u8> {
-        let out = Command::new("git")
-            .current_dir(dir)
-            .args(args)
-            .output()
-            .unwrap();
+        let out =
+            crate::spawn::output_std(Command::new("git").current_dir(dir).args(args)).unwrap();
         assert!(
             out.status.success(),
             "{}",
@@ -5391,6 +5388,126 @@ mod transfer_tests {
         assert_eq!(status(&home), status(&away));
         assert_eq!(fs::read(home.join("both"))?, b"new");
         assert_eq!(fs::read(home.join("build/ignored"))?, b"keep");
+        Ok(())
+    }
+
+    #[test]
+    fn transfer_refuses_before_packaging() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("home");
+        let away = tmp.path().join("away");
+        let out = tmp.path().join("out");
+        let refused = |word: &str| {
+            let error = send(&dir, &away, &out)
+                .err()
+                .expect("transfer must be refused");
+            assert!(error.to_string().contains(word), "{error:#}");
+            assert!(!out.exists());
+        };
+        fs::create_dir(&dir)?;
+        git(&dir, &["init", "-b", "feature"]);
+        refused("first commit");
+        fixture(&dir);
+        for (marker, word) in [
+            ("MERGE_HEAD", "merge"),
+            ("rebase-merge", "rebase"),
+            ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ] {
+            let marker = dir.join(".git").join(marker);
+            fs::write(&marker, "")?;
+            refused(word);
+            fs::remove_file(marker)?;
+        }
+        fs::write(dir.join(".gitattributes"), "both filter=lfs\n")?;
+        refused("both");
+        fs::remove_file(dir.join(".gitattributes"))?;
+        git(&dir, &["checkout", "--detach"]);
+        refused("detached");
+        git(&dir, &["symbolic-ref", "HEAD", "refs/heads/feature"]);
+        git(&dir, &["config", "core.ignorecase", "true"]);
+        let id = String::from_utf8(git(&dir, &["rev-parse", "HEAD:both"]))?;
+        git(
+            &dir,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("100644,{},BOTH", id.trim()),
+            ],
+        );
+        refused("case");
+        git(&dir, &["update-index", "--force-remove", "BOTH"]);
+        let long = "a".repeat(256);
+        git(
+            &dir,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("100644,{},{long}", id.trim()),
+            ],
+        );
+        refused("cannot create");
+        Ok(())
+    }
+
+    #[test]
+    fn transfer_branches_stash_and_resume() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().join("home");
+        let away = tmp.path().join("away");
+        fixture(&home);
+        git(&home, &["update-ref", "refs/stash", "HEAD"]);
+        let out = tmp.path().join("out");
+        let b = send(&home, &away, &out)?;
+        install(&away, &out)?;
+        assert!(git(&away, &["stash", "list"]).is_empty());
+        git(&away, &["switch", "-c", "topic"]);
+        git(&away, &["commit", "-am", "sandbox work"]);
+        git(&away, &["branch", "other"]);
+        fs::write(away.join("both"), "stashed")?;
+        git(&away, &["stash", "push"]);
+        fs::write(home.join("fresh"), "keep")?;
+        let back = tmp.path().join("back");
+        pack_return(&away, &b.tip, &back)?;
+        let l = land(&b, &back)?;
+        assert_eq!(l.branch, "topic-2");
+        assert!(l.stash);
+        assert_eq!(
+            git(&home, &["rev-parse", "refs/stash"]),
+            git(&home, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(
+            git(&home, &["rev-parse", "other"]),
+            git(&away, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(fs::read(home.join("fresh"))?, b"keep");
+        assert_eq!(land(&b, &back)?.path, l.path);
+        Ok(())
+    }
+
+    #[test]
+    fn transfer_missing_checkout_and_repository() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let main = temp.path().join("main");
+        let home = temp.path().join("linked");
+        let away = temp.path().join("away");
+        let out = temp.path().join("out");
+        let back = temp.path().join("back");
+        fixture(&main);
+        git(
+            &main,
+            &["worktree", "add", "-b", "linked", home.to_str().unwrap()],
+        );
+        let b = send(&home, &away, &out)?;
+        install(&away, &out)?;
+        fs::write(away.join("new"), "back")?;
+        pack_return(&away, &b.tip, &back)?;
+        fs::remove_dir_all(&home)?;
+        let target = land(&b, &back)?;
+        assert_eq!(fs::read(target.path.join("new"))?, b"back");
+        fs::rename(&main, temp.path().join("gone"))?;
+        assert!(land(&b, &back).err().unwrap().to_string().contains("gone"));
         Ok(())
     }
 }

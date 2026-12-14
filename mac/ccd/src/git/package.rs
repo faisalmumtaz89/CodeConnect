@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -51,11 +51,13 @@ fn path(p: &Path) -> Result<&str> {
 fn command(dir: &Path) -> Result<Command> {
     let mut c = Command::new(super::git_bin(None).context("Git is not installed")?);
     c.current_dir(dir)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
         .args(["-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0"]);
     Ok(c)
 }
 fn output(c: &mut Command) -> Result<String> {
-    let out = c.output()?;
+    let out = crate::spawn::output_std(c)?;
     ensure!(
         out.status.success(),
         "Git: {}",
@@ -449,6 +451,8 @@ pub(crate) fn land(b: &Baseline, src: &Path) -> Result<Landing> {
             &[
                 "worktree",
                 "add",
+                // The missing checkout can still be registered at this path.
+                "--force",
                 "--detach",
                 "--no-checkout",
                 path(dir)?,
