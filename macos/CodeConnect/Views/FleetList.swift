@@ -618,8 +618,6 @@ struct FleetList: View {
         }
         .buttonStyle(.hover(radius: Theme.size(8), choosable: !selecting || (choosable && !batchRunning), id: "fleet.row.\(row.id)"))
         .focusable(false)
-        .accessibilityElement(children: .contain)
-        .accessibilityAction { activate() }
         .accessibilityIdentifier("fleet.row.\(row.id)")
         .accessibilityAddTraits(selected ? .isSelected : [])
         // The session's "…" (decisions 185 and 217, board 46): on hover, its panel; for VoiceOver, which does not
