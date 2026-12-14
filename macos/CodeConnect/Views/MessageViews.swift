@@ -140,8 +140,8 @@ struct SentRow: View {
         let to = machines.fleet.first { $0.summary.sessionUID == mail.toUID }
         let recipient = MessageWords.messageTo(
             to?.title, project: mail.toProject?.displaySafe, computer: addressComputer(mail.toComputer, here: here))
-        let state = "· " + MessageWords.state(mail.state, at: mail.at)
-        let line = recipient + " " + state
+        let standing = MessageWords.state(mail.state, at: mail.at)
+        let state = "· " + standing
         let label = VStack(alignment: .leading, spacing: Theme.size(4)) {
             HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
                 Image("session-outgoing").resizable().foregroundStyle(Theme.text3)
@@ -167,8 +167,9 @@ struct SentRow: View {
         if let to {
             Button { openSession(to.id) } label: { label.contentShape(Rectangle()) }
                 .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: id))
-                .accessibilityLabel(line)
-                .accessibilityValue(mail.text.displaySafe)
+                // Who it went to names it; how it stands, then its text, is its value.
+                .accessibilityLabel(recipient)
+                .accessibilityValue([standing, mail.text.displaySafe].filter { !$0.isEmpty }.joined(separator: "\n"))
                 .accessibilityIdentifier(id)
         } else {
             label.accessibilityElement(children: .combine).accessibilityIdentifier(id)
