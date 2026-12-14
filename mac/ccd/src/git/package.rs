@@ -1,9 +1,9 @@
 //! Git is the authority for both trees. Temporary refs live in a private repository,
 //! never in the user's branches or stash. Empty directories have no Git representation.
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -101,16 +101,24 @@ fn snapshot(dir: &Path, insensitive: bool) -> Result<Snapshot> {
         &["diff", "--name-only", "--no-renames", "-z", "--cached"],
     )?;
     let new = git(dir, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-    for file in [changed, staged, new]
-        .iter()
-        .flat_map(|s| s.split_terminator('\0'))
-    {
-        if git(dir, &["check-attr", "-z", "filter", "--", file])?.ends_with("\0lfs\0") {
-            bail!("Git LFS has a local edit at {file}. Undo or commit it before moving.");
-        }
+    let scratch = tempfile::tempdir()?;
+    // One attribute lookup even for a checkout with thousands of new paths.
+    let paths = scratch.path().join("paths");
+    fs::write(&paths, [changed, staged, new].concat())?;
+    let attrs = output(command(dir)?.stdin(fs::File::open(paths)?).args([
+        "check-attr",
+        "-z",
+        "--stdin",
+        "filter",
+    ]))?;
+    let mut fields = attrs.split_terminator('\0');
+    while let (Some(file), Some(_), Some(filter)) = (fields.next(), fields.next(), fields.next()) {
+        ensure!(
+            filter != "lfs",
+            "Git LFS has a local edit at {file}. Undo or commit it before moving."
+        );
     }
     let index = git(dir, &["write-tree"])?;
-    let scratch = tempfile::tempdir()?;
     let run = |args: &[&str]| {
         output(
             command(dir)?
@@ -123,7 +131,8 @@ fn snapshot(dir: &Path, insensitive: bool) -> Result<Snapshot> {
     let work = run(&["write-tree"])?;
     for tree in [&index, &work] {
         let mut seen = HashMap::new();
-        for entry in git(dir, &["ls-tree", "-rz", "--name-only", tree])?.split_terminator('\0') {
+        for entry in git(dir, &["ls-tree", "-r", "-z", "--name-only", tree])?.split_terminator('\0')
+        {
             ensure!(
                 entry.len() < 4096 && entry.split('/').all(|s| s.len() <= 255),
                 "The sandbox cannot create {entry}."
@@ -409,6 +418,43 @@ fn plan(b: &Baseline, m: &Manifest) -> Result<Landing> {
     } else {
         s.branch.clone()
     };
+    if exists && !conflict {
+        // Ignored files are outside the baseline. A path added away must
+        // not replace one of them or a directory containing one of them.
+        let added = git(
+            &b.home,
+            &[
+                "diff",
+                "-z",
+                "--no-renames",
+                "--name-only",
+                "--diff-filter=A",
+                &b.snapshot.work,
+                &s.work,
+            ],
+        )?;
+        if !added.is_empty() {
+            let added: BTreeSet<_> = added.split_terminator('\0').collect();
+            let ignored = git(
+                &b.home,
+                &["ls-files", "-oz", "--ignored", "--exclude-standard"],
+            )?;
+            for file in ignored.split_terminator('\0') {
+                let prefix = format!("{file}/");
+                let below = added
+                    .range(prefix.as_str()..)
+                    .next()
+                    .is_some_and(|p| p.starts_with(&prefix));
+                ensure!(
+                    !below
+                        && !Path::new(file)
+                            .ancestors()
+                            .any(|p| added.contains(p.to_str().unwrap_or_default())),
+                    "The return would overwrite the ignored file {file}."
+                );
+            }
+        }
+    }
     let path = if conflict {
         b.home
             .parent()

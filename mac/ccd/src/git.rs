@@ -5510,4 +5510,65 @@ mod transfer_tests {
         assert!(land(&b, &back).err().unwrap().to_string().contains("gone"));
         Ok(())
     }
+
+    #[test]
+    fn transfer_verifies_before_touching_home() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("home");
+        let away = temp.path().join("away");
+        let out = temp.path().join("out");
+        let back = temp.path().join("back");
+        fixture(&home);
+        let baseline = send(&home, &away, &out)?;
+        install(&away, &out)?;
+        git(&away, &["switch", "-c", "topic"]);
+        fs::write(away.join("both"), "new")?;
+        fs::remove_file(away.join("binary"))?;
+        pack_return(&away, &baseline.tip, &back)?;
+        let bytes = fs::read(back.join("bundle"))?;
+        fs::write(back.join("bundle"), &bytes[..bytes.len() / 2])?;
+        assert!(land(&baseline, &back).is_err());
+        assert_eq!(fs::read(home.join("both"))?, b"working");
+        assert!(home.join("binary").exists());
+        assert!(!back.join("landing").exists());
+        fs::write(back.join("bundle"), bytes)?;
+        let landed = land(&baseline, &back)?;
+        assert_eq!(landed.branch, "topic");
+        assert_eq!(landed.path, home);
+        assert!(!home.join("binary").exists());
+        // Simulate the cut between the two read-tree commands.
+        git(&home, &["add", "-A"]);
+        land(&baseline, &back)?;
+        assert_eq!(
+            git(&home, &["ls-files", "-s"]),
+            git(&away, &["ls-files", "-s"])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn transfer_protects_an_ignored_file_in_the_way() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("home");
+        let away = temp.path().join("away");
+        let out = temp.path().join("out");
+        let back = temp.path().join("back");
+        fixture(&home);
+        let baseline = send(&home, &away, &out)?;
+        install(&away, &out)?;
+        for d in [&home, &away] {
+            fs::create_dir(d.join("build"))?;
+        }
+        fs::write(home.join("build/keep"), "private")?;
+        fs::write(away.join("build/keep"), "tracked")?;
+        git(&away, &["add", "-f", "build/keep"]);
+        pack_return(&away, &baseline.tip, &back)?;
+        assert!(land(&baseline, &back)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("build/keep"));
+        assert_eq!(fs::read(home.join("build/keep"))?, b"private");
+        Ok(())
+    }
 }
