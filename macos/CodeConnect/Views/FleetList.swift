@@ -1548,6 +1548,8 @@ struct FleetLine: View {
                             ChooseBox(on: chosen).accessibilityIdentifier("fleet.row.\(row.id).chosen")
                         } else {
                             AgentIcon(row.summary.agent, size: Theme.size(12)).help(row.summary.agent.productName)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(row.summary.agent.productName)
                         }
                     }
                     .frame(height: Theme.size(16))
