@@ -70,7 +70,11 @@ pub(crate) fn agent_home(
     environment
         .get(OsStr::new(variable))
         .map(PathBuf::from)
-        .or_else(|| environment.get(OsStr::new("HOME")).map(|home| Path::new(home).join(folder)))
+        .or_else(|| {
+            environment
+                .get(OsStr::new("HOME"))
+                .map(|home| Path::new(home).join(folder))
+        })
 }
 
 /// Read the files of `record` from the agent's home `home`.
@@ -82,7 +86,11 @@ pub(crate) fn read_record(home: &Path, record: &Record<'_>) -> Result<Vec<File>>
             let mut project_folders = BTreeSet::new();
             for id in *sessions {
                 for project in children(&projects)? {
-                    if projects.join(&project).join(format!("{id}.jsonl")).is_file() {
+                    if projects
+                        .join(&project)
+                        .join(format!("{id}.jsonl"))
+                        .is_file()
+                    {
                         project_folders.insert(project);
                     }
                 }
@@ -136,13 +144,23 @@ pub(crate) fn read_record(home: &Path, record: &Record<'_>) -> Result<Vec<File>>
 /// The session `uid`'s attached files, under the state root `root`.
 pub(crate) fn read_uploads(root: &Path, uid: &str) -> Result<Vec<File>> {
     let mut files = Vec::new();
-    read_under(root, Base::Root, &Path::new("uploads").join(uid), &mut files)?;
+    read_under(
+        root,
+        Base::Root,
+        &Path::new("uploads").join(uid),
+        &mut files,
+    )?;
     Ok(files)
 }
 
 /// Write `files` under the agent's home `home` and the state root `root`, each as carried: a file replaced whole, by
 /// rename; the goal store's thread written into the one there.
-pub(crate) fn write_files(home: Option<&Path>, root: &Path, files: &[File], thread: Option<&str>) -> Result<()> {
+pub(crate) fn write_files(
+    home: Option<&Path>,
+    root: &Path,
+    files: &[File],
+    thread: Option<&str>,
+) -> Result<()> {
     for file in files {
         let base = match file.base {
             Base::Agent => home.context("this agent keeps no record here")?,
@@ -150,7 +168,9 @@ pub(crate) fn write_files(home: Option<&Path>, root: &Path, files: &[File], thre
         };
         let relative = Path::new(&file.path);
         ensure!(
-            relative.components().all(|c| matches!(c, Component::Normal(_))),
+            relative
+                .components()
+                .all(|c| matches!(c, Component::Normal(_))),
             "a carried file's path leaves its folder: {}",
             file.path
         );
@@ -325,7 +345,10 @@ fn thread_tables(conn: &rusqlite::Connection, schema: &str) -> Result<Vec<String
         .collect::<rusqlite::Result<_>>()?;
     let mut out = Vec::new();
     for table in tables {
-        if columns(conn, schema, &table)?.iter().any(|c| c == THREAD_COLUMN) {
+        if columns(conn, schema, &table)?
+            .iter()
+            .any(|c| c == THREAD_COLUMN)
+        {
             out.push(table);
         }
     }
@@ -350,7 +373,10 @@ fn tempfile_dir() -> Result<PathBuf> {
 }
 
 /// The session ids a Claude Code session has had, from its row's and its events', in order.
-pub(crate) fn claude_sessions(current: Option<&str>, named: Vec<String>) -> Result<BTreeSet<String>> {
+pub(crate) fn claude_sessions(
+    current: Option<&str>,
+    named: Vec<String>,
+) -> Result<BTreeSet<String>> {
     let mut out: BTreeSet<String> = named.into_iter().collect();
     if let Some(id) = current {
         out.insert(id.to_string());

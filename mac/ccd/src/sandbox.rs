@@ -195,7 +195,10 @@ mod tests {
             })
             .is_ok());
         let refused = daemon.new_session_uid().await.unwrap_err().to_string();
-        assert!(refused.contains("not been handed its session"), "the sandbox writes once home names it: {refused}");
+        assert!(
+            refused.contains("not been handed its session"),
+            "the sandbox writes once home names it: {refused}"
+        );
         let begun = crate::store_move::Package {
             session_uid: uid.clone(),
             at: "E2B".into(),

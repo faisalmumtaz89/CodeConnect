@@ -243,14 +243,23 @@ fn sql_value(value: &serde_json::Value) -> Result<SqlValue> {
 
 /// Write `row` of the session `uid` into `table` as it is, but for `cleared`, written NULL. Only `table`'s own columns
 /// are named, and the row must be `uid`'s: a package writes nothing of another session.
-fn insert_row(conn: &Connection, table: &str, uid: &str, row: &Row, cleared: &[&str]) -> Result<()> {
+fn insert_row(
+    conn: &Connection,
+    table: &str,
+    uid: &str,
+    row: &Row,
+    cleared: &[&str],
+) -> Result<()> {
     ensure!(
         row.get("session_uid").and_then(|v| v.as_str()) == Some(uid),
         "a {table} row of another session"
     );
     let columns = columns_of(conn, table)?;
     let named: Vec<&String> = row.keys().filter(|name| columns.contains(name)).collect();
-    ensure!(named.len() == row.len(), "a {table} row with a column this daemon does not have");
+    ensure!(
+        named.len() == row.len(),
+        "a {table} row with a column this daemon does not have"
+    );
     let values = named
         .iter()
         .map(|name| {
@@ -261,7 +270,11 @@ fn insert_row(conn: &Connection, table: &str, uid: &str, row: &Row, cleared: &[&
             }
         })
         .collect::<Result<Vec<_>>>()?;
-    let list = named.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ");
+    let list = named
+        .iter()
+        .map(|n| n.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
     let marks = vec!["?"; named.len()].join(", ");
     conn.execute(
         &format!("INSERT INTO {table}({list}) VALUES ({marks})"),
@@ -271,7 +284,13 @@ fn insert_row(conn: &Connection, table: &str, uid: &str, row: &Row, cleared: &[&
 }
 
 /// Set `columns` of the session `uid`'s row in `table` to `row`'s.
-fn update_row(conn: &Connection, table: &str, uid: &str, row: &Row, columns: &[&str]) -> Result<()> {
+fn update_row(
+    conn: &Connection,
+    table: &str,
+    uid: &str,
+    row: &Row,
+    columns: &[&str],
+) -> Result<()> {
     let sets = columns
         .iter()
         .enumerate()
@@ -280,7 +299,9 @@ fn update_row(conn: &Connection, table: &str, uid: &str, row: &Row, columns: &[&
         .join(", ");
     let mut values = vec![SqlValue::Text(uid.to_string())];
     for column in columns {
-        values.push(sql_value(row.get(*column).unwrap_or(&serde_json::Value::Null))?);
+        values.push(sql_value(
+            row.get(*column).unwrap_or(&serde_json::Value::Null),
+        )?);
     }
     conn.execute(
         &format!("UPDATE {table} SET {sets} WHERE session_uid = ?1"),
@@ -356,12 +377,18 @@ impl Store {
             return Ok(Claim::Over);
         }
         if let Some(open) = place.as_ref().and_then(|p| p.move_id.as_deref()) {
-            return Ok(if open == move_id { Claim::Claimed } else { Claim::Busy });
+            return Ok(if open == move_id {
+                Claim::Claimed
+            } else {
+                Claim::Busy
+            });
         }
         let here = place.as_ref().is_none_or(|p| p.here);
         match (direction, here) {
             (MoveDirection::Out, false) => {
-                return Ok(Claim::Refused("This session is already in a sandbox.".into()))
+                return Ok(Claim::Refused(
+                    "This session is already in a sandbox.".into(),
+                ))
             }
             (MoveDirection::Home, true) => {
                 return Ok(Claim::Refused("This session is already at home.".into()))
@@ -450,10 +477,17 @@ impl Store {
         let conn = self.read();
         let place = place_in(&conn, uid)?.context("the session is not moving")?;
         ensure!(
-            place.move_id.as_deref() == Some(move_id) && place.direction == Some(MoveDirection::Out),
+            place.move_id.as_deref() == Some(move_id)
+                && place.direction == Some(MoveDirection::Out),
             "{uid} is not moving out under {move_id}"
         );
-        package_in(&conn, uid, place.going_to.unwrap_or_default(), 0, place.frozen_seq)
+        package_in(
+            &conn,
+            uid,
+            place.going_to.unwrap_or_default(),
+            0,
+            place.frozen_seq,
+        )
     }
 
     /// Home: the record of the move out `move_id` names the sandbox: one write, refused when the session's log moved
@@ -463,7 +497,8 @@ impl Store {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let place = place_in(&tx, uid)?.context("the session is not moving")?;
         ensure!(
-            place.move_id.as_deref() == Some(move_id) && place.direction == Some(MoveDirection::Out),
+            place.move_id.as_deref() == Some(move_id)
+                && place.direction == Some(MoveDirection::Out),
             "{uid} is not moving out under {move_id}"
         );
         if !place.here {
@@ -494,7 +529,8 @@ impl Store {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let place = place_in(&tx, uid)?.context("the session is not moving")?;
         ensure!(
-            place.move_id.as_deref() == Some(move_id) && place.direction == Some(MoveDirection::Home),
+            place.move_id.as_deref() == Some(move_id)
+                && place.direction == Some(MoveDirection::Home),
             "{uid} is not coming home under {move_id}"
         );
         if place.here {
@@ -521,7 +557,10 @@ impl Store {
                 update_row(&tx, table, uid, row, RETURNING_HOST_COLUMNS)?;
                 continue;
             }
-            tx.execute(&format!("DELETE FROM {table} WHERE session_uid = ?1"), params![uid])?;
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE session_uid = ?1"),
+                params![uid],
+            )?;
             for row in rows {
                 insert_row(&tx, table, uid, row, &[])?;
             }
@@ -585,14 +624,28 @@ impl Store {
             return Ok(());
         }
         check_events(pkg)?;
-        ensure!(pkg.after_seq == 0, "a sandbox takes a session with all its events");
+        ensure!(
+            pkg.after_seq == 0,
+            "a sandbox takes a session with all its events"
+        );
         if let Some(session) = &pkg.session {
-            let agent = session.get("agent").and_then(|v| v.as_str()).unwrap_or_default();
-            let table = if agent == "codex" { "codex_sessions" } else { "sessions" };
+            let agent = session
+                .get("agent")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let table = if agent == "codex" {
+                "codex_sessions"
+            } else {
+                "sessions"
+            };
             insert_row(&tx, table, uid, session, &[])?;
             for table in CARRIED {
                 for row in pkg.rows.get(*table).map(Vec::as_slice).unwrap_or_default() {
-                    let cleared = if *table == "run_hosts" { HOME_ONLY_HOST_COLUMNS } else { &[] };
+                    let cleared = if *table == "run_hosts" {
+                        HOME_ONLY_HOST_COLUMNS
+                    } else {
+                        &[]
+                    };
                     insert_row(&tx, table, uid, row, cleared)?;
                 }
             }
@@ -650,7 +703,13 @@ impl Store {
             !place.here && place.move_id.as_deref() == Some(move_id),
             "the session is not frozen for {move_id}"
         );
-        package_in(&conn, uid, HOME.to_string(), place.arrived_seq, place.frozen_seq)
+        package_in(
+            &conn,
+            uid,
+            HOME.to_string(),
+            place.arrived_seq,
+            place.frozen_seq,
+        )
     }
 
     /// A sandbox: home's record names home again under `epoch`; this copy refuses every change from now on.
@@ -667,7 +726,13 @@ impl Store {
 }
 
 /// The package of the session `uid`, going to `at`, with its events after `after` up to `through`.
-fn package_in(conn: &Connection, uid: &str, at: String, after: u64, through: u64) -> Result<Package> {
+fn package_in(
+    conn: &Connection,
+    uid: &str,
+    at: String,
+    after: u64,
+    through: u64,
+) -> Result<Package> {
     let session = session_row_in(conn, uid)?.map(|(_, row)| row);
     let mut rows = BTreeMap::new();
     for table in CARRIED {
@@ -692,7 +757,10 @@ fn package_in(conn: &Connection, uid: &str, at: String, after: u64, through: u64
         files: Vec::new(),
     };
     check_events(&pkg)?;
-    ensure!(pkg.last_seq() == through, "the session's log has a gap before {through}");
+    ensure!(
+        pkg.last_seq() == through,
+        "the session's log has a gap before {through}"
+    );
     Ok(pkg)
 }
 
@@ -713,7 +781,6 @@ pub(crate) fn stays_here(alias: &str) -> String {
                         AND (p.here = 0 OR p.move_id IS NOT NULL))"
     )
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -782,8 +849,13 @@ mod tests {
 
     /// Home's side of a move out, to its write: claimed, frozen, packed.
     fn out(home: &Store, uid: &str, move_id: &str) -> super::Package {
-        assert_eq!(home.claim_move(uid, move_id, MoveDirection::Out, "E2B").unwrap(), Claim::Claimed);
-        home.freeze_out(uid, move_id, Some(r#"{"mode":"acceptEdits"}"#)).unwrap();
+        assert_eq!(
+            home.claim_move(uid, move_id, MoveDirection::Out, "E2B")
+                .unwrap(),
+            Claim::Claimed
+        );
+        home.freeze_out(uid, move_id, Some(r#"{"mode":"acceptEdits"}"#))
+            .unwrap();
         home.package_out(uid, move_id).unwrap()
     }
 
@@ -803,33 +875,77 @@ mod tests {
         sandbox.activate("m-out", 1, &pkg).unwrap();
         sandbox.activate("m-out", 1, &pkg).unwrap();
         home.end_move(&uid, "m-out", "moved").unwrap();
-        assert_eq!(log(&sandbox, &uid), log(&home, &uid), "the sandbox holds home's log as it was");
-        assert!(sandbox.claude_relaunch(&uid).unwrap().is_some(), "the sandbox's next message starts its agent");
-        assert!(say(&home, &uid, "late at home").is_err(), "home files nothing into a moved copy");
+        assert_eq!(
+            log(&sandbox, &uid),
+            log(&home, &uid),
+            "the sandbox holds home's log as it was"
+        );
+        assert!(
+            sandbox.claude_relaunch(&uid).unwrap().is_some(),
+            "the sandbox's next message starts its agent"
+        );
+        assert!(
+            say(&home, &uid, "late at home").is_err(),
+            "home files nothing into a moved copy"
+        );
 
         say(&sandbox, &uid, "third").unwrap();
         say(&sandbox, &uid, "fourth").unwrap();
-        assert_eq!(sandbox.max_seq(&uid).unwrap(), 5, "the sandbox numbers on from home's last");
+        assert_eq!(
+            sandbox.max_seq(&uid).unwrap(),
+            5,
+            "the sandbox numbers on from home's last"
+        );
 
-        assert_eq!(home.claim_move(&uid, "m-home", MoveDirection::Home, "").unwrap(), Claim::Claimed);
+        assert_eq!(
+            home.claim_move(&uid, "m-home", MoveDirection::Home, "")
+                .unwrap(),
+            Claim::Claimed
+        );
         assert_eq!(sandbox.freeze_here(&uid, "m-home").unwrap(), 5);
-        assert!(say(&sandbox, &uid, "while freezing").is_err(), "a frozen sandbox files nothing");
+        assert!(
+            say(&sandbox, &uid, "while freezing").is_err(),
+            "a frozen sandbox files nothing"
+        );
         let back = sandbox.package_home(&uid, "m-home").unwrap();
         assert_eq!((back.after_seq, back.last_seq()), (3, 5));
         assert_eq!(home.flip_home("m-home", &back).unwrap(), Flip::Done(2));
-        assert_eq!(home.flip_home("m-home", &back).unwrap(), Flip::Done(2), "a flip again is the same flip");
+        assert_eq!(
+            home.flip_home("m-home", &back).unwrap(),
+            Flip::Done(2),
+            "a flip again is the same flip"
+        );
         sandbox.release(&uid, "m-home", 2).unwrap();
         home.end_move(&uid, "m-home", "home").unwrap();
-        assert!(home.claude_relaunch(&uid).unwrap().is_some(), "home's next message starts its agent");
-        assert!(sandbox.claude_relaunch(&uid).unwrap().is_none(), "a released copy starts nothing");
-        assert_eq!(log(&home, &uid), log(&sandbox, &uid), "home holds the whole log, numbered as written");
+        assert!(
+            home.claude_relaunch(&uid).unwrap().is_some(),
+            "home's next message starts its agent"
+        );
+        assert!(
+            sandbox.claude_relaunch(&uid).unwrap().is_none(),
+            "a released copy starts nothing"
+        );
+        assert_eq!(
+            log(&home, &uid),
+            log(&sandbox, &uid),
+            "home holds the whole log, numbered as written"
+        );
         say(&home, &uid, "home again").unwrap();
         assert_eq!(home.max_seq(&uid).unwrap(), 6);
-        assert!(say(&sandbox, &uid, "late in the sandbox").is_err(), "a released copy files nothing");
+        assert!(
+            say(&sandbox, &uid, "late in the sandbox").is_err(),
+            "a released copy files nothing"
+        );
         let place = home.place(&uid).unwrap().unwrap();
-        assert!(place.here && place.at == HOME && place.epoch == 2 && place.arrived_seq == 5, "{place:?}");
+        assert!(
+            place.here && place.at == HOME && place.epoch == 2 && place.arrived_seq == 5,
+            "{place:?}"
+        );
         assert_eq!(home.session_facts(&uid).unwrap().permission_mode, None);
-        assert_eq!(home.place(&uid).unwrap().unwrap().home_mode.as_deref(), Some(r#"{"mode":"acceptEdits"}"#));
+        assert_eq!(
+            home.place(&uid).unwrap().unwrap().home_mode.as_deref(),
+            Some(r#"{"mode":"acceptEdits"}"#)
+        );
     }
 
     /// **The write is refused when home's log moved past the point it froze at (attack C4).** An event filed at home
@@ -857,20 +973,36 @@ mod tests {
     fn a_moved_copy_files_nothing_and_is_neither_relaunched_deleted_nor_pruned() {
         let home = Store::open_temp("move-sr8");
         let uid = ended_session(&home);
-        assert!(home.claude_relaunch(&uid).unwrap().is_some(), "the premise: an ended run its message relaunches");
+        assert!(
+            home.claude_relaunch(&uid).unwrap().is_some(),
+            "the premise: an ended run its message relaunches"
+        );
         out(&home, &uid, "m-sr8");
-        assert!(home.claude_relaunch(&uid).unwrap().is_none(), "a run a move holds is not relaunched");
+        assert!(
+            home.claude_relaunch(&uid).unwrap().is_none(),
+            "a run a move holds is not relaunched"
+        );
         assert_eq!(home.flip_out(&uid, "m-sr8").unwrap(), Flip::Done(1));
         home.end_move(&uid, "m-sr8", "moved").unwrap();
-        assert!(home.claude_relaunch(&uid).unwrap().is_none(), "a moved copy is not relaunched");
+        assert!(
+            home.claude_relaunch(&uid).unwrap().is_none(),
+            "a moved copy is not relaunched"
+        );
         assert!(!home.relaunchable(&uid).unwrap());
         assert!(say(&home, &uid, "anything").is_err());
         assert!(matches!(
             home.delete_exited_session(&uid).unwrap(),
             DeleteOutcome::NotExited { lifecycle } if lifecycle == "moved"
         ));
-        assert!(home.prune_exited_sessions(&[], true).unwrap().iter().all(|gone| gone.session_uid != uid));
-        assert!(!home.account_in_use("any").unwrap(), "an ended moved copy holds no account");
+        assert!(home
+            .prune_exited_sessions(&[], true)
+            .unwrap()
+            .iter()
+            .all(|gone| gone.session_uid != uid));
+        assert!(
+            !home.account_in_use("any").unwrap(),
+            "an ended moved copy holds no account"
+        );
     }
 
     /// **A move is claimed once (SR5).** A second move of the session is refused while one holds it; the same claim
@@ -879,17 +1011,35 @@ mod tests {
     fn a_move_is_claimed_once() {
         let home = Store::open_temp("move-claim");
         let uid = ended_session(&home);
-        assert_eq!(home.claim_move(&uid, "m-a", MoveDirection::Out, "E2B").unwrap(), Claim::Claimed);
-        assert_eq!(home.claim_move(&uid, "m-b", MoveDirection::Out, "Vercel").unwrap(), Claim::Busy);
-        assert_eq!(home.claim_move(&uid, "m-a", MoveDirection::Out, "E2B").unwrap(), Claim::Claimed);
+        assert_eq!(
+            home.claim_move(&uid, "m-a", MoveDirection::Out, "E2B")
+                .unwrap(),
+            Claim::Claimed
+        );
+        assert_eq!(
+            home.claim_move(&uid, "m-b", MoveDirection::Out, "Vercel")
+                .unwrap(),
+            Claim::Busy
+        );
+        assert_eq!(
+            home.claim_move(&uid, "m-a", MoveDirection::Out, "E2B")
+                .unwrap(),
+            Claim::Claimed
+        );
         assert!(matches!(
-            home.claim_move(&uid, "m-c", MoveDirection::Home, "").unwrap(),
+            home.claim_move(&uid, "m-c", MoveDirection::Home, "")
+                .unwrap(),
             Claim::Busy
         ));
         home.end_move(&uid, "m-a", "cancelled").unwrap();
-        assert_eq!(home.claim_move(&uid, "m-a", MoveDirection::Out, "E2B").unwrap(), Claim::Over);
+        assert_eq!(
+            home.claim_move(&uid, "m-a", MoveDirection::Out, "E2B")
+                .unwrap(),
+            Claim::Over
+        );
         assert!(matches!(
-            home.claim_move(&uid, "m-d", MoveDirection::Home, "").unwrap(),
+            home.claim_move(&uid, "m-d", MoveDirection::Home, "")
+                .unwrap(),
             Claim::Refused(_)
         ));
     }
@@ -914,8 +1064,10 @@ mod tests {
             agent: AgentKind::Claude,
             codex_thread_id: None,
         };
-        home.begin_in_sandbox(&row, "m-s1", "Daytona", Some("{}")).unwrap();
-        home.begin_in_sandbox(&row, "m-s1", "Daytona", Some("{}")).unwrap();
+        home.begin_in_sandbox(&row, "m-s1", "Daytona", Some("{}"))
+            .unwrap();
+        home.begin_in_sandbox(&row, "m-s1", "Daytona", Some("{}"))
+            .unwrap();
         assert!(home.begun_for(&uid, "m-s1").unwrap());
         assert!(home.get_session(&uid).unwrap().is_some() && home.max_seq(&uid).unwrap() == 0);
         home.freeze_out(&uid, "m-s1", None).unwrap();
@@ -935,15 +1087,22 @@ mod tests {
         let mut there = row.clone();
         there.session_id = "cc-1".into();
         there.claude_session_id = Some("claude-s1".into());
-        sandbox.begin_run(&there, "r-sandbox", Some(r#"{"type":"start"}"#), None).unwrap();
+        sandbox
+            .begin_run(&there, "r-sandbox", Some(r#"{"type":"start"}"#), None)
+            .unwrap();
         say(&sandbox, &uid, "begun here").unwrap();
-        home.claim_move(&uid, "m-s1-home", MoveDirection::Home, "").unwrap();
+        home.claim_move(&uid, "m-s1-home", MoveDirection::Home, "")
+            .unwrap();
         sandbox.freeze_here(&uid, "m-s1-home").unwrap();
         let back = sandbox.package_home(&uid, "m-s1-home").unwrap();
         assert_eq!(home.flip_home("m-s1-home", &back).unwrap(), Flip::Done(2));
         let kept = home.get_session(&uid).unwrap().unwrap();
         assert_eq!(kept.session_id, uid, "its name is home's");
-        assert_eq!(kept.claude_session_id.as_deref(), Some("claude-s1"), "its agent's session came home");
+        assert_eq!(
+            kept.claude_session_id.as_deref(),
+            Some("claude-s1"),
+            "its agent's session came home"
+        );
         assert_eq!(log(&home, &uid), log(&sandbox, &uid));
     }
 }

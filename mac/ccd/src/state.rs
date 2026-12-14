@@ -4359,13 +4359,14 @@ impl Daemon {
             {
                 fact.value = id.clone();
             }
-            session.place = places
-                .get(&session.session_uid)
-                .map(|place| protocol::event::SessionPlace {
-                    at: place.at.clone(),
-                    here: place.here,
-                    moving: place.direction,
-                });
+            session.place =
+                places
+                    .get(&session.session_uid)
+                    .map(|place| protocol::event::SessionPlace {
+                        at: place.at.clone(),
+                        here: place.here,
+                        moving: place.direction,
+                    });
             session.model_label = model_labels.remove(&session.session_uid);
             session.account = match accounts.get(&session.session_uid) {
                 Some(Some((id, Some(label)))) => Some(protocol::event::RunAccount {
