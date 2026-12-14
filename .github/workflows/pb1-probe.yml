@@ -56,15 +56,8 @@ jobs:
   # pb1-keychain's Mac app, built by release.yml's own "Build the Mac app" script (read from that branch) with the
   # 0.19.69 release's helpers, and checked by that branch's mac-app-verify.sh. One change to the script: a throwaway
   # Sparkle key replaces CodeConnect's, so no Sparkle secret is read; the .dmg is signed with it.
-  # Two ways the archive can name the profile, tried side by side: export-only (the archive names none; the export's
-  # provisioningProfiles embeds it) and target-setting (only the app target's Release names it, through a setting the
-  # command line fills). Each edits the checked-out branch before building.
   release-build:
     runs-on: xcode-27
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [export-only, target-setting]
     steps:
       - uses: actions/checkout@v4
 
@@ -115,20 +108,7 @@ jobs:
           "$openssl" genpkey -algorithm ed25519 -out "$RUNNER_TEMP/sparkle.pem"
           key="$("$openssl" pkey -in "$RUNNER_TEMP/sparkle.pem" -pubout -outform DER | tail -c 32 | base64)"
           sed -i '' "s|CODECONNECT_HELPERS=\"\$GITHUB_WORKSPACE/\$DIR\"|& SPARKLE_PUBLIC_KEY=\"$key\"|" build.sh
-          if [ "${{ matrix.variant }}" = export-only ]; then
-            sed -i '' '/PROVISIONING_PROFILE_SPECIFIER="\$uuid" \\$/d' build.sh
-          else
-            sed -i '' 's|PROVISIONING_PROFILE_SPECIFIER="\$uuid"|CODECONNECT_MAC_PROFILE="$uuid"|' build.sh
-            python3 - src/macos/CodeConnect.xcodeproj/project.pbxproj <<'PY'
-          import sys
-          p = sys.argv[1]; s = open(p).read()
-          line = "\t\t\t\tCODE_SIGN_ENTITLEMENTS = CodeConnect/CodeConnect.entitlements;\n"
-          assert s.count(line) == 1
-          open(p, "w").write(s.replace(line, line + '\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "$(CODECONNECT_MAC_PROFILE)";\n'))
-          PY
-            git -C src diff
-          fi
-          echo "--- the script run (${{ matrix.variant }}), release.yml's with the throwaway key"
+          echo "--- the script run, release.yml's with the throwaway key"
           cat build.sh
           (cd src && VERSION=0.19.69 DIR=helpers bash -e ../build.sh)
 
