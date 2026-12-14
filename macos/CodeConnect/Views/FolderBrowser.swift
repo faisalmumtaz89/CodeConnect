@@ -1,11 +1,11 @@
 import CodeConnectKit
 import SwiftUI
 
-/// Any folder on a computer that is not this Mac, found as in a terminal, in the start form's folder menu: the
-/// folder's path, ".." and the folders in it. A click chooses a row, a double-click or Return goes into it, ← or ⌫ goes
-/// up; Use This Folder starts in the folder shown, Recent Folders goes back to the recent ones. New Folder names one
-/// in the app's own card and goes into it. Show hidden folders sits beside the path it changes, so the bar's three
-/// buttons keep their whole words in the menu's width. What it says is the Kit's, as on the iPhone's browse step.
+/// Any folder on a computer that is not this Mac, found as in a terminal, in the start form's folder menu: the folder's
+/// path, ".." and the folders in it. A click chooses a row, a double-click, Return or its Open action goes into it, ←
+/// or ⌫ goes up; Use This Folder starts in the folder shown, Recent Folders goes back to the recent ones. New Folder
+/// names one in the app's own card and goes into it. Show hidden folders sits beside the path it changes, so the bar's
+/// three buttons keep their whole words in the menu's width. What it says is the Kit's, as on the iPhone's browse step.
 struct FolderBrowser: View {
     let context: StartContext
     let use: (String) -> Void
@@ -210,6 +210,8 @@ struct FolderBrowser: View {
         .focusable(false)
         .accessibilityIdentifier(rowID)
         .accessibilityAddTraits(selected == target ? .isSelected : [])
+        // Goes in as a double-click does (up, from ".."), for accessibility, whose press only puts the keys there.
+        .accessibilityAction(named: "Open") { go(target) }
         .padding(.top, MenuMetrics.rowGap)
         .id(target)
     }
