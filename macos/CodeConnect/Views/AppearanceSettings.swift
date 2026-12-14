@@ -1209,8 +1209,8 @@ struct ThemeTile: View {
         .pointerStyle(chosen || !compatible ? .default : .link)
         .disabled(!compatible)
         .help(compatible ? "" : "A \(theme.primaryPolarity.label.lowercased())-only theme: switch to the \(theme.primaryPolarity.label) slot to use it.")
-        .accessibilityLabel([theme.name, polarityDescription, active ? "Active" : nil].compactMap { $0 }.joined(separator: ", "))
-        .accessibilityValue(theme.isBuiltIn ? "" : "Custom")
+        .accessibilityLabel("\(theme.name), \(polarityDescription)")
+        .accessibilityValue([theme.isBuiltIn ? nil : "Custom", active ? "Active" : nil].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(chosen ? .isSelected : [])
         .accessibilityIdentifier(tileID)
         .accessibilityActions {
