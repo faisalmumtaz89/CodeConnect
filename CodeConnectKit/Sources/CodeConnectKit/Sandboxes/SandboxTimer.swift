@@ -122,8 +122,8 @@ final class SandboxLink {
             resumed = true
         }
         let active = try await client.wake(record.id)
-        try await client.connect(active, record: record) { box in
-            _ = try await self.client.command("pgrep -x ccd", in: box)
+        try await client.connect(active, record: record) { @Sendable [client] box in
+            _ = try await client.command("pgrep -x ccd", in: box)
         }
         box = active
         return active.address.replacingSchemeWithWSS

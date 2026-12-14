@@ -38,7 +38,8 @@ public struct SandboxMove: Sendable {
             self.remove = remove
         }
 
-        public static let synced = Records(save: SandboxRecords.save, remove: SandboxRecords.remove)
+        public static let synced = Records(save: { try SandboxRecords.save($0) },
+                                           remove: { try SandboxRecords.remove($0) })
     }
 
     let provider: SandboxProvider
