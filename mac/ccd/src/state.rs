@@ -2255,7 +2255,8 @@ impl Daemon {
     /// restarted ccd is old news, as a Codex resume's is. So the same gate, the same
     /// ticket, the same dispatch — and, like every doorbell, it rings only if a decision
     /// the phone can answer is open when it goes, and is then about that decision
-    /// (`dispatch_push`). What differs is only where the fact came from.
+    /// (`dispatch_push`); in a sandbox, where no computer is in front of the person, a turn
+    /// that ends with nothing open rings as done. What differs is only where the fact came from.
     ///
     /// # Live-only, and how that is guaranteed rather than checked
     ///
