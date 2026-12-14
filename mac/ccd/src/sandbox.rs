@@ -200,6 +200,7 @@ mod tests {
             "the sandbox writes once home names it: {refused}"
         );
         let begun = crate::store_move::Package {
+            registrations: Vec::new(),
             session_uid: uid.clone(),
             at: "E2B".into(),
             session: None,
@@ -288,5 +289,376 @@ mod tests {
             matches!(started, Ok(None)),
             "a start in a sandbox: {started:?}"
         );
+    }
+}
+
+use protocol::ws::{ClientMessage, ServerMessage};
+use std::time::{Duration, Instant};
+
+pub(crate) fn meaningful(message: &ClientMessage) -> bool {
+    use ClientMessage::*;
+    !matches!(
+        message,
+        Hello { .. }
+            | Ping
+            | Sessions
+            | Subscribe { .. }
+            | Unsubscribe { .. }
+            | History { .. }
+            | RegisterPush { .. }
+            | GetMachineStats
+            | ListProjects
+            | ListAccounts { .. }
+            | GetRunGit { .. }
+            | GetProjectGit { .. }
+            | GetGithubAccount { .. }
+            | TerminalCredit { .. }
+            | TerminalResize { .. }
+            | TerminalDetach { .. }
+            | GetMove { .. }
+            | SandboxTimer(protocol::ws::SandboxTimer {
+                starts_turn: false,
+                ..
+            })
+    )
+}
+
+#[derive(Default)]
+pub(crate) struct Timer {
+    last: Option<Instant>,
+    waiting: Option<Instant>,
+    login: Option<Instant>,
+    sign_ins: usize,
+    job: Option<(i32, Instant)>,
+    month: String,
+    previous: u64,
+    start: Option<Instant>,
+    allowance: Duration,
+    cpus: u32,
+    deadline: i64,
+    warning: String,
+    capped: bool,
+}
+
+impl Timer {
+    pub(crate) fn capped(&self) -> bool {
+        self.capped
+    }
+
+    pub(crate) fn touch(&mut self) {
+        self.last = Some(Instant::now());
+    }
+
+    pub(crate) fn signing_in(&mut self, started: bool) {
+        if started {
+            self.login.get_or_insert_with(Instant::now);
+            self.sign_ins += 1;
+        } else {
+            self.sign_ins -= 1;
+            if self.sign_ins == 0 {
+                self.login = None;
+            }
+        }
+    }
+
+    fn quiet(&mut self, now: Instant, working: bool, waiting: bool, job: Option<i32>) -> bool {
+        const HOUR: Duration = Duration::from_secs(3600);
+        if (working && !waiting) || (self.job.is_some() && job.is_none()) {
+            self.last = Some(now);
+        }
+        if waiting {
+            self.waiting.get_or_insert(now);
+        } else {
+            self.waiting = None;
+        }
+        if self.job.map(|(id, _)| id) != job {
+            self.job = job.map(|id| (id, now));
+        }
+        if [self.waiting, self.login, self.job.map(|(_, since)| since)]
+            .into_iter()
+            .flatten()
+            .any(|since| now.duration_since(since) < HOUR)
+        {
+            return false;
+        }
+        now.duration_since(*self.last.get_or_insert(now)) >= Duration::from_secs(300)
+    }
+
+    /// The synced total may predate work done with every device asleep. Deduct only that difference.
+    fn begin(
+        &mut self,
+        store: &crate::store::Store,
+        month: &str,
+        now: Instant,
+        cpus: u32,
+        seconds: u64,
+        observed: u64,
+    ) -> Result<()> {
+        self.previous = store.read().query_row(
+            "SELECT coalesce(max(vcpu_ms),0) FROM sandbox_usage WHERE month=?1",
+            [month],
+            |row| row.get(0),
+        )?;
+        self.month = month.to_string();
+        self.start = Some(now);
+        self.cpus = cpus;
+        self.last = Some(now);
+        let unseen = self
+            .previous
+            .saturating_sub(observed)
+            .div_ceil(u64::from(cpus));
+        self.allowance = Duration::from_secs(seconds).saturating_sub(Duration::from_millis(unseen));
+        self.capped = self.allowance.is_zero();
+        Ok(())
+    }
+
+    fn total(&self, now: Instant) -> u64 {
+        self.previous.saturating_add(self.usage(now))
+    }
+
+    fn save(&self, store: &crate::store::Store, now: Instant) -> Result<()> {
+        if self.start.is_some() {
+            store.write().execute(
+                "INSERT INTO sandbox_usage(month, vcpu_ms) VALUES(?1, ?2)
+                ON CONFLICT(month) DO UPDATE SET vcpu_ms=max(vcpu_ms,excluded.vcpu_ms)",
+                rusqlite::params![self.month, self.total(now)],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Stop counting at release. A restarted daemon still has the last saved reading.
+    pub(crate) fn finish(
+        &mut self,
+        store: &crate::store::Store,
+    ) -> Result<protocol::ws::SandboxUsage> {
+        use rusqlite::OptionalExtension;
+        self.save(store, Instant::now())?;
+        self.start = None;
+        let (month, vcpu_ms) = store
+            .read()
+            .query_row(
+                "SELECT month, vcpu_ms FROM sandbox_usage ORDER BY month DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or_else(|| (protocol::time::now_rfc3339()[..7].to_string(), 0));
+        self.previous = vcpu_ms;
+        Ok(protocol::ws::SandboxUsage { month, vcpu_ms })
+    }
+
+    fn usage(&self, now: Instant) -> u64 {
+        self.start.map_or(0, |start| {
+            (now.duration_since(start).min(self.allowance).as_millis() as u64)
+                .saturating_mul(self.cpus.into())
+        })
+    }
+}
+
+pub(crate) async fn refresh(daemon: &Daemon, update: protocol::ws::SandboxTimer) -> ServerMessage {
+    let protocol::ws::SandboxTimer {
+        deadline_ms: deadline,
+        allowance_seconds: seconds,
+        cpus,
+        warning,
+        resumed,
+        observed_ms,
+        ..
+    } = update;
+    let uid = &daemon.sandbox.get().unwrap().session_uid;
+    let working = match daemon.db.get_session(uid.clone()).await {
+        Ok(Some(row)) => daemon.may_be_working(&row).await,
+        Ok(None) => false,
+        Err(_) => true,
+    };
+    let waiting = daemon.has_pending_card(uid).await;
+    let job = daemon.terminals.foreground_job(uid);
+    let moving = daemon.move_gate(uid).await.try_lock().is_err();
+    let mut timer = daemon.timer.lock().unwrap();
+    let now = Instant::now();
+    if let Some(seconds) = seconds {
+        let month = protocol::time::now_rfc3339();
+        if timer.start.is_none()
+            || timer.month != month[..7]
+            || resumed
+            || timer.deadline <= protocol::time::now_unix_ms()
+        {
+            if let Err(err) =
+                timer.begin(&daemon.store, &month[..7], now, cpus, seconds, observed_ms)
+            {
+                crate::log_error!("could not read sandbox use: {err:#}");
+                timer.capped = true;
+            }
+        }
+    }
+    if timer.deadline != deadline {
+        timer.deadline = deadline;
+        timer.warning = warning;
+    }
+    if let Err(err) = timer.save(&daemon.store, now) {
+        crate::log_error!("could not record sandbox use: {err:#}");
+    }
+    ServerMessage::SandboxTime {
+        month: timer.month.clone(),
+        quiet: !moving && timer.quiet(now, working, waiting, job),
+        capped: timer.capped,
+        vcpu_ms: timer.total(now),
+    }
+}
+
+/// The cap must still fire when the last socket has gone away.
+pub(crate) async fn watch(daemon: Arc<Daemon>) {
+    let uid = &daemon.sandbox.get().unwrap().session_uid;
+    let mut saved = Instant::now();
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let (stop, notice) = {
+            let mut timer = daemon.timer.lock().unwrap();
+            let now = Instant::now();
+            let notice = if !timer.warning.is_empty()
+                && timer.deadline.saturating_sub(protocol::time::now_unix_ms()) <= 60_000
+            {
+                let message = std::mem::take(&mut timer.warning);
+                crate::log_info!("{uid}: {message}");
+                Some(("sandbox_deadline", message))
+            } else {
+                None
+            };
+            if !timer.capped && saved.elapsed() >= Duration::from_secs(60) {
+                if let Err(err) = timer.save(&daemon.store, now) {
+                    crate::log_error!("could not record sandbox use: {err:#}");
+                }
+                saved = now;
+            }
+            if !timer.capped
+                && timer
+                    .start
+                    .is_some_and(|start| now.duration_since(start) >= timer.allowance)
+            {
+                timer.capped = true;
+                if let Err(err) = timer.save(&daemon.store, now) {
+                    crate::log_error!("could not record sandbox use: {err:#}");
+                }
+                crate::log_info!(
+                    "{uid}: monthly cap reached at {:.6} vCPU-hours",
+                    timer.usage(now) as f64 / 3_600_000.0
+                );
+                (
+                    true,
+                    Some(("sandbox_cap", "The monthly cap has been reached.".into())),
+                )
+            } else {
+                (false, notice)
+            }
+        };
+        if stop {
+            daemon.stop_run(uid).await;
+        }
+        if let Some((kind, message)) = notice {
+            use protocol::event::{EventKind, PendingEvent, SessionKey, Source};
+            if let Ok(Some(row)) = daemon.db.get_session(uid.clone()).await {
+                if crate::moves::refusal(&daemon, uid).is_none() {
+                    let event = PendingEvent::new(
+                        &SessionKey::new(uid, &row.session_id),
+                        EventKind::Notification,
+                        serde_json::json!({"notification_type":kind,"message":message}),
+                        Source::Daemon,
+                    );
+                    if let Err(err) = daemon.ingest(event).await {
+                        crate::log_error!("could not record the sandbox notice: {err:#}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+    use protocol::ws::ClientMessage;
+
+    #[test]
+    fn a_finished_command_starts_five_minutes_of_activity() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut timer = Timer {
+            last: Some(t),
+            ..Default::default()
+        };
+        assert!(!timer.quiet(t, false, false, Some(42)));
+        assert!(!timer.quiet(at(1200), false, false, Some(42)));
+        assert!(!timer.quiet(at(1230), false, false, None));
+        assert!(!timer.quiet(at(1529), false, false, None));
+        assert!(timer.quiet(at(1530), false, false, None));
+    }
+
+    #[test]
+    fn activity_windows_do_not_extend_each_other() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut timer = Timer {
+            last: Some(t),
+            ..Default::default()
+        };
+        assert!(!timer.quiet(at(299), false, false, None));
+        assert!(timer.quiet(at(300), false, false, None));
+        assert!(!timer.quiet(at(300), false, false, Some(42)));
+        assert!(!timer.quiet(at(3899), false, false, Some(42)));
+        assert!(timer.quiet(at(3900), false, false, Some(42)));
+        assert!(!timer.quiet(at(3901), false, false, Some(43)));
+        assert!(!timer.quiet(at(3902), true, true, None));
+        assert!(timer.quiet(at(7502), true, true, None));
+        timer.signing_in(true);
+        timer.login = Some(at(7503));
+        assert!(!timer.quiet(at(7503), false, false, None));
+        assert!(timer.quiet(at(11103), false, false, None));
+        timer.signing_in(false);
+        assert!(!timer.quiet(at(11104), true, false, None));
+        assert!(!timer.quiet(at(11403), false, false, None));
+        assert!(timer.quiet(at(11404), false, false, None));
+    }
+
+    #[test]
+    fn two_cpus_consume_five_hundredths_in_ninety_seconds() {
+        let t = Instant::now();
+        let timer = Timer {
+            start: Some(t),
+            cpus: 2,
+            allowance: Duration::from_secs(90),
+            ..Default::default()
+        };
+        assert_eq!(timer.usage(t + Duration::from_secs(89)), 178_000);
+        assert_eq!(timer.usage(t + Duration::from_secs(90)), 180_000);
+        assert_eq!(timer.usage(t + Duration::from_secs(95)), 180_000);
+    }
+
+    #[test]
+    fn a_wake_keeps_the_months_usage_across_daemon_restarts() {
+        let store = crate::store::Store::open_temp("sandbox-month");
+        let mut timer = Timer::default();
+        let now = Instant::now();
+        timer.begin(&store, "2026-12", now, 2, 90, 0).unwrap();
+        timer.save(&store, now + Duration::from_secs(30)).unwrap();
+        let mut wake = Timer::default();
+        wake.begin(&store, "2026-12", now, 2, 90, 0).unwrap();
+        assert_eq!(wake.allowance, Duration::from_secs(60));
+        assert_eq!(wake.total(now), 60000);
+        wake.begin(&store, "2026-12", now, 2, 60, 60000).unwrap();
+        assert_eq!(wake.allowance, Duration::from_secs(60));
+        wake.begin(&store, "2027-01", now, 2, 90, 0).unwrap();
+        assert_eq!(wake.total(now), 0);
+    }
+
+    #[test]
+    fn background_traffic_cannot_keep_a_sandbox_running() {
+        for request in [
+            ClientMessage::Ping,
+            ClientMessage::Sessions,
+            ClientMessage::GetMachineStats,
+        ] {
+            assert!(!meaningful(&request));
+        }
     }
 }

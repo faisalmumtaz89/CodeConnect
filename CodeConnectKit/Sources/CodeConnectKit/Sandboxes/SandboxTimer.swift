@@ -1,0 +1,153 @@
+import Foundation
+
+/// This month's provider cap and use, in vCPU-hours.
+public struct SandboxBudget: Sendable {
+    public let cap: Double
+    public let used: Double
+
+    private var readings: [String: UInt64] = [:]
+
+    /// Each reading is cumulative for one sandbox, so a redial never counts an interval twice.
+    public static func current(for provider: SandboxProvider, at date: Date = .now) -> Self {
+        let month = String(date.ISO8601Format().prefix(7))
+        let readings = usage(provider, month)
+        var cap = 500.0
+        if case .value(let data) = SyncedKeychain.entry("cap." + provider.rawValue),
+           let saved = try? JSONDecoder().decode(Double.self, from: data) { cap = saved }
+        var budget = Self(cap: cap, used: readings.values.reduce(0.0) { $0 + Double($1) } / 3_600_000)
+        budget.readings = readings
+        return budget
+    }
+
+    public static func setCap(_ cap: Double, for provider: SandboxProvider) throws {
+        try SyncedKeychain.set(JSONEncoder().encode(cap), for: "cap." + provider.rawValue)
+    }
+
+    private static func usage(_ provider: SandboxProvider, _ month: String) -> [String: UInt64] {
+        guard case .value(let data) = SyncedKeychain.entry("usage.\(provider.rawValue).\(month)") else { return [:] }
+        return (try? JSONDecoder().decode([String: UInt64].self, from: data)) ?? [:]
+    }
+
+    static func record(month: String, vcpuMS: UInt64, for box: SandboxRecord) throws {
+        var readings = usage(box.provider, month)
+        guard readings[box.id, default: 0] < vcpuMS else { return }
+        readings[box.id] = vcpuMS
+        try SyncedKeychain.set(JSONEncoder().encode(readings), for: "usage.\(box.provider.rawValue).\(month)")
+    }
+
+    func observed(_ id: String) -> UInt64 { readings[id, default: 0] }
+
+    public init(cap: Double = 500, used: Double) {
+        self.cap = cap
+        self.used = used
+    }
+
+    func seconds(cpus: Int) -> Int {
+        let left = (cap - used) * 3600 / Double(cpus)
+        guard cpus > 0, left.isFinite, left > 0, left < Double(Int.max) else { return 0 }
+        return Int(left)
+    }
+}
+
+extension SandboxProvider {
+    func paused(_ state: String) -> Bool {
+        switch self {
+        case .e2b: return state == "paused"
+        case .daytona: return ["stopped", "stopping", "archived", "archiving"].contains(state)
+        case .vercel: return ["stopped", "stopping", "snapshotting", "paused"].contains(state)
+        }
+    }
+}
+
+struct SandboxTime: Decodable {
+    let type: String
+    let month: String
+    let quiet: Bool
+    let capped: Bool
+    let vcpu_ms: UInt64
+}
+
+public struct SandboxTimer: Encodable, Sendable {
+    let type = "sandbox_timer"
+    let starts_turn: Bool
+    let resumed: Bool
+    let observed_ms: UInt64
+    let deadline_ms: Int64
+    let allowance_seconds: Int?
+    let cpus: Int
+    let warning: String
+
+    init(record: SandboxRecord, box: ActiveSandbox, deadline: Date, budget: SandboxBudget?, startsTurn: Bool = false, resumed: Bool = false) {
+        self.resumed = resumed
+        observed_ms = budget?.observed(record.id) ?? 0
+        starts_turn = startsTurn
+        deadline_ms = Int64(deadline.timeIntervalSince1970 * 1000)
+        cpus = record.size.cpus
+        allowance_seconds = budget?.seconds(cpus: cpus)
+        switch record.provider {
+        case .e2b where box.timerSeconds == 3600: warning = "Paused at E2B's 1-hour limit · open to continue"
+        case .vercel where box.timerSeconds == 2700: warning = "Paused at Vercel's 45-minute limit · open to continue"
+        default: warning = "Sandbox paused · open to continue"
+        }
+    }
+}
+
+@MainActor
+final class SandboxLink {
+    let client: any SandboxClient
+    let record: SandboxRecord
+    let budget: () -> SandboxBudget
+    var box: ActiveSandbox?
+    var token: String
+    var pausing = false
+    private var resumed = false
+    private var currentDeadline: Date?
+    private var month = ""
+
+    init(client: any SandboxClient, record: SandboxRecord, budget: @escaping () -> SandboxBudget) {
+        self.client = client
+        self.record = record
+        self.budget = budget
+        token = record.secret
+    }
+
+    func open(wake: Bool) async throws -> URL? {
+        guard record.project == client.project else { throw SandboxError.invalidResponse }
+        guard budget().seconds(cpus: record.size.cpus) > 0 else { return nil }
+        guard let listed = try await client.list().first(where: { $0.id == record.id }) else {
+            throw SandboxError.invalidResponse
+        }
+        if record.provider.paused(listed.state) {
+            guard wake else { return nil }
+            resumed = true
+        }
+        let active = try await client.wake(record.id)
+        try await client.connect(active, record: record) { @Sendable [client] box in
+            _ = try await client.command("pgrep -x ccd", in: box)
+        }
+        box = active
+        return active.address.replacingSchemeWithWSS
+    }
+
+    func refresh(_ socket: URLSessionWebSocketTask, starting: Bool, startsTurn: Bool = false,
+                 renew: Bool = true) async throws {
+        guard let box, !pausing else { return }
+        if renew { currentDeadline = try await client.deadline(box) }
+        guard let deadline = currentDeadline else { return }
+        let period = String(Date.now.ISO8601Format().prefix(7))
+        let allowance = starting || month != period ? budget() : nil
+        let timer = SandboxTimer(record: record, box: box, deadline: deadline, budget: allowance,
+                                 startsTurn: startsTurn, resumed: resumed)
+        try await socket.send(.string(String(decoding: JSONEncoder().encode(timer), as: UTF8.self)))
+        resumed = false
+        month = period
+    }
+}
+
+private extension URL {
+    var replacingSchemeWithWSS: URL? {
+        var parts = URLComponents(url: self, resolvingAgainstBaseURL: false)
+        parts?.scheme = "wss"
+        return parts?.url
+    }
+}

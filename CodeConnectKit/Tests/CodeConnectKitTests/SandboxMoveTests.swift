@@ -103,12 +103,24 @@ final class SandboxMoveTests: XCTestCase {
         XCTAssertEqual(steps, ["home claim_move"])
     }
 
+    func testMoveHomeKeepsSandboxUntilUsageIsKnown() async throws {
+        let log = Log()
+        let back = MoveState(moveID: "m", stage: .home)
+        do {
+            try await move(log, ["claim_move": claimed, "run_move": back]).home(record, moveID: "m")
+            XCTFail("The final reading is missing")
+        } catch SandboxError.invalidResponse {}
+        XCTAssertFalse(log.steps.contains("delete sbx-1"))
+    }
+
     /// **A sandbox is deleted only once home has written (gate G3).** Home's `home` deletes it; a lost answer is asked
     /// of home, and a move that stopped short keeps it. A move home that failed keeps the sandbox, where the session
     /// still is; a move out that failed deletes the one it made, the session home. Must-fail: deleting on a lost answer
     /// without asking home loses a session the sandbox still writes.
     func testASandboxIsDeletedOnlyOnceHomeHasWritten() async throws {
-        let back = MoveState(moveID: "m", stage: .home)
+        let back = try JSONDecoder().decode(MoveState.self, from: Data(#"""
+            {"type":"move_state","move_id":"m","stage":"home","usage":{"month":"2026-12","vcpu_ms":0}}
+            """#.utf8))
         let log = Log()
         try await move(log, ["claim_move": claimed, "run_move": back]).home(record, moveID: "m")
         var steps = log.steps

@@ -138,7 +138,19 @@ pub(crate) async fn handle(
             address,
             headers,
             secret,
-        } => run(daemon, move_id, address, headers, secret, replies).await,
+            timer,
+        } => {
+            run(
+                daemon,
+                move_id,
+                address,
+                headers,
+                secret,
+                timer.as_ref(),
+                replies,
+            )
+            .await
+        }
         ClientMessage::GetMove { move_id } => get(daemon, move_id).await,
         ClientMessage::CancelMove { move_id } => cancel(daemon, move_id).await,
         ClientMessage::StageMove {
@@ -297,6 +309,7 @@ async fn run(
     address: &str,
     headers: &BTreeMap<String, String>,
     secret: &str,
+    timer: Option<&protocol::ws::SandboxTimer>,
     replies: &UnboundedSender<ServerMessage>,
 ) -> ServerMessage {
     if daemon.sandbox.get().is_some() {
@@ -316,6 +329,8 @@ async fn run(
         headers: headers.clone(),
         secret: secret.to_string(),
         token: Mutex::new(None),
+        session_uid: uid.clone(),
+        timer: timer.cloned(),
     });
     daemon
         .moves
@@ -356,7 +371,11 @@ async fn run(
             let said = match outcome {
                 Ok(stage) => {
                     daemon.moves.targets.lock().await.remove(&move_id);
-                    state(&move_id, stage, Some(&uid))
+                    if stage == MoveStage::Home {
+                        get(&daemon, &move_id).await
+                    } else {
+                        state(&move_id, stage, Some(&uid))
+                    }
                 }
                 Err(Stop::Failed(why)) => {
                     daemon.moves.targets.lock().await.remove(&move_id);
@@ -693,7 +712,7 @@ where
         }
     }
     let epoch = current(daemon, uid, move_id)?.epoch;
-    match link
+    let usage = match link
         .ask(
             move_id,
             &ClientMessage::ReleaseMove {
@@ -706,15 +725,20 @@ where
     {
         ServerMessage::MoveState {
             stage: MoveStage::Released,
+            usage,
             ..
-        } => {}
+        } => usage,
         other => {
             return Err(Stop::Again(format!(
                 "the sandbox did not give the session up: {other:?}"
             )))
         }
-    }
-    end(daemon, uid, move_id, "home").await;
+    };
+    let (u, m) = (uid.to_string(), move_id.to_string());
+    daemon
+        .db
+        .run(move |store| store.end_move_with_usage(&u, &m, "home", usage.as_ref()))
+        .await?;
     crate::log_info!("{uid}: its move {move_id}: the sandbox gave it up");
     Ok(MoveStage::Home)
 }
@@ -784,8 +808,9 @@ async fn stage_package(
     move_id: &str,
     place: &Place,
 ) -> Result<(), Stop> {
-    let pkg = if daemon.store.begun_for(uid, move_id)? {
+    let mut pkg = if daemon.store.begun_for(uid, move_id)? {
         Package {
+            registrations: Vec::new(),
             session_uid: uid.to_string(),
             at: place.going_to.clone().unwrap_or_default(),
             session: None,
@@ -802,6 +827,13 @@ async fn stage_package(
             .context("the session is gone")?;
         package_out(daemon, uid, move_id, &row).await?
     };
+    pkg = daemon
+        .db
+        .run(move |store| {
+            pkg.carry_push(store)?;
+            Ok(pkg)
+        })
+        .await?;
     let bytes = serde_json::to_vec(&pkg).context("the package")?;
     let digest = protocol::hash::sha256_hex(&bytes);
     let there = link
@@ -1055,7 +1087,19 @@ async fn get(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage {
                 Some("cancelled") => MoveStage::Cancelled,
                 _ => MoveStage::Failed,
             };
-            state(move_id, stage, Some(&uid))
+            let mut message = state(move_id, stage, Some(&uid));
+            if let ServerMessage::MoveState {
+                stage: MoveStage::Home,
+                usage,
+                ..
+            } = &mut message
+            {
+                *usage = place
+                    .last_usage
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str(s).ok());
+            }
+            message
         }
         _ => state(move_id, MoveStage::Unknown, None),
     }
@@ -1346,8 +1390,14 @@ async fn sandbox_stage(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage {
                 _ => MoveStage::Active,
             };
             let mut message = state(move_id, stage, Some(&uid));
-            if let ServerMessage::MoveState { epoch, .. } = &mut message {
+            if let ServerMessage::MoveState { epoch, usage, .. } = &mut message {
                 *epoch = Some(place.epoch);
+                if stage == MoveStage::Released {
+                    match daemon.timer.lock().unwrap().finish(&daemon.store) {
+                        Ok(total) => *usage = Some(total),
+                        Err(err) => return refused(move_id, &format!("{err:#}")),
+                    }
+                }
             }
             message
         }

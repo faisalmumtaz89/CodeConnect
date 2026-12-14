@@ -164,6 +164,7 @@ pub struct Daemon {
     /// The sandbox this daemon runs in and the one session it serves ([`crate::sandbox`]), told by `main`; unset on
     /// a computer.
     pub(crate) sandbox: std::sync::OnceLock<crate::sandbox::Sandbox>,
+    pub(crate) timer: std::sync::Mutex<crate::sandbox::Timer>,
     /// What a message relaunches an engine Codex run with ([`crate::codex_host::relaunch`]),
     /// told by `main`: the state folder whose `runs/` holds the runs ccd starts (the one
     /// [`protocol::root_dir`] names), and the `codeconnect` a run's thread config names for its
@@ -665,12 +666,12 @@ impl Daemon {
         let db = Db::new(Arc::clone(&store));
         Arc::new(Daemon {
             config,
+            push_gate: Arc::clone(&store.push_gate),
             store,
             db,
             events_tx,
             revocations_tx,
             push,
-            push_gate: Arc::new(crate::push_gate::PushGate::new()),
             ring_order: tokio::sync::Mutex::new(()),
             endpoint,
             bind_ip: std::sync::OnceLock::new(),
@@ -679,6 +680,7 @@ impl Daemon {
             exe_identity: std::sync::OnceLock::new(),
             self_update: std::sync::OnceLock::new(),
             listener_refusal: std::sync::OnceLock::new(),
+            timer: Default::default(),
             sandbox: std::sync::OnceLock::new(),
             relaunch_from: std::sync::OnceLock::new(),
             started_at: protocol::time::now_rfc3339(),
@@ -1144,7 +1146,7 @@ impl Daemon {
     /// its link says (a resumed turn's items are not filed, so the log cannot) and a Claude
     /// run's as its log says; any other live run, and a Codex run not yet linked, cannot be
     /// told and may be.
-    async fn may_be_working(&self, row: &crate::store::SessionRow) -> bool {
+    pub(crate) async fn may_be_working(&self, row: &crate::store::SessionRow) -> bool {
         let (card, link) = {
             let inner = self.inner.lock().await;
             let card = inner.pending.keys().any(|(uid, _)| *uid == row.session_uid);
@@ -1347,6 +1349,10 @@ impl Daemon {
     async fn published(&self, session_uid: &str, events: &[Event]) {
         if events.is_empty() {
             return;
+        }
+        if self.sandbox.get().is_some() && events.iter().any(|e| e.kind == EventKind::TurnComplete)
+        {
+            self.timer.lock().unwrap().touch();
         }
         self.title_from_first_message(session_uid, events).await;
         let mut inner = self.inner.lock().await;
@@ -1729,22 +1735,25 @@ impl Daemon {
                     }
                     Waiting::of(&held)
                 };
-                // **The one rule.** Nothing the phone can answer is open, so a tap
-                // would open onto nothing: whatever admitted this push, it does not
-                // ring.
-                if waiting.decisions == 0 {
-                    crate::log_debug!(
-                        "push for {} dropped: nothing the phone can answer is open",
-                        session_uid
-                    );
+                // A sandbox can finish a turn with no card to answer. An open
+                // decision still takes precedence on the phone.
+                let described = if waiting.decisions > 0 {
+                    PushHint::for_decisions(
+                        session_uid,
+                        waiting.decisions,
+                        waiting.label,
+                        waiting.question,
+                    )
+                } else if daemon.sandbox.get().is_some() && needs_card.is_none() && heed_progress {
+                    PushHint {
+                        session_uid,
+                        kind: crate::apns::PushKind::Completed,
+                        decisions: 0,
+                        project_label: String::new(),
+                    }
+                } else {
                     return;
-                }
-                let described = PushHint::for_decisions(
-                    session_uid,
-                    waiting.decisions,
-                    waiting.label,
-                    waiting.question,
-                );
+                };
                 // **The exclusion list is one thing: who already knows.** It carries
                 // the devices whose live socket wrote this event to them during the
                 // grace, and nothing else — a doorbell must not ring a phone that is
@@ -2252,7 +2261,8 @@ impl Daemon {
     /// restarted ccd is old news, as a Codex resume's is. So the same gate, the same
     /// ticket, the same dispatch — and, like every doorbell, it rings only if a decision
     /// the phone can answer is open when it goes, and is then about that decision
-    /// (`dispatch_push`). What differs is only where the fact came from.
+    /// (`dispatch_push`); in a sandbox, where no computer is in front of the person, a turn
+    /// that ends with nothing open rings as done. What differs is only where the fact came from.
     ///
     /// # Live-only, and how that is guaranteed rather than checked
     ///
@@ -11484,7 +11494,7 @@ mod tests {
         let address = format!("http://{}", listener.local_addr()?);
         let server = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
-                crate::transfer::serve(socket, Arc::new("test".into()))
+                crate::transfer::serve(socket, Arc::new("test".into()), None)
                     .await
                     .unwrap();
             }
@@ -17046,6 +17056,27 @@ mod tests {
             .await
             .expect("the append succeeds")
             .expect("a fresh key files a fact")
+    }
+
+    #[tokio::test]
+    async fn sandbox_turn_end_rings_without_an_open_decision() {
+        let (daemon, capture) = capture_daemon();
+        let uid = protocol::uid::new().unwrap();
+        assert!(daemon
+            .sandbox
+            .set(crate::sandbox::Sandbox {
+                session_uid: uid.clone(),
+                secret: "test".into(),
+            })
+            .is_ok());
+        seed_codex_session(&daemon, &uid, "cc-9");
+        let session = SessionKey::new(&uid, "cc-9");
+        let end = codex_turn_terminal(&daemon, &session, "th:turn:1").await;
+        daemon.push_turn_complete(&session, &end).await;
+        let kinds = rung_after(&capture, 1).await;
+        assert_eq!(kinds.len(), 1);
+        assert_eq!(kinds[0].tag(), "done");
+        assert_eq!(capture.0.lock().unwrap()[0].0.decisions, 0);
     }
 
     // ------------------------------- codex push admission

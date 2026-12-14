@@ -3086,7 +3086,7 @@ public enum ClientMessage: Sendable {
     case claimMove(moveID: String, direction: MoveDirection, session: String?, start: SandboxStart?, place: String)
     /// Hand home the sandbox of a claimed move: its address, the provider's headers that reach it and its secret, which
     /// home keeps in memory for the move (minor 94). Home answers `moveState` at each stage.
-    case runMove(moveID: String, address: URL, headers: [String: String], secret: String)
+    case runMove(moveID: String, address: URL, headers: [String: String], secret: String, timer: SandboxTimer? = nil)
     /// Where a move stands (minor 94), answered `moveState`.
     case getMove(moveID: String)
     /// Give up a move before the session changes place (minor 94), answered `moveState`.
@@ -3123,6 +3123,12 @@ public enum MoveStage: String, Codable, Sendable {
 /// Where a move stands (minor 94): `root` and `cwd` with `claimed`, home's state root and the session's folder, the
 /// paths a sandbox's daemon and its code take; `reason`, the words of `failed` and of a refusal.
 public struct MoveState: Decodable, Equatable, Sendable {
+    struct Usage: Decodable, Equatable, Sendable {
+        let month: String
+        let vcpu_ms: UInt64
+    }
+
+    let usage: Usage?
     public let moveID: String
     public let stage: MoveStage
     public let sessionUID: String?
@@ -3132,6 +3138,7 @@ public struct MoveState: Decodable, Equatable, Sendable {
 
     public init(moveID: String, stage: MoveStage, sessionUID: String? = nil, reason: String? = nil,
                 root: String? = nil, cwd: String? = nil) {
+        usage = nil
         self.moveID = moveID
         self.stage = stage
         self.sessionUID = sessionUID
@@ -3144,7 +3151,7 @@ public struct MoveState: Decodable, Equatable, Sendable {
         case moveID = "move_id"
         case stage
         case sessionUID = "session_uid"
-        case reason, root, cwd
+        case reason, root, cwd, usage
     }
 }
 
@@ -3215,7 +3222,7 @@ extension ClientMessage: Encodable {
         case expectedEpoch = "expected_epoch"
         case brief
         case moveID = "move_id"
-        case direction, start, place, address, headers, secret
+        case direction, start, place, address, headers, secret, timer
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -3554,7 +3561,8 @@ extension ClientMessage: Encodable {
             try c.encodeIfPresent(session, forKey: .sessionID)
             try c.encodeIfPresent(start, forKey: .start)
             try c.encode(place, forKey: .place)
-        case .runMove(let moveID, let address, let headers, let secret):
+        case .runMove(let moveID, let address, let headers, let secret, let timer):
+            try c.encodeIfPresent(timer, forKey: .timer)
             try c.encode("run_move", forKey: .type)
             try c.encode(moveID, forKey: .moveID)
             try c.encode(address.absoluteString, forKey: .address)

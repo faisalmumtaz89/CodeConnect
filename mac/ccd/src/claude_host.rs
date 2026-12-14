@@ -814,8 +814,8 @@ pub(crate) async fn clear_limit(daemon: &Daemon, uid: &str) {
 /// host's replay ends the marks are set but nothing is decided: the replay's `state`
 /// decides, once the run's replayed turns are all marked. A turn's init is the run moving
 /// again ([`Daemon::note_turn_running`]), and a turn's end read after the replay is an
-/// occasion to ring the phone about the decisions still open
-/// ([`Daemon::push_turn_complete`]), as a Codex turn's is; a stopped turn's is not.
+/// occasion to ring the phone about the decisions still open, or in a sandbox that the turn
+/// is done ([`Daemon::push_turn_complete`]), as a Codex turn's is; a stopped turn's is not.
 async fn apply_sdk(
     daemon: &Arc<Daemon>,
     uid: &str,

@@ -38,16 +38,19 @@ public struct SandboxMove: Sendable {
             self.remove = remove
         }
 
-        public static let synced = Records(save: SandboxRecords.save, remove: SandboxRecords.remove)
+        public static let synced = Records(save: { try SandboxRecords.save($0) },
+                                           remove: { try SandboxRecords.remove($0) })
     }
 
     let provider: SandboxProvider
     let client: any SandboxClient
+    let budget: SandboxBudget
     let home: Home
     let records: Records
 
     public init(provider: SandboxProvider, client: any SandboxClient, records: Records = .synced,
-                home: @escaping Home) {
+                budget: SandboxBudget? = nil, home: @escaping Home) {
+        self.budget = budget ?? .current(for: provider)
         self.provider = provider
         self.client = client
         self.records = records
@@ -62,6 +65,9 @@ public struct SandboxMove: Sendable {
     /// and the sandbox.
     public func out(session: String?, start: SandboxStart? = nil, place: String, size: SandboxSize, homeName: String?,
                     moveID: String = SandboxMove.newID()) async throws -> SandboxRecord {
+        guard budget.seconds(cpus: size.cpus) > 0 else {
+            throw Failure.refused("The monthly cap has been reached.")
+        }
         let claimed = try await home(.claimMove(moveID: moveID, direction: .out, session: session, start: start,
                                                 place: place))
         guard claimed.stage == .claimed, let uid = claimed.sessionUID, let root = claimed.root, let cwd = claimed.cwd else {
@@ -104,9 +110,29 @@ public struct SandboxMove: Sendable {
     /// move out that failed leaves the session home and its sandbox is deleted; a move home that failed leaves the
     /// session in its sandbox, kept.
     public func run(moveID: String, direction: MoveDirection, record: SandboxRecord, box: ActiveSandbox) async throws {
+        // Refresh before handing home the address. The provider can clamp even a successful refresh.
+        let deadline: Date
+        do {
+            deadline = try await client.deadline(box)
+        } catch {
+            throw Failure.stoppedShort(moveID: moveID, reason: error.localizedDescription)
+        }
+        // A transfer request has three attempts of 330 seconds each.
+        guard deadline.timeIntervalSinceNow >= 3 * 330 else {
+            throw Failure.stoppedShort(moveID: moveID, reason: "Too little time to transfer the session. Pause and wake the sandbox first.")
+        }
+        let timer = SandboxTimer(record: record, box: box, deadline: deadline,
+                                 budget: direction == .out ? budget : nil)
+        let refresh = Task {
+            while !Task.isCancelled {
+                try await Task.sleep(for: .seconds(60))
+                try await client.setTimer(box)
+            }
+        }
+        defer { refresh.cancel() }
         let ran: MoveState
         do {
-            ran = try await home(.runMove(moveID: moveID, address: box.address, headers: box.headers, secret: record.secret))
+            ran = try await home(.runMove(moveID: moveID, address: box.address, headers: box.headers, secret: record.secret, timer: timer))
         } catch {
             ran = try await home(.getMove(moveID: moveID))
         }
@@ -114,6 +140,8 @@ public struct SandboxMove: Sendable {
         case .moved:
             return
         case .home:
+            guard let usage = ran.usage else { throw SandboxError.invalidResponse }
+            try SandboxBudget.record(month: usage.month, vcpuMS: usage.vcpu_ms, for: record)
             await discard(record)
         case .failed, .cancelled:
             if direction == .out { await discard(record) }

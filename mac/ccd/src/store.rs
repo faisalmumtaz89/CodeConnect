@@ -169,6 +169,7 @@ impl Drop for Writing<'_> {
 }
 
 pub struct Store {
+    pub(crate) push_gate: std::sync::Arc<crate::push_gate::PushGate>,
     /// The only connection that writes. One, so `BEGIN IMMEDIATE` never has to
     /// wait out another in-process writer.
     writer: Mutex<Connection>,
@@ -1603,6 +1604,7 @@ impl Store {
             readers.push(Mutex::new(open_connection(path)?));
         }
         let store = Store {
+            push_gate: std::sync::Arc::new(crate::push_gate::PushGate::new()),
             writer: Mutex::new(writer),
             readers,
             next_reader: std::sync::atomic::AtomicUsize::new(0),
@@ -8333,6 +8335,10 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
         -- Where a session that has moved or is moving is written (minor 94, `store_move`): `here` when this daemon
         -- writes it; `at`, home or the provider's name; `epoch`, the flips home's record has made. A session with no
         -- row has never moved and is written here.
+        CREATE TABLE IF NOT EXISTS sandbox_usage(
+            month TEXT PRIMARY KEY,
+            vcpu_ms INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS session_place(
             session_uid TEXT PRIMARY KEY,
             here        INTEGER NOT NULL,
@@ -8346,6 +8352,7 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             home_mode   TEXT,
             last_move   TEXT UNIQUE,
             last_stage  TEXT,
+            last_usage  TEXT,
             baseline    TEXT
         );
 
@@ -8624,6 +8631,7 @@ const RECORD_PROJECTS_NEWEST: &str = "ON CONFLICT(path) DO UPDATE SET
 /// NULL` column without one, and a migration that fails leaves a daemon that
 /// cannot open its own database.
 const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
+    ("session_place", "last_usage", "TEXT"),
     ("accounts", "slot_id", "TEXT"),
     ("account_cleanup", "process", "TEXT"),
     ("accounts", "provider_id", "TEXT"),

@@ -66,6 +66,7 @@ public protocol SandboxClient: Sendable {
     func wake(_ id: String) async throws -> ActiveSandbox
     func pause(_ id: String) async throws
     func setTimer(_ box: ActiveSandbox) async throws
+    func deadline(_ box: ActiveSandbox) async throws -> Date
     func command(_ script: String, in box: ActiveSandbox) async throws -> String
     /// `root`: the state root the session's home keeps (minor 94), which a sandbox's daemon keeps too.
     func startCCD(in box: ActiveSandbox, sessionID: String, secret: String, root: String?) async throws
@@ -74,6 +75,12 @@ public protocol SandboxClient: Sendable {
 }
 
 extension SandboxClient {
+    public func deadline(_ box: ActiveSandbox) async throws -> Date {
+        let start = Date.now
+        try await setTimer(box)
+        return start.addingTimeInterval(TimeInterval(box.timerSeconds))
+    }
+
     public var project: SandboxProject? { nil }
 
     /// Until setup succeeds the caller has no record to use for cleanup.

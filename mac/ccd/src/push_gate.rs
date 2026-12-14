@@ -7,7 +7,7 @@
 //!     its live socket has seen it, and ringing it later about the same fact
 //!     is noise. Fed by the WebSocket layer after every successful send —
 //!     never before, because "written to the socket" is the only delivery this
-//!     side can attest — and consulted at push-dispatch time.
+//!     side can attest. A move also marks the imported history seen for every device.
 //!   * **The quiet-state ticket** is per session: a run is in one quiet state
 //!     at a time, so a new one retires the run's older quiet-state push, held
 //!     or in its grace, and the run demonstrably moving retires one still
@@ -119,6 +119,13 @@ impl PushGate {
         let (end, ended) = tokio::sync::watch::channel(0);
         *self.held.lock().unwrap() = Some(ended);
         GraceHold(end)
+    }
+
+    /// Imported events keep their session sequence. The first new event can ring.
+    pub(crate) fn reseed(&self, session_uid: &str, last: u64, devices: Vec<String>) {
+        for device in devices {
+            self.note_delivered(&device, session_uid, last);
+        }
     }
 
     /// A frame reached this device. Monotonic: a second connection replaying
