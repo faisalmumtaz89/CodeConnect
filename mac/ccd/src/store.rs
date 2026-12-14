@@ -1593,6 +1593,9 @@ impl Store {
         let titles_kept = table_exists(&tx, "run_titles")?;
         // Asked before the column is added: the titles kept before it are first messages', but a started run's.
         let titles_predate_sources = titles_kept && !column_exists(&tx, "run_titles", "source")?;
+        // Asked before the column is added: a switch kept before it goes to its agent's active account.
+        let switches_predate_destinations =
+            table_exists(&tx, "run_hosts")? && !column_exists(&tx, "run_hosts", "switch_to")?;
         create_schema(&tx)?;
         if !titles_kept {
             fill_run_titles(&tx)?;
@@ -1651,6 +1654,15 @@ impl Store {
              AND (h.switching=?1 OR (h.switching=?2 AND spread_destination.delivery IS NULL)))",
             (Self::SWITCH_FAILED, Self::SWITCH_WAITING),
         )?;
+        if switches_predate_destinations {
+            tx.execute(
+                "UPDATE run_hosts SET switch_to =
+                    (SELECT s.account_id FROM account_selection s JOIN all_sessions r ON r.agent = s.agent
+                      WHERE r.session_uid = run_hosts.session_uid)
+                  WHERE switching IS NOT NULL",
+                [],
+            )?;
+        }
         // A rolled-back daemon writes only account_id and launches that id's home.
         tx.execute_batch("CREATE TRIGGER IF NOT EXISTS run_account_home AFTER UPDATE OF account_id ON run_hosts
             BEGIN UPDATE run_hosts SET slot_id = NEW.account_id, launch_slot = NULL WHERE session_uid = NEW.session_uid; END;

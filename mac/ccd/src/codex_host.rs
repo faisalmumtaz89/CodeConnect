@@ -10131,6 +10131,89 @@ mod tests {
         );
     }
 
+    /// **A move a click asked for before an update survives ccd opening the older database** (306, minor 91): a quiet
+    /// run on its account, B clicked through the app's ask, the database then as a build without `run_hosts.switch_to`
+    /// left it, and ccd opened again on it while the app-server runs on: reconnected, the run is still due to move, and
+    /// the person's next message moves it to B.
+    #[tokio::test]
+    async fn a_move_clicked_before_an_update_survives_ccd_opening_the_older_database() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let capture: serde_json::Value = serde_json::from_str(FOLLOW_UP).unwrap();
+        let after = capture["answerAfter"]["result"].clone();
+        let thread = after["thread"]["id"].as_str().unwrap().to_string();
+        let first = after["thread"]["turns"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (uid, mut ws) = engine_run(&rig, "req-clicked", &thread, &first).await;
+        turn_over(&rig.daemon, &uid, &mut ws, &thread, &first, &[]).await;
+        let leader = leader_of(&rig.daemon, &uid).await;
+        let b = rig.daemon.store.add_account("codex", "B").unwrap();
+        let told = crate::start_session::answer(
+            &rig.daemon,
+            0,
+            protocol::ws::ClientMessage::ActivateAccount {
+                request_id: "click".into(),
+                agent: AgentKind::Codex,
+                account_id: b.id.clone(),
+                new_sessions_only: false,
+            },
+        )
+        .await;
+        assert!(
+            matches!(told, protocol::ws::ServerMessage::Accounts { .. }),
+            "{told:?}"
+        );
+        rusqlite::Connection::open(rig.root.join("events.db"))
+            .unwrap()
+            .execute_batch("ALTER TABLE run_hosts DROP COLUMN switch_to;")
+            .unwrap();
+        let (restarted, ws, _) = resumed_on(
+            &rig,
+            ws,
+            json!({"thread": {"id": thread}, "model": "gpt-test"}),
+            daemon_on(&rig.root),
+        )
+        .await;
+        link_attached(&restarted, &uid).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let state = restarted.store.switch_state(&uid).unwrap();
+        let listed =
+            serde_json::to_value(summary_of(&restarted, &uid).await).unwrap()["switching"].clone();
+        let (turn_on_it, alive, _) = next_message_stays(
+            &restarted,
+            &uid,
+            ("say-moved", "still here?", "turn-next"),
+            ws,
+            leader,
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let ends: Vec<String> = restarted
+            .db
+            .events_after(uid.clone(), 0, 10_000)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.kind == EventKind::SessionEnd)
+            .map(|event| event.payload["reason"].as_str().unwrap_or("?").to_string())
+            .collect();
+        end_run(&rig, &uid).await;
+        assert_eq!(
+            (state, listed, turn_on_it, alive, ends),
+            (
+                Some(Store::SWITCH_WAITING),
+                json!("waiting"),
+                false,
+                false,
+                vec!["Switched to B".to_string()]
+            ),
+            "(switch state after the reconnect, listed after the reconnect, next message a turn on its app-server, \
+             app-server alive, ends filed)"
+        );
+    }
+
     /// **A moving run goes to the account its click chose** (306, minor 91): a quiet run on A, B clicked, the person's
     /// message moving it, and C chosen for new sessions only while its app-server is being stopped: relaunched on B, the
     /// run records B and its end names B.
