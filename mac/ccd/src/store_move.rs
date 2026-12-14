@@ -51,8 +51,20 @@ const HOME_ONLY_HOST_COLUMNS: &[&str] = &[
     "limit_at",
 ];
 
-/// The columns of `run_hosts` the session brings home: how its agent starts again and what it said of its commands.
-const RETURNING_HOST_COLUMNS: &[&str] = &["start", "commands", "commands_at", "screen_only"];
+/// The columns of `run_hosts` the session brings home: how its agent starts again, what it said of its commands, and
+/// the host that last ran it, which a Codex start relaunches from. Home reads that host as gone: it ran under another
+/// machine's boot.
+const RETURNING_HOST_COLUMNS: &[&str] = &[
+    "start",
+    "commands",
+    "commands_at",
+    "screen_only",
+    "host_pid",
+    "host_start_sec",
+    "host_start_usec",
+    "boot_sec",
+    "boot_usec",
+];
 
 /// The columns of a session's row it brings home: its agent's own session and folder, and its lifecycle. Its name,
 /// agent and creation are home's.
@@ -1191,5 +1203,77 @@ mod tests {
         assert_eq!(home.flip_home("m-home-2", &back).unwrap(), Flip::Done(2));
         sandbox.release(&uid, "m-home-2", 2).unwrap();
         assert_eq!(log(&home, &uid), log(&sandbox, &uid));
+    }
+
+    /// **A Codex session that began in a sandbox starts again at home (S1).** Home's record of it never had an
+    /// app-server; the return brings the one that last ran it, which Codex's next start at home needs as the run it
+    /// relaunches. Must-fail: with only the start line coming home, home's next message has no run to relaunch.
+    #[test]
+    fn a_codex_session_begun_in_a_sandbox_starts_again_at_home() {
+        let home = Store::open_temp("move-s1-codex-home");
+        let sandbox = Store::open_temp("move-s1-codex-sandbox");
+        let uid = protocol::uid::new().unwrap();
+        let now = protocol::time::now_rfc3339();
+        let mut row = SessionRow {
+            session_uid: uid.clone(),
+            session_id: uid.clone(),
+            cwd: "/tmp/project".into(),
+            claude_session_id: None,
+            transcript_path: None,
+            lifecycle: Lifecycle::Exited,
+            created_at: now.clone(),
+            updated_at: now,
+            agent: AgentKind::Codex,
+            codex_thread_id: None,
+        };
+        home.begin_in_sandbox(&row, "m-s1", "E2B", Some("{}"))
+            .unwrap();
+        home.freeze_out(&uid, "m-s1", None).unwrap();
+        home.flip_out(&uid, "m-s1").unwrap();
+        let begun = super::Package {
+            session_uid: uid.clone(),
+            at: "E2B".into(),
+            session: None,
+            rows: Default::default(),
+            after_seq: 0,
+            events: Vec::new(),
+            files: Vec::new(),
+        };
+        sandbox.activate("m-s1", 1, &begun).unwrap();
+        home.end_move(&uid, "m-s1", "moved").unwrap();
+        row.lifecycle = Lifecycle::Starting;
+        sandbox
+            .begin_run(&row, "r-there", Some(r#"{"type":"start"}"#), None)
+            .unwrap();
+        let host = protocol::proc_identity::current_identity().unwrap();
+        sandbox.record_host(&uid, &host, None).unwrap();
+        assert!(sandbox
+            .record_hosted_thread(&uid, "019b0000-0000-7000-8000-00000000abcd")
+            .unwrap());
+        sandbox.set_lifecycle(&uid, Lifecycle::Live).unwrap();
+        say(&sandbox, &uid, "begun there").unwrap();
+        sandbox
+            .append_event(&PendingEvent::new(
+                &SessionKey::new(&uid, &uid),
+                EventKind::SessionEnd,
+                json!({"exit_code": null, "reason": crate::claude_host::PROCESS_ENDED}),
+                Source::Daemon,
+            ))
+            .unwrap();
+        sandbox.set_lifecycle(&uid, Lifecycle::Exited).unwrap();
+        assert!(
+            sandbox.relaunchable(&uid).unwrap(),
+            "the premise: the sandbox's next message relaunches it"
+        );
+        home.claim_move(&uid, "m-home", MoveDirection::Home, "")
+            .unwrap();
+        sandbox.freeze_here(&uid, "m-home").unwrap();
+        let back = sandbox.package_home(&uid, "m-home").unwrap();
+        assert_eq!(home.flip_home("m-home", &back).unwrap(), Flip::Done(2));
+        home.end_move(&uid, "m-home", "home").unwrap();
+        assert!(
+            home.relaunchable(&uid).unwrap(),
+            "home's next message relaunches it"
+        );
     }
 }

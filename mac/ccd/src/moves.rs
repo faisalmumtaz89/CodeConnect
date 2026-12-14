@@ -1508,10 +1508,6 @@ async fn freeze(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage {
         let packed = async {
             let _gate = daemon.move_gate(&uid).await.lock_owned().await;
             until_quiet(&daemon, &uid).await;
-            // Given up while the turn ran: nothing is frozen.
-            if !daemon.moves.frozen.lock().await.contains_key(&move_id) {
-                return Ok(None);
-            }
             stop_agent(&daemon, &uid).await?;
             daemon
                 .terminals
@@ -1521,7 +1517,7 @@ async fn freeze(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage {
                 .db
                 .run(move |store| store.freeze_here(&u, &m))
                 .await?;
-            // Given up while it froze: written again, as the cancel found it not yet frozen.
+            // Given up while its turn ran or it froze: written again, as the cancel found it not yet frozen.
             if !daemon.moves.frozen.lock().await.contains_key(&move_id) {
                 let (u, m) = (uid.clone(), move_id.clone());
                 daemon.db.run(move |store| store.unfreeze(&u, &m)).await?;
