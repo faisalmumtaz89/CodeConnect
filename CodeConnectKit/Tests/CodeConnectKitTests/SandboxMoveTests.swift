@@ -44,7 +44,10 @@ final class SandboxMoveTests: XCTestCase {
             log.add("start \(sessionID) root=\(root ?? "none")")
         }
         func list() async throws -> [SandboxListing] { [] }
-        func delete(_ id: String) async throws { log.add("delete \(id)") }
+        func delete(_ id: String) async throws {
+            try Task.checkCancellation()
+            log.add("delete \(id)")
+        }
     }
 
     /// A home that answers each move message with `answers`' state for its type, and logs what it was told.
@@ -54,6 +57,7 @@ final class SandboxMoveTests: XCTestCase {
             let data = try JSONEncoder().encode(message)
             let json = try JSONSerialization.jsonObject(with: data) as! [String: Any]
             let type = json["type"] as! String
+            try Task.checkCancellation()
             var said = type
             if let secret = json["secret"] as? String { said += " secret=\(secret.count)" }
             if let address = json["address"] as? String { said += " \(address)" }
@@ -120,6 +124,27 @@ final class SandboxMoveTests: XCTestCase {
             }
         XCTAssertEqual(Array(ok.steps.suffix(2)), ["sign in", "home run_move secret=64 https://8787-sbx-1.example"])
         XCTAssertFalse(ok.steps.contains("delete sbx-1"))
+    }
+
+    /// **A Cancel that is the task's own cancelling still gives up the move and deletes the sandbox (SI2).** The sign-in
+    /// step is waiting when its task is cancelled; every await in that task now fails, and the sandbox is deleted all
+    /// the same. Must-fail: with the give-up in the cancelled task itself, the sandbox and its record are left.
+    func testACancelledTaskStillGivesUpTheMoveAndDeletesTheSandbox() async {
+        let log = Log()
+        let entered = expectation(description: "the sign-in step is waiting")
+        let task = Task {
+            try await move(log, ["claim_move": claimed, "cancel_move": MoveState(moveID: "m", stage: .cancelled)])
+                .out(session: "UID1", place: "E2B", size: SandboxSize(), homeName: "Mac", moveID: "m") { _, _ in
+                    entered.fulfill()
+                    try await Task.sleep(for: .seconds(60))
+                }
+        }
+        await fulfillment(of: [entered], timeout: 30)
+        task.cancel()
+        _ = await task.result
+        XCTAssertTrue(log.steps.contains("home cancel_move"), "\(log.steps)")
+        XCTAssertTrue(log.steps.contains("delete sbx-1"), "\(log.steps)")
+        XCTAssertNil(log.kept["UID1"])
     }
 
     final class SignInTold: @unchecked Sendable {

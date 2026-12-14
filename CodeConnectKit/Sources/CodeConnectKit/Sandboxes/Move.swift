@@ -96,8 +96,11 @@ public struct SandboxMove: Sendable {
             try await client.startCCD(in: box, sessionID: uid, secret: secret, root: root)
             try await signIn(box, record)
         } catch {
-            _ = try? await home(.cancelMove(moveID: moveID))
-            await discard(record, box: box)
+            // A Cancel can be the task's own cancelling, which fails every await in it: the give-up is a task of its own.
+            await Task {
+                _ = try? await home(.cancelMove(moveID: moveID))
+                await discard(record, box: box)
+            }.value
             throw error
         }
         try await run(moveID: moveID, direction: .out, record: record, box: box)
