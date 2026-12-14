@@ -1557,6 +1557,8 @@ struct FleetLine: View {
                             Text("\(subSessions)").monospacedDigit()
                         }
                         .padding(.leading, Theme.size(6))
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(RunListWords.subSessionCount(subSessions))
                     }
                     RowMark(status: mark.status, limited: mark.summary.atLimit)
                         .frame(width: marked ? nil : 0)
