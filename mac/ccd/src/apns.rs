@@ -8,10 +8,7 @@
 //! authoritative. The phone reconciles on foreground via `subscribe(after_seq)`;
 //! a dropped push costs a delay, never a fact.
 //!
-//! **It rings only for a decision the phone can answer** — an approval or a
-//! question card, Claude's or Codex's — open at the moment it rings. A run
-//! that is idle, finished or waiting at its own keyboard is no doorbell's
-//! subject: a tap on one would open onto nothing to answer.
+//! At home only an open decision rings. A sandbox can also ring when its turn finishes.
 
 use std::sync::Mutex;
 
@@ -76,18 +73,18 @@ pub enum PushKind {
     Approval,
     /// Claude's `AskUserQuestion`: a decision too, answered on the same card list.
     Question,
+    Completed,
 }
 
 impl PushKind {
     /// The stable, machine-readable form, for deciding where a tap lands.
     ///
     /// **Coarse metadata, not an identifier**: it names no session, no decision
-    /// and no device. Every doorbell is about decisions, so every one opens the
-    /// phone's decision list. An app that still knows the other words an older
-    /// computer sent (`input`, `done`, `idle`) opens its fleet for those.
+    /// and no device. Decisions open the decision list. A completed turn opens the fleet.
     pub fn tag(self) -> &'static str {
         match self {
             PushKind::Approval | PushKind::Question => "approval",
+            PushKind::Completed => "done",
         }
     }
 
@@ -97,7 +94,8 @@ impl PushKind {
     /// what the compiler forces you to update, and this is what a reviewer has
     /// to notice. Kept next to it so noticing is easy.
     #[cfg(test)]
-    pub const ALL: &'static [PushKind] = &[PushKind::Approval, PushKind::Question];
+    pub const ALL: &'static [PushKind] =
+        &[PushKind::Approval, PushKind::Question, PushKind::Completed];
 
     /// The whole vocabulary of a notification body, as a closed set.
     ///
@@ -107,6 +105,7 @@ impl PushKind {
         match self {
             PushKind::Approval => "Waiting on an approval",
             PushKind::Question => "Asking you a question",
+            PushKind::Completed => "Finished a turn",
         }
     }
 }
@@ -589,7 +588,11 @@ mod tests {
         let sentences: Vec<&str> = PushKind::ALL.iter().map(|k| k.sentence()).collect();
         assert_eq!(
             sentences,
-            vec!["Waiting on an approval", "Asking you a question"]
+            vec![
+                "Waiting on an approval",
+                "Asking you a question",
+                "Finished a turn"
+            ]
         );
     }
 

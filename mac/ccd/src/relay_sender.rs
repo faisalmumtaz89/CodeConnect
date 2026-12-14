@@ -719,6 +719,7 @@ mod tests {
         for (kind, tag) in [
             (PushKind::Approval, "approval"),
             (PushKind::Question, "question"),
+            (PushKind::Completed, "done"),
         ] {
             let mut hint = hint(2);
             hint.kind = kind;
@@ -1486,7 +1487,10 @@ mod tests {
                 kind: PushKind::Question,
                 ..hint(1)
             },
-            hint(2),
+            PushHint {
+                kind: PushKind::Completed,
+                ..hint(0)
+            },
         ]
         .iter()
         .enumerate()
@@ -1505,9 +1509,9 @@ mod tests {
             [
                 ("bearer-phone".to_string(), "approval".to_string()),
                 ("bearer-phone".to_string(), "question".to_string()),
-                ("bearer-phone".to_string(), "approval".to_string()),
+                ("bearer-phone".to_string(), "done".to_string()),
             ],
-            "an approval, a question and a second approval each reach the paired \
+            "an approval, a question and a finished turn each reach the paired \
              phone once"
         );
     }

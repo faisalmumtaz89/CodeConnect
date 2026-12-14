@@ -1729,22 +1729,25 @@ impl Daemon {
                     }
                     Waiting::of(&held)
                 };
-                // **The one rule.** Nothing the phone can answer is open, so a tap
-                // would open onto nothing: whatever admitted this push, it does not
-                // ring.
-                if waiting.decisions == 0 {
-                    crate::log_debug!(
-                        "push for {} dropped: nothing the phone can answer is open",
-                        session_uid
-                    );
+                // A sandbox can finish a turn with no card to answer. An open
+                // decision still takes precedence on the phone.
+                let described = if waiting.decisions > 0 {
+                    PushHint::for_decisions(
+                        session_uid,
+                        waiting.decisions,
+                        waiting.label,
+                        waiting.question,
+                    )
+                } else if daemon.sandbox.get().is_some() && needs_card.is_none() && heed_progress {
+                    PushHint {
+                        session_uid,
+                        kind: crate::apns::PushKind::Completed,
+                        decisions: 0,
+                        project_label: String::new(),
+                    }
+                } else {
                     return;
-                }
-                let described = PushHint::for_decisions(
-                    session_uid,
-                    waiting.decisions,
-                    waiting.label,
-                    waiting.question,
-                );
+                };
                 // **The exclusion list is one thing: who already knows.** It carries
                 // the devices whose live socket wrote this event to them during the
                 // grace, and nothing else — a doorbell must not ring a phone that is
@@ -17046,6 +17049,27 @@ mod tests {
             .await
             .expect("the append succeeds")
             .expect("a fresh key files a fact")
+    }
+
+    #[tokio::test]
+    async fn sandbox_turn_end_rings_without_an_open_decision() {
+        let (daemon, capture) = capture_daemon();
+        let uid = protocol::uid::new().unwrap();
+        assert!(daemon
+            .sandbox
+            .set(crate::sandbox::Sandbox {
+                session_uid: uid.clone(),
+                secret: "test".into(),
+            })
+            .is_ok());
+        seed_codex_session(&daemon, &uid, "cc-9");
+        let session = SessionKey::new(&uid, "cc-9");
+        let end = codex_turn_terminal(&daemon, &session, "th:turn:1").await;
+        daemon.push_turn_complete(&session, &end).await;
+        let kinds = rung_after(&capture, 1).await;
+        assert_eq!(kinds.len(), 1);
+        assert_eq!(kinds[0].tag(), "done");
+        assert_eq!(capture.0.lock().unwrap()[0].0.decisions, 0);
     }
 
     // ------------------------------- codex push admission
