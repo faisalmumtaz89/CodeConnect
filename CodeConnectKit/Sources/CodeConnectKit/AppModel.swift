@@ -2692,10 +2692,10 @@ public final class AppModel {
         case .accounts(nil, let book):
             // Pushed when the list changes on the computer (from any device, or a sign-in's end): the latest is kept.
             accountBook = book
-        case .folderTrust, .accounts, .accountsRefused, .accountLoginStarted, .githubAccount:
+        case .folderTrust, .accounts, .accountsRefused, .accountLoginStarted, .githubAccount, .sandboxSignIn:
             // The same again: `listFolderTrust`, `setFolderTrust` and
             // `forgetFolderTrust`, the accounts requests (answered or refused) and the GitHub account's
-            // read, each await their reply by id.
+            // read, each await their reply by id; a sandbox's sign-in is kept by its connection.
             break
         case .error("projects_unavailable", let message):
             projectsProblem = message

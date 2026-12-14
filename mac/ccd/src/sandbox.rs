@@ -350,6 +350,11 @@ impl Timer {
     }
 
     #[cfg(test)]
+    pub(crate) fn cap(&mut self) {
+        self.capped = true;
+    }
+
+    #[cfg(test)]
     pub(crate) fn signing(&self) -> bool {
         self.sign_ins > 0
     }
