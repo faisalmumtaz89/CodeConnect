@@ -382,6 +382,63 @@ public final class DaemonConnection {
     private static let handshakeTimeout: Duration = .seconds(15)
     nonisolated private static let maxBackoff: Double = 30
 
+    private var sandbox: SandboxLink?
+    public private(set) var sandboxPaused = false
+    public private(set) var sandboxHours = 0.0
+
+    /// A fresh start, or Try Again on a paused session, may wake it. A redial cannot.
+    public func startSandbox(_ record: SandboxRecord, client: any SandboxClient,
+                             wake: Bool, budget: (() -> SandboxBudget)? = nil) {
+        stop()
+        endpoint = nil
+        dialIsForPairing = false
+        usingTLS = true
+        let link = SandboxLink(client: client, record: record, budget: budget ?? { .current(for: record.provider) })
+        sandbox = link
+        superviseSandbox(link, wake: wake)
+    }
+
+    public func retrySandbox() {
+        guard let sandbox, sandboxPaused else { return }
+        superviseSandbox(sandbox, wake: true)
+    }
+
+    private func superviseSandbox(_ link: SandboxLink, wake: Bool) {
+        sandboxPaused = false
+        supervisor = Task { [weak self] in
+            guard let self else { return }
+            var shouldWake = wake
+            while !Task.isCancelled {
+                phase = .connecting
+                do {
+                    let url = try await link.open(wake: shouldWake)
+                    try Task.checkCancellation()
+                    guard let url else {
+                        sandboxPaused = true
+                        phase = .idle
+                        return
+                    }
+                    shouldWake = false
+                    try await runConnection(url: url, credential: .token(link.token))
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    capabilities = nil
+                    helloAck = nil
+                    if link.pausing {
+                        link.pausing = false
+                        sandboxPaused = true
+                        phase = .idle
+                        return
+                    }
+                    ledger.failure()
+                    let delay = ledger.delay()
+                    phase = .waiting(until: Date().addingTimeInterval(delay), reason: error.localizedDescription)
+                    await sleepInterruptibly(seconds: delay)
+                }
+            }
+        }
+    }
+
     // MARK: - Lifecycle
 
     public func start(endpoint: DaemonEndpoint, forPairing: Bool = false) {
@@ -420,6 +477,9 @@ public final class DaemonConnection {
     }
 
     public func stop() {
+        sandbox = nil
+        sandboxPaused = false
+        sandboxHours = 0
         supervisor?.cancel()
         supervisor = nil
         wakeTask?.cancel()
@@ -780,7 +840,9 @@ public final class DaemonConnection {
         let session = URLSession(configuration: configuration)
         self.session = session
 
-        let socket = session.webSocketTask(with: url)
+        var request = URLRequest(url: url)
+        request.allHTTPHeaderFields = sandbox?.box?.headers
+        let socket = session.webSocketTask(with: request)
         socket.maximumMessageSize = 4 * Wire.maxClientMessageBytes
         self.socket = socket
         socket.resume()
@@ -844,6 +906,18 @@ public final class DaemonConnection {
             }
 
             noteContact()
+            if let sandbox, let time = try? decoder.decode(SandboxTime.self, from: payload),
+               time.type == "sandbox_time" {
+                sandboxHours = Double(time.vcpu_ms) / 3_600_000
+                do { try SandboxBudget.record(time, for: sandbox.record) }
+                catch { lastErrorMessage = error.localizedDescription }
+                if time.quiet || time.capped {
+                    try await sandbox.client.pause(sandbox.record.id)
+                    sandbox.pausing = true
+                    throw CancellationError()
+                }
+                continue
+            }
             guard let decoded = try? decoder.decode(ServerMessage.self, from: payload)
             else {
                 // An undecodable frame is a bug worth seeing, never a reason to
@@ -901,6 +975,12 @@ public final class DaemonConnection {
                     break
                 }
             }
+            if let sandbox, case .helloAck(let ack) = decoded {
+                guard ack.protocolMinor >= 95 else {
+                    throw ConnectionError.incompatible(Self.differentVersion(named: nil))
+                }
+                try await sandbox.refresh(socket, starting: true)
+            }
             handle(decoded)
         }
         throw CancellationError()
@@ -931,6 +1011,7 @@ public final class DaemonConnection {
     /// Checked only on the socket this loop belongs to, once it is handshaken:
     /// the hello watchdog guards the time before that.
     private func pingLoop(_ socket: URLSessionWebSocketTask) async {
+        var ticks = 0
         while !Task.isCancelled {
             try? await Task.sleep(for: Self.pingInterval)
             if Task.isCancelled { return }
@@ -939,6 +1020,15 @@ public final class DaemonConnection {
             {
                 socket.cancel(with: .goingAway, reason: nil)
                 return
+            }
+            ticks += 1
+            // A quiet check halfway through the minute leaves time for the provider to finish pausing.
+            if ticks % 3 == 0, let sandbox, self.socket === socket, phase.isConnected {
+                let renew = ticks % 6 == 0
+                Task {
+                    do { try await sandbox.refresh(socket, starting: false, renew: renew) }
+                    catch { socket.cancel(with: .goingAway, reason: nil) }
+                }
             }
             // Not awaited: a write held up by a vanished network must not
             // hold up the check above.
@@ -969,6 +1059,13 @@ public final class DaemonConnection {
             if let sendStub { return try sendStub(message) }
         #endif
         guard let socket else { throw ConnectionError.notConnected }
+        if let sandbox {
+            switch message {
+            case .compose, .sendText, .answer, .startSession:
+                try await sandbox.refresh(socket, starting: false, startsTurn: true)
+            default: break
+            }
+        }
         let data = try encoder.encode(message)
         guard data.count <= Wire.maxClientMessageBytes else {
             throw ConnectionError.transport(
@@ -1634,7 +1731,7 @@ public final class DaemonConnection {
         var running = false
         switch message {
         case .claimMove(let moveID, _, _, _, _), .getMove(let moveID), .cancelMove(let moveID): id = moveID
-        case .runMove(let moveID, _, _, _): (id, running) = (moveID, true)
+        case .runMove(let moveID, _, _, _, _): (id, running) = (moveID, true)
         default: throw ConnectionError.transport("Not a move")
         }
         if running { movesRunning.insert(id) }
@@ -1938,7 +2035,9 @@ public final class DaemonConnection {
             // structural: this is the one moment the code is provably spent, and
             // afterwards no dial path can reach one, because none exists.
             // `useTLS` above is mutated from the same ack for the same reason.
-            if let deviceToken = ack.deviceToken, !deviceToken.isEmpty {
+            if let sandbox, let token = ack.deviceToken, !token.isEmpty {
+                sandbox.token = token
+            } else if let deviceToken = ack.deviceToken, !deviceToken.isEmpty {
                 endpoint?.credential = .token(deviceToken)
                 onDeviceToken?(deviceToken)
             }

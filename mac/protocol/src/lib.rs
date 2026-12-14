@@ -1150,7 +1150,7 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     Every stage is told to each device as [`ws::ServerMessage::MoveState`]; [`ws::ClientMessage::GetMove`] asks
 ///     either side, and [`ws::ClientMessage::CancelMove`] gives up before the write. The copy the session left refuses
 ///     every change, for every client. A session's listing names where it is ([`event::SessionPlace`]).
-///   * `95` — Reserved for sandbox timers.
+///   * `95` — A device sets the sandbox deadline and allowance and learns when it is quiet or capped.
 ///   * `96` — Reserved for sandbox sign-in.
 ///   * `97` — Reserved for ending sandbox sessions.
 ///   * `98` — Reserved for sandbox notifications.

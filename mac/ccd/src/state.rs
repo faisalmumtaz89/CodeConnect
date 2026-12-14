@@ -164,6 +164,7 @@ pub struct Daemon {
     /// The sandbox this daemon runs in and the one session it serves ([`crate::sandbox`]), told by `main`; unset on
     /// a computer.
     pub(crate) sandbox: std::sync::OnceLock<crate::sandbox::Sandbox>,
+    pub(crate) timer: std::sync::Mutex<crate::sandbox::Timer>,
     /// What a message relaunches an engine Codex run with ([`crate::codex_host::relaunch`]),
     /// told by `main`: the state folder whose `runs/` holds the runs ccd starts (the one
     /// [`protocol::root_dir`] names), and the `codeconnect` a run's thread config names for its
@@ -679,6 +680,7 @@ impl Daemon {
             exe_identity: std::sync::OnceLock::new(),
             self_update: std::sync::OnceLock::new(),
             listener_refusal: std::sync::OnceLock::new(),
+            timer: Default::default(),
             sandbox: std::sync::OnceLock::new(),
             relaunch_from: std::sync::OnceLock::new(),
             started_at: protocol::time::now_rfc3339(),
@@ -1144,7 +1146,7 @@ impl Daemon {
     /// its link says (a resumed turn's items are not filed, so the log cannot) and a Claude
     /// run's as its log says; any other live run, and a Codex run not yet linked, cannot be
     /// told and may be.
-    async fn may_be_working(&self, row: &crate::store::SessionRow) -> bool {
+    pub(crate) async fn may_be_working(&self, row: &crate::store::SessionRow) -> bool {
         let (card, link) = {
             let inner = self.inner.lock().await;
             let card = inner.pending.keys().any(|(uid, _)| *uid == row.session_uid);
@@ -1347,6 +1349,10 @@ impl Daemon {
     async fn published(&self, session_uid: &str, events: &[Event]) {
         if events.is_empty() {
             return;
+        }
+        if self.sandbox.get().is_some() && events.iter().any(|e| e.kind == EventKind::TurnComplete)
+        {
+            self.timer.lock().unwrap().touch();
         }
         self.title_from_first_message(session_uid, events).await;
         let mut inner = self.inner.lock().await;

@@ -138,7 +138,19 @@ pub(crate) async fn handle(
             address,
             headers,
             secret,
-        } => run(daemon, move_id, address, headers, secret, replies).await,
+            timer,
+        } => {
+            run(
+                daemon,
+                move_id,
+                address,
+                headers,
+                secret,
+                timer.as_ref(),
+                replies,
+            )
+            .await
+        }
         ClientMessage::GetMove { move_id } => get(daemon, move_id).await,
         ClientMessage::CancelMove { move_id } => cancel(daemon, move_id).await,
         ClientMessage::StageMove {
@@ -297,6 +309,7 @@ async fn run(
     address: &str,
     headers: &BTreeMap<String, String>,
     secret: &str,
+    timer: Option<&protocol::ws::SandboxTimer>,
     replies: &UnboundedSender<ServerMessage>,
 ) -> ServerMessage {
     if daemon.sandbox.get().is_some() {
@@ -316,6 +329,8 @@ async fn run(
         headers: headers.clone(),
         secret: secret.to_string(),
         token: Mutex::new(None),
+        session_uid: uid.clone(),
+        timer: timer.cloned(),
     });
     daemon
         .moves

@@ -826,6 +826,8 @@ pub enum ClientMessage {
     /// `failed` in words with the session where it was. A second `run_move` for a move under way waits for it; one
     /// after a lost answer or a restart of home's daemon carries the move on from where it stopped.
     RunMove {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timer: Option<SandboxTimer>,
         move_id: String,
         address: String,
         #[serde(default)]
@@ -877,7 +879,23 @@ pub enum ClientMessage {
         epoch: u64,
     },
 
+    /// Minor 95. Only a start or wake supplies a new allowance.
+    SandboxTimer(SandboxTimer),
     Ping,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SandboxTimer {
+    #[serde(default)]
+    pub starts_turn: bool,
+    #[serde(default)]
+    pub resumed: bool,
+    #[serde(default)]
+    pub observed_ms: u64,
+    pub deadline_ms: i64,
+    pub allowance_seconds: Option<u64>,
+    pub cpus: u32,
+    pub warning: String,
 }
 
 fn default_true() -> bool {
@@ -1314,6 +1332,12 @@ pub enum ServerMessage {
         data: String,
     },
 
+    SandboxTime {
+        month: String,
+        quiet: bool,
+        capped: bool,
+        vcpu_ms: u64,
+    },
     Pong,
 }
 
@@ -3787,6 +3811,10 @@ mod tests {
         const _: () = assert!(
             crate::PROTOCOL_MINOR >= 94,
             "moving a session between its home and a sandbox is minor 94"
+        );
+        assert!(
+            crate::PROTOCOL_MINOR >= 95,
+            "sandbox timers are minor 95"
         );
         assert_eq!(crate::PROTOCOL_MINOR, 99, "GitHub through home is minor 99");
     }

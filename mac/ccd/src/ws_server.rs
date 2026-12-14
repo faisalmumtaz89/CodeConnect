@@ -322,7 +322,7 @@ async fn accept(
             let mut first = [0];
             tokio::time::timeout(HANDSHAKE_TIMEOUT, stream.peek(&mut first)).await??;
             if first[0] == b'P' {
-                return crate::transfer::serve(stream, token).await;
+                return crate::transfer::serve(stream, token, Some(daemon)).await;
             }
         }
         return handle_client(daemon, stream, peer, token, false, trust).await;
@@ -701,6 +701,20 @@ where
                         send(&mut sink, &ServerMessage::Error {
                             code: "unknown_session".into(),
                             message: format!("this sandbox serves only session {}", sandbox.session_uid),
+                        }).await?;
+                        continue;
+                    }
+                }
+
+                if daemon.sandbox.get().is_some() && crate::sandbox::meaningful(&parsed) {
+                    let capped = {
+                        let mut timer = daemon.timer.lock().unwrap();
+                        timer.touch();
+                        timer.capped()
+                    };
+                    if capped && matches!(parsed, ClientMessage::StartSession { .. } | ClientMessage::Compose { .. } | ClientMessage::SendText { .. } | ClientMessage::Answer { .. }) {
+                        send(&mut sink, &ServerMessage::Error {
+                            code: "sandbox_cap".into(), message: "The monthly cap has been reached.".into()
                         }).await?;
                         continue;
                     }
@@ -1106,7 +1120,9 @@ where
                             let previous = last_login.take();
                             last_login = Some(tokio::spawn(async move {
                                 if let Some(previous) = previous { let _ = previous.await; }
+                                daemon.timer.lock().unwrap().signing_in(true);
                                 let result = crate::start_session::account_change(&daemon, parsed, Some(flow)).await;
+                                daemon.timer.lock().unwrap().signing_in(false);
                                 let _ = replies.send(result);
                             }));
                             continue;
@@ -1498,6 +1514,17 @@ where
         | ClientMessage::TerminalCredit { .. }
         | ClientMessage::TerminalDetach { .. } => {
             unreachable!("a terminal frame is served by handle_terminal")
+        }
+        ClientMessage::SandboxTimer(timer) => {
+            let reply = if daemon.sandbox.get().is_some() && device_id.is_some() && timer.cpus > 0 {
+                crate::sandbox::refresh(daemon, timer).await
+            } else {
+                ServerMessage::Error {
+                    code: "not_authorised".into(),
+                    message: "Only a sandbox has a timer.".into(),
+                }
+            };
+            send(sink, &reply).await?;
         }
         ClientMessage::Ping => {
             send(sink, &ServerMessage::Pong).await?;

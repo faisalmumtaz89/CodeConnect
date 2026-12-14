@@ -8333,6 +8333,10 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
         -- Where a session that has moved or is moving is written (minor 94, `store_move`): `here` when this daemon
         -- writes it; `at`, home or the provider's name; `epoch`, the flips home's record has made. A session with no
         -- row has never moved and is written here.
+        CREATE TABLE IF NOT EXISTS sandbox_usage(
+            month TEXT PRIMARY KEY,
+            vcpu_ms INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS session_place(
             session_uid TEXT PRIMARY KEY,
             here        INTEGER NOT NULL,
