@@ -3,6 +3,15 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.70, with the iPhone app 1.1.56
+
+- On the Mac, a session left on its account by Use for New Sessions in Settings › Accounts stays on it when the computer's CodeConnect service restarts, instead of moving at its next message.
+- On the Mac, a session already moving to the account you clicked in Settings › Accounts goes on to it when you then use another account for new sessions, and a move you clicked before updating to this version still happens at the session's next message.
+- On the Mac, turning Spread usage on for an agent drops a move you clicked that a session has not made yet, so Settings › Accounts no longer says it will move.
+- On the iPhone, a file change waiting for your answer, Claude's Edit or Write or Codex's file change, offers Deny and Review instead of Allow and Allow for This Session, at the foot of the screen and in the conversation; Review opens its decision card, where you answer it.
+- On the Mac, a reply you have typed and not sent is still in its reply box after Restart updates the app from 0.19.45 through 0.19.68.
+- On the iPhone, removing a computer also forgets the replies typed and not sent in its sessions and how far each was read.
+
 ## CodeConnect 0.19.69, with the iPhone app 1.1.55
 
 - On the Mac, Settings › Accounts shows each agent as a group of its accounts with a column for each usage window they report ("5-hour used", "Weekly used"): the percentage used over when it resets, in red at 100%. An account is named by the label you gave it with its address and plan beneath, the one new sessions use wears an Active tag (also when it is the only one), and an account that needs signing in says "Signed out" in place of its figures.
