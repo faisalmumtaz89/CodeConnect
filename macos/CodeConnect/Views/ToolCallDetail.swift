@@ -124,7 +124,7 @@ private struct CodeRow {
     var number: Int?
     var mark = ""
     var markColor = Color.clear
-    /// What VoiceOver reads for the line, and `plain` what a copy holds: the words `text` draws.
+    /// What VoiceOver reads, "Added: " or "Removed: " before a changed line's text, and `plain` what a copy holds.
     let spoken: String
     let plain: String
     let text: Text
