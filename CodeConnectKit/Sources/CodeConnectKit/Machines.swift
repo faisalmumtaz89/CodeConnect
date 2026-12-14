@@ -14,6 +14,12 @@ import SwiftUI
 ///
 /// With nothing paired there is exactly one model, with no machine: the welcome
 /// screen's, the sample fleet's and a fixture run's.
+///
+/// **A sandbox is where a session runs, never a computer.** A session moved out
+/// of its home computer is written by a sandbox's daemon, whose model is held
+/// in `sandboxes`, apart from `models`: nothing that lists computers sees it.
+/// The session stays one row, drawn from whichever daemon writes it now and
+/// naming its home, and every action on it goes to that daemon.
 @MainActor
 @Observable
 public final class Machines {
@@ -27,6 +33,8 @@ public final class Machines {
 
     /// One per paired machine, oldest first, or the one with no machine.
     public private(set) var models: [AppModel] = []
+    /// One per sandbox this app holds a link to, each serving one session a computer lists (`holdSandbox`).
+    public private(set) var sandboxes: [AppModel] = []
     /// A pairing with an address no machine has, until its daemon answers it.
     private(set) var candidate: AppModel?
     /// The owner's computers a daemon listed that this device holds no pairing
@@ -145,16 +153,30 @@ public final class Machines {
     /// `model(for: row.machineID)?.linkHealth`.
     public var fleet: [FleetRow] {
         #if DEBUG
-            return FleetOrdering.sort(Fixtures.restated(models.flatMap(\.fleet)))
+            return FleetOrdering.sort(Fixtures.restated(rows))
         #else
-            return FleetOrdering.sort(models.flatMap(\.fleet))
+            return FleetOrdering.sort(rows)
         #endif
     }
 
+    /// Every computer's sessions, each once. A session its computer lists as a copy another place writes is drawn
+    /// from the sandbox that writes it, once this app holds that sandbox and it lists the session, and from the
+    /// copy until then; either way its row names the computer, its home.
+    private var rows: [FleetRow] {
+        models.flatMap(\.fleet).map { row in
+            guard row.summary.isCopy, let owner = model(forSession: row.id),
+                var owned = owner.fleet.first(where: { $0.id == row.id })
+            else { return row }
+            owned.machineID = row.machineID
+            owned.machineName = row.machineName
+            return owned
+        }
+    }
+
     /// Every machine's open cards in one queue, each ranked by what its own
-    /// daemon says about it.
+    /// daemon says about it. A sandbox's are its session's: a copy holds none.
     public var deck: [ApprovalItem] {
-        DeckOrdering.sort(models.flatMap(\.deck)) { self.profile(forSession: $0.sessionKey) }
+        DeckOrdering.sort((models + sandboxes).flatMap(\.deck)) { self.profile(forSession: $0.sessionKey) }
     }
 
     public var hasLiveFleet: Bool { models.contains(where: \.hasLiveFleet) }
@@ -178,24 +200,26 @@ public final class Machines {
     }
 
     public func refreshFleet() {
-        for model in models { model.refreshFleet() }
+        for model in models + sandboxes { model.refreshFleet() }
     }
 
     /// Dial every machine whose link is down now, rather than at its next
     /// backoff.
     public func retryNow() {
-        for model in models { model.connection.retryNow() }
+        for model in models + sandboxes { model.connection.retryNow() }
     }
 
     public func scenePhaseChanged(to phase: ScenePhase) {
-        for model in models + [candidate].compactMap({ $0 }) + joining.map(\.model) {
+        for model in models + sandboxes + [candidate].compactMap({ $0 }) + joining.map(\.model) {
             model.scenePhaseChanged(to: phase)
         }
     }
 
-    /// The model of the machine this session is on.
+    /// The model of the daemon that writes this session now: its computer's, or the sandbox's it runs in. Nil when
+    /// none this app holds does: a session its computer lists as a copy, in a sandbox this app holds no link to, is
+    /// acted on nowhere.
     public func model(forSession key: String) -> AppModel? {
-        models.first { $0.shownSummary(for: key) != nil || $0.summary(for: key) != nil }
+        (models + sandboxes).first { $0.writes(key) }
     }
 
     public func model(for machineID: String?) -> AppModel? {
@@ -209,9 +233,17 @@ public final class Machines {
         return model(for: id)
     }
 
-    /// What the daemon a session is on can do.
+    /// The model a session's screen and cards are drawn from: the daemon's that writes it (`model(forSession:)`); for
+    /// a session no daemon lists, the one the app-wide surfaces speak for, whose screen says it is not listed; and nil
+    /// for a session listed only as a copy, which nothing may act on.
+    public func screenModel(forSession key: String) -> AppModel? {
+        if let owner = model(forSession: key) { return owner }
+        return (models + sandboxes).contains { $0.lists(key) } ? nil : linkModel
+    }
+
+    /// What the daemon a session is on can do: nothing, for a session listed only as a copy.
     public func profile(forSession key: String) -> DaemonProfile {
-        (model(forSession: key) ?? linkModel).daemonProfile
+        screenModel(forSession: key)?.daemonProfile ?? .unknown
     }
 
     /// The machine paired most recently, whose model Settings speaks for.
@@ -253,12 +285,36 @@ public final class Machines {
     /// asking for its own sessions only.
     public func removeSessions(keys: [String]) async -> [String: String] {
         var refused: [String: String] = [:]
-        for model in models {
+        for model in models + sandboxes {
             let own = keys.filter { self.model(forSession: $0) === model }
             guard !own.isEmpty else { continue }
             refused.merge(await model.removeSessions(keys: own)) { $1 }
         }
         return refused
+    }
+
+    // MARK: - Sandboxes
+
+    /// The model of the sandbox daemon that serves `session`, which a computer lists: made once, and held until
+    /// `dropSandbox`. It pairs with nothing and is no computer, and its cache is its session's home's. Nil when no
+    /// computer lists the session.
+    @discardableResult
+    public func holdSandbox(session: String) -> AppModel? {
+        if let held = sandboxes.first(where: { $0.sandboxSession == session }) { return held }
+        guard let home = models.first(where: { $0.lists(session) }) else { return nil }
+        let model = AppModel(
+            sandboxSession: session, pairing: pairing, cache: home.cache, settings: settings,
+            relayEnrollment: relayEnrollment, codexSpentLedger: codexSpentLedger)
+        model.start()
+        sandboxes.append(model)
+        return model
+    }
+
+    /// Let the sandbox's model for `session` go: its link closes, and nothing this device keeps for the session goes
+    /// with it.
+    public func dropSandbox(session: String) {
+        guard let index = sandboxes.firstIndex(where: { $0.sandboxSession == session }) else { return }
+        sandboxes.remove(at: index).leave()
     }
 
     // MARK: - Pairing

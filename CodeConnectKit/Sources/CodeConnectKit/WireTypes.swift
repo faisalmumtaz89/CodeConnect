@@ -907,6 +907,8 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     public let rewindEpoch: UInt64
     /// Whether this run can be rewound now (minor 77); nil from an older daemon.
     public let rewind: SessionRewindState?
+    /// Where a run that has moved is (minor 94): nil for one that never left its home, and from an older daemon.
+    public let place: SessionPlace?
 
     enum CodingKeys: String, CodingKey {
         case sessionUID = "session_uid"
@@ -944,6 +946,7 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
         case activeCuts = "active_cuts"
         case rewindEpoch = "rewind_epoch"
         case rewind
+        case place
     }
 
     public init(from decoder: Decoder) throws {
@@ -983,11 +986,16 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
         activeCuts = RewindCut.normalize(try c.decodeIfPresent([RewindCut].self, forKey: .activeCuts) ?? [])
         rewindEpoch = try c.decodeIfPresent(UInt64.self, forKey: .rewindEpoch) ?? 0
         rewind = try c.decodeIfPresent(SessionRewindState.self, forKey: .rewind)
+        place = try c.decodeIfPresent(SessionPlace.self, forKey: .place)
     }
 
     /// Whether the Codex vocabulary applies here. The one place the question is
     /// asked, so a future agent cannot accidentally inherit it.
     public var isCodex: Bool { agent == .codex }
+
+    /// A copy of a run another place writes now (`place.here` false): the daemon that lists it refuses every change to
+    /// it.
+    public var isCopy: Bool { place?.here == false }
 
     /// **The daemon says the next message relaunches this ended run** (decision 210): its agent's
     /// process died without anyone stopping it, so a message brings it back and continues the
@@ -1038,6 +1046,27 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     public var id: String { sessionKey }
     public var updatedDate: Date { ISO8601.parse(updatedAt) ?? .distantPast }
     public var createdDate: Date { ISO8601.parse(createdAt) ?? .distantPast }
+}
+
+/// Where a run that has moved runs (`SessionSummary.place`, minor 94).
+public struct SessionPlace: Codable, Sendable, Hashable {
+    /// Where it runs: "home", or the sandbox provider's name ("E2B", "Daytona", "Vercel").
+    public let at: String
+    /// The daemon that lists it writes it. False on a copy another place writes now.
+    public let here: Bool
+    /// The move under way, claimed and not over; nil for none, and for a direction this build does not know.
+    public let moving: MoveDirection?
+
+    enum CodingKeys: String, CodingKey {
+        case at, here, moving
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        at = try c.decode(String.self, forKey: .at)
+        here = try c.decode(Bool.self, forKey: .here)
+        moving = try c.decodeIfPresent(String.self, forKey: .moving).flatMap(MoveDirection.init(rawValue:))
+    }
 }
 
 /// How much a working tree has changed, in lines (`SessionSummary.diffStat`).

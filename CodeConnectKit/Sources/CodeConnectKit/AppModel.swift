@@ -178,13 +178,17 @@ public final class AppModel {
     /// fleet's, a fixture run's. A pairing that has not finished has its id
     /// already, so every frame of its link reaches its own cache.
     public let machineID: String?
+    /// The one session a sandbox's daemon serves, for a sandbox's model; nil for a computer's. A sandbox is where a
+    /// session runs, never a computer: its model has no machine id and writes no pairing, its cache is its session's
+    /// home's, and it deletes nothing this device keeps for the session, which only the home decides.
+    public let sandboxSession: String?
     public let pairing: PairingStore
     public let connection: DaemonConnection
     /// A run's shell on this computer, as this link shows it (`RunTerminal`).
     public let terminal: RunTerminal
     public let settings: AppSettings
     /// This machine's folder of the event cache.
-    private let cache: EventCache
+    let cache: EventCache
     /// Called once this machine's pairing is saved: its daemon has answered it.
     @ObservationIgnored var onPaired: (() -> Void)?
     /// Called at the end of every `hello_ack`, once what the daemon said about
@@ -406,15 +410,16 @@ public final class AppModel {
     private var fleetRefreshTask: Task<Void, Never>?
 
     /// `cache` is every machine's; this model reads and writes its own folder of
-    /// it.
+    /// it. A sandbox's model is handed its session's home's folder.
     init(
-        machineID: String? = nil, pairing: PairingStore = PairingStore(),
+        machineID: String? = nil, sandboxSession: String? = nil, pairing: PairingStore = PairingStore(),
         cache: EventCache = EventCache(), settings: AppSettings = AppSettings(),
         relayEnrollment: RelayEnrollment = RelayEnrollment(),
         codexSpentLedger: CodexSpentLedger = CodexSpentLedger(),
         pushRegistrar: (any PushRegistrar)? = nil
     ) {
         self.machineID = machineID
+        self.sandboxSession = sandboxSession
         self.pairing = pairing
         self.connection = DaemonConnection()
         self.terminal = RunTerminal(connection: connection)
@@ -1847,8 +1852,7 @@ public final class AppModel {
         // live reply, so a removal that skipped it survived only until the app
         // was killed — and offline, indefinitely. Written now rather than left
         // to the next fleet reply, which may never come.
-        let remaining = summaries
-        enqueueCacheWork { await $0.saveFleet(remaining) }
+        saveFleet(summaries)
         await cacheSettled()
         return result
     }
@@ -2478,6 +2482,12 @@ public final class AppModel {
         shownSummaries.first { $0.sessionKey == key }
     }
 
+    /// This model's daemon lists the run, in the list it last sent or the one on screen.
+    func lists(_ key: String) -> Bool { summary(for: key) != nil || shownSummary(for: key) != nil }
+
+    /// This model's daemon writes the run: it lists it, and not as a copy another place writes.
+    func writes(_ key: String) -> Bool { (summary(for: key) ?? shownSummary(for: key)).map { !$0.isCopy } ?? false }
+
     /// What is on screen for this run, or nil when the screen has no such run.
     public func shown(for key: String) -> SessionState.Shown? {
         shownSessions[key]?.shown
@@ -2722,15 +2732,18 @@ public final class AppModel {
         case .sessionTitle(let sessionUID, let title):
             guard let index = summaries.firstIndex(where: { $0.sessionUID == sessionUID }) else { return }
             summaries[index].title = title
-            enqueueCacheWork { [summaries] in await $0.saveFleet(summaries) }
+            saveFleet(summaries)
             publishList()
         case .sessions(let list):
             let answersCatchUp = takeSessionsReply()
+            // A run listed as a copy another place writes is this model's to list and never to hold: no state, no
+            // subscription, nothing a catch-up or the launch waits for.
+            let owned = list.filter { !$0.isCopy }
             if answersCatchUp {
                 // Its first list is progress; the fleet refresh's later ones
                 // restate what is owed and pay none of it.
                 if catchUp?.list == nil { catchUp?.progressed = true }
-                catchUp?.list = list
+                catchUp?.list = owned
             }
             markFleetLive()
             // **Assigned only when it differs.** The fleet is re-asked every 15
@@ -2745,13 +2758,13 @@ public final class AppModel {
             // this comparison is the whole fact.
             if summaries != list { summaries = list }
             listGeneration = connection.generation
-            enqueueCacheWork { await $0.saveFleet(list) }
+            saveFleet(list)
             // Anything the daemon does not list is not something this app can
             // claim to know about. Dropping those states is what stops a
             // session read from a cold cache — or one left over from the old
             // name keying — contributing a card to the Deck that no daemon
             // would accept an answer for.
-            let live = Set(list.map(\.sessionKey))
+            let live = Set(owned.map(\.sessionKey))
             // **Every route out of the fleet ends here, not just this phone's
             // swipe.** A session removed from another phone, pruned at the Mac,
             // or lost with the daemon's database simply stops being listed, and
@@ -2759,9 +2772,14 @@ public final class AppModel {
             // `removeSession` left a cache file and a review mark behind for
             // each one, permanently — nothing else sweeps that directory.
             for departed in states.keys.filter({ !live.contains($0) }) {
-                forgetLocalState(of: departed)
+                // Still listed, as a copy: another place writes the run now, which is a handover, not a deletion.
+                if list.contains(where: { $0.sessionKey == departed }) {
+                    letGo(of: departed)
+                } else {
+                    forgetLocalState(of: departed)
+                }
             }
-            for summary in list {
+            for summary in owned {
                 if let review = reviews[summary.sessionKey], !RepositoryReview.sameRef(review.branch, summary.gitBranch) {
                     review.branch = summary.gitBranch
                     review.branchGeneration += 1
@@ -2801,13 +2819,15 @@ public final class AppModel {
                 // can only take away a session that has left.
                 launchTargets =
                     launchTargets?.filter { live.contains($0.key) }
-                    ?? Dictionary(list.map { ($0.sessionKey, $0.lastSeq) }) { first, _ in first }
+                    ?? Dictionary(owned.map { ($0.sessionKey, $0.lastSeq) }) { first, _ in first }
                 settleLaunchIfCaughtUp()
             }
             publishList()
             advanceCatchUp()
             askFleetForWaitingFact()
         case .event(let event):
+            // A late frame for a run another place writes now: never taken, and never a state.
+            guard summary(for: event.sessionKey)?.isCopy != true else { return }
             let sessionState = state(for: event.sessionKey)
             let heldThrough = sessionState.effectiveLastSeq
             // The run's setting-fact seqs before ingest, to learn whether this event moves one: the
@@ -3599,22 +3619,13 @@ public final class AppModel {
     /// review-mark map is capped at 200 and pruned oldest-first, so marks held
     /// for sessions that no longer exist are slots taken from sessions that do,
     /// and those rows announce work the user has already read as new.
+    ///
+    /// A sandbox's model forgets nothing here: only the run's home decides that it is gone.
     private func forgetLocalState(of key: String) {
-        // **The controller goes with the run.** Keyed by `sessionKey`, which
-        // falls back to a reused tmux name on a pre-uid daemon — so a later row
-        // under the same key inherited the departed run's banners, its ten-second
-        // cooldown, and its spent request material.
-        codexControlsByKey.removeValue(forKey: key)
+        letGo(of: key)
+        guard sandboxSession == nil else { return }
         // The run is gone, so there is nothing left for its material to reach.
         codexSpentLedger.forget(session: key)
-        subscribed.remove(key)
-        subscribedAfter.removeValue(forKey: key)
-        states.removeValue(forKey: key)
-        pendingCacheWrites.remove(key)
-        // A departed run's unsettled mutations die with it. Left behind, a
-        // reused session *name* would collide a brand-new send with a dead
-        // mutation's identity and the daemon would refuse it as a conflict.
-        pendingSendIdentities = pendingSendIdentities.filter { $0.key.key != key }
         // Its review mark and its diff go when the list without it is
         // published (`commitList`). The mark is gated exactly like the cache
         // line below: the sample fleet's `.sessions` frame lists only sample
@@ -3623,6 +3634,32 @@ public final class AppModel {
         // fleet is loaded even unpaired.
         if !fixturesActive { departedMarks.insert(key) }
         enqueueCacheWork { await $0.clearEvents(key: key) }
+    }
+
+    /// Let go of a run this model no longer holds: what it keeps of the run in memory goes, and what this device keeps
+    /// for it (the reply typed and not sent, the review mark, the cache file, what was sent and cannot be accounted
+    /// for) stays, for whichever model holds the run next.
+    private func letGo(of key: String) {
+        // **The controller goes with the run.** Keyed by `sessionKey`, which
+        // falls back to a reused tmux name on a pre-uid daemon — so a later row
+        // under the same key inherited the departed run's banners, its ten-second
+        // cooldown, and its spent request material.
+        codexControlsByKey.removeValue(forKey: key)
+        subscribed.remove(key)
+        subscribedAfter.removeValue(forKey: key)
+        states.removeValue(forKey: key)
+        pendingCacheWrites.remove(key)
+        // A departed run's unsettled mutations die with it. Left behind, a
+        // reused session *name* would collide a brand-new send with a dead
+        // mutation's identity and the daemon would refuse it as a conflict.
+        pendingSendIdentities = pendingSendIdentities.filter { $0.key.key != key }
+    }
+
+    /// The list as this model last had it, kept for the next cold launch. A sandbox's model keeps none: its cache is
+    /// its session's home's, whose list that is.
+    private func saveFleet(_ list: [SessionSummary]) {
+        guard sandboxSession == nil else { return }
+        enqueueCacheWork { await $0.saveFleet(list) }
     }
 
     /// The fleet on screen came off the wire, so it carries no age.
@@ -3653,18 +3690,20 @@ public final class AppModel {
     /// replaces it as soon as one arrives.
     private func loadCachedFleet() async {
         // A fixture run is hermetic: it *is* the cache, and reading the real one
-        // over it is how half a previous live session ends up in a render.
-        guard !fixturesActive else { return }
+        // over it is how half a previous live session ends up in a render. A
+        // sandbox's model has no list of its own there.
+        guard !fixturesActive, sandboxSession == nil else { return }
         await cacheSettled()
         guard let cached = await cache.loadFleet(), !fleetSource.isLive else { return }
         summaries = cached.sessions
         fleetSource = FleetSource(isLive: false, cachedAt: cached.cachedAt, restoredAt: Date())
-        for summary in cached.sessions {
+        let owned = cached.sessions.filter { !$0.isCopy }
+        for summary in owned {
             let sessionState = state(for: summary.sessionKey)
             _ = sessionState.syncRewindState(
                 activeCuts: summary.activeCuts, rewindEpoch: summary.rewindEpoch)
         }
-        for summary in cached.sessions {
+        for summary in owned {
             let sessionState = state(for: summary.sessionKey)
             if let events = await cache.loadEvents(key: summary.sessionKey),
                 sessionState.loadCached(events)
