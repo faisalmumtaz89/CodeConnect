@@ -433,6 +433,18 @@ impl Store {
         Ok(())
     }
 
+    /// Home: give up the move `move_id` of the session `uid`, in one write that only a move whose flip has not been
+    /// made can win: whether it was given up. A flip made first leaves it to finish; one tried after finds no move.
+    pub(crate) fn cancel_move(&self, uid: &str, move_id: &str) -> Result<bool> {
+        Ok(self.write().execute(
+            "UPDATE session_place SET move_id = NULL, direction = NULL, going_to = NULL, last_move = ?2,
+                                      last_stage = 'cancelled'
+              WHERE session_uid = ?1 AND move_id = ?2
+                AND ((direction = 'out' AND here = 1) OR (direction = 'home' AND here = 0))",
+            params![uid, move_id],
+        )? == 1)
+    }
+
     /// The Claude Code session ids the session `uid`'s events name.
     pub(crate) fn claude_session_ids(&self, uid: &str) -> Result<Vec<String>> {
         let conn = self.read();
@@ -599,11 +611,11 @@ impl Store {
         Ok(())
     }
 
-    /// Home: whether the session `uid` was recorded for `move_id` to begin in a sandbox and never left.
+    /// Home: whether the session `uid` was recorded for `move_id` to begin in a sandbox: that move sends no record of
+    /// it, only its code.
     pub(crate) fn begun_for(&self, uid: &str, move_id: &str) -> Result<bool> {
         Ok(self.read().query_row(
-            "SELECT EXISTS(SELECT 1 FROM run_hosts h JOIN session_place p USING(session_uid)
-                            WHERE h.session_uid = ?1 AND h.request_id = ?2 AND p.epoch = 0)",
+            "SELECT EXISTS(SELECT 1 FROM run_hosts WHERE session_uid = ?1 AND request_id = ?2)",
             params![uid, format!("move:{move_id}")],
             |row| row.get(0),
         )?)
@@ -663,16 +675,22 @@ impl Store {
     }
 
     /// A sandbox: stop writing the session `uid` to send it home under `move_id`. The point it froze at; again for
-    /// the same move, the same point.
+    /// the same move, the same point. A freeze for a move home that was given up passes to this one: home's record
+    /// names this sandbox, and only one move home is under way at a time.
     pub(crate) fn freeze_here(&self, uid: &str, move_id: &str) -> Result<u64> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let place = place_in(&tx, uid)?.context("this sandbox has not taken the session over")?;
         if !place.here {
             ensure!(
-                place.move_id.as_deref() == Some(move_id),
+                place.move_id.is_some() && place.at != HOME,
                 "this sandbox no longer writes the session"
             );
+            tx.execute(
+                "UPDATE session_place SET move_id = ?2 WHERE session_uid = ?1",
+                params![uid, move_id],
+            )?;
+            tx.commit()?;
             return Ok(place.frozen_seq);
         }
         let seq = max_seq_in(&tx, uid)?;
@@ -1083,7 +1101,9 @@ mod tests {
         assert_eq!(home.flip_out(&uid, "m-s1").unwrap(), Flip::Done(1));
         sandbox.activate("m-s1", 1, &pkg).unwrap();
         home.end_move(&uid, "m-s1", "moved").unwrap();
-        assert!(!home.begun_for(&uid, "m-s1").unwrap(), "it has left");
+        assert!(
+            home.begun_for(&uid, "m-s1").unwrap() && !home.begun_for(&uid, "m-s1-home").unwrap()
+        );
         let mut there = row.clone();
         there.session_id = "cc-1".into();
         there.claude_session_id = Some("claude-s1".into());
@@ -1103,6 +1123,73 @@ mod tests {
             Some("claude-s1"),
             "its agent's session came home"
         );
+        assert_eq!(log(&home, &uid), log(&sandbox, &uid));
+    }
+
+    /// **A cancel is one write that loses to a flip already made (review F2).** Cancelled before the flip, the flip
+    /// is refused; after the flip, the cancel changes nothing and the session is where the flip put it. Must-fail: an
+    /// end that does not look at the flip records a cancelled move while home's record names the sandbox.
+    #[test]
+    fn a_cancel_loses_to_a_flip_already_made() {
+        let home = Store::open_temp("move-cancel");
+        let uid = ended_session(&home);
+        out(&home, &uid, "m-flipped");
+        assert_eq!(home.flip_out(&uid, "m-flipped").unwrap(), Flip::Done(1));
+        assert!(
+            !home.cancel_move(&uid, "m-flipped").unwrap(),
+            "too late: the record names the sandbox"
+        );
+        let place = home.place(&uid).unwrap().unwrap();
+        assert!(
+            !place.here && place.move_id.as_deref() == Some("m-flipped"),
+            "{place:?}"
+        );
+
+        let other = ended_session(&home);
+        out(&home, &other, "m-cancelled");
+        assert!(home.cancel_move(&other, "m-cancelled").unwrap());
+        assert!(
+            home.flip_out(&other, "m-cancelled").is_err(),
+            "a cancelled move flips nothing"
+        );
+        let place = home.place(&other).unwrap().unwrap();
+        assert!(
+            place.here
+                && place.move_id.is_none()
+                && place.last_stage.as_deref() == Some("cancelled"),
+            "{place:?}"
+        );
+    }
+
+    /// **A sandbox frozen for a move home that was given up is taken over by the next one (review F1).** The next move
+    /// home freezes it at the same point under its own id, and home takes the session. Must-fail: a sandbox that
+    /// answers only the move it froze for stays frozen with nobody writing.
+    #[test]
+    fn a_sandbox_frozen_for_an_abandoned_move_home_goes_home_with_the_next() {
+        let home = Store::open_temp("move-abandoned-home");
+        let sandbox = Store::open_temp("move-abandoned-sandbox");
+        let uid = ended_session(&home);
+        let pkg = out(&home, &uid, "m-out");
+        home.flip_out(&uid, "m-out").unwrap();
+        sandbox.activate("m-out", 1, &pkg).unwrap();
+        home.end_move(&uid, "m-out", "moved").unwrap();
+        say(&sandbox, &uid, "there").unwrap();
+        assert_eq!(
+            home.claim_move(&uid, "m-home-1", MoveDirection::Home, "")
+                .unwrap(),
+            Claim::Claimed
+        );
+        assert_eq!(sandbox.freeze_here(&uid, "m-home-1").unwrap(), 4);
+        assert!(home.cancel_move(&uid, "m-home-1").unwrap());
+        assert_eq!(
+            home.claim_move(&uid, "m-home-2", MoveDirection::Home, "")
+                .unwrap(),
+            Claim::Claimed
+        );
+        assert_eq!(sandbox.freeze_here(&uid, "m-home-2").unwrap(), 4);
+        let back = sandbox.package_home(&uid, "m-home-2").unwrap();
+        assert_eq!(home.flip_home("m-home-2", &back).unwrap(), Flip::Done(2));
+        sandbox.release(&uid, "m-home-2", 2).unwrap();
         assert_eq!(log(&home, &uid), log(&sandbox, &uid));
     }
 }

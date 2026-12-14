@@ -9952,4 +9952,255 @@ mod tests {
         assert_eq!(refused["code"], "moved", "{refused}");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// Two daemons on loopback, a session at home in a git folder, and the sandbox serving it with the token as its
+    /// secret; a device said hello at home.
+    async fn moving_pair(
+        tag: &str,
+    ) -> (
+        LiveServer,
+        LiveServer,
+        String,
+        std::path::PathBuf,
+        tokio_tungstenite::WebSocketStream<TcpStream>,
+    ) {
+        let root = std::path::PathBuf::from(format!(
+            "/tmp/ccm-{tag}-{}",
+            &protocol::uid::new().unwrap()[20..]
+        ));
+        let (claude, _) = crate::start_session::test_claude(&root.join("claude"));
+        let mut config = protocol::config::Config::default();
+        config
+            .agent_bins
+            .insert("claude".into(), claude.to_string_lossy().into_owned());
+        let (home, _device) = live_server(config).await;
+        let (sandbox, _) = live_server(protocol::config::Config::default()).await;
+        let folder = moving_folder(&root);
+        let uid = ended_claude_session(&home.store, &folder);
+        assert!(sandbox
+            .daemon
+            .sandbox
+            .set(crate::sandbox::Sandbox {
+                session_uid: uid.clone(),
+                secret: sandbox.token.to_string()
+            })
+            .is_ok());
+        let (device, _) = home
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        (home, sandbox, uid, root, device)
+    }
+
+    fn ask_frame(frame: serde_json::Value) -> Message {
+        Message::Text(frame.to_string())
+    }
+
+    /// **Every connection that runs a move hears its end, and a move carried on after its flip finishes (review F4,
+    /// F3).** Home's record names the sandbox while the sandbox holds nothing (its daemon started again and lost what it
+    /// staged); a device that runs the move again, on a second connection too, hears `moved`, and the sandbox writes
+    /// the session with home's log. Must-fail: the second connection never hears the end; the sandbox refuses to take
+    /// over a package it no longer holds.
+    #[tokio::test]
+    async fn a_move_carried_on_after_its_flip_finishes_and_every_runner_hears_it() {
+        let _env = crate::ProcessEnvRead::take();
+        let (home, sandbox, uid, root, mut first) = moving_pair("flip").await;
+        assert_eq!(
+            home.store
+                .claim_move(&uid, "m-carried", protocol::ws::MoveDirection::Out, "E2B")
+                .unwrap(),
+            crate::store_move::Claim::Claimed
+        );
+        home.store.freeze_out(&uid, "m-carried", None).unwrap();
+        assert_eq!(
+            home.store.flip_out(&uid, "m-carried").unwrap(),
+            crate::store_move::Flip::Done(1)
+        );
+        let (mut second, _) = home
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        let run = serde_json::json!({"type": "run_move", "move_id": "m-carried",
+            "address": format!("http://{}", sandbox.addr), "secret": sandbox.token.as_str()});
+        first.send(ask_frame(run.clone())).await.unwrap();
+        second.send(ask_frame(run)).await.unwrap();
+        move_state_at(&mut first, "m-carried", &["moved"]).await;
+        move_state_at(&mut second, "m-carried", &["moved"]).await;
+        assert_eq!(
+            events_of(&sandbox.store, &uid),
+            events_of(&home.store, &uid)
+        );
+        assert!(sandbox.store.place(&uid).unwrap().unwrap().here);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A move home given up while the sandbox waits for its turn leaves the sandbox writing (review F1).** The
+    /// sandbox's turn runs; home asks it to freeze and gives the move up; when the turn ends, nothing freezes, and the
+    /// next message there is filed. Must-fail: the freeze made after the cancel leaves nobody writing.
+    #[tokio::test]
+    async fn a_move_home_given_up_while_the_sandbox_waits_leaves_it_writing() {
+        let _env = crate::ProcessEnvRead::take();
+        let (home, sandbox, uid, root, mut device) = moving_pair("cancel").await;
+        device
+            .send(ask_frame(
+                serde_json::json!({"type": "claim_move", "move_id": "m-out", "direction": "out",
+                "session_id": uid, "place": "E2B"}),
+            ))
+            .await
+            .unwrap();
+        move_state_at(&mut device, "m-out", &["claimed"]).await;
+        device
+            .send(ask_frame(
+                serde_json::json!({"type": "run_move", "move_id": "m-out",
+                "address": format!("http://{}", sandbox.addr), "secret": sandbox.token.as_str()}),
+            ))
+            .await
+            .unwrap();
+        move_state_at(&mut device, "m-out", &["moved"]).await;
+        use protocol::event::{EventKind, PendingEvent, SessionKey, Source};
+        let file = |kind: EventKind| {
+            sandbox
+                .store
+                .append_event(&PendingEvent::new(
+                    &SessionKey::new(&uid, &uid),
+                    kind,
+                    serde_json::json!({}),
+                    Source::Sdk,
+                ))
+                .unwrap();
+        };
+        file(EventKind::SessionStart);
+        device
+            .send(ask_frame(
+                serde_json::json!({"type": "claim_move", "move_id": "m-back", "direction": "home",
+                "session_id": uid}),
+            ))
+            .await
+            .unwrap();
+        move_state_at(&mut device, "m-back", &["claimed"]).await;
+        device
+            .send(ask_frame(
+                serde_json::json!({"type": "run_move", "move_id": "m-back",
+                "address": format!("http://{}", sandbox.addr), "secret": sandbox.token.as_str()}),
+            ))
+            .await
+            .unwrap();
+        move_state_at(&mut device, "m-back", &["waiting"]).await;
+        device
+            .send(ask_frame(
+                serde_json::json!({"type": "cancel_move", "move_id": "m-back"}),
+            ))
+            .await
+            .unwrap();
+        let cancelled = move_state_at(&mut device, "m-back", &["cancelled"]).await;
+        assert!(
+            cancelled.get("reason").is_none(),
+            "the sandbox was told: {cancelled}"
+        );
+        file(EventKind::TurnComplete);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let place = sandbox.store.place(&uid).unwrap().unwrap();
+        assert!(place.here, "the sandbox writes the session: {place:?}");
+        file(EventKind::Notification);
+        let _ = (home, std::fs::remove_dir_all(&root));
+    }
+
+    /// **A move refuses what it cannot move, and a sandbox of another session (review F6, F8).** A session of an agent
+    /// a sandbox cannot run is not recorded; a move home handed a sandbox serving another session takes nothing.
+    #[tokio::test]
+    async fn a_move_refuses_an_agent_it_cannot_run_and_another_sessions_sandbox() {
+        let _env = crate::ProcessEnvRead::take();
+        let (home, sandbox, uid, root, mut device) = moving_pair("refuse").await;
+        let listed = home.store.list_sessions().unwrap().len();
+        device
+            .send(ask_frame(
+                serde_json::json!({"type": "claim_move", "move_id": "m-acp", "direction": "out",
+                "start": {"cwd": root.to_string_lossy(), "agent": "antigravity"}, "place": "E2B"}),
+            ))
+            .await
+            .unwrap();
+        let refused = move_state_at(&mut device, "m-acp", &["failed"]).await;
+        assert!(
+            refused["reason"].as_str().unwrap().starts_with("Not with"),
+            "{refused}"
+        );
+        assert_eq!(
+            home.store.list_sessions().unwrap().len(),
+            listed,
+            "nothing was recorded"
+        );
+
+        let (other, _) = live_server(protocol::config::Config::default()).await;
+        let stranger = protocol::uid::new().unwrap();
+        assert!(other
+            .daemon
+            .sandbox
+            .set(crate::sandbox::Sandbox {
+                session_uid: stranger.clone(),
+                secret: other.token.to_string()
+            })
+            .is_ok());
+        other
+            .store
+            .activate(
+                "m-their",
+                1,
+                &crate::store_move::Package {
+                    session_uid: stranger,
+                    at: "E2B".into(),
+                    session: None,
+                    rows: Default::default(),
+                    after_seq: 0,
+                    events: Vec::new(),
+                    files: Vec::new(),
+                },
+            )
+            .unwrap();
+        home.store
+            .claim_move(&uid, "m-ours", protocol::ws::MoveDirection::Out, "E2B")
+            .unwrap();
+        home.store.freeze_out(&uid, "m-ours", None).unwrap();
+        home.store.flip_out(&uid, "m-ours").unwrap();
+        home.store.end_move(&uid, "m-ours", "moved").unwrap();
+        device
+            .send(ask_frame(
+                serde_json::json!({"type": "claim_move", "move_id": "m-wrong", "direction": "home",
+                "session_id": uid}),
+            ))
+            .await
+            .unwrap();
+        move_state_at(&mut device, "m-wrong", &["claimed"]).await;
+        device
+            .send(ask_frame(
+                serde_json::json!({"type": "run_move", "move_id": "m-wrong",
+                "address": format!("http://{}", other.addr), "secret": other.token.as_str()}),
+            ))
+            .await
+            .unwrap();
+        let wrong = move_state_at(&mut device, "m-wrong", &["claimed"]).await;
+        let wrong = if wrong.get("reason").is_some() {
+            wrong
+        } else {
+            move_state_at(&mut device, "m-wrong", &["claimed"]).await
+        };
+        assert!(
+            wrong["reason"]
+                .as_str()
+                .unwrap()
+                .contains("another session"),
+            "{wrong}"
+        );
+        assert!(
+            !home.store.place(&uid).unwrap().unwrap().here,
+            "the session stays in its sandbox"
+        );
+        let theirs = other
+            .store
+            .place(&other.daemon.sandbox.get().unwrap().session_uid)
+            .unwrap()
+            .unwrap();
+        assert!(
+            theirs.here,
+            "the other session's sandbox was not asked to freeze: {theirs:?}"
+        );
+        let _ = (sandbox, std::fs::remove_dir_all(&root));
+    }
 }

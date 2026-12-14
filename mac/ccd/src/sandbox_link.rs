@@ -41,6 +41,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 /// One connection to a sandbox's daemon, past its hello.
 pub(crate) struct Link {
     socket: WebSocketStream<Box<dyn Io>>,
+    /// The session the sandbox serves, as its hello's answer names it.
+    pub serves: Option<String>,
 }
 
 impl Link {
@@ -83,7 +85,10 @@ impl Link {
             );
         }
         let (socket, _) = tokio_tungstenite::client_async(request, stream).await?;
-        let mut link = Link { socket };
+        let mut link = Link {
+            socket,
+            serves: None,
+        };
         let mut token = target.token.lock().await;
         let hello = ClientMessage::Hello {
             protocol_version: protocol::PROTOCOL_VERSION,
@@ -98,10 +103,15 @@ impl Link {
         link.send(&hello).await?;
         loop {
             match link.next().await? {
-                ServerMessage::HelloAck { device_token, .. } => {
+                ServerMessage::HelloAck {
+                    device_token,
+                    sandbox,
+                    ..
+                } => {
                     if let Some(minted) = device_token {
                         *token = Some(minted);
                     }
+                    link.serves = sandbox.map(|sandbox| sandbox.session_uid);
                     return Ok(link);
                 }
                 ServerMessage::Error { message, .. } => {

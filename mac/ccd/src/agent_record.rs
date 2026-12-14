@@ -153,15 +153,25 @@ pub(crate) fn read_uploads(root: &Path, uid: &str) -> Result<Vec<File>> {
     Ok(files)
 }
 
-/// Write `files` under the agent's home `home` and the state root `root`, each as carried: a file replaced whole, by
-/// rename; the goal store's thread written into the one there.
+/// Write `files` of the session `uid`, whose agent's record is `record`, under the agent's home `home` and the state
+/// root `root`, each as carried: a file replaced whole, by rename; the goal store's thread written into the one there.
 pub(crate) fn write_files(
     home: Option<&Path>,
     root: &Path,
     files: &[File],
-    thread: Option<&str>,
+    uid: &str,
+    record: &Record<'_>,
 ) -> Result<()> {
+    let thread = match record {
+        Record::Codex { thread } => Some(*thread),
+        Record::Claude { .. } => None,
+    };
     for file in files {
+        ensure!(
+            ours(file, uid, record),
+            "a carried file that is not this session's record: {}",
+            file.path
+        );
         let base = match file.base {
             Base::Agent => home.context("this agent keeps no record here")?,
             Base::Root => root,
@@ -196,6 +206,40 @@ pub(crate) fn write_files(
         std::fs::rename(&temp, &target)?;
     }
     Ok(())
+}
+
+/// Whether `file` is one of the session `uid`'s own: its attached files under the state root, or, in the agent's home,
+/// its record: Claude Code's transcripts of the sessions it has had, their folders, file history, tasks and todos, and
+/// its project's memory; Codex's rollouts of its thread and its goal store.
+fn ours(file: &File, uid: &str, record: &Record<'_>) -> bool {
+    let parts: Vec<&str> = file.path.split('/').collect();
+    let digits =
+        |part: &str, width: usize| part.len() == width && part.bytes().all(|b| b.is_ascii_digit());
+    match (file.base, record) {
+        (Base::Root, _) => parts.len() > 2 && parts[0] == "uploads" && parts[1] == uid,
+        (Base::Agent, Record::Claude { sessions }) => match parts.as_slice() {
+            ["projects", _, name] => name
+                .strip_suffix(".jsonl")
+                .is_some_and(|id| sessions.contains(id)),
+            ["projects", _, folder, _, ..] => *folder == "memory" || sessions.contains(*folder),
+            ["file-history" | "tasks", id, _, ..] => sessions.contains(*id),
+            ["todos", name] => sessions
+                .iter()
+                .any(|id| name.starts_with(&format!("{id}-"))),
+            _ => false,
+        },
+        (Base::Agent, Record::Codex { thread }) => match parts.as_slice() {
+            [name] => *name == GOALS,
+            ["sessions", year, month, day, name] => {
+                digits(year, 4)
+                    && digits(month, 2)
+                    && digits(day, 2)
+                    && name.starts_with("rollout-")
+                    && name.ends_with(&format!("-{thread}.jsonl"))
+            }
+            _ => false,
+        },
+    }
 }
 
 fn make_private_dirs(base: &Path, dir: &Path) -> Result<()> {
@@ -387,4 +431,106 @@ pub(crate) fn claude_sessions(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use base64::Engine;
+
+    use super::{write_files, Base, File, Record};
+
+    fn file(base: Base, path: &str) -> File {
+        File {
+            base,
+            path: path.into(),
+            mode: 0o600,
+            data: base64::engine::general_purpose::STANDARD.encode("x"),
+        }
+    }
+
+    /// **Home writes only the session's own record and attached files (review F5).** A package from a sandbox, whose
+    /// agent runs asking nothing, names its files: a Claude Code settings file with a hook, another session's upload
+    /// and the daemon's own configuration are refused, and nothing of them is written; the session's transcript, file
+    /// history, memory and uploads are written. Must-fail: without the check, a hook lands in Claude Code's settings.
+    #[test]
+    fn a_package_writes_only_its_sessions_record_and_uploads() {
+        let dir = std::env::temp_dir().join(format!("cc-record-{}", protocol::uid::new().unwrap()));
+        let (home, root) = (dir.join("claude"), dir.join("root"));
+        let sessions: BTreeSet<String> =
+            ["5f0c1e2a-0000-4000-8000-000000000001".to_string()].into();
+        let record = Record::Claude {
+            sessions: &sessions,
+        };
+        for planted in [
+            file(Base::Agent, "settings.json"),
+            file(Base::Agent, "projects/-p/other-session.jsonl"),
+            file(Base::Root, "config.json"),
+            file(Base::Root, "uploads/01OTHERSESSIONUID0000000000/u/x.txt"),
+        ] {
+            let path = planted.path.clone();
+            assert!(
+                write_files(
+                    Some(&home),
+                    &root,
+                    &[planted],
+                    "01THISSESSIONUID00000000000",
+                    &record
+                )
+                .is_err(),
+                "{path} was written"
+            );
+        }
+        assert!(!home.join("settings.json").exists() && !root.join("config.json").exists());
+        let own = [
+            file(
+                Base::Agent,
+                "projects/-p/5f0c1e2a-0000-4000-8000-000000000001.jsonl",
+            ),
+            file(Base::Agent, "projects/-p/memory/MEMORY.md"),
+            file(
+                Base::Agent,
+                "file-history/5f0c1e2a-0000-4000-8000-000000000001/a@v1",
+            ),
+            file(
+                Base::Root,
+                "uploads/01THISSESSIONUID00000000000/u/notes.bin",
+            ),
+        ];
+        write_files(
+            Some(&home),
+            &root,
+            &own,
+            "01THISSESSIONUID00000000000",
+            &record,
+        )
+        .unwrap();
+        assert!(home.join("projects/-p/memory/MEMORY.md").is_file());
+        assert!(root
+            .join("uploads/01THISSESSIONUID00000000000/u/notes.bin")
+            .is_file());
+        let thread = "019b0000-0000-7000-8000-00000000abcd";
+        let codex = Record::Codex { thread };
+        assert!(write_files(
+            Some(&home),
+            &root,
+            &[file(Base::Agent, "config.toml")],
+            "U",
+            &codex
+        )
+        .is_err());
+        write_files(
+            Some(&home),
+            &root,
+            &[file(
+                Base::Agent,
+                &format!("sessions/2026/12/14/rollout-2026-12-14T10-00-00-{thread}.jsonl"),
+            )],
+            "U",
+            &codex,
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
