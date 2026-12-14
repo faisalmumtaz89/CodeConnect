@@ -89,7 +89,8 @@ struct MainWindow: View {
                         .environment(\.openSession, OpenSession { opened = $0 })
                         .environment(
                             \.startsNewSession,
-                            StartsNewSession { choice, computer in
+                            StartsNewSession { choice in
+                                let computer = open.machineID ?? ""
                                 startDraft.computerID = computer
                                 startDraft.chooseFolder(SessionList.home(open), on: computer)
                                 startDraft.edit(on: computer) { $0.model = choice }

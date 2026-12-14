@@ -35,16 +35,16 @@ extension EnvironmentValues {
     @Entry var openSession = OpenSession { _ in }
 }
 
-/// What a model of another agent, chosen in an open run's model picker, does: the start form opens on the run's computer
-/// and folder with that model chosen. Every one is equal, as `OpenSession`'s are.
+/// What a model of another agent, chosen in an open run's model picker, does: the start form opens on the run's
+/// computer, its home, and folder with that model chosen. Every one is equal, as `OpenSession`'s are.
 struct StartsNewSession: Equatable {
-    let start: (StartModelChoice, String) -> Void
-    func callAsFunction(_ choice: StartModelChoice, on computer: String) { start(choice, computer) }
+    let start: (StartModelChoice) -> Void
+    func callAsFunction(_ choice: StartModelChoice) { start(choice) }
     static func == (lhs: StartsNewSession, rhs: StartsNewSession) -> Bool { true }
 }
 
 extension EnvironmentValues {
-    @Entry var startsNewSession = StartsNewSession { _, _ in }
+    @Entry var startsNewSession = StartsNewSession { _ in }
 }
 
 extension FocusedValues {

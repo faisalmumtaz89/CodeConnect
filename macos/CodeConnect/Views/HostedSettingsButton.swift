@@ -247,7 +247,7 @@ struct HostedSettingsButton: View {
             continueWith(choice)
         } else {
             open = nil
-            startsNewSession(choice, on: context.id)
+            startsNewSession(choice)
         }
     }
 

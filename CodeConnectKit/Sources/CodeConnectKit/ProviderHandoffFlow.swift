@@ -192,9 +192,10 @@ extension AppModel {
 
     /// Whether another agent's model picked in this conversation continues it: the computer can make the summary, which it
     /// names the session by its uid for, and there is a message to carry. Otherwise the pick starts a new session, as before.
+    /// A session that runs in a sandbox never continues in place: the pick starts a new session at its home.
     public func continuesConversation(_ key: String) -> Bool {
-        connection.capabilities?.supportsProviderHandoff == true && summary(for: key)?.sessionUID.isEmpty == false
-            && hasConversation(key)
+        sandboxSession == nil && connection.capabilities?.supportsProviderHandoff == true
+            && summary(for: key)?.sessionUID.isEmpty == false && hasConversation(key)
     }
 
     /// A request to continue `key`'s conversation with `choice`'s agent and model, its summary on its way.
@@ -202,7 +203,8 @@ extension AppModel {
         #if DEBUG
             if fixturesActive { return HandoffFixture.flow(self, from: key, choice: choice) }
         #endif
-        guard let uid = summary(for: key).flatMap({ $0.sessionUID.isEmpty ? nil : $0.sessionUID }) else { return nil }
+        guard sandboxSession == nil, let uid = summary(for: key).flatMap({ $0.sessionUID.isEmpty ? nil : $0.sessionUID })
+        else { return nil }
         // A Default names no model; the computer says so in its own words.
         let model = choice.model ?? "default"
         let agent = AgentKind(choice.agent)

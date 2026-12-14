@@ -38,7 +38,7 @@ struct StartedBlock: View {
         let stat = row.status == .running ? row.summary.diffStat : nil
         return HStack(spacing: Theme.size(10)) {
             StateIcon(
-                status: row.status, offline: machines.model(for: row.machineID)?.linkHealth.level == .offline,
+                status: row.status, offline: model?.linkHealth.level == .offline,
                 limited: row.summary.atLimit)
             VStack(alignment: .leading, spacing: Theme.size(1)) {
                 Text(row.title).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text).fadingLine()

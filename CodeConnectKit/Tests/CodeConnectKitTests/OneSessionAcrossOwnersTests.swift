@@ -352,6 +352,31 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         }
     }
 
+    // MARK: - Another agent's model
+
+    /// Another agent's model chosen in a session continues its conversation in place at home, and never in a sandbox,
+    /// where the choice starts a new session instead.
+    func testAnotherAgentsModelContinuesTheConversationOnlyAtHome() async throws {
+        let codex = StartModelChoice(agent: .codex, model: "gpt-6-luna", label: "GPT-6-Luna", detail: nil)
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: 94)
+        home.connection.injectForTesting(listing(nil, lastSeq: 1))
+        home.connection.injectForTesting(message(1, "start"))
+        await until { home.hasConversation(uid) }
+        XCTAssertTrue(home.continuesConversation(uid), "at home")
+
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let sandbox = try sandbox(of: machines)
+        live(sandbox, minor: 94)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        sandbox.connection.injectForTesting(message(1, "start"))
+        await until { sandbox.hasConversation(uid) }
+        XCTAssertTrue(sandbox.hasConversation(uid), "the conversation is there to carry")
+        XCTAssertFalse(sandbox.continuesConversation(uid), "in the sandbox")
+        XCTAssertNil(sandbox.continueConversation(uid, with: codex))
+    }
+
     // MARK: - T4: a late frame from the old owner
 
     /// Once the sandbox writes the session, an event and a list from home, which no longer writes it, change no row,

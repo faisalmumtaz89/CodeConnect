@@ -316,7 +316,7 @@ struct DeckView: View {
 
     @ViewBuilder
     private func face(_ card: ApprovalItem, isTop: Bool, canPostpone: Bool) -> some View {
-        if isTop {
+        if isTop, let model = machines.screenModel(forSession: card.sessionKey) {
             DecisionCardView(
                 approval: card,
                 onSettled: { settle(card) },
@@ -331,14 +331,15 @@ struct DeckView: View {
                 },
                 comeBackToThis: canPostpone ? { advance(past: card) } : nil
             )
-            .environment(machines.model(forSession: card.sessionKey) ?? model)
+            .environment(model)
             // Belt and braces on the one piece of state that must never carry
             // over: a promoted card gets a fresh read gate, so "you have seen
             // this command" cannot be inherited from the card you just answered.
             .id(card.id)
         } else {
             // A peek is empty — no text, and emphatically no coloured border,
-            // which was the rainbow problem one level down.
+            // which was the rainbow problem one level down. So is a card whose
+            // session no daemon this app holds writes: nothing may answer it.
             Color.clear
         }
     }

@@ -29,6 +29,7 @@ struct HostedSettingsSheet: View {
     var onOpenSession: (String) -> Void = { _ in }
 
     @Environment(AppModel.self) private var model
+    @Environment(Machines.self) private var machines
     @Environment(\.dismiss) private var dismiss
 
     /// A mode the menu marks `confirm`, tapped and awaiting the person's confirmation before it is sent.
@@ -95,8 +96,10 @@ struct HostedSettingsSheet: View {
 
     // MARK: Model
 
-    /// This computer, as a start sees it.
-    private var startHere: StartContext { StartContext(model: model) }
+    /// This session's computer, as a start sees it: its home, where a session that runs in a sandbox starts a new one.
+    private var startHere: StartContext {
+        StartContext(model: machines.models.first { $0.shownSummary(for: sessionKey) != nil } ?? model)
+    }
 
     /// The sheet over every agent on this computer, this session's first: a model of this session's agent is set
     /// here, another agent's opens the Start sheet with it, on this session's folder.

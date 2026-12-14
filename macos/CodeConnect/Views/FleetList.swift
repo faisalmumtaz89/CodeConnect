@@ -246,7 +246,7 @@ struct FleetList: View {
         // started session's card reads whether a report is pending from the list, asked for afresh as it opens.
         .onChange(of: ending?.id) {
             guard let row = ending, row.summary.startedBy != nil else { return }
-            machines.model(for: row.machineID)?.refreshFleet()
+            machines.model(forSession: row.id)?.refreshFleet()
         }
         .confirmation($ending) { row in
             Confirmation(
@@ -441,7 +441,7 @@ struct FleetList: View {
 
     /// Sessions, with the list's own menu at its end, its "…" over the ages (S14f).
     private func sessionsHeading(top: CGFloat, archivable: [FleetRow]) -> some View {
-        let archiving = archivable.filter { machines.model(for: $0.machineID)?.archivesRuns == true }
+        let archiving = archivable.filter { machines.model(forSession: $0.id)?.archivesRuns == true }
         return HStack(spacing: Theme.size(7)) {
             Text(RunListWords.sessions).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text).fadingLine()
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -582,7 +582,7 @@ struct FleetList: View {
         choosable: Bool, highlight: String? = nil
     ) -> some View {
         let selected = opened == row.id
-        let model = machines.model(for: row.machineID)
+        let model = machines.model(forSession: row.id)
         let endable = model?.canEndRun(row.summary) == true
         // The iPhone's rule for its Remove: ended (or adopted), on a computer whose ccd removes runs. Never with End
         // run: a run CodeConnect started is removable only once it has ended.
@@ -685,7 +685,7 @@ struct FleetList: View {
         let name = SessionList.projectName(row)
         let key = context.keys[row.id] ?? SessionList.key(row)
         let archivable = context.list.archivable(project: key)
-            .filter { machines.model(for: $0.machineID)?.archivesRuns == true }
+            .filter { machines.model(forSession: $0.id)?.archivesRuns == true }
         let action: RunMore.Action? = endable ? .endRun : removable ? .remove : nil
         return [
             RowMenu.Item(id: "\(id).copyWorkingDirectory", title: "Copy Working Directory", symbol: PanelSymbol.copy,
@@ -808,7 +808,7 @@ struct FleetList: View {
         Task {
             var gits: [String: RunGit] = [:]
             for row in rows {
-                if let git = await machines.model(for: row.machineID)?.readRunGit(key: row.id) { gits[row.id] = git }
+                if let git = await machines.model(forSession: row.id)?.readRunGit(key: row.id) { gits[row.id] = git }
             }
             let plan = ArchiveEnded(rows, gits: gits)
             let computers = Set(plan.going.compactMap { going in rows.first { $0.id == going.key }?.machineName })
@@ -830,7 +830,7 @@ struct FleetList: View {
         Task {
             var refused: [String: String] = [:]
             for going in plan.going {
-                guard let model = machines.model(for: going.machineID) else { continue }
+                guard let model = machines.model(forSession: going.key) else { continue }
                 // Read just before its turn: one resumed since the card was read stays, and says so.
                 guard machines.fleet.first(where: { $0.id == going.key })
                     .map({ $0.status == .ended && !SessionList.needsYou($0) && !$0.summary.archived }) == true
@@ -874,19 +874,19 @@ struct FleetList: View {
     }
 
     private func endRun(_ row: FleetRow) {
-        guard let model = machines.model(for: row.machineID) else { return }
+        guard let model = machines.model(forSession: row.id) else { return }
         Task { endNote = await model.endRun(row.summary) }
     }
 
     private func remove(_ row: FleetRow) {
-        guard let model = machines.model(for: row.machineID) else { return }
+        guard let model = machines.model(forSession: row.id) else { return }
         Task { removeNote = FleetWords.removalRefused(await model.removeSession(row.summary)) }
     }
 
     /// Ended, on a computer that removes runs.
     private func removable(_ row: FleetRow) -> Bool {
         row.status == .ended && !row.summary.atLimit && row.summary.isRemovable
-            && machines.model(for: row.machineID)?.daemonProfile.removesSessions == true
+            && machines.model(forSession: row.id)?.daemonProfile.removesSessions == true
     }
 
     private func startSelection() {

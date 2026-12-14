@@ -226,10 +226,10 @@ struct FleetView: View {
             )
             .environment(
                 machines.models.first { $0.starter.starts[requestID] != nil } ?? model)
-        } else {
+        } else if let model = machines.screenModel(forSession: route.key) {
             SessionDetailView(
                 route: route, onStartNew: startNew, onOpenSession: { path.append(SessionRoute(key: $0)) })
-                .environment(owner(route.key))
+                .environment(model)
                 .id(route.key)
         }
     }
@@ -351,17 +351,19 @@ struct FleetView: View {
                     .environment(model)
             }
             .sheet(item: $diffRoute) { route in
-                DiffSheet(key: route.key)
-                    .environment(owner(route.key))
+                if let model = machines.screenModel(forSession: route.key) {
+                    DiffSheet(key: route.key)
+                        .environment(model)
+                }
             }
             .ccConfirmation($ending) { row in
-                let ask = owner(of: row).endAsk(key: row.id, title: row.title)
+                let ask = computer(of: row).endAsk(key: row.id, title: row.title)
                 return CCConfirmation(
                     title: ask.title, message: ask.message,
                     answers: [
                         .init(title: ask.cancel, kind: .cancel, id: "endRun.cancel"),
                         .init(title: ask.confirm, kind: .destructive, id: "endRun.confirm") {
-                            let owner = owner(of: row)
+                            guard let owner = owner(of: row) else { return }
                             Task { endNote = await owner.endRun(row.summary) }
                         },
                     ])
@@ -518,14 +520,13 @@ struct FleetView: View {
     private func cell(_ entry: SessionList.Entry, narrowed: Bool) -> HomeRow.Content {
         let row = entry.row
         let mark = entry.markOf
-        let owner = owner(of: row)
         let ask = mark.status == .blocked ? frontCard(mark) : nil
         let line = HomeLine.line(mark, ask: ask?.card)
         return HomeRow.Content(
             row: row, mark: mark, line: line?.text, tone: line?.tone ?? .quiet,
             project: SessionList.projectName(row),
             computer: narrowed ? nil : SessionList.everydayName(row.machineName ?? ""),
-            os: owner.machineOS,
+            os: computer(of: row).machineOS,
             approval: ask,
             subSessions: entry.children.isEmpty ? nil : HomeRow.SubSessions(count: entry.children.count, open: entry.open))
     }
@@ -538,7 +539,7 @@ struct FleetView: View {
             row: row, mark: row, line: line?.text, tone: line?.tone ?? .quiet,
             project: SessionList.projectName(row),
             computer: narrowed ? nil : SessionList.everydayName(row.machineName ?? ""),
-            os: owner(of: row).machineOS,
+            os: computer(of: row).machineOS,
             approval: ask,
             highlight: words)
     }
@@ -557,14 +558,14 @@ struct FleetView: View {
     /// The card a waiting session is held on: the one the Deck would show first. Nil while `blocked_on` has arrived
     /// before the card itself.
     private func frontCard(_ row: FleetRow) -> ApprovalItem? {
-        let owner = owner(of: row)
+        guard let owner = owner(of: row) else { return nil }
         let pending = owner.shown(for: row.id)?.pendingApprovals ?? []
         return DeckOrdering.sort(pending, profile: owner.daemonProfile).first
     }
 
     /// Whether its computer will remove this session: the one rule the swipe and VoiceOver both ask.
     private func canRemove(_ row: FleetRow) -> Bool {
-        row.summary.isRemovable && owner(of: row).daemonProfile.removesSessions
+        row.summary.isRemovable && owner(of: row)?.daemonProfile.removesSessions == true
     }
 
     // MARK: Content
@@ -704,9 +705,10 @@ struct FleetView: View {
     private func rowView(_ cell: HomeRow.Content, removable: Bool) -> some View {
         let row = cell.row
         let summary = row.summary
-        let owner = owner(of: cell.row)
-        let remove: () async -> String? = { await owner.removeSession(summary).refusal }
+        let owner = owner(of: row)
+        let remove: () async -> String? = { await self.owner(of: row)?.removeSession(summary).refusal }
         let confirm: (@escaping () -> Void) -> Void = { removal in
+            guard let owner = self.owner(of: row) else { return }
             pendingRemoval = PendingRemoval(row: summary, model: owner, remove: removal)
         }
         // No button shows a refusal here, so it is spoken.
@@ -724,7 +726,7 @@ struct FleetView: View {
             rowID: swipeID, coordinator: swipeCloses,
             actions: { swipeActions(cell, removable: removable, lineCut: $0) }
         ) { swipe in
-            let offline = HomeOfflineCard.shows(owner)
+            let offline = owner.map { HomeOfflineCard.shows($0) } ?? false
             HomeRow(content: cell, fold: cell.subSessions.map { _ in { fold(row.id) } }) {
                 path.append(SessionRoute(key: cell.row.id))
             }
@@ -760,8 +762,8 @@ struct FleetView: View {
         }
         // A new front request gets a closed swipe and its own answer buttons.
         .id(swipeID)
-        .task(id: owner.canReadArchive(for: row) ? row.summary.lastSeq : nil) {
-            if owner.canReadArchive(for: row) { _ = await owner.readRunGit(key: row.id) }
+        .task(id: owner?.canReadArchive(for: row) == true ? row.summary.lastSeq : nil) {
+            if let owner, owner.canReadArchive(for: row) { _ = await owner.readRunGit(key: row.id) }
         }
     }
 
@@ -781,7 +783,7 @@ struct FleetView: View {
         Section {
             if let target = archiveTarget(row) {
                 Button("Archive", role: .destructive) { archive(row, target: target) }
-            } else if owner(of: row).canEndRun(row.summary) {
+            } else if owner(of: row)?.canEndRun(row.summary) == true {
                 Button(RunListWords.endSession, role: .destructive) { ending = row }
             } else if removable {
                 Button("Remove from CodeConnect", role: .destructive, action: remove)
@@ -792,7 +794,7 @@ struct FleetView: View {
     /// The start flow with this session's computer, project folder and agent chosen.
     private func newSession(like row: FleetRow) {
         guard let agent = StartAgent(rawValue: row.summary.agent.rawValue) else { return openStart() }
-        let context = StartContext(model: owner(of: row))
+        let context = StartContext(model: computer(of: row))
         startNew(
             StartSeed(
                 context: context, project: context.project(at: SessionList.home(row)), place: .folder, agent: agent,
@@ -805,17 +807,18 @@ struct FleetView: View {
     }
 
     private func archiveTarget(_ row: FleetRow) -> ArchiveEnded.Going? {
-        let owner = owner(of: row)
-        guard let git = owner.runGit(for: row.id)?.git, ChangesWords.commitWait(git, status: row.status) == nil,
-            owner.gitActionState(for: row.id) != .working else { return nil }
+        guard let owner = owner(of: row), let git = owner.runGit(for: row.id)?.git,
+            ChangesWords.commitWait(git, status: row.status) == nil, owner.gitActionState(for: row.id) != .working
+        else { return nil }
         return owner.archiveTarget(for: row, git: git)
     }
 
     private func archive(_ row: FleetRow, target: ArchiveEnded.Going) {
-        let owner = owner(of: row)
         askArchive(row, target: target) {
             Task {
-                if let why = await owner.archive(key: target.key, branch: target.branch, headOID: target.headOID) {
+                if let why = await owner(of: row)?.archive(
+                    key: target.key, branch: target.branch, headOID: target.headOID)
+                {
                     pendingRemoval = PendingRemoval(stays: why)
                 }
             }
@@ -823,7 +826,7 @@ struct FleetView: View {
     }
 
     private func askArchive(_ row: FleetRow, target: ArchiveEnded.Going, then archive: @escaping () -> Void) {
-        let owner = owner(of: row)
+        guard let owner = owner(of: row) else { return }
         Task {
             guard let git = await owner.readRunGit(key: row.id) else {
                 pendingRemoval = PendingRemoval(stays: FleetWords.staysUnread(row.title))
@@ -846,8 +849,7 @@ struct FleetView: View {
     ) -> [CCSwipeAction] {
         let row = cell.mark
         let summary = row.summary
-        let owner = owner(of: row)
-        guard !HomeOfflineCard.shows(owner), row.status != .failed else { return [] }
+        guard let owner = owner(of: row), !HomeOfflineCard.shows(owner), row.status != .failed else { return [] }
         if row.status == .blocked {
             guard !cell.asksQuestion, let item = cell.approval, StartAsk.verified(item.card) == nil else { return [] }
             guard !lineCut, HomeLine.showsWholeAsk(item.card, line: cell.line),
@@ -911,12 +913,14 @@ struct FleetView: View {
         return hasher.finalize()
     }
 
-    /// The model of the machine this session is on.
-    private func owner(_ key: String) -> AppModel {
-        machines.model(forSession: key) ?? model
+    /// The model of the daemon that writes this row's session now, asked each time it acts: nil when none this app
+    /// holds does, and nothing is done.
+    private func owner(of row: FleetRow) -> AppModel? {
+        machines.model(forSession: row.id)
     }
 
-    private func owner(of row: FleetRow) -> AppModel {
+    /// The row's computer: its session's home, where a new session in its project starts.
+    private func computer(of row: FleetRow) -> AppModel {
         machines.model(for: row.machineID) ?? model
     }
 
