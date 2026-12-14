@@ -1,0 +1,54 @@
+# PB-1's scratch probe, on this branch only: does a Developer ID signed Mac app need a provisioning profile to use a
+# keychain-access-groups entitlement and a synchronizable item in the data-protection keychain? probe/run.sh builds
+# and runs the probe app each way. The certificate lives in a keychain made for this job and deleted at its end, as
+# release.yml does; no secret is printed.
+name: PB-1 probe
+
+on:
+  push:
+    branches: [pb1-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Import the signing certificate
+        env:
+          CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 900 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          curl -fsSL -o "$RUNNER_TEMP/DeveloperIDG2CA.cer" \
+            "https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer"
+          security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$keychain" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychain -d user -s "$keychain" login.keychain-db
+
+      - name: Probe
+        env:
+          PROFILE: ${{ secrets.MAC_PROVISIONING_PROFILE }}
+        run: |
+          profile=
+          if [ -n "$PROFILE" ]; then
+            profile="$RUNNER_TEMP/probe.provisionprofile"
+            printf '%s' "$PROFILE" | base64 --decode > "$profile"
+          fi
+          bash probe/run.sh "$RUNNER_TEMP/signing.keychain-db" "$profile"
+
+      - name: Delete the keychain
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/probe.provisionprofile" "$RUNNER_TEMP/cert.p12"
