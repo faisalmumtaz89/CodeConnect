@@ -393,6 +393,7 @@ struct DecisionBlock: View {
                     .font(Theme.code(11.5))
                     .foregroundStyle(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("\(id).input.text")
                 // The ids the answer is checked against, and what the computer said of the call, as the iPhone lists
                 // them: one line each, a long value faded at its start; selecting copies it whole.
                 Grid(alignment: .leading, horizontalSpacing: Theme.size(10), verticalSpacing: Theme.size(2)) {
@@ -410,7 +411,6 @@ struct DecisionBlock: View {
             .padding(.vertical, Theme.size(10))
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
-            .accessibilityIdentifier("\(id).input.text")
             .overlay(alignment: .trailing) {
                 CopyButton(text: inputShown ?? "", label: "Copy tool input", id: "\(id).input.copy")
             }

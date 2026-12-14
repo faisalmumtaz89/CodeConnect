@@ -182,6 +182,7 @@ struct FolderBrowser: View {
             .padding(.horizontal, Theme.size(10))
             .padding(.vertical, Theme.size(6))
             .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
             .accessibilityIdentifier("start.browse.reading")
         }
     }
