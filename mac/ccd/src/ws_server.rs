@@ -4740,10 +4740,15 @@ mod tests {
         // At the cap the cap wins: no sign-in is started for a sandbox that has used its month (SI4).
         server.daemon.timer.lock().unwrap().cap();
         second
-            .send(Message::Text(serde_json::json!({"type": "sandbox_sign_in", "agent": "claude", "again": true}).to_string()))
+            .send(Message::Text(
+                serde_json::json!({"type": "sandbox_sign_in", "agent": "claude", "again": true})
+                    .to_string(),
+            ))
             .await
             .unwrap();
-        let refused = next_json(&mut second).await.expect("the cap refuses a new sign-in");
+        let refused = next_json(&mut second)
+            .await
+            .expect("the cap refuses a new sign-in");
         assert_eq!(refused["code"], "sandbox_cap", "{refused}");
         std::fs::remove_dir_all(dir).unwrap();
     }
