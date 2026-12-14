@@ -1128,8 +1128,8 @@ pub const PROTOCOL_MISMATCH: &str =
 ///   * `91` — [`ws::ClientMessage::ActivateAccount`] `new_sessions_only` makes the choice for new starts alone: no running
 ///     session of the agent is due to move, and a move an earlier choice asked for is dropped, so each stays on its account. A daemon below 91 ignores it and moves them.
 ///   * `92` — A daemon in a sandbox serves one session: [`ws::ServerMessage::HelloAck`] `sandbox`
-///     ([`ws::SandboxReadiness`]) names it and says whether the agent host, Claude Code, Codex, git, a login shell and a
-///     terminal answered. A hello carrying the sandbox's secret is admitted as a new device, with every capability a
+///     ([`ws::SandboxReadiness`]) names it and says whether the agent host, Claude Code, Codex and git were found, a
+///     login shell ran and a terminal opened. A hello carrying the sandbox's secret is admitted as a new device, with every capability a
 ///     paired device has, and reconnects with its own token; a pairing code is refused there, and so is a message for
 ///     any other session. A Codex message is edited only at home: a sandbox lists no Codex prompt to edit and refuses
 ///     a Codex rewind in words.

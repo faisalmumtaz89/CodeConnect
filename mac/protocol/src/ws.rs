@@ -2047,7 +2047,7 @@ pub struct ChangedFiles {
 }
 
 /// A sandbox's daemon on [`ServerMessage::HelloAck`] (minor 92): the session it serves and whether each thing a
-/// session there needs answered when this connection said hello.
+/// session there needs was found, or ran, when this connection said hello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxReadiness {
     /// The one session this daemon serves; every other is refused.

@@ -1,8 +1,8 @@
 //! A ccd in a sandbox (minor 92): it serves one session to the person's devices at the provider's address.
 //!
 //! The device that starts it names the session and the sandbox's secret in [`SESSION_VAR`] and [`SECRET_VAR`], never
-//! in a file. ccd takes both out of its environment before anything starts, so no agent, shell or git it starts can
-//! read the secret, and sets git's prompts off for all of them: nobody in a sandbox can answer one, and no GitHub
+//! in a file. ccd takes both out of its environment before anything starts, so no agent, shell or git it starts
+//! inherits the secret, and sets git's prompts off for all of them: nobody in a sandbox can answer one, and no GitHub
 //! sign-in goes there. It listens on 127.0.0.1, where every provider's proxy delivers. A hello carrying the secret is
 //! admitted as a new device, which reconnects with its own token; pairing codes, Tailscale, Peers and updating itself
 //! are off. The agent hosts it starts end with it, and their agents with them.
