@@ -610,23 +610,39 @@ jobs:
           VERSION: ${{ needs.pin.outputs.version }}
           DIR: ${{ needs.pin.outputs.dir }}
           TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          PROFILE: ${{ secrets.MAC_PROVISIONING_PROFILE }}
         run: |
           sudo xcode-select -s /Applications/Xcode_27.1.app
           xcodebuild -version
+          # The app claims the keychain group it shares with the iPhone app
+          # (macos/CodeConnect/CodeConnect.entitlements), and macOS launches it
+          # only beside a provisioning profile that allows the group: the
+          # Developer ID profile for com.codeconnect.mac, installed where Xcode
+          # finds profiles and named by its UUID to the archive and the export.
+          profile="$RUNNER_TEMP/mac.provisionprofile"
+          printf '%s' "$PROFILE" | base64 --decode > "$profile"
+          uuid="$(security cms -D -i "$profile" | plutil -extract UUID raw -o - -)"
+          profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          mkdir -p "$profiles"
+          cp "$profile" "$profiles/$uuid.provisionprofile"
           xcodebuild archive -project macos/CodeConnect.xcodeproj -scheme CodeConnect \
             -configuration Release -destination "generic/platform=macOS" \
             -archivePath "$RUNNER_TEMP/CodeConnect.xcarchive" \
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/packages" \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$VERSION" \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Developer ID Application" DEVELOPMENT_TEAM="$TEAM_ID" \
+            PROVISIONING_PROFILE_SPECIFIER="$uuid" \
             OTHER_CODE_SIGN_FLAGS="--keychain $RUNNER_TEMP/signing.keychain-db --timestamp" \
             CODECONNECT_HELPERS="$GITHUB_WORKSPACE/$DIR"
           # Export for Developer ID re-signs the app and the code nested in it,
-          # Sparkle's Autoupdate, Updater.app and XPC services included.
+          # Sparkle's Autoupdate, Updater.app and XPC services included, and
+          # embeds the profile in the app.
           /usr/libexec/PlistBuddy -c "Add :method string developer-id" \
             -c "Add :signingStyle string manual" \
             -c "Add :signingCertificate string Developer ID Application" \
-            -c "Add :teamID string $TEAM_ID" "$RUNNER_TEMP/export.plist"
+            -c "Add :teamID string $TEAM_ID" \
+            -c "Add :provisioningProfiles dict" \
+            -c "Add :provisioningProfiles:com.codeconnect.mac string $uuid" "$RUNNER_TEMP/export.plist"
           xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/CodeConnect.xcarchive" \
             -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/export"
           said="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \

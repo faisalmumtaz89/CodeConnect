@@ -188,7 +188,9 @@ Each block starts from the repository root.
    The same job builds the Mac app (`macos/`) from the pinned commit, with the
    binaries it has just signed and notarized inside it, on GitHub's `xcode-27`
    image with Xcode 27.1 pinned by path — the Xcode the app is built and
-   tested with. The app is exported for Developer ID and packed as
+   tested with. The app is exported for Developer ID, with the Developer ID
+   provisioning profile from the secret `MAC_PROVISIONING_PROFILE` that allows
+   the keychain group it shares with the iPhone app, and packed as
    `CodeConnect-X.Y.Z.dmg` with dmgbuild (the drag-to-install window is
    `macos/dmg/settings.py` and the artwork beside it); the .dmg is notarized,
    stapled, and signed for Sparkle
@@ -202,7 +204,8 @@ Each block starts from the repository root.
    `.github/workflows/mac-app-verify.sh` checks the `.dmg`
    the way Sparkle and Gatekeeper will — the public key baked into the app must
    verify its signature, Gatekeeper must accept the app as notarized
-   Developer ID, and every library the app loads must be found inside it —
+   Developer ID, every library the app loads must be found inside it, and the
+   app must claim the shared keychain group, carry its profile and run —
    once before attaching and again on the bytes downloaded back. The key's
    private half lives only in that secret and the owner's offline backup.
    Installed apps accept only updates signed with it, so losing

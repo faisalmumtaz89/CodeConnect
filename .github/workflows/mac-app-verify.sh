@@ -18,6 +18,10 @@
 #     The agent host the app installs is signed with the hardened runtime and carries no entitlements: it needs none,
 #     and any widens what it may do. Must-fail: a copy signed with an entitlement, and one signed without the hardened
 #     runtime, are refused.
+# S3: the app claims the keychain group it shares with the iPhone app (its team's com.codeconnect.shared, alone),
+#     carries the Developer ID provisioning profile for its App ID that allows it, and runs: macOS kills an app that
+#     claims the group without such a profile at launch. The app runs for 3 seconds, then is stopped. Must-fail: a copy
+#     signed without the group, a copy without the profile, and a copy signed ad hoc with the group are refused.
 #
 # OPENSSL names an OpenSSL 3 or later (Ed25519 with -rawin); its version is printed.
 set -euo pipefail
@@ -93,12 +97,12 @@ cp "$host" "$work/noruntime"
 codesign --force --sign - "$work/noruntime"
 if "$entitled" "$work/noruntime" 2>/dev/null; then echo "::error::S2 must-fail: an agent host without the hardened runtime passed"; exit 1; fi
 echo "S2: the agent host is signed with the hardened runtime and no entitlements; must-fail: one with an entitlement, and one without the hardened runtime, are refused"
+team=$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')
 if [ "$notarized" = notarized ]; then
   verdict=$(spctl -a -t exec -vv "$app" 2>&1)
   echo "$verdict"
   grep -q "source=Notarized Developer ID" <<<"$verdict" || { echo "::error::S2: Gatekeeper did not accept the app as Notarized Developer ID"; exit 1; }
   xcrun stapler validate "$dmg"
-  team=$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')
   signed_as() {
     codesign --verify --strict --all-architectures -R="identifier \"$1\" and anchor apple generic \
       and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists \
@@ -110,4 +114,47 @@ if [ "$notarized" = notarized ]; then
   if signed_as ccd "$app/Contents/Helpers/codeconnect" 2>/dev/null; then echo "::error::S2 must-fail: codeconnect passed as ccd"; exit 1; fi
   echo "S2: each helper the app installs is signed as itself by team $team; must-fail: codeconnect checked as ccd is refused"
 fi
-echo "S1 and S2 passed"
+
+echo "== S3: the keychain group the app shares with the iPhone app"
+group="$team.com.codeconnect.shared"
+# claims <app>: its signature claims the shared group, and no other.
+claims() { [ "$(codesign -d --entitlements - --xml "$1" 2>/dev/null | plutil -extract keychain-access-groups json -o - - 2>/dev/null)" = "[\"$group\"]" ]; }
+# allowed <app>: it carries a Developer ID provisioning profile (for every Mac, no device list) for its own App ID.
+allowed() {
+  local profile="$1/Contents/embedded.provisionprofile" decoded="$work/profile.plist" id
+  [ -f "$profile" ] && security cms -D -i "$profile" > "$decoded" 2>/dev/null || return 1
+  id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist")
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :ProvisionsAllDevices' "$decoded" 2>/dev/null)" = true ] &&
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.application-identifier' "$decoded" 2>/dev/null)" = "$team.$id" ]
+}
+# launches <app>: its executable is still running 3 seconds after it starts. macOS kills an app whose restricted
+# entitlements no profile allows before it runs a line; one that is allowed is stopped here.
+launches() {
+  local pid status
+  "$1/Contents/MacOS/CodeConnect" >/dev/null 2>&1 &
+  pid=$!
+  sleep 3
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -9 "$pid"
+    wait "$pid" 2>/dev/null || true
+    return 0
+  fi
+  status=0
+  wait "$pid" || status=$?
+  echo "the app exited with status $status at launch"
+  return 1
+}
+claims "$app" || { echo "::error::S3: the app does not claim the keychain group $group"; exit 1; }
+allowed "$app" || { echo "::error::S3: the app carries no Developer ID provisioning profile for its App ID"; exit 1; }
+launches "$app" || { echo "::error::S3: macOS did not let the app run"; exit 1; }
+cp -R "$app" "$work/unclaimed.app"
+codesign --force --sign - "$work/unclaimed.app" 2>/dev/null
+if claims "$work/unclaimed.app"; then echo "::error::S3 must-fail: an app signed without the group passed"; exit 1; fi
+cp -R "$app" "$work/noprofile.app"
+rm "$work/noprofile.app/Contents/embedded.provisionprofile"
+if allowed "$work/noprofile.app"; then echo "::error::S3 must-fail: an app without its profile passed"; exit 1; fi
+cp -R "$app" "$work/adhoc.app"
+codesign --force --sign - --preserve-metadata=entitlements "$work/adhoc.app" 2>/dev/null
+if launches "$work/adhoc.app"; then echo "::error::S3 must-fail: an app signed ad hoc with the group ran"; exit 1; fi
+echo "S3: the app claims $group, carries its Developer ID profile and runs; must-fail: an app without the group, one without the profile, and one signed ad hoc with the group are refused"
+echo "S1, S2 and S3 passed"

@@ -25,5 +25,13 @@
 	<array>
 		<string>applinks:codeconnect.sh</string>
 	</array>
+	<!-- Keychain groups. The app's own comes first: an item that names no group goes there, as the pairing token
+	     (`Keychain`, this device only) always has. The second is the group the Mac and iPhone apps share through
+	     iCloud Keychain (`SyncedKeychain`). -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)com.codeconnect.remote</string>
+		<string>$(AppIdentifierPrefix)com.codeconnect.shared</string>
+	</array>
 </dict>
 </plist>

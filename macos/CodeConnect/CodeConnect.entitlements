@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The keychain group the Mac and iPhone apps share through iCloud Keychain (SyncedKeychain in the Kit).
+	     macOS launches an app that claims it only beside a provisioning profile that allows it: the release embeds
+	     the Developer ID profile for com.codeconnect.mac. So only the Release configuration is signed with this
+	     file; a Debug build is signed ad hoc, which macOS kills at launch with this entitlement, and goes without
+	     the shared group. -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)com.codeconnect.shared</string>
+	</array>
+</dict>
+</plist>
