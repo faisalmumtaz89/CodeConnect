@@ -33,7 +33,7 @@ mod login;
 mod opencode;
 mod profile;
 mod runner;
-pub(crate) use runner::{LoginFlow, LoginInput};
+pub(crate) use runner::{handoff, plain, validate_response, LoginFlow, LoginInput};
 pub(crate) mod spread;
 pub(crate) use history::{carry_transcript, Transcript};
 pub(crate) use login::{

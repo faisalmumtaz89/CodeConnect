@@ -1151,7 +1151,13 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     either side, and [`ws::ClientMessage::CancelMove`] gives up before the write. The copy the session left refuses
 ///     every change, for every client. A session's listing names where it is ([`event::SessionPlace`]).
 ///   * `95` — A device sets the sandbox deadline and allowance and learns when it is quiet or capped.
-///   * `96` — Reserved for sandbox sign-in.
+///   * `96` — A sandbox signs its agent in with the agent's own flow, approved by the person in their own browser. A
+///     device starts it ([`ws::ClientMessage::SandboxSignIn`]); every device is told where it stands
+///     ([`ws::ServerMessage::SandboxSignIn`], [`ws::SandboxSignInState`]): Claude's link and the code to bring back
+///     ([`ws::ClientMessage::SandboxSignInCode`], carried only to the waiting prompt), or Codex's link and device
+///     code with the time left; then the account approved. [`ws::ClientMessage::CancelSandboxSignIn`] ends it with
+///     no credential left. A sign-in going counts as a turn waiting on the person, up to an hour. An agent refused
+///     (401) pauses the session and says so with step `expired`.
 ///   * `97` — Reserved for ending sandbox sessions.
 ///   * `98` — A start or move out carries relay registrations in the session package. Imported history is silent.
 ///   * `99` — Home reads GitHub and handles Create PR, Push and Merge for a sandbox session

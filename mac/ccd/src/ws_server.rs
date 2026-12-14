@@ -407,6 +407,8 @@ where
     let mut accounts_pushed: Option<broadcast::Receiver<ServerMessage>> = None;
     let mut reads_titles = false;
     let mut titles_pushed: Option<broadcast::Receiver<ServerMessage>> = None;
+    // A sandbox's sign-in, told to each of its devices as it stands and as it changes (minor 96).
+    let mut sign_in_seen = daemon.sandbox.get().map(|_| daemon.sign_in.subscribe());
     let mut watermarks: HashMap<String, u64> = HashMap::new();
     let mut authed = false;
     // Which device this connection belongs to, if any.
@@ -1332,6 +1334,17 @@ where
                 }
             }
 
+            changed = async {
+                match sign_in_seen.as_mut() {
+                    Some(seen) => seen.changed().await,
+                    None => std::future::pending().await,
+                }
+            }, if device_id.is_some() => {
+                if changed.is_err() { return Ok(()); }
+                let shown = sign_in_seen.as_mut().and_then(|seen| seen.borrow_and_update().as_ref().map(|shown| shown.message()));
+                if let Some(shown) = shown { send(&mut sink, &shown).await?; }
+            }
+
             titled = async {
                 match titles_pushed.as_mut() {
                     Some(titles) => titles.recv().await,
@@ -1526,6 +1539,22 @@ where
             };
             send(sink, &reply).await?;
         }
+        ClientMessage::SandboxSignIn { agent, again } => {
+            if daemon.sandbox.get().is_some() && device_id.is_some() {
+                crate::sandbox_signin::start(daemon, agent, again);
+            } else {
+                send(
+                    sink,
+                    &ServerMessage::Error {
+                        code: "not_authorised".into(),
+                        message: "Only a sandbox signs its agent in.".into(),
+                    },
+                )
+                .await?;
+            }
+        }
+        ClientMessage::SandboxSignInCode { code } => daemon.sign_in.submit(code),
+        ClientMessage::CancelSandboxSignIn => daemon.sign_in.cancel(),
         ClientMessage::Ping => {
             send(sink, &ServerMessage::Pong).await?;
             // Each ping is the device reaching this computer. The apps send one every ten
@@ -4632,6 +4661,83 @@ mod tests {
                 "{reply}"
             );
         }
+    }
+
+    /// **Every device of a sandbox sees the one sign-in, whichever connection started it (SI1, SI3).** A device starts
+    /// Claude's sign-in and every connection, one that says hello afterwards included, is told its link; that device's
+    /// connection ends and the sign-in goes on, waiting on stdin, for the code a second device brings; no code or link
+    /// is in the first connection's later frames. A computer's daemon refuses to start one. Must-fail: with the
+    /// sign-in kept per connection, the second device is told nothing and the first one's end kills the prompt.
+    #[tokio::test]
+    async fn every_device_of_a_sandbox_sees_its_one_sign_in_across_reconnects() {
+        let _env = crate::ProcessEnvRead::take();
+        let dir =
+            std::env::temp_dir().join(format!("ccd-signin-ws-{}", protocol::uid::new().unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let claude = dir.join("claude");
+        std::fs::write(&claude, "#!/bin/sh\nif [ \"$1 $2\" = \"auth status\" ]; then [ -f \"$(dirname \"$0\")/in\" ] && echo '{\"loggedIn\": true, \"email\": \"a@example.test\"}' && exit 0; echo '{\"loggedIn\": false}'; exit 1; fi\necho 'https://claude.ai/oauth/authorize?fixture'; read -r line; echo \"$line\" > \"$(dirname \"$0\")/line\"; case \"$line\" in good#*) touch \"$(dirname \"$0\")/in\"; exit 0;; esac; exit 1\n").unwrap();
+        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let (server, _device) = live_server(protocol::config::Config {
+            claude_bin: Some(claude.display().to_string()),
+            ..Default::default()
+        })
+        .await;
+        let (mut computer, _) = server
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        computer
+            .send(Message::Text(
+                serde_json::json!({"type": "sandbox_sign_in", "agent": "claude"}).to_string(),
+            ))
+            .await
+            .unwrap();
+        let refused = next_json(&mut computer).await.expect("a refusal");
+        assert_eq!(refused["code"], "not_authorised", "{refused}");
+
+        sandboxed(&server);
+        let (mut first, _) = server
+            .hello_with_frame(hello_as(&server.token, "CodeConnect Mac"))
+            .await;
+        first
+            .send(Message::Text(
+                serde_json::json!({"type": "sandbox_sign_in", "agent": "claude"}).to_string(),
+            ))
+            .await
+            .unwrap();
+        let told = next_json(&mut first).await.expect("the sign-in's link");
+        assert_eq!(told["type"], "sandbox_sign_in", "{told}");
+        assert_eq!(told["step"], "waiting");
+        assert_eq!(told["link"], "https://claude.ai/oauth/authorize?fixture");
+        assert_eq!(told["needs_code"], true);
+        drop(first);
+
+        let (mut second, _) = server
+            .hello_with_frame(hello_as(&server.token, "CodeConnect"))
+            .await;
+        let seen = next_json(&mut second)
+            .await
+            .expect("the sign-in goes on for a device that says hello later");
+        assert_eq!(seen["link"], told["link"], "{seen}");
+        second
+            .send(Message::Text(
+                serde_json::json!({"type": "sandbox_sign_in_code", "code": "good#MARKER-STATE"})
+                    .to_string(),
+            ))
+            .await
+            .unwrap();
+        let done = loop {
+            let frame = next_json(&mut second).await.expect("the sign-in's end");
+            if frame["step"] == "signed_in" {
+                break frame;
+            }
+        };
+        assert_eq!(done["email"], "a@example.test");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("line")).unwrap().trim(),
+            "good#MARKER-STATE"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     // ------------------------------------------- the push compatibility matrix

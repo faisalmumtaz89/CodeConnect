@@ -361,7 +361,7 @@ impl BrowserLogin {
 }
 
 // Strip terminal colour and cursor controls without interpreting them as input.
-fn plain(bytes: &[u8]) -> String {
+pub(crate) fn plain(bytes: &[u8]) -> String {
     let mut clean = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -392,7 +392,7 @@ fn param(uri: &http::Uri, key: &str) -> Option<String> {
     (values.next().is_none() && !first.is_empty()).then_some(first)
 }
 
-fn handoff(agent: &str, text: &str) -> Option<(String, Option<String>, bool)> {
+pub(crate) fn handoff(agent: &str, text: &str) -> Option<(String, Option<String>, bool)> {
     for word in text.split_inclusive(char::is_whitespace) {
         // A pipe read may end in the middle of a URL.
         if !word.ends_with(char::is_whitespace) {
@@ -498,7 +498,7 @@ fn handoff(agent: &str, text: &str) -> Option<(String, Option<String>, bool)> {
     None
 }
 
-fn validate_response(agent: &str, link: &str, value: &str) -> Result<()> {
+pub(crate) fn validate_response(agent: &str, link: &str, value: &str) -> Result<()> {
     ensure!(
         !value.is_empty() && value.len() <= 8192 && value.bytes().all(|b| b.is_ascii_graphic()),
         "Paste one sign-in code or the final page URL."

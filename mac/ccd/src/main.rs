@@ -43,6 +43,7 @@ mod relay_sender;
 mod rewind;
 mod sandbox;
 mod sandbox_link;
+mod sandbox_signin;
 mod secret;
 mod self_update;
 mod spawn;
