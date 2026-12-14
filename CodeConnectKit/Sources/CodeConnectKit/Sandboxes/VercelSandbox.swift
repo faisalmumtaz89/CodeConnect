@@ -59,15 +59,18 @@ struct VercelSandbox: SandboxClient {
     }
 
     func make(sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox {
+        let name = "cc-" + sessionID
         let row = try await SandboxHTTP.request(url("/v3/sandboxes"), "POST", headers: headers, body: [
-            "name": "cc-" + sessionID, "projectId": scope.project, "ports": [8787],
+            "name": name, "projectId": scope.project, "ports": [8787],
             "resources": ["vcpus": size.cpus], "timeout": min(limit, 14_400_000),
             "persistent": true, "snapshotExpiration": 0, "keepLastSnapshots": ["count": 1],
         ])
-        let box = try active(row)
-        _ = try await command(release.install, in: box)
-        try await startCCD(in: box, sessionID: sessionID, secret: secret)
-        return box
+        return try await finishMaking(name) {
+            let box = try active(row)
+            _ = try await command(release.install, in: box)
+            try await startCCD(in: box, sessionID: sessionID, secret: secret)
+            return box
+        }
     }
 
     func wake(_ id: String) async throws -> ActiveSandbox {

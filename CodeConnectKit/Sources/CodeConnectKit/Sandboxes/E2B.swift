@@ -64,22 +64,13 @@ struct E2B: SandboxClient {
     }
 
     /// The create and connect responses enforce the account limit. A timeout change alone silently clamps.
-    private func start(_ path: String, _ parameters: JSON) async throws -> ActiveSandbox {
+    private func start(_ path: String, _ parameters: JSON) async throws -> (JSON, Int) {
         var body = parameters
         var timeout = 14400
         for attempt in 0..<10 {
             do {
                 body["timeout"] = timeout
-                let row = try await api("POST", path, body)
-                let id = try row.string("sandboxID")
-                let domain = row["domain"] as? String ?? "e2b.app"
-                return try ActiveSandbox(id: id, address: https("https://8787-\(id).\(domain)"),
-                    headers: ["e2b-traffic-access-token": row.string("trafficAccessToken")],
-                    commandURL: https("https://sandbox.\(domain)/process.Process/Start"),
-                    commandHeaders: ["E2b-Sandbox-Id": id, "E2b-Sandbox-Port": "49983",
-                                     "X-Access-Token": row.string("envdAccessToken"),
-                                     "Authorization": "Basic " + Data("user:".utf8).base64EncodedString(),
-                                     "Content-Type": "application/connect+json", "Connect-Protocol-Version": "1"], timerSeconds: timeout)
+                return (try await api("POST", path, body), timeout)
             } catch SandboxError.refused(400, let message, _) where message.contains("Timeout cannot be greater than 1 hour") && attempt == 0 {
                 timeout = 3600
             } catch SandboxError.refused(409, _, let code) where path.hasSuffix("/connect") && attempt < 9 {
@@ -90,15 +81,31 @@ struct E2B: SandboxClient {
         throw SandboxError.timeout
     }
 
+    private func active(_ row: JSON, timeout: Int) throws -> ActiveSandbox {
+        let id = try row.string("sandboxID")
+        let domain = row["domain"] as? String ?? "e2b.app"
+        return try ActiveSandbox(id: id, address: https("https://8787-\(id).\(domain)"),
+            headers: ["e2b-traffic-access-token": row.string("trafficAccessToken")],
+            commandURL: https("https://sandbox.\(domain)/process.Process/Start"),
+            commandHeaders: ["E2b-Sandbox-Id": id, "E2b-Sandbox-Port": "49983",
+                             "X-Access-Token": row.string("envdAccessToken"),
+                             "Authorization": "Basic " + Data("user:".utf8).base64EncodedString(),
+                             "Content-Type": "application/connect+json", "Connect-Protocol-Version": "1"], timerSeconds: timeout)
+    }
+
     func make(sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox {
-        let box = try await start("/v2/sandboxes", ["templateID": template(size), "metadata": ["name": "cc-" + sessionID],
+        let (row, timeout) = try await start("/v2/sandboxes", ["templateID": template(size), "metadata": ["name": "cc-" + sessionID],
             "autoPause": true, "autoResume": ["enabled": false], "network": ["allowPublicTraffic": false]])
-        try await startCCD(in: box, sessionID: sessionID, secret: secret)
-        return box
+        return try await finishMaking(row.string("sandboxID")) {
+            let box = try active(row, timeout: timeout)
+            try await startCCD(in: box, sessionID: sessionID, secret: secret)
+            return box
+        }
     }
 
     func wake(_ id: String) async throws -> ActiveSandbox {
-        try await start("/v2/sandboxes/\(id)/connect", [:])
+        let (row, timeout) = try await start("/v2/sandboxes/\(id)/connect", [:])
+        return try active(row, timeout: timeout)
     }
 
     func pause(_ id: String) async throws {

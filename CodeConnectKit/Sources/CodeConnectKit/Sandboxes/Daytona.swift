@@ -31,14 +31,19 @@ struct Daytona: SandboxClient {
             "cpu": size.cpus, "memory": size.memoryMB / 1024, "disk": size.diskGB,
             "env": sandboxEnvironment(sessionID, secret),
         ])
-        return try await active(row.string("id"))
+        let id = try row.string("id")
+        return try await finishMaking(id) { try await active(id) }
     }
 
     private func wait(_ id: String, until state: String) async throws -> JSON {
+        var needsStart = state == "started"
         for _ in 0..<300 {
             let row = try await api("GET", "/" + id)
             switch try row.string("state") {
             case state: return row
+            case "stopped" where needsStart, "archived" where needsStart:
+                try await api("POST", "/\(id)/start")
+                needsStart = false
             case "error", "build_failed":
                 throw SandboxError.refused(409, row["errorReason"] as? String ?? "The sandbox could not start.")
             default: try await Task.sleep(for: .seconds(3))
@@ -57,10 +62,8 @@ struct Daytona: SandboxClient {
 
     func wake(_ id: String) async throws -> ActiveSandbox {
         let row = try await api("GET", "/" + id)
-        switch try row.string("state") {
-        case "error" where row["recoverable"] as? Bool == true: try await api("POST", "/\(id)/recover")
-        case "stopped", "archived": try await api("POST", "/\(id)/start")
-        default: break
+        if try row.string("state") == "error", row["recoverable"] as? Bool == true {
+            try await api("POST", "/\(id)/recover")
         }
         return try await active(id)
     }

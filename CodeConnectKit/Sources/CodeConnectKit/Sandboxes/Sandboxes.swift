@@ -75,6 +75,17 @@ public protocol SandboxClient: Sendable {
 extension SandboxClient {
     public var project: SandboxProject? { nil }
 
+    /// Until setup succeeds the caller has no record to use for cleanup.
+    func finishMaking(_ id: String, setup: () async throws -> ActiveSandbox) async throws -> ActiveSandbox {
+        do {
+            return try await setup()
+        } catch {
+            // Deletion must still run if the caller cancelled setup. Preserve the original failure.
+            await Task { try? await delete(id) }.value
+            throw error
+        }
+    }
+
     /// Call before opening the socket, including after wake. A running sandbox may have lost its process.
     public func connect<T>(_ box: ActiveSandbox, record: SandboxRecord,
                            open: (ActiveSandbox) async throws -> T) async throws -> T {
