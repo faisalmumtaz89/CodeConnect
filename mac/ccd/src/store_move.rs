@@ -129,9 +129,19 @@ pub(crate) enum Flip {
 /// One row of a table, by column, as JSON.
 pub(crate) type Row = BTreeMap<String, serde_json::Value>;
 
+/// A relay destination only. No home device identity or login token travels with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Destination {
+    token: protocol::secret::Redacted,
+    environment: String,
+    credential: protocol::secret::Redacted,
+}
+
 /// What a move carries of a session besides its code.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Package {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub registrations: Vec<Destination>,
     pub session_uid: String,
     /// Where the session goes.
     pub at: String,
@@ -147,10 +157,31 @@ pub(crate) struct Package {
 }
 
 impl Package {
+    pub(crate) fn carry_push(&mut self, store: &Store) -> Result<()> {
+        self.registrations = store
+            .push_targets()?
+            .into_iter()
+            .filter_map(|target| {
+                Some(Destination {
+                    token: target.token.into(),
+                    environment: target.environment,
+                    credential: target.credential?,
+                })
+            })
+            .collect();
+        Ok(())
+    }
+
     /// The last event the package holds.
     pub(crate) fn last_seq(&self) -> u64 {
         self.after_seq + self.events.len() as u64
     }
+}
+
+fn active_devices(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT device_id FROM devices WHERE revoked_at IS NULL")?;
+    let rows = stmt.query_map([], |row| row.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 fn direction_str(direction: MoveDirection) -> &'static str {
@@ -609,7 +640,9 @@ impl Store {
             "UPDATE session_place SET here = 1, at = ?2, epoch = ?3, arrived_seq = ?4 WHERE session_uid = ?1",
             params![uid, HOME, epoch as i64, pkg.last_seq() as i64],
         )?;
+        let devices = active_devices(&tx)?;
         tx.commit()?;
+        self.push_gate.reseed(uid, pkg.last_seq(), devices);
         Ok(Flip::Done(epoch))
     }
 
@@ -667,6 +700,17 @@ impl Store {
             pkg.after_seq == 0,
             "a sandbox takes a session with all its events"
         );
+        // Push-only rows cannot authenticate (a token hash is hex). A phone already
+        // registered here wins. A later registration takes over by token as usual.
+        for target in &pkg.registrations {
+            let id = crate::secret::device_id()?;
+            tx.execute(
+                "INSERT INTO devices(device_id,name,token_hash,created_at,push_token,push_environment,push_credential)
+                 SELECT ?1,'Phone ' || ?1,'push:' || ?1,datetime('now'),?2,?3,?4
+                 WHERE NOT EXISTS (SELECT 1 FROM devices WHERE push_token=?2)",
+                params![id,target.token.expose(),target.environment,target.credential.expose()],
+            )?;
+        }
         if let Some(session) = &pkg.session {
             let agent = session
                 .get("agent")
@@ -697,7 +741,9 @@ impl Store {
              VALUES (?1, 1, ?2, ?3, ?4, ?4, ?5, 'active')",
             params![uid, pkg.at, epoch as i64, pkg.last_seq() as i64, move_id],
         )?;
+        let devices = active_devices(&tx)?;
         tx.commit()?;
+        self.push_gate.reseed(uid, pkg.last_seq(), devices);
         Ok(())
     }
 
@@ -793,6 +839,7 @@ fn package_in(
         &format!("AND seq > {after} AND seq <= {through} ORDER BY seq"),
     )?;
     let pkg = Package {
+        registrations: Vec::new(),
         session_uid: uid.to_string(),
         at,
         session,
@@ -904,6 +951,78 @@ mod tests {
         home.package_out(uid, move_id).unwrap()
     }
 
+    #[test]
+    fn moved_history_is_silent_for_offline_phones() {
+        let home = Store::open_temp("push-home");
+        let sandbox = Store::open_temp("push-away");
+        let uid = ended_session(&home);
+        for _ in 3..30 {
+            say(&home, &uid, "hello").unwrap();
+        }
+        for (id, token) in [("one", "aa"), ("two", "bb")] {
+            home.insert_device(id, id, id, "now", None).unwrap();
+            home.set_push_token(id, token, "production", Some("credential"))
+                .unwrap();
+        }
+        let mut pkg = out(&home, &uid, "out");
+        pkg.carry_push(&home).unwrap();
+        let pkg = serde_json::from_slice(&serde_json::to_vec(&pkg).unwrap()).unwrap();
+        home.flip_out(&uid, "out").unwrap();
+        sandbox.activate("out", 1, &pkg).unwrap();
+        home.end_move(&uid, "out", "moved").unwrap();
+        let targets = sandbox.push_targets().unwrap();
+        assert_eq!(targets.len(), 2);
+        for target in &targets {
+            assert_eq!(target.environment, "production");
+            assert_eq!(target.credential.as_ref().unwrap().expose(), "credential");
+        }
+        let check = |store: &Store, last: u64| {
+            let gate = &store.push_gate;
+            let mut rings = 0;
+            for seq in 1..=last + 1 {
+                let ticket = gate.admit_turn_end(&uid);
+                let seen = gate.exclusions_if_valid(&uid, ticket, true, seq).unwrap();
+                let count = store
+                    .push_targets()
+                    .unwrap()
+                    .iter()
+                    .filter(|t| !seen.contains(&t.device_id))
+                    .count();
+                if seq <= last {
+                    rings += count;
+                } else {
+                    assert_eq!(count, 2);
+                }
+            }
+            assert_eq!(rings, 0);
+        };
+        check(&sandbox, 30);
+        say(&sandbox, &uid, "away").unwrap();
+        home.claim_move(&uid, "back", MoveDirection::Home, "")
+            .unwrap();
+        sandbox.freeze_here(&uid, "back").unwrap();
+        let back = sandbox.package_home(&uid, "back").unwrap();
+        home.flip_home("back", &back, None).unwrap();
+        assert!(back.registrations.is_empty());
+        check(&home, 31);
+        sandbox
+            .insert_device("local", "Local", "hash", "now", None)
+            .unwrap();
+        sandbox
+            .set_push_token("local", "aa", "sandbox", Some("fresh"))
+            .unwrap();
+        assert_eq!(sandbox.push_targets().unwrap().len(), 2);
+        assert_eq!(
+            sandbox
+                .push_target_for("local")
+                .unwrap()
+                .unwrap()
+                .credential
+                .unwrap()
+                .expose(),
+            "fresh"
+        );
+    }
     /// **A session goes out and comes home with one running count and one writer (SR4, gate G3).** Out, the sandbox
     /// takes home's events with their numbers and goes on from home's last; home files nothing once its record names
     /// the sandbox. Back, home adds the sandbox's events with their numbers in the write that names home again, and
@@ -1120,6 +1239,7 @@ mod tests {
         assert!(home.get_session(&uid).unwrap().is_some() && home.max_seq(&uid).unwrap() == 0);
         home.freeze_out(&uid, "m-s1", None).unwrap();
         let pkg = super::Package {
+            registrations: Vec::new(),
             session_uid: uid.clone(),
             at: "Daytona".into(),
             session: None,
@@ -1255,6 +1375,7 @@ mod tests {
         home.freeze_out(&uid, "m-s1", None).unwrap();
         home.flip_out(&uid, "m-s1").unwrap();
         let begun = super::Package {
+            registrations: Vec::new(),
             session_uid: uid.clone(),
             at: "E2B".into(),
             session: None,

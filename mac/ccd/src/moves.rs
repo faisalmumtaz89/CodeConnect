@@ -799,8 +799,9 @@ async fn stage_package(
     move_id: &str,
     place: &Place,
 ) -> Result<(), Stop> {
-    let pkg = if daemon.store.begun_for(uid, move_id)? {
+    let mut pkg = if daemon.store.begun_for(uid, move_id)? {
         Package {
+            registrations: Vec::new(),
             session_uid: uid.to_string(),
             at: place.going_to.clone().unwrap_or_default(),
             session: None,
@@ -817,6 +818,13 @@ async fn stage_package(
             .context("the session is gone")?;
         package_out(daemon, uid, move_id, &row).await?
     };
+    pkg = daemon
+        .db
+        .run(move |store| {
+            pkg.carry_push(store)?;
+            Ok(pkg)
+        })
+        .await?;
     let bytes = serde_json::to_vec(&pkg).context("the package")?;
     let digest = protocol::hash::sha256_hex(&bytes);
     let there = link

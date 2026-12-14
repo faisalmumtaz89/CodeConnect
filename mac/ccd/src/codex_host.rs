@@ -976,7 +976,7 @@ async fn link(
                 let filed =
                     file(&daemon, &uid, unfiled(&daemon, &uid, &[&frame["params"]["item"]], events).await).await;
                 // A live turn's end is an occasion to ring the phone again about the decisions
-                // still open ([`Daemon::push_turn_complete`]), as a hosted Claude run's is: only a
+                // still open, or in a sandbox that the turn is done ([`Daemon::push_turn_complete`]), as a hosted Claude run's is: only a
                 // turn that completed, and only as it is filed, so an end a resume already
                 // filed, here or before a restart, rings nothing.
                 if let Some(end) = filed.iter().find(|event| {

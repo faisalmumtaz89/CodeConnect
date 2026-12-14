@@ -1153,7 +1153,7 @@ pub const PROTOCOL_MISMATCH: &str =
 ///   * `95` — A device sets the sandbox deadline and allowance and learns when it is quiet or capped.
 ///   * `96` — Reserved for sandbox sign-in.
 ///   * `97` — Reserved for ending sandbox sessions.
-///   * `98` — Reserved for sandbox notifications.
+///   * `98` — A start or move out carries relay registrations in the session package. Imported history is silent.
 ///   * `99` — Home reads GitHub and handles Create PR, Push and Merge for a sandbox session
 ///     ([`ws::ClientMessage::SandboxGithub`]). Push names the open PR and its expected head.
 pub const PROTOCOL_MINOR: u32 = 99;
