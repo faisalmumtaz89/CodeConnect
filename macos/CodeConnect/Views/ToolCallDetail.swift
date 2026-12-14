@@ -356,7 +356,17 @@ private struct DetailLines: View {
         }
         return CodeRow(
             number: line.number, mark: mark(line.kind), markColor: line.kind == .added ? Ink.green : Ink.red,
-            spoken: line.text, plain: plain, text: text, color: color, fill: fill(line.kind))
+            spoken: spoken(line), plain: plain, text: text, color: color, fill: fill(line.kind))
+    }
+
+    /// The line as a screen reader says it, as a diff's line is said (`DiffLine`): whether it was added or removed, then
+    /// its text.
+    private func spoken(_ line: ToolDetail.Line) -> String {
+        switch line.kind {
+        case .added: "Added: \(line.text)"
+        case .removed: "Removed: \(line.text)"
+        default: line.text
+        }
     }
 
     private func color(_ kind: ToolDetail.Line.Kind, inResult: Bool) -> Color {
