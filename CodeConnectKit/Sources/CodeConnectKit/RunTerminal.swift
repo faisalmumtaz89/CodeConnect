@@ -72,8 +72,9 @@ public final class RunTerminal {
         pending.removeAll()
     }
 
-    /// The view showing run `session` is a new one, with none of the screen fed before: its next open asks for the
-    /// output the computer kept rather than resuming after what the old view had.
+    /// The view showing run `session` is a new one, with none of the screen fed before, or the run's model let it go
+    /// and the shell its next open finds is a new one: that open asks for the output the computer kept rather than
+    /// resuming after what was fed before.
     public func forgetScreen(session: String) {
         fed[session] = nil
     }

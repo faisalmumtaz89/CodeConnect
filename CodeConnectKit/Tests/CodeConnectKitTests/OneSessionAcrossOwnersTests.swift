@@ -305,6 +305,53 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(afterDrop, [1])
     }
 
+    // MARK: - T6: the shell's replay offset
+
+    /// A daemon that writes the session anew opens its shell from no replay offset: the sandbox after the move out, and
+    /// home again after the return, though home had shown the shell before the move.
+    func testANewOwnerOpensTheShellFromNoReplayOffset() throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: 94)
+        let homeSent = written(home)
+        home.connection.injectForTesting(listing(nil, lastSeq: 0))
+        home.terminal.show(session: uid, cols: 80, rows: 24)
+        let opened = try XCTUnwrap(opens(homeSent).last)
+        home.connection.injectForTesting(
+            .terminalOpened(
+                attachmentID: opened.attachment, inputCredit: 1024, maxChunkBytes: 16_384, folder: "/work/app",
+                replayEnd: 0))
+        home.connection.injectForTesting(
+            .terminalOutput(attachmentID: opened.attachment, data: Data("$ ".utf8), reset: true, offset: 42))
+        home.terminal.hide()
+        home.terminal.show(session: uid, cols: 80, rows: 24)
+        XCTAssertEqual(opens(homeSent).last?.resumeAfter, 42, "home resumes its own shell where it left off")
+        home.terminal.hide()
+
+        home.connection.injectForTesting(listing(out, lastSeq: 0))
+        let sandbox = try sandbox(of: machines)
+        live(sandbox, minor: 94)
+        let sandboxSent = written(sandbox)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 0))
+        sandbox.terminal.show(session: uid, cols: 80, rows: 24)
+        XCTAssertEqual(opens(sandboxSent).map(\.resumeAfter), [nil], "out: the sandbox's shell from the start")
+        sandbox.terminal.hide()
+
+        home.connection.injectForTesting(listing(back, lastSeq: 0))
+        sandbox.connection.injectForTesting(listing(left, lastSeq: 0))
+        home.terminal.show(session: uid, cols: 80, rows: 24)
+        XCTAssertEqual(opens(homeSent).count, 3)
+        XCTAssertNil(opens(homeSent).last?.resumeAfter, "back: home's new shell from the start")
+    }
+
+    /// Each shell a link asked to open: its attachment and the offset it resumes after.
+    private func opens(_ written: Written) -> [(attachment: String, resumeAfter: UInt64?)] {
+        written.frames.compactMap { frame in
+            guard case .terminalOpen(let attachment, _, _, _, _, let resumeAfter, _) = frame else { return nil }
+            return (attachment, resumeAfter)
+        }
+    }
+
     // MARK: - T4: a late frame from the old owner
 
     /// Once the sandbox writes the session, an event and a list from home, which no longer writes it, change no row,

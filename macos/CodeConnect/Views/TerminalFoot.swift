@@ -30,6 +30,8 @@ struct TerminalFoot: View {
                             palette: Theme.palette,
                             font: Theme.terminalNSFont()
                         )
+                        // The daemon that writes the run changed: its shell is another host's, on a screen of its own.
+                        .id(ObjectIdentifier(model.terminal))
                     }
                 }
             }
@@ -140,7 +142,8 @@ private struct Offline: View {
 }
 
 /// Which runs' shells are open in the panel, and each run's terminal screen, kept while the view is folded or another
-/// run is shown, so coming back continues the screen it left.
+/// run is shown, so coming back continues the screen it left. A screen is one link's: a run whose daemon changed, as it
+/// moves between its home and a sandbox, gets a new one.
 @MainActor
 @Observable
 final class Shells {
@@ -149,7 +152,7 @@ final class Shells {
     private(set) var open: Set<String> = []
     /// Whether a shell view holds the keyboard: the window's Esc stands down, so Esc reaches the shell.
     var holdsKeys = false
-    @ObservationIgnored private var views: [String: ShellView] = [:]
+    @ObservationIgnored private var views: [String: (view: ShellView, terminal: ObjectIdentifier)] = [:]
     @ObservationIgnored private var recent: [String] = []
 
     /// The most screens kept: the runs shown last.
@@ -159,13 +162,14 @@ final class Shells {
         if open.contains(session) { open.remove(session) } else { open.insert(session) }
     }
 
-    func view(for session: String) -> ShellView {
+    /// Run `session`'s screen, as the link `terminal` shows it.
+    func view(for session: String, on terminal: RunTerminal) -> ShellView {
         recent.removeAll { $0 == session }
         recent.append(session)
         while recent.count > Self.kept { views[recent.removeFirst()] = nil }
-        if let view = views[session] { return view }
+        if let kept = views[session], kept.terminal == ObjectIdentifier(terminal) { return kept.view }
         let view = ShellView(frame: .zero)
-        views[session] = view
+        views[session] = (view, ObjectIdentifier(terminal))
         return view
     }
 }
@@ -351,7 +355,7 @@ private struct ShellHost: NSViewRepresentable {
     private func mount(in container: NSView, context: Context) {
         let coordinator = context.coordinator
         coordinator.leave()
-        let view = Shells.shared.view(for: session)
+        let view = Shells.shared.view(for: session, on: terminal)
         view.applyAppearance(palette: palette, font: font)
         view.removeFromSuperview()
         // Pinned, not framed: the container is mounted before it has a size, and a frame inset from an empty one is

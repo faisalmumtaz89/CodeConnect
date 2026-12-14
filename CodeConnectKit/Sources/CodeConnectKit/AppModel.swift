@@ -3643,9 +3643,9 @@ public final class AppModel {
         enqueueCacheWork { await $0.clearEvents(key: key) }
     }
 
-    /// Let go of a run this model no longer holds: what it keeps of the run in memory goes, and what this device keeps
-    /// for it (the reply typed and not sent, the review mark, the cache file, what was sent and cannot be accounted
-    /// for) stays, for whichever model holds the run next.
+    /// Let go of a run this model no longer holds: what it keeps of the run in memory goes, its shell's replay offset
+    /// with it, and what this device keeps for it (the reply typed and not sent, the review mark, the cache file, what
+    /// was sent and cannot be accounted for) stays, for whichever model holds the run next.
     private func letGo(of key: String) {
         // **The controller goes with the run.** Keyed by `sessionKey`, which
         // falls back to a reused tmux name on a pre-uid daemon — so a later row
@@ -3660,6 +3660,8 @@ public final class AppModel {
         // reused session *name* would collide a brand-new send with a dead
         // mutation's identity and the daemon would refuse it as a conflict.
         pendingSendIdentities = pendingSendIdentities.filter { $0.key.key != key }
+        // The shell this link showed ends with the run's move, and one it shows again later is a new one.
+        terminal.forgetScreen(session: key)
     }
 
     /// The list as this model last had it, kept for the next cold launch. A sandbox's model keeps none: its cache is
