@@ -404,10 +404,9 @@ where
         tell(MoveStage::Sending).await;
         // The code first, at the same path there: its refusals, in words, end the move with nothing moved.
         let folder = Path::new(&row.cwd);
-        let baseline = remote(target)
-            .send(move_id, folder, folder)
-            .await
-            .map_err(|err| Stop::Failed(format!("{err:#}")))?;
+        crate::log_info!("{uid}: its move {move_id} sends its code");
+        let baseline = remote(target).send(move_id, folder, folder).await?;
+        crate::log_info!("{uid}: its move {move_id} sent its code");
         let (u, m, kept) = (
             uid.to_string(),
             move_id.to_string(),
@@ -446,11 +445,20 @@ where
             there,
             ServerMessage::MoveState { stage: MoveStage::Staged, digest: Some(ref held), .. } if *held == digest
         ) {
+            crate::log_info!(
+                "{uid}: its move {move_id} sends its package, {} bytes",
+                bytes.len()
+            );
             send_package(&mut open, move_id, uid, &bytes, &digest).await?;
         }
+        crate::log_info!("{uid}: its move {move_id}: the sandbox holds the whole package");
         let (u, m) = (uid.to_string(), move_id.to_string());
         match daemon.db.run(move |store| store.flip_out(&u, &m)).await? {
-            Flip::Done(_) => {}
+            Flip::Done(epoch) => {
+                crate::log_info!(
+                    "{uid}: its move {move_id}: home's record names the sandbox, epoch {epoch}"
+                )
+            }
             Flip::Refused(why) => {
                 let _ = open
                     .ask(
@@ -494,6 +502,7 @@ where
         }
     }
     end(daemon, uid, move_id, "moved").await;
+    crate::log_info!("{uid}: its move {move_id}: the sandbox writes it");
     Ok(MoveStage::Moved)
 }
 
@@ -571,6 +580,10 @@ where
             ));
         }
         let pkg: Package = serde_json::from_slice(&bytes).context("the package")?;
+        crate::log_info!(
+            "{uid}: its move {move_id} fetched its package, {} bytes",
+            bytes.len()
+        );
         let row = daemon
             .db
             .get_session(uid.to_string())
@@ -596,10 +609,11 @@ where
                 .context("home kept no record of the code it sent")?,
         )
         .context("the baseline")?;
-        let landing = remote(target)
-            .receive(move_id, &baseline)
-            .await
-            .map_err(|err| Stop::Again(format!("{err:#}")))?;
+        let landing = remote(target).receive(move_id, &baseline).await?;
+        crate::log_info!(
+            "{uid}: its move {move_id} landed its code at {}",
+            landing.path.display()
+        );
         let mut pkg = pkg;
         if let Some(session) = pkg.session.as_mut() {
             session.insert(
@@ -629,7 +643,11 @@ where
             .run(move |store| store.flip_home(&m, &pkg))
             .await?
         {
-            Flip::Done(_) => {}
+            Flip::Done(epoch) => {
+                crate::log_info!(
+                    "{uid}: its move {move_id}: home's record names home, epoch {epoch}"
+                )
+            }
             Flip::Refused(why) => {
                 let _ = link
                     .ask(
@@ -668,6 +686,7 @@ where
         }
     }
     end(daemon, uid, move_id, "home").await;
+    crate::log_info!("{uid}: its move {move_id}: the sandbox gave it up");
     Ok(MoveStage::Home)
 }
 
