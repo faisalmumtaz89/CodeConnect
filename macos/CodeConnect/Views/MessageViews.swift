@@ -63,7 +63,11 @@ struct MessageBox: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.menuBorder))
         .overlay(alignment: .bottomTrailing) {
-            if !text.isEmpty { CopyButton(text: text, id: "\(id).copy").padding(Theme.size(4)) }
+            // Named by its header, "Copy message from “T”", as several boxes stand in one conversation.
+            if !text.isEmpty {
+                let label = "Copy message \(header.prefix(1).lowercased())\(header.dropFirst())"
+                CopyButton(text: text, label: label, id: "\(id).copy").padding(Theme.size(4))
+            }
         }
         .contextMenu {
             if !text.isEmpty {

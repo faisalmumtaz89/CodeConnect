@@ -109,10 +109,13 @@ struct ReachingDevices: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
+            // Named with the device, as its question asks ("Block <name>?", "Allow <name> again?").
             if group.isBlocked {
                 SettingsButton(title: DeviceGroup.allowAction, id: "\(id).allow") { asking = .allow(group) }
+                    .accessibilityLabel("Allow \(group.name) again")
             } else if knowsThisDevice {
                 SettingsButton(title: DeviceGroup.blockAction, id: "\(id).block") { asking = .block(group) }
+                    .accessibilityLabel("Block \(group.name)")
             }
         }
         .padding(.horizontal, Theme.size(16))

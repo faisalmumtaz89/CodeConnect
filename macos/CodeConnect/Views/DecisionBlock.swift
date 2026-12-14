@@ -301,7 +301,7 @@ struct DecisionBlock: View {
             .accessibilityIdentifier("\(id).command")
             // Outside the command's one spoken element, so Copy is a control of its own.
             .overlay(alignment: .trailing) {
-                CopyButton(text: command, id: "\(id).command.copy").padding(.bottom, Theme.size(1))
+                CopyButton(text: command, label: "Copy command", id: "\(id).command.copy").padding(.bottom, Theme.size(1))
             }
         }
         if inputShown != nil { fullInput }
@@ -412,7 +412,7 @@ struct DecisionBlock: View {
             .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
             .accessibilityIdentifier("\(id).input.text")
             .overlay(alignment: .trailing) {
-                CopyButton(text: inputShown ?? "", id: "\(id).input.copy")
+                CopyButton(text: inputShown ?? "", label: "Copy tool input", id: "\(id).input.copy")
             }
         }
     }

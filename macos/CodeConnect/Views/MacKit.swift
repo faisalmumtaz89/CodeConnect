@@ -1221,6 +1221,8 @@ private struct ControlRect: ViewModifier {
 /// for its whole height, so the end of a line, a command's above all, is never under it.
 struct CopyButton: View {
     let text: String
+    /// Its accessibility name, which says what it copies where Copies sit side by side ("Copy command").
+    var label = "Copy"
     let id: String
     @State private var copied = false
     @State private var reset: Task<Void, Never>?
@@ -1240,7 +1242,7 @@ struct CopyButton: View {
         .buttonStyle(.hover(radius: Theme.size(5), id: id))
         .padding(.trailing, Self.inset)
         .help("Copy")
-        .accessibilityLabel("Copy")
+        .accessibilityLabel(label)
         .accessibilityValue(copied ? "Copied" : "")
         .accessibilityIdentifier(id)
         #if DEBUG
