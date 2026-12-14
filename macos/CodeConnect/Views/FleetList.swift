@@ -610,17 +610,11 @@ struct FleetList: View {
             keepListFocus()
         }
         let act = { if endable { ending = row } else { removing = row } }
-        // What its mark and its choosing box stand for: "Your turn", "Done, Chosen".
-        let mark = entry?.markOf ?? row
-        let state = [
-            RowMark.word(status: mark.status, limited: mark.summary.atLimit),
-            selecting && choosable ? (chosen.contains(row.id) ? "Chosen" : "Not chosen") : nil,
-        ].compactMap { $0 }.joined(separator: ", ")
         return Button(action: activate) {
             FleetLine(
                 row: row, project: SessionList.projectName(row),
                 computerFirst: computerFirst, selected: selected,
-                bright: entry?.needsYou ?? SessionList.needsYou(row), mark: mark,
+                bright: entry?.needsYou ?? SessionList.needsYou(row), mark: entry?.markOf ?? row,
                 subSessions: parent.flatMap { $0.open ? nil : $0.children.count }, roomForMore: more && !selecting,
                 os: model?.machineOS, offline: offline,
                 chosen: selecting && choosable ? chosen.contains(row.id) : nil,
@@ -631,7 +625,6 @@ struct FleetList: View {
         .focusable(false)
         .accessibilityIdentifier("fleet.row.\(row.id)")
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityValue(state)
         // The session's "…" (decisions 185 and 217, board 46): on hover, its panel; for VoiceOver, which does not
         // hover, the same as the row's own actions.
         .accessibilityActions {
@@ -1541,6 +1534,7 @@ struct FleetLine: View {
                     .font(Theme.ui(12))
                     .foregroundStyle(Theme.text3)
                     .monospacedDigit()
+                    .accessibilityHidden(true)
                     // The menu needs its full hit area only while it stands in for the age.
                     .frame(minWidth: roomForMore ? RunMore.width : nil, alignment: .trailing)
                     .opacity(roomForMore ? 0 : 1)
@@ -1609,6 +1603,14 @@ struct FleetLine: View {
         .frame(height: Self.height)
         .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(8)))
         .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(selected ? Theme.selectedBorder : .clear))
+        // One reading for its row: the name its words make, and as its value, so the name stays the same while it moves,
+        // what its mark and its choosing box stand for, then its age as drawn ("Your turn, 3m", "Done, Chosen, 58s").
+        .accessibilityElement(children: .combine)
+        .accessibilityValue([
+            RowMark.word(status: mark.status, limited: mark.summary.atLimit),
+            chosen.map { $0 ? "Chosen" : "Not chosen" },
+            time(now: AgeTick.renderTime(lastTick: lastTick)),
+        ].compactMap { $0 }.joined(separator: ", "))
         .task(id: AgeClock(since: since, scale: .age)) {
             await AgeTick.follow(AgeClock(since: since, scale: .age)) { lastTick = $0 }
         }
