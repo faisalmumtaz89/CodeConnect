@@ -685,6 +685,69 @@ fn watched_host_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<WatchedHost> {
     })
 }
 
+/// The end a run's own end gives the turn it cut, and how its agent tells that turn is open ([`Store::end_hosted_run`]).
+pub struct CutTurn {
+    pub end: PendingEvent,
+    pub codex: bool,
+}
+
+impl CutTurn {
+    fn open(&self, conn: &Connection, session_uid: &str) -> bool {
+        let open = if self.codex {
+            codex_turn_running(conn, session_uid)
+        } else {
+            claude_turn_running(conn, session_uid)
+        };
+        open.unwrap_or(false)
+    }
+}
+
+fn claude_turn_running(conn: &Connection, session_uid: &str) -> Result<bool> {
+    let newest = conn
+        .query_row(
+            "SELECT kind FROM events
+              WHERE session_uid = ?1
+                AND kind IN (?2, ?3)
+                AND NOT EXISTS (
+                    SELECT 1 FROM session_rewind_cuts c
+                     WHERE c.session_uid = events.session_uid
+                       AND events.seq BETWEEN c.from_seq AND c.through_seq
+                )
+              ORDER BY seq DESC LIMIT 1",
+            params![
+                session_uid,
+                EventKind::SessionStart.as_str(),
+                EventKind::TurnComplete.as_str()
+            ],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    Ok(newest.as_deref() == Some(EventKind::SessionStart.as_str()))
+}
+
+fn codex_turn_running(conn: &Connection, session_uid: &str) -> Result<bool> {
+    let running = conn
+        .query_row(
+            "SELECT e.kind = ?2 AND NOT EXISTS (
+                    SELECT 1 FROM events t
+                     WHERE t.session_uid = ?1 AND t.kind = ?3 AND t.turn_id = e.turn_id)
+               FROM events e WHERE e.session_uid = ?1 AND e.kind IN (?2, ?3)
+                AND NOT EXISTS (
+                    SELECT 1 FROM session_rewind_cuts c
+                     WHERE c.session_uid = e.session_uid
+                       AND e.seq BETWEEN c.from_seq AND c.through_seq)
+              ORDER BY e.seq DESC LIMIT 1",
+            params![
+                session_uid,
+                EventKind::UserMessage.as_str(),
+                EventKind::TurnComplete.as_str()
+            ],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?;
+    Ok(running == Some(true))
+}
+
 /// Whether `host` is the host recorded for the hosted run `session_uid`: the launch a caller
 /// inspected is still the run's.
 fn recorded_host_is(conn: &Connection, session_uid: &str, host: &ProcessIdentity) -> Result<bool> {
@@ -3396,27 +3459,7 @@ impl Store {
     /// Whether the run `session_uid` is in a turn: its newest `session_start` has no
     /// `turn_complete` after it.
     pub fn turn_running(&self, session_uid: &str) -> Result<bool> {
-        let conn = self.read();
-        let newest = conn
-            .query_row(
-                "SELECT kind FROM events
-                  WHERE session_uid = ?1
-                    AND kind IN (?2, ?3)
-                    AND NOT EXISTS (
-                        SELECT 1 FROM session_rewind_cuts c
-                         WHERE c.session_uid = events.session_uid
-                           AND events.seq BETWEEN c.from_seq AND c.through_seq
-                    )
-                  ORDER BY seq DESC LIMIT 1",
-                params![
-                    session_uid,
-                    EventKind::SessionStart.as_str(),
-                    EventKind::TurnComplete.as_str()
-                ],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        Ok(newest.as_deref() == Some(EventKind::SessionStart.as_str()))
+        claude_turn_running(&self.read(), session_uid)
     }
 
     /// Whether the ACP run `session_uid` is currently executing or about to execute a turn.
@@ -3697,27 +3740,7 @@ impl Store {
     /// (a follow-up resume files a turn's message after that turn's end). Events a rewind cut are
     /// not visible.
     pub fn codex_turn_running(&self, session_uid: &str) -> Result<bool> {
-        let conn = self.read();
-        let running = conn
-            .query_row(
-                "SELECT e.kind = ?2 AND NOT EXISTS (
-                        SELECT 1 FROM events t
-                         WHERE t.session_uid = ?1 AND t.kind = ?3 AND t.turn_id = e.turn_id)
-                   FROM events e WHERE e.session_uid = ?1 AND e.kind IN (?2, ?3)
-                    AND NOT EXISTS (
-                        SELECT 1 FROM session_rewind_cuts c
-                         WHERE c.session_uid = e.session_uid
-                           AND e.seq BETWEEN c.from_seq AND c.through_seq)
-                  ORDER BY e.seq DESC LIMIT 1",
-                params![
-                    session_uid,
-                    EventKind::UserMessage.as_str(),
-                    EventKind::TurnComplete.as_str()
-                ],
-                |row| row.get::<_, bool>(0),
-            )
-            .optional()?;
-        Ok(running == Some(true))
+        codex_turn_running(&self.read(), session_uid)
     }
 
     /// What the hosted run `session_uid`'s command menu is read from; `None` when the
@@ -3762,9 +3785,10 @@ impl Store {
     /// end found for an app-server a message has since replaced) writes nothing; with
     /// `cursor`, the run's cursor, as [`Store::commit_cursor`] advances it; then the row from
     /// `from` to `to`, only while it is still `from`; then, if the row changed, the run's `end`
-    /// event. `None`, with nothing written, when `host` is not the recorded host or the cursor
+    /// event, after `cut`'s when that turn is open ([`CutTurn`]). `None`, with nothing written, when `host` is not the recorded host or the cursor
     /// does not move, and then the caller must not acknowledge the message (H3). Otherwise
     /// the events newly stored: none when the row was no longer `from`.
+    #[allow(clippy::too_many_arguments)]
     pub fn end_hosted_run(
         &self,
         session_uid: &str,
@@ -3772,6 +3796,7 @@ impl Store {
         cursor: Option<u64>,
         from: Lifecycle,
         to: Lifecycle,
+        cut: Option<&CutTurn>,
         end: &PendingEvent,
     ) -> Result<Option<Vec<Event>>> {
         let mut conn = self.write();
@@ -3803,6 +3828,10 @@ impl Store {
         }
         let mut filed = Vec::new();
         if ended == 1 {
+            // A turn the end cut is ended first, so nothing waits for it and nothing reads it as completed.
+            if let Some(cut) = cut.filter(|cut| cut.open(&tx, session_uid)) {
+                filed.extend(append_in_tx(&tx, &cut.end)?);
+            }
             filed.extend(append_in_tx(&tx, end)?);
         }
         tx.commit()?;

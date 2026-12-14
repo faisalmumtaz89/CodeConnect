@@ -401,6 +401,21 @@ public final class DaemonConnection {
         superviseSandbox(link, wake: wake)
     }
 
+    /// A reply to a paused sandbox wakes it and goes once it is back (minor 97): it is held here, not dropped and not
+    /// sent to a connection that is not there, and it leaves once, after the sandbox has answered its hello.
+    private func wakeSandboxIfPaused() async throws {
+        guard sandbox != nil, !phase.isConnected else { return }
+        if sandboxPaused { retrySandbox() }
+        let deadline = ContinuousClock.now + Self.wakeWait
+        while !phase.isConnected {
+            guard !sandboxPaused, ContinuousClock.now < deadline else { throw ConnectionError.notConnected }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    /// How long a reply waits for the sandbox it woke to answer.
+    private static let wakeWait: Duration = .seconds(180)
+
     public func retrySandbox() {
         guard let sandbox, sandboxPaused else { return }
         superviseSandbox(sandbox, wake: true)
@@ -1169,6 +1184,7 @@ public final class DaemonConnection {
         session: String, text: String, submit: Bool,
         requestID: String? = nil, payloadHash: String? = nil, attachments: [String] = []
     ) async throws -> SendTextResult {
+        try await wakeSandboxIfPaused()
         #if DEBUG
             sendTextIdentities.append((requestID: requestID, payloadHash: payloadHash))
             sentAttachments.append(attachments)
@@ -1751,8 +1767,9 @@ public final class DaemonConnection {
         let id: String
         var running = false
         switch message {
-        case .claimMove(let moveID, _, _, _, _), .getMove(let moveID), .cancelMove(let moveID): id = moveID
-        case .runMove(let moveID, _, _, _, _): (id, running) = (moveID, true)
+        case .claimMove(let moveID, _, _, _, _), .getMove(let moveID), .cancelMove(let moveID),
+             .loseMove(let moveID, _): id = moveID
+        case .runMove(let moveID, _, _, _, _, _): (id, running) = (moveID, true)
         default: throw ConnectionError.transport("Not a move")
         }
         if running { movesRunning.insert(id) }

@@ -122,12 +122,31 @@ enum SandboxError: LocalizedError {
     case refused(Int, String, code: String? = nil)
     case invalidResponse
     case timeout
+    /// The provider no longer has this sandbox: deleted in its console, or in a state it cannot leave (404).
+    case gone(SandboxProvider)
 
     var errorDescription: String? {
         switch self {
         case .refused(_, let message, _): return message
         case .invalidResponse: return "The sandbox provider sent an incomplete response."
         case .timeout: return "The sandbox did not finish starting in time."
+        case .gone(let provider): return "\(provider.displayName) no longer has this sandbox."
+        }
+    }
+
+    /// The provider answered 404 for a sandbox it was asked about.
+    var isNotFound: Bool {
+        if case .refused(404, _, _) = self { return true }
+        return false
+    }
+}
+
+extension SandboxProvider {
+    public var displayName: String {
+        switch self {
+        case .e2b: return "E2B"
+        case .daytona: return "Daytona"
+        case .vercel: return "Vercel"
         }
     }
 }

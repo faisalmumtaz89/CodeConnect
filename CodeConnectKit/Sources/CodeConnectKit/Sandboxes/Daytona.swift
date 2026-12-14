@@ -62,7 +62,8 @@ struct Daytona: SandboxClient {
 
     func wake(_ id: String) async throws -> ActiveSandbox {
         let row = try await api("GET", "/" + id)
-        if try row.string("state") == "error", row["recoverable"] as? Bool == true {
+        if try row.string("state") == "error" {
+            guard row["recoverable"] as? Bool == true else { throw SandboxError.gone(.daytona) }
             try await api("POST", "/\(id)/recover")
         }
         return try await active(id)

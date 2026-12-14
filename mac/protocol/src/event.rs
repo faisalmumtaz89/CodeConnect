@@ -702,6 +702,10 @@ pub struct SessionPlace {
     /// The move under way, claimed and not over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving: Option<crate::ws::MoveDirection>,
+    /// The move under way, as its device named it (minor 97): a device that finds a claim whose sandbox none of
+    /// them is making gives it up by this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_id: Option<String>,
 }
 
 fn is_zero_u64(v: &u64) -> bool {

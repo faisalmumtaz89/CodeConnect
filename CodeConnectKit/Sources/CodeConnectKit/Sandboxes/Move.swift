@@ -105,19 +105,45 @@ public struct SandboxMove: Sendable {
     }
 
     /// Bring the session `record` names home from its sandbox; the sandbox is deleted once home has taken it.
-    public func home(_ record: SandboxRecord, moveID: String = SandboxMove.newID()) async throws {
+    ///
+    /// The turn the sandbox is in is stopped at once, not waited for, when `interrupt` says so (End) or when the
+    /// sandbox was paused: a turn a pause froze cannot go on. A sandbox the provider no longer has is `gone`.
+    public func home(_ record: SandboxRecord, moveID: String = SandboxMove.newID(), interrupt: Bool = false) async throws {
+        let listed = try await existing(record)
         let claimed = try await home(.claimMove(moveID: moveID, direction: .home, session: record.sessionID, start: nil,
                                                 place: ""))
         guard claimed.stage == .claimed else {
             throw Failure.refused(claimed.reason ?? "The session's home did not take the move.")
         }
-        try await run(moveID: moveID, direction: .home, record: record, box: try await client.wake(record.id))
+        let box: ActiveSandbox
+        do {
+            box = try await client.wake(record.id)
+        } catch {
+            _ = try? await home(.cancelMove(moveID: moveID))
+            throw gone(error)
+        }
+        try await run(moveID: moveID, direction: .home, record: record, box: box,
+                      interrupt: interrupt || provider.paused(listed.state))
+    }
+
+    /// The provider's listing of the sandbox `record` names; `gone` when it has none.
+    func existing(_ record: SandboxRecord) async throws -> SandboxListing {
+        let rows: [SandboxListing]
+        do { rows = try await client.list() } catch { throw gone(error) }
+        guard let row = rows.first(where: { $0.id == record.id }) else { throw SandboxError.gone(provider) }
+        return row
+    }
+
+    /// `error`, or `gone` when the provider says 404.
+    func gone(_ error: Error) -> Error {
+        (error as? SandboxError)?.isNotFound == true ? SandboxError.gone(provider) : error
     }
 
     /// Run, or carry on, the claimed move `moveID` in `direction` with the sandbox `record` names, woken as `box`. A
     /// move out that failed leaves the session home and its sandbox is deleted; a move home that failed leaves the
     /// session in its sandbox, kept.
-    public func run(moveID: String, direction: MoveDirection, record: SandboxRecord, box: ActiveSandbox) async throws {
+    public func run(moveID: String, direction: MoveDirection, record: SandboxRecord, box: ActiveSandbox,
+                    interrupt: Bool = false) async throws {
         // Refresh before handing home the address. The provider can clamp even a successful refresh.
         let deadline: Date
         do {
@@ -140,7 +166,8 @@ public struct SandboxMove: Sendable {
         defer { refresh.cancel() }
         let ran: MoveState
         do {
-            ran = try await home(.runMove(moveID: moveID, address: box.address, headers: box.headers, secret: record.secret, timer: timer))
+            ran = try await home(.runMove(moveID: moveID, address: box.address, headers: box.headers, secret: record.secret,
+                                          timer: timer, interrupt: interrupt))
         } catch {
             ran = try await home(.getMove(moveID: moveID))
         }
@@ -171,14 +198,18 @@ public struct SandboxMove: Sendable {
 
     /// Signs the agents out, bounded, then deletes: a sign-out that fails or is unconfirmed is said and never stops the
     /// delete.
-    private func discard(_ record: SandboxRecord, box: ActiveSandbox?) async {
+    func discard(_ record: SandboxRecord, box: ActiveSandbox?) async {
         signedOut(await SandboxSignOut.run(client: client, id: record.id, box: box))
+        await delete(record)
+    }
+
+    /// Deletes the sandbox and forgets its record. One the provider no longer has is deleted already. Any other failure
+    /// leaves the record, so the sandbox is found and deleted later ([`SandboxCleanup`]).
+    func delete(_ record: SandboxRecord) async {
         do {
-            try await client.delete(record.id)
+            do { try await client.delete(record.id) } catch where (error as? SandboxError)?.isNotFound == true {}
             try records.remove(record.sessionID)
-        } catch {
-            // The record stays, so the sandbox is found and deleted later.
-        }
+        } catch {}
     }
 
     /// Home's state root and the folder its session's code lands beside, made in the sandbox for its account, and any

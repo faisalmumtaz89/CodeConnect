@@ -25,6 +25,8 @@ pub(crate) struct Target {
     pub secret: String,
     pub session_uid: String,
     pub timer: Option<protocol::ws::SandboxTimer>,
+    /// A move home stops the sandbox's working turn at once ([`protocol::ws::ClientMessage::RunMove`] `interrupt`).
+    pub interrupt: bool,
     /// The device token the sandbox gave home's first hello of this move.
     pub token: tokio::sync::Mutex<Option<String>>,
 }

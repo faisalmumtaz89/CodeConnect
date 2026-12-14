@@ -115,7 +115,7 @@ final class SandboxLink {
         guard record.project == client.project else { throw SandboxError.invalidResponse }
         guard budget().seconds(cpus: record.size.cpus) > 0 else { return nil }
         guard let listed = try await client.list().first(where: { $0.id == record.id }) else {
-            throw SandboxError.invalidResponse
+            throw SandboxError.gone(record.provider)
         }
         if record.provider.paused(listed.state) {
             guard wake else { return nil }

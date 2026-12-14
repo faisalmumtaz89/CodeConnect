@@ -20576,6 +20576,70 @@ mod tests {
         stop(&played.dir);
     }
 
+    /// **A turn the end of a sandbox's run cut is ended with it, as interrupted.** A sandbox that kept only its files
+    /// across a pause finds its host gone mid-turn: its end alone leaves the turn running for ever, and a move waits
+    /// for it. At home a run's end is left as it is.
+    #[tokio::test]
+    async fn a_turn_cut_by_a_sandbox_runs_end_is_filed_interrupted() {
+        let _env = crate::ProcessEnvRead::take();
+        for sandboxed in [true, false] {
+            let rig = relaunch_rig();
+            let mut played = live_run_on(&rig, &rig.root.join("stub-host")).await;
+            let uid = played.uid.clone();
+            if sandboxed {
+                let sandbox = crate::sandbox::Sandbox {
+                    session_uid: uid.clone(),
+                    secret: "secret".into(),
+                };
+                assert!(rig.daemon.sandbox.set(sandbox).is_ok());
+            }
+            sdk(&mut played.write, 3, init_in(&rig.root)).await;
+            assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+            rig.daemon
+                .ingest(PendingEvent::new(
+                    &SessionKey::new(&uid, &uid),
+                    EventKind::SessionStart,
+                    serde_json::json!({}),
+                    Source::Daemon,
+                ))
+                .await
+                .unwrap();
+            assert!(rig.daemon.db.turn_running(uid.clone()).await.unwrap());
+            rusqlite::Connection::open(rig.root.join("events.db"))
+                .unwrap()
+                .execute(
+                    "UPDATE run_hosts SET boot_sec = 1, boot_usec = 0 WHERE session_uid = ?1",
+                    [&uid],
+                )
+                .unwrap();
+            let old = pid_in(&played.dir, "stub.pid");
+            stop(&played.dir);
+            gone(old).await;
+            drop(played.lines);
+            end_if_host_gone(&rig.daemon, &uid).await;
+            let tail: Vec<(String, serde_json::Value)> = stored(&rig, &uid)
+                .into_iter()
+                .rev()
+                .take(2)
+                .map(|event| {
+                    (
+                        event["kind"].as_str().unwrap().to_string(),
+                        event["payload"].clone(),
+                    )
+                })
+                .collect();
+            assert_eq!(tail[0].0, "session_end", "sandboxed {sandboxed}: {tail:?}");
+            if sandboxed {
+                assert_eq!(tail[1].0, "turn_complete", "{tail:?}");
+                assert_eq!(tail[1].1["terminal_reason"], "aborted_streaming");
+                assert!(!rig.daemon.db.turn_running(uid.clone()).await.unwrap());
+            } else {
+                assert_ne!(tail[1].0, "turn_complete", "{tail:?}");
+                assert!(rig.daemon.db.turn_running(uid.clone()).await.unwrap());
+            }
+        }
+    }
+
     /// **Decision 210 G3: the runs a message does not relaunch, each with nothing spawned.**
     /// A run End run ended refuses it as before; a run whose old host still has its group
     /// refuses it as still ending and stays `exited`; a relaunch whose host cannot be spawned

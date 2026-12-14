@@ -43,7 +43,9 @@ final class SandboxMoveTests: XCTestCase {
         func startCCD(in box: ActiveSandbox, sessionID: String, secret: String, root: String?) async throws {
             log.add("start \(sessionID) root=\(root ?? "none")")
         }
-        func list() async throws -> [SandboxListing] { [] }
+        func list() async throws -> [SandboxListing] {
+            [SandboxListing(id: "sbx-1", name: "cc-UID1", state: "running")]
+        }
         func delete(_ id: String) async throws { log.add("delete \(id)") }
     }
 

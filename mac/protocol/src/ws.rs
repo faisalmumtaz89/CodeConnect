@@ -833,6 +833,10 @@ pub enum ClientMessage {
         #[serde(default)]
         headers: std::collections::BTreeMap<String, String>,
         secret: String,
+        /// A move home only (minor 97): the sandbox stops its working turn at once instead of waiting for it, as End
+        /// does at home. End, and a return of a sandbox that was paused, which holds a turn that can no longer go on.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        interrupt: bool,
     },
     /// **Where a move stands** (minor 94), answered with [`ServerMessage::MoveState`]: home for the moves it claimed,
     /// a sandbox for the move it took part in; `unknown` for one it never saw.
@@ -866,6 +870,17 @@ pub enum ClientMessage {
     /// `parts` and `digest`.
     FreezeMove {
         move_id: String,
+        /// The sandbox stops a working turn at once instead of waiting for it ([`ClientMessage::RunMove`] `interrupt`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        interrupt: bool,
+    },
+    /// **End a session whose work in its sandbox cannot come home** (minor 97): the sandbox is gone, or the
+    /// repository its code returns to is. `move_id` is the device's, as every move message's, and answers back. Home's record names home again as it froze at move-out, and what only the
+    /// sandbox held is lost. Answered with [`ServerMessage::MoveState`] `home`, with that in `reason` (or that the session
+    /// is at home already); refused while a move of the session runs.
+    LoseMove {
+        move_id: String,
+        session_id: String,
     },
     /// **Part `part` of a frozen package** (minor 94), answered with [`ServerMessage::MovePart`].
     FetchMove {

@@ -139,6 +139,7 @@ pub(crate) async fn handle(
             headers,
             secret,
             timer,
+            interrupt,
         } => {
             run(
                 daemon,
@@ -147,6 +148,7 @@ pub(crate) async fn handle(
                 headers,
                 secret,
                 timer.as_ref(),
+                *interrupt,
                 replies,
             )
             .await
@@ -162,7 +164,13 @@ pub(crate) async fn handle(
             data,
         } => stage(daemon, move_id, session_uid, *part, *parts, digest, data).await,
         ClientMessage::ActivateMove { move_id, epoch } => activate(daemon, move_id, *epoch).await,
-        ClientMessage::FreezeMove { move_id } => freeze(daemon, move_id).await,
+        ClientMessage::FreezeMove { move_id, interrupt } => {
+            freeze(daemon, move_id, *interrupt).await
+        }
+        ClientMessage::LoseMove {
+            move_id,
+            session_id,
+        } => lose(daemon, move_id, session_id).await,
         ClientMessage::FetchMove { move_id, part } => fetch(daemon, move_id, *part).await,
         ClientMessage::ReleaseMove { move_id, epoch } => release(daemon, move_id, *epoch).await,
         _ => return None,
@@ -303,6 +311,7 @@ async fn begin(
 
 /// Run the claimed move `move_id` with the sandbox a device handed home ([`ClientMessage::RunMove`]): at once its
 /// stage, then each stage on `replies` as the move goes on.
+#[allow(clippy::too_many_arguments)]
 async fn run(
     daemon: &Arc<Daemon>,
     move_id: &str,
@@ -310,6 +319,7 @@ async fn run(
     headers: &BTreeMap<String, String>,
     secret: &str,
     timer: Option<&protocol::ws::SandboxTimer>,
+    interrupt: bool,
     replies: &UnboundedSender<ServerMessage>,
 ) -> ServerMessage {
     if daemon.sandbox.get().is_some() {
@@ -331,6 +341,7 @@ async fn run(
         token: Mutex::new(None),
         session_uid: uid.clone(),
         timer: timer.cloned(),
+        interrupt,
     });
     daemon
         .moves
@@ -556,6 +567,20 @@ where
 {
     let _gate = daemon.move_gate(uid).await.lock_owned().await;
     let place = current(daemon, uid, move_id)?;
+    // The code has nowhere to land: said before the sandbox is asked to stop, so it goes on as it was.
+    if !place.here {
+        if let Some(baseline) = place.baseline.as_deref() {
+            let baseline: crate::transfer::Baseline =
+                serde_json::from_str(baseline).context("the baseline")?;
+            if baseline.repository_gone() {
+                end(daemon, uid, move_id, "failed").await;
+                let at = crate::machine::computer_name().unwrap_or_else(|| "This computer".into());
+                return Err(Stop::Failed(format!(
+                    "{at} has no folder for this session."
+                )));
+            }
+        }
+    }
     let mut link = Link::open(target).await?;
     serves(&link, uid)?;
     if !place.here {
@@ -566,6 +591,7 @@ where
                     move_id,
                     &ClientMessage::FreezeMove {
                         move_id: move_id.into(),
+                        interrupt: target.interrupt,
                     },
                     ASK_WAIT,
                 )
@@ -1068,6 +1094,56 @@ async fn can_start(daemon: &Daemon, uid: &str, agent: &AgentKind) -> Result<(), 
     }
 }
 
+/// Home takes back the session `reference` whose work in its sandbox cannot come home ([`ClientMessage::LoseMove`]).
+async fn lose(daemon: &Arc<Daemon>, lose_id: &str, reference: &str) -> ServerMessage {
+    if daemon.sandbox.get().is_some() {
+        return refused(lose_id, "A session is ended from its home.");
+    }
+    let row = match daemon.resolve_optional(reference).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return refused(lose_id, "There is no such session on this computer."),
+        Err(err) => {
+            return refused(
+                lose_id,
+                &format!("This computer could not read its sessions: {err:#}"),
+            )
+        }
+    };
+    let uid = row.session_uid;
+    let Ok(Some(place)) = daemon.store.place(&uid) else {
+        return with_reason(
+            state(lose_id, MoveStage::Home, Some(&uid)),
+            "This session is at home.",
+        );
+    };
+    let move_id = place.move_id.clone().unwrap_or_default();
+    if daemon.moves.running.lock().await.contains_key(&move_id) {
+        return refused(lose_id, "This session is moving.");
+    }
+    let _gate = daemon.move_gate(&uid).await.lock_owned().await;
+    let u = uid.clone();
+    match daemon.db.run(move |store| store.lose_place(&u)).await {
+        Ok(true) => {
+            daemon.moves.targets.lock().await.remove(&move_id);
+            crate::log_info!(
+                "{uid}: its sandbox could not give it back; home's record names home again"
+            );
+            with_reason(
+                state(lose_id, MoveStage::Home, Some(&uid)),
+                "Work only in the sandbox is lost.",
+            )
+        }
+        Ok(false) => with_reason(
+            state(lose_id, MoveStage::Home, Some(&uid)),
+            "This session is at home.",
+        ),
+        Err(err) => refused(
+            lose_id,
+            &format!("The session could not be taken back: {err:#}"),
+        ),
+    }
+}
+
 /// Where the move `move_id` stands ([`ClientMessage::GetMove`]), at home or in a sandbox.
 async fn get(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage {
     if daemon.sandbox.get().is_some() {
@@ -1534,7 +1610,7 @@ async fn activate(daemon: &Arc<Daemon>, move_id: &str, epoch: u64) -> ServerMess
 
 /// Stop writing the session and pack what goes home ([`ClientMessage::FreezeMove`]): once its turn has ended, its
 /// agent and its shell stopped. Answered at once with where the freeze stands; home asks again until it is `frozen`.
-async fn freeze(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage {
+async fn freeze(daemon: &Arc<Daemon>, move_id: &str, interrupt: bool) -> ServerMessage {
     let Some(uid) = served(daemon) else {
         return refused(move_id, "Only a sandbox sends a session home.");
     };
@@ -1557,6 +1633,10 @@ async fn freeze(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage {
         let move_id = move_id2;
         let packed = async {
             let _gate = daemon.move_gate(&uid).await.lock_owned().await;
+            // An End does not wait for the turn: the agent stops at once and the turn it cut ends with it.
+            if interrupt {
+                stop_agent(&daemon, &uid).await?;
+            }
             until_quiet(&daemon, &uid).await;
             stop_agent(&daemon, &uid).await?;
             daemon

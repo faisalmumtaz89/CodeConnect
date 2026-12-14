@@ -500,6 +500,27 @@ impl Store {
         )? == 1)
     }
 
+    /// Home: the session `uid`, whose sandbox cannot give it back, is home's again as it froze at move-out, under a new
+    /// epoch, any move of it over. Whether it was in a sandbox: what only the sandbox held is lost.
+    pub(crate) fn lose_place(&self, uid: &str) -> Result<bool> {
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE session_place
+                SET here = 1, at = ?2, epoch = epoch + 1, move_id = NULL, direction = NULL, going_to = NULL,
+                    last_move = COALESCE(move_id, last_move), last_stage = 'lost'
+              WHERE session_uid = ?1 AND here = 0",
+            params![uid, HOME],
+        )?;
+        let devices = active_devices(&tx)?;
+        let seq = max_seq_in(&tx, uid)?;
+        tx.commit()?;
+        if changed == 1 {
+            self.push_gate.reseed(uid, seq, devices);
+        }
+        Ok(changed == 1)
+    }
+
     /// The Claude Code session ids the session `uid`'s events name.
     pub(crate) fn claude_session_ids(&self, uid: &str) -> Result<Vec<String>> {
         let conn = self.read();

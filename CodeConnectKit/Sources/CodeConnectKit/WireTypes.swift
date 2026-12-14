@@ -1056,9 +1056,19 @@ public struct SessionPlace: Codable, Sendable, Hashable {
     public let here: Bool
     /// The move under way, claimed and not over; nil for none, and for a direction this build does not know.
     public let moving: MoveDirection?
+    /// The move under way, as its device named it (minor 97).
+    public let moveID: String?
 
     enum CodingKeys: String, CodingKey {
         case at, here, moving
+        case moveID = "move_id"
+    }
+
+    public init(at: String, here: Bool, moving: MoveDirection? = nil, moveID: String? = nil) {
+        self.at = at
+        self.here = here
+        self.moving = moving
+        self.moveID = moveID
     }
 
     public init(from decoder: Decoder) throws {
@@ -1066,6 +1076,7 @@ public struct SessionPlace: Codable, Sendable, Hashable {
         at = try c.decode(String.self, forKey: .at)
         here = try c.decode(Bool.self, forKey: .here)
         moving = try c.decodeIfPresent(String.self, forKey: .moving).flatMap(MoveDirection.init(rawValue:))
+        moveID = try c.decodeIfPresent(String.self, forKey: .moveID)
     }
 }
 
@@ -3091,7 +3102,11 @@ public enum ClientMessage: Sendable {
     case claimMove(moveID: String, direction: MoveDirection, session: String?, start: SandboxStart?, place: String)
     /// Hand home the sandbox of a claimed move: its address, the provider's headers that reach it and its secret, which
     /// home keeps in memory for the move (minor 94). Home answers `moveState` at each stage.
-    case runMove(moveID: String, address: URL, headers: [String: String], secret: String, timer: SandboxTimer? = nil)
+    case runMove(moveID: String, address: URL, headers: [String: String], secret: String, timer: SandboxTimer? = nil,
+                 interrupt: Bool = false)
+    /// End a session whose work in its sandbox cannot come home (minor 97), answered `moveState` `home`: home's record
+    /// names home again and what only the sandbox held is lost. `moveID` is this request's own.
+    case loseMove(moveID: String, session: String)
     /// Where a move stands (minor 94), answered `moveState`.
     case getMove(moveID: String)
     /// Give up a move before the session changes place (minor 94), answered `moveState`.
@@ -3288,7 +3303,7 @@ extension ClientMessage: Encodable {
         case expectedEpoch = "expected_epoch"
         case brief
         case moveID = "move_id"
-        case direction, start, place, address, headers, secret, timer
+        case direction, start, place, address, headers, secret, timer, interrupt
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -3636,8 +3651,13 @@ extension ClientMessage: Encodable {
             try c.encodeIfPresent(session, forKey: .sessionID)
             try c.encodeIfPresent(start, forKey: .start)
             try c.encode(place, forKey: .place)
-        case .runMove(let moveID, let address, let headers, let secret, let timer):
+        case .loseMove(let moveID, let session):
+            try c.encode("lose_move", forKey: .type)
+            try c.encode(moveID, forKey: .moveID)
+            try c.encode(session, forKey: .sessionID)
+        case .runMove(let moveID, let address, let headers, let secret, let timer, let interrupt):
             try c.encodeIfPresent(timer, forKey: .timer)
+            if interrupt { try c.encode(true, forKey: .interrupt) }
             try c.encode("run_move", forKey: .type)
             try c.encode(moveID, forKey: .moveID)
             try c.encode(address.absoluteString, forKey: .address)

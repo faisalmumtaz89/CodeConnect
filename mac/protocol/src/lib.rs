@@ -1158,7 +1158,11 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     code with the time left; then the account approved. [`ws::ClientMessage::CancelSandboxSignIn`] ends it with
 ///     no credential left. A sign-in going counts as a turn waiting on the person, up to an hour. An agent refused
 ///     (401) pauses the session and says so with step `expired`.
-///   * `97` — Reserved for ending sandbox sessions.
+///   * `97` — A sandbox session ends. [`ws::ClientMessage::RunMove`] `interrupt` (and [`ws::ClientMessage::FreezeMove`]
+///     `interrupt`, which home passes on) has the sandbox stop its working turn at once, as End does at home, before the
+///     session comes home. A turn a sandbox's own end cut (its host found gone after a pause that kept only files) is
+///     filed interrupted, so a move never waits for it. [`ws::ClientMessage::LoseMove`] ends a session whose work in its
+///     sandbox cannot come home. [`event::SessionPlace::move_id`] names the move under way.
 ///   * `98` — A start or move out carries relay registrations in the session package. Imported history is silent.
 ///   * `99` — Home reads GitHub and handles Create PR, Push and Merge for a sandbox session
 ///     ([`ws::ClientMessage::SandboxGithub`]). Push names the open PR and its expected head.

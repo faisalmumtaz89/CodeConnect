@@ -609,6 +609,13 @@ fn apply(b: &Baseline, plan: &Plan, s: &Snapshot) -> Result<()> {
     Ok(())
 }
 
+impl Baseline {
+    /// Whether the repository the session left from is no longer there, so its code has nowhere to come home to.
+    pub(crate) fn repository_gone(&self) -> bool {
+        !self.common.join("objects").is_dir()
+    }
+}
+
 pub(crate) fn land(b: &Baseline, src: &Path) -> Result<Landing> {
     ensure!(
         b.common.join("objects").is_dir(),

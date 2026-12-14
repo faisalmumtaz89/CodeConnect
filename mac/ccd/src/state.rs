@@ -3999,6 +3999,32 @@ impl Daemon {
         }
     }
 
+    /// How a sandbox's run ends the turn its own end cuts, as the agent tells an interrupted turn: a sandbox that
+    /// kept only its files across a pause finds its host gone mid-turn, and nothing else would end that turn. At
+    /// home a run's end is left as it is.
+    async fn cut_turn(
+        &self,
+        session: &SessionKey,
+        host: &protocol::proc_identity::ProcessIdentity,
+    ) -> Result<Option<crate::store::CutTurn>> {
+        if self.sandbox.get().is_none() {
+            return Ok(None);
+        }
+        let codex = self
+            .db
+            .get_session(session.uid.clone())
+            .await?
+            .is_some_and(|row| row.agent == protocol::agent::AgentKind::Codex);
+        let payload = if codex {
+            serde_json::json!({ "status": "interrupted", "reason": "its process ended" })
+        } else {
+            serde_json::json!({ "terminal_reason": "aborted_streaming", "reason": "its process ended" })
+        };
+        let end = PendingEvent::new(session, EventKind::TurnComplete, payload, Source::Daemon)
+            .with_source_event_id(format!("cut:{}:{}", session.uid, host.pid));
+        Ok(Some(crate::store::CutTurn { end, codex }))
+    }
+
     /// End the hosted run `session_uid`'s launch whose leader is `host` (H6, H7): in one
     /// transaction, with `seq` the host's message that reports it, the row from `from` to
     /// `to` and its `SessionEnd` with `payload`, published as `ingest_host_message`
@@ -4031,12 +4057,13 @@ impl Daemon {
         }
         let end = PendingEvent::new(&session, EventKind::SessionEnd, payload, Source::Daemon)
             .with_source_event_id(format!("exit:{session_uid}:{}", host.pid));
+        let cut = self.cut_turn(&session, &host).await?;
         let publish = self.publish_gate(session_uid).await;
         let events = {
             let _ordered = publish.lock().await;
             let Some(events) = self
                 .db
-                .end_hosted_run(session_uid.to_string(), host, seq, from, to, end)
+                .end_hosted_run(session_uid.to_string(), host, seq, from, to, cut, end)
                 .await?
             else {
                 return Ok(false);
@@ -4375,6 +4402,7 @@ impl Daemon {
                         at: place.at.clone(),
                         here: place.here,
                         moving: place.direction,
+                        move_id: place.move_id.clone(),
                     });
             session.model_label = model_labels.remove(&session.session_uid);
             session.account = match accounts.get(&session.session_uid) {

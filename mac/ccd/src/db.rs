@@ -510,6 +510,7 @@ impl Db {
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn end_hosted_run(
         &self,
         session_uid: String,
@@ -517,10 +518,13 @@ impl Db {
         cursor: Option<u64>,
         from: Lifecycle,
         to: Lifecycle,
+        cut: Option<crate::store::CutTurn>,
         end: PendingEvent,
     ) -> Result<Option<Vec<Event>>> {
-        self.run(move |store| store.end_hosted_run(&session_uid, &host, cursor, from, to, &end))
-            .await
+        self.run(move |store| {
+            store.end_hosted_run(&session_uid, &host, cursor, from, to, cut.as_ref(), &end)
+        })
+        .await
     }
 
     pub async fn watched_hosts(&self) -> Result<Vec<crate::store::WatchedHost>> {

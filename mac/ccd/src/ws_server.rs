@@ -1608,6 +1608,7 @@ where
         | ClientMessage::StageMove { .. }
         | ClientMessage::ActivateMove { .. }
         | ClientMessage::FreezeMove { .. }
+        | ClientMessage::LoseMove { .. }
         | ClientMessage::FetchMove { .. }
         | ClientMessage::ReleaseMove { .. }
         | ClientMessage::GetMachineStats => {}
@@ -2457,6 +2458,7 @@ fn is_move(message: &ClientMessage) -> bool {
             | ClientMessage::StageMove { .. }
             | ClientMessage::ActivateMove { .. }
             | ClientMessage::FreezeMove { .. }
+            | ClientMessage::LoseMove { .. }
             | ClientMessage::FetchMove { .. }
             | ClientMessage::ReleaseMove { .. }
     )
@@ -4740,10 +4742,15 @@ mod tests {
         // At the cap the cap wins: no sign-in is started for a sandbox that has used its month (SI4).
         server.daemon.timer.lock().unwrap().cap();
         second
-            .send(Message::Text(serde_json::json!({"type": "sandbox_sign_in", "agent": "claude", "again": true}).to_string()))
+            .send(Message::Text(
+                serde_json::json!({"type": "sandbox_sign_in", "agent": "claude", "again": true})
+                    .to_string(),
+            ))
             .await
             .unwrap();
-        let refused = next_json(&mut second).await.expect("the cap refuses a new sign-in");
+        let refused = next_json(&mut second)
+            .await
+            .expect("the cap refuses a new sign-in");
         assert_eq!(refused["code"], "sandbox_cap", "{refused}");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -10254,6 +10261,178 @@ mod tests {
             events_of(&home.store, &uid)
         );
         assert!(sandbox.store.place(&uid).unwrap().unwrap().here);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Move the session out through the pair's daemons and say the sandbox's turn is running there.
+    async fn out_with_a_running_turn(
+        sandbox: &LiveServer,
+        uid: &str,
+        device: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
+    ) {
+        device
+            .send(ask_frame(
+                serde_json::json!({"type": "claim_move", "move_id": "m-out", "direction": "out",
+                "session_id": uid, "place": "E2B"}),
+            ))
+            .await
+            .unwrap();
+        move_state_at(device, "m-out", &["claimed"]).await;
+        device
+            .send(ask_frame(
+                serde_json::json!({"type": "run_move", "move_id": "m-out",
+                "address": format!("http://{}", sandbox.addr), "secret": sandbox.token.as_str()}),
+            ))
+            .await
+            .unwrap();
+        move_state_at(device, "m-out", &["moved"]).await;
+        sandbox
+            .store
+            .append_event(&protocol::event::PendingEvent::new(
+                &protocol::event::SessionKey::new(uid, uid),
+                protocol::event::EventKind::SessionStart,
+                serde_json::json!({}),
+                protocol::event::Source::Sdk,
+            ))
+            .unwrap();
+    }
+
+    /// **End stops the sandbox's working turn at once; only a plain return waits for it (Q13, LC3).** The sandbox's
+    /// agent is told to stop while its turn still runs when the move home says `interrupt`, and not before the turn
+    /// ends when it does not. Must-fail: a `run_move` that leaves `interrupt` out of its `freeze_move` waits for a
+    /// turn nothing is going to end.
+    #[tokio::test]
+    async fn a_move_home_that_interrupts_stops_the_sandboxs_agent_while_its_turn_runs() {
+        let _env = crate::ProcessEnvRead::take();
+        for interrupt in [true, false] {
+            let (_home, sandbox, uid, root, mut device) = moving_pair("interrupt").await;
+            out_with_a_running_turn(&sandbox, &uid, &mut device).await;
+            let (to_agent, mut agent) = tokio::sync::mpsc::unbounded_channel();
+            sandbox
+                .daemon
+                .host_link_attached(&uid, crate::state::HostLink::Claude(to_agent))
+                .await;
+            device
+                .send(ask_frame(
+                    serde_json::json!({"type": "claim_move", "move_id": "m-back", "direction": "home",
+                    "session_id": uid}),
+                ))
+                .await
+                .unwrap();
+            move_state_at(&mut device, "m-back", &["claimed"]).await;
+            let mut run = serde_json::json!({"type": "run_move", "move_id": "m-back",
+                "address": format!("http://{}", sandbox.addr), "secret": sandbox.token.as_str()});
+            if interrupt {
+                run["interrupt"] = true.into();
+            }
+            device.send(ask_frame(run)).await.unwrap();
+            move_state_at(&mut device, "m-back", &["waiting"]).await;
+            let stopped = tokio::time::timeout(Duration::from_secs(3), agent.recv()).await;
+            assert_eq!(
+                matches!(stopped, Ok(Some(protocol::host::ToHost::Stop { .. }))),
+                interrupt,
+                "interrupt {interrupt}: {stopped:?}"
+            );
+            sandbox
+                .store
+                .append_event(&protocol::event::PendingEvent::new(
+                    &protocol::event::SessionKey::new(&uid, &uid),
+                    protocol::event::EventKind::TurnComplete,
+                    serde_json::json!({}),
+                    protocol::event::Source::Sdk,
+                ))
+                .unwrap();
+            if !interrupt {
+                let stopped = tokio::time::timeout(Duration::from_secs(10), agent.recv()).await;
+                assert!(
+                    matches!(stopped, Ok(Some(protocol::host::ToHost::Stop { .. }))),
+                    "{stopped:?}"
+                );
+            }
+            move_state_at(&mut device, "m-back", &["home"]).await;
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// **A session whose work cannot come home is taken back as it froze, and the sandbox's copy stays refused.**
+    /// `lose_move` makes home's record name home again under a new epoch, and the listing says so; asked again, or of
+    /// a session at home, it answers home. Must-fail: a record not changed leaves the session "in E2B now" for ever.
+    #[tokio::test]
+    async fn a_session_whose_work_cannot_come_home_is_home_again() {
+        let _env = crate::ProcessEnvRead::take();
+        let (home, sandbox, uid, root, mut device) = moving_pair("lose").await;
+        out_with_a_running_turn(&sandbox, &uid, &mut device).await;
+        assert!(!home.store.place(&uid).unwrap().unwrap().here);
+        for round in ["lose-1", "lose-2"] {
+            device
+                .send(ask_frame(
+                    serde_json::json!({"type": "lose_move", "move_id": round, "session_id": uid}),
+                ))
+                .await
+                .unwrap();
+            let said = move_state_at(&mut device, round, &["home"]).await;
+            assert_eq!(said["session_uid"], uid.as_str(), "{said}");
+            let place = home.store.place(&uid).unwrap().unwrap();
+            assert!(
+                place.here && place.at == "home" && place.move_id.is_none(),
+                "{place:?}"
+            );
+            assert_eq!(place.epoch, 2, "{round}: a second answer changes nothing");
+        }
+        assert_eq!(
+            crate::moves::refusal(&home.daemon, &uid),
+            None,
+            "home writes the session again"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A move home whose repository is gone fails in words before the sandbox is asked to stop (GT7).** The
+    /// session stays in its sandbox, which goes on as it was, and the move is over: End can proceed without home.
+    /// Must-fail: asking the sandbox first freezes it for a move that cannot land.
+    #[tokio::test]
+    async fn a_move_home_whose_repository_is_gone_fails_before_the_sandbox_stops() {
+        let _env = crate::ProcessEnvRead::take();
+        let (home, sandbox, uid, root, mut device) = moving_pair("gone").await;
+        out_with_a_running_turn(&sandbox, &uid, &mut device).await;
+        let folder = std::path::PathBuf::from(
+            home.store
+                .get_session(&uid)
+                .unwrap()
+                .expect("the session")
+                .cwd,
+        );
+        std::fs::remove_dir_all(folder.join(".git")).unwrap();
+        device
+            .send(ask_frame(
+                serde_json::json!({"type": "claim_move", "move_id": "m-back", "direction": "home",
+                "session_id": uid}),
+            ))
+            .await
+            .unwrap();
+        move_state_at(&mut device, "m-back", &["claimed"]).await;
+        device
+            .send(ask_frame(
+                serde_json::json!({"type": "run_move", "move_id": "m-back",
+                "address": format!("http://{}", sandbox.addr), "secret": sandbox.token.as_str()}),
+            ))
+            .await
+            .unwrap();
+        let failed = move_state_at(&mut device, "m-back", &["failed"]).await;
+        let said = failed["reason"].as_str().unwrap();
+        assert!(
+            said.ends_with(" has no folder for this session."),
+            "{failed}"
+        );
+        let place = home.store.place(&uid).unwrap().unwrap();
+        assert!(
+            !place.here && place.move_id.is_none(),
+            "still in the sandbox: {place:?}"
+        );
+        assert!(
+            sandbox.store.place(&uid).unwrap().unwrap().here,
+            "the sandbox was never asked to stop writing"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
