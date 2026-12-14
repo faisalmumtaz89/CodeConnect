@@ -9687,4 +9687,213 @@ mod tests {
         assert_eq!(watermarks.get(&uid).copied(), Some(u64::MAX));
         assert_eq!(live_delivery(1, u64::MAX), Live::AlreadySent);
     }
+
+    // ------------------------------------------------------------- a move (minor 94)
+
+    /// A git checkout with one commit, a staged, an unstaged and an untracked change: a session's folder.
+    fn moving_folder(root: &std::path::Path) -> std::path::PathBuf {
+        let folder = root.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(&folder)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "feature"]);
+        std::fs::write(folder.join("a.txt"), "one\n").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-q", "-m", "first"]);
+        std::fs::write(folder.join("a.txt"), "two\n").unwrap();
+        git(&["add", "a.txt"]);
+        std::fs::write(folder.join("a.txt"), "three\n").unwrap();
+        std::fs::write(folder.join("new.txt"), "untracked\n").unwrap();
+        folder
+    }
+
+    /// An ended Claude run in `folder` with two messages and its record in the agent's home, as a move finds it.
+    fn ended_claude_session(store: &crate::store::Store, folder: &std::path::Path) -> String {
+        use protocol::event::{EventKind, Lifecycle, PendingEvent, SessionKey, Source};
+        let uid = protocol::uid::new().unwrap();
+        let now = protocol::time::now_rfc3339();
+        let row = crate::store::SessionRow {
+            session_uid: uid.clone(),
+            session_id: uid.clone(),
+            cwd: folder.to_string_lossy().into_owned(),
+            claude_session_id: Some("5f0c1e2a-0000-4000-8000-000000000001".into()),
+            transcript_path: None,
+            lifecycle: Lifecycle::Live,
+            created_at: now.clone(),
+            updated_at: now,
+            agent: protocol::agent::AgentKind::Claude,
+            codex_thread_id: None,
+        };
+        store.begin_run(&row, &format!("r-{uid}"), Some(r#"{"type":"start"}"#), None).unwrap();
+        let key = SessionKey::new(&uid, &uid);
+        for text in ["first", "second"] {
+            store
+                .append_event(&PendingEvent::new(&key, EventKind::UserMessage, serde_json::json!({"text": text}), Source::Daemon))
+                .unwrap();
+        }
+        store
+            .append_event(&PendingEvent::new(
+                &key,
+                EventKind::SessionEnd,
+                serde_json::json!({"exit_code": null, "reason": crate::claude_host::PROCESS_ENDED}),
+                Source::Daemon,
+            ))
+            .unwrap();
+        store.set_lifecycle(&uid, Lifecycle::Exited).unwrap();
+        let home = crate::agent_record::agent_home(
+            &protocol::agent::AgentKind::Claude,
+            None,
+            &crate::start_session::phone_environment(),
+        )
+        .unwrap();
+        let project = home.join("projects").join("-moving-project");
+        std::fs::create_dir_all(project.join("memory")).unwrap();
+        std::fs::write(project.join("5f0c1e2a-0000-4000-8000-000000000001.jsonl"), "{\"line\":1}\n").unwrap();
+        std::fs::write(project.join("memory").join("MEMORY.md"), "a note\n").unwrap();
+        uid
+    }
+
+    /// Read `socket` until a `move_state` for `move_id` at one of `stages`, failing on `failed`.
+    async fn move_state_at(
+        socket: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
+        move_id: &str,
+        stages: &[&str],
+    ) -> serde_json::Value {
+        loop {
+            let frame = next_json_within(socket, Duration::from_secs(60))
+                .await
+                .expect("the move answers");
+            if frame["type"] != "move_state" || frame["move_id"] != move_id {
+                continue;
+            }
+            if stages.contains(&frame["stage"].as_str().unwrap_or_default()) {
+                return frame;
+            }
+            assert_ne!(frame["stage"], "failed", "{frame}");
+        }
+    }
+
+    fn events_of(store: &crate::store::Store, uid: &str) -> Vec<(u64, String, String)> {
+        store
+            .events_after(uid, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.seq, e.kind.as_str().to_string(), e.payload.to_string()))
+            .collect()
+    }
+
+    /// **A session moves to a sandbox and home again through both daemons (S2, SR4, SR5, SR8).** A device claims each
+    /// move at home and hands it the sandbox; home's daemon reaches the sandbox's as one of its devices, sends the
+    /// code, the log and the agent's record, and its record names the sandbox; the sandbox numbers on from home's last.
+    /// While the sandbox writes it, home refuses a message to it. Back, home lands the code, adds the sandbox's events
+    /// with their numbers, and the sandbox refuses a message. Must-fail: a sandbox that takes the session over
+    /// before home's write (an activate that ignores the epoch) writes while home's record names home.
+    #[tokio::test]
+    async fn a_session_moves_to_a_sandbox_and_home_through_both_daemons() {
+        let _env = crate::ProcessEnvRead::take();
+        let root = std::path::PathBuf::from(format!("/tmp/ccm-{}", &protocol::uid::new().unwrap()[20..]));
+        let (claude, _) = crate::start_session::test_claude(&root.join("claude"));
+        let mut config = protocol::config::Config::default();
+        config.agent_bins.insert("claude".into(), claude.to_string_lossy().into_owned());
+        let (home, _device) = live_server(config).await;
+        let (sandbox, _) = live_server(protocol::config::Config::default()).await;
+        let folder = moving_folder(&root);
+        let uid = ended_claude_session(&home.store, &folder);
+        assert!(sandbox
+            .daemon
+            .sandbox
+            .set(crate::sandbox::Sandbox { session_uid: uid.clone(), secret: sandbox.token.to_string() })
+            .is_ok());
+
+        let (mut device, ack) = home.hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests")).await;
+        assert_eq!(ack["type"], "hello_ack", "{ack}");
+        let ask = |frame: serde_json::Value| Message::Text(frame.to_string());
+        device
+            .send(ask(serde_json::json!({"type": "claim_move", "move_id": "m-out", "direction": "out",
+                "session_id": uid, "place": "E2B"})))
+            .await
+            .unwrap();
+        let claimed = move_state_at(&mut device, "m-out", &["claimed"]).await;
+        assert_eq!(claimed["cwd"], folder.to_string_lossy().as_ref(), "{claimed}");
+        assert!(claimed["root"].as_str().is_some(), "{claimed}");
+        device
+            .send(ask(serde_json::json!({"type": "claim_move", "move_id": "m-other", "direction": "out",
+                "session_id": uid, "place": "Vercel"})))
+            .await
+            .unwrap();
+        let busy = move_state_at(&mut device, "m-other", &["failed"]).await;
+        assert_eq!(busy["reason"], "This session is already moving.");
+        device
+            .send(ask(serde_json::json!({"type": "run_move", "move_id": "m-out",
+                "address": format!("http://{}", sandbox.addr), "secret": sandbox.token.as_str()})))
+            .await
+            .unwrap();
+        move_state_at(&mut device, "m-out", &["moved"]).await;
+        assert_eq!(events_of(&sandbox.store, &uid), events_of(&home.store, &uid), "the sandbox holds home's log");
+        assert_eq!(sandbox.store.place(&uid).unwrap().unwrap().epoch, 1);
+
+        device
+            .send(ask(serde_json::json!({"type": "send_text", "session_id": uid, "text": "at home?",
+                "submit": true, "request_id": "r-home"})))
+            .await
+            .unwrap();
+        let refused = loop {
+            let frame = next_json(&mut device).await.unwrap();
+            if frame["type"] == "error" {
+                break frame;
+            }
+        };
+        assert_eq!(refused["code"], "moved", "{refused}");
+        assert!(refused["message"].as_str().unwrap().contains("in E2B now"), "{refused}");
+
+        use protocol::event::{EventKind, PendingEvent, SessionKey, Source};
+        for text in ["third", "fourth"] {
+            sandbox
+                .store
+                .append_event(&PendingEvent::new(
+                    &SessionKey::new(&uid, &uid),
+                    EventKind::UserMessage,
+                    serde_json::json!({"text": text}),
+                    Source::Daemon,
+                ))
+                .unwrap();
+        }
+        assert_eq!(sandbox.store.max_seq(&uid).unwrap(), 5);
+
+        device
+            .send(ask(serde_json::json!({"type": "claim_move", "move_id": "m-home", "direction": "home",
+                "session_id": uid})))
+            .await
+            .unwrap();
+        move_state_at(&mut device, "m-home", &["claimed"]).await;
+        device
+            .send(ask(serde_json::json!({"type": "run_move", "move_id": "m-home",
+                "address": format!("http://{}", sandbox.addr), "secret": sandbox.token.as_str()})))
+            .await
+            .unwrap();
+        move_state_at(&mut device, "m-home", &["home"]).await;
+        assert_eq!(events_of(&home.store, &uid), events_of(&sandbox.store, &uid), "home holds the whole log");
+        assert!(home.store.place(&uid).unwrap().unwrap().here);
+        let (mut there, _) = sandbox.hello_with_frame(hello_as(&sandbox.token, "CodeConnect")).await;
+        there
+            .send(ask(serde_json::json!({"type": "send_text", "session_id": uid, "text": "still here?",
+                "submit": true, "request_id": "r-there"})))
+            .await
+            .unwrap();
+        let refused = loop {
+            let frame = next_json(&mut there).await.unwrap();
+            if frame["type"] == "error" {
+                break frame;
+            }
+        };
+        assert_eq!(refused["code"], "moved", "{refused}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

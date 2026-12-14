@@ -161,8 +161,11 @@ async fn claim(
     if daemon.sandbox.get().is_some() {
         return refused(move_id, "A move is claimed at the session's home.");
     }
-    if move_id.is_empty() || move_id.len() > 64 {
-        return refused(move_id, "A move needs an id of its own.");
+    if move_id.is_empty()
+        || move_id.len() > 64
+        || !move_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return refused(move_id, "A move needs an id of its own: letters, digits, '-' and '_'.");
     }
     let row = match (direction, session_id, start) {
         (MoveDirection::Out, None, Some(start)) => match begin(daemon, move_id, start, place).await {
@@ -343,6 +346,14 @@ where
         let (u, m) = (uid.to_string(), move_id.to_string());
         daemon.db.run(move |store| store.freeze_out(&u, &m, mode.as_deref())).await?;
         tell(MoveStage::Sending).await;
+        // The code first, at the same path there: its refusals, in words, end the move with nothing moved.
+        let folder = Path::new(&row.cwd);
+        let baseline = remote(target)
+            .send(move_id, folder, folder)
+            .await
+            .map_err(|err| Stop::Failed(format!("{err:#}")))?;
+        let (u, m, kept) = (uid.to_string(), move_id.to_string(), serde_json::to_string(&baseline).context("the baseline")?);
+        daemon.db.run(move |store| store.keep_baseline(&u, &m, &kept)).await?;
         let pkg = if begun {
             Package {
                 session_uid: uid.to_string(),
@@ -456,6 +467,18 @@ where
             end(daemon, uid, move_id, "failed").await;
             return Err(Stop::Failed(format!("{why} It stays in the sandbox.")));
         }
+        let baseline: crate::transfer::Baseline = serde_json::from_str(
+            place.baseline.as_deref().context("home kept no record of the code it sent")?,
+        )
+        .context("the baseline")?;
+        let landing = remote(target)
+            .receive(move_id, &baseline)
+            .await
+            .map_err(|err| Stop::Again(format!("{err:#}")))?;
+        let mut pkg = pkg;
+        if let Some(session) = pkg.session.as_mut() {
+            session.insert("cwd".into(), landing.path.to_string_lossy().into_owned().into());
+        }
         let thread = pkg.session.as_ref().and_then(|s| s.get("codex_thread_id")?.as_str().map(str::to_string));
         let home = agent_home(daemon, uid, &row.agent)?;
         let files = pkg.files.clone();
@@ -493,6 +516,15 @@ fn current(daemon: &Daemon, uid: &str, move_id: &str) -> Result<Place, Stop> {
     match daemon.store.place(uid)? {
         Some(place) if place.move_id.as_deref() == Some(move_id) => Ok(place),
         _ => Err(Stop::Failed("This move is over.".into())),
+    }
+}
+
+/// The sandbox `target`, for its code.
+fn remote(target: &Target) -> crate::transfer::Remote {
+    crate::transfer::Remote {
+        address: target.address.clone(),
+        headers: target.headers.clone(),
+        secret: target.secret.clone(),
     }
 }
 
@@ -863,13 +895,13 @@ async fn sandbox_stage(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage {
         };
     }
     match daemon.store.place(&uid) {
-        Ok(Some(place)) if place.move_id.as_deref() == Some(move_id) => {
-            let stage = if place.here {
-                MoveStage::Active
-            } else if place.at == HOME {
-                MoveStage::Released
-            } else {
-                MoveStage::Waiting
+        Ok(Some(place))
+            if place.move_id.as_deref() == Some(move_id) || place.last_move.as_deref() == Some(move_id) =>
+        {
+            let stage = match place.last_stage.as_deref() {
+                _ if place.move_id.as_deref() == Some(move_id) => MoveStage::Waiting,
+                Some("released") => MoveStage::Released,
+                _ => MoveStage::Active,
             };
             let mut message = state(move_id, stage, Some(&uid));
             if let ServerMessage::MoveState { epoch, .. } = &mut message {
@@ -939,7 +971,7 @@ async fn activate(daemon: &Arc<Daemon>, move_id: &str, epoch: u64) -> ServerMess
         return refused(move_id, "Only a sandbox takes a session in.");
     };
     if let Ok(Some(place)) = daemon.store.place(&uid) {
-        if place.move_id.as_deref() == Some(move_id) && place.epoch == epoch {
+        if place.last_move.as_deref() == Some(move_id) && place.epoch == epoch {
             return sandbox_stage(daemon, move_id).await;
         }
     }
@@ -1069,7 +1101,7 @@ async fn release(daemon: &Arc<Daemon>, move_id: &str, epoch: u64) -> ServerMessa
         return refused(move_id, "Only a sandbox gives a session back.");
     };
     if let Ok(Some(place)) = daemon.store.place(&uid) {
-        if place.move_id.as_deref() == Some(move_id) && place.at == HOME {
+        if place.last_move.as_deref() == Some(move_id) {
             return sandbox_stage(daemon, move_id).await;
         }
     }

@@ -85,6 +85,8 @@ pub(crate) struct Place {
     pub going_to: Option<String>,
     /// Home: the mode the session goes back to, as the move that took it out found it.
     pub home_mode: Option<String>,
+    /// Home: what the code was when it went out, which its return is compared with ([`crate::transfer::Baseline`]).
+    pub baseline: Option<String>,
     /// The last move that ended, and how: "moved", "home", "failed" or "cancelled".
     pub last_move: Option<String>,
     pub last_stage: Option<String>,
@@ -150,7 +152,7 @@ fn place_in(conn: &Connection, uid: &str) -> Result<Option<Place>> {
     Ok(conn
         .prepare_cached(
             "SELECT here, at, epoch, arrived_seq, frozen_seq, move_id, direction, going_to, home_mode,
-                    last_move, last_stage
+                    last_move, last_stage, baseline
                FROM session_place WHERE session_uid = ?1",
         )?
         .query_row(params![uid], |row| {
@@ -168,6 +170,7 @@ fn place_in(conn: &Connection, uid: &str) -> Result<Option<Place>> {
                 home_mode: row.get(8)?,
                 last_move: row.get(9)?,
                 last_stage: row.get(10)?,
+                baseline: row.get(11)?,
             })
         })
         .optional()?)
@@ -393,6 +396,16 @@ impl Store {
         Ok(())
     }
 
+    /// Home: keep what the code of the session `uid` was when its move out `move_id` sent it.
+    pub(crate) fn keep_baseline(&self, uid: &str, move_id: &str, baseline: &str) -> Result<()> {
+        let changed = self.write().execute(
+            "UPDATE session_place SET baseline = ?3 WHERE session_uid = ?1 AND move_id = ?2",
+            params![uid, move_id, baseline],
+        )?;
+        ensure!(changed == 1, "{uid} is not moving under {move_id}");
+        Ok(())
+    }
+
     /// The Claude Code session ids the session `uid`'s events name.
     pub(crate) fn claude_session_ids(&self, uid: &str) -> Result<Vec<String>> {
         let conn = self.read();
@@ -566,7 +579,7 @@ impl Store {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(place) = place_in(&tx, uid)? {
             ensure!(
-                place.move_id.as_deref() == Some(move_id) && place.epoch == epoch,
+                place.last_move.as_deref() == Some(move_id) && place.epoch == epoch,
                 "{uid} was taken over by another move"
             );
             return Ok(());
@@ -588,8 +601,8 @@ impl Store {
             }
         }
         tx.execute(
-            "INSERT INTO session_place(session_uid, here, at, epoch, arrived_seq, frozen_seq, move_id, direction)
-             VALUES (?1, 1, ?2, ?3, ?4, ?4, ?5, 'out')",
+            "INSERT INTO session_place(session_uid, here, at, epoch, arrived_seq, frozen_seq, last_move, last_stage)
+             VALUES (?1, 1, ?2, ?3, ?4, ?4, ?5, 'active')",
             params![uid, pkg.at, epoch as i64, pkg.last_seq() as i64, move_id],
         )?;
         tx.commit()?;
@@ -643,7 +656,8 @@ impl Store {
     /// A sandbox: home's record names home again under `epoch`; this copy refuses every change from now on.
     pub(crate) fn release(&self, uid: &str, move_id: &str, epoch: u64) -> Result<()> {
         let changed = self.write().execute(
-            "UPDATE session_place SET at = ?3, epoch = ?4
+            "UPDATE session_place SET at = ?3, epoch = ?4, move_id = NULL, direction = NULL, last_move = ?2,
+                                      last_stage = 'released'
               WHERE session_uid = ?1 AND move_id = ?2 AND here = 0",
             params![uid, move_id, HOME, epoch as i64],
         )?;
@@ -787,8 +801,10 @@ mod tests {
         assert_eq!((pkg.after_seq, pkg.last_seq()), (0, 3));
         assert_eq!(home.flip_out(&uid, "m-out").unwrap(), Flip::Done(1));
         sandbox.activate("m-out", 1, &pkg).unwrap();
+        sandbox.activate("m-out", 1, &pkg).unwrap();
         home.end_move(&uid, "m-out", "moved").unwrap();
         assert_eq!(log(&sandbox, &uid), log(&home, &uid), "the sandbox holds home's log as it was");
+        assert!(sandbox.claude_relaunch(&uid).unwrap().is_some(), "the sandbox's next message starts its agent");
         assert!(say(&home, &uid, "late at home").is_err(), "home files nothing into a moved copy");
 
         say(&sandbox, &uid, "third").unwrap();
@@ -804,6 +820,8 @@ mod tests {
         assert_eq!(home.flip_home("m-home", &back).unwrap(), Flip::Done(2), "a flip again is the same flip");
         sandbox.release(&uid, "m-home", 2).unwrap();
         home.end_move(&uid, "m-home", "home").unwrap();
+        assert!(home.claude_relaunch(&uid).unwrap().is_some(), "home's next message starts its agent");
+        assert!(sandbox.claude_relaunch(&uid).unwrap().is_none(), "a released copy starts nothing");
         assert_eq!(log(&home, &uid), log(&sandbox, &uid), "home holds the whole log, numbered as written");
         say(&home, &uid, "home again").unwrap();
         assert_eq!(home.max_seq(&uid).unwrap(), 6);

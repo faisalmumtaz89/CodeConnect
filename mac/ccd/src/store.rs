@@ -908,6 +908,7 @@ const SESSION_SCOPED_TABLES: &[&str] = &[
     "prompt_checkpoints",
     "session_rewind_cuts",
     "rewind_ops",
+    "session_place",
 ];
 
 /// One run removed by `codeconnect sessions prune`, and what went with it.
@@ -8274,7 +8275,8 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             going_to    TEXT,
             home_mode   TEXT,
             last_move   TEXT UNIQUE,
-            last_stage  TEXT
+            last_stage  TEXT,
+            baseline    TEXT
         );
 
         CREATE TABLE IF NOT EXISTS run_hosts(
