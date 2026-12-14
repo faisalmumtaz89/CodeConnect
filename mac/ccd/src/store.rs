@@ -903,6 +903,7 @@ const SESSION_SCOPED_TABLES: &[&str] = &[
     "spread_destination",
     "run_titles",
     "run_repos",
+    "pr_heads",
     "started_sessions",
     "archived_runs",
     "prompt_checkpoints",
@@ -1514,6 +1515,65 @@ fn fill_run_titles(conn: &Connection) -> Result<()> {
 }
 
 impl Store {
+    pub(crate) fn github_baseline(
+        &self,
+        uid: &str,
+        epoch: u64,
+    ) -> Result<crate::transfer::Baseline> {
+        let baseline = self
+            .place(uid)?
+            .filter(|place| !place.here && place.epoch == epoch && place.move_id.is_none())
+            .and_then(|place| place.baseline)
+            .context("The session moved or is moving.")?;
+        Ok(serde_json::from_str(&baseline)?)
+    }
+    pub(crate) fn pr_head(&self, uid: &str) -> Result<Option<String>> {
+        Ok(self
+            .read()
+            .query_row(
+                "SELECT branch FROM pr_heads WHERE session_uid=?1",
+                [uid],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+    pub(crate) fn proposed_head(
+        &self,
+        uid: &str,
+        request: &str,
+    ) -> Result<Option<(String, String)>> {
+        Ok(self
+            .read()
+            .query_row(
+                "SELECT branch, proposed FROM pr_heads WHERE session_uid=?1 AND request_id=?2",
+                [uid, request],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn proposing(
+        &self,
+        uid: &str,
+        branch: &str,
+        request: &str,
+        oid: &str,
+    ) -> Result<()> {
+        self.write().execute(
+            "INSERT OR REPLACE INTO pr_heads(session_uid,branch,request_id,proposed) VALUES (?1,?2,?3,?4)",
+            [uid,branch,request,oid],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn remember_pr(&self, uid: &str, branch: &str) -> Result<()> {
+        self.write().execute(
+            "INSERT OR REPLACE INTO pr_heads(session_uid,branch) VALUES (?1,?2)",
+            [uid, branch],
+        )?;
+        Ok(())
+    }
+
     pub fn open(path: &Path) -> Result<Store> {
         if let Some(parent) = path.parent() {
             protocol::fsperm::private_dir(parent)
@@ -8158,6 +8218,14 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
         -- a repeated request finds the run instead of starting another. `start`
         -- is the run's `start` line, as ccd sends it, kept so a restarted ccd can
         -- send it again to a host it never reached.
+        -- The PR keeps its original head when a session comes home to a new branch.
+        CREATE TABLE IF NOT EXISTS pr_heads(
+            session_uid TEXT PRIMARY KEY,
+            branch TEXT NOT NULL,
+            request_id TEXT,
+            proposed TEXT
+        );
+
         -- A run's title (`run_title`): kept with the first message that gives it one (`seed`), replaced once by the
         -- title an AI writes from that message (`ai`); a started run's is the one the person approved (`started`),
         -- never replaced. A run filed before this table has none.

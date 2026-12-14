@@ -759,28 +759,25 @@ pub enum PushFailure {
     Timeout,
 }
 
-/// Push `branch` to `remote` (a remote's name or a URL) as the branch of the same name there,
-/// and make that the branch's upstream: no force, no tags, the repository's `pre-push` hook
+/// Push a local branch or hidden ref without forcing or sending tags, with the pre-push hook
 /// running as it does for the person's own `git push`, through their login shell's `PATH`.
 pub async fn push(
     cwd: &str,
     configured_bin: Option<&str>,
     remote: &str,
+    source: &str,
     branch: &str,
     environment: &std::collections::HashMap<std::ffi::OsString, std::ffi::OsString>,
 ) -> std::result::Result<(), PushFailure> {
     let Some(git) = git_bin(configured_bin) else {
         return Err(PushFailure::Refused("git is not installed".into()));
     };
-    let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
-    let args = [
-        "push",
-        "--no-follow-tags",
-        "-u",
-        "--",
-        remote,
-        refspec.as_str(),
-    ];
+    let refspec = format!("{source}:refs/heads/{branch}");
+    let mut args = vec!["push", "--no-follow-tags"];
+    if source == format!("refs/heads/{branch}") {
+        args.push("-u");
+    }
+    args.extend(["--", remote, refspec.as_str()]);
     match run_write(&git, cwd, &args, PUSH_TIMEOUT, environment).await {
         Ok(out) if out.ok => Ok(()),
         // Git's first line names the remote ("To <url>"); the reason follows it.

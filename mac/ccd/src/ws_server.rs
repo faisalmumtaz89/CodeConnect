@@ -778,6 +778,25 @@ where
 
                 // Off the loop, for a paired device: git in a large repository takes
                 // seconds, and an approval on this connection must not wait behind it.
+                if let ClientMessage::SandboxGithub {
+                    session_uid, epoch, address, headers, secret, request_id, action,
+                } = parsed {
+                    if device_id.is_none() || daemon.sandbox.get().is_some() {
+                        send(&mut sink, &ServerMessage::Error {
+                            code: "not_authorised".into(),
+                            message: "Ask the session's home from a paired device.".into(),
+                        }).await?;
+                        continue;
+                    }
+                    let daemon = daemon.clone();
+                    let replies = replies_tx.clone();
+                    tokio::spawn(async move {
+                        let remote = crate::transfer::Remote { address, headers, secret };
+                        let reply = daemon.sandbox_github(session_uid, epoch, remote, request_id, action).await;
+                        let _ = replies.send(reply);
+                    });
+                    continue;
+                }
                 if let ClientMessage::GetRunGit { session_id } = parsed {
                     if device_id.is_none() {
                         send(&mut sink, &ServerMessage::Error {
@@ -804,7 +823,7 @@ where
                 // This computer's GitHub account: off the loop and for a paired device. GitHub is asked,
                 // and may take its few seconds.
                 if let ClientMessage::GetGithubAccount { request_id } = parsed {
-                    if device_id.is_none() {
+                    if device_id.is_none() || daemon.sandbox.get().is_some() {
                         send(&mut sink, &ServerMessage::Error {
                             code: "not_authorised".into(),
                             message: "only a paired device may read this computer's GitHub account".into(),
@@ -818,6 +837,7 @@ where
                             Ok(login) => (GhState::SignedIn, Some(login)),
                             Err(crate::github::Unavailable::Missing) => (GhState::Missing, None),
                             Err(crate::github::Unavailable::SignedOut) => (GhState::SignedOut, None),
+                            Err(crate::github::Unavailable::NoAccess) => (GhState::NoAccess, None),
                             Err(crate::github::Unavailable::Down) => (GhState::Unknown, None),
                         };
                         let _ = replies.send(ServerMessage::GithubAccount { request_id, gh, login });
@@ -1498,6 +1518,7 @@ where
         }
         // Answered off the loop by `handle_client`, which never passes them here.
         ClientMessage::GetDiff { .. }
+        | ClientMessage::SandboxGithub { .. }
         | ClientMessage::GetRunGit { .. }
         | ClientMessage::GetGithubAccount { .. }
         | ClientMessage::GetConflicts { .. }
@@ -2324,6 +2345,10 @@ fn named_session(message: &ClientMessage) -> Option<&str> {
         | ClientMessage::SetMode { session_id, .. }
         | ClientMessage::SendText { session_id, .. }
         | ClientMessage::GetDiff { session_id, .. }
+        | ClientMessage::SandboxGithub {
+            session_uid: session_id,
+            ..
+        }
         | ClientMessage::GetRunGit { session_id, .. }
         | ClientMessage::SettleNotSent { session_id, .. }
         | ClientMessage::GetConflicts { session_id, .. }
@@ -2346,7 +2371,8 @@ fn named_session(message: &ClientMessage) -> Option<&str> {
     }
 }
 
-/// Whether a message naming a session changes it: everything but reading its log, its folder and its menus.
+/// Whether this message changes the local session. SandboxGithub operates on a separate
+/// ref at home, under the move gate, and checks the epoch before reading the sandbox.
 fn changes(message: &ClientMessage) -> bool {
     !matches!(
         message,
@@ -2354,6 +2380,7 @@ fn changes(message: &ClientMessage) -> bool {
             | ClientMessage::Unsubscribe { .. }
             | ClientMessage::History { .. }
             | ClientMessage::GetDiff { .. }
+            | ClientMessage::SandboxGithub { .. }
             | ClientMessage::GetRunGit { .. }
             | ClientMessage::GetConflicts { .. }
             | ClientMessage::GetConflict { .. }
@@ -2910,10 +2937,13 @@ pub(crate) fn capabilities(
         // actions will be.
         changes: paired,
         // The actions on a run's repository a paired device may send, one by one.
-        git_actions: if paired {
+        git_actions: if paired && daemon.sandbox.get().is_some() {
+            vec!["commit".into()]
+        } else if paired {
             vec![
                 "commit".to_string(),
                 "create_pr".to_string(),
+                "push".to_string(),
                 "merge".to_string(),
                 "archive".to_string(),
             ]
@@ -2936,7 +2966,7 @@ pub(crate) fn capabilities(
         // The brief a conversation carries is its own text: paired, over a transport nothing on the path can read.
         provider_handoff: paired && private_transport,
         // This computer's GitHub account, read for a paired device.
-        github_account: paired,
+        github_account: paired && daemon.sandbox.get().is_none(),
     }
 }
 
@@ -9142,7 +9172,7 @@ mod tests {
             .await;
         assert_eq!(
             ack["capabilities"]["git_actions"],
-            serde_json::json!(["commit", "create_pr", "merge", "archive"]),
+            serde_json::json!(["commit", "create_pr", "push", "merge", "archive"]),
             "{ack}"
         );
         phone.send(ask).await.unwrap();

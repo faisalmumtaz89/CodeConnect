@@ -19,7 +19,7 @@ struct Snapshot {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Baseline {
-    home: PathBuf,
+    pub home: PathBuf,
     common: PathBuf,
     pub sandbox: PathBuf,
     pub tip: String,
@@ -609,4 +609,94 @@ pub(crate) fn land(b: &Baseline, src: &Path) -> Result<Landing> {
         return Err(error);
     }
     Ok(target.landing)
+}
+
+/// A PR carries only the checked-out history. Neither the index nor dirty files travel.
+pub(crate) fn pr_bundle(dir: &Path, known: &str, head: &str, dest: &Path) -> Result<()> {
+    ensure!(
+        git(dir, &["rev-parse", "HEAD"])? == head,
+        "The sandbox branch moved"
+    );
+    git(
+        dir,
+        &[
+            "bundle",
+            "create",
+            path(dest)?,
+            "HEAD",
+            &format!("^{known}"),
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn pr_tip(dir: &Path, reference: &str) -> Option<String> {
+    git(dir, &["rev-parse", "--verify", reference]).ok()
+}
+
+pub(crate) fn import_pr(
+    dir: &Path,
+    bundle: Option<&Path>,
+    head: &str,
+    reference: &str,
+) -> Result<()> {
+    ensure!(
+        matches!(head.len(), 40 | 64) && head.bytes().all(|c| c.is_ascii_hexdigit()),
+        "Invalid sandbox commit"
+    );
+    if let Some(file) = bundle {
+        let listed = git(dir, &["bundle", "unbundle", path(file)?])?;
+        ensure!(listed == format!("{head} HEAD"), "The sandbox branch moved");
+    }
+    ensure!(
+        git(dir, &["cat-file", "-t", head])? == "commit",
+        "Expected a commit"
+    );
+    git(dir, &["update-ref", reference, head])?;
+    Ok(())
+}
+
+/// Read attributes at each commit, including files edited and then removed again.
+pub(crate) fn proposal(dir: &Path, base: &str, source: &str) -> Result<(String, String)> {
+    let range = format!("{base}..{source}");
+    let commits = git(dir, &["rev-list", "--reverse", &range, "--"])?;
+    ensure!(!commits.is_empty(), "No commits to propose");
+    for oid in commits.lines() {
+        let paths = git(
+            dir,
+            &[
+                "diff-tree",
+                "--root",
+                "-m",
+                "--no-commit-id",
+                "--no-renames",
+                "--diff-filter=AMT",
+                "--name-only",
+                "-r",
+                "-z",
+                oid,
+            ],
+        )?;
+        for name in paths.split_terminator('\0') {
+            let attrs = git(
+                dir,
+                &[
+                    "check-attr",
+                    &format!("--source={oid}"),
+                    "-z",
+                    "filter",
+                    "--",
+                    name,
+                ],
+            )?;
+            ensure!(!attrs.ends_with("\0filter\0lfs\0"), "Git LFS file: {name}");
+        }
+    }
+    let title = git(dir, &["show", "-s", "--format=%s", source, "--"])?;
+    let body = if commits.lines().count() == 1 {
+        git(dir, &["show", "-s", "--format=%b", source, "--"])?
+    } else {
+        git(dir, &["log", "--reverse", "--format=* %s", &range, "--"])?
+    };
+    Ok((title, body.trim_end().to_owned()))
 }

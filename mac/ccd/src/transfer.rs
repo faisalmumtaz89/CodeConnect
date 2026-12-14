@@ -133,8 +133,28 @@ async fn endpoint(req: Request<Incoming>, secret: &str) -> Result<Response<Body>
             .await??;
             return Ok(full(bytes));
         }
-        ["download"] => {
-            let file = tokio::fs::File::open(dir.join("return/bundle")).await?;
+        ["git"] => {
+            let (cwd, base): (String, Option<protocol::ws::RunGitBase>) =
+                serde_json::from_slice(&data)?;
+            let facts = crate::git::run_git(&cwd, None, base.as_ref(), Duration::from_secs(20))
+                .await
+                .map_err(anyhow::Error::msg)?;
+            return Ok(full(serde_json::to_vec(&facts)?));
+        }
+        ["commits"] | ["download"] => {
+            let file = if route[3] == "commits" {
+                let (cwd, known, head): (PathBuf, String, String) = serde_json::from_slice(&data)?;
+                let f = spawn_blocking(move || -> Result<_> {
+                    let tmp = tempfile::tempdir_in(dir)?;
+                    let dest = tmp.path().join("commits");
+                    package::pr_bundle(&cwd, &known, &head, &dest)?;
+                    Ok(fs::File::open(dest)?)
+                })
+                .await??;
+                tokio::fs::File::from_std(f)
+            } else {
+                tokio::fs::File::open(dir.join("return/bundle")).await?
+            };
             let size = file.metadata().await?.len();
             let frames = stream::try_unfold(file, |mut file| async move {
                 let mut data = vec![0; 128 * 1024];
@@ -284,6 +304,46 @@ impl Remote {
         Ok(baseline)
     }
 
+    /// Read the sandbox's repository facts. Only an action that can push imports commits.
+    pub(crate) async fn github(
+        &self,
+        baseline: &Baseline,
+        started: Option<&protocol::ws::RunGitBase>,
+        reference: Option<&str>,
+    ) -> Result<protocol::ws::RunGit> {
+        let c = client()?;
+        let data = serde_json::to_vec(&(&baseline.sandbox, started))?;
+        let facts: protocol::ws::RunGit = serde_json::from_slice(
+            &limited(self.request(&c, "github", "git", data.into()).await?).await?,
+        )?;
+        let (Some(reference), Some(head)) = (reference, facts.head_oid.as_ref()) else {
+            return Ok(facts);
+        };
+        let dir = baseline.home.clone();
+        let name = reference.to_owned();
+        let known = spawn_blocking(move || package::pr_tip(&dir, &name))
+            .await?
+            .unwrap_or_else(|| baseline.tip.clone());
+        let tmp = tempfile::tempdir()?;
+        let mut bundle = None;
+        if known != *head {
+            let data = serde_json::to_vec(&(&baseline.sandbox, &known, head))?;
+            let mut body = self.request(&c, "github", "commits", data.into()).await?;
+            let path = tmp.path().join("commits");
+            let mut file = tokio::fs::File::create(&path).await?;
+            while let Some(frame) = body.frame().await {
+                if let Ok(bytes) = frame?.into_data() {
+                    file.write_all(&bytes).await?;
+                }
+            }
+            file.flush().await?;
+            bundle = Some(path);
+        }
+        let (dir, reference, head) = (baseline.home.clone(), reference.to_owned(), head.clone());
+        spawn_blocking(move || package::import_pr(&dir, bundle.as_deref(), &head, &reference))
+            .await??;
+        Ok(facts)
+    }
     pub(crate) async fn receive(&self, id: &str, baseline: &Baseline) -> Result<Landing> {
         let dir = folder(id)?;
         let done = dir.join("done");
