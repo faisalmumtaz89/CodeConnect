@@ -197,11 +197,14 @@ pub(crate) async fn start(daemon: &Arc<Daemon>, run: Run<'_>) -> StartSessionRes
 async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> StartSessionResult {
     // The run and its first message are named together, before the row: the start's
     // uuid is the one claude stamps on that message.
-    let (uid, start_uuid) =
-        match protocol::uid::new().and_then(|uid| Ok((uid, protocol::uid::uuid_v4()?))) {
-            Ok(names) => names,
-            Err(err) => return failed(format!("could not name the session: {err}")),
-        };
+    let (uid, start_uuid) = match daemon
+        .new_session_uid()
+        .await
+        .and_then(|uid| Ok((uid, protocol::uid::uuid_v4()?)))
+    {
+        Ok(names) => names,
+        Err(err) => return failed(format!("could not name the session: {err}")),
+    };
     // The start's uploads become the run's before anything of it is recorded or sent: a start
     // that cannot take them records nothing, and leaves them where they were.
     let prompt = match daemon
@@ -343,6 +346,7 @@ async fn bring_up(
         Path::new(run.cwd),
         uid,
         log,
+        daemon.sandbox.get().is_some(),
     )
     .map_err(|err| format!("could not run the login shell: {err}"))?;
     let spawned = child.id();

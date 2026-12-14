@@ -77,6 +77,38 @@ pub fn signal_name(sig: i32) -> String {
 /// This host's run folder (its first argument), where an ACP provider's `support_files` are written.
 pub static RUN_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+/// When this host ends with ccd, as ccd starts it in a sandbox, the agent `command` starts ends with this host: it is
+/// sent SIGTERM, so it ends what it started too, a background task included. Linux only, where ccd sets that.
+pub fn ends_with_host(command: &mut tokio::process::Command) {
+    #[cfg(target_os = "linux")]
+    {
+        let mut signal: libc::c_int = 0;
+        // SAFETY: PR_GET_PDEATHSIG writes one int to the address it is given.
+        let read = unsafe { libc::prctl(libc::PR_GET_PDEATHSIG, &mut signal as *mut libc::c_int) };
+        if read != 0 || signal == 0 {
+            return;
+        }
+        let host = std::process::id();
+        // SAFETY: `prctl` and `getppid` are async-signal-safe and touch nothing of the parent's.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // Ended already, before the signal was set: nothing would send it.
+                if libc::getppid() as u32 != host {
+                    return Err(std::io::Error::other(
+                        "the agent host ended before its agent started",
+                    ));
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = command;
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--usage") {

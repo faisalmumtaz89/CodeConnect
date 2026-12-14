@@ -157,11 +157,14 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
         Err(why) => return failed(why),
     };
     // The run and its first message are named together, before the row, as a Claude run's.
-    let (uid, start_uuid) =
-        match protocol::uid::new().and_then(|uid| Ok((uid, protocol::uid::uuid_v4()?))) {
-            Ok(names) => names,
-            Err(err) => return failed(format!("could not name the session: {err}")),
-        };
+    let (uid, start_uuid) = match daemon
+        .new_session_uid()
+        .await
+        .and_then(|uid| Ok((uid, protocol::uid::uuid_v4()?)))
+    {
+        Ok(names) => names,
+        Err(err) => return failed(format!("could not name the session: {err}")),
+    };
     // As a Claude run's: the start's uploads become the run's before its row, or nothing.
     let prompt = match daemon
         .uploads
@@ -3750,6 +3753,7 @@ async fn bring_up(
         Path::new(run.cwd),
         uid,
         log,
+        daemon.sandbox.get().is_some(),
     )
     .map_err(|err| format!("could not run the login shell: {err}"))?;
     let attached = attach(daemon, uid, &dir, since, &mut child, deadline, launched).await;

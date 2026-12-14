@@ -2616,7 +2616,7 @@ async fn version_at_floor(
 /// Where the claude a start runs is, from [`protocol::claude_bin`]'s list with the login
 /// shell's `PATH`: config.json's `claude_bin`, every `claude` on that `PATH`, then the
 /// well-known install locations; the first that is a program and not the launcher itself.
-fn claude_path_in(
+pub(crate) fn claude_path_in(
     environment: &HashMap<OsString, OsString>,
     claude_bin: Option<&str>,
     login_path: Option<&str>,
@@ -2676,7 +2676,7 @@ pub(crate) async fn codex_path(
     codex_path_in(environment, codex_bin, login_path.as_deref())
 }
 
-fn codex_path_in(
+pub(crate) fn codex_path_in(
     environment: &HashMap<OsString, OsString>,
     codex_bin: Option<&str>,
     login_path: Option<&str>,
@@ -3714,6 +3714,12 @@ async fn collect_output(
 /// into `log`. It must be a file, never a pipe, which would break under the host's next
 /// write once this daemon is gone. [`reap`] waits for the child once the caller no
 /// longer needs it.
+///
+/// With `ends_with_ccd`, as in a sandbox, the host is killed when this daemon ends
+/// instead, however it ends: on Linux, the kernel's death signal, which follows the
+/// thread that forked the host. Every start forks on one of the runtime's workers,
+/// which live as long as the daemon; a fork from a blocking-pool thread would end the
+/// host when that thread retires.
 pub(crate) fn spawn_detached(
     environment: &HashMap<OsString, OsString>,
     account: Option<&crate::accounts::AccountEnv>,
@@ -3721,6 +3727,7 @@ pub(crate) fn spawn_detached(
     cwd: &Path,
     uid: &str,
     log: std::fs::File,
+    ends_with_ccd: bool,
 ) -> std::io::Result<tokio::process::Child> {
     let log_err = log.try_clone()?;
     let mut command = login_shell_command(environment, account, args);
@@ -3730,11 +3737,27 @@ pub(crate) fn spawn_detached(
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(log_err);
-    // SAFETY: `setsid` is async-signal-safe and touches nothing of the parent's.
+    #[cfg(target_os = "linux")]
+    let ccd = std::process::id();
+    #[cfg(not(target_os = "linux"))]
+    let _ = ends_with_ccd;
+    // SAFETY: `setsid`, `prctl` and `getppid` are async-signal-safe and touch nothing of the parent's.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             if libc::setsid() == -1 {
                 return Err(std::io::Error::last_os_error());
+            }
+            #[cfg(target_os = "linux")]
+            if ends_with_ccd {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // Ended already, before the signal was set: nothing would send it.
+                if libc::getppid() as u32 != ccd {
+                    return Err(std::io::Error::other(
+                        "ccd ended before its agent host started",
+                    ));
+                }
             }
             Ok(())
         });
@@ -9668,6 +9691,7 @@ esac"#;
                             &root,
                             "host",
                             log.try_clone().unwrap(),
+                            false,
                         )
                         .unwrap();
                         slowest = slowest.max(began.elapsed());

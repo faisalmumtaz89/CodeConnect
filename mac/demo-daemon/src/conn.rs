@@ -683,6 +683,7 @@ fn hello_ack() -> ServerMessage {
         // No home of its own to be one machine across restarts.
         machine_id: None,
         machine_home: None,
+        sandbox: None,
     }
 }
 

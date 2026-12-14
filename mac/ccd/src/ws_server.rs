@@ -475,8 +475,9 @@ where
                     Ok(parsed) => parsed,
                     Err(err) => {
                         // Not a phone message: before a phone's hello it may be
-                        // another computer's daemon asking one thing, answered once.
-                        if !authed {
+                        // another computer's daemon asking one thing, answered once. A
+                        // sandbox has no other computers.
+                        if !authed && daemon.sandbox.get().is_none() {
                             if let Ok(request) = serde_json::from_str::<PeerRequest>(&text) {
                                 let reply = daemon.serve_peer(peer, request).await;
                                 sink.send(Message::Text(serde_json::to_string(&reply)?)).await?;
@@ -651,7 +652,7 @@ where
                                     return Ok(());
                                 }
                             }
-                            if device_id.is_some() {
+                            if device_id.is_some() && daemon.sandbox.get().is_none() {
                                 let frame = peers_frame(&daemon, tailnet.as_ref(), peer, viewer_node.as_deref());
                                 peers_sent = Some(serde_json::to_string(&frame)?);
                                 send(&mut sink, &frame).await?;
@@ -685,6 +686,17 @@ where
                         message: "this device has been revoked".into(),
                     }).await?;
                     return Ok(());
+                }
+
+                // A sandbox serves its own session and no other.
+                if let Some(sandbox) = daemon.sandbox.get() {
+                    if named_session(&parsed).is_some_and(|named| named != sandbox.session_uid) {
+                        send(&mut sink, &ServerMessage::Error {
+                            code: "unknown_session".into(),
+                            message: format!("this sandbox serves only session {}", sandbox.session_uid),
+                        }).await?;
+                        continue;
+                    }
                 }
 
                 // Off the loop: the sample waits half a second for the CPU, and
@@ -1316,7 +1328,7 @@ where
                 }
             }
 
-            _ = peers_refresh.tick(), if device_id.is_some() => {
+            _ = peers_refresh.tick(), if device_id.is_some() && daemon.sandbox.get().is_none() => {
                 let daemon = Arc::clone(&daemon);
                 let peers_reader = peers_reader.clone();
                 let viewer_node = viewer_node.clone();
@@ -2182,6 +2194,10 @@ async fn hello_ack(
         // The static bootstrap connection has no device row to report on.
         (None, _) => None,
     };
+    let sandbox = match daemon.sandbox.get() {
+        Some(sandbox) => Some(crate::sandbox::readiness(daemon, &sandbox.session_uid).await),
+        None => None,
+    };
     Ok(ServerMessage::HelloAck {
         protocol_version: protocol::PROTOCOL_VERSION,
         protocol_minor: protocol::PROTOCOL_MINOR,
@@ -2197,6 +2213,7 @@ async fn hello_ack(
         machine_home: Some(protocol::home_dir())
             .filter(|home| home.is_absolute() && home.parent().is_some())
             .map(|home| home.display().to_string()),
+        sandbox,
     })
 }
 
@@ -2246,6 +2263,39 @@ async fn revoked(daemon: &Arc<Daemon>, device_id: Option<&str>) -> bool {
             );
             true
         }
+    }
+}
+
+/// The session a message is for, when it names one.
+fn named_session(message: &ClientMessage) -> Option<&str> {
+    match message {
+        ClientMessage::Subscribe { session_id, .. }
+        | ClientMessage::Unsubscribe { session_id, .. }
+        | ClientMessage::History { session_id, .. }
+        | ClientMessage::StopRun { session_id, .. }
+        | ClientMessage::SetModel { session_id, .. }
+        | ClientMessage::SetMode { session_id, .. }
+        | ClientMessage::SendText { session_id, .. }
+        | ClientMessage::GetDiff { session_id, .. }
+        | ClientMessage::GetRunGit { session_id, .. }
+        | ClientMessage::SettleNotSent { session_id, .. }
+        | ClientMessage::GetConflicts { session_id, .. }
+        | ClientMessage::GetConflict { session_id, .. }
+        | ClientMessage::GetCommandCatalog { session_id, .. }
+        | ClientMessage::Interrupt { session_id, .. }
+        | ClientMessage::Compose { session_id, .. }
+        | ClientMessage::TerminalOpen { session_id, .. }
+        | ClientMessage::Rewind { session_id, .. }
+        | ClientMessage::PreviewRewind { session_id, .. }
+        | ClientMessage::PreviewHandoff { session_id, .. }
+        | ClientMessage::ConfirmHandoff { session_id, .. } => Some(session_id),
+        ClientMessage::DeleteSession { session_uid, .. }
+        | ClientMessage::GitAction { session_uid, .. }
+        | ClientMessage::ContinueAccount { session_uid, .. } => Some(session_uid),
+        ClientMessage::Answer { session_id, .. } | ClientMessage::PutFile { session_id, .. } => {
+            session_id.as_deref()
+        }
+        _ => None,
     }
 }
 
@@ -4291,6 +4341,153 @@ mod tests {
             },
         );
         (daemon, device_id, store, path)
+    }
+
+    // ------------------------------------------------------------- a sandbox
+
+    /// Turns `server`'s daemon into a sandbox's, its secret the server's token; the session it serves.
+    fn sandboxed(server: &LiveServer) -> String {
+        let session_uid = protocol::uid::new().unwrap();
+        let sandbox = crate::sandbox::Sandbox {
+            session_uid: session_uid.clone(),
+            secret: server.token.to_string(),
+        };
+        assert!(server.daemon.sandbox.set(sandbox).is_ok());
+        session_uid
+    }
+
+    fn hello_as(token: &str, client_name: &str) -> serde_json::Value {
+        serde_json::json!({
+            "type": "hello",
+            "protocol_version": protocol::PROTOCOL_VERSION,
+            "token": token,
+            "client_name": client_name,
+        })
+    }
+
+    /// **A sandbox lets its secret in as a new device, with every capability a paired device has (SX1).** A Mac and
+    /// an iPhone saying hello with the secret are each minted a device of their own and its token, and each token
+    /// comes back as that device; all four acks carry exactly the capabilities of a device paired on this computer,
+    /// and name the session the sandbox serves. Must-fail: without the sandbox branch in `authenticate` the secret is
+    /// the static token: no device, no token, and fourteen capabilities off.
+    #[tokio::test]
+    async fn a_sandbox_admits_its_secret_as_a_new_device_with_a_paired_devices_capabilities() {
+        let _env = crate::ProcessEnvRead::take();
+        let (server, _device) = live_server(protocol::config::Config::default()).await;
+        let (_paired_socket, paired) = server
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        assert_eq!(paired["type"], "hello_ack", "{paired}");
+        assert!(
+            paired.get("sandbox").is_none(),
+            "a computer's daemon names no sandbox: {paired}"
+        );
+        let session_uid = sandboxed(&server);
+
+        let mut acks = Vec::new();
+        for client in ["CodeConnect Mac", "CodeConnect"] {
+            let (_socket, ack) = server
+                .hello_with_frame(hello_as(&server.token, client))
+                .await;
+            assert_eq!(ack["type"], "hello_ack", "{ack}");
+            let token = ack["device_token"]
+                .as_str()
+                .expect("the secret mints a device token")
+                .to_string();
+            let (_again_socket, again) = server.hello_with_frame(hello_as(&token, client)).await;
+            assert_eq!(
+                again["device_id"], ack["device_id"],
+                "the token comes back as its device: {again}"
+            );
+            assert!(
+                again.get("device_token").is_none(),
+                "a token is minted once: {again}"
+            );
+            acks.push(ack);
+            acks.push(again);
+        }
+        assert_ne!(
+            acks[0]["device_id"], acks[2]["device_id"],
+            "the Mac and the iPhone are two devices"
+        );
+        for ack in &acks {
+            assert_eq!(ack["capabilities"], paired["capabilities"], "{ack}");
+            assert_eq!(ack["sandbox"]["session_uid"], session_uid.as_str(), "{ack}");
+            assert!(ack.get("peers").is_none());
+        }
+    }
+
+    /// **A sandbox refuses a pairing code, and a wrong secret, at its address.** Must-fail: without the refusal in
+    /// `authenticate`, the code minted here pairs a device.
+    #[tokio::test]
+    async fn a_sandbox_refuses_a_pairing_code_and_a_wrong_secret() {
+        let _env = crate::ProcessEnvRead::take();
+        let (server, _device) = live_server(protocol::config::Config::default()).await;
+        sandboxed(&server);
+        let (code, _) = server.daemon.create_pairing(300).await.unwrap();
+        let reply = hello_raw(
+            &server,
+            serde_json::json!({
+                "type": "hello",
+                "protocol_version": protocol::PROTOCOL_VERSION,
+                "pairing_code": code,
+                "client_name": "CodeConnect",
+            }),
+        )
+        .await;
+        assert_eq!(reply["code"], "unauthorized", "{reply}");
+        let reply = hello_raw(&server, hello_as("not-the-secret", "CodeConnect")).await;
+        assert_eq!(reply["code"], "unauthorized", "{reply}");
+        assert!(server
+            .daemon
+            .list_devices()
+            .await
+            .unwrap()
+            .iter()
+            .all(|device| device.device_id == "abcd1234"));
+    }
+
+    /// **A sandbox serves its own session and refuses every other by name**, and sends no `peers` frame: it is on
+    /// no tailnet. Must-fail: without the check, the other session's messages are not refused by the sandbox.
+    #[tokio::test]
+    async fn a_sandbox_refuses_a_message_for_another_session() {
+        let _env = crate::ProcessEnvRead::take();
+        let (server, _device) = live_server(protocol::config::Config::default()).await;
+        let session_uid = sandboxed(&server);
+        let other = protocol::uid::new().unwrap();
+        let (mut socket, ack) = server
+            .hello_with_frame(hello_as(&server.token, "CodeConnect Mac"))
+            .await;
+        assert_eq!(ack["type"], "hello_ack", "{ack}");
+        socket
+            .send(Message::Text(
+                serde_json::json!({"type": "ping"}).to_string(),
+            ))
+            .await
+            .unwrap();
+        let pong = next_raw(&mut socket, Duration::from_secs(5))
+            .await
+            .expect("an answer");
+        assert_eq!(
+            pong["type"], "pong",
+            "the ack is followed by no peers frame: {pong}"
+        );
+        for message in [
+            serde_json::json!({"type": "subscribe", "session_id": other}),
+            serde_json::json!({"type": "terminal_open", "attachment_id": "t1", "session_id": other, "cols": 80, "rows": 24, "output_credit": 65536}),
+            serde_json::json!({"type": "git_action", "request_id": "g1", "session_uid": other, "action": {"kind": "commit", "message": "m"}}),
+        ] {
+            socket
+                .send(Message::Text(message.to_string()))
+                .await
+                .unwrap();
+            let reply = next_json(&mut socket).await.expect("a refusal");
+            assert_eq!(reply["code"], "unknown_session", "{message} -> {reply}");
+            assert!(
+                reply["message"].as_str().unwrap().contains(&session_uid),
+                "{reply}"
+            );
+        }
     }
 
     // ------------------------------------------- the push compatibility matrix

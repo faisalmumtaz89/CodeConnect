@@ -769,6 +769,7 @@ pub fn spawn_claude(state_rc: Rc<RefCell<HostState>>) {
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
         configure_claude_env(&mut cmd);
+        crate::ends_with_host(&mut cmd);
         if options.enable_file_checkpointing {
             cmd.env("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true");
         }

@@ -377,6 +377,27 @@ A `ccd` started before `tailscale up` stays on loopback and says in its log when
 appears; restart it by stopping it (`codeconnect daemon status` shows its pid) and running that
 line again. Nothing starts tailscaled or `ccd` again after either stops or the machine restarts.
 
+### In a sandbox
+
+A `ccd` started with `CODECONNECT_SANDBOX_SESSION` (a session uid) and `CODECONNECT_SANDBOX_SECRET`
+in its environment serves that one session to the person's devices through the sandbox provider's
+own address (protocol minor 92). It takes both variables out of its environment before it starts
+anything, so no agent, shell or git it runs inherits the secret (it stays in the process's own
+start-up environment, `/proc/<pid>/environ`, which the same account can read), and it refuses to
+start with only one of them. It listens on `127.0.0.1` at `ws_port`, where the provider's proxy delivers, and reads
+or writes no token file. A `hello` carrying the secret is admitted as a new device, with every
+capability a paired device has, and that device reconnects with its own token; a pairing code is
+refused, and so is a message for any other session. Its one start runs under the session's uid.
+There is no Tailscale, no `peers` frame and no updating itself. Each `hello_ack` carries `sandbox`:
+the session and whether the agent host, Claude Code, Codex and git were found, a login shell ran
+and a terminal opened. Everything it starts has `GIT_TERMINAL_PROMPT=0` and
+`GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10"`, so a push with no credentials fails
+instead of waiting on a prompt nobody can answer. Its agent hosts end with it, however it ends (the
+kernel's death signal, Linux only), and each host's agent gets SIGTERM when its host ends; at home
+they still outlive a restart. A Codex message is edited only at home: a sandbox lists no Codex
+prompt to edit and refuses a Codex rewind in words, since the new rollout file it writes is one
+that home's Codex would not resume from.
+
 ## Pairing
 
 `codeconnect pair` asks the daemon for a single-use 8-character code (5-minute TTL,

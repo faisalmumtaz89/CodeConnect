@@ -1366,8 +1366,12 @@ impl Daemon {
     /// ([`Tailnet::block`]): a removed computer gets no traffic either way.
     ///
     /// The one reading every caller takes, so the block cannot be missed by one of
-    /// them. Failing to read the devices fails closed: no reading at all.
+    /// them. Failing to read the devices fails closed: no reading at all. A sandbox
+    /// is on no tailnet.
     pub(crate) async fn read_tailnet(&self) -> Option<Tailnet> {
+        if self.sandbox.get().is_some() {
+            return None;
+        }
         let tailnet = self.read_status().await?;
         let blocked = self.db.blocked_tailnet_nodes().await.ok()?;
         Some(tailnet.block(&blocked))

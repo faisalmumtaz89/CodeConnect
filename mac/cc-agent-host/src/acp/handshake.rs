@@ -172,6 +172,7 @@ pub(super) fn build_spawn_command(
         cmd.env("COPILOT_DISABLE_KEYTAR", "1")
             .env("GH_CONFIG_DIR", dir.join("gh"));
     }
+    crate::ends_with_host(&mut cmd);
     Ok(cmd)
 }
 
