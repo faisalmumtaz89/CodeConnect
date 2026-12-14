@@ -505,4 +505,58 @@ final class MachinesTests: XCTestCase {
             for model in machines.models { model.connection.stop() }
         }
     }
+
+    // MARK: - What a removed computer leaves on this iPhone
+
+    /// A computer's model listing `uid` live, as a connected daemon lists it.
+    private func listing(_ uid: String, on model: AppModel) throws -> SessionState {
+        model.connection.simulateConnectedForTesting()
+        model.connection.simulateCapabilitiesForTesting(
+            Capabilities(extra: ["delete_session": .bool(true), "session_uid": .bool(true)]), minor: 7)
+        model.connection.injectForTesting(.sessions([codexSummary(uid)]))
+        model.connection.injectForTesting(.event(codexTurn(uid)))
+        return try XCTUnwrap(model.statesForTesting[uid])
+    }
+
+    /// Removing a computer takes what this iPhone kept for its sessions: the same computer paired again, its session
+    /// still there, opens with an empty reply box.
+    func testRemovingAComputerForgetsItsSessionsUnsentReplies() throws {
+        let machines = twoMachines()
+        addTeardownBlock { for model in machines.models { model.connection.stop() } }
+        defer { KeptReplies().forget(sessionKey: onStudio) }
+        try listing(onStudio, on: machines.models[0]).drafts.reply = "half a thought"
+
+        machines.unpair(machines.models[0])
+        machines.pair(with: studio)
+        let again = try XCTUnwrap(machines.candidate)
+        again.connection.injectForTesting(ack(studioDaemon))
+        XCTAssertTrue(machines.models.contains { $0 === again }, "the same computer is paired again")
+
+        XCTAssertEqual(try listing(onStudio, on: again).drafts.reply, "", "the removed computer's reply is gone")
+    }
+
+    /// The same check for the review mark this iPhone keeps for each session.
+    func testRemovingAComputerForgetsItsSessionsReviewMarks() throws {
+        let machines = twoMachines()
+        addTeardownBlock { for model in machines.models { model.connection.stop() } }
+        defer { ReviewMarks.forget(sessionKey: onStudio) }
+        _ = try listing(onStudio, on: machines.models[0])
+        ReviewMarks.markReviewed(sessionKey: onStudio, seq: 1)
+
+        machines.unpair(machines.models[0])
+
+        XCTAssertEqual(ReviewMarks.reviewedSeq(for: onStudio), 0, "the removed computer's review mark is gone")
+    }
+
+    /// Removing one computer leaves another computer's reply as it was.
+    func testRemovingAComputerKeepsAnotherComputersUnsentReply() throws {
+        let machines = twoMachines()
+        addTeardownBlock { for model in machines.models { model.connection.stop() } }
+        defer { KeptReplies().forget(sessionKey: onLaptop) }
+        try listing(onLaptop, on: machines.models[1]).drafts.reply = "the laptop's words"
+
+        machines.unpair(machines.models[0])
+
+        XCTAssertEqual(KeptReplies().text(for: onLaptop), "the laptop's words")
+    }
 }

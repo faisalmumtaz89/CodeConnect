@@ -3350,6 +3350,11 @@ public final class AppModel {
         KeptReplies().forget(sessionKey: key)
     }
 
+    /// What this device kept for each run this machine holds, as the machine is removed from it.
+    func forgetKeptRuns() {
+        for key in Set(states.keys).union(summaries.map(\.sessionKey)) { forgetKept(for: key) }
+    }
+
     /// The reader removed a run mid-catch-up: its row and its cards leave the
     /// screen now, every other row stays as it is, and the catch-up stops
     /// waiting for it.

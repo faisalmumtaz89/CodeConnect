@@ -2846,8 +2846,9 @@ pub(crate) async fn relaunch(
     let Some((root, launcher)) = daemon.relaunch_from.get() else {
         return false;
     };
-    // The account Codex's starts use now (306 Slice E): a run relaunched, by a message or by a switch, goes on the
-    // active one, and records it. The run's own transcript follows it between account folders.
+    // The account Codex's starts use now (306 Slice E): a run relaunched by a message goes on the active one, by a
+    // switch on the one its switch goes to, and records it. The run's own transcript follows it between account
+    // folders.
     let account =
         match crate::accounts::spread::spread_home(daemon, root, &AgentKind::Codex, uid, async {
             let settings = daemon.db.newest_codex_settings(uid.to_owned()).await?;
@@ -10021,6 +10022,366 @@ mod tests {
                 "stopped before: {stopped}: the switch's end"
             );
         }
+    }
+
+    /// The run `uid`'s next message `text` (request `request_id`) on its link `ws`, read for 10 s: whether it was a turn
+    /// (`turn`) on the same app-server, whether that app-server's `leader` still runs, and the link when it was.
+    async fn next_message_stays(
+        daemon: &Arc<Daemon>,
+        uid: &str,
+        (request_id, text, turn): (&str, &str, &str),
+        mut ws: Socket,
+        leader: i32,
+    ) -> (bool, bool, Option<Socket>) {
+        let said = saying(daemon, uid, request_id, text);
+        let turn = turn.to_string();
+        let started = tokio::spawn(async move {
+            let sent = asked(&mut ws, "turn/start").await;
+            answer(&mut ws, &sent, json!({"turn": {"id": turn}})).await;
+            ws
+        });
+        let started = tokio::time::timeout(Duration::from_secs(10), started).await;
+        let alive = unsafe { libc::kill(leader, 0) } == 0;
+        let _ = tokio::time::timeout(Duration::from_secs(2), said).await;
+        match started {
+            Ok(Ok(ws)) => (true, alive, Some(ws)),
+            _ => (false, alive, None),
+        }
+    }
+
+    /// **A choice for new sessions only moves nothing across a restart** (306, minor 91): a quiet Codex run on its
+    /// account, B chosen for new sessions only through the app's ask, then ccd opened again while the app-server runs on:
+    /// reconnected, the run is not due to move, and the person's next message is a turn on the same app-server.
+    #[tokio::test]
+    async fn a_choice_for_new_sessions_only_moves_nothing_across_a_restart() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let capture: serde_json::Value = serde_json::from_str(FOLLOW_UP).unwrap();
+        let after = capture["answerAfter"]["result"].clone();
+        let thread = after["thread"]["id"].as_str().unwrap().to_string();
+        let first = after["thread"]["turns"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (uid, mut ws) = engine_run(&rig, "req-kept", &thread, &first).await;
+        turn_over(&rig.daemon, &uid, &mut ws, &thread, &first, &[]).await;
+        assert_eq!(
+            rig.daemon
+                .store
+                .active_account("codex")
+                .unwrap()
+                .map(|a| a.id),
+            rig.daemon.store.run_account_id(&uid).unwrap(),
+            "the run is on the active account"
+        );
+        let leader = leader_of(&rig.daemon, &uid).await;
+        let b = rig.daemon.store.add_account("codex", "B").unwrap();
+        let told = crate::start_session::answer(
+            &rig.daemon,
+            0,
+            protocol::ws::ClientMessage::ActivateAccount {
+                request_id: "for-new".into(),
+                agent: AgentKind::Codex,
+                account_id: b.id.clone(),
+                new_sessions_only: true,
+            },
+        )
+        .await;
+        assert!(
+            matches!(told, protocol::ws::ServerMessage::Accounts { .. }),
+            "{told:?}"
+        );
+        let before =
+            serde_json::to_value(summary_of(&rig.daemon, &uid).await).unwrap()["switching"].clone();
+        let (restarted, ws, _) = resumed_with(
+            &rig,
+            ws,
+            json!({"thread": {"id": thread}, "model": "gpt-test"}),
+        )
+        .await;
+        link_attached(&restarted, &uid).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let state = restarted.store.switch_state(&uid).unwrap();
+        let listed =
+            serde_json::to_value(summary_of(&restarted, &uid).await).unwrap()["switching"].clone();
+        let (turn_on_it, alive, _) = next_message_stays(
+            &restarted,
+            &uid,
+            ("say-kept", "still here?", "turn-next"),
+            ws,
+            leader,
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let ends: Vec<String> = restarted
+            .db
+            .events_after(uid.clone(), 0, 10_000)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.kind == EventKind::SessionEnd)
+            .map(|event| event.payload["reason"].as_str().unwrap_or("?").to_string())
+            .collect();
+        end_run(&rig, &uid).await;
+        assert_eq!(
+            (before, state, listed, turn_on_it, alive, ends),
+            (json!(null), None, json!(null), true, true, Vec::<String>::new()),
+            "(listed before the restart, switch state after the reconnect, listed after the reconnect, next message a \
+             turn on its app-server, app-server alive, ends filed)"
+        );
+    }
+
+    /// **A move a click asked for before an update survives ccd opening the older database** (306, minor 91): a quiet
+    /// run on its account, B clicked through the app's ask, the database then as a build without `run_hosts.switch_to`
+    /// left it, and ccd opened again on it while the app-server runs on: reconnected, the run is still due to move, and
+    /// the person's next message moves it to B.
+    #[tokio::test]
+    async fn a_move_clicked_before_an_update_survives_ccd_opening_the_older_database() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let capture: serde_json::Value = serde_json::from_str(FOLLOW_UP).unwrap();
+        let after = capture["answerAfter"]["result"].clone();
+        let thread = after["thread"]["id"].as_str().unwrap().to_string();
+        let first = after["thread"]["turns"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (uid, mut ws) = engine_run(&rig, "req-clicked", &thread, &first).await;
+        turn_over(&rig.daemon, &uid, &mut ws, &thread, &first, &[]).await;
+        let leader = leader_of(&rig.daemon, &uid).await;
+        let b = rig.daemon.store.add_account("codex", "B").unwrap();
+        let told = crate::start_session::answer(
+            &rig.daemon,
+            0,
+            protocol::ws::ClientMessage::ActivateAccount {
+                request_id: "click".into(),
+                agent: AgentKind::Codex,
+                account_id: b.id.clone(),
+                new_sessions_only: false,
+            },
+        )
+        .await;
+        assert!(
+            matches!(told, protocol::ws::ServerMessage::Accounts { .. }),
+            "{told:?}"
+        );
+        rusqlite::Connection::open(rig.root.join("events.db"))
+            .unwrap()
+            .execute_batch("ALTER TABLE run_hosts DROP COLUMN switch_to;")
+            .unwrap();
+        let (restarted, ws, _) = resumed_on(
+            &rig,
+            ws,
+            json!({"thread": {"id": thread}, "model": "gpt-test"}),
+            daemon_on(&rig.root),
+        )
+        .await;
+        link_attached(&restarted, &uid).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let state = restarted.store.switch_state(&uid).unwrap();
+        let listed =
+            serde_json::to_value(summary_of(&restarted, &uid).await).unwrap()["switching"].clone();
+        let (turn_on_it, alive, _) = next_message_stays(
+            &restarted,
+            &uid,
+            ("say-moved", "still here?", "turn-next"),
+            ws,
+            leader,
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let ends: Vec<String> = restarted
+            .db
+            .events_after(uid.clone(), 0, 10_000)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.kind == EventKind::SessionEnd)
+            .map(|event| event.payload["reason"].as_str().unwrap_or("?").to_string())
+            .collect();
+        end_run(&rig, &uid).await;
+        assert_eq!(
+            (state, listed, turn_on_it, alive, ends),
+            (
+                Some(Store::SWITCH_WAITING),
+                json!("waiting"),
+                false,
+                false,
+                vec!["Switched to B".to_string()]
+            ),
+            "(switch state after the reconnect, listed after the reconnect, next message a turn on its app-server, \
+             app-server alive, ends filed)"
+        );
+    }
+
+    /// **A moving run goes to the account its click chose** (306, minor 91): a quiet run on A, B clicked, the person's
+    /// message moving it, and C chosen for new sessions only while its app-server is being stopped: relaunched on B, the
+    /// run records B and its end names B.
+    #[tokio::test]
+    async fn a_moving_run_goes_to_the_account_its_click_chose() {
+        let _env = crate::ProcessEnvRead::take();
+        let mut rig = rig();
+        rig.daemon = relauncher(&rig);
+        let capture: serde_json::Value = serde_json::from_str(FOLLOW_UP).unwrap();
+        let after = capture["answerAfter"]["result"].clone();
+        let thread = after["thread"]["id"].as_str().unwrap().to_string();
+        let first = after["thread"]["turns"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let a = rig.daemon.store.add_account("codex", "A").unwrap();
+        let b = rig.daemon.store.add_account("codex", "B").unwrap();
+        let c = rig.daemon.store.add_account("codex", "C").unwrap();
+        assert!(rig.daemon.store.activate_account("codex", &a.id).unwrap());
+        let on_a = crate::accounts::AccountEnv::for_account(&rig.root, &a)
+            .unwrap()
+            .unwrap();
+        let codex = stand_in(
+            &rig,
+            "printf '%s\\n' \"${CODEX_HOME-unset}\" >> codex_home\nexec sleep 30",
+        );
+        let mut script = whole_start();
+        script.truncate(3);
+        script[2].1 = json!({"result": {"thread": {"id": thread}, "model": "gpt-test"}});
+        let run = Run {
+            trust: Trust::Trusted,
+            account: Some(&on_a),
+            ..run(&rig, "req-moving", &codex)
+        };
+        let (result, mut ws) = tokio::join!(start(&rig.daemon, run), async {
+            let (_, mut ws) = play_app_server(&rig, script).await;
+            let first_turn = asked(&mut ws, "turn/start").await;
+            answer(&mut ws, &first_turn, json!({"turn": {"id": first}})).await;
+            ws
+        });
+        let uid = started_uid(&result);
+        row_once(&rig, &uid, Lifecycle::Live).await;
+        link_attached(&rig.daemon, &uid).await;
+        turn_over(&rig.daemon, &uid, &mut ws, &thread, &first, &[]).await;
+        let leader = leader_of(&rig.daemon, &uid).await;
+
+        // The store calls `accounts::answer` makes for each ask (accounts.rs:519-523); the app's ask also refreshes
+        // each account's facts, which would run the recording stand-in.
+        assert!(rig.daemon.store.activate_account("codex", &b.id).unwrap());
+        let mut said = saying(&rig.daemon, &uid, "say-to-b", "on B?");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while rig.daemon.store.switch_state(&uid).unwrap() != Some(Store::SWITCH_MOVED) {
+            assert!(
+                Instant::now() < deadline,
+                "the message did not move the run"
+            );
+            tokio::time::sleep(POLL).await;
+        }
+        assert!(rig.daemon.store.select_account("codex", &c.id).unwrap());
+        ended_by_the_move(&mut said, leader, ws).await;
+        let (mut ws, _) = tokio::select! {
+            served = relaunch_served(&rig, 2, json!({"thread": {"id": thread}, "model": "gpt-test"})) => served,
+            refused = &mut said => panic!("answered before codex was launched again: {refused:?}"),
+        };
+        let sent = asked(&mut ws, "turn/start").await;
+        answer(&mut ws, &sent, json!({"turn": {"id": "turn-moved"}})).await;
+        let said = said.await.unwrap();
+        let dir = crate::claude_host::run_dir(&rig.root, &uid);
+        let homes = std::fs::read_to_string(dir.join("codex_home")).unwrap();
+        let relaunched = leader_of(&rig.daemon, &uid).await;
+        // SAFETY: kill(2) of the group the relaunched stand-in leads.
+        unsafe { libc::kill(-relaunched, libc::SIGKILL) };
+        let relaunched_home = homes.lines().last().unwrap().to_string();
+        let named = |home: &str| {
+            [(&a, "A"), (&b, "B"), (&c, "C")]
+                .into_iter()
+                .find(|(account, _)| home_of(&rig.root, account) == home)
+                .map(|(_, label)| label)
+                .unwrap_or("?")
+        };
+        let recorded = rig
+            .daemon
+            .store
+            .run_account(&uid)
+            .unwrap()
+            .map(|account| account.label);
+        let ends: Vec<_> = rig
+            .daemon
+            .db
+            .events_after(uid.clone(), 0, 10_000)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.kind == EventKind::SessionEnd)
+            .map(|event| event.payload["reason"].clone())
+            .collect();
+        assert!(
+            matches!(said, protocol::ws::ComposeResult::Started { .. }),
+            "{said:?}"
+        );
+        assert_eq!(
+            homes.lines().next().unwrap(),
+            home_of(&rig.root, &a),
+            "{homes}"
+        );
+        assert_eq!(
+            (named(&relaunched_home), recorded.as_deref(), ends),
+            ("B", Some("B"), vec![json!("Switched to B")]),
+            "(relaunched on, recorded, ends)"
+        );
+    }
+
+    /// **Turning Spread on drops a move a click asked for and the run has not made yet** (306, Spread): a quiet Codex
+    /// run on its account, B clicked, then Spread turned on through the app's settings ask: the person's next message is
+    /// a turn on the same app-server, and the run is no longer listed due to move.
+    #[tokio::test]
+    async fn turning_spread_on_drops_a_move_not_made_yet() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let (uid, mut ws) = engine_run(&rig, "req-spread", "thr-spread", "turn-1").await;
+        turn_over(&rig.daemon, &uid, &mut ws, "thr-spread", "turn-1", &[]).await;
+        let leader = leader_of(&rig.daemon, &uid).await;
+        let b = rig.daemon.store.add_account("codex", "B").unwrap();
+        choose(&rig.daemon, &b).await;
+        let marked =
+            serde_json::to_value(summary_of(&rig.daemon, &uid).await).unwrap()["switching"].clone();
+        let told = crate::start_session::answer(
+            &rig.daemon,
+            0,
+            protocol::ws::ClientMessage::UpdateAccountSettings {
+                request_id: "spread-on".into(),
+                agent: AgentKind::Codex,
+                account_id: None,
+                enabled: None,
+                position: None,
+                spread: Some(true),
+            },
+        )
+        .await;
+        assert!(
+            matches!(told, protocol::ws::ServerMessage::Accounts { .. }),
+            "{told:?}"
+        );
+        let (turn_on_it, alive, _) =
+            next_message_stays(&rig.daemon, &uid, ("say-1", "go on", "turn-2"), ws, leader).await;
+        let listed =
+            serde_json::to_value(summary_of(&rig.daemon, &uid).await).unwrap()["switching"].clone();
+        end_run(&rig, &uid).await;
+        assert_eq!(
+            (marked, turn_on_it, alive, listed),
+            (json!("waiting"), true, true, json!(null)),
+            "(listed after the click, message a turn on its app-server, app-server alive, listed after the message)"
+        );
+    }
+
+    fn home_of(root: &Path, account: &crate::store::Account) -> String {
+        crate::accounts::AccountEnv::for_account(root, account)
+            .unwrap()
+            .unwrap()
+            .argv()
+            .last()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split_once('=')
+            .unwrap()
+            .1
+            .to_string()
     }
 
     /// **A Codex move whose relaunch cannot start says why** (306 S9): the person's message moves a quiet run on A to

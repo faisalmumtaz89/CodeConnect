@@ -490,8 +490,9 @@ public final class Machines {
         removeMachine(id: id)
     }
 
-    /// Forget one machine — its pairing, its link and its cache — and no other
-    /// machine's. It stays removed: no daemon's list adds it back.
+    /// Forget one machine — its pairing, its link, its cache and what this
+    /// device kept for its sessions — and no other machine's. It stays removed:
+    /// no daemon's list adds it back.
     func removeMachine(id: String) {
         if let machine = pairing.machine(id: id) {
             pairing.decline(daemonID: machine.daemonID, host: machine.endpoint.host)
@@ -499,7 +500,9 @@ public final class Machines {
         pairing.remove(id: id)
         guard pairing.machine(id: id) == nil else { return }
         if let index = models.firstIndex(where: { $0.machineID == id }) {
-            models.remove(at: index).leave()
+            let removed = models.remove(at: index)
+            removed.forgetKeptRuns()
+            removed.leave()
         }
         cache.removeMachine(id)
         guard models.isEmpty else { return }

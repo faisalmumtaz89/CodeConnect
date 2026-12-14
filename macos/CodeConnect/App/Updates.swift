@@ -1,4 +1,5 @@
 import AppKit
+import CodeConnectKit
 import Sparkle
 import SwiftUI
 
@@ -327,6 +328,8 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
 /// quit keeps nothing. The replies typed and not sent need no handing over: each run keeps its own (`RunDrafts`).
 struct UpdateHandoff: Codable {
     var opened: String?
+    /// Each run's unsent reply, by its key, from a copy older than runs keeping their own; this copy never writes it.
+    var replies: [String: String]?
 
     private static let key = "updates.handoff"
 
@@ -338,11 +341,14 @@ struct UpdateHandoff: Codable {
         defaults.removeObject(forKey: key)
     }
 
-    /// The last Restart's handoff, once: it is removed as it is read.
-    static func take(defaults: UserDefaults) -> UpdateHandoff? {
+    /// The last Restart's handoff, once: it is removed as it is read, and the replies it hands over are kept for their
+    /// runs where none is kept.
+    @MainActor static func take(defaults: UserDefaults) -> UpdateHandoff? {
         guard let data = defaults.data(forKey: key) else { return nil }
         defaults.removeObject(forKey: key)
-        return try? JSONDecoder().decode(UpdateHandoff.self, from: data)
+        let handoff = try? JSONDecoder().decode(UpdateHandoff.self, from: data)
+        RunDrafts.keepReplies(handoff?.replies ?? [:], defaults: defaults)
+        return handoff
     }
 }
 

@@ -127,6 +127,15 @@ impl Store {
         }
         tx.execute("INSERT INTO account_placement(agent,settings) VALUES (?1,?2) ON CONFLICT(agent) DO UPDATE SET settings=excluded.settings",
             (agent.as_str(),serde_json::to_string(&prefs)?))?;
+        // Spreading places each run itself: a move a click asked for and the run has not made yet is dropped.
+        if spread == Some(true) {
+            tx.execute(
+                "UPDATE run_hosts SET switching = NULL, switch_to = NULL
+                  WHERE switching IS ?2 AND session_uid IN
+                        (SELECT session_uid FROM all_sessions WHERE agent = ?1 AND lifecycle = 'live')",
+                (agent.as_str(), Store::SWITCH_WAITING),
+            )?;
+        }
         if spread == Some(false) || enabled == Some(false) {
             tx.execute("DELETE FROM spread_destination WHERE session_uid IN (SELECT session_uid FROM all_sessions WHERE agent=?1)
                 AND (?2 OR account_id IS ?3) AND session_uid NOT IN (SELECT session_uid FROM run_hosts WHERE switching=?4)",
@@ -162,9 +171,12 @@ impl Store {
                 )?))
             }
             Some(_) => Ok(ResumeHome::Choose),
-            None if !self.spread_enabled(uid) => {
-                Ok(ResumeHome::Use(AccountEnv::active(self, root, agent)?))
-            }
+            None if !self.spread_enabled(uid) => Ok(ResumeHome::Use(
+                match self.switch_destination(uid, agent.as_str())? {
+                    Some(account) => AccountEnv::for_account(root, &account)?,
+                    None => None,
+                },
+            )),
             None => match self.run_account_id(uid)? {
                 None => Ok(ResumeHome::Choose),
                 Some(_) => match self.run_account(uid)? {

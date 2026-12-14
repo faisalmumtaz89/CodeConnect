@@ -705,7 +705,10 @@ reply box's place, as on the Mac (`Views/ApprovalDock.swift`): what Claude asks,
 with **Allow for This Session** across the width above them where the card offers it (under the rule it grants), and
 "N more waiting" on its heading while others queue behind it. Allow and Allow for This Session are offered only for a
 call of at most 400 characters and 6 lines that fits its room (`ApprovalDockRule.offersAllow`, the read gate: the call
-was on screen before an answer that says yes); a longer one says **Review**, which opens the decision card. The conversation holds a line
+was on screen before an answer that says yes); a longer one says **Review**, which opens the decision card. A file change
+(an Edit, a Write, a Codex file change: `ApprovalCard.isFileChange`) always says **Review**, with no Allow for This
+Session, in the dock and on the conversation's card: its call is a path or a count of files, and the decision card shows
+the change. The conversation holds a line
 "Waiting for you below" for each such call and one quiet line for each answered one (`DecisionCard.record`); a question,
 a message step, an ask to start sessions and a Codex card that names its own options keep their own cards.
 

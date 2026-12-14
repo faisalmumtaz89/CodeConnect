@@ -1005,3 +1005,29 @@ jobs:
           # `releases/latest` — the only thing the updater reads.
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
             -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
+
+  sandbox:
+    name: Publish the sandbox image
+    needs: [pin, promote]
+    # The installer downloads the signed archives from the published release.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && needs.promote.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.pin.outputs.sha }}
+          persist-credentials: false
+      - name: Build and push to GHCR
+        env:
+          VERSION: ${{ needs.pin.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/sandbox:$VERSION"
+          docker build --platform linux/amd64 --build-arg VERSION="$VERSION" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            -t "$image" ops/sandbox
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"

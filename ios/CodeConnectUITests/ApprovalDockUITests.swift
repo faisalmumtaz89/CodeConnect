@@ -22,31 +22,31 @@ final class ApprovalDockUITests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", fragment)).firstMatch
     }
 
-    /// Deny answers the first request and the second takes the dock; Allow answers the second and the dock gives the
-    /// reply box back. The first request's decision card then says what was sent for each.
+    /// The first request, an Edit, offers Deny and Review: a file change is allowed on its decision card, which shows
+    /// the change. Deny answers it and the second takes the dock; Allow answers the second and the dock gives the reply
+    /// box back. The first request's decision card then says what was sent for each.
     func testDenyAndAllowAnswerFromTheDock() {
         let app = launch()
-        let deny = app.buttons["Deny"]
-        let allow = app.buttons["Allow"]
+        let dock = app.descendants(matching: .any)["approval-dock"]
+        let deny = dock.buttons["Deny"]
+        let allow = dock.buttons["Allow"]
         XCTAssertTrue(deny.waitForExistence(timeout: 30), "the dock holds the first waiting request")
-        XCTAssertTrue(allow.exists)
+        XCTAssertTrue(dock.staticTexts["Claude asks to use Edit"].exists, "the dock says what it asks")
+        XCTAssertTrue(dock.buttons["Review"].exists, "a file change opens its decision card")
+        XCTAssertFalse(allow.exists, "a file change is not allowed from the dock")
         XCTAssertTrue(said(app, "1 more waiting").exists, "the request behind it is counted")
-        XCTAssertTrue(
-            app.descendants(matching: .any)["approval-dock"].staticTexts["Claude asks to use Edit"].exists,
-            "the dock says what it asks")
 
         deny.tap()
         XCTAssertTrue(
-            app.descendants(matching: .any)["approval-dock"].descendants(matching: .any).matching(
+            dock.descendants(matching: .any).matching(
                 NSPredicate(format: "label CONTAINS 'git push origin fix-settings-router'")
             ).firstMatch.waitForExistence(timeout: 15),
             "the next request docks")
         XCTAssertFalse(said(app, "1 more waiting").exists, "nothing waits behind the last one")
+        XCTAssertTrue(allow.exists, "the push offers Allow")
 
         allow.tap()
-        XCTAssertFalse(
-            app.descendants(matching: .any)["approval-dock"].waitForExistence(timeout: 3),
-            "no request is left to answer, so the dock is gone")
+        XCTAssertFalse(dock.waitForExistence(timeout: 3), "no request is left to answer, so the dock is gone")
         XCTAssertTrue(app.textFields.firstMatch.waitForExistence(timeout: 10), "the reply box is back")
 
         let waiting = app.buttons.matching(identifier: "approval-waiting")

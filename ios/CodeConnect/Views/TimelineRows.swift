@@ -925,7 +925,8 @@ extension ApprovalRow {
             .accessibilityElement(children: .combine)
             VStack(alignment: .leading, spacing: 8) {
                 if let answering, ApprovalDockRule.offersAllowForSession(
-                    grantOffered: answering.allowForSession, call: call, wholeCallShown: true)
+                    grantOffered: answering.allowForSession, card: approval.card, agent: agent, call: call,
+                    wholeCallShown: true)
                 {
                     SessionGrantCaption(card: approval.card, color: ink.t3)
                     AnswerButton(CardWords.allowForSession, ink: ink, inverted: false, blocked: answering.blockedReason != nil) {
@@ -937,7 +938,9 @@ extension ApprovalRow {
                         AnswerButton(CardWords.deny, ink: ink, inverted: false, blocked: answering.blockedReason != nil) {
                             answering.send(.deny)
                         }
-                        if ApprovalDockRule.offersAllow(call: call, wholeCallShown: true) {
+                        if ApprovalDockRule.offersAllow(
+                            card: approval.card, agent: agent, call: call, wholeCallShown: true)
+                        {
                             AnswerButton(CardWords.allow, ink: ink, inverted: true, blocked: answering.blockedReason != nil) {
                                 answering.send(.allow)
                             }
