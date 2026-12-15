@@ -511,4 +511,21 @@ extension SandboxStartTests {
             XCTAssertEqual(failure, .refused("Claude Code is not signed in."))
         }
     }
+
+    /// **A start the sandbox did not answer is not sent again.** The flow reports the failure, so a reconnect must not
+    /// start the agent and run the first message after it. Must-fail: the request stays eligible for the resend a
+    /// reconnect makes.
+    func testASandboxStartThatTimedOutIsNotSentAgain() async throws {
+        let (model, sent) = sandboxModel()
+        do {
+            try await model.startInSandbox(folder: "/w/local-ai", agent: .claude, message: "Fix it", model: nil, effort: nil, seconds: 1)
+            XCTFail("a start nobody answered opened")
+        } catch {
+            guard case .timeout? = error as? SandboxError else { return XCTFail("\(error)") }
+        }
+        let requestID = try XCTUnwrap(sent.frames.compactMap { frame -> String? in
+            if case .startSession(let id, _, _, _, _, _, _, _, _, _, _) = frame { id } else { nil }
+        }.first)
+        XCTAssertEqual(model.starter.starts[requestID]?.retryStopped, true)
+    }
 }

@@ -54,13 +54,16 @@ extension Machines {
 extension AppModel {
     /// Starts the agent of the session this sandbox serves, as a computer starts one: the folder, the agent, the model
     /// and effort chosen and the first message. The sandbox answers it under the session's own uid and asks nothing of
-    /// the person; the folder is the one the person is sending, so it is trusted. Throws, in words, when it did not start.
+    /// the person; the folder is the one the person is sending, so it is trusted. Throws, in words, when it did not start,
+    /// and when the sandbox did not answer in `seconds`, after which the request is no longer sent.
     @MainActor
-    func startInSandbox(folder: String, agent: StartAgent, message: String, model: String?, effort: String?) async throws {
+    func startInSandbox(
+        folder: String, agent: StartAgent, message: String, model: String?, effort: String?, seconds: Int = 100
+    ) async throws {
         let project = StartProject(
             path: folder, name: (folder as NSString).lastPathComponent, lastUsed: .now, lastAgent: nil, gitBranch: nil, exists: true)
         let requestID = startSession(project, agent: agent, model: model, effort: effort, prompt: message, trust: .trusted)
-        for _ in 0..<1000 {
+        for _ in 0..<(seconds * 10) {
             switch starter.starts[requestID]?.outcome {
             case .started?: return
             case .failed(_, let detail)?: throw SandboxMove.Failure.refused(detail)
@@ -68,6 +71,7 @@ extension AppModel {
             case nil: try await Task.sleep(for: .milliseconds(100))
             }
         }
+        starter.stopRetrying(requestID)
         throw SandboxError.timeout
     }
 }
