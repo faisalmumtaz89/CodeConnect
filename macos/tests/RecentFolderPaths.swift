@@ -30,7 +30,7 @@ struct RecentFolderPaths {
         AppearanceStore.shared.configure(defaults: nil, systemIsDark: true)
         if let failure = checkLateStart(machines, model) { return failure }
         let moment = NumericField.moment(at: Date(timeIntervalSinceReferenceDate: 0), still: true, hover: nil, ripples: [])
-        let pane = StartPane(draft: StartDraft(), addComputer: {}, started: { _ in })
+        let pane = StartPane(draft: StartDraft(), addComputer: {}, openSandboxSettings: {}, started: { _ in })
             .confirmationHost().environment(machines).environment(model)
             .environment(Setup(installer: nil, pairing: pairing)).environment(AppearanceStore.shared)
             .environment(\.numericFieldMoment, moment).environment(\.colorScheme, .dark)
