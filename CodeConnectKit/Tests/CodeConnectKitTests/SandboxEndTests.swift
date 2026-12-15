@@ -397,6 +397,22 @@ final class SandboxWakeOnReplyTests: XCTestCase {
 }
 
 extension SandboxWakeOnReplyTests {
+    /// **A reply to a Codex session in a paused sandbox wakes it too.** Codex is sent by `compose`, which asks the
+    /// sandbox's capabilities first, and a paused link has none. Must-fail: a compose that is refused at once for lack of
+    /// capabilities never wakes the sandbox its box promised to.
+    func testAReplyToACodexSessionInAPausedSandboxWakesIt() async throws {
+        let said = Said()
+        let connection = DaemonConnection()
+        let record = SandboxRecord(provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: "UID1", home: nil, secret: "s")
+        connection.startSandbox(record, client: Provider(said: said), wake: false, budget: { SandboxBudget(used: 0) })
+        defer { connection.stop() }
+        while !connection.sandboxPaused { try await Task.sleep(for: .milliseconds(20)) }
+        let reply = Task { try? await connection.compose(session: "UID1", requestID: "r1", text: "hello", payloadHash: "h") }
+        defer { reply.cancel() }
+        for _ in 0..<50 where !said.lines.contains("wake") { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(said.lines, ["wake"])
+    }
+
     /// **A reply sent while the dial is still finding the sandbox paused wakes it too.** Must-fail: a reply that only
     /// wakes a sandbox already known to be paused throws when the dial finds it so a moment later.
     func testAReplySentBeforeTheDialFoundThePauseStillWakesIt() async throws {

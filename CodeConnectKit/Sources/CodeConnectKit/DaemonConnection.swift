@@ -1728,6 +1728,7 @@ public final class DaemonConnection {
     public func compose(
         session: String, requestID: String, text: String, payloadHash: String, attachments: [String] = []
     ) async throws -> ComposeResult {
+        try await wakeSandboxIfPaused()
         guard capabilities?.codexCompose == true else {
             throw CodexRefusal.notAdvertised("codex_compose")
         }
