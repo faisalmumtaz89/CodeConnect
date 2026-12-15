@@ -30,10 +30,15 @@ public struct SandboxCleanup: Sendable {
     let client: any SandboxClient
     let move: SandboxMove
     let standing: @Sendable (String) async -> Standing
+    /// The sandbox the synced record of a session names.
+    let recordedSandbox: @Sendable (String) -> String?
 
-    public init(move: SandboxMove, standing: @escaping @Sendable (String) async -> Standing) {
+    public init(move: SandboxMove,
+                recordedSandbox: @escaping @Sendable (String) -> String? = { (try? SandboxRecords.load($0))?.id },
+                standing: @escaping @Sendable (String) async -> Standing) {
         self.client = move.client
         self.move = move
+        self.recordedSandbox = recordedSandbox
         self.standing = standing
     }
 
@@ -61,7 +66,7 @@ public struct SandboxCleanup: Sendable {
             } catch {
                 continue
             }
-            try? move.records.remove(uid)
+            if recordedSandbox(uid) == row.id { try? move.records.remove(uid) }
             deleted.append(row)
         }
         return deleted

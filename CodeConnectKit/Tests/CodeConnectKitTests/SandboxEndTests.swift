@@ -7,11 +7,14 @@ final class SandboxEndTests: XCTestCase {
     final class Log: @unchecked Sendable {
         private let lock = NSLock()
         private var _steps: [String] = []
-        private var _records: Set<String> = ["UID1"]
+        private var _records: [String: String] = ["UID1": "sbx-1"]
         var steps: [String] { lock.withLock { _steps } }
-        var records: Set<String> { lock.withLock { _records } }
+        var records: Set<String> { lock.withLock { Set(_records.keys) } }
         func add(_ step: String) { lock.withLock { _steps.append(step) } }
-        func drop(_ id: String) { lock.withLock { _records.remove(id) } }
+        func drop(_ id: String) { lock.withLock { _ = _records.removeValue(forKey: id) } }
+        /// The sandbox the synced record of the session names.
+        func recordedSandbox(_ uid: String) -> String? { lock.withLock { _records[uid] } }
+        func keep(_ uid: String, sandbox: String) { lock.withLock { _records[uid] = sandbox } }
     }
 
     struct Provider: SandboxClient {
@@ -21,6 +24,8 @@ final class SandboxEndTests: XCTestCase {
         var wakeFailure: Error?
         var deleteFailure: Error?
         var project: SandboxProject?
+        /// Another device records a sandbox for this session while this one is deleted.
+        var replacement: (uid: String, sandbox: String)?
         let release = SandboxRelease(version: "0.19.70", image: "image", installer: Data(), versions: Data())
         let box = ActiveSandbox(id: "sbx-1", address: URL(string: "https://8787-sbx-1.example")!, headers: [:],
                                 commandURL: URL(string: "https://command.example")!, commandHeaders: [:], timerSeconds: 3600)
@@ -46,6 +51,7 @@ final class SandboxEndTests: XCTestCase {
         func delete(_ id: String) async throws {
             log.add("delete \(id)")
             if let deleteFailure { throw deleteFailure }
+            if let replacement { log.keep(replacement.uid, sandbox: replacement.sandbox) }
         }
     }
 
@@ -200,7 +206,7 @@ final class SandboxEndTests: XCTestCase {
     // MARK: Cleanup
 
     func cleanup(_ log: Log, _ provider: Provider, _ standings: [String: SandboxCleanup.Standing]) -> SandboxCleanup {
-        SandboxCleanup(move: move(log, provider, [:]), standing: { standings[$0] ?? .unknown })
+        SandboxCleanup(move: move(log, provider, [:]), recordedSandbox: { log.recordedSandbox($0) }, standing: { standings[$0] ?? .unknown })
     }
 
     func rows(_ names: [String]) -> [SandboxListing] {
@@ -217,6 +223,25 @@ final class SandboxEndTests: XCTestCase {
         let swept = try await cleanup(log, provider, ["A": .atHome, "B": .away, "C": .unknown]).sweep()
         XCTAssertEqual(swept.map(\.name), ["cc-A"])
         XCTAssertEqual(log.steps, ["wake sbx-0", "sign out", "delete sbx-0"], "home is told nothing")
+    }
+
+    /// **A record that names another sandbox than the one deleted is not the deleted sandbox's, and stays.** A device moved
+    /// the session out again while this one deleted the old sandbox.
+    /// Must-fail: removing the record by the session alone takes the replacement sandbox's connection secret with it.
+    func testASweepLeavesTheRecordOfTheSandboxThatReplacedTheOneItDeleted() async throws {
+        let log = Log()
+        var provider = Provider(log: log)
+        provider.replacement = ("UID1", "sbx-2")
+        let swept = try await cleanup(log, provider, ["UID1": .atHome]).sweep()
+        XCTAssertEqual(swept.map(\.id), ["sbx-1"])
+        XCTAssertEqual(log.recordedSandbox("UID1"), "sbx-2")
+    }
+
+    /// **The record of the sandbox deleted goes with it.**
+    func testASweepRemovesTheRecordOfTheSandboxItDeleted() async throws {
+        let log = Log()
+        _ = try await cleanup(log, Provider(log: log), ["UID1": .atHome]).sweep()
+        XCTAssertNil(log.recordedSandbox("UID1"))
     }
 
     /// **A listing that fails deletes nothing, and a delete that fails is tried again by the next sweep.**
