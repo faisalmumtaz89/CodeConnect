@@ -36,6 +36,14 @@ struct StartAskBlock: View {
             outcome: outcome, codex: nil, attempt: model.lastAttempt(for: approval), isBacked: live != nil)
     }
     private var blocked: String? { model.answerBlockedReason(for: approval, inFlight: inFlight) }
+
+    /// The provider a row runs on, when this Mac holds no key for it: the sandbox is made by the device that answers.
+    private func keyless(_ row: StartAsk.Row) -> SandboxProvider? {
+        row.place.flatMap(SandboxProvider.init(rawValue:)).flatMap { SandboxRecords.key(for: $0) == nil ? $0 : nil }
+    }
+
+    /// Why Start waits for a key, naming the first row that has none.
+    private var keyMissing: String? { ask.rows.lazy.compactMap(keyless).first.map { StartAskWords.keyMissing($0) } }
     /// Waiting and not yet resolved: the ask holds the box, answerable or not, so what became of an answer shows here.
     private var open: Bool { live != nil && outcome == nil }
     /// The row fields take edits only while an answer can still carry them.
@@ -86,8 +94,8 @@ struct StartAskBlock: View {
         Group {
             if held {
                 HStack(spacing: Theme.size(8)) {
-                    if answerable, let blocked {
-                        Text(blocked).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
+                    if answerable, let reason = blocked ?? keyMissing {
+                        Text(reason).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
                             .accessibilityIdentifier("\(id).blocked")
                     }
                     Spacer(minLength: 0)
@@ -179,9 +187,18 @@ struct StartAskBlock: View {
                             danger: chips.danger, opens: modes.isEmpty ? nil : .mode(index), disabled: false,
                             id: "\(id).row.\(index).mode")
                     }
+                    // Where it runs: the provider's name, white as any changed setting, else this session's computer.
+                    chip(
+                        agent: nil, chips.place ?? context.machineName, after: nil, changed: chips.place != nil,
+                        afterChanged: false, danger: false, opens: nil, disabled: false, id: "\(id).row.\(index).place")
+                    if let provider = keyless(row) {
+                        Text(StartAskWords.keyMissing(provider)).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
+                            .accessibilityIdentifier("\(id).row.\(index).keyMissing")
+                    }
                 }
             }
             .frame(height: Theme.size(30))
+            .opacity(keyless(row) == nil ? 1 : Theme.disabledOpacity)
             // Keep the brief's reading measure while its native field takes the keyboard.
             Text(verbatim: row.brief.isEmpty ? " " : row.brief)
                 .font(Theme.ui(12))
@@ -401,7 +418,7 @@ struct StartAskBlock: View {
                 .accessibilityIdentifier("\(id).words")
             }
         } leading: {
-            if let reason = blocked, answerable {
+            if let reason = blocked ?? keyMissing, answerable {
                 Text(reason).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).yields(0)
                     .accessibilityIdentifier("\(id).blocked")
             }
@@ -440,13 +457,13 @@ struct StartAskBlock: View {
         ) {
             send(.start(ask.rows))
         }
-        .disabled(blocked != nil)
+        .disabled(blocked != nil || keyMissing != nil)
         .answerKey(.return, .command, when: keyed && typed.isEmpty)
     }
 
     private func send(_ decision: AnswerDecision) {
         guard answerable, !inFlight else { return }
-        if case .start = decision, blocked != nil { return }
+        if case .start = decision, blocked != nil || keyMissing != nil { return }
         // An answer goes with the rows as they are: no row's menu stays open over it.
         rowMenu.close()
         sending = true

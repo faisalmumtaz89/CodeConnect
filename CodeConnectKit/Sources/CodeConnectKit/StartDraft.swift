@@ -110,6 +110,11 @@ public final class StartDraft {
     /// send of it (`AppModel.startSession`): a start's files are spent once it is sent.
     public private(set) var files: [Attachment] = []
     public private(set) var sent: Sent?
+    /// Where the session runs when the person chose a sandbox: a destination apart from the computer chosen, which stays
+    /// its home (SR9).
+    public var sandbox: SandboxProvider?
+    /// The start begun in a sandbox, while its page is up.
+    public private(set) var sandboxStart: SandboxStartFlow?
     public private(set) var choices: [String: Choices] = [:]
     /// New Agent asked for the first message to have the keyboard, and the form has not given it yet.
     public private(set) var wantsKeyboard = false
@@ -189,6 +194,15 @@ public final class StartDraft {
         return .resume(requestID: sent.requestID)
     }
 
+    /// Begin `flow`, which makes the sandbox and goes on by itself; its page stands in the form's place.
+    public func begin(_ flow: SandboxStartFlow) {
+        sandboxStart = flow
+        flow.begin()
+    }
+
+    /// Back to the form from the sandbox start's page: a start that failed or was cancelled. The message stays.
+    public func endSandboxStart() { sandboxStart = nil }
+
     /// A start was sent; any start sent before is let go.
     public func didSend(_ requestID: String, asking ask: Ask) { sent = Sent(requestID: requestID, ask: ask) }
 
@@ -217,6 +231,7 @@ public final class StartDraft {
         message = ""
         files = []
         sent = nil
+        sandboxStart = nil
     }
 
     /// A start this window sent that the computer has not answered, found again at launch.

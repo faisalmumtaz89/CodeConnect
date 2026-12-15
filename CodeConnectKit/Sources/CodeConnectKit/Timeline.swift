@@ -216,6 +216,11 @@ public struct NoticeItem: Sendable, Hashable {
     }
     /// A started session's report on its main (`report`): drawn as who, how it ended and when, over its words.
     public var report: Report?
+    /// A started session that finished in its sandbox and is coming home (`coming_home`): its uid. Drawn by the block of
+    /// what the main started, never as a row.
+    public var comingHome: String?
+    /// The sessions of this notice's block that are coming home, by uid, wherever on the timeline the notice came.
+    public var homing: Set<String> = []
     /// A message this session sent (`mail_sent`, minor 74), at its latest state (`mail_state`).
     public var sentMail: SentMail?
     /// A message this session read (`mail_received`, minor 74).
@@ -403,6 +408,7 @@ public enum TimelineBuilder {
             if !keepingMail, case .notice(let notice) = item.content, notice.sentMail != nil || notice.receivedMail != nil {
                 return nil
             }
+            if case .notice(let notice) = item.content, notice.comingHome != nil { return nil }
             // An answered card its call's line carries draws no row of its own.
             if case .approval(let card) = item.content, card.onItsCall { return nil }
             // An ask that started its sessions draws nothing: the started notice and its block stand there (50).
@@ -896,10 +902,14 @@ public enum TimelineBuilder {
 
         // A started notice's block reads each session's latest report, wherever on the timeline it came.
         let reports = latestReports(items)
-        if !reports.isEmpty {
+        let homing = Set(items.compactMap { item -> String? in
+            if case .notice(let notice) = item.content { notice.comingHome } else { nil }
+        })
+        if !reports.isEmpty || !homing.isEmpty {
             for index in items.indices {
                 guard case .notice(var notice) = items[index].content, !notice.started.isEmpty else { continue }
                 notice.reports = reports.filter { notice.started.contains($0.key) }
+                notice.homing = homing.intersection(notice.started)
                 let item = items[index]
                 items[index] = TimelineItem(id: item.id, seq: item.seq, date: item.date, content: .notice(notice), notSent: item.notSent)
             }
@@ -1111,6 +1121,15 @@ public enum TimelineBuilder {
         return notice
     }
 
+    /// A started session that finished in its sandbox (`coming_home`): it draws no row; its block names it. Nil for one
+    /// missing its uid, which is drawn as any other notice.
+    private static func comingHomeNotice(_ event: Event) -> NoticeItem? {
+        guard let uid = event.payload["from_uid"]?.stringValue else { return nil }
+        var notice = NoticeItem(kind: .other, symbol: "house", title: StartAskWords.comingHome, detail: nil, severity: .info)
+        notice.comingHome = uid
+        return notice
+    }
+
     /// The line a conversation's other session leaves in this one (`provider_handoff`): the computer's own words, and
     /// the session they point to. Nil for one missing either, which is drawn as any other notice.
     private static func continuationNotice(_ event: Event) -> NoticeItem? {
@@ -1312,6 +1331,7 @@ public enum TimelineBuilder {
         let type = event.notificationType ?? "notification"
         if type == EngineNotice.sessionsStarted, let started = startedNotice(event) { return started }
         if type == EngineNotice.report, let report = reportNotice(event) { return report }
+        if type == EngineNotice.comingHome, let homing = comingHomeNotice(event) { return homing }
         if type == EngineNotice.startedBy, let startedBy = startedByNotice(event) { return startedBy }
         if type == EngineNotice.providerHandoff, let continued = continuationNotice(event) { return continued }
         if type == EngineNotice.mailSent, let sent = sentMailNotice(event) { return sent }

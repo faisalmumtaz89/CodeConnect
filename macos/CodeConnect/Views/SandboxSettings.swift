@@ -71,11 +71,7 @@ private struct SandboxRow: View {
 
     private var content: some View {
         HStack(spacing: Theme.size(12)) {
-            Text(provider.mark).font(Theme.ui(provider.mark.count > 1 ? 7.6 : 9.2, .semibold)).tracking(Theme.size(-0.2))
-                .foregroundStyle(Theme.text2)
-                .frame(width: Theme.size(18), height: Theme.size(18))
-                .background(Theme.tagFill, in: Circle())
-                .accessibilityHidden(true)
+            ProviderMark(provider: provider)
             VStack(alignment: .leading, spacing: Theme.size(3)) {
                 HStack(spacing: Theme.size(8)) {
                     Text(provider.listName).font(Theme.ui(13)).foregroundStyle(Theme.text).fadingLine()
@@ -339,5 +335,20 @@ private struct SheetFieldFace: ViewModifier {
             .frame(height: Theme.size(30))
             .background(Theme.palette.isDark ? Color.black.opacity(0.25) : Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(7)))
             .overlay(RoundedRectangle(cornerRadius: Theme.size(7)).strokeBorder(Theme.hairline))
+    }
+}
+
+/// The provider's round mark: its letters in a circle, as Settings and Start's menu draw it.
+struct ProviderMark: View {
+    let provider: SandboxProvider
+    var side: CGFloat = 18
+
+    var body: some View {
+        let scale = side / 18
+        Text(provider.mark).font(Theme.ui((provider.mark.count > 1 ? 7.6 : 9.2) * scale, .semibold)).tracking(Theme.size(-0.2))
+            .foregroundStyle(Theme.text2)
+            .frame(width: Theme.size(side), height: Theme.size(side))
+            .background(Theme.tagFill, in: Circle())
+            .accessibilityHidden(true)
     }
 }

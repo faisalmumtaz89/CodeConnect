@@ -98,5 +98,36 @@ final class StartedNoticeTests: XCTestCase {
         XCTAssertEqual(StartAskWords.blockLine(row(.blocked), report: report), "Waiting for you · asks to edit Pane.swift")
         XCTAssertEqual(StartAskWords.blockLine(row(.running), report: nil), "Editing Pane.swift")
     }
-}
 
+    /// A started session that finished in its sandbox reads "Finished · coming home" in its main's block until its report is
+    /// filed (S3-e); the `coming_home` notice draws no row of its own.
+    func testAFinishedChildIsComingHomeUntilItsReport() throws {
+        let started = try event("claude_main_sessions_started")
+        let child = try XCTUnwrap(started.payload["session_uids"]?.arrayValue?.compactMap(\.stringValue).first)
+        let homing = try JSONDecoder().decode(
+            Event.self,
+            from: Data(
+                """
+                {"session_uid":"\(started.sessionUID)","session_id":"\(started.sessionUID)","source":"daemon","seq":11,\
+                "ts":"2026-11-28T06:31:00.000Z","kind":"notification","payload":{"notification_type":"coming_home",\
+                "from_uid":"\(child)","at":"2026-11-28T06:31:00.000Z"}}
+                """.utf8))
+        let items = TimelineBuilder.build([started, homing])
+        let block = try XCTUnwrap(items.compactMap { item -> NoticeItem? in
+            if case .notice(let notice) = item.content, !notice.started.isEmpty { notice } else { nil }
+        }.first)
+        XCTAssertEqual(block.homing, [child])
+        XCTAssertEqual(TimelineBuilder.drawn(items).count, 1, "the coming home notice draws no row")
+
+        let json = #"{"session_uid":"c","session_id":"c","cwd":"/w","lifecycle":"live","link":"attached","last_seq":1,"created_at":"2026-11-28T12:00:00.000Z","updated_at":"2026-11-28T12:00:00.000Z"}"#
+        let row = FleetRow(
+            summary: try JSONDecoder().decode(SessionSummary.self, from: Data(json.utf8)), status: .done, subtitle: "", activity: nil,
+            label: RunLabel(project: "w", qualifier: nil), capability: .control, blockedCount: 0, lastActivityAt: nil, cachedAt: nil,
+            machineID: nil, machineName: nil)
+        XCTAssertEqual(StartAskWords.blockLine(row, report: nil, comingHome: true), "Finished · coming home")
+        let report = NoticeItem.Report(
+            fromUID: "c", outcome: "finished", at: Date(timeIntervalSince1970: 1_800_000_000), text: "", commits: 1,
+            branch: "cc/w", uncommitted: false)
+        XCTAssertEqual(StartAskWords.blockLine(row, report: report, comingHome: true), "Finished · 1 commit on cc/w")
+    }
+}

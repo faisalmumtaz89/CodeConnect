@@ -245,7 +245,7 @@ struct ConversationRow: View {
                 } else {
                     NoticeLine(notice: notice)
                 }
-                if !notice.started.isEmpty { StartedBlock(sessions: notice.started, reports: notice.reports) }
+                if !notice.started.isEmpty { StartedBlock(sessions: notice.started, reports: notice.reports, homing: notice.homing) }
             }
         }
     }

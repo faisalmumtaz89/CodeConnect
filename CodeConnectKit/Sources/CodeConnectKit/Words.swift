@@ -492,8 +492,17 @@ public enum StartAskWords {
     }
     /// A started session's line in the main's block: once it has reported, what it left while it rests; what it is doing
     /// while it works (running, stopping, waiting on you).
-    public static func blockLine(_ row: FleetRow, report: NoticeItem.Report?) -> String {
-        guard let report, ![.running, .stopping, .blocked].contains(row.status) else { return doing(row) }
+    /// Under a started session's row of the ask, on a device that holds no key for the provider it names.
+    public static func keyMissing(_ provider: SandboxProvider, on device: HostDevice = .current) -> String {
+        "\(provider.displayName)’s key isn’t on this \(device.name)"
+    }
+    /// The mode a session in a sandbox works in, as the agents' own menus name it.
+    public static let noAskMode = "Full Access"
+    /// A session that finished in its sandbox reads "Finished · coming home" until its report is filed (S3-e).
+    public static let comingHome = "Finished · coming home"
+    public static func blockLine(_ row: FleetRow, report: NoticeItem.Report?, comingHome: Bool = false) -> String {
+        guard let report else { return comingHome ? Self.comingHome : doing(row) }
+        guard ![.running, .stopping, .blocked].contains(row.status) else { return doing(row) }
         return left(report)
     }
     /// A started session's opening: who started it and when the ask was approved.

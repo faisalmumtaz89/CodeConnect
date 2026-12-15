@@ -34,13 +34,15 @@ struct StartStepsSheet: View {
     /// list, live. With none, the step says why.
     let contexts: [StartContext]
     let onStarted: (String) -> Void
+    /// A start in a sandbox is made: its page takes the place of this sheet.
+    let onSandboxStarted: (SandboxStartFlow) -> Void
     let onClose: () -> Void
 
     /// One screen of the flow. The browser is a screen per folder visited, so
     /// back retraces the way in; nil is the home folder, which the computer
     /// names.
     enum Screen: Hashable {
-        case computer, folder, browse(String?), agent, account, branch, newWorktree, start, trust
+        case computer, folder, browse(String?), agent, account, branch, newWorktree, destination, start, trust
     }
 
     @State private var trail: [Screen] = [.computer]
@@ -79,15 +81,22 @@ struct StartStepsSheet: View {
     /// The computer tapped on the first step, held from then on: a link that
     /// drops later neither takes it away nor hands its choices to another.
     @State private var chosen: StartContext?
+    /// Where the session runs when a sandbox was chosen: a destination apart from the computer, which stays its home.
+    @State private var sandbox: SandboxProvider?
+    @State private var providers = SandboxProviders.app()
+    @State private var showsIntegrations = false
+    /// Why a start in a sandbox did not begin, in words.
+    @State private var sandboxRefusal: String?
     /// Set when the sheet opens on the folder question: the folder it is about.
     @State private var trustPath: String?
 
     init(
         contexts: [StartContext], seed: StartSeed? = nil, onStarted: @escaping (String) -> Void,
-        onClose: @escaping () -> Void
+        onSandboxStarted: @escaping (SandboxStartFlow) -> Void = { _ in }, onClose: @escaping () -> Void
     ) {
         self.contexts = contexts
         self.onStarted = onStarted
+        self.onSandboxStarted = onSandboxStarted
         self.onClose = onClose
         guard let seed else { return }
         // Reopened to ask the folder question: rebuild the Ready form from the
@@ -119,8 +128,14 @@ struct StartStepsSheet: View {
     private var computer: AppModel? { chosen.flatMap { context in machines.models.first { $0.starter === context.starter } } }
 
     private func canStart(_ agent: StartAgent) -> Bool {
-        computer?.accountBook?.canStart(on: agent) == true
+        sandbox != nil || computer?.accountBook?.canStart(on: agent) == true
     }
+
+    /// The Sandboxes the home computer offers for the folder and agent chosen.
+    private var offer: StartSandboxes { context.sandboxes(folder: project, agent: agent, providers: providers) }
+
+    /// Why a start in the sandbox chosen cannot begin, or nil.
+    private var sandboxProblem: String? { offer.row(sandbox)?.unavailable }
 
     private var screen: Screen { trail.last ?? .computer }
 
@@ -164,7 +179,18 @@ struct StartStepsSheet: View {
                 }
             }
         }
-        .onAppear { for context in contexts { context.load() } }
+        .sheet(isPresented: $showsIntegrations, onDismiss: { providers.reload() }) {
+            NavigationStack {
+                IntegrationsView().toolbar {
+                    ToolbarItem(placement: .topBarTrailing) { Button("Done") { showsIntegrations = false } }
+                }
+            }
+            .ccConfirmationHost()
+        }
+        .onAppear {
+            providers.reload()
+            for context in contexts { context.load() }
+        }
         .task(id: chosen?.id) { await computer?.loadAccounts() }
     }
 
@@ -180,6 +206,7 @@ struct StartStepsSheet: View {
         case .account: return "Account for new sessions"
         case .branch: return StartWords.whichBranch
         case .newWorktree: return StartWords.newWorktree
+        case .destination: return StartSandboxWords.place
         case .start: return "Ready to start"
         case .trust: return FleetWords.startAnAgent
         }
@@ -192,7 +219,7 @@ struct StartStepsSheet: View {
         case .computer, .start: return nil
         case .folder, .browse, .trust: return chosen?.machineName
         case .account: return agent?.displayName
-        case .agent, .branch, .newWorktree: return project?.name
+        case .agent, .branch, .newWorktree, .destination: return project?.name
         }
     }
 
@@ -212,6 +239,10 @@ struct StartStepsSheet: View {
             }
         case .branch: branchStep
         case .newWorktree: newWorktreeStep
+        case .destination:
+            StartDestinationList(
+                home: context.machineName, offer: offer, chosen: sandbox,
+                choose: { sandbox = $0; revisit(.start) }, openSettings: { showsIntegrations = true })
         case .start: startStep
         case .trust: trustStep
         }
@@ -726,10 +757,11 @@ struct StartStepsSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     summary("Computer", context.machineName, .computer)
+                    summary(StartSandboxWords.place, offer.row(sandbox)?.name ?? context.machineName, .destination)
                     summary("Folder", project.shownPath, .folder, mono: true, oneLine: true)
                     summary("Agent and model", agentAndModel(agent), .agent,
                             mode: mode(of: agent) ?? context.startingMode(for: agent))
-                    if let book = computer?.accountBook {
+                    if sandbox == nil, let book = computer?.accountBook {
                         let prefs = book.placement(for: agent)
                         let active = book.accounts(for: agent).first { $0.id == book.activeID(for: agent) }
                         summary("Account", prefs.spread ? "Spread usage" : active?.displayName
@@ -737,6 +769,14 @@ struct StartStepsSheet: View {
                     }
                     if let sentence = agent.runsWithoutAskingSentence {
                         NoAskWarning(text: sentence).accessibilityIdentifier("start-no-ask")
+                    }
+                    if let problem = sandboxProblem ?? sandboxRefusal {
+                        Text(problem)
+                            .ccType(CC.type.footnote)
+                            .foregroundStyle(CC.color.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(CC.space.md)
+                            .accessibilityIdentifier("start-sandbox-problem")
                     }
                     if git != nil {
                         summary(
@@ -749,7 +789,7 @@ struct StartStepsSheet: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 CCActionBar {
                     CCButton("Start", size: .lg, fullWidth: true) { start(project, agent) }
-                        .disabled(!canStart(agent))
+                        .disabled(!canStart(agent) || sandboxProblem != nil)
                         .accessibilityIdentifier("start-go")
                 }
             }
@@ -758,6 +798,14 @@ struct StartStepsSheet: View {
 
     private func start(_ project: StartProject, _ agent: StartAgent) {
         guard canStart(agent) else { go(.account); return }
+        if let sandbox {
+            do {
+                onSandboxStarted(try machines.sandboxStart(sandbox, on: context, folder: project, agent: agent, message: ""))
+            } catch {
+                sandboxRefusal = error.localizedDescription
+            }
+            return
+        }
         let chosen = pick(agent)
         onStarted(
             context.start(

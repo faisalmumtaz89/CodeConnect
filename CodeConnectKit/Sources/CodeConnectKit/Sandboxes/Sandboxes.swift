@@ -28,6 +28,17 @@ public struct SandboxRelease: Sendable {
 
     var install: String { recipe(root: false) }
 
+    /// The release this app is: its version, the image published for it on GitHub's registry, and the installer and
+    /// versions of `ops/sandbox` bundled with it (the Kit's resources). Empty files when a build bundles none.
+    public static func app(bundle: Bundle = .main) -> SandboxRelease {
+        let version = bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        let own = Bundle.module
+        func file(_ name: String) -> Data { (own.url(forResource: name, withExtension: nil)).flatMap { try? Data(contentsOf: $0) } ?? Data() }
+        return SandboxRelease(
+            version: version, image: "ghcr.io/faisalmumtaz89/codeconnect/sandbox:\(version)", installer: file("sandbox-install.sh"),
+            versions: file("sandbox-versions"))
+    }
+
     func recipe(root: Bool) -> String {
         let command = root ? "bash" : "sudo bash"
         let account = root ? "user" : #""$(id -un)""#

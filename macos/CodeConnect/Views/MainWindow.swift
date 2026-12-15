@@ -100,7 +100,9 @@ struct MainWindow: View {
                         .environment(\.headerClearance, clearance(first: !showsList, inset: Theme.mainCardInset))
                         .mainCard()
                 } else if showsStart {
-                    StartPane(draft: startDraft, addComputer: { adding = .computer }, started: started)
+                    StartPane(
+                        draft: startDraft, addComputer: { adding = .computer }, openSandboxSettings: { settings = .integrations },
+                        started: started)
                 }
             } else {
                 EmptyFleet(adding: $adding)

@@ -17,6 +17,8 @@ struct StartForm: View {
     let started: (String) -> Void
     /// Add a computer, from the computer menu.
     let addComputer: () -> Void
+    /// Settings › Integrations, from the computer menu's Sandboxes.
+    let openSandboxSettings: () -> Void
     /// Why no computer can start one now, said in the form while its computer's link is down.
     let whyNone: String
 
@@ -36,6 +38,8 @@ struct StartForm: View {
     /// The Folder box browses the computer's folders in place of its recent ones.
     @State private var browsing = false
     @Environment(\.sheetRoom) private var room
+    /// The providers the person added, which the computer menu's Sandboxes list.
+    @State private var providers = SandboxProviders.app()
     /// The folder button's panel is open.
     @State private var folderOpen = false
     /// Where the box stands in `StartForm.space`, which its panels stay inside and the drop plate stands above.
@@ -53,6 +57,15 @@ struct StartForm: View {
     @State private var listHeight: CGFloat = 0
 
     private var contexts: [StartContext] { machines.startContexts }
+
+    /// The Sandboxes the chosen computer, as home, offers for the folder and agent held.
+    private var sandboxes: StartSandboxes {
+        context?.sandboxes(folder: folder, agent: pick?.agent, providers: providers)
+            ?? .none
+    }
+
+    /// The sandbox chosen, while it is still offered: a provider removed meanwhile is not a destination.
+    private var destination: SandboxProvider? { sandboxes.row(draft.sandbox)?.provider }
 
     /// The chosen computer, else the one used last.
     private var context: StartContext? {
@@ -147,7 +160,13 @@ struct StartForm: View {
         guard let context else { return "Choose a computer." }
         if context.startAgents.contains(where: { context.models($0) == .checking }) { return context.checkingModels }
         guard let pick else { return context.noAgent }
-        if let reason = accountProblem(pick.agent, on: computer) { return reason }
+        if let provider = destination {
+            if let reason = sandboxes.row(provider)?.unavailable { return reason }
+            if SandboxRecords.key(for: provider) == nil { return StartAskWords.keyMissing(provider) }
+            if !draft.files.isEmpty { return StartSandboxWords.noFiles }
+        } else if let reason = accountProblem(pick.agent, on: computer) {
+            return reason
+        }
         guard let folder else { return "Choose a folder." }
         // Where in the repository it goes is known once the computer has read it (screen 34's default needs it).
         if context.branchAhead(folder), context.git(folder.path) == nil { return StartWords.readingBranches(folder.name) }
@@ -194,7 +213,11 @@ struct StartForm: View {
         Group {
             // The draft's page: the form while composing or while its folder question is asked (the card above the
             // box), else the sent start's page in the form's column, as tall as its content.
-            if let sentStart, phase != .composing, !asksTrust {
+            if let flow = draft.sandboxStart {
+                SandboxStartPage(flow: flow, close: draft.endSandboxStart, started: { uid in started(uid) })
+                    .frame(maxWidth: Self.column)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let sentStart, phase != .composing, !asksTrust {
                 sent(sentStart.start, on: sentStart.owner)
                     .frame(maxWidth: Self.column)
                     .fixedSize(horizontal: false, vertical: true)
@@ -401,6 +424,13 @@ struct StartForm: View {
     /// (`StartDraft.send`), so one ask never runs twice.
     private func start() {
         guard startable, let context, let folder, let pick, let ask else { return }
+        if let provider = destination {
+            // `blocked` holds Start back while this device has no key for the provider, the one thing that throws.
+            if let flow = try? machines.sandboxStart(provider, on: context, folder: folder, agent: pick.agent, message: ask.message) {
+                draft.begin(flow)
+            }
+            return
+        }
         switch draft.send(for: ask, outcome: sentStart?.start.outcome, computerKnown: sentStart != nil) {
         case .resume(let requestID):
             context.resume(requestID)
@@ -429,10 +459,17 @@ struct StartForm: View {
     /// The computer it starts on, green while it answers, as every computer the form offers does: a picker, which also
     /// adds a computer.
     private func computerChip(_ context: StartContext) -> some View {
-        ComputerButton(contexts: contexts, chosen: context, open: $computerMenuOpen, add: addComputer) {
-            draft.computerID = $0
-        }
+        ComputerButton(
+            computers: contexts.map(StartComputer.init), chosen: StartComputer(context), open: $computerMenuOpen, sandboxes: sandboxes, destination: destination,
+            add: addComputer, openSandboxSettings: openSandboxSettings,
+            choose: {
+                draft.computerID = $0
+                draft.sandbox = nil
+            },
+            chooseSandbox: { draft.sandbox = $0 }
+        )
         .help("\(context.machineName) · \(Self.summary(context, now: .now))")
+        .onChange(of: computerMenuOpen) { _, open in if open { providers.reload() } }
     }
 
     /// `12 recent folders · last used 4m ago`, as the iPhone says it.
@@ -955,35 +992,55 @@ private struct TrustCard: View {
     }
 }
 
+/// A computer the menu lists: its id, name and system.
+struct StartComputer: Identifiable {
+    let id: String
+    let name: String
+    let os: String?
+
+    @MainActor init(_ context: StartContext) { (id, name, os) = (context.id, context.machineName, context.machineOS) }
+    init(id: String, name: String, os: String?) { (self.id, self.name, self.os) = (id, name, os) }
+}
+
 /// The computer a start goes to: a button and its panel, the model button's kind, so one form has one kind of menu.
 /// The chosen computer carries the check; the lit row, by the pointer or the keys, is filled (`panelRow`).
-private struct ComputerButton: View {
-    let contexts: [StartContext]
-    let chosen: StartContext
+struct ComputerButton: View {
+    let computers: [StartComputer]
+    let chosen: StartComputer
     @Binding var open: Bool
-    /// Add a computer, the panel's last row.
+    /// The Sandboxes the chosen computer, as home, offers; and the one chosen, which the chip names.
+    let sandboxes: StartSandboxes
+    let destination: SandboxProvider?
+    /// Add a computer, the panel's row under the computers.
     let add: () -> Void
+    let openSandboxSettings: () -> Void
     let choose: (String) -> Void
+    let chooseSandbox: (SandboxProvider) -> Void
 
     @Environment(\.startBox) private var startBox
     /// The chip's leading edge in `StartForm.space`, where its panel starts when it fits.
     @State private var minX: CGFloat = 0
-    private var placed: (x: CGFloat, width: CGFloat) { PanelPlace.place(widest: Theme.size(260), leading: minX, box: startBox) }
+    private var placed: (x: CGFloat, width: CGFloat) { PanelPlace.place(widest: Theme.size(460), leading: minX, box: startBox) }
 
     var body: some View {
         Button {
             open.toggle()
         } label: {
             HStack(spacing: Theme.size(5)) {
-                chosen.machineOS == "linux" ? StartGlyph.server : StartGlyph.monitor
-                Text(chosen.machineName).font(InputBoxChip.font).fadingLine()
+                if let destination {
+                    ProviderMark(provider: destination, side: 14)
+                    Text(destination.listName).font(InputBoxChip.font).fadingLine()
+                } else {
+                    chosen.os == "linux" ? StartGlyph.server : StartGlyph.monitor
+                    Text(chosen.name).font(InputBoxChip.font).fadingLine()
+                }
                 StartGlyph.chevron
             }
             .foregroundStyle(Theme.text2)
             .inputBoxChip(open: open)
         }
         .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, fades: false, id: "start.computer"))
-        .help(chosen.machineName)
+        .help(destination.map { "\($0.listName) · \(chosen.name)" } ?? chosen.name)
         .accessibilityIdentifier("start.computer")
         .accessibilityValue(open ? "open" : "closed")
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(StartForm.space)).minX } action: { minX = $0 }
@@ -994,29 +1051,30 @@ private struct ComputerButton: View {
         .closesPanel($open)
     }
 
+    /// The computers, the Sandboxes under them, and Sandbox Settings. A computer chosen is the start's home and clears the
+    /// sandbox; a sandbox chosen keeps the computer as home, and both carry the check.
     private var panel: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(contexts.enumerated()), id: \.element.id) { index, context in
+            ForEach(Array(computers.enumerated()), id: \.element.id) { index, computer in
                 let pick = {
-                    choose(context.id)
+                    choose(computer.id)
                     open = false
                 }
                 Button(action: pick) {
-                    MenuRow(chosen: context.id == chosen.id) {
-                        ComputerMark(os: context.machineOS).foregroundStyle(Theme.text2)
-                        Text(context.machineName).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
+                    MenuRow(chosen: computer.id == chosen.id) {
+                        ComputerMark(os: computer.os).foregroundStyle(Theme.text2)
+                        Text(computer.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
                     }
                 }
                 .buttonStyle(.panelRow)
-                .panelRow(index, id: "start.computer.\(context.id)", choose: pick)
-                .accessibilityIdentifier("start.computer.\(context.id)")
-                .accessibilityAddTraits(context.id == chosen.id ? .isSelected : [])
+                .panelRow(index, id: "start.computer.\(computer.id)", choose: pick)
+                .accessibilityIdentifier("start.computer.\(computer.id)")
+                .accessibilityAddTraits(computer.id == chosen.id ? .isSelected : [])
             }
             let adding = {
                 open = false
                 add()
             }
-            MenuDivider().padding(.vertical, Theme.size(5))
             Button(action: adding) {
                 MenuRow {
                     Image(systemName: "plus").font(.system(size: Theme.size(9.5), weight: .bold)).frame(width: Theme.size(12))
@@ -1025,10 +1083,67 @@ private struct ComputerButton: View {
                 }
             }
             .buttonStyle(.panelRow)
-            .panelRow(contexts.count, id: "start.addComputer", choose: adding)
+            .panelRow(computers.count, id: "start.addComputer", choose: adding)
             .accessibilityIdentifier("start.addComputer")
+            MenuDivider().padding(.vertical, Theme.size(5))
+            Text(StartSandboxWords.group).font(Theme.ui(11, .medium)).foregroundStyle(Theme.text3)
+                .padding(.horizontal, Theme.size(10)).padding(.vertical, Theme.size(3))
+            if sandboxes.rows.isEmpty {
+                settingsRow(StartSandboxWords.setUp, index: computers.count + 1, id: "start.sandboxes.setUp")
+            } else {
+                ForEach(Array(sandboxes.rows.enumerated()), id: \.element.id) { offset, row in
+                    sandboxRow(row, index: computers.count + 1 + offset)
+                }
+                Text(sandboxes.line).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).lineSpacing(Theme.size(5))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, Theme.size(10)).padding(.vertical, Theme.size(6))
+                    .accessibilityIdentifier("start.sandboxes.line")
+                MenuDivider().padding(.vertical, Theme.size(5))
+                settingsRow(StartSandboxWords.settings, index: computers.count + 1 + sandboxes.rows.count, id: "start.sandboxes.settings")
+            }
         }
         .frame(width: placed.width - 2 * MenuMetrics.inset)
         .menuCard()
+    }
+
+    private func sandboxRow(_ row: StartSandboxes.Row, index: Int) -> some View {
+        let pick = {
+            chooseSandbox(row.provider)
+            open = false
+        }
+        let id = "start.sandbox.\(row.provider.rawValue)"
+        return Button(action: pick) {
+            MenuRow(chosen: row.provider == destination) {
+                ProviderMark(provider: row.provider, side: 14)
+                Text(row.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
+            } second: {
+                // Under the name, past the mark.
+                Text(row.unavailable ?? row.size).padding(.leading, Theme.size(22))
+            } trailing: {
+                if row.isDefault { Text(SandboxWords.defaultTag).font(Theme.ui(11.5)).foregroundStyle(Theme.text3) }
+            }
+        }
+        .buttonStyle(.panelRow)
+        .disabled(row.unavailable != nil)
+        .panelRow(index, id: id, choosable: row.unavailable == nil, choose: pick)
+        .accessibilityIdentifier(id)
+        .accessibilityAddTraits(row.provider == destination ? .isSelected : [])
+    }
+
+    private func settingsRow(_ title: String, index: Int, id: String) -> some View {
+        let opening = {
+            open = false
+            openSandboxSettings()
+        }
+        return Button(action: opening) {
+            MenuRow {
+                Image(systemName: "gearshape").font(.system(size: Theme.size(10.5))).frame(width: Theme.size(12))
+                    .accessibilityHidden(true)
+                Text(title).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
+            }
+        }
+        .buttonStyle(.panelRow)
+        .panelRow(index, id: id, choose: opening)
+        .accessibilityIdentifier(id)
     }
 }

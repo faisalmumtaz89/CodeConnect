@@ -124,7 +124,7 @@ private struct SandboxRow: View {
 }
 
 /// The provider's round mark: its one or two letters.
-private struct SandboxMark: View {
+struct SandboxMark: View {
     let provider: SandboxProvider
 
     var body: some View {

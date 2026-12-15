@@ -12,6 +12,8 @@ struct StartAskDocument: View {
     let title: String
     /// In the trail's place once the ask is closed with nothing started.
     var closedLine: String?
+    /// The computer the session that asked runs on, which a row without a sandbox runs on too.
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         VStack(alignment: .leading, spacing: CC.rhythm.textSurface) {
@@ -44,14 +46,25 @@ struct StartAskDocument: View {
 
     private func rowView(_ row: StartAsk.Row) -> some View {
         let chips = session.map { StartAsk.chips(row, session: $0) }
-        let words = [row.agent.displayName, chips?.model, chips?.effort, chips?.mode].compactMap { $0 }
+        let words = [row.agent.displayName, chips?.model, chips?.effort, chips?.mode].compactMap { $0 }.joined(separator: " · ")
+        let place = chips?.place ?? model.machineName
+        let keyless = StartAsk.provider(of: row).flatMap { SandboxRecords.key(for: $0) == nil ? $0 : nil }
         return VStack(alignment: .leading, spacing: CC.space.xs) {
             Text(verbatim: row.title.displaySafe)
                 .ccType(CC.type.rowTitle)
                 .foregroundStyle(CC.text.primary)
-            Text(verbatim: words.joined(separator: " · "))
-                .ccType(CC.type.footnote)
-                .foregroundStyle(chips?.danger == true ? CC.color.danger : CC.text.secondary)
+            // The place chip is white once changed to a sandbox, grey on the session's own computer.
+            let wordsColor = chips?.danger == true ? CC.color.danger : CC.text.secondary
+            let placeColor = chips?.place != nil ? CC.text.primary : CC.text.secondary
+            Text("\(Text(verbatim: words + " · ").foregroundStyle(wordsColor))\(Text(verbatim: place ?? "").foregroundStyle(placeColor))")
+            .ccType(CC.type.footnote)
+            .accessibilityIdentifier("start-ask-row-place")
+            if let keyless {
+                Text(StartAskWords.keyMissing(keyless))
+                    .ccType(CC.type.footnote)
+                    .foregroundStyle(CC.text.tertiary)
+                    .accessibilityIdentifier("start-ask-row-key")
+            }
             Text(verbatim: row.brief.displaySafe)
                 .ccType(CC.type.reading)
                 .foregroundStyle(CC.text.secondary)

@@ -18,7 +18,7 @@ extension RenderCatalog {
     /// The longest path in the list, for the folder-gone failure.
     private static let longProject = "payments-reconciliation-worker"
 
-    private static func args(
+    static func args(
         fixture: String = "deck", outcome: String? = nil, noCodex: Bool = false, twoComputers: Bool = false,
         linkDrop: Bool = false, book: String = accounts
     ) -> [String] {
@@ -30,7 +30,7 @@ extension RenderCatalog {
                 ? ["-CC_FIXTURE_SECOND_MACHINE", server, "-CC_FIXTURE_SECOND_LIVE", "YES"] : [])
     }
 
-    private static func tap(_ app: XCUIApplication, _ id: String, _ driver: RenderDriver) throws {
+    static func tap(_ app: XCUIApplication, _ id: String, _ driver: RenderDriver) throws {
         let element = app.descendants(matching: .any)[id].firstMatch
         try driver.requireExists(element, id).tap()
     }
@@ -135,7 +135,7 @@ extension RenderCatalog {
         try driver.requireExists(driver.element(containing: "This folder", in: app), "the branch step")
     }
 
-    private static func toReady(_ app: XCUIApplication, _ driver: RenderDriver) throws {
+    static func toReady(_ app: XCUIApplication, _ driver: RenderDriver) throws {
         try toBranches(app, driver)
         try step(app, "start-place-main", driver)
         try driver.requireExists(app.buttons["start-go"], "Start")

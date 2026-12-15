@@ -28,6 +28,8 @@ public enum Wire {
     static let startModeMinor: UInt32 = 88
     /// First daemon minor that can make an account the one new starts use without moving running sessions to it.
     static let newSessionsOnlyMinor: UInt32 = 91
+    /// First daemon minor that begins a session in a sandbox and moves it there and back, signed in by the person.
+    public static let sandboxStartMinor: UInt32 = 100
     /// Matches `MAX_CLIENT_MESSAGE_BYTES`; the daemon closes anything larger.
     public static let maxClientMessageBytes = 1024 * 1024
     /// `MAX_COMPOSE_BYTES` (`ws.rs`), enforced at the Mac on `text.len()` —
@@ -113,6 +115,8 @@ public enum EngineNotice {
     public static let sessionsStarted = "sessions_started"
     /// A started session's report on its main (Release 3): who, how its turn ended, when, and its words.
     public static let report = "report"
+    /// A started session's turn finished in its sandbox and it is coming home (minor 100): its uid and when.
+    public static let comingHome = "coming_home"
     /// This run sent a message (minor 74), filed once, before it goes anywhere.
     public static let mailSent = "mail_sent"
     /// A message this run sent now stands at a new state (minor 74), each change once.

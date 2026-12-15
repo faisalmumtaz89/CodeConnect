@@ -8,6 +8,8 @@ struct StartedBlock: View {
     let sessions: [String]
     /// The latest report from each, by uid: a reported session's row says how its turn ended and what it left.
     let reports: [String: NoticeItem.Report]
+    /// Those that finished in their sandbox and are coming home, by uid: their row says so until their report is filed.
+    let homing: Set<String>
     @Environment(Machines.self) private var machines
     @Environment(\.openSession) private var openSession
 
@@ -71,7 +73,8 @@ struct StartedBlock: View {
     }
 
     private func detail(_ row: FleetRow, model: AppModel?, stat: DiffStat?) -> String {
-        let line = StartAskWords.blockLine(row, report: reports[row.summary.sessionUID])
+        let line = StartAskWords.blockLine(
+            row, report: reports[row.summary.sessionUID], comingHome: homing.contains(row.summary.sessionUID))
         guard let stat, let changed = model?.runGit(for: row.id)?.git?.changed,
             changed.complete, let files = Int(exactly: changed.files), files > 0,
             changed.added == stat.added, changed.removed == stat.removed

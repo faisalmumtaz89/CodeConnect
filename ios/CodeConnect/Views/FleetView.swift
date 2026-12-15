@@ -13,6 +13,8 @@ struct SessionRoute: Hashable {
     /// Set for a session this phone just asked a computer to start: the
     /// route shows it starting until it is in the fleet.
     var startRequestID: String?
+    /// Set for a session this phone is starting in a sandbox: the route shows the steps of its start (`sandboxStart`).
+    var sandboxStart = false
     /// Opens with the keyboard up in the composer.
     var focusComposer = false
 }
@@ -108,6 +110,8 @@ struct FleetView: View {
     /// flow has gone).
     @State private var startOpen = false
     @State private var startedRequest: String?
+    /// The start in a sandbox this phone is making, while its page is up.
+    @State private var sandboxStart: SandboxStartFlow?
     /// Set when the start flow is reopened from the folder question's Back, so
     /// it comes back with the earlier answers in it; nil for a fresh "New".
     @State private var startSeed: StartSeed?
@@ -211,7 +215,22 @@ struct FleetView: View {
     // never show it appearing, so the link it came by stays unread.
     @ViewBuilder
     private func destination(_ route: SessionRoute) -> some View {
-        if let requestID = route.startRequestID {
+        if route.sandboxStart, let flow = sandboxStart {
+            SandboxStartingView(
+                flow: flow,
+                onLive: { key in
+                    sandboxStart = nil
+                    path = [SessionRoute(key: key, focusComposer: true)]
+                },
+                onChooseAgain: {
+                    sandboxStart = nil
+                    path = []
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(450))
+                        openStart()
+                    }
+                })
+        } else if let requestID = route.startRequestID {
             StartingSessionView(
                 requestID: requestID,
                 onLive: { path = [SessionRoute(key: $0, focusComposer: true)] },
@@ -331,7 +350,8 @@ struct FleetView: View {
         list
             .sheet(isPresented: $startOpen, onDismiss: openStarted) {
                 StartStepsSheet(
-                    contexts: startContexts, seed: startSeed, onStarted: started, onClose: { startOpen = false })
+                    contexts: startContexts, seed: startSeed, onStarted: started, onSandboxStarted: startedInSandbox,
+                    onClose: { startOpen = false })
                 .ccConfirmationHost()
                 .ccTallSheet()
             }
@@ -401,6 +421,14 @@ struct FleetView: View {
                     if let choice = screen.choices.computers.first(where: { $0.name == wanted }) {
                         narrow(to: choice.filter)
                     }
+                }
+            #endif
+            #if DEBUG
+                // `-CC_SANDBOX_START <state>`: the page of a start in a sandbox standing at that state (`SandboxStartFlow.render`).
+                .onAppear {
+                    guard let state = UserDefaults.standard.string(forKey: "CC_SANDBOX_START") else { return }
+                    sandboxStart = SandboxStartFlow.render(state)
+                    path = [SessionRoute(key: "sandbox-start", sandboxStart: true)]
                 }
             #endif
             .onChange(of: machines.pendingDeepLink) { _, _ in consumeDeepLink() }
@@ -973,7 +1001,18 @@ struct FleetView: View {
         startOpen = false
     }
 
+    /// A flow began a start in a sandbox: close it, and show the steps of the start.
+    private func startedInSandbox(_ flow: SandboxStartFlow) {
+        sandboxStart = flow
+        flow.begin()
+        startOpen = false
+    }
+
     private func openStarted() {
+        if sandboxStart != nil {
+            path = [SessionRoute(key: "sandbox-start", sandboxStart: true)]
+            return
+        }
         guard let id = startedRequest else { return }
         startedRequest = nil
         path = [SessionRoute(key: "start-\(id)", startRequestID: id)]

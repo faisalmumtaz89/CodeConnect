@@ -359,5 +359,19 @@ final class StartAskTests: XCTestCase {
         XCTAssertEqual(StartAsk.chips(sol, session: main, raised: raised).effort, "Low")
         XCTAssertEqual(StartAsk.efforts(sol, raised: raised, session: main)?.inForce?.value, "low")
     }
-}
 
+    /// A row that runs in a sandbox names its provider on its place chip and works without asking: Full Access, red, and
+    /// changed (C6). A row on the asking session's computer has no provider and is as before.
+    func testASandboxRowNamesItsProviderAndWorksWithoutAsking() throws {
+        var row = try ask("card_with_commit_trail").rows[0]
+        XCTAssertNil(StartAsk.chips(row, session: try session()).place)
+        row = StartAsk.Row(
+            title: row.title, agent: row.agent, model: row.model, effort: row.effort, mode: row.mode, brief: row.brief,
+            branch: row.branch, place: "e2b")
+        let chips = StartAsk.chips(row, session: try session())
+        XCTAssertEqual(chips.place, "E2B")
+        XCTAssertEqual(chips.mode, "Full Access")
+        XCTAssertTrue(chips.modeChanged)
+        XCTAssertTrue(chips.danger)
+    }
+}

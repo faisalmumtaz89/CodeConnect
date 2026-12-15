@@ -94,7 +94,20 @@ struct DecisionCardView: View {
     private var risk: RiskClass { approval.shownRisk(profile: model.daemonProfile) ?? .low }
 
     /// An ask to start sessions whose rows are what ccd hashed: read whole here, and answered Keep or Start.
-    private var startAsk: StartAsk? { StartAsk.verified(approval.card) }
+    private var startAsk: StartAsk? {
+        var ask = StartAsk.verified(approval.card)
+        #if DEBUG
+            // `-CC_START_ASK_PLACE <provider>`: a render runs the ask's rows in that provider's sandboxes.
+            if let place = UserDefaults.standard.string(forKey: "CC_START_ASK_PLACE"), let rows = ask?.rows {
+                ask?.rows = rows.map {
+                    StartAsk.Row(
+                        title: $0.title, agent: $0.agent, model: $0.model, effort: $0.effort, mode: $0.mode, brief: $0.brief,
+                        branch: $0.branch, place: place)
+                }
+            }
+        #endif
+        return ask
+    }
 
     /// How the ask closed: as the computer recorded it, or as this card's own answer was applied.
     private var askOutcome: AnswerOutcome? {
@@ -1244,7 +1257,7 @@ struct DecisionCardView: View {
                     .disabled(sharedBlockedReason != nil)
                     CCButton(
                         StartAskWords.start(startAsk.rows.count), variant: .primary, size: .lg, fullWidth: true,
-                        isLoading: inFlight == "start", disabledReason: CCDisabledReason(sharedBlockedReason)
+                        isLoading: inFlight == "start", disabledReason: CCDisabledReason(sharedBlockedReason ?? startAsk.missingKey().map { StartAskWords.keyMissing($0) })
                     ) {
                         submit(.start(startAsk.rows), key: "start")
                     }

@@ -9,6 +9,8 @@ struct StartPane: View {
     /// The window's start, which the form draws.
     let draft: StartDraft
     let addComputer: () -> Void
+    /// Settings › Integrations, from the computer menu's Sandboxes.
+    let openSandboxSettings: () -> Void
     /// The run just started is in the list, by its id.
     let started: (String) -> Void
     /// The form has been shown. It stays when its computer's link drops, which empties the computers that can start,
@@ -30,8 +32,8 @@ struct StartPane: View {
             Group {
                 if formShown || !machines.startContexts.isEmpty || machines.outstandingStart != nil {
                     StartForm(
-                        started: started, addComputer: addComputer, whyNone: why, draft: draft, takesFiles: $takesFiles,
-                        box: $box)
+                        started: started, addComputer: addComputer, openSandboxSettings: openSandboxSettings, whyNone: why,
+                        draft: draft, takesFiles: $takesFiles, box: $box)
                         .onAppear { formShown = true }
                 } else {
                     noComputer

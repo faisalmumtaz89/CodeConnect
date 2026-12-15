@@ -40,6 +40,15 @@ public struct StartAsk: Sendable, Hashable {
         }
     }
 
+    /// The provider `row` runs on, when it names one.
+    public static func provider(of row: Row) -> SandboxProvider? { row.place.flatMap(SandboxProvider.init(rawValue:)) }
+
+    /// The provider of the first row this device holds no key for: it cannot make that row's sandbox, so it cannot
+    /// answer the ask.
+    public func missingKey(holds: (SandboxProvider) -> Bool = { SandboxRecords.key(for: $0) != nil }) -> SandboxProvider? {
+        rows.compactMap(Self.provider(of:)).first { !holds($0) }
+    }
+
     /// What Start does to the main's branch before the sessions start.
     public enum Trail: Sendable, Hashable {
         /// Commits the main's `files` changed files on `branch` first.
@@ -62,12 +71,26 @@ public struct StartAsk: Sendable, Hashable {
         public let mode: String?
         public let modeChanged: Bool
         public let danger: Bool
+        /// The provider a sandbox row runs on, as its place chip names it; nil for a row on the asking session's own
+        /// computer, whose chip names that computer.
+        public var place: String? = nil
     }
 
     /// `offered` is the Start pane's menu on the session's computer (`StartContext.modelChoices`), which names a model
     /// the session's menus don't; `raised` is the row as the ask raised it (`model(of:raised:session:)`).
     public static func chips(
         _ row: Row, session: SessionSummary, offered: [StartModelChoice] = [], raised: Row? = nil
+    ) -> Chips {
+        let chips = agentChips(row, session: session, offered: offered, raised: raised)
+        guard let provider = provider(of: row) else { return chips }
+        // A session in a sandbox works without asking: its mode is the agent's no-ask mode, in red.
+        return Chips(
+            model: chips.model, modelChanged: chips.modelChanged, effort: chips.effort, effortChanged: chips.effortChanged,
+            mode: StartAskWords.noAskMode, modeChanged: true, danger: true, place: provider.displayName)
+    }
+
+    private static func agentChips(
+        _ row: Row, session: SessionSummary, offered: [StartModelChoice], raised: Row?
     ) -> Chips {
         // A row of another agent: its own values only, as the Start pane names its model and the plain mode it starts
         // in; this session's menus and facts are another agent's.

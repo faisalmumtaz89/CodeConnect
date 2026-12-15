@@ -159,13 +159,22 @@ public final class SandboxProviders {
     public struct Provider: Sendable {
         var verify: @Sendable (SandboxProvider, String) async throws -> Void
         var held: @Sendable (SandboxProvider, String) async throws -> Int
+        /// What a provider gets ready once its key is kept, so a first start need not: E2B builds its template.
+        var prepare: @Sendable (SandboxProvider, String) async -> Void
 
-        public static let live = Provider(verify: { try await $0.verify(key: $1) }, held: { try await $0.held(key: $1) })
+        public static let live = Provider(
+            verify: { try await $0.verify(key: $1) }, held: { try await $0.held(key: $1) },
+            prepare: { provider, key in
+                guard provider == .e2b else { return }
+                try? await E2B(key: key, release: .app()).checkKey()
+            })
 
         public init(verify: @escaping @Sendable (SandboxProvider, String) async throws -> Void,
-                    held: @escaping @Sendable (SandboxProvider, String) async throws -> Int) {
+                    held: @escaping @Sendable (SandboxProvider, String) async throws -> Int,
+                    prepare: @escaping @Sendable (SandboxProvider, String) async -> Void = { _, _ in }) {
             self.verify = verify
             self.held = held
+            self.prepare = prepare
         }
     }
 
@@ -218,6 +227,8 @@ public final class SandboxProviders {
         try store.setCap(provider, cap ?? SandboxBudget.unlimited)
         if first { try store.choose(provider) }
         reload()
+        let prepare = asks.prepare
+        Task { await prepare(provider, key) }
     }
 
     /// Replaces the key, kept as the cap and the Default were.
