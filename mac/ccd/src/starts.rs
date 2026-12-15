@@ -861,7 +861,13 @@ pub(crate) async fn landed(daemon: &Arc<Daemon>, uid: &str) {
         .rev()
         .find(|event| event.kind == EventKind::TurnComplete);
     if let Some(end) = end {
-        report_later(daemon, uid, ending_of(&end.payload), end.seq);
+        // A turn that came home stopped is a session the person ended (its End brings it home, then ends it: no agent runs
+        // at home to file its end), so it is reported as ended.
+        let ending = match ending_of(&end.payload) {
+            Ending::Stopped => Ending::Ended,
+            other => other,
+        };
+        report_later(daemon, uid, ending, end.seq);
     }
 }
 

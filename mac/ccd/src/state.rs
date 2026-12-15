@@ -23500,17 +23500,21 @@ mod tests {
         let uid = "01K1B3XQ8ZC0DE5FGH7JKMNB04";
         let main = asking_run(&daemon, uid);
         for (place, size) in [("fly", None), ("e2b", Some(json!(4)))] {
-            let (said, refused) = crate::starts::start_sessions(
-                &daemon,
-                uid,
-                vec![protocol::ipc::SessionToStart {
-                    place: Some(place.into()),
-                    size,
-                    ..sandbox_row("Devices pane", "e2b")
-                }],
-                std::future::pending(),
+            let (said, refused) = tokio::time::timeout(
+                Duration::from_secs(10),
+                crate::starts::start_sessions(
+                    &daemon,
+                    uid,
+                    vec![protocol::ipc::SessionToStart {
+                        place: Some(place.into()),
+                        size,
+                        ..sandbox_row("Devices pane", "e2b")
+                    }],
+                    std::future::pending(),
+                ),
             )
-            .await;
+            .await
+            .expect("a place that is no provider is refused at once");
             assert!(refused && said.contains("e2b, daytona or vercel"), "{said}");
         }
         assert!(daemon.start_asks.lock().await.is_empty());
@@ -23563,13 +23567,17 @@ mod tests {
                 secret: "secret".into(),
             })
             .is_ok());
-        let (said, refused) = crate::starts::start_sessions(
-            &daemon,
-            uid,
-            vec![sandbox_row("Devices pane", "e2b")],
-            std::future::pending(),
+        let (said, refused) = tokio::time::timeout(
+            Duration::from_secs(10),
+            crate::starts::start_sessions(
+                &daemon,
+                uid,
+                vec![sandbox_row("Devices pane", "e2b")],
+                std::future::pending(),
+            ),
         )
-        .await;
+        .await
+        .expect("a sandbox's ask is refused at once");
         assert!(refused && said.contains("cannot start sessions"), "{said}");
         assert!(
             daemon.start_asks.lock().await.is_empty(),
@@ -23685,6 +23693,50 @@ mod tests {
         crate::starts::landed(&daemon, child).await;
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert_eq!(reports().len(), 1, "a second landing is refused");
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A child whose turn was stopped when it came home is reported as ended** (PB-13, S3-g): its End brings it home and
+    /// then ends it, and nothing runs at home to file that end.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_child_whose_turn_was_stopped_comes_home_reported_as_ended() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        let key = SessionKey::new(child, "cc-1");
+        for (kind, payload, id) in [
+            (EventKind::UserMessage, json!({"text": "Go on."}), "u-2"),
+            (
+                EventKind::AgentMessage,
+                json!({"message": {"content": [{"type": "text", "text": "Half way there."}]}}),
+                "a-2",
+            ),
+            (
+                EventKind::TurnComplete,
+                json!({"terminal_reason": "aborted_tools"}),
+                "t-2",
+            ),
+        ] {
+            daemon
+                .ingest(
+                    PendingEvent::new(&key, kind, payload, Source::Daemon)
+                        .with_source_event_id(id.to_string()),
+                )
+                .await
+                .unwrap();
+        }
+        crate::starts::landed(&daemon, child).await;
+        for _ in 0..200 {
+            if !report_notices(&daemon, main_uid).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let filed = report_notices(&daemon, main_uid);
+        assert_eq!(filed.len(), 1, "{filed:?}");
+        assert_eq!(filed[0]["outcome"], "you ended it");
+        assert_eq!(filed[0]["text"], "Half way there.");
         let _ = std::fs::remove_dir_all(&main);
     }
 
