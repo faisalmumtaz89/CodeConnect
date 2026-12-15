@@ -1486,6 +1486,36 @@ public final class DaemonConnection {
             timeout: Self.commitTimeout)
     }
 
+    /// The GitHub side of the session `session`, which runs in a sandbox, as this computer, its home, reads it (minor 99):
+    /// its repository with the pull request, its checks and `gh`'s state. `reach` is the sandbox's address, headers and
+    /// secret, which home uses for this request only.
+    public func sandboxRunGit(session: String, epoch: UInt64, reach: SandboxReach) async throws -> RunGitReply {
+        if let pending = runGitWaiters[session]?.first, pending.continuation == nil {
+            throw ConnectionError.transport("The previous repository request is still unanswered.")
+        }
+        return try await request(
+            key: session,
+            store: \.runGitWaiters,
+            send: .sandboxGithub(
+                sessionUID: session, epoch: epoch, address: reach.address, headers: reach.headers, secret: reach.secret,
+                requestID: nil, action: nil),
+            timeout: repositoryReadTimeout)
+    }
+
+    /// Create PR, Push or Merge for the session `session`, which runs in a sandbox, done by this computer, its home
+    /// (minor 99). `requestID` is its identity: a retry reuses it and home replays its answer.
+    public func sandboxGitAction(
+        session: String, epoch: UInt64, reach: SandboxReach, action: SandboxGithubAction, requestID: String
+    ) async throws -> GitActionResult {
+        try await request(
+            key: requestID,
+            store: \.gitActionWaiters,
+            send: .sandboxGithub(
+                sessionUID: session, epoch: epoch, address: reach.address, headers: reach.headers, secret: reach.secret,
+                requestID: requestID, action: action),
+            timeout: Self.commitTimeout)
+    }
+
     /// Archive the run `sessionUID`: end it, remove its worktree and delete its local `branch`, only while `branch` is
     /// checked out there at `headOID`, the branch and commit the panel showed. `requestID` is its identity: a retry
     /// reuses it and the computer replays its answer.

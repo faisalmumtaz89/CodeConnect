@@ -4406,6 +4406,7 @@ impl Daemon {
                         here: place.here,
                         moving: place.direction,
                         move_id: place.move_id.clone(),
+                        epoch: Some(place.epoch),
                     });
             session.model_label = model_labels.remove(&session.session_uid);
             session.account = match accounts.get(&session.session_uid) {
@@ -11542,8 +11543,15 @@ mod tests {
             headers: Default::default(),
             secret: "test".into(),
         };
+        let listed = daemon.sessions().await?;
+        let epoch = listed
+            .iter()
+            .find(|session| session.session_uid == uid)
+            .and_then(|session| session.place.as_ref())
+            .and_then(|place| place.epoch)
+            .expect("the listing names the epoch of the session's place");
         let act = |id: &str, action| {
-            daemon.sandbox_github(uid.into(), 1, remote(), Some(id.into()), Some(action))
+            daemon.sandbox_github(uid.into(), epoch, remote(), Some(id.into()), Some(action))
         };
         let result = |reply| match reply {
             ServerMessage::GitActionResult { result, .. } => result,

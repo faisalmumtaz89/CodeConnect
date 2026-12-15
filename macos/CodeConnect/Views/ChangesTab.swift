@@ -29,7 +29,12 @@ struct ChangesPanel: View {
     /// The run's computer is offline: the panel keeps what it last read, says so and how old it is, and asks nothing
     /// until the computer is back.
     private var offline: Bool { model.linkHealth.level == .offline }
-    private var computer: String { model.machineName ?? "your computer" }
+    private var computer: String { model.githubHome?.name ?? model.machineName ?? "your computer" }
+    /// A session in a sandbox takes its GitHub from its home: while that computer is away, Create PR, Push and Merge wait
+    /// for it, and what the panel last read of GitHub stays.
+    private var homeAway: String? {
+        model.githubHome.flatMap { $0.offline ? SandboxSessionWords.offline($0.name) : nil }
+    }
     /// The session that started this one, while it is listed and not archived: it merges this run's branch.
     private var main: FleetRow? {
         row.summary.startedBy.flatMap { by in machines.fleet.first { $0.summary.sessionUID == by.sessionUID } }
@@ -79,17 +84,21 @@ struct ChangesPanel: View {
                         ? commitWait(git) ?? ChangesWords.commitReady
                         : proposable
                             ? pullRequestWait(git) ?? target
-                            : conflicted.flatMap(ChangesWords.conflictsNote)
+                            : (git.pullRequest?.state == .open ? homeAway : nil)
+                                ?? conflicted.flatMap(ChangesWords.conflictsNote)
                                 ?? ChangesWords.checksNote(git, conflicts: compared))
                 VStack(alignment: .leading, spacing: 0) {
                     if proposable {
                         PullRequestRow(
                             row: row, model: model, ready: pullRequestWait(git) == nil,
                             signedOut: git.gh == .signedOut, line: line)
+                    } else if !offline, model.pushesToPullRequests, let pr = git.pullRequest, pr.state == .open, !git.pushed {
+                        PushRow(
+                            row: row, model: model, pr: pr, ready: commitWait(git) == nil && homeAway == nil, line: line)
                     } else if !offline, model.mergesPullRequests, let pr = git.pullRequest, pr.state == .open {
                         MergeRow(
-                            row: row, model: model, pr: pr, conflicts: compared, quiet: commitWait(git) == nil,
-                            line: line)
+                            row: row, model: model, pr: pr, conflicts: compared,
+                            quiet: commitWait(git) == nil && homeAway == nil, line: line)
                     } else if let target = model.archiveTarget(for: row, git: git) {
                         ArchiveRow(
                             row: row, model: model, branch: target.branch, headOID: target.headOID, quiet: commitWait(git) == nil,
@@ -179,6 +188,7 @@ struct ChangesPanel: View {
     /// branch is the base itself; gh is missing or signed out); nil when it can.
     private func pullRequestWait(_ git: RunGit) -> String? {
         if let wait = commitWait(git) { return wait }
+        if let away = homeAway { return away }
         if git.base?.name == git.branch { return ChangesWords.pullRequestWaitsBase }
         switch git.gh {
         case .signedOut: return "\(computer) isn’t signed in to GitHub, so it can’t open a PR"
@@ -493,6 +503,46 @@ private struct PullRequestRow: View {
                     .padding(.horizontal, Theme.size(14))
                     .padding(.bottom, Theme.size(12))
                     .accessibilityIdentifier("changes.createPR.refused")
+            }
+        }
+    }
+}
+
+/// A session in a sandbox's open pull request that lacks the commits its branch has: Push updates it from its home, in
+/// Create PR's place, only while the pull request's head is the one shown, and never forces. Off while the agent works
+/// or home is away; what home said when it did not push stays under it.
+private struct PushRow: View {
+    let row: FleetRow
+    let model: AppModel
+    let pr: RunGit.PullRequest
+    let ready: Bool
+    /// The state line, with Push at its row's end.
+    let line: StateLine
+    /// A confirmation or a sheet covers the window: ⇧⌘P must not act under it.
+    @FocusedValue(\.windowCovered) private var covered
+
+    var body: some View {
+        let state = model.gitActionState(for: row.id)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: Theme.size(8)) {
+                line
+                ActionButton(title: "Push", key: "⇧⌘P", prominent: ready, id: "changes.push") {
+                    model.pushPullRequest(key: row.id, number: pr.number, headOID: pr.headOID)
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(!ready || state == .working || covered == true)
+                .padding(.trailing, Theme.size(14))
+            }
+            if case .refused(let why, .push) = state {
+                Text(why)
+                    .font(Theme.ui(12))
+                    .foregroundStyle(Theme.amber)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Theme.size(14))
+                    .padding(.bottom, Theme.size(12))
+                    .accessibilityIdentifier("changes.push.refused")
             }
         }
     }

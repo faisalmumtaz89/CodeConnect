@@ -1171,7 +1171,8 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     and the device that answered the card makes the sandboxes ([`ws::ServerMessage::StartedChildren`],
 ///     [`ws::ClientMessage::ChildSandbox`]); the call returns when it has answered every row. A device that sees a
 ///     child's turn finish says so ([`ws::ClientMessage::ChildFinished`]), and the session comes home to be reported
-///     at home.
+///     at home. A session's place names its epoch ([`event::SessionPlace::epoch`]), which a device sends home to read
+///     its GitHub.
 pub const PROTOCOL_MINOR: u32 = 100;
 
 /// The effort that stands for an agent's own default (minor 87): no level of a run's menu, but the way back to that

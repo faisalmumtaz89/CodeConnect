@@ -1062,17 +1062,21 @@ public struct SessionPlace: Codable, Sendable, Hashable {
     public let moving: MoveDirection?
     /// The move under way, as its device named it (minor 97).
     public let moveID: String?
+    /// The flips home's record of the session has made (minor 100): what a device names when it asks home for the
+    /// session's GitHub. Nil from a daemon before it.
+    public let epoch: UInt64?
 
     enum CodingKeys: String, CodingKey {
-        case at, here, moving
+        case at, here, moving, epoch
         case moveID = "move_id"
     }
 
-    public init(at: String, here: Bool, moving: MoveDirection? = nil, moveID: String? = nil) {
+    public init(at: String, here: Bool, moving: MoveDirection? = nil, moveID: String? = nil, epoch: UInt64? = nil) {
         self.at = at
         self.here = here
         self.moving = moving
         self.moveID = moveID
+        self.epoch = epoch
     }
 
     public init(from decoder: Decoder) throws {
@@ -1081,6 +1085,7 @@ public struct SessionPlace: Codable, Sendable, Hashable {
         here = try c.decode(Bool.self, forKey: .here)
         moving = try c.decodeIfPresent(String.self, forKey: .moving).flatMap(MoveDirection.init(rawValue:))
         moveID = try c.decodeIfPresent(String.self, forKey: .moveID)
+        epoch = try c.decodeIfPresent(UInt64.self, forKey: .epoch)
     }
 }
 
@@ -2022,6 +2027,36 @@ private struct MergeAction: Encodable {
     }
 }
 
+/// What home does for a session in a sandbox from its Changes panel (`sandbox_github`, minor 99).
+public enum SandboxGithubAction: Encodable, Sendable, Equatable {
+    case createPullRequest
+    /// Update the open pull request `number` only while its head is `headOID`, the commit the panel showed.
+    case push(number: UInt64, headOID: String)
+    case merge(number: UInt64, method: MergeMethod, headOID: String)
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, number, method
+        case headOID = "head_oid"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .createPullRequest:
+            try c.encode("create_pr", forKey: .kind)
+        case .push(let number, let headOID):
+            try c.encode("push", forKey: .kind)
+            try c.encode(number, forKey: .number)
+            try c.encode(headOID, forKey: .headOID)
+        case .merge(let number, let method, let headOID):
+            try c.encode("merge", forKey: .kind)
+            try c.encode(number, forKey: .number)
+            try c.encode(method, forKey: .method)
+            try c.encode(headOID, forKey: .headOID)
+        }
+    }
+}
+
 /// The `archive` action as the wire carries it.
 private struct ArchiveAction: Encodable {
     let kind = "archive"
@@ -2795,6 +2830,17 @@ public struct RunGit: Decodable, Sendable, Hashable {
     }
 }
 
+extension RunGit {
+    /// A session in a sandbox as its own daemon read it, with the GitHub side as its home read it: the pull request,
+    /// its checks, `gh`'s state, and whether the pull request has the head.
+    func github(from home: RunGit) -> RunGit {
+        RunGit(
+            branch: branch, headOID: headOID, base: base, changed: changed, ahead: ahead, pushed: home.pushed,
+            unmerged: unmerged, readAt: readAt, gh: home.gh, ghHost: home.ghHost, pullRequest: home.pullRequest,
+            ghReadAt: home.ghReadAt, ghRepo: home.ghRepo, fromBase: fromBase)
+    }
+}
+
 public struct SessionDiff: Sendable, Hashable {
     public let sessionID: String
     /// `git -C <cwd> diff HEAD` plus untracked names, exactly as the daemon
@@ -2989,6 +3035,12 @@ public enum ClientMessage: Sendable {
     /// The run's open pull request `number` merged by `method`, only while its head is `headOID`: the pull request and
     /// commit the panel showed (`merge`, minor 64).
     case mergePullRequest(requestID: String, sessionUID: String, number: UInt64, method: MergeMethod, headOID: String)
+    /// Ask the home of a session that runs in a sandbox for its GitHub (minor 99): the pull request, its checks and
+    /// `gh`'s state with no `action`, answered `runGit`; with one, Create PR, Push or Merge, answered `gitActionResult`
+    /// carrying `requestID`. `epoch` is the session's place's ([`SessionPlace.epoch`]); the sandbox's address, headers
+    /// and secret are home's to use for this request only.
+    case sandboxGithub(sessionUID: String, epoch: UInt64, address: URL, headers: [String: String], secret: String,
+                       requestID: String?, action: SandboxGithubAction?)
     /// The run ended, its worktree removed and its local `branch` deleted, only while `branch` is checked out there at
     /// `headOID` (`archive`, minor 67).
     case archiveRun(requestID: String, sessionUID: String, branch: String, headOID: String)
@@ -3341,6 +3393,7 @@ extension ClientMessage: Encodable {
         case editedPrompt = "edited_prompt"
         case expectedEpoch = "expected_epoch"
         case brief
+        case epoch
         case moveID = "move_id"
         case direction, start, place, address, headers, secret, timer, interrupt, index, reason
     }
@@ -3480,6 +3533,15 @@ extension ClientMessage: Encodable {
             try c.encode(requestID, forKey: .requestID)
             try c.encode(sessionUID, forKey: .sessionUID)
             try c.encode(MergeAction(method: method, headOID: headOID, number: number), forKey: .action)
+        case .sandboxGithub(let sessionUID, let epoch, let address, let headers, let secret, let requestID, let action):
+            try c.encode("sandbox_github", forKey: .type)
+            try c.encode(sessionUID, forKey: .sessionUID)
+            try c.encode(epoch, forKey: .epoch)
+            try c.encode(address.absoluteString, forKey: .address)
+            try c.encode(headers, forKey: .headers)
+            try c.encode(secret, forKey: .secret)
+            try c.encodeIfPresent(requestID, forKey: .requestID)
+            try c.encodeIfPresent(action, forKey: .action)
         case .archiveRun(let requestID, let sessionUID, let branch, let headOID):
             try c.encode("git_action", forKey: .type)
             try c.encode(requestID, forKey: .requestID)

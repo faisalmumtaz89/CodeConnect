@@ -709,6 +709,11 @@ pub struct SessionPlace {
     /// them is making gives it up by this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub move_id: Option<String>,
+    /// The flips home's record of this session has made (minor 100): what a device names, with the sandbox's address
+    /// and secret, when it asks home for the session's GitHub ([`crate::ws::ClientMessage::SandboxGithub`]). Absent
+    /// from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<u64>,
 }
 
 fn is_zero_u64(v: &u64) -> bool {
@@ -884,6 +889,30 @@ pub struct MenuMode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_places_epoch_is_sent_when_known_and_absent_from_an_older_daemon() {
+        let place = |epoch| SessionPlace {
+            at: "E2B".into(),
+            here: false,
+            moving: None,
+            move_id: None,
+            epoch,
+        };
+        let sent = serde_json::to_value(place(Some(3))).unwrap();
+        assert_eq!(sent["epoch"], 3);
+        assert_eq!(
+            serde_json::from_value::<SessionPlace>(sent).unwrap(),
+            place(Some(3))
+        );
+        let unknown = serde_json::to_value(place(None)).unwrap();
+        assert!(unknown.get("epoch").is_none());
+        assert_eq!(
+            serde_json::from_value::<SessionPlace>(serde_json::json!({"at": "E2B", "here": false}))
+                .unwrap(),
+            place(None)
+        );
+    }
+
     #[test]
     fn a_run_account_requires_an_id() {
         assert!(serde_json::from_value::<RunAccount>(

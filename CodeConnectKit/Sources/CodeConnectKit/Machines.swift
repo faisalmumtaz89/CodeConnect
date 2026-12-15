@@ -307,6 +307,19 @@ public final class Machines {
         let model = AppModel(
             sandboxSession: session, pairing: pairing, cache: home.cache, settings: settings,
             relayEnrollment: relayEnrollment, codexSpentLedger: codexSpentLedger, draftsBook: draftsBook)
+        model.sandboxGithub = SandboxGithub(
+            reach: { try await SandboxGithub.reach(session: session, wake: $0) },
+            epoch: { [weak home] in home?.summary(for: session)?.place?.epoch },
+            read: { [weak home] epoch, reach in
+                guard let home else { throw ConnectionError.notConnected }
+                return try await home.connection.sandboxRunGit(session: session, epoch: epoch, reach: reach)
+            },
+            act: { [weak home] epoch, reach, action, requestID in
+                guard let home else { throw ConnectionError.notConnected }
+                return try await home.connection.sandboxGitAction(
+                    session: session, epoch: epoch, reach: reach, action: action, requestID: requestID)
+            },
+            home: { [weak home] in (home?.machineName ?? "your computer", home?.linkHealth.level == .offline) })
         model.start()
         sandboxes.append(model)
         return model

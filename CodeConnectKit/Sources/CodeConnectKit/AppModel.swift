@@ -126,6 +126,7 @@ public enum GitActionState: Sendable, Equatable {
 public enum GitStep: Sendable, Equatable {
     case commit
     case pullRequest
+    case push
     case merge
     case archive
 }
@@ -182,6 +183,8 @@ public final class AppModel {
     /// session runs, never a computer: its model has no machine id and writes no pairing, its cache is its session's
     /// home's, and it deletes nothing this device keeps for the session, which only the home decides.
     public let sandboxSession: String?
+    /// Where this sandbox's session reads and does its GitHub: its home. Set when the model is made; nil for a computer's.
+    var sandboxGithub: SandboxGithub?
     public let pairing: PairingStore
     public let connection: DaemonConnection
     /// A run's shell on this computer, as this link shows it (`RunTerminal`).
@@ -291,10 +294,13 @@ public final class AppModel {
         var branchGeneration = 0
         var diffGeneration = 0
         var git: RunGitReply?
+        /// The GitHub side of a session in a sandbox as its home last read it.
+        var github: RunGit?
         var diff: DiffState = .idle
         var previous: DiffState?
         var readingDiff = false
         var readingGit: Task<RunGit?, Never>?
+        var readingGithub = false
 
         init(branch: String?) { self.branch = branch }
 
@@ -4897,7 +4903,18 @@ public final class AppModel {
 
     /// The run's repository as its computer last read it for its Changes panel (minor 56): nil before a read, from a
     /// computer that does not read repositories, and in the sample fleet and fixtures, which have none.
-    public func runGit(for key: String) -> RunGitReply? { reviews[key]?.git }
+    public func runGit(for key: String) -> RunGitReply? {
+        guard let review = reviews[key], let reply = review.git else { return nil }
+        guard let github = review.github, let git = reply.git else { return reply }
+        return RunGitReply(sessionID: reply.sessionID, git: git.github(from: github), note: reply.note)
+    }
+
+    /// Where the GitHub side of this session comes from, for a session in a sandbox: its home, which the sandbox has
+    /// no account for (minor 99). Nil for a session on a computer, and for a sandbox whose home cannot be asked.
+    public var githubHome: (name: String, offline: Bool)? {
+        guard let sandboxGithub, sandboxGithub.available else { return nil }
+        return sandboxGithub.home()
+    }
 
     /// The computer compares a run's commit with its base (minor 66).
     public var readsConflicts: Bool { connection.capabilities?.readsConflicts == true }
@@ -4952,7 +4969,10 @@ public final class AppModel {
     public var commitsChanges: Bool { connection.capabilities?.commitsChanges == true }
 
     /// The computer opens a pull request from a run's branch (minor 61).
-    public var opensPullRequests: Bool { connection.capabilities?.opensPullRequests == true }
+    public var opensPullRequests: Bool { githubHome != nil || connection.capabilities?.opensPullRequests == true }
+
+    /// Push updates a session in a sandbox's open pull request from its home (minor 99).
+    public var pushesToPullRequests: Bool { githubHome != nil }
 
     public func canReadArchive(for row: FleetRow) -> Bool {
         archivesRuns && linkHealth.level != .offline && !row.summary.archived && row.summary.inWorktree
@@ -4977,19 +4997,33 @@ public final class AppModel {
     /// Opens a pull request from the run's branch, pushed first, into the repository its `run_git` names. Each press is
     /// its own request: once one is open, the computer answers with it.
     public func createPullRequest(key: String) {
-        perform(key: key, step: .pullRequest) { [connection] in
-            try await connection.createPullRequest(sessionUID: key, requestID: UUID().uuidString)
+        perform(key: key, step: .pullRequest) { [connection, sandboxGithub] in
+            if let sandboxGithub { return try await sandboxGithub.perform(.createPullRequest, requestID: UUID().uuidString) }
+            return try await connection.createPullRequest(sessionUID: key, requestID: UUID().uuidString)
+        }
+    }
+
+    /// Updates the open pull request `number` of a session in a sandbox with the commits its branch has beyond it, only
+    /// while the pull request's head is `headOID`: what the panel showed. Never forced. Each press is its own request.
+    public func pushPullRequest(key: String, number: UInt64, headOID: String) {
+        perform(key: key, step: .push) { [sandboxGithub] in
+            guard let sandboxGithub else { throw ConnectionError.notConnected }
+            return try await sandboxGithub.perform(.push(number: number, headOID: headOID), requestID: UUID().uuidString)
         }
     }
 
     /// The computer merges a run's pull request (minor 64).
-    public var mergesPullRequests: Bool { connection.capabilities?.mergesPullRequests == true }
+    public var mergesPullRequests: Bool { githubHome != nil || connection.capabilities?.mergesPullRequests == true }
 
     /// Merges the run's open pull request `number` by `method`, only while its head is `headOID`: the pull request and
     /// commit the panel showed, so a push since is never merged unseen. Each press is its own request.
     public func mergePullRequest(key: String, number: UInt64, method: MergeMethod, headOID: String) {
-        perform(key: key, step: .merge) { [connection] in
-            try await connection.mergePullRequest(
+        perform(key: key, step: .merge) { [connection, sandboxGithub] in
+            if let sandboxGithub {
+                return try await sandboxGithub.perform(
+                    .merge(number: number, method: method, headOID: headOID), requestID: UUID().uuidString)
+            }
+            return try await connection.mergePullRequest(
                 sessionUID: key, number: number, method: method, headOID: headOID, requestID: UUID().uuidString)
         }
     }
@@ -5075,6 +5109,8 @@ public final class AppModel {
                     after = .refused(ChangesWords.actionRefused(code: code, detail: detail, step: step), step: step)
                 case .unknown: after = .refused(ChangesWords.actionUnknown, step: step)
                 }
+            } catch let failure as SandboxMove.Failure {
+                after = .refused(failure.localizedDescription, step: step)
             } catch {
                 after = .refused(ChangesWords.actionUnknown, step: step)
             }
@@ -5093,22 +5129,44 @@ public final class AppModel {
     /// diff says what became of the link, in its own words, so this read adds no second account of it.
     public func loadRunGit(key: String) {
         guard !sampleFleetActive, !fixturesActive else { return }
+        loadGithub(key: key)
         Task { [weak self] in
             guard let self, let git = await self.readRunGit(key: key) else { return }
             self.loadConflicts(key: key, git: git)
-            // A clean repository ends what a refused commit said: the next changes are another commit.
-            // What the panel holds has passed once the repository shows it: a whole clean repository ends a commit's
-            // refusal; a pull request ends a pull request's refusal, and the one just opened.
-            let passed =
-                switch self.gitActions[key] {
-                case .refused(_, .commit): git.changed.files == 0 && git.changed.complete
-                case .refused(_, .pullRequest), .opened: git.pullRequest != nil
-                // A merge's refusal holds while the pull request it was for stays open and unqueued.
-                case .refused(_, .merge):
-                    git.pullRequest.map { $0.state != .open || $0.mergeQueued == true } ?? true
-                default: false
-                }
-            if passed { self.gitActions[key] = nil }
+            self.settleGitAction(key: key, git: self.runGit(for: key)?.git ?? git)
+        }
+    }
+
+    /// What the panel holds has passed once the repository shows it: a whole clean repository ends a commit's refusal;
+    /// a pull request ends a pull request's refusal, and the one just opened; a push's refusal ends when the pull
+    /// request has the head; a merge's refusal holds while the pull request it was for stays open and unqueued.
+    private func settleGitAction(key: String, git: RunGit) {
+        let passed =
+            switch gitActions[key] {
+            case .refused(_, .commit): git.changed.files == 0 && git.changed.complete
+            case .refused(_, .pullRequest), .opened: git.pullRequest != nil
+            case .refused(_, .push): git.pushed
+            case .refused(_, .merge):
+                git.pullRequest.map { $0.state != .open || $0.mergeQueued == true } ?? true
+            default: false
+            }
+        if passed { gitActions[key] = nil }
+    }
+
+    /// Reads the GitHub side of a session in a sandbox from its home, keeping the last read when home does not answer, so
+    /// the panel shows what it last knew and how old that is.
+    private func loadGithub(key: String) {
+        guard let sandboxGithub, !fixturesActive else { return }
+        let review = review(for: key)
+        guard !review.readingGithub else { return }
+        review.readingGithub = true
+        Task { [weak self] in
+            let read = try? await sandboxGithub.repository()
+            guard let self, self.reviews[key] === review else { return }
+            review.readingGithub = false
+            guard let read else { return }
+            review.github = read
+            if let git = self.runGit(for: key)?.git { self.settleGitAction(key: key, git: git) }
         }
     }
 

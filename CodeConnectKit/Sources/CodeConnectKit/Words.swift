@@ -627,6 +627,12 @@ public enum ChangesWords {
         case ("unmerged", .pullRequest): reason = "A merge has unresolved files, so nothing was pushed."
         case ("git_failed", .pullRequest): reason = "Git could not push the branch, so no PR was opened."
         case ("timeout", .pullRequest): reason = "Git took too long; the branch may or may not have been pushed, and no PR was opened."
+        case ("busy", .push): reason = "A session in this folder is working or waiting for you, so nothing was pushed."
+        case ("head_moved", .push):
+            reason = "The pull request changed since the panel showed it, so nothing was pushed."
+        case ("no_pull_request", .push): reason = "This branch has no open pull request, so nothing was pushed."
+        case ("git_failed", .push): reason = "Git could not push the branch to the pull request."
+        case ("timeout", .push): reason = "Git took too long; the branch may or may not have been pushed."
         case ("busy", .merge): reason = "A session in this folder is working or waiting for you, so nothing was merged."
         case ("head_moved", .merge):
             reason = "The pull request or its commit changed since the panel showed it, so nothing was merged."
