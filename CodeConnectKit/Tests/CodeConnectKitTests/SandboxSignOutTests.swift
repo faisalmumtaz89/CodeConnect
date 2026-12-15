@@ -41,7 +41,7 @@ final class SandboxSignOutTests: XCTestCase {
     claude-logout-exit 0
     Successfully logged out
     codex-logout-exit 0
-    claude-status: Not logged in. Run claude auth login to authenticate.
+    claude-status: {   "loggedIn": false,   "authMethod": "none" }
     codex-status: Not logged in
     """
 
@@ -70,6 +70,10 @@ final class SandboxSignOutTests: XCTestCase {
         }
         guard case .unconfirmed = await run(Provider(log: Log(), failure: SandboxError.invalidResponse)) else {
             return XCTFail("a failed command")
+        }
+        // No word from the agents is no confirmation: empty output, and logouts that failed with no status to read.
+        for text in ["", "claude-logout-exit 1\ncodex-logout-exit 1\nclaude-status: unavailable\ncodex-status: unavailable"] {
+            guard case .unconfirmed = await run(Provider(log: Log(), output: text)) else { return XCTFail("\"\(text)\" was confirmed") }
         }
     }
 
