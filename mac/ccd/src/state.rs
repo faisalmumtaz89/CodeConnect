@@ -23326,6 +23326,12 @@ mod tests {
         let daemon = daemon_on(shared_store(), Config::default());
         let uid = "01K1B3XQ8ZC0DE5FGH7JKMNB03";
         let main = asking_run(&daemon, uid);
+        // The starter runs, as mail takes messages only for a running session: a report of the child would be filed.
+        daemon.store.record_host(uid, &HOST, None).unwrap();
+        daemon
+            .store
+            .note_mail_minor(uid, protocol::PROTOCOL_MINOR)
+            .unwrap();
         let (call, card, mut told) =
             start_in_sandboxes(&daemon, uid, vec![sandbox_row("Devices pane", "vercel")]).await;
         let children = children_told(&mut told).await;
