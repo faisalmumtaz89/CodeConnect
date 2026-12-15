@@ -1946,6 +1946,20 @@ shared `/tmp` is not yours to change.
   started run `started_by {main_uid, approved_at}`. `deny` keeps the work in the asking run and
   `text` answers it with the person's words; both start nothing. `allow` is refused. The card
   closes when the call or the run's turn ends, and the call is told what became of it.
+* **A started row may run in a sandbox** (`>= 100`): its `sessions_start` row (and the card's `StartRow`) may
+  carry `place` (`e2b`, `daytona` or `vercel`) and `size`, an object in that provider's own terms (e2b `cpuCount`,
+  `memoryMB`; daytona `cpu`, `memory` and `disk` in GB; vercel `vcpus`), which ccd passes through untouched. Home
+  makes the row's branch and worktree as for any row and records the child, its move claimed (`<request_id>-<row>`),
+  without starting an agent; the connection the `start` answer came on is sent `started_children {request_id,
+  children: [{index, move_id, session_uid, cwd, agent, place, size}]}`, and that device makes each sandbox and answers
+  each row with `child_sandbox {request_id, index, reason?}` (no `reason`: made; a `reason`: the provider's words). The
+  call returns when every row is answered, or when the device's connection closes first ("The device that started it
+  went offline"); a row not made leaves no child. The sign-in, the code and the child's start in its sandbox follow, and
+  never hold the call or `start_gate`. A session in a sandbox is not offered `sessions_start`, and a session another
+  session started, or one with children still open, does not move out. A device that sees a started session's turn
+  finish in its sandbox says `child_finished {session_id}`: home files one `coming_home {from_uid, at}` notice on the
+  session that started it, once, and the first device online moves the session home. When it lands, home files its report
+  once, from the log that came with it (a sandbox's own daemon files none).
 * **A started run reports to the session that started it** (`>= 73`): when its turn ends, ccd
   sends that session a message from it, "“<title>” · <how it ended> · <n> commits on <branch>"
   (with "; uncommitted changes stay in its worktree" when there are any), then its last reply,
