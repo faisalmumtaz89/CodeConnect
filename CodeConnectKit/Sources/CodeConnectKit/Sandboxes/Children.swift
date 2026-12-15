@@ -43,7 +43,7 @@ public struct SandboxChildren: Sendable {
 
     /// The started session `record` names finished its turn: tell home it is coming home and bring it. Whichever
     /// device is online first does this; a second finds the move claimed.
-    public func finished(_ record: SandboxRecord) async throws {
+    public func comeHome(_ record: SandboxRecord) async throws {
         try await say(.childFinished(session: record.sessionID))
         try await move.home(record)
     }

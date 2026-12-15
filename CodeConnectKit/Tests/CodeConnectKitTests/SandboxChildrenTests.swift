@@ -141,14 +141,14 @@ final class SandboxChildrenTests: XCTestCase {
     }
 
     /// **A finished child is said at home, then moved home**, without resuming it (the move sends no turn).
-    func testAFinishedChildIsSaidThenMovedHome() async throws {
+    func testAChildComingHomeIsSaidThenMovedHome() async throws {
         let log = Log()
         let back = try JSONDecoder().decode(MoveState.self, from: Data(#"""
             {"type":"move_state","move_id":"m","stage":"home","usage":{"month":"2026-12","vcpu_ms":0}}
             """#.utf8))
         let record = SandboxRecord(provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: "UID1", home: "Mac",
                                    secret: "s3cret", root: "/Users/me/.codeconnect")
-        try await children(log, answers: ["claim_move": claimed, "run_move": back]).finished(record)
+        try await children(log, answers: ["claim_move": claimed, "run_move": back]).comeHome(record)
         XCTAssertEqual(log.steps.prefix(3), ["say child_finished UID1#-1", "home claim_move", "wake sbx-1"])
         XCTAssertEqual(log.steps.last, "delete sbx-1")
     }
