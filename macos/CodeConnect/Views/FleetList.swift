@@ -633,9 +633,9 @@ struct FleetList: View {
         .accessibilityIdentifier("fleet.row.\(row.id)")
         .accessibilityAddTraits(selected ? .isSelected : [])
         // The session's "…" (decisions 185 and 217, board 46): on hover, its panel; for VoiceOver, which does not
-        // hover, the same as the row's own actions.
+        // hover, the same as the row's own actions that are not dimmed.
         .accessibilityActions {
-            ForEach(rowMenu(row, context: context, endable: endable, removable: removable, perform: act)) { item in
+            ForEach(rowMenu(row, context: context, endable: endable, removable: removable, perform: act).filter(\.enabled)) { item in
                 Button(item.title, action: item.perform).accessibilityIdentifier("\(item.id)Action")
             }
         }
