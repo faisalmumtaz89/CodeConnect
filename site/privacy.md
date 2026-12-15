@@ -28,7 +28,7 @@ There is no CodeConnect account, no CodeConnect login and no analytics. CodeConn
 
 ## Sandboxes
 
-A sandbox is a computer that E2B, Daytona or Vercel Sandbox runs for one session, in your own account with that provider. You add a provider with your own API key, and nothing is made until you start a session in a sandbox or move one into it. CodeConnect operates none of it: your devices talk to the provider directly, and no CodeConnect server sees the key, the code or the conversation.
+A sandbox is a computer that E2B, Daytona or Vercel Sandbox runs for one session, in your own account with that provider. You add a provider with your own API key, and no sandbox is made until you start a session in one or move one into it. Adding a provider can still make what CodeConnect needs there: E2B builds a template of CodeConnect's release in your account, and Vercel Sandbox gets an empty project named codeconnect. CodeConnect operates none of it: your devices talk to the provider directly, and no CodeConnect server sees the key, the code or the conversation.
 
 **What a provider receives.**
 
@@ -90,7 +90,7 @@ The **daemon and tools on your computer** connect to:
 
 The **daemon in a sandbox** connects to, or is connected to by:
 
-1. **Your devices**: at the sandbox's address at its provider, over the provider's TLS. It admits only a hello that carries the sandbox's secret, serves only its own session, and has no pairing code, no Tailscale and no other computers.
+1. **Your devices**: at the sandbox's address at its provider, over the provider's TLS. It admits only a hello that carries the sandbox's secret or the device token it gave a device that said hello with it, serves only its own session, and has no pairing code, no Tailscale and no other computers.
 2. **CodeConnect's push relay**, with the fields listed under *The push relay* and nothing else.
 3. **Downloads, only while the sandbox is set up**: made by the provider's machine on the order of your device. They are CodeConnect's release files from GitHub (checked against CodeConnect's release signing key before anything is installed), Node from nodejs.org, Claude Code, Codex and pnpm from npm, uv from GitHub, Rust from static.rust-lang.org, and Debian's packages. On E2B they are fetched once when you add it, and again the first time a session needs a size it has not built; on Vercel, when each sandbox is made. A Daytona sandbox starts from CodeConnect's image on GitHub's container registry (`ghcr.io`) instead.
 
@@ -123,7 +123,7 @@ CodeConnect connects to no other endpoints. If you choose to reach your computer
 
 ## How the connection is protected
 
-The link between your phone and your computer is TLS (`wss://`), your computer's loopback, or your own private tailnet address. A cleartext local-network mode exists but only behind an explicit configuration flag you set yourself — nothing falls back to it silently. A sandbox's address is the provider's, over TLS; the provider hands the connection to the sandbox's daemon on its own side without TLS, so what crosses it is readable by the provider. The daemon admits only a hello that carries the sandbox's secret, a long random value kept in your iCloud Keychain. Each device holds its own revocable token, and releases are signed — the Mac binaries with Developer ID, a Linux release's checksums with CodeConnect's release key — with the signature verified by the installer and by `codeconnect update` before anything is installed. The Mac app is signed with Developer ID and notarized by Apple, and its updater installs an update only when the update's signature checks out.
+The link between your phone and your computer is TLS (`wss://`), your computer's loopback, or your own private tailnet address. A cleartext local-network mode exists but only behind an explicit configuration flag you set yourself — nothing falls back to it silently. A sandbox's address is the provider's, over TLS; the provider hands the connection to the sandbox's daemon on its own side without TLS, so what crosses it is readable by the provider. The daemon admits only a hello that carries the sandbox's secret, a long random value kept in your iCloud Keychain, or the device token it gave a device that said hello with it. Each device holds its own revocable token, and releases are signed — the Mac binaries with Developer ID, a Linux release's checksums with CodeConnect's release key — with the signature verified by the installer and by `codeconnect update` before anything is installed. The Mac app is signed with Developer ID and notarized by Apple, and its updater installs an update only when the update's signature checks out.
 
 ## Deleting your data, and your rights
 
