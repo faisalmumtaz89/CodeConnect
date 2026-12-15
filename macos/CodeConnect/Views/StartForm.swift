@@ -426,7 +426,9 @@ struct StartForm: View {
         guard startable, let context, let folder, let pick, let ask else { return }
         if let provider = destination {
             // `blocked` holds Start back while this device has no key for the provider, the one thing that throws.
-            if let flow = try? machines.sandboxStart(provider, on: context, folder: folder, agent: pick.agent, message: ask.message) {
+            if let flow = try? machines.sandboxStart(
+                provider, on: context, folder: folder, agent: pick.agent, message: ask.message, model: pick.model, effort: ask.effort)
+            {
                 draft.begin(flow)
             }
             return

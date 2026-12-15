@@ -72,7 +72,7 @@ extension Machines {
                     client: { try await Machines.providerClient(provider) },
                     home: { try await home.connection.move($0) }, job: .moveOut(session: row.id),
                     link: { SandboxDaemonLink(client: $0) },
-                    open: { [weak self] record, client in try await self?.openStarted(record, client: client, message: "") }))
+                    open: { [weak self] record, client in try await self?.openLinked(record, client: client) }))
         }
         flows[row.id] = flow
         flow.begin()
@@ -165,7 +165,11 @@ extension Machines {
                     home: { try await model.connection.move($0) },
                     job: .child(child, requestID: requestID, say: { try await model.connection.send($0) }),
                     link: { SandboxDaemonLink(client: $0) },
-                    open: { [weak self] record, client in try await self?.openStarted(record, client: client, message: row.brief) }))
+                    open: { [weak self] record, client in
+                        try await self?.openStarted(
+                            record, client: client, folder: child.cwd, agent: agent, message: row.brief, model: row.model,
+                            effort: row.effort)
+                    }))
             flows[child.sessionUID] = flow
             flow.begin()
         }

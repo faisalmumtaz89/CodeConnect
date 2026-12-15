@@ -454,4 +454,61 @@ extension SandboxStartTests {
         XCTAssertEqual(machines.sandboxWait(for: "UID1"), "Moving to lumen5090. You can reply once it’s there.")
         XCTAssertEqual(SandboxMoveWords.route(home), "E2B → lumen5090")
     }
+
+    private final class Sent: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _frames: [ClientMessage] = []
+        var frames: [ClientMessage] { lock.withLock { _frames } }
+        func add(_ frame: ClientMessage) { lock.withLock { _frames.append(frame) } }
+    }
+
+    /// The model of a sandbox's link, live, and what it sends.
+    private func sandboxModel() -> (AppModel, Sent) {
+        let model = AppModel(sandboxSession: "UID1", pairing: PairingStore(ephemeral: true))
+        let sent = Sent()
+        model.connection.sendStub = { sent.add($0) }
+        model.connection.simulateConnectedForTesting()
+        addTeardownBlock { model.leave() }
+        return (model, sent)
+    }
+
+    private func startFrame(_ sent: Sent) async -> ClientMessage? {
+        for _ in 0..<200 {
+            if let frame = sent.frames.first(where: { if case .startSession = $0 { true } else { false } }) { return frame }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return nil
+    }
+
+    /// **A session begun in a sandbox is started there as a computer starts one, with the model and effort the form
+    /// chose.** The sandbox's agent starts only on a `start_session` its own daemon is sent, in the folder at home's
+    /// path, and the start is told the folder is trusted. Must-fail: a first message sent as `send_text` is refused by
+    /// the sandbox ("unknown session"), and carries neither the model nor the effort.
+    func testASandboxStartCarriesTheFormsModelAndEffort() async throws {
+        let (model, sent) = sandboxModel()
+        let started = Task { try await model.startInSandbox(folder: "/w/local-ai", agent: .codex, message: "Fix it", model: "gpt-6", effort: "high") }
+        guard case .startSession(let id, let path, let agent, let prompt, _, let chosen, let trust, _, let effort, _, _)? = await startFrame(sent)
+        else { return XCTFail("no start_session was sent: \(sent.frames)") }
+        XCTAssertEqual([path, agent, prompt, chosen, effort], ["/w/local-ai", "codex", "Fix it", "gpt-6", "high"])
+        XCTAssertEqual(trust, .trusted)
+        model.connection.injectForTesting(.startSessionResult(requestID: id, outcome: .started(sessionUID: "UID1")))
+        try await started.value
+    }
+
+    /// **A start the sandbox refuses fails the flow in the sandbox's words.**
+    func testASandboxStartTheSandboxRefusesFailsInItsWords() async throws {
+        let (model, sent) = sandboxModel()
+        let started = Task { try await model.startInSandbox(folder: "/w/local-ai", agent: .claude, message: "", model: nil, effort: nil) }
+        guard case .startSession(let id, _, _, _, _, let chosen, _, _, let effort, _, _)? = await startFrame(sent)
+        else { return XCTFail("no start_session was sent") }
+        XCTAssertNil(chosen)
+        XCTAssertNil(effort)
+        model.connection.injectForTesting(.startSessionResult(requestID: id, outcome: .failed(.launchFailed, detail: "Claude Code is not signed in.")))
+        do {
+            try await started.value
+            XCTFail("a refused start opened")
+        } catch let failure as SandboxMove.Failure {
+            XCTAssertEqual(failure, .refused("Claude Code is not signed in."))
+        }
+    }
 }

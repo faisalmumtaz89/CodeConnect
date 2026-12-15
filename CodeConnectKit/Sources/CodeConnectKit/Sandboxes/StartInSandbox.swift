@@ -6,7 +6,7 @@ extension Machines {
     @MainActor
     public func sandboxStart(
         _ provider: SandboxProvider, on context: StartContext, folder: StartProject, agent: StartAgent, message: String,
-        release: SandboxRelease = .app()
+        model: String? = nil, effort: String? = nil, release: SandboxRelease = .app()
     ) throws -> SandboxFlow {
         guard let key = SandboxRecords.key(for: provider) else {
             throw SandboxMove.Failure.refused(StartAskWords.keyMissing(provider))
@@ -18,26 +18,56 @@ extension Machines {
                 client: { try await provider.client(key: key, release: release, project: SandboxRecords.project(for: provider)) },
                 home: { try await home.move($0) }, job: .start(SandboxStart(cwd: folder.path, agent: agent.rawValue)),
                 link: { SandboxDaemonLink(client: $0) },
-                open: { [weak self] record, client in try await self?.openStarted(record, client: client, message: message) }))
+                open: { [weak self] record, client in
+                    try await self?.openStarted(
+                        record, client: client, folder: folder.path, agent: agent, message: message, model: model, effort: effort)
+                }))
         starts.append(flow)
         return flow
     }
 
-    /// The session `record` names is in its sandbox: this device holds the sandbox's link and sends the first message,
-    /// which starts the agent there.
+    /// The session `record` names is in its sandbox: this device holds the sandbox's link, which is live once this returns.
     @MainActor
-    func openStarted(_ record: SandboxRecord, client: any SandboxClient, message: String) async throws {
+    @discardableResult
+    func openLinked(_ record: SandboxRecord, client: any SandboxClient) async throws -> AppModel {
         let uid = record.sessionID
         for _ in 0..<150 where !models.contains(where: { $0.lists(uid) }) { try await Task.sleep(for: .milliseconds(200)) }
-        guard let model = holdSandbox(session: uid) else { throw SandboxError.timeout }
-        model.connection.startSandbox(record, client: client, wake: false)
-        for _ in 0..<600 where !model.connection.phase.isConnected { try await Task.sleep(for: .milliseconds(100)) }
-        guard model.connection.phase.isConnected else { throw SandboxError.timeout }
-        for _ in 0..<150 where !model.lists(uid) { try await Task.sleep(for: .milliseconds(200)) }
-        guard !message.isEmpty else { return }
-        switch await model.send(text: message, to: uid) {
-        case .sent, .alreadyApplied: return
-        case .refused(let words), .failed(let words), .indeterminate(let words): throw SandboxMove.Failure.refused(words)
+        guard let held = holdSandbox(session: uid) else { throw SandboxError.timeout }
+        held.connection.startSandbox(record, client: client, wake: false)
+        for _ in 0..<600 where !held.connection.phase.isConnected { try await Task.sleep(for: .milliseconds(100)) }
+        guard held.connection.phase.isConnected else { throw SandboxError.timeout }
+        return held
+    }
+
+    /// A session begun in the sandbox `record` names: its link is held and its agent started there, in `folder` as at home,
+    /// with the model and effort chosen and `message` as its first message.
+    @MainActor
+    func openStarted(
+        _ record: SandboxRecord, client: any SandboxClient, folder: String, agent: StartAgent, message: String,
+        model: String?, effort: String?
+    ) async throws {
+        let held = try await openLinked(record, client: client)
+        try await held.startInSandbox(folder: folder, agent: agent, message: message, model: model, effort: effort)
+    }
+}
+
+extension AppModel {
+    /// Starts the agent of the session this sandbox serves, as a computer starts one: the folder, the agent, the model
+    /// and effort chosen and the first message. The sandbox answers it under the session's own uid and asks nothing of
+    /// the person; the folder is the one the person is sending, so it is trusted. Throws, in words, when it did not start.
+    @MainActor
+    func startInSandbox(folder: String, agent: StartAgent, message: String, model: String?, effort: String?) async throws {
+        let project = StartProject(
+            path: folder, name: (folder as NSString).lastPathComponent, lastUsed: .now, lastAgent: nil, gitBranch: nil, exists: true)
+        let requestID = startSession(project, agent: agent, model: model, effort: effort, prompt: message, trust: .trusted)
+        for _ in 0..<1000 {
+            switch starter.starts[requestID]?.outcome {
+            case .started?: return
+            case .failed(_, let detail)?: throw SandboxMove.Failure.refused(detail)
+            case .needsTrust?: throw SandboxMove.Failure.refused("The sandbox did not take the folder.")
+            case nil: try await Task.sleep(for: .milliseconds(100))
+            }
         }
+        throw SandboxError.timeout
     }
 }

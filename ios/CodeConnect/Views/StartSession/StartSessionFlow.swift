@@ -800,8 +800,12 @@ struct StartStepsSheet: View {
     private func start(_ project: StartProject, _ agent: StartAgent) {
         guard canStart(agent) else { go(.account); return }
         if let sandbox {
+            let chosen = pick(agent)
             do {
-                onSandboxStarted(try machines.sandboxStart(sandbox, on: context, folder: project, agent: agent, message: ""))
+                onSandboxStarted(
+                    try machines.sandboxStart(
+                        sandbox, on: context, folder: project, agent: agent, message: "", model: chosen?.model,
+                        effort: chosen?.listed(effort)))
             } catch {
                 sandboxRefusal = error.localizedDescription
             }
