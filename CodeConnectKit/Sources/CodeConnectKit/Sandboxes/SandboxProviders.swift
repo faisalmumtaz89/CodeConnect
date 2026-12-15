@@ -186,13 +186,16 @@ public final class SandboxProviders {
         public var id: SandboxProvider { provider }
     }
 
-    /// The providers an app draws: the synced store and the providers themselves, or, in a Debug build launched with
+    private static let synced = SandboxProviders()
+
+    /// The providers an app draws: the synced store and the providers themselves, one instance for every screen, so a
+    /// Default or a key changed in Settings is what the fleet and Start read at once; or, in a Debug build launched with
     /// `-CC_FIXTURE_SANDBOXES YES`, `fixture()`.
     public static func app() -> SandboxProviders {
         #if DEBUG
             if UserDefaults.standard.bool(forKey: "CC_FIXTURE_SANDBOXES") { return fixture() }
         #endif
-        return SandboxProviders()
+        return synced
     }
 
     /// What a provider added where the cap is not asked (the iPhone) starts at, in vCPU-hours.

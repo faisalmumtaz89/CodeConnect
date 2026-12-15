@@ -147,6 +147,12 @@ final class SandboxProvidersTests: XCTestCase {
                        "Copy an API key from the E2B Console › API keys. New accounts get $100 of free credit.")
     }
 
+    /// **Every screen of an app draws the one set of providers.** Settings changes the Default and the keys; a fleet and a
+    /// Start that each read their own copy kept the Default a move was made with from before. Must-fail: a copy for each.
+    func testEveryScreenDrawsTheSameProviders() {
+        XCTAssertTrue(SandboxProviders.app() === SandboxProviders.app())
+    }
+
     func testVercelNeedsATeamScopedToken() {
         XCTAssertThrowsError(try VercelSandbox.team([["type": "team", "teamId": "a"], ["type": "team", "teamId": "b"]]))
         XCTAssertEqual(try VercelSandbox.team([["type": "team", "teamId": "a"]]), "a")
