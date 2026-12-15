@@ -1384,7 +1384,8 @@ async fn codex_start(
             account,
             trust,
             attachments,
-            starts: started.as_ref().is_none_or(|started| started.starts),
+            starts: daemon.sandbox.get().is_none()
+                && started.as_ref().is_none_or(|started| started.starts),
             settings: started.map(Started::settings).unwrap_or_default(),
         },
     )
@@ -1661,7 +1662,8 @@ async fn hosted_start(
             environment,
             account,
             attachments,
-            starts: started.as_ref().is_none_or(|started| started.starts),
+            starts: daemon.sandbox.get().is_none()
+                && started.as_ref().is_none_or(|started| started.starts),
             permission_mode: started.as_ref().and_then(|started| started.mode),
             effort: started.as_ref().and_then(|started| started.effort),
         },

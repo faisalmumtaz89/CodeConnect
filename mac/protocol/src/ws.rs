@@ -848,6 +848,23 @@ pub enum ClientMessage {
     CancelMove {
         move_id: String,
     },
+    /// **The device that answered a `sessions_start` card says what became of one child's sandbox** (minor 100),
+    /// answering [`ServerMessage::StartedChildren`] row by row: no `reason`, the sandbox is made and the child's move
+    /// is the device's to run; a `reason`, the provider's own words for why it was not made, and the child does not
+    /// start. Home's call returns when every row is answered, or the connection the card was answered on is gone.
+    ChildSandbox {
+        request_id: String,
+        index: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// **A started session's turn in its sandbox finished** (minor 100): the device that saw it says so, and home
+    /// notes that the session is coming home (a [`event::notice::COMING_HOME`] notice on the session that started
+    /// it) until its report is filed. Every device reads the same note from home, and the first one online moves
+    /// the session home. Refused for a session that is not a started session a sandbox writes.
+    ChildFinished {
+        session_id: String,
+    },
     /// **Part `part` of `parts` of a moving session's package** (minor 94), sent by its home to the sandbox: base64
     /// of the package's bytes, whose sha256 is `digest`. The sandbox keeps it staged, apart from its sessions, and
     /// answers [`ServerMessage::MoveState`] `staging`, then `staged` once every part is there and the whole matches.
@@ -1367,6 +1384,14 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<SandboxUsage>,
     },
+    /// The sandboxes the device that answered the `sessions_start` card `request_id` is to make (minor 100), one per
+    /// row that names a place, each its child's move already claimed at home under `move_id`. The device claims it
+    /// again with that id as any move out that begins a session, makes the sandbox and answers each row with
+    /// [`ClientMessage::ChildSandbox`].
+    StartedChildren {
+        request_id: String,
+        children: Vec<StartedChild>,
+    },
     /// Part `part` of a frozen package (minor 94), base64: the answer to [`ClientMessage::FetchMove`].
     MovePart {
         move_id: String,
@@ -1426,6 +1451,25 @@ pub enum MoveDirection {
 pub struct SandboxStart {
     pub cwd: String,
     pub agent: crate::agent::AgentKind,
+}
+
+/// One child a `sessions_start` card starts in a sandbox ([`ServerMessage::StartedChildren`], minor 100).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartedChild {
+    /// The row's place in the card.
+    pub index: u32,
+    /// The child's move, claimed at home: the id the device runs it under.
+    pub move_id: String,
+    /// The child's own session uid.
+    pub session_uid: String,
+    /// The child's worktree at home, whose code goes to the sandbox.
+    pub cwd: String,
+    pub agent: crate::agent::AgentKind,
+    /// The provider's name, "E2B".
+    pub place: String,
+    /// The row's size terms, as the card gave them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<serde_json::Value>,
 }
 
 /// A move's stage ([`ServerMessage::MoveState`], minor 94).
@@ -2819,6 +2863,13 @@ pub struct StartRow {
     pub brief: String,
     /// The branch it starts on, which ccd chose when it raised the card.
     pub branch: String,
+    /// Where it runs (minor 100): `e2b`, `daytona` or `vercel`, a sandbox of that provider the device that answers
+    /// the card makes ([`ServerMessage::StartedChildren`]); none, on the asking session's computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    /// The sandbox's size in its provider's own terms, as the asking session gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<serde_json::Value>,
 }
 
 /// One question's answer on an `AskUserQuestion` card.
@@ -3896,7 +3947,15 @@ mod tests {
             crate::PROTOCOL_MINOR >= 94,
             "moving a session between its home and a sandbox is minor 94"
         );
-        assert_eq!(crate::PROTOCOL_MINOR, 99, "GitHub through home is minor 99");
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 99,
+            "GitHub through home is minor 99"
+        );
+        assert_eq!(
+            crate::PROTOCOL_MINOR,
+            100,
+            "Sessions an agent starts in sandboxes are minor 100"
+        );
     }
 
     /// **The tags, pinned on this side too.**

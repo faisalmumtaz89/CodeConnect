@@ -3150,9 +3150,9 @@ async fn relaunch(
             return refuse_relaunch(daemon, uid, request_id, reason).await;
         }
     };
-    // A run started by another session starts none, relaunched too.
+    // A run started by another session starts none, relaunched too, and neither does one in a sandbox.
     let starts = match daemon.db.started_sessions().await {
-        Ok(started) => !started.contains_key(uid),
+        Ok(started) => !started.contains_key(uid) && daemon.sandbox.get().is_none(),
         Err(err) => {
             crate::log_error!("{uid}: could not read whether it was started: {err:#}");
             let reason = "This session could not start again (whether another session started it could not be \
@@ -3461,7 +3461,7 @@ pub(crate) async fn relaunch_for_rewind(
     );
     let effort = facts.effort.or(facts.ended_with).map(|fact| fact.value);
     let starts = match daemon.db.started_sessions().await {
-        Ok(started) => !started.contains_key(uid),
+        Ok(started) => !started.contains_key(uid) && daemon.sandbox.get().is_none(),
         Err(err) => {
             return Err(RelaunchRewindError::Definitive(format!(
                 "could not check started_sessions for rewind launch: {err:#}"

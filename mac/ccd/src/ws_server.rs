@@ -32,7 +32,8 @@ use protocol::event::{Event, EventKind, Source};
 use protocol::peer::PeerRequest;
 use protocol::secret::Redacted;
 use protocol::ws::{
-    AnsweredOn, Capabilities, ClientMessage, GhState, ServerMessage, MAX_CLIENT_MESSAGE_BYTES,
+    AnswerDecision, AnsweredOn, Capabilities, ClientMessage, GhState, ServerMessage,
+    MAX_CLIENT_MESSAGE_BYTES,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
@@ -733,6 +734,11 @@ where
                         send(&mut sink, &ServerMessage::Error { code: "moved".into(), message: why }).await?;
                         continue;
                     }
+                }
+
+                // The sandboxes a Start answer asks for are made by the device that answered ([`crate::starts`]).
+                if let ClientMessage::Answer { request_id, decision: AnswerDecision::Start { .. }, .. } = &parsed {
+                    daemon.start_devices.answering(request_id, replies_tx.clone());
                 }
 
                 // A move's messages, off the loop: a move waits for a turn and sends a session.
@@ -1611,6 +1617,8 @@ where
         | ClientMessage::LoseMove { .. }
         | ClientMessage::FetchMove { .. }
         | ClientMessage::ReleaseMove { .. }
+        | ClientMessage::ChildSandbox { .. }
+        | ClientMessage::ChildFinished { .. }
         | ClientMessage::GetMachineStats => {}
         ClientMessage::RegisterPush {
             token,
@@ -2461,6 +2469,8 @@ fn is_move(message: &ClientMessage) -> bool {
             | ClientMessage::LoseMove { .. }
             | ClientMessage::FetchMove { .. }
             | ClientMessage::ReleaseMove { .. }
+            | ClientMessage::ChildSandbox { .. }
+            | ClientMessage::ChildFinished { .. }
     )
 }
 
@@ -9983,6 +9993,138 @@ mod tests {
             .into_iter()
             .map(|e| (e.seq, e.kind.as_str().to_string(), e.payload.to_string()))
             .collect()
+    }
+
+    /// **The device that answers a `sessions_start` card is handed its sandboxes on the connection it answered on
+    /// and answers them there** (PB-13): home claims each child's move and tells the device, which answers each row
+    /// with `child_sandbox`; the call returns then, with the child begun and claimed. A device that closes first
+    /// leaves the call told its rows were not made (must-fail: a call that waited on no one).
+    #[tokio::test]
+    async fn the_device_that_answers_a_start_is_handed_its_sandboxes_and_answers_them() {
+        let _env = crate::ProcessEnvRead::take();
+        let root =
+            std::path::PathBuf::from(format!("/tmp/ccs-{}", &protocol::uid::new().unwrap()[20..]));
+        let (home, _device) = live_server(protocol::config::Config::default()).await;
+        let folder = moving_folder(&root);
+        for (key, value) in [("user.name", "t"), ("user.email", "t@example.com")] {
+            let set = std::process::Command::new("git")
+                .args(["config", key, value])
+                .current_dir(&folder)
+                .status()
+                .unwrap();
+            assert!(set.success());
+        }
+        let uid = ended_claude_session(&home.store, &folder);
+        for closing in [false, true] {
+            let call = {
+                let daemon = Arc::clone(&home.daemon);
+                let uid = uid.clone();
+                tokio::spawn(async move {
+                    crate::starts::start_sessions(
+                        &daemon,
+                        &uid,
+                        vec![protocol::ipc::SessionToStart {
+                            title: if closing { "Closing" } else { "Open" }.into(),
+                            brief: "Build it.".into(),
+                            place: Some("daytona".into()),
+                            size: None,
+                        }],
+                        std::future::pending(),
+                    )
+                    .await
+                })
+            };
+            let card = loop {
+                let found = home
+                    .store
+                    .events_after(&uid, 0, 1000)
+                    .unwrap()
+                    .into_iter()
+                    .rev()
+                    .map(|event| event.payload["card"].clone())
+                    .find(|card| {
+                        card["tool_name"] == "sessions_start"
+                            && home.daemon.start_asks.try_lock().is_ok_and(|asks| {
+                                asks.keys().any(|(_, id)| *id == card["request_id"])
+                            })
+                    });
+                if let Some(card) = found {
+                    break serde_json::from_value::<protocol::ws::ApprovalCard>(card).unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            let (mut device, _) = home
+                .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+                .await;
+            let sessions: Vec<protocol::ws::StartRow> =
+                serde_json::from_value(card.tool_input["sessions"].clone()).unwrap();
+            let answer = serde_json::to_value(ClientMessage::Answer {
+                request_id: card.request_id.clone(),
+                payload_hash: card.payload_hash.clone(),
+                decision: protocol::ws::AnswerDecision::Start { sessions },
+                session_id: Some(uid.clone()),
+            })
+            .unwrap();
+            device
+                .send(Message::Text(answer.to_string()))
+                .await
+                .unwrap();
+            let handed = loop {
+                let frame = next_json_within(&mut device, Duration::from_secs(60))
+                    .await
+                    .expect("the device is handed its sandboxes");
+                if frame["type"] == "started_children" {
+                    break frame;
+                }
+            };
+            let child = &handed["children"][0];
+            assert_eq!(handed["request_id"], card.request_id.as_str());
+            assert_eq!(
+                (child["index"].clone(), child["place"].clone()),
+                (0.into(), "Daytona".into())
+            );
+            if closing {
+                drop(device);
+                let (said, refused) = tokio::time::timeout(Duration::from_secs(20), call)
+                    .await
+                    .expect("the call returns once the device is gone")
+                    .unwrap();
+                assert!(refused, "{said}");
+                assert!(
+                    said.contains("The device that started it went offline"),
+                    "{said}"
+                );
+                continue;
+            }
+            device
+                .send(Message::Text(
+                    serde_json::to_value(ClientMessage::ChildSandbox {
+                        request_id: card.request_id.clone(),
+                        index: 0,
+                        reason: None,
+                    })
+                    .unwrap()
+                    .to_string(),
+                ))
+                .await
+                .unwrap();
+            let (said, refused) = tokio::time::timeout(Duration::from_secs(20), call)
+                .await
+                .expect("the device's answer ends the call")
+                .unwrap();
+            assert!(!refused, "{said}");
+            let child_uid = child["session_uid"].as_str().unwrap();
+            assert!(
+                said.contains(&format!("started as session {child_uid}")),
+                "{said}"
+            );
+            assert!(home
+                .store
+                .place_of_move(child["move_id"].as_str().unwrap())
+                .unwrap()
+                .is_some());
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// **A session moves to a sandbox and home again through both daemons (S2, SR4, SR5, SR8).** A device claims each

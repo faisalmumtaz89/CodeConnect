@@ -704,6 +704,17 @@ impl Store {
         Ok(())
     }
 
+    /// Test: the session `uid` is written by the sandbox at `at` now, as after a move out that ended.
+    #[cfg(test)]
+    pub(crate) fn seed_in_sandbox(&self, uid: &str, at: &str) -> Result<()> {
+        self.write().execute(
+            "INSERT INTO session_place(session_uid, here, at, epoch, arrived_seq, frozen_seq, last_move, last_stage)
+             VALUES (?1, 0, ?2, 1, 0, 0, 'm-seed', 'moved')",
+            params![uid, at],
+        )?;
+        Ok(())
+    }
+
     /// Home: whether the session `uid` was recorded for `move_id` to begin in a sandbox: that move sends no record of
     /// it, only its code.
     pub(crate) fn begun_for(&self, uid: &str, move_id: &str) -> Result<bool> {

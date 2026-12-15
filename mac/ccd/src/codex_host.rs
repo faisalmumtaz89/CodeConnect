@@ -2628,13 +2628,14 @@ async fn resume_thread(
     }
     crate::moves::codex_mode(daemon, uid, &mut params).await;
     params["threadId"] = json!(run.thread);
-    // A run started by another session starts none, resumed too.
-    let starts = !daemon
-        .db
-        .started_sessions()
-        .await
-        .map_err(|err| format!("could not read whether it was started: {err:#}"))?
-        .contains_key(uid);
+    // A run started by another session starts none, resumed too, and neither does one in a sandbox.
+    let starts = daemon.sandbox.get().is_none()
+        && !daemon
+            .db
+            .started_sessions()
+            .await
+            .map_err(|err| format!("could not read whether it was started: {err:#}"))?
+            .contains_key(uid);
     params["config"] = thread_config(
         uid,
         &codeconnect.to_string_lossy(),

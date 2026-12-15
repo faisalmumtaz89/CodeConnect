@@ -388,6 +388,9 @@ public final class DaemonConnection {
     /// Where the sandbox's sign-in stands (minor 96): the latest `sandbox_sign_in` frame, every device told alike. Held
     /// in memory only, never cached or kept, and dropped with the connection.
     public private(set) var sandboxSignIn: SandboxSignInState?
+    /// The sandboxes this device is to make for the `sessions_start` cards it answered (minor 100), by the card's
+    /// request id: the latest `started_children` frame of each. Held in memory only, and dropped with the connection.
+    public private(set) var startedChildren: [String: [StartedChild]] = [:]
 
     /// A fresh start, or Try Again on a paused session, may wake it. A redial cannot.
     public func startSandbox(_ record: SandboxRecord, client: any SandboxClient,
@@ -1777,6 +1780,17 @@ public final class DaemonConnection {
         return try await request(key: id, store: \.moveWaiters, send: message, timeout: running ? nil : Self.requestTimeout)
     }
 
+    /// Say what became of one child's sandbox to the computer that holds the `sessions_start` card `requestID` (minor
+    /// 100): no `reason`, the sandbox is made; a `reason`, the provider's words for why it was not.
+    public func childSandbox(requestID: String, index: Int, reason: String?) async throws {
+        try await send(.childSandbox(requestID: requestID, index: index, reason: reason))
+    }
+
+    /// Say that the started `session`'s turn finished in its sandbox, so its home notes it is coming home (minor 100).
+    public func childFinished(session: String) async throws {
+        try await send(.childFinished(session: session))
+    }
+
     /// Gives up on the confirmation `token` names while it waits for its conversation's reply to end; the computer says at
     /// once whether it could.
     public func cancelHandoff(token: String) async throws -> HandoffResult {
@@ -1911,6 +1925,7 @@ public final class DaemonConnection {
     /// whether the bytes left. See `ConnectionError.sentButUnanswered`.
     private func failAllWaiters(with error: Error) {
         sandboxSignIn = nil
+        startedChildren = [:]
         let answers = answerWaiters
         answerWaiters = [:]
         for queue in answers.values { for w in queue { w.continuation?.resume(throwing: error) } }
@@ -2108,6 +2123,8 @@ public final class DaemonConnection {
             deliver(store: \.githubAccountWaiters, key: requestID, value: account)
         case .sandboxSignIn(let state):
             sandboxSignIn = state
+        case .startedChildren(let requestID, let children):
+            startedChildren[requestID] = children
         case .accountLoginStarted(let id, let link, let needsCode, let hint, let userCode):
             logins[id]?.yield(.started(link: link, needsCode: needsCode, hint: hint, userCode: userCode))
         case .accounts(let requestID, let book):

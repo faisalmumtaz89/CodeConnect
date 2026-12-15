@@ -202,6 +202,8 @@ pub struct Daemon {
     base_fetches: Mutex<HashMap<BaseKey, Arc<Mutex<Option<BaseFetch>>>>>,
     /// The `sessions_start` asks open now ([`crate::starts`]), each held while its call waits.
     pub(crate) start_asks: Mutex<HashMap<ApprovalId, crate::starts::StartAsk>>,
+    /// The devices that answered those asks, and the sandboxes they have yet to make ([`crate::starts::Devices`]).
+    pub(crate) start_devices: crate::starts::Devices,
     /// One report at a time per started run, and a read that owes one after it ([`crate::starts::report`]).
     pub(crate) report_gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Held by a start under way until it has kept its sessions and told its session they started, which every
@@ -694,6 +696,7 @@ impl Daemon {
             git_gates: Arc::new(Mutex::new(HashMap::new())),
             base_fetches: Mutex::new(HashMap::new()),
             start_asks: Mutex::new(HashMap::new()),
+            start_devices: crate::starts::Devices::default(),
             report_gates: Mutex::new(HashMap::new()),
             start_gate: Mutex::new(()),
             github: crate::github::Reads::default(),
@@ -12021,6 +12024,7 @@ mod tests {
                     vec![protocol::ipc::SessionToStart {
                         title: "Devices pane".into(),
                         brief: "Build the devices pane.".into(),
+                        ..Default::default()
                     }],
                     std::future::pending(),
                 )
@@ -12053,6 +12057,7 @@ mod tests {
                     vec![protocol::ipc::SessionToStart {
                         title: "Devices pane".into(),
                         brief: "Build the devices pane.".into(),
+                        ..Default::default()
                     }],
                     std::future::pending(),
                 )
@@ -12115,6 +12120,7 @@ mod tests {
                         .map(|title| protocol::ipc::SessionToStart {
                             title: (*title).into(),
                             brief: "Build it.".into(),
+                            ..Default::default()
                         })
                         .collect(),
                     std::future::pending(),
@@ -12184,6 +12190,7 @@ mod tests {
                     vec![protocol::ipc::SessionToStart {
                         title: "Devices pane".into(),
                         brief: "Build the devices pane.".into(),
+                        ..Default::default()
                     }],
                     async {
                         let _ = call_ended.await;
@@ -12236,6 +12243,7 @@ mod tests {
                     vec![protocol::ipc::SessionToStart {
                         title: "Devices pane".into(),
                         brief: "Build the devices pane.".into(),
+                        ..Default::default()
                     }],
                     std::future::pending(),
                 )
@@ -12398,6 +12406,7 @@ mod tests {
                     vec![protocol::ipc::SessionToStart {
                         title: "Devices pane".into(),
                         brief: "Build the devices pane.".into(),
+                        ..Default::default()
                     }],
                     std::future::pending(),
                 )
@@ -12676,6 +12685,7 @@ mod tests {
                 vec![protocol::ipc::SessionToStart {
                     title: "Devices pane".into(),
                     brief: "Build it.".into(),
+                    ..Default::default()
                 }],
                 std::future::pending(),
             )
@@ -12754,6 +12764,7 @@ mod tests {
                 vec![protocol::ipc::SessionToStart {
                     title: "Devices pane".into(),
                     brief: "Build it.".into(),
+                    ..Default::default()
                 }],
                 std::future::pending(),
             )
@@ -13989,6 +14000,7 @@ mod tests {
                     vec![protocol::ipc::SessionToStart {
                         title: "Devices pane".into(),
                         brief: "Build the devices pane.".into(),
+                        ..Default::default()
                     }],
                     std::future::pending(),
                 )
@@ -23118,5 +23130,441 @@ mod tests {
             .unwrap();
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // -- Sessions an agent starts in sandboxes (minor 100) ------------------------------------------------------
+
+    /// Ask for `rows` from the run `uid`, answer Start on a device channel, and give back what the call is waiting on:
+    /// the call, the card, the channel the device hears [`protocol::ws::ServerMessage::StartedChildren`] on.
+    #[cfg(unix)]
+    async fn start_in_sandboxes(
+        daemon: &Arc<Daemon>,
+        uid: &'static str,
+        rows: Vec<protocol::ipc::SessionToStart>,
+    ) -> (
+        tokio::task::JoinHandle<(String, bool)>,
+        protocol::ws::ApprovalCard,
+        tokio::sync::mpsc::UnboundedReceiver<protocol::ws::ServerMessage>,
+    ) {
+        let call = {
+            let daemon = Arc::clone(daemon);
+            tokio::spawn(async move {
+                crate::starts::start_sessions(&daemon, uid, rows, std::future::pending()).await
+            })
+        };
+        let card = start_card(daemon, uid).await;
+        let sessions: Vec<protocol::ws::StartRow> =
+            serde_json::from_value(card.tool_input["sessions"].clone()).unwrap();
+        let (device, told) = tokio::sync::mpsc::unbounded_channel();
+        daemon.start_devices.answering(&card.request_id, device);
+        let answered = daemon
+            .answer(
+                &card.request_id,
+                &card.payload_hash,
+                AnswerDecision::Start { sessions },
+                Some(uid),
+                AnsweredOn::Mac,
+            )
+            .await;
+        assert!(
+            matches!(answered, AnswerResult::Applied { .. }),
+            "{answered:?}"
+        );
+        (call, card, told)
+    }
+
+    /// The children the device is told to make.
+    #[cfg(unix)]
+    async fn children_told(
+        told: &mut tokio::sync::mpsc::UnboundedReceiver<protocol::ws::ServerMessage>,
+    ) -> Vec<protocol::ws::StartedChild> {
+        match tokio::time::timeout(Duration::from_secs(20), told.recv())
+            .await
+            .expect("the device is handed its sandboxes")
+        {
+            Some(protocol::ws::ServerMessage::StartedChildren { children, .. }) => children,
+            other => panic!("not the children: {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    fn sandbox_row(title: &str, place: &str) -> protocol::ipc::SessionToStart {
+        protocol::ipc::SessionToStart {
+            title: title.into(),
+            brief: format!("Build the {title}."),
+            place: Some(place.into()),
+            size: Some(json!({"cpuCount": 2})),
+        }
+    }
+
+    /// **A child begins in a sandbox the device that answered makes, and the call returns when it has made it**
+    /// (PB-13): home makes the child's branch and worktree and records it, claimed under the move the device runs; the
+    /// call is told once the device answers the row, with the child's session and place.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_child_begins_in_the_sandbox_the_answering_device_makes() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNB01";
+        let main = asking_run(&daemon, uid);
+        let (call, card, mut told) =
+            start_in_sandboxes(&daemon, uid, vec![sandbox_row("Devices pane", "e2b")]).await;
+
+        let children = children_told(&mut told).await;
+        assert_eq!(children.len(), 1);
+        let child = &children[0];
+        assert_eq!((child.index, child.place.as_str()), (0, "E2B"));
+        assert_eq!(child.size, Some(json!({"cpuCount": 2})));
+        assert!(
+            std::path::Path::new(&child.cwd).is_dir(),
+            "its worktree at home"
+        );
+        assert!(
+            git_in(&main, &["branch", "--list", "cc/settings-devices-pane"])
+                .contains("cc/settings-devices-pane"),
+            "its branch"
+        );
+        // Home recorded it before the device made anything: claimed, kept as started by the asking run, the call waiting.
+        let (kept, _) = daemon
+            .store
+            .place_of_move(&child.move_id)
+            .unwrap()
+            .expect("its move is claimed at home");
+        assert_eq!(kept, child.session_uid);
+        assert_eq!(
+            daemon
+                .store
+                .started_session(&kept)
+                .unwrap()
+                .unwrap()
+                .main_uid,
+            uid
+        );
+        assert!(!call.is_finished(), "the call waits for the device");
+
+        assert!(daemon.start_devices.answer(&card.request_id, 0, None));
+        let (said, refused) = tokio::time::timeout(Duration::from_secs(10), call)
+            .await
+            .expect("the device's answer ends the call")
+            .unwrap();
+        assert!(!refused, "{said}");
+        assert!(
+            said.contains(&format!("started as session {kept}")) && said.contains("E2B sandbox"),
+            "{said}"
+        );
+        assert!(
+            !daemon.start_devices.answer(&card.request_id, 0, None),
+            "a row answered is answered once"
+        );
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A device that goes offline before it has answered every row fails the rows it has not made, and the call
+    /// returns** (PB-13, S3-a). Today's call waits for ever: the control is the same call with the device still there,
+    /// which does not return.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_device_that_goes_offline_fails_the_rows_not_made_and_the_call_returns() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNB02";
+        let main = asking_run(&daemon, uid);
+        let (call, card, mut told) = start_in_sandboxes(
+            &daemon,
+            uid,
+            vec![
+                sandbox_row("Devices pane", "e2b"),
+                sandbox_row("Mail pane", "daytona"),
+            ],
+        )
+        .await;
+        let children = children_told(&mut told).await;
+        assert_eq!(children.len(), 2);
+
+        // The device made the first and is still there: the call waits (the control).
+        assert!(daemon.start_devices.answer(&card.request_id, 0, None));
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert!(
+            !call.is_finished(),
+            "with its device there the call waits for the second row"
+        );
+        drop(told);
+        let (said, refused) = tokio::time::timeout(Duration::from_secs(10), call)
+            .await
+            .expect("the call returns once its device is gone")
+            .unwrap();
+        assert!(!refused, "the first row started: {said}");
+        assert!(
+            said.contains(&format!("started as session {}", children[0].session_uid)),
+            "{said}"
+        );
+        assert!(
+            said.contains("“Mail pane” did not start: The device that started it went offline"),
+            "{said}"
+        );
+        assert!(
+            daemon
+                .db
+                .get_session(children[1].session_uid.clone())
+                .await
+                .unwrap()
+                .is_none(),
+            "the child that was never made is gone"
+        );
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A sandbox the provider refused is told in its words, and its child is gone** (PB-13, S3-a).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sandbox_the_provider_refused_is_told_in_its_words() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNB03";
+        let main = asking_run(&daemon, uid);
+        let (call, card, mut told) =
+            start_in_sandboxes(&daemon, uid, vec![sandbox_row("Devices pane", "vercel")]).await;
+        let children = children_told(&mut told).await;
+        assert!(daemon.start_devices.answer(
+            &card.request_id,
+            0,
+            Some("Vercel: the project is out of sandbox hours".into())
+        ));
+        let (said, refused) = call.await.unwrap();
+        assert!(refused, "none started: {said}");
+        assert!(
+            said.contains(
+                "“Devices pane” did not start: Vercel: the project is out of sandbox hours"
+            ),
+            "{said}"
+        );
+        assert!(daemon
+            .db
+            .get_session(children[0].session_uid.clone())
+            .await
+            .unwrap()
+            .is_none());
+        assert!(daemon
+            .store
+            .place_of_move(&children[0].move_id)
+            .unwrap()
+            .is_none());
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A row's place is one of the three providers and its size an object** (PB-13): anything else is refused when
+    /// the call is made, and again when the card is answered with another place.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_place_that_is_no_provider_starts_nothing() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNB04";
+        let main = asking_run(&daemon, uid);
+        for (place, size) in [("fly", None), ("e2b", Some(json!(4)))] {
+            let (said, refused) = crate::starts::start_sessions(
+                &daemon,
+                uid,
+                vec![protocol::ipc::SessionToStart {
+                    place: Some(place.into()),
+                    size,
+                    ..sandbox_row("Devices pane", "e2b")
+                }],
+                std::future::pending(),
+            )
+            .await;
+            assert!(refused && said.contains("e2b, daytona or vercel"), "{said}");
+        }
+        assert!(daemon.start_asks.lock().await.is_empty());
+
+        let call = {
+            let daemon = Arc::clone(&daemon);
+            tokio::spawn(async move {
+                crate::starts::start_sessions(
+                    &daemon,
+                    uid,
+                    vec![sandbox_row("Devices pane", "e2b")],
+                    std::future::pending(),
+                )
+                .await
+            })
+        };
+        let card = start_card(&daemon, uid).await;
+        let mut sessions: Vec<protocol::ws::StartRow> =
+            serde_json::from_value(card.tool_input["sessions"].clone()).unwrap();
+        sessions[0].place = Some("fly".into());
+        let answered = daemon
+            .answer(
+                &card.request_id,
+                &card.payload_hash,
+                AnswerDecision::Start { sessions },
+                Some(uid),
+                AnsweredOn::Mac,
+            )
+            .await;
+        assert!(
+            matches!(answered, AnswerResult::Rejected { .. }),
+            "{answered:?}"
+        );
+        call.abort();
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A session in a sandbox starts no sessions** (PB-13, SS1), whatever its agent was offered.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_in_a_sandbox_starts_no_sessions() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNB05";
+        let main = asking_run(&daemon, uid);
+        assert!(daemon
+            .sandbox
+            .set(crate::sandbox::Sandbox {
+                session_uid: uid.into(),
+                secret: "secret".into(),
+            })
+            .is_ok());
+        let (said, refused) = crate::starts::start_sessions(
+            &daemon,
+            uid,
+            vec![sandbox_row("Devices pane", "e2b")],
+            std::future::pending(),
+        )
+        .await;
+        assert!(refused && said.contains("cannot start sessions"), "{said}");
+        assert!(
+            daemon.start_asks.lock().await.is_empty(),
+            "no card was raised"
+        );
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A started session does not move out, nor a session with children still open** (PB-13, SS1); one with none
+    /// open, or none started, does (the controls). A child that came home and ended no longer holds its parent.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_started_session_and_a_parent_with_open_children_do_not_move_out() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        let claim = |uid: &str, id: &str| {
+            let (daemon, uid, id) = (Arc::clone(&daemon), uid.to_string(), id.to_string());
+            async move {
+                crate::moves::claim(
+                    &daemon,
+                    &id,
+                    protocol::ws::MoveDirection::Out,
+                    Some(&uid),
+                    None,
+                    "E2B",
+                )
+                .await
+            }
+        };
+        let stage = |said: &protocol::ws::ServerMessage| match said {
+            protocol::ws::ServerMessage::MoveState { stage, reason, .. } => {
+                (*stage, reason.clone())
+            }
+            other => panic!("{other:?}"),
+        };
+        let (at, why) = stage(&claim(child, "m-child").await);
+        assert_eq!(at, protocol::ws::MoveStage::Failed);
+        assert!(why.unwrap().contains("another session started stays"));
+        let (at, why) = stage(&claim(main_uid, "m-parent").await);
+        assert_eq!(at, protocol::ws::MoveStage::Failed);
+        assert!(why.unwrap().contains("still open"));
+        // The child ends: its parent moves.
+        daemon
+            .store
+            .set_lifecycle(child, Lifecycle::Exited)
+            .unwrap();
+        let (at, _) = stage(&claim(main_uid, "m-parent-2").await);
+        assert_eq!(at, protocol::ws::MoveStage::Claimed);
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A device that saw the child's turn finish in its sandbox has the session noted as coming home, once**
+    /// (PB-13, S3-e): one `coming_home` notice on the session that started it; a second say changes nothing; a session
+    /// that no sandbox writes, or that nobody started, is refused.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_child_finished_in_its_sandbox_is_noted_coming_home_once() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        let noted = || {
+            daemon
+                .store
+                .events_after(main_uid, 0, 1000)
+                .unwrap()
+                .into_iter()
+                .filter(|event| {
+                    event.payload["notification_type"] == protocol::event::notice::COMING_HOME
+                })
+                .count()
+        };
+        let at_home = crate::starts::coming_home(&daemon, child).await;
+        assert!(at_home.unwrap_err().contains("not in a sandbox"));
+        assert!(crate::starts::coming_home(&daemon, main_uid)
+            .await
+            .unwrap_err()
+            .contains("No session started"));
+        // A sandbox writes it now.
+        daemon.store.seed_in_sandbox(child, "E2B").unwrap();
+        crate::starts::coming_home(&daemon, child).await.unwrap();
+        crate::starts::coming_home(&daemon, child).await.unwrap();
+        assert_eq!(noted(), 1);
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A child that landed at home is reported once, from the log that came with it** (PB-13, S3-c): the report
+    /// is the last reply and how its last turn ended, its commits counted at home; a second landing, or a turn the
+    /// person stopped, files nothing more.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_child_that_landed_at_home_is_reported_once() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        let reports = || report_notices(&daemon, main_uid);
+        assert!(
+            reports().is_empty(),
+            "nothing was reported by the log's own turn end yet"
+        );
+        crate::starts::landed(&daemon, child).await;
+        for _ in 0..200 {
+            if !reports().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let filed = reports();
+        assert_eq!(filed.len(), 1, "{filed:?}");
+        assert_eq!(filed[0]["outcome"], "finished");
+        assert_eq!(filed[0]["text"], "Done: the devices pane.");
+        assert_eq!(filed[0]["commits"], 1);
+        crate::starts::landed(&daemon, child).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(reports().len(), 1, "a second landing is refused");
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// How a turn's end reads, as each agent files it.
+    #[test]
+    fn a_turns_ending_reads_as_each_agent_files_it() {
+        use crate::starts::{ending_of, Ending};
+        for (payload, ending) in [
+            (json!({}), Ending::Finished),
+            (json!({"status": "completed"}), Ending::Finished),
+            (json!({"status": "interrupted"}), Ending::Stopped),
+            (json!({"status": "failed"}), Ending::Failed),
+            (json!({"terminal_reason": "aborted_tools"}), Ending::Stopped),
+            (json!({"terminal_reason": "completed"}), Ending::Finished),
+            (json!({"failed": {"status": 529}}), Ending::Failed),
+            (json!({"is_error": true}), Ending::Failed),
+        ] {
+            assert_eq!(ending_of(&payload), ending, "{payload}");
+        }
     }
 }

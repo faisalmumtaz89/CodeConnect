@@ -18,10 +18,15 @@ public struct StartAsk: Sendable, Hashable {
         public var mode: String?
         public var brief: String
         public let branch: String
+        /// Where it runs (minor 100): `e2b`, `daytona` or `vercel`, a sandbox the answering device makes; none, on the
+        /// asking session's computer.
+        public var place: String?
+        /// The sandbox's size in its provider's own terms.
+        public var size: JSONValue?
 
         public init(
             title: String, agent: AgentKind, model: String?, effort: String?, mode: String?, brief: String,
-            branch: String
+            branch: String, place: String? = nil, size: JSONValue? = nil
         ) {
             self.title = title
             self.agent = agent
@@ -30,6 +35,8 @@ public struct StartAsk: Sendable, Hashable {
             self.mode = mode
             self.brief = brief
             self.branch = branch
+            self.place = place
+            self.size = size
         }
     }
 

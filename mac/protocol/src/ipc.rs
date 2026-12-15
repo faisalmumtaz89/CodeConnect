@@ -124,11 +124,19 @@ pub enum ClientFrame {
 }
 
 /// One session an agent asks to start ([`ClientFrame::StartSessions`]): its title and its brief, the first message it
-/// is sent. It starts on the asking session's own agent, model, effort and mode unless the person changes them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// is sent, and where it runs. It starts on the asking session's own agent, model, effort and mode unless the person
+/// changes them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionToStart {
     pub title: String,
     pub brief: String,
+    /// Where it runs (minor 100): `e2b`, `daytona` or `vercel`, a sandbox of that provider; none, on the asking
+    /// session's own computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    /// The sandbox's size in its provider's own terms, passed through to the device that makes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<serde_json::Value>,
 }
 
 impl ClientFrame {

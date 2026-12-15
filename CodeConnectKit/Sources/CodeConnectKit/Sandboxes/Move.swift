@@ -67,10 +67,13 @@ public struct SandboxMove: Sendable {
     /// Move `session` out to a new sandbox of `size`, or begin `start` in one, named `place` at home. The record of
     /// the sandbox, kept in the synced store before anything is sent; its secret never leaves the device but to home
     /// and the sandbox.
+    /// `made` runs once the sandbox exists and its record is kept, before anything is installed in it or signed in
+    /// (minor 100): a session an agent started answers its call there, never waiting for the person.
     /// `signIn` runs once the sandbox's daemon is up, before the move: it signs the agent in (minor 96) and throws
     /// when the person cancels or it fails, which gives up the move and deletes the sandbox, the session left at home.
     public func out(session: String?, start: SandboxStart? = nil, place: String, size: SandboxSize, homeName: String?,
                     moveID: String = SandboxMove.newID(),
+                    made: @Sendable () async -> Void = {},
                     signIn: @Sendable (ActiveSandbox, SandboxRecord) async throws -> Void = { _, _ in }) async throws -> SandboxRecord {
         guard budget.seconds(cpus: size.cpus) > 0 else {
             throw Failure.refused("The monthly cap has been reached.")
@@ -92,6 +95,7 @@ public struct SandboxMove: Sendable {
                                    home: homeName, secret: secret, root: root)
         do {
             try records.save(record)
+            await made()
             _ = try await client.command(Self.paths(root: root, folder: cwd), in: box)
             try await client.startCCD(in: box, sessionID: uid, secret: secret, root: root)
             try await signIn(box, record)

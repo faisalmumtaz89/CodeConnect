@@ -8,14 +8,18 @@
 //! does or the asking run's turn ends, and the call is told what became of it; one a stopped daemon left open closes
 //! when the next one starts.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use protocol::event::{EventKind, PendingEvent, SessionKey, Source};
 use protocol::ipc::SessionToStart;
-use protocol::ws::{AnswerDecision, AnswerResult, AnsweredOn, ApprovalCard, ResolvedBy, StartRow};
+use protocol::ws::{
+    AnswerDecision, AnswerResult, AnsweredOn, ApprovalCard, MoveDirection, MoveStage, ResolvedBy,
+    ServerMessage, StartRow, StartedChild,
+};
 use serde_json::json;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 use crate::state::Daemon;
 
@@ -35,6 +39,84 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A branch name's longest, as Start's New worktree takes one.
 const BRANCH_BYTES: usize = 64;
 
+/// The places a row may name, and how a move names each provider.
+const PLACES: [(&str, &str); 3] = [("e2b", "E2B"), ("daytona", "Daytona"), ("vercel", "Vercel")];
+
+/// What a call that cannot start a row in a sandbox says of its place.
+const PLACE_REFUSED: &str =
+    "A session's place is e2b, daytona or vercel, and its size an object of that provider's own terms; nothing was \
+     started.";
+
+/// What the call is told of a child whose sandbox the device that answered the ask did not make.
+const OFFLINE: &str = "The device that started it went offline";
+
+/// The device that answered a `sessions_start` ask, and the rows of its sandboxes it has yet to answer
+/// ([`launch`]), by the ask's request id.
+#[derive(Default)]
+pub(crate) struct Devices {
+    /// The connection each Start answer came on, until its ask is launched.
+    answered_on: Mutex<HashMap<String, UnboundedSender<ServerMessage>>>,
+    /// A sandbox row's answer: none when it is made, the provider's words when it was not.
+    rows: Mutex<HashMap<(String, u32), oneshot::Sender<Option<String>>>>,
+}
+
+impl Devices {
+    /// The Start answer for `request_id` is coming on the connection `replies` belongs to.
+    pub(crate) fn answering(&self, request_id: &str, replies: UnboundedSender<ServerMessage>) {
+        self.answered_on
+            .lock()
+            .expect("device registry")
+            .insert(request_id.to_string(), replies);
+    }
+
+    fn take(&self, request_id: &str) -> Option<UnboundedSender<ServerMessage>> {
+        self.answered_on
+            .lock()
+            .expect("device registry")
+            .remove(request_id)
+    }
+
+    /// Wait for the answer to the row `index` of `request_id`.
+    fn expect(&self, request_id: &str, index: u32) -> oneshot::Receiver<Option<String>> {
+        let (answer, waiting) = oneshot::channel();
+        self.rows
+            .lock()
+            .expect("device registry")
+            .insert((request_id.to_string(), index), answer);
+        waiting
+    }
+
+    fn forget(&self, request_id: &str) {
+        self.rows
+            .lock()
+            .expect("device registry")
+            .retain(|(id, _), _| id != request_id);
+    }
+
+    /// A device's answer for a row: whether one waits for it.
+    pub(crate) fn answer(&self, request_id: &str, index: u32, reason: Option<String>) -> bool {
+        self.rows
+            .lock()
+            .expect("device registry")
+            .remove(&(request_id.to_string(), index))
+            .is_some_and(|waiting| waiting.send(reason).is_ok())
+    }
+}
+
+/// The provider name a row's `place` stands for, when it names one.
+fn provider_name(place: &str) -> Option<&'static str> {
+    PLACES
+        .iter()
+        .find(|(id, _)| *id == place)
+        .map(|(_, name)| *name)
+}
+
+/// Whether a row's place and size are ones a sandbox can be made from.
+fn place_is_sound(place: Option<&str>, size: Option<&serde_json::Value>) -> bool {
+    place.is_none_or(|place| provider_name(place).is_some())
+        && size.is_none_or(serde_json::Value::is_object)
+}
+
 /// An open ask: the card's hash and rows, the branch the asking run is on, and where its call waits.
 pub(crate) struct StartAsk {
     payload_hash: String,
@@ -53,6 +135,15 @@ pub(crate) async fn start_sessions(
     closed: impl std::future::Future<Output = ()>,
 ) -> (String, bool) {
     let refused = |text: &str| (text.to_string(), true);
+    if daemon.sandbox.get().is_some() {
+        return refused("A session in a sandbox cannot start sessions; nothing was started.");
+    }
+    if !sessions
+        .iter()
+        .all(|session| place_is_sound(session.place.as_deref(), session.size.as_ref()))
+    {
+        return refused(PLACE_REFUSED);
+    }
     let row = match daemon.db.get_session(from_uid.to_string()).await {
         Ok(Some(row)) => row,
         _ => return refused("This session is not one CodeConnect knows, so nothing was started."),
@@ -97,6 +188,8 @@ pub(crate) async fn start_sessions(
                 effort: effort.clone(),
                 mode: mode.clone(),
                 branch: started,
+                place: session.place,
+                size: session.size,
             }
         })
         .collect();
@@ -236,6 +329,7 @@ pub(crate) async fn answer(
     answered_on: AnsweredOn,
 ) -> Option<AnswerResult> {
     let id = (uid.to_string(), request_id.to_string());
+    let device = daemon.start_devices.take(request_id);
     let rejected = |reason: &str| {
         Some(AnswerResult::Rejected {
             reason: reason.into(),
@@ -259,6 +353,12 @@ pub(crate) async fn answer(
                     return rejected(
                         "the sessions answered are not the ones this card asks to start",
                     );
+                }
+                if !sessions
+                    .iter()
+                    .all(|row| place_is_sound(row.place.as_deref(), row.size.as_ref()))
+                {
+                    return rejected("a session's place is e2b, daytona or vercel");
                 }
             }
             _ => {
@@ -306,7 +406,16 @@ pub(crate) async fn answer(
             let (daemon, uid, request_id) =
                 (Arc::clone(daemon), uid.to_string(), request_id.to_string());
             tokio::spawn(async move {
-                let told = launch(&daemon, &uid, &request_id, &ask.branch, &oid, &sessions).await;
+                let told = launch(
+                    &daemon,
+                    &uid,
+                    &request_id,
+                    &ask.branch,
+                    &oid,
+                    &sessions,
+                    device,
+                )
+                .await;
                 let _ = ask.reply.send(told);
             });
             Some(AnswerResult::Applied { outcome })
@@ -413,8 +522,9 @@ fn short_title(title: &str) -> String {
     short
 }
 
-/// Each session in a worktree of its own, branched from `oid`, started on its agent: what the asking run's call is
-/// told, and whether none started.
+/// Each session in a worktree of its own, branched from `oid`, started on its agent or, where its row names a place,
+/// begun in a sandbox the device that answered the ask makes: what the asking run's call is told, and whether none
+/// started. `device` is the connection the Start answer came on.
 async fn launch(
     daemon: &Arc<Daemon>,
     uid: &str,
@@ -422,9 +532,11 @@ async fn launch(
     branch: &str,
     oid: &str,
     sessions: &[StartRow],
+    device: Option<UnboundedSender<ServerMessage>>,
 ) -> (String, bool) {
-    // Held until it is told they started, so no started session's report comes before that.
-    let _starting = daemon.start_gate.lock().await;
+    // Held until it is told they started, so no started session's report comes before that. A sandbox's sign-in
+    // never holds it: it is let go before the device is waited for.
+    let starting = daemon.start_gate.lock().await;
     let git_bin = daemon.config.git_bin.as_deref();
     let Ok(Some(row)) = daemon.db.get_session(uid.to_string()).await else {
         return ("This session is gone; nothing was started.".into(), true);
@@ -434,6 +546,8 @@ async fn launch(
     let environment = crate::start_session::phone_environment();
     let mut started = Vec::new();
     let mut lines = Vec::new();
+    // The sandbox children begun, each with the line of its row, whose words wait for the device.
+    let mut children = Vec::new();
     for (index, session) in sessions.iter().enumerate() {
         let made = crate::start_session::add_started_worktree(
             &environment,
@@ -453,6 +567,16 @@ async fn launch(
         };
         if let Some(top) = crate::git::toplevel(&row.cwd, git_bin, GIT_TIMEOUT).await {
             copy_included(git_bin, &top.to_string_lossy(), &worktree).await;
+        }
+        if let Some(place) = session.place.as_deref() {
+            match begin_child(daemon, uid, request_id, index, session, place, &worktree).await {
+                Ok(child) => {
+                    children.push((lines.len(), child));
+                    lines.push(String::new());
+                }
+                Err(why) => lines.push(format!("“{}” did not start: {why}", session.title)),
+            }
+            continue;
         }
         let result = crate::start_session::start_started(
             daemon,
@@ -507,6 +631,28 @@ async fn launch(
             )),
         }
     }
+    drop(starting);
+    if !children.is_empty() {
+        let answers = sandboxes_made(daemon, request_id, device, &children).await;
+        for ((line, child), answer) in children.into_iter().zip(answers) {
+            let session = &sessions[child.index as usize];
+            lines[line] = match answer {
+                Ok(()) => {
+                    started.push(child.session_uid.clone());
+                    format!(
+                        "“{}” started as session {}, on branch {} in {}, in a {} sandbox. The person signs it in \
+                         first; it comes home when it finishes, and its report reaches you then.",
+                        session.title, child.session_uid, session.branch, child.cwd, child.place
+                    )
+                }
+                Err(why) => {
+                    // The child never began: its row goes, and the call says why.
+                    let _ = crate::moves::cancel(daemon, &child.move_id).await;
+                    format!("“{}” did not start: {why}", session.title)
+                }
+            };
+        }
+    }
     if !started.is_empty() {
         notice(
             daemon,
@@ -524,6 +670,205 @@ async fn launch(
         ),
         started.is_empty(),
     )
+}
+
+/// The move that begins the child of the row `index` in a sandbox of `place`: claimed at home, with the child's
+/// session recorded and kept as started by `parent`, before the device is asked for its sandbox.
+async fn begin_child(
+    daemon: &Arc<Daemon>,
+    parent: &str,
+    request_id: &str,
+    index: usize,
+    session: &StartRow,
+    place: &str,
+    worktree: &str,
+) -> Result<StartedChild, String> {
+    let provider =
+        provider_name(place).ok_or("its place is not one CodeConnect makes sandboxes on")?;
+    let move_id = format!("{request_id}-{index}");
+    let start = protocol::ws::SandboxStart {
+        cwd: worktree.to_string(),
+        agent: session.agent.clone(),
+    };
+    let claimed = crate::moves::claim(
+        daemon,
+        &move_id,
+        MoveDirection::Out,
+        None,
+        Some(&start),
+        provider,
+    )
+    .await;
+    let ServerMessage::MoveState {
+        stage: MoveStage::Claimed,
+        session_uid: Some(session_uid),
+        ..
+    } = claimed
+    else {
+        return Err(match claimed {
+            ServerMessage::MoveState {
+                reason: Some(reason),
+                ..
+            } => reason,
+            _ => "its move was not claimed".into(),
+        });
+    };
+    let kept = daemon
+        .db
+        .keep_started_session(
+            session_uid.clone(),
+            parent.to_string(),
+            session.branch.clone(),
+            session.title.clone(),
+        )
+        .await;
+    if let Err(err) = kept {
+        let _ = crate::moves::cancel(daemon, &move_id).await;
+        return Err(format!(
+            "it could not be kept as started by this session ({err:#})"
+        ));
+    }
+    Ok(StartedChild {
+        index: index as u32,
+        move_id,
+        session_uid,
+        cwd: worktree.to_string(),
+        agent: session.agent.clone(),
+        place: provider.to_string(),
+        size: session.size.clone(),
+    })
+}
+
+/// What each of `children`'s sandboxes came to, in order: made, or the words of why not. The device that answered the
+/// ask is handed them and answers row by row; one that is gone before it has answered every row leaves the rows
+/// unanswered not made.
+async fn sandboxes_made(
+    daemon: &Daemon,
+    request_id: &str,
+    device: Option<UnboundedSender<ServerMessage>>,
+    children: &[(usize, StartedChild)],
+) -> Vec<Result<(), String>> {
+    let none = |why: &str| vec![Err(why.to_string()); children.len()];
+    let Some(device) = device else {
+        return none("no device was there to make its sandbox");
+    };
+    let waiting: Vec<_> = children
+        .iter()
+        .map(|(_, child)| daemon.start_devices.expect(request_id, child.index))
+        .collect();
+    let handed = ServerMessage::StartedChildren {
+        request_id: request_id.to_string(),
+        children: children.iter().map(|(_, child)| child.clone()).collect(),
+    };
+    if device.send(handed).is_err() {
+        daemon.start_devices.forget(request_id);
+        return none(OFFLINE);
+    }
+    let gone = device.closed();
+    tokio::pin!(gone);
+    let mut offline = false;
+    let mut made = Vec::new();
+    for mut answer in waiting {
+        let told = if offline {
+            answer.try_recv().ok()
+        } else {
+            tokio::select! {
+                biased;
+                told = &mut answer => told.ok(),
+                () = &mut gone => {
+                    offline = true;
+                    answer.try_recv().ok()
+                }
+            }
+        };
+        made.push(match told {
+            Some(None) => Ok(()),
+            Some(Some(why)) => Err(why),
+            None => Err(OFFLINE.to_string()),
+        });
+    }
+    daemon.start_devices.forget(request_id);
+    made
+}
+
+/// A device saw the turn of the started session `reference` finish in its sandbox: it is coming home. One
+/// `coming_home` notice goes on the session that started it, once, and stays its row's state until the report
+/// follows; the first device online moves the session home. `Err` is why this is not one.
+pub(crate) async fn coming_home(daemon: &Arc<Daemon>, reference: &str) -> Result<(), String> {
+    let row = match daemon.resolve_optional(reference).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return Err("There is no such session on this computer.".into()),
+        Err(err) => {
+            return Err(format!(
+                "This computer could not read its sessions: {err:#}"
+            ))
+        }
+    };
+    let uid = row.session_uid;
+    let started = match daemon.db.started_session(uid.clone()).await {
+        Ok(Some(started)) => started,
+        Ok(None) => return Err("No session started this one.".into()),
+        Err(err) => {
+            return Err(format!(
+                "This computer could not read its sessions: {err:#}"
+            ))
+        }
+    };
+    if !matches!(daemon.store.place(&uid), Ok(Some(place)) if !place.here) {
+        return Err("This session is not in a sandbox.".into());
+    }
+    match daemon.db.keep_coming_home(uid.clone()).await {
+        Ok(true) => {
+            notice(
+                daemon,
+                &started.main_uid,
+                protocol::event::notice::COMING_HOME,
+                json!({"from_uid": uid, "at": protocol::time::now_rfc3339()}),
+            )
+            .await
+        }
+        Ok(false) => {}
+        Err(err) => return Err(format!("{err:#}")),
+    }
+    Ok(())
+}
+
+/// The started run `uid` came home from its sandbox: its report is filed now, from the log that came with it, as a turn
+/// of it at home would, once (a report filed already stands). The sandbox's own daemon files none: it has no session
+/// that started this one.
+pub(crate) async fn landed(daemon: &Arc<Daemon>, uid: &str) {
+    let Ok(newest) = daemon.db.max_seq(uid.to_string()).await else {
+        return;
+    };
+    let end = daemon
+        .store
+        .events_before(uid, newest + 1, 50)
+        .unwrap_or_default()
+        .into_iter()
+        .rev()
+        .find(|event| event.kind == EventKind::TurnComplete);
+    if let Some(end) = end {
+        report_later(daemon, uid, ending_of(&end.payload), end.seq);
+    }
+}
+
+/// How the turn whose end filed `payload` ended, as each agent says it: Codex's `status`, Claude's `terminal_reason`
+/// of a turn the person stopped and its `failed`.
+pub(crate) fn ending_of(payload: &serde_json::Value) -> Ending {
+    let stopped = payload["status"] == "interrupted"
+        || payload["terminal_reason"]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with("aborted"));
+    let failed = payload["status"] == "failed"
+        || !payload["failed"].is_null()
+        || payload["is_error"] == true;
+    if stopped {
+        Ending::Stopped
+    } else if failed {
+        Ending::Failed
+    } else {
+        Ending::Finished
+    }
 }
 
 /// The folder answer the asking run in `cwd` goes on: its folder's, else its repository's main checkout's (a run in a

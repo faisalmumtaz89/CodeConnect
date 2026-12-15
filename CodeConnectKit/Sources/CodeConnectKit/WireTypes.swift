@@ -3111,6 +3111,11 @@ public enum ClientMessage: Sendable {
     case getMove(moveID: String)
     /// Give up a move before the session changes place (minor 94), answered `moveState`.
     case cancelMove(moveID: String)
+    /// What became of one child's sandbox, from the device that answered a `sessions_start` card (minor 100): no
+    /// `reason`, the sandbox is made; a `reason`, the provider's words for why it was not.
+    case childSandbox(requestID: String, index: Int, reason: String?)
+    /// A started session's turn finished in its sandbox (minor 100): home notes it is coming home.
+    case childFinished(session: String)
     case ping
 }
 
@@ -3235,6 +3240,36 @@ public struct MoveState: Decodable, Equatable, Sendable {
     }
 }
 
+/// One child a `sessions_start` card starts in a sandbox (minor 100): the move home claimed for it, its session and
+/// worktree at home, and the provider's name and size terms the row gave.
+public struct StartedChild: Decodable, Equatable, Sendable {
+    public let index: Int
+    public let moveID: String
+    public let sessionUID: String
+    public let cwd: String
+    public let agent: String
+    public let place: String
+    public let size: JSONValue?
+
+    public init(index: Int, moveID: String, sessionUID: String, cwd: String, agent: String, place: String,
+                size: JSONValue? = nil) {
+        self.index = index
+        self.moveID = moveID
+        self.sessionUID = sessionUID
+        self.cwd = cwd
+        self.agent = agent
+        self.place = place
+        self.size = size
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case index
+        case moveID = "move_id"
+        case sessionUID = "session_uid"
+        case cwd, agent, place, size
+    }
+}
+
 extension ClientMessage: Encodable {
     private enum CodingKeys: String, CodingKey {
         case enabled, position, spread, label
@@ -3303,7 +3338,7 @@ extension ClientMessage: Encodable {
         case expectedEpoch = "expected_epoch"
         case brief
         case moveID = "move_id"
-        case direction, start, place, address, headers, secret, timer, interrupt
+        case direction, start, place, address, headers, secret, timer, interrupt, index, reason
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -3663,6 +3698,14 @@ extension ClientMessage: Encodable {
             try c.encode(address.absoluteString, forKey: .address)
             try c.encode(headers, forKey: .headers)
             try c.encode(secret, forKey: .secret)
+        case .childSandbox(let requestID, let index, let reason):
+            try c.encode("child_sandbox", forKey: .type)
+            try c.encode(requestID, forKey: .requestID)
+            try c.encode(index, forKey: .index)
+            try c.encodeIfPresent(reason, forKey: .reason)
+        case .childFinished(let session):
+            try c.encode("child_finished", forKey: .type)
+            try c.encode(session, forKey: .sessionID)
         case .getMove(let moveID):
             try c.encode("get_move", forKey: .type)
             try c.encode(moveID, forKey: .moveID)
@@ -3980,6 +4023,9 @@ public enum ServerMessage: Sendable {
     case handoffResult(sessionID: String, requestID: String, result: HandoffResult)
     /// Where a move stands (minor 94), the answer to every move message and told at each stage of a running one.
     case moveState(MoveState)
+    /// The sandboxes the device that answered a `sessions_start` card is to make (minor 100), one per row that names a
+    /// place, each child's move claimed at home already.
+    case startedChildren(requestID: String, children: [StartedChild])
     /// Where a sandbox's sign-in stands (minor 96), pushed to every device as it changes.
     case sandboxSignIn(SandboxSignInState)
     case error(code: String, message: String)
@@ -4046,6 +4092,7 @@ extension ServerMessage: Decodable {
         case hunks
         case hunksComplete = "hunks_complete"
         case gh, login
+        case children
     }
 
     public init(from decoder: Decoder) throws {
@@ -4248,6 +4295,10 @@ extension ServerMessage: Decodable {
                 result: try c.decode(RewindResult.self, forKey: .result))
         case "move_state":
             self = .moveState(try MoveState(from: decoder))
+        case "started_children":
+            self = .startedChildren(
+                requestID: try c.decode(String.self, forKey: .requestID),
+                children: try c.decode([StartedChild].self, forKey: .children))
         case "sandbox_sign_in":
             self = .sandboxSignIn(try SandboxSignInState(from: decoder))
         case "handoff_result":

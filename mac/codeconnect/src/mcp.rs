@@ -202,7 +202,9 @@ fn tools(starts: bool) -> Value {
             "description": "Start new sessions for separate parts of your work, each on its own branch from your \
                 current work, while you go on. Each gets its title and its brief, the first message it is sent; \
                 the person approves first, and may edit them. The answer says which started and where, or why \
-                none did. A started session reports to you as a message when its turn ends.",
+                none did. A started session reports to you as a message when its turn ends. A row with a place runs \
+                in a sandbox of that provider instead of on your computer: it is signed in first, and comes home \
+                when it finishes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -213,6 +215,19 @@ fn tools(starts: bool) -> Value {
                             "properties": {
                                 "title": {"type": "string", "description": "A short name for the session."},
                                 "brief": {"type": "string", "description": "Its first message: the whole task."},
+                                "place": {
+                                    "type": "string",
+                                    "enum": ["e2b", "daytona", "vercel"],
+                                    "description": "Where it runs: a sandbox of that provider, made for it; leave it out to run on \
+                                        your own computer. It signs in there first, and comes home when it finishes.",
+                                },
+                                "size": {
+                                    "type": "object",
+                                    "description": "The sandbox's size in its provider's own terms, as its page states them; leave it \
+                                        out for the default. e2b: cpuCount, memoryMB (https://docs.e2b.dev/billing). daytona: cpu, \
+                                        memory in GB, disk in GB (https://www.daytona.io/docs/en/sandboxes/). vercel: vcpus \
+                                        (https://vercel.com/docs/sandbox/pricing).",
+                                },
                             },
                             "required": ["title", "brief"],
                         },
@@ -1076,6 +1091,48 @@ mod tests {
         );
     }
 
+    /// **A row names its place and size in the provider's own terms, and the call carries both through untouched**
+    /// (PB-13): the tool lists the three providers and the size object with each provider's own terms and its page; a
+    /// row without them is the frame it always was.
+    #[test]
+    fn a_row_names_its_place_and_size_and_the_call_carries_them_through() {
+        let tool = tools(true)[3].clone();
+        let row = &tool["inputSchema"]["properties"]["sessions"]["items"]["properties"];
+        assert_eq!(row["place"]["enum"], json!(["e2b", "daytona", "vercel"]));
+        let size = row["size"]["description"].as_str().unwrap();
+        for own in [
+            "cpuCount",
+            "memoryMB",
+            "https://docs.e2b.dev/billing",
+            "cpu,",
+            "https://www.daytona.io/docs/en/sandboxes/",
+            "vcpus",
+            "https://vercel.com/docs/sandbox/pricing",
+        ] {
+            assert!(size.contains(own), "{own} is missing from: {size}");
+        }
+        let call = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"sessions_start","arguments":{"sessions":[{"title":"Devices pane","brief":"Build it.","place":"vercel","size":{"vcpus":4}}]}}}"#;
+        let asked = RefCell::new(Vec::new());
+        answer(call, "u", true, true, |frame: &ClientFrame| {
+            asked
+                .borrow_mut()
+                .push(serde_json::to_value(frame).unwrap());
+            Ok(DaemonFrame::SessionsStarted {
+                text: "ok".into(),
+                refused: false,
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            asked.into_inner(),
+            [json!({
+                "type": "start_sessions",
+                "from_uid": "u",
+                "sessions": [{"title": "Devices pane", "brief": "Build it.", "place": "vercel", "size": {"vcpus": 4}}],
+            })]
+        );
+    }
+
     /// **A session start waits on the person past the daemon's round-trip bound** (Release 3, 49): a daemon that
     /// answers after DAEMON_TIMEOUT still answers `sessions_start`, while any other request gives up.
     #[cfg(unix)]
@@ -1110,6 +1167,7 @@ mod tests {
                 sessions: vec![protocol::ipc::SessionToStart {
                     title: "Devices pane".into(),
                     brief: "Build it.".into(),
+                    ..Default::default()
                 }],
             };
             ask_daemon(&start_path, &frame, &mut None).map(|reply| (reply, start_path))

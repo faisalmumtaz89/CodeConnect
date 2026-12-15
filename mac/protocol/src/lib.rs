@@ -1166,7 +1166,13 @@ pub const PROTOCOL_MISMATCH: &str =
 ///   * `98` — A start or move out carries relay registrations in the session package. Imported history is silent.
 ///   * `99` — Home reads GitHub and handles Create PR, Push and Merge for a sandbox session
 ///     ([`ws::ClientMessage::SandboxGithub`]). Push names the open PR and its expected head.
-pub const PROTOCOL_MINOR: u32 = 99;
+///   * `100` — An agent starts sessions in sandboxes. A `sessions_start` row names a place and its provider's own size
+///     terms ([`ipc::SessionToStart`], [`ws::StartRow`]). Home makes each child's branch and worktree and records it,
+///     and the device that answered the card makes the sandboxes ([`ws::ServerMessage::StartedChildren`],
+///     [`ws::ClientMessage::ChildSandbox`]); the call returns when it has answered every row. A device that sees a
+///     child's turn finish says so ([`ws::ClientMessage::ChildFinished`]), and the session comes home to be reported
+///     at home.
+pub const PROTOCOL_MINOR: u32 = 100;
 
 /// The effort that stands for an agent's own default (minor 87): no level of a run's menu, but the way back to that
 /// default for a running Claude Code or Codex run ([`ws::ClientMessage::SetModel`] `effort`).

@@ -2708,6 +2708,9 @@ public final class AppModel {
         case .moveState:
             // A move's own request awaits its state by the move's id (`DaemonConnection.move`).
             break
+        case .startedChildren:
+            // Kept by the connection for the device that answered the card, which makes the sandboxes.
+            break
         case .accounts(nil, let book):
             // Pushed when the list changes on the computer (from any device, or a sign-in's end): the latest is kept.
             accountBook = book

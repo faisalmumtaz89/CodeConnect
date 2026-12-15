@@ -171,6 +171,9 @@ pub mod notice {
     /// This run was started by another (`{main_uid, approved_at}`, minor 73): its first user message is that session's
     /// brief, as the person approved it.
     pub const STARTED_BY: &str = "started_by";
+    /// A run this one started in a sandbox finished its turn and is coming home (`{from_uid, at}`, minor 100): its
+    /// report follows once it has landed.
+    pub const COMING_HOME: &str = "coming_home";
     /// A run this one started reported (`{from_uid, outcome, at, commits, branch, uncommitted, mailed, text}`, minor 73):
     /// how its turn or it ended, its commits on its branch, whether it left changes uncommitted, and `mailed`, false only
     /// for an End with no last message not yet sent, which mails nothing and wakes nothing (true when absent; the mail

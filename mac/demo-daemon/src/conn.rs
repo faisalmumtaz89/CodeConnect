@@ -225,6 +225,17 @@ where
     match message {
         // A second hello is harmless; treat it as a no-op rather than an error.
         ClientMessage::Hello { .. } => {}
+        // Its runs are scripted on this computer: none starts in a sandbox.
+        ClientMessage::ChildSandbox { .. } | ClientMessage::ChildFinished { .. } => {
+            send(
+                sink,
+                &ServerMessage::Error {
+                    code: "unsupported".into(),
+                    message: "this demonstration daemon does not start sessions in sandboxes".into(),
+                },
+            )
+            .await?
+        }
         // Its runs are scripted on this computer: none moves to a sandbox.
         ClientMessage::ClaimMove { move_id, .. }
         | ClientMessage::LoseMove { move_id, .. }

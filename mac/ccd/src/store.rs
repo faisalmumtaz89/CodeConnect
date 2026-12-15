@@ -2284,6 +2284,14 @@ impl Store {
         Ok(())
     }
 
+    /// The started run `session_uid` is coming home from its sandbox: whether it was not noted so before.
+    pub fn keep_coming_home(&self, session_uid: &str) -> Result<bool> {
+        Ok(self.write().execute(
+            "UPDATE started_sessions SET coming_home = 1 WHERE session_uid = ?1 AND coming_home = 0",
+            params![session_uid],
+        )? == 1)
+    }
+
     /// The runs the session `main_uid` started ([`Store::keep_started_session`]), oldest first.
     pub fn started_from(&self, main_uid: &str) -> Result<Vec<String>> {
         let conn = self.read();
@@ -8282,7 +8290,7 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
         -- with the run.
         -- `finished`: a turn of it has finished, after which only a turn that read its main session's message
         -- reports; `owed`: its turn read such a message; `reported`: the seq of its last message reported, which its
-        -- End does not send again.
+        -- End does not send again; `coming_home` (an added column): a device saw its turn finish in its sandbox.
         CREATE TABLE IF NOT EXISTS started_sessions(
             session_uid TEXT PRIMARY KEY,
             main_uid    TEXT NOT NULL,
@@ -8661,6 +8669,11 @@ const RECORD_PROJECTS_NEWEST: &str = "ON CONFLICT(path) DO UPDATE SET
 /// cannot open its own database.
 const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
     ("session_place", "last_usage", "TEXT"),
+    (
+        "started_sessions",
+        "coming_home",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
     ("accounts", "slot_id", "TEXT"),
     ("account_cleanup", "process", "TEXT"),
     ("accounts", "provider_id", "TEXT"),

@@ -115,6 +115,32 @@ pub(crate) async fn handle(
     message: &ClientMessage,
     replies: &UnboundedSender<ServerMessage>,
 ) -> Option<ServerMessage> {
+    // A session started in a sandbox ([`crate::starts`]) is answered in words only when it is refused.
+    match message {
+        ClientMessage::ChildSandbox {
+            request_id,
+            index,
+            reason,
+        } => {
+            return (!daemon
+                .start_devices
+                .answer(request_id, *index, reason.clone()))
+            .then(|| ServerMessage::Error {
+                code: "not_waiting".into(),
+                message: "No sandbox is waited for under that row.".into(),
+            });
+        }
+        ClientMessage::ChildFinished { session_id } => {
+            return crate::starts::coming_home(daemon, session_id)
+                .await
+                .err()
+                .map(|message| ServerMessage::Error {
+                    code: "not_coming_home".into(),
+                    message,
+                });
+        }
+        _ => {}
+    }
     Some(match message {
         ClientMessage::ClaimMove {
             move_id,
@@ -182,7 +208,7 @@ pub(crate) async fn handle(
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// Claim a move at the session's home ([`ClientMessage::ClaimMove`]).
-async fn claim(
+pub(crate) async fn claim(
     daemon: &Arc<Daemon>,
     move_id: &str,
     direction: MoveDirection,
@@ -241,6 +267,11 @@ async fn claim(
             &format!("Not with {} yet.", row.agent.display_name()),
         );
     }
+    if direction == MoveDirection::Out && start.is_none() {
+        if let Some(why) = stays_home(daemon, &row.session_uid).await {
+            return refused(move_id, &why);
+        }
+    }
     let uid = row.session_uid.clone();
     let claimed = daemon
         .db
@@ -262,6 +293,31 @@ async fn claim(
         *cwd = Some(row.cwd.clone());
     }
     message
+}
+
+/// Why the session `uid` does not move out to a sandbox: another session started it, or it started sessions that are
+/// still open (live, or in a sandbox or on the way to one).
+async fn stays_home(daemon: &Arc<Daemon>, uid: &str) -> Option<String> {
+    if matches!(
+        daemon.db.started_session(uid.to_string()).await,
+        Ok(Some(_))
+    ) {
+        return Some("A session another session started stays where it started.".into());
+    }
+    let children = daemon.db.started_from(uid.to_string()).await.ok()?;
+    for child in children {
+        let open = match daemon.db.get_session(child.clone()).await {
+            Ok(Some(row)) => !matches!(row.lifecycle, Lifecycle::Exited | Lifecycle::Failed),
+            _ => false,
+        } || matches!(daemon.store.place(&child), Ok(Some(place)) if !place.here || place.move_id.is_some());
+        if open {
+            return Some(
+                "This session has sessions it started that are still open, so it stays here."
+                    .into(),
+            );
+        }
+    }
+    None
 }
 
 /// Record the session `start` names, which begins in a sandbox under `move_id`: its row, ended and never run, and the
@@ -766,6 +822,7 @@ where
         .run(move |store| store.end_move_with_usage(&u, &m, "home", usage.as_ref()))
         .await?;
     crate::log_info!("{uid}: its move {move_id}: the sandbox gave it up");
+    crate::starts::landed(daemon, uid).await;
     Ok(MoveStage::Home)
 }
 
@@ -1183,7 +1240,7 @@ async fn get(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage {
 
 /// Give up the move `move_id` ([`ClientMessage::CancelMove`]): at home before its write, the session where it was; in a
 /// sandbox, what it staged, or its freeze.
-async fn cancel(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage {
+pub(crate) async fn cancel(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage {
     if let Some(sandbox) = daemon.sandbox.get() {
         // A freeze waiting for its turn sees this and does not freeze; one already made is undone here.
         daemon.moves.staging.lock().await.remove(move_id);
