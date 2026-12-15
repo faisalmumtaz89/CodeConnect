@@ -57,6 +57,10 @@ public enum SandboxSignOut {
         if text.contains("\"loggedIn\": true") || text.contains("Logged in") {
             return .unconfirmed("An agent still reports it is signed in.")
         }
+        // Both agents' own status must say so: no word, or a word of failure, is no confirmation.
+        guard text.contains("\"loggedIn\": false"), text.contains("Not logged in") else {
+            return .unconfirmed("Could not confirm that both agents are signed out.")
+        }
         return .confirmed("Signed out.")
     }
 
