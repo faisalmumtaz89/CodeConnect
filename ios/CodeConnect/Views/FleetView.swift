@@ -435,8 +435,8 @@ struct FleetView: View {
             #if DEBUG
                 // `-CC_MOVE_ASK out|home|stash` or `-CC_END_ASK plain|stash|lost`: the Move or End card of the list's first
                 // session (`Machines.moveAsk`, `Machines.endAsk` give a fixture's words), once the fleet has one.
-                .onChange(of: machines.fleet.first?.id, initial: true) { _, key in
-                    guard key != nil, moving == nil, endingInSandbox == nil, let row = machines.fleet.first else { return }
+                .onChange(of: screen.rows.first?.id, initial: true) { _, key in
+                    guard key != nil, moving == nil, endingInSandbox == nil, let row = screen.rows.first else { return }
                     if UserDefaults.standard.string(forKey: "CC_MOVE_ASK") != nil { moving = row }
                     if UserDefaults.standard.string(forKey: "CC_END_ASK") != nil { endingInSandbox = row }
                 }
