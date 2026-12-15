@@ -27,7 +27,7 @@ It works with Claude Code, Codex, Antigravity and other coding agents; [Support]
 - **Questions and messages.** Answer an agent's questions and send it messages from your Mac or your iPhone.
 - **Review and ship.** Read diffs (with word-level highlights on the iPhone) and comment on any hunk. On the Mac, commit, open a pull request and merge it from the Changes panel. When the Mac sees the branch change, it clears the previous patch and waits for a fresh diff before offering Commit again.
 - **Sessions that talk to each other.** A session can message any other session on your computers. Sending and reading a message each ask you as that session's permission mode asks, and a session acts on what it reads unless you run `codeconnect msg-act off`. [SECURITY.md](SECURITY.md) says who can send one.
-- **Direct and private.** Sessions go straight from your computers to your devices over Tailscale, and no CodeConnect server sees them. Notifications pass through Apple and, unless your daemon has its own push key, CodeConnect's push relay, which gets no session content.
+- **Direct and private.** Sessions go straight from your computers to your devices over Tailscale, and no CodeConnect server sees them. A sandbox session goes from the sandbox to your devices at its provider's address; the provider (E2B, Daytona or Vercel) carries and stores it, in your own account. Notifications pass through Apple and, unless your daemon has its own push key, CodeConnect's push relay, which gets no session content.
 
 ## Install
 
