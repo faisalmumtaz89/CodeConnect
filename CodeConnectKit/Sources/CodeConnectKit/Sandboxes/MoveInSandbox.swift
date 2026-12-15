@@ -23,7 +23,7 @@ extension Machines {
         let working = row.status == .running
         if row.summary.sandboxProvider != nil {
             let record = (try? SandboxRecords.load(row.id)) ?? nil
-            var stashes = 0
+            var stashes: Int?
             if let record { stashes = await self.stashes(in: record, folder: row.summary.cwd) }
             return SandboxMoveWords.moveHomeAsk(
                 title: row.title, home: home, agent: agent, working: working,
@@ -83,15 +83,15 @@ extension Machines {
     public func dismissFlow(session: String) { flows[session] = nil }
 
     /// How many stashes the sandbox `record` holds for the repository at `folder`: asked of a sandbox that is awake, never
-    /// of one that is paused, which it would wake; 0 when it cannot be asked.
+    /// of one that is paused, which it would wake; nil when it cannot be asked.
     @MainActor
-    func stashes(in record: SandboxRecord, folder: String) async -> Int {
+    func stashes(in record: SandboxRecord, folder: String) async -> Int? {
         guard let client = try? await Self.providerClient(record.provider), let rows = try? await client.list(),
             let row = rows.first(where: { $0.id == record.id }), !record.provider.paused(row.state),
             let box = try? await client.wake(record.id),
             let out = try? await client.command("git -C \(Shell.quoted(folder)) stash list | wc -l", in: box)
-        else { return 0 }
-        return Int(out.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        else { return nil }
+        return Int(out.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     // MARK: Sessions already in a sandbox

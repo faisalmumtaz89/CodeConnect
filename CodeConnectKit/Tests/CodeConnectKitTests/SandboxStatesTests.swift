@@ -67,6 +67,10 @@ final class SandboxStatesTests: XCTestCase {
         XCTAssertEqual(lost.items.count, 5)
         XCTAssertEqual(lost.items.last?.words, "Work only in the sandbox is lost")
         XCTAssertEqual(lost.note, "Files git ignores that were made there, like results/, and 2 stashes made there, are deleted with it.")
+        XCTAssertEqual(SandboxMoveWords.lost(1), "Files git ignores that were made there, like results/, and 1 stash made there, are deleted with it.")
+        XCTAssertEqual(
+            SandboxMoveWords.lost(nil), "Files git ignores that were made there, like results/, and any stashes made there, are deleted with it.",
+            "a count that could not be asked is not a count of none")
     }
 
     func testOnlyAGoneFolderOrAGoneSandboxSayTheWorkCannotComeHome() {

@@ -110,7 +110,7 @@ extension SandboxMoveWords {
     /// The End card of a session in a sandbox (C12): the shipped card with C11's rows, the sandbox's whole use and what it
     /// loses, and, once the work cannot come home, one more row that says so.
     public static func endAsk(
-        title: String, home: String, agent: StartAgent, ran: String?, stashes: Int, workLost: Bool
+        title: String, home: String, agent: StartAgent, ran: String?, stashes: Int?, workLost: Bool
     ) -> AskWords {
         AskWords(
             title: "End “\(title)”?",
@@ -221,7 +221,7 @@ extension Machines {
         return SandboxMoveWords.endAsk(
             title: row.title, home: home, agent: agent,
             ran: SandboxMoveWords.ranInAll(vcpuMS: SandboxBudget.current(for: record.provider).vcpuMS(of: record), cpus: record.size.cpus),
-            stashes: await stashes(in: record, folder: row.summary.cwd), workLost: gone)
+            stashes: gone ? 0 : await stashes(in: record, folder: row.summary.cwd), workLost: gone)
     }
 
     /// End `row`: its work comes home, the sandbox goes, and the session ends at home as any other (Q13: a working turn

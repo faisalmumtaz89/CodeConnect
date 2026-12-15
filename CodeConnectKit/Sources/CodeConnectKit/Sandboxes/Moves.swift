@@ -20,9 +20,10 @@ public enum SandboxMoveWords {
     }
 
     /// The Move card of a session in a sandbox (C11): what bringing it `home` does, what the sandbox used (`ran`, its
-    /// time and vCPU-hours) and, when one is left in it, the stashes that go with it (`stashes`).
+    /// time and vCPU-hours) and, when one is left in it, the stashes that go with it (`stashes`, nil when it could not be
+    /// asked).
     public static func moveHomeAsk(
-        title: String, home: String, agent: StartAgent, working: Bool, ran: String?, stashes: Int
+        title: String, home: String, agent: StartAgent, working: Bool, ran: String?, stashes: Int?
     ) -> AskWords {
         AskWords(
             title: "Move “\(title)” to \(home)?",
@@ -36,9 +37,14 @@ public enum SandboxMoveWords {
     }
 
     /// "Files git ignores that were made there, like results/, are deleted with it", with the stashes left in the sandbox
-    /// named when there are any. Also the end of the End card.
-    public static func lost(_ stashes: Int) -> String {
-        let stash = stashes == 0 ? "" : stashes == 1 ? ", and 1 stash made there" : ", and \(stashes) stashes made there"
+    /// named when there are any, or as "any stashes" when they could not be counted. Also the end of the End card.
+    public static func lost(_ stashes: Int?) -> String {
+        let stash = switch stashes {
+        case nil: ", and any stashes made there"
+        case 0?: ""
+        case 1?: ", and 1 stash made there"
+        case let count?: ", and \(count) stashes made there"
+        }
         return "Files git ignores that were made there, like results/\(stash), are deleted with it."
     }
 
