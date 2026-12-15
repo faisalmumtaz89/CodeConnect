@@ -46,6 +46,10 @@ public struct SandboxCleanup: Sendable {
     /// Every sandbox this provider holds that CodeConnect made, whatever state it is in: paused, failed, waiting to be
     /// deleted or never recorded. Remove <provider> is offered when this is empty.
     public func inventory() async throws -> [SandboxListing] {
+        try await Self.inventory(of: client)
+    }
+
+    static func inventory(of client: any SandboxClient) async throws -> [SandboxListing] {
         try await client.list().filter { $0.name.hasPrefix("cc-") }
     }
 

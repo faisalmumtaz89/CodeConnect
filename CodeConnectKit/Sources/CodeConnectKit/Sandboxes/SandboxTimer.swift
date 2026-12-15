@@ -19,8 +19,18 @@ public struct SandboxBudget: Sendable {
         return budget
     }
 
-    public static func setCap(_ cap: Double, for provider: SandboxProvider) throws {
-        try SyncedKeychain.set(JSONEncoder().encode(cap), for: "cap." + provider.rawValue)
+    /// The cap of a provider whose person left the Monthly cap empty: more vCPU-hours than a month holds.
+    public static let unlimited = 1_000_000_000.0
+
+    public var hasCap: Bool { cap < Self.unlimited }
+
+    /// Keeps `cap` for the provider; nil forgets it, which reads as the 500 a provider starts at.
+    public static func setCap(_ cap: Double?, for provider: SandboxProvider) throws {
+        if let cap {
+            try SyncedKeychain.set(JSONEncoder().encode(cap), for: "cap." + provider.rawValue)
+        } else {
+            try SyncedKeychain.remove("cap." + provider.rawValue)
+        }
     }
 
     private static func usage(_ provider: SandboxProvider, _ month: String) -> [String: UInt64] {

@@ -71,4 +71,28 @@ public enum SandboxRecords {
             try SyncedKeychain.remove(account)
         }
     }
+
+    /// The provider moves use, once the person has chosen one; nil for none.
+    public static func chosenProvider() -> SandboxProvider? {
+        guard case .value(let data) = SyncedKeychain.entry("provider.default") else { return nil }
+        return SandboxProvider(rawValue: String(decoding: data, as: UTF8.self))
+    }
+
+    public static func choose(_ provider: SandboxProvider?) throws {
+        if let provider {
+            try SyncedKeychain.set(Data(provider.rawValue.utf8), for: "provider.default")
+        } else {
+            try SyncedKeychain.remove("provider.default")
+        }
+    }
+
+    /// The project CodeConnect made in the team a Vercel token reaches, made once when the key is added.
+    public static func project(for provider: SandboxProvider) -> SandboxProject? {
+        guard case .value(let data) = SyncedKeychain.entry("project." + provider.rawValue) else { return nil }
+        return try? JSONDecoder().decode(SandboxProject.self, from: data)
+    }
+
+    static func setProject(_ project: SandboxProject, for provider: SandboxProvider) throws {
+        try SyncedKeychain.set(JSONEncoder().encode(project), for: "project." + provider.rawValue)
+    }
 }

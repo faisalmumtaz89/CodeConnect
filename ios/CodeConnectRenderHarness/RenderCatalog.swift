@@ -2158,8 +2158,52 @@ enum RenderCatalog {
                 try driver.require(
                     app.descendants(matching: .any).matching(NSPredicate(format: "label ENDSWITH 'Offline'")).firstMatch,
                     "the offline computer's state")
-            })
+            }),
+        RenderScenario(
+            name: "integrations-sandboxes",
+            purpose: "Integrations: the providers, Daytona and E2B added with E2B the Default, Vercel with Add Key",
+            arguments: sandboxArguments,
+            reach: { app, driver in try openSandboxes(app, driver) }),
+        RenderScenario(
+            name: "integrations-sandboxes-menu",
+            purpose: "Integrations: E2B's ⋯ menu, Change Cap dimmed on the iPhone",
+            arguments: sandboxArguments,
+            reach: { app, driver in
+                try openSandboxes(app, driver)
+                try driver.require(app.buttons["settings.sandboxes.e2b.more"], "E2B's ⋯").tap()
+                try driver.require(app.buttons["Replace Key"], "Replace Key in the menu")
+            }),
+        RenderScenario(
+            name: "integrations-sandboxes-add",
+            purpose: "Integrations: Add Key's sheet for Vercel, who pays and where to make the token",
+            arguments: sandboxArguments,
+            reach: { app, driver in
+                try openSandboxes(app, driver)
+                try driver.require(app.buttons["Add Key"], "Vercel's Add Key").tap()
+                try driver.require(app.secureTextFields["API key"], "the API key field")
+            }),
+        RenderScenario(
+            name: "integrations-sandboxes-refused",
+            purpose: "Integrations: Add Key's sheet after the provider refused the key, with its own words under the field",
+            arguments: sandboxArguments,
+            reach: { app, driver in
+                try openSandboxes(app, driver)
+                try driver.require(app.buttons["Add Key"], "Vercel's Add Key").tap()
+                let field = try driver.require(app.secureTextFields["API key"], "the API key field")
+                field.tap()
+                field.typeText("refused\n")
+                try driver.require(app.staticTexts["Invalid API key."], "the provider's words")
+            }),
     ]
+
+    private static let sandboxArguments = secondMachineArguments + ["-CC_FIXTURE_SANDBOXES", "YES"]
+
+    private static func openSandboxes(_ app: XCUIApplication, _ driver: RenderDriver) throws {
+        try driver.openSettings(app)
+        try driver.require(app.buttons["Integrations"], "the Integrations row").tap()
+        try driver.require(app.navigationBars["Integrations"], "the Integrations screen")
+        try driver.require(app.buttons["Add Key"], "the Sandboxes group")
+    }
 
     /// **The approved tool-call boards** (`design/tool-calls`, boards 1, 3, 4 and 5), drawn by the product's own call,
     /// group and window views from the Kit's `ToolCallBoards` (`ToolCallBoardScreen`), dark and light, as screenfuls from

@@ -928,6 +928,7 @@ struct PanelItem: View {
     let symbol: String
     var destructive = false
     var enabled = true
+    var opensPage = false
     let id: String
     let perform: () -> Void
 
@@ -942,6 +943,11 @@ struct PanelItem: View {
                 .frame(width: Theme.size(14))
                 .accessibilityHidden(true)
                 Text(title).font(Theme.ui(12.5)).foregroundStyle(destructive ? Theme.red : Theme.text).fadingLine()
+            } trailing: {
+                if opensPage {
+                    Image(systemName: "arrow.up.right").font(.system(size: Theme.size(9))).foregroundStyle(Theme.text3)
+                        .accessibilityHidden(true)
+                }
             }
         }
         // A checked item (its mark is the check) says so to VoiceOver as well.
@@ -1036,6 +1042,8 @@ struct MenuAnchor: NSViewRepresentable {
         /// Set apart from what comes before it by a divider.
         var apart = false
         var enabled = true
+        /// The item opens a page outside the app: marked at its trailing end.
+        var opensPage = false
         let perform: () -> Void
     }
 
@@ -1117,7 +1125,8 @@ private struct RowMenuHost: ViewModifier {
                                         }
                                         PanelItem(
                                             index: index, gap: index == 0 && shown.minimumWidth != nil ? 0 : MenuMetrics.rowGap,
-                                            title: item.title, symbol: item.symbol, destructive: item.destructive, enabled: item.enabled, id: item.id
+                                            title: item.title, symbol: item.symbol, destructive: item.destructive, enabled: item.enabled,
+                                            opensPage: item.opensPage, id: item.id
                                         ) {
                                             menu.close()
                                             item.perform()

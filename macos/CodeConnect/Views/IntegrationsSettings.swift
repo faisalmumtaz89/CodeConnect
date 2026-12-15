@@ -2,8 +2,10 @@ import CodeConnectKit
 import SwiftUI
 
 /// Settings › Integrations: the services sessions use beyond their agents. GitHub: one row per paired computer.
+/// Sandboxes: one row per provider.
 struct IntegrationsSettings: View {
     @Environment(Machines.self) private var machines
+    @State private var providers = SandboxProviders.app()
 
     var body: some View {
         let computers = machines.models.filter(\.showsFleet)
@@ -13,6 +15,7 @@ struct IntegrationsSettings: View {
             }
             ForEach(computers, id: \.machineID) { GitHubRow(computer: $0) }
         }
+        SandboxesGroup(providers: providers)
     }
 }
 

@@ -121,6 +121,10 @@
         /// `-CC_COMPUTER_ROW_MENU <machine id>`: that computer's ⋯ menu in Settings › Computers opens a moment after launch.
         static var openComputerMenu: String? { UserDefaults.standard.string(forKey: "CC_COMPUTER_ROW_MENU") }
 
+        /// `-CC_SANDBOX_ROW_MENU <id>`: Settings › Integrations opens the ⋯ menu whose control has that accessibility id
+        /// (`settings.sandboxes.<provider>.more`).
+        static var openSandboxMenu: String? { UserDefaults.standard.string(forKey: "CC_SANDBOX_ROW_MENU") }
+
         /// `-CC_ACCOUNT_ROW_MENU <id>`: Settings › Accounts opens the ⋯ menu whose control has that accessibility id
         /// (`settings.accounts.<agent>.<account>.more`).
         static var openAccountMenu: String? { UserDefaults.standard.string(forKey: "CC_ACCOUNT_ROW_MENU") }

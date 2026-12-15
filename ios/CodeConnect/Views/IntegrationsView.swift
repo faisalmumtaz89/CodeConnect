@@ -2,29 +2,34 @@ import CodeConnectKit
 import SwiftUI
 
 /// Settings › Integrations: the services sessions use beyond their agents. GitHub: one row per paired computer.
+/// Sandboxes: one row per provider.
 struct IntegrationsView: View {
     @Environment(Machines.self) private var machines
+    @State private var providers = SandboxProviders.app()
 
     private var computers: [AppModel] { machines.models.filter(\.listsAsComputer) }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: CC.rhythm.textSurface) {
-                CCSectionHeader(IntegrationsWords.github)
-                Text(IntegrationsWords.githubLine)
-                    .ccType(CC.type.footnote)
-                    .foregroundStyle(CC.text.tertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-                CCCard(padding: 0) {
-                    VStack(spacing: 0) {
-                        if computers.isEmpty {
-                            CCRow(FleetWords.noComputersYet, showsChevron: false, separator: false)
-                        }
-                        ForEach(Array(computers.enumerated()), id: \.element.machineID) { index, computer in
-                            GitHubRow(computer: computer, separator: index < computers.count - 1)
+            VStack(alignment: .leading, spacing: CC.rhythm.sections) {
+                VStack(alignment: .leading, spacing: CC.rhythm.textSurface) {
+                    CCSectionHeader(IntegrationsWords.github)
+                    Text(IntegrationsWords.githubLine)
+                        .ccType(CC.type.footnote)
+                        .foregroundStyle(CC.text.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    CCCard(padding: 0) {
+                        VStack(spacing: 0) {
+                            if computers.isEmpty {
+                                CCRow(FleetWords.noComputersYet, showsChevron: false, separator: false)
+                            }
+                            ForEach(Array(computers.enumerated()), id: \.element.machineID) { index, computer in
+                                GitHubRow(computer: computer, separator: index < computers.count - 1)
+                            }
                         }
                     }
                 }
+                SandboxesGroup(providers: providers)
             }
             .padding(.horizontal, CC.space.md)
             .padding(.vertical, CC.space.lg)
