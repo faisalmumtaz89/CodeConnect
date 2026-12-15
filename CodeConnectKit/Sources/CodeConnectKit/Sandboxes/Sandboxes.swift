@@ -28,10 +28,14 @@ public struct SandboxRelease: Sendable {
 
     var install: String { recipe(root: false) }
 
+    /// The Mac release a sandbox installs, the workspace version of `mac/Cargo.toml` (the iPhone app's own version runs on
+    /// another track). The release process raises it with the workspace version; a test fails when they differ.
+    static let version = "0.19.70"
+
     /// The release this app is: its version, the image published for it on GitHub's registry, and the installer and
     /// versions of `ops/sandbox` bundled with it (the Kit's resources). Empty files when a build bundles none.
-    public static func app(bundle: Bundle = .main) -> SandboxRelease {
-        let version = bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+    public static func app() -> SandboxRelease {
+        let version = SandboxRelease.version
         let own = Bundle.module
         func file(_ name: String) -> Data { (own.url(forResource: name, withExtension: nil)).flatMap { try? Data(contentsOf: $0) } ?? Data() }
         return SandboxRelease(

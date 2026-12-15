@@ -315,7 +315,9 @@ Each block starts from the repository root.
    latest: one commit to `main` that raises `mac/Cargo.toml`'s version (and
    its workspace entries in `mac/Cargo.lock`), `MARKETING_VERSION` in
    `macos/CodeConnect.xcodeproj/project.pbxproj` (two settings) and in
-   `ios/CodeConnect.xcodeproj/project.pbxproj` (eight), and sets
+   `ios/CodeConnect.xcodeproj/project.pbxproj` (eight), `SandboxRelease.version` in
+   `CodeConnectKit/Sources/CodeConnectKit/Sandboxes/Sandboxes.swift` (the release both apps
+   install in a sandbox; a Kit test fails when it differs from the workspace version), and sets
    `site/support.md`'s version line to the release just published. The
    changelog and `macos/release-notes.txt` stay as they are: they describe
    the published release until a merge writes the next one's (step 2).
