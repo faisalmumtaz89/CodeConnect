@@ -74,7 +74,7 @@ struct SandboxSignInView: View {
             Button {
                 if let url = URL(string: SandboxStartWords.codexSettingsURL) { openURL(url) }
             } label: {
-                (Text(SandboxStartWords.codexDeviceNote) + Text(" ↗")).font(Theme.ui(11.5)).foregroundColor(Ink.link)
+                Text(SandboxStartWords.codexDeviceNote + " ↗").font(Theme.ui(11.5)).foregroundColor(Ink.link)
             }
             .buttonStyle(.plain)
             .pointerStyle(.link)
