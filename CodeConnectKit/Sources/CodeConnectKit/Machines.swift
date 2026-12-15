@@ -50,8 +50,6 @@ public final class Machines {
     var sweptOn: [ObjectIdentifier: Int] = [:]
     /// The provider clients the orphan sweep reads, one for each provider whose key this device holds.
     @ObservationIgnored var sweepClients: () async -> [(SandboxProvider, any SandboxClient)] = Machines.keyedClients
-    /// Whether this device holds a record of the session's sandbox.
-    @ObservationIgnored var hasRecord: @Sendable (String) -> Bool = { (try? SandboxRecords.load($0)) != nil }
     /// The sessions whose End failed because their work cannot come home: the next End asks without home.
     var cannotComeHome: Set<String> = []
     /// A pairing with an address no machine has, until its daemon answers it.

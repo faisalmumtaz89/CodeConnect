@@ -4,17 +4,17 @@ import Foundation
 ///
 /// Sandboxes are made and deleted by devices, and the provider's own listing is the one inventory every device shares.
 /// A device that connects reads it and asks each session's home what became of it. A sandbox is deleted only once
-/// home says the session is at home with no move under way, or that a move out is claimed that no device is making;
-/// one whose session a sandbox still writes, or home does not name, is left alone. A device that cannot read the
-/// listing, or a provider that errors, deletes nothing: the next device to connect tries again.
+/// home says the session is at home with no claim of any kind; a claim, whoever made it, leaves the sandbox, because
+/// a sandbox being made for a start or a move out exists before the device making it has recorded it. One whose
+/// session a sandbox still writes, or home does not name, is left alone too. A device that cannot read the listing,
+/// or a provider that errors, deletes nothing: the next device to connect tries again. A claim left by a device that
+/// stopped for good before it finished stays, and so does its sandbox, until the person ends the session.
 public struct SandboxCleanup: Sendable {
     /// What a session's home says of it.
     public enum Standing: Equatable, Sendable {
-        /// Home writes it, no move is under way.
+        /// Home writes it, and no move is claimed or under way.
         case atHome
-        /// A move out is claimed and not over, under this id.
-        case claimed(moveID: String)
-        /// A sandbox writes it, or its move home is under way.
+        /// A sandbox writes it, or a move is claimed or under way.
         case away
         /// No computer that is connected lists it.
         case unknown
@@ -22,24 +22,17 @@ public struct SandboxCleanup: Sendable {
         /// A session a computer lists, by the place it reports.
         public init(_ place: SessionPlace?) {
             guard let place else { self = .atHome; return }
-            switch (place.here, place.moving, place.moveID) {
-            case (true, nil, _): self = .atHome
-            case (true, .out, let id?): self = .claimed(moveID: id)
-            default: self = .away
-            }
+            self = place.here && place.moving == nil ? .atHome : .away
         }
     }
 
     let client: any SandboxClient
     let move: SandboxMove
     let standing: @Sendable (String) async -> Standing
-    let hasRecord: @Sendable (String) -> Bool
 
-    public init(move: SandboxMove, hasRecord: @escaping @Sendable (String) -> Bool = { (try? SandboxRecords.load($0)) != nil },
-                standing: @escaping @Sendable (String) async -> Standing) {
+    public init(move: SandboxMove, standing: @escaping @Sendable (String) async -> Standing) {
         self.client = move.client
         self.move = move
-        self.hasRecord = hasRecord
         self.standing = standing
     }
 
@@ -53,23 +46,13 @@ public struct SandboxCleanup: Sendable {
         try await client.list().filter { $0.name.hasPrefix("cc-") }
     }
 
-    /// Delete what no session needs, and say what was. `making` holds the sessions this device is making a sandbox for.
+    /// Delete what no session needs, and say what was.
     @discardableResult
-    public func sweep(making: Set<String> = []) async throws -> [SandboxListing] {
+    public func sweep() async throws -> [SandboxListing] {
         var deleted: [SandboxListing] = []
         for row in try await inventory() {
             let uid = String(row.name.dropFirst(3))
-            switch await standing(uid) {
-            case .atHome:
-                break
-            case .claimed(let moveID):
-                // A claim whose sandbox no device is making: one this device is not making, and no record names. It is
-                // given up before anything is deleted; one home says it could not give up (the move went on) is left.
-                guard !making.contains(uid), !hasRecord(uid) else { continue }
-                guard let said = try? await move.home(.cancelMove(moveID: moveID)), said.stage == .cancelled else { continue }
-            case .away, .unknown:
-                continue
-            }
+            guard await standing(uid) == .atHome else { continue }
             move.signedOut(await SandboxSignOut.run(client: client, id: row.id, box: nil))
             do {
                 try await client.delete(row.id)

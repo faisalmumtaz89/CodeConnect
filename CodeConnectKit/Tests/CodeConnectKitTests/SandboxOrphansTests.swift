@@ -10,9 +10,8 @@ final class SandboxOrphansTests: XCTestCase {
     private let studio = DaemonEndpoint(
         host: "studio.tail1234.ts.net", port: 8787, credential: .token("studio-token"), useTLS: false)
 
-    /// The app over one paired computer, with a stand-in provider that holds the session's sandbox and a device that
-    /// holds records for `recorded`.
-    private func rig(recorded: Set<String> = []) -> (Machines, AppModel, SandboxEndTests.Log) {
+    /// The app over one paired computer, with a stand-in provider that holds the session's sandbox.
+    private func rig() -> (Machines, AppModel, SandboxEndTests.Log) {
         let pairing = PairingStore(ephemeral: true)
         pairing.save(studio)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("orphans-\(UUID().uuidString)")
@@ -23,7 +22,6 @@ final class SandboxOrphansTests: XCTestCase {
         let log = SandboxEndTests.Log()
         let provider = SandboxEndTests.Provider(log: log, rows: [SandboxListing(id: "sbx-1", name: "cc-\(uid)", state: "paused")])
         machines.sweepClients = { [(.e2b, provider)] }
-        machines.hasRecord = { recorded.contains($0) }
         let home = machines.models[0]
         addTeardownBlock { home.leave() }
         home.connection.simulateConnectedForTesting()
@@ -79,28 +77,19 @@ final class SandboxOrphansTests: XCTestCase {
         XCTAssertEqual(deletes(log), [], "a sandbox writes the session")
     }
 
-    /// **A claim a record names is a move this device is making**: it is neither given up nor deleted; the same claim
-    /// with no record anywhere is given up, then deleted.
-    func testAClaimWithARecordIsLeftAndOneWithoutIsGivenUp() async throws {
+    /// **A claim is another device's move or start under way, and the sweep leaves it whoever made it**: it neither
+    /// gives the claim up nor deletes the sandbox. Must-fail: a sweep that gives up a claim no record here names
+    /// cancels a move another device is making.
+    func testASweepLeavesAClaimWhoeverMadeIt() async throws {
         let claim = #"{"at":"home","here":true,"moving":"out","move_id":"m"}"#
-        let (kept, keptHome, keptLog) = rig(recorded: [uid])
-        withExtendedLifetime(kept) {}
-        keptHome.connection.sendStub = { message in
-            if case .cancelMove = message { XCTFail("a claim with a record was given up") }
-        }
-        try list(claim, on: keptHome)
-        await settle()
-        XCTAssertEqual(deletes(keptLog), [])
-
         let (machines, home, log) = rig()
         withExtendedLifetime(machines) {}
-        home.connection.sendStub = { [weak home] message in
-            guard case .cancelMove(let moveID) = message else { return }
-            Task { @MainActor in home?.connection.injectForTesting(.moveState(MoveState(moveID: moveID, stage: .cancelled))) }
+        home.connection.sendStub = { message in
+            if case .cancelMove = message { XCTFail("the sweep gave up a claim") }
         }
         try list(claim, on: home)
-        await until { !deletes(log).isEmpty }
-        XCTAssertEqual(deletes(log), ["delete sbx-1"])
+        await settle()
+        XCTAssertEqual(deletes(log), [])
     }
 
     /// **The sweep runs once on a link**: the lists that follow on it delete nothing more.

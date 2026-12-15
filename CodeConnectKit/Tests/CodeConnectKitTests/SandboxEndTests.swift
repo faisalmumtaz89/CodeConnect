@@ -199,34 +199,24 @@ final class SandboxEndTests: XCTestCase {
 
     // MARK: Cleanup
 
-    func cleanup(_ log: Log, _ provider: Provider, _ standings: [String: SandboxCleanup.Standing],
-                 recorded: Set<String> = []) -> SandboxCleanup {
-        let m = move(log, provider, ["cancel_move": MoveState(moveID: "m", stage: .cancelled)])
-        return SandboxCleanup(move: m, hasRecord: { recorded.contains($0) }, standing: { standings[$0] ?? .unknown })
+    func cleanup(_ log: Log, _ provider: Provider, _ standings: [String: SandboxCleanup.Standing]) -> SandboxCleanup {
+        SandboxCleanup(move: move(log, provider, [:]), standing: { standings[$0] ?? .unknown })
     }
 
     func rows(_ names: [String]) -> [SandboxListing] {
         names.enumerated().map { SandboxListing(id: "sbx-\($0.offset)", name: $0.element, state: "paused") }
     }
 
-    /// **A sandbox is deleted only when home says nothing needs it.** At home with no move: deleted. A claim no device
-    /// is making (no record, not this device's): given up, then deleted. A session a sandbox writes, a session no
-    /// computer names, a claim with a record and a claim this device is making: left alone. Sandboxes this app did not
-    /// make are not touched. Must-fail: deleting what is missing from the records alone deletes the session a device
-    /// that has not synced yet is moving.
+    /// **A sandbox is deleted only when home says nothing needs it.** At home with no claim: deleted. A session a
+    /// sandbox writes, a session no computer names and a session with a claim are left alone, and home is told nothing.
+    /// Sandboxes this app did not make are not touched.
     func testASweepDeletesOnlyWhatHomeSaysNothingNeeds() async throws {
         let log = Log()
         var provider = Provider(log: log)
-        provider.rows = rows(["cc-A", "cc-B", "cc-C", "cc-D", "cc-E", "cc-F", "cc-G", "other"])
-        let swept = try await cleanup(log, provider, [
-            "A": .atHome, "B": .claimed(moveID: "m"), "C": .away, "D": .unknown, "E": .claimed(moveID: "m"),
-            "F": .claimed(moveID: "m"),
-        ], recorded: ["E"]).sweep(making: ["F"])
-        XCTAssertEqual(swept.map(\.name), ["cc-A", "cc-B"])
-        XCTAssertEqual(log.steps.filter { $0.hasPrefix("delete") }, ["delete sbx-0", "delete sbx-1"])
-        XCTAssertEqual(log.steps.filter { $0 == "home cancel_move" }.count, 1)
-        // Each delete follows its sign-out.
-        XCTAssertEqual(log.steps.filter { $0 == "sign out" }.count, 2)
+        provider.rows = rows(["cc-A", "cc-B", "cc-C", "cc-D", "other"])
+        let swept = try await cleanup(log, provider, ["A": .atHome, "B": .away, "C": .unknown]).sweep()
+        XCTAssertEqual(swept.map(\.name), ["cc-A"])
+        XCTAssertEqual(log.steps, ["wake sbx-0", "sign out", "delete sbx-0"], "home is told nothing")
     }
 
     /// **A listing that fails deletes nothing, and a delete that fails is tried again by the next sweep.**
@@ -248,16 +238,6 @@ final class SandboxEndTests: XCTestCase {
         provider.deleteFailure = nil
         swept = try await cleanup(log, provider, ["A": .atHome]).sweep()
         XCTAssertEqual(swept.map(\.name), ["cc-A"])
-    }
-
-    /// **A claim home would not give up is not one nobody is making.** The move went on between the listing and the cancel:
-    /// the sandbox writes the session, and the sweep leaves it. Must-fail: deleting after any answer to the cancel.
-    func testASweepLeavesASandboxWhoseClaimWentOn() async throws {
-        let log = Log()
-        let m = move(log, Provider(log: log), ["cancel_move": MoveState(moveID: "m", stage: .moved, sessionUID: "UID1")])
-        let swept = try await SandboxCleanup(move: m, hasRecord: { _ in false }, standing: { _ in .claimed(moveID: "m") }).sweep()
-        XCTAssertTrue(swept.isEmpty)
-        XCTAssertFalse(log.steps.contains("delete sbx-1"), "\(log.steps)")
     }
 
     /// **A record that names another sandbox than the one the provider lists under the session's name is out of date, not
@@ -334,7 +314,7 @@ final class SandboxEndTests: XCTestCase {
     func testHomesStandingReadsFromTheListedPlace() {
         XCTAssertEqual(SandboxCleanup.Standing(nil), .atHome)
         XCTAssertEqual(SandboxCleanup.Standing(SessionPlace(at: "home", here: true)), .atHome)
-        XCTAssertEqual(SandboxCleanup.Standing(SessionPlace(at: "home", here: true, moving: .out, moveID: "m")), .claimed(moveID: "m"))
+        XCTAssertEqual(SandboxCleanup.Standing(SessionPlace(at: "home", here: true, moving: .out, moveID: "m")), .away)
         XCTAssertEqual(SandboxCleanup.Standing(SessionPlace(at: "E2B", here: false)), .away)
         XCTAssertEqual(SandboxCleanup.Standing(SessionPlace(at: "E2B", here: false, moving: .home, moveID: "m")), .away)
     }

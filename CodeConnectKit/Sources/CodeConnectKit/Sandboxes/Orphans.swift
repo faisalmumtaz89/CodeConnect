@@ -27,13 +27,8 @@ extension Machines {
         sweptOn[ObjectIdentifier(model)] = generation
         Task {
             for (provider, client) in await sweepClients() {
-                let move = SandboxMove(provider: provider, client: client) { [weak self] message in
-                    guard case .cancelMove(let moveID) = message, let home = await self?.computer(claiming: moveID) else {
-                        throw ConnectionError.notConnected
-                    }
-                    return try await home.connection.move(message)
-                }
-                let cleanup = SandboxCleanup(move: move, hasRecord: hasRecord) { [weak self] uid in
+                let move = SandboxMove(provider: provider, client: client) { _ in throw ConnectionError.notConnected }
+                let cleanup = SandboxCleanup(move: move) { [weak self] uid in
                     await self?.standing(of: uid) ?? .unknown
                 }
                 _ = try? await cleanup.sweep()
@@ -48,11 +43,5 @@ extension Machines {
         let said = models.compactMap { $0.liveSummaries.first { $0.sessionKey == uid } }.map { SandboxCleanup.Standing($0.place) }
         guard let first = said.first else { return .unknown }
         return said.allSatisfy { $0 == first } ? first : .away
-    }
-
-    /// The connected computer whose list names the move `moveID` as claimed.
-    @MainActor
-    func computer(claiming moveID: String) -> AppModel? {
-        models.first { $0.liveSummaries.contains { $0.place?.moveID == moveID } }
     }
 }
