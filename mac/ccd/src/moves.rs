@@ -1310,6 +1310,8 @@ pub(crate) async fn cancel(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage
         }
     }
     if daemon.store.begun_for(&uid, move_id).unwrap_or(false) {
+        // A session another one started and the call was told began: its starter hears it did not.
+        crate::starts::report(daemon, &uid, crate::starts::Ending::Died, None).await;
         if let Err(err) = daemon
             .db
             .run({

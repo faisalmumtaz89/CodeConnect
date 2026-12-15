@@ -6213,7 +6213,7 @@ impl Daemon {
     }
 
     /// Archive each run `main` started whose branch its own branch has ([`Self::archive`]); a run that is working, has
-    /// changes, or has commits its starter's branch lacks stays as it is.
+    /// changes, or has commits its starter's branch lacks stays as it is, and so does one in a sandbox.
     async fn archive_started(self: &Arc<Self>, request_id: &str, main: &SessionRow) {
         let started = self
             .db
@@ -6225,6 +6225,10 @@ impl Daemon {
             let Ok(Some(row)) = self.db.get_session(uid.clone()).await else {
                 continue;
             };
+            // A session in a sandbox, or on its way, is archived once it is home.
+            if crate::moves::refusal(self, &uid).is_some() {
+                continue;
+            }
             // Its own Archive refuses a branch with commits its starter's branch lacks.
             let timeout = Duration::from_millis(self.config.diff_timeout_ms);
             let git_bin = self.config.git_bin.as_deref();
@@ -23349,7 +23353,141 @@ mod tests {
             .place_of_move(&children[0].move_id)
             .unwrap()
             .is_none());
+        assert!(
+            report_notices(&daemon, uid).is_empty(),
+            "the call said it never started, so nothing else is filed of it"
+        );
         let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A child the call was told began, whose move is then given up (its sign-in cancelled), is reported to its
+    /// starter as failed** (PB-13): otherwise the starter waits for ever for a report that cannot come.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_child_whose_move_is_given_up_after_the_call_returned_is_reported_failed() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNB06";
+        let main = asking_run(&daemon, uid);
+        // The starter runs, as mail takes messages only for a running session.
+        daemon.store.record_host(uid, &HOST, None).unwrap();
+        daemon
+            .store
+            .note_mail_minor(uid, protocol::PROTOCOL_MINOR)
+            .unwrap();
+        let (call, card, mut told) =
+            start_in_sandboxes(&daemon, uid, vec![sandbox_row("Devices pane", "e2b")]).await;
+        let children = children_told(&mut told).await;
+        assert!(daemon.start_devices.answer(&card.request_id, 0, None));
+        let (said, refused) = call.await.unwrap();
+        assert!(!refused, "{said}");
+        assert!(report_notices(&daemon, uid).is_empty());
+        let given_up = crate::moves::cancel(&daemon, &children[0].move_id).await;
+        assert!(
+            matches!(
+                given_up,
+                protocol::ws::ServerMessage::MoveState {
+                    stage: protocol::ws::MoveStage::Cancelled,
+                    ..
+                }
+            ),
+            "{given_up:?}"
+        );
+        let filed = report_notices(&daemon, uid);
+        assert_eq!(filed.len(), 1, "{filed:?}");
+        assert_eq!(filed[0]["outcome"], "failed");
+        assert_eq!(filed[0]["commits"], 0);
+        assert!(daemon
+            .db
+            .get_session(children[0].session_uid.clone())
+            .await
+            .unwrap()
+            .is_none());
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **One ask may start one row at home and another in a sandbox** (PB-13): each row's words stay on its own line,
+    /// in the card's order, and the call returns when the device has answered the rows that named a place.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_ask_may_start_one_row_at_home_and_another_in_a_sandbox() {
+        let _env = crate::ProcessEnvRead::take();
+        let config = Config {
+            claude_bin: Some("/usr/bin/false".into()),
+            ..Config::default()
+        };
+        let daemon = daemon_on(shared_store(), config);
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNB07";
+        let main = asking_run(&daemon, uid);
+        let at_home = protocol::ipc::SessionToStart {
+            place: None,
+            size: None,
+            ..sandbox_row("Mail pane", "e2b")
+        };
+        let (call, card, mut told) = start_in_sandboxes(
+            &daemon,
+            uid,
+            vec![at_home, sandbox_row("Devices pane", "daytona")],
+        )
+        .await;
+        let children = children_told(&mut told).await;
+        assert_eq!(children.len(), 1, "only the row that names a place");
+        assert_eq!(children[0].index, 1);
+        assert!(daemon.start_devices.answer(&card.request_id, 1, None));
+        let (said, _) = tokio::time::timeout(Duration::from_secs(20), call)
+            .await
+            .expect("the device's answer ends the call")
+            .unwrap();
+        let lines: Vec<&str> = said.lines().filter(|line| line.starts_with('“')).collect();
+        assert_eq!(lines.len(), 2, "{said}");
+        assert!(lines[0].starts_with("“Mail pane” did not start"), "{said}");
+        assert!(
+            lines[1].starts_with("“Devices pane” started as session")
+                && lines[1].contains("Daytona sandbox"),
+            "{said}"
+        );
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A session in a sandbox is not archived with its starter** (PB-13: archive waits for the import); one at home
+    /// is (the control).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_in_a_sandbox_is_not_archived_with_its_starter() {
+        let _env = crate::ProcessEnvRead::take();
+        for in_sandbox in [true, false] {
+            let daemon = daemon_on(shared_store(), Config::default());
+            let (main_uid, child, main) = reporting_runs(&daemon).await;
+            let worktree = main.join(".claude/worktrees/devices");
+            // Its branch is its starter's again, with nothing uncommitted: the one Archive takes.
+            git_in(&worktree, &["reset", "-q", "--hard", "HEAD~1"]);
+            std::fs::remove_file(worktree.join("draft.txt")).ok();
+            daemon
+                .store
+                .set_lifecycle(child, Lifecycle::Exited)
+                .unwrap();
+            if in_sandbox {
+                daemon.store.seed_in_sandbox(child, "E2B").unwrap();
+            }
+            let row = daemon
+                .db
+                .get_session(main_uid.to_string())
+                .await
+                .unwrap()
+                .unwrap();
+            daemon.archive_started("r-archive", &row).await;
+            assert_eq!(
+                worktree.exists(),
+                in_sandbox,
+                "{}",
+                if in_sandbox {
+                    "a sandbox's session was archived"
+                } else {
+                    "the control was not archived"
+                }
+            );
+            let _ = std::fs::remove_dir_all(&main);
+        }
     }
 
     /// **A row's place is one of the three providers and its size an object** (PB-13): anything else is refused when

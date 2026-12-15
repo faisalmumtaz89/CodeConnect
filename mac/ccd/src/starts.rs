@@ -646,7 +646,12 @@ async fn launch(
                     )
                 }
                 Err(why) => {
-                    // The child never began: its row goes, and the call says why.
+                    // The child never began: its row goes and the call says why, so its cancelled move files no
+                    // report of it.
+                    let _ = daemon
+                        .db
+                        .keep_started_report(child.session_uid.clone(), true, false, 0)
+                        .await;
                     let _ = crate::moves::cancel(daemon, &child.move_id).await;
                     format!("“{}” did not start: {why}", session.title)
                 }
@@ -837,6 +842,12 @@ pub(crate) async fn coming_home(daemon: &Arc<Daemon>, reference: &str) -> Result
 /// of it at home would, once (a report filed already stands). The sandbox's own daemon files none: it has no session
 /// that started this one.
 pub(crate) async fn landed(daemon: &Arc<Daemon>, uid: &str) {
+    if !matches!(
+        daemon.db.started_session(uid.to_string()).await,
+        Ok(Some(_))
+    ) {
+        return;
+    }
     let Ok(newest) = daemon.db.max_seq(uid.to_string()).await else {
         return;
     };
