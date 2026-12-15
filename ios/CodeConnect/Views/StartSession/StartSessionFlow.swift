@@ -759,8 +759,9 @@ struct StartStepsSheet: View {
                     summary("Computer", context.machineName, .computer)
                     summary(StartSandboxWords.place, offer.row(sandbox)?.name ?? context.machineName, .destination)
                     summary("Folder", project.shownPath, .folder, mono: true, oneLine: true)
+                    // A start in a sandbox sends the folder as it stands and works without asking: no branch or mode is chosen for it.
                     summary("Agent and model", agentAndModel(agent), .agent,
-                            mode: mode(of: agent) ?? context.startingMode(for: agent))
+                            mode: sandbox == nil ? mode(of: agent) ?? context.startingMode(for: agent) : nil)
                     if sandbox == nil, let book = computer?.accountBook {
                         let prefs = book.placement(for: agent)
                         let active = book.accounts(for: agent).first { $0.id == book.activeID(for: agent) }
@@ -778,7 +779,7 @@ struct StartStepsSheet: View {
                             .padding(CC.space.md)
                             .accessibilityIdentifier("start-sandbox-problem")
                     }
-                    if git != nil {
+                    if git != nil, sandbox == nil {
                         summary(
                             StartWords.branch, startPlaceSummary(place, agent: agent, project: project, git: git), .branch,
                             mono: true)

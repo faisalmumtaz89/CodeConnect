@@ -176,7 +176,7 @@ struct StartForm: View {
         }
         if let reason = draft.filesBlockedReason { return reason }
         if !draft.files.isEmpty, !context.takesUploads { return "\(context.machineName) can’t take files." }
-        if let name = newName?.trimmingCharacters(in: .whitespaces) {
+        if destination == nil, let name = newName?.trimmingCharacters(in: .whitespaces) {
             // The rule is drawn in the branch menu, where the name is typed; this says it in Start's tooltip.
             return StartPlace.newBranchProposal(name, for: pick.agent, in: context.git(folder.path) ?? nil).problem
         }
@@ -702,7 +702,8 @@ struct StartForm: View {
             // the branch, then the folder; the model's last.
             computerChip(context).yields(0).zIndex(computerMenuOpen ? 1 : 0)
             folderButton(context).yields(2).zIndex(folderOpen ? 1 : 0)
-            if let folder, context.branchAhead(folder) {
+            // A start in a sandbox sends the folder as it stands and works without asking: no branch or mode is chosen for it.
+            if let folder, context.branchAhead(folder), destination == nil {
                 BranchRow(
                     context: context, folder: folder, agent: pick?.agent, place: choice(\.place),
                     newName: choice(\.newName), open: $branchMenuOpen, top: 0
@@ -719,7 +720,7 @@ struct StartForm: View {
                 context: context, pick: pick, effort: effort, open: $menuOpen,
                 choose: { choice(\.model).wrappedValue = $0 }, chooseEffort: { choice(\.effort).wrappedValue = $0 })
                 .yields(3).zIndex(menuOpen ? 1 : 0)
-            if !modes.isEmpty {
+            if !modes.isEmpty, destination == nil {
                 StartModeButton(
                     modes: modes, selected: mode, open: $modeMenuOpen, choose: choose(mode:),
                     confirmMode: { confirmingMode = $0 }
