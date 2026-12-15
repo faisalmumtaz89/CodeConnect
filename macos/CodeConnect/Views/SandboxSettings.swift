@@ -7,6 +7,8 @@ import SwiftUI
 /// that add, change and remove one.
 struct SandboxesGroup: View {
     let providers: SandboxProviders
+    /// The provider whose Change Cap sheet opens over this group: Raise Cap on a session at its cap (C13).
+    @Binding var raisingCap: SandboxProvider?
     @State private var sheet: KeySheet?
     @State private var removing: SandboxProvider?
 
@@ -15,6 +17,11 @@ struct SandboxesGroup: View {
             ForEach(providers.rows) { row in
                 SandboxRow(row: row, providers: providers, sheet: $sheet, removing: $removing)
             }
+        }
+        .task(id: raisingCap) {
+            guard let provider = raisingCap else { return }
+            sheet = KeySheet(provider: provider, mode: .changeCap)
+            raisingCap = nil
         }
         .sheet(item: $sheet) { sheet in
             ThemeRoot(content: KeySheetView(sheet: sheet, providers: providers))

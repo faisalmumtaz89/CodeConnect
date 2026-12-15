@@ -1,0 +1,88 @@
+import CodeConnectKit
+import SwiftUI
+
+/// What a session in a sandbox says over its reply box while it waits (C10, C13, C14), as the Mac's band does: that it paused
+/// for being quiet; at the provider's monthly cap, the cap and what to do (the cap is raised on a Mac, or the session moves
+/// home); or, when its agent's sign-in was refused, Sign In Again, which shows the sign-in step here, on any device.
+struct SandboxStandingBand: View {
+    let row: FleetRow
+    @Environment(Machines.self) private var machines
+    @State private var providers = SandboxProviders.app()
+    @State private var moving: FleetRow?
+    @State private var note: String?
+
+    var body: some View {
+        if let standing = machines.standing(session: row.id) {
+            VStack(alignment: .leading, spacing: CC.space.sm) {
+                if let band = standing.band {
+                    fix(band, standing)
+                } else if let at = standing.quietAt, standing.paused, !standing.waking {
+                    Text(SandboxStateWords.pausedQuiet(at: at)).ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary)
+                        .accessibilityIdentifier("session-standing-paused")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, CC.space.md)
+            .padding(.top, CC.space.sm)
+            .movesSession($moving, providers: providers) { _ in }
+            .ccConfirmation($note) { note in
+                CCConfirmation(
+                    title: SandboxStateWords.signInTitle(standing.agent), message: note,
+                    answers: [.init(title: "OK", kind: .ok, id: "session-standing-ok")])
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fix(_ band: SandboxStanding.Band, _ standing: SandboxStanding) -> some View {
+        let block = machines.sandboxBlock(for: row, providers: providers)
+        let flow = machines.flows[row.id].flatMap { $0.kind == .signInAgain && $0.outcome == .running ? $0 : nil }
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if band == .cap {
+                UsageRing(percent: 100, red: true)
+            } else {
+                ZStack {
+                    Circle().strokeBorder(CC.color.warning, lineWidth: 2)
+                    Circle().fill(CC.color.warning).padding(4)
+                }
+                .frame(width: 14, height: 14)
+            }
+            Text(band == .cap ? SandboxStateWords.capTitle(standing.provider) : SandboxStateWords.signInTitle(standing.agent))
+                .ccType(CC.type.footnote).fontWeight(.semibold).foregroundStyle(CC.text.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if band == .cap {
+            Text(SandboxStateWords.capUse(SandboxBudget.current(for: standing.provider), resets: SandboxStateWords.monthEnd()))
+                .ccType(CC.type.footnote).foregroundStyle(CC.text.secondary).padding(.leading, 22)
+        }
+        if let flow {
+            SandboxFlowSteps(flow: flow, hidesWaiting: true)
+        } else {
+            Text(band == .cap ? SandboxStateWords.capLine(standing.provider) : SandboxStateWords.signInLine(standing.agent))
+                .ccType(CC.type.footnote).foregroundStyle(CC.text.secondary).padding(.leading, 22)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: CC.space.sm) {
+                if let block {
+                    CCButton(
+                        block.move.title, variant: .secondary,
+                        disabledReason: block.move.unavailable.map(CCDisabledReason.init)
+                    ) { moving = row }
+                    .accessibilityIdentifier("session-standing-move")
+                }
+                if band == .cap {
+                    CCButton(
+                        SandboxStateWords.raiseCap, variant: .secondary,
+                        disabledReason: CCDisabledReason(SandboxStateWords.raiseCapOnMac)
+                    ) {}
+                    .accessibilityIdentifier("session-standing-raise-cap")
+                } else {
+                    CCButton(SandboxStateWords.signInAgain, variant: .secondary) {
+                        do { try machines.signInAgain(row) } catch { note = error.localizedDescription }
+                    }
+                    .accessibilityIdentifier("session-standing-sign-in")
+                }
+            }
+            .padding(.leading, 22)
+        }
+    }
+}

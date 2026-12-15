@@ -31,7 +31,7 @@ struct SandboxSettingsRender {
     /// The group in the column of the Integrations page: 720 pt wide, 320 pt tall (the board's crop of it).
     @MainActor static func group(held: Int) -> some View {
         let menu = RowMenu()
-        return SandboxesGroup(providers: .fixture(held: held))
+        return SandboxesGroup(providers: .fixture(held: held), raisingCap: .constant(nil))
             .frame(width: Theme.size(720), height: Theme.size(320), alignment: .topLeading)
             .background(Theme.window)
             .rowMenuHost(menu)

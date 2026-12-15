@@ -384,6 +384,12 @@ public final class DaemonConnection {
 
     private var sandbox: SandboxLink?
     public private(set) var sandboxPaused = false
+    /// The paused sandbox is being woken, by a reply or Try Again, and has not answered yet.
+    public private(set) var sandboxWaking = false
+    /// The provider's monthly cap is reached: the sandbox is paused and not woken until it is raised.
+    public private(set) var sandboxAtCap = false
+    /// When this device paused the sandbox for being quiet (not at the cap); nil otherwise and once it is woken.
+    public private(set) var sandboxQuietAt: Date?
     public private(set) var sandboxHours = 0.0
     /// Where the sandbox's sign-in stands (minor 96): the latest `sandbox_sign_in` frame, every device told alike. Held
     /// in memory only, never cached or kept, and dropped with the connection.
@@ -432,6 +438,9 @@ public final class DaemonConnection {
 
     private func superviseSandbox(_ link: SandboxLink, wake: Bool) {
         sandboxPaused = false
+        sandboxWaking = wake
+        sandboxAtCap = false
+        if wake { sandboxQuietAt = nil }
         supervisor = Task { [weak self] in
             guard let self else { return }
             var shouldWake = wake
@@ -439,8 +448,10 @@ public final class DaemonConnection {
                 phase = .connecting
                 do {
                     let url = try await link.open(wake: shouldWake)
+                    sandboxWaking = false
                     try Task.checkCancellation()
                     guard let url else {
+                        sandboxAtCap = link.atCap
                         sandboxPaused = true
                         phase = .idle
                         return
@@ -449,6 +460,7 @@ public final class DaemonConnection {
                     try await runConnection(url: url, credential: .token(link.token))
                 } catch {
                     guard !Task.isCancelled else { return }
+                    sandboxWaking = false
                     capabilities = nil
                     helloAck = nil
                     if link.pausing {
@@ -506,6 +518,9 @@ public final class DaemonConnection {
     public func stop() {
         sandbox = nil
         sandboxPaused = false
+        sandboxWaking = false
+        sandboxAtCap = false
+        sandboxQuietAt = nil
         sandboxHours = 0
         supervisor?.cancel()
         supervisor = nil
@@ -526,6 +541,8 @@ public final class DaemonConnection {
     /// Called when the app returns to the foreground: waiting out a backoff
     /// while the user is looking at the screen is the wrong trade.
     public func retryNow() {
+        // A paused sandbox is woken; one that is not paused is dialled again by its own supervisor.
+        if sandbox != nil { return retrySandbox() }
         guard endpoint != nil else { return }
         if isFailed {
             lastErrorMessage = nil
@@ -940,6 +957,8 @@ public final class DaemonConnection {
                 catch { lastErrorMessage = error.localizedDescription }
                 if time.quiet || time.capped {
                     try await sandbox.client.pause(sandbox.record.id)
+                    sandboxQuietAt = time.capped ? nil : Date()
+                    sandboxAtCap = time.capped
                     sandbox.pausing = true
                     throw CancellationError()
                 }
@@ -2346,6 +2365,17 @@ public final class DaemonConnection {
         public func simulateConnectedForTesting() {
             phase = .connected(since: Date())
             lastContactAt = Date()
+        }
+
+        /// Test seam: where a sandbox link stands, as a pause, a wake, the provider's cap or a refused sign-in leave it.
+        public func simulateSandboxForTesting(
+            paused: Bool = false, waking: Bool = false, atCap: Bool = false, quietAt: Date? = nil, signIn: SandboxSignInState? = nil
+        ) {
+            sandboxPaused = paused
+            sandboxWaking = waking
+            sandboxAtCap = atCap
+            sandboxQuietAt = quietAt
+            sandboxSignIn = signIn
         }
 
         /// Test seam: the link drops as a closed socket drops it: waiters fail, and `onDisconnected` runs.

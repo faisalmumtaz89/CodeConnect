@@ -41,7 +41,11 @@ public final class Machines {
     /// an agent started, by session: what each session's timeline shows of them (C9).
     public internal(set) var flows: [String: SandboxFlow] = [:]
     /// The sandboxes being linked to for sessions already in them.
+    /// The provider whose Change Cap sheet Settings opens with, once it shows: Raise Cap on a session at its cap (C13).
+    public var raisingCap: SandboxProvider?
     var linking: Set<String> = []
+    /// The sessions whose End failed because their work cannot come home: the next End asks without home.
+    var cannotComeHome: Set<String> = []
     /// A pairing with an address no machine has, until its daemon answers it.
     private(set) var candidate: AppModel?
     /// The owner's computers a daemon listed that this device holds no pairing
@@ -110,7 +114,8 @@ public final class Machines {
             guard let self, let model else { return }
             self.begin(children, of: requestID, from: model)
         }
-        model.moveWait = { [weak self] in self?.moveWait(for: $0) }
+        model.sandboxWait = { [weak self] in self?.sandboxWait(for: $0) }
+        model.sandboxPrompt = { [weak self] in self?.standing(session: $0)?.prompt }
         return model
     }
 
@@ -188,7 +193,7 @@ public final class Machines {
             }
             // A sign-in the person has yet to approve in the sandbox waits on them, as any request does.
             if flows[row.id]?.needsYou == true { row.status = .blocked }
-            return row
+            return withStanding(row)
         }
     }
 
@@ -338,7 +343,8 @@ public final class Machines {
             },
             home: { [weak home] in (home?.machineName ?? "your computer", home?.linkHealth.level == .offline) })
         model.onChildFinished = { [weak self] in self?.childFinished($0) }
-        model.moveWait = { [weak self] in self?.moveWait(for: $0) }
+        model.sandboxWait = { [weak self] in self?.sandboxWait(for: $0) }
+        model.sandboxPrompt = { [weak self] in self?.standing(session: $0)?.prompt }
         model.start()
         sandboxes.append(model)
         return model

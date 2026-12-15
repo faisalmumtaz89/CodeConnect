@@ -29,12 +29,6 @@ struct ListLayout: Equatable {
     }
 }
 
-/// A Move the person is asked about: the session and the card's words.
-private struct MoveAsk {
-    let row: FleetRow
-    let words: AskWords
-}
-
 /// The window's session list, 256 pt down its leading side: its title row, which holds the window's buttons and the
 /// list's toggle (`MainWindow`'s); its tools row, the computer it is narrowed to ("All computers ▾") with Search and New
 /// Session; then Pinned, when anything is, and Sessions, every session on every paired computer kept together by what
@@ -75,8 +69,8 @@ struct FleetList: View {
     @State private var ending: FleetRow?
     @State private var endNote: String?
     /// The session the Move item asks about, with the card's words, and what went wrong when it could not begin.
-    @State private var moving: MoveAsk?
-    @State private var moveNote: String?
+    @State private var moving: FleetRow?
+    @State private var endingInSandbox: FleetRow?
     /// The session Remove is asking about, and what its computer said when it was not removed.
     @State private var removing: FleetRow?
     @State private var removeNote: String?
@@ -227,7 +221,7 @@ struct FleetList: View {
             .task(id: rows.first?.id) {
                 guard let row = rows.first else { return }
                 switch RenderWindow.confirm {
-                case "endRun": ending = opened.flatMap { key in rows.first { $0.id == key } } ?? row
+                case "endRun": askEnd(opened.flatMap { key in rows.first { $0.id == key } } ?? row)
                 case "endNote": endNote = "It is still starting; end it once it has started."
                 case "remove": removing = row
                 case "removeNote": removeNote = FleetWords.removalRefused(.stillRunning)
@@ -280,20 +274,10 @@ struct FleetList: View {
                 title: FleetWords.archiveEndedNone, message: note,
                 answers: [.init(title: "OK", kind: .ok, id: "archiveEnded.ok")])
         }
-        // Moving a session between a computer and a sandbox asks once, itemised (C8, C11); the steps then show in the
-        // session's own timeline.
-        .confirmation($moving) { ask in
-            Confirmation(
-                title: ask.words.title, items: ask.words.items, message: ask.words.note,
-                answers: [
-                    .init(title: ask.words.cancel, kind: .cancel, id: "move.cancel"),
-                    .init(title: ask.words.confirm, kind: .plain, id: "move.confirm", takesReturn: true) { startMove(ask.row) },
-                ])
-        }
-        .confirmation($moveNote) { note in
-            Confirmation(
-                title: SandboxMoveWords.failedTitle, message: note, answers: [.init(title: "OK", kind: .ok, id: "move.ok")])
-        }
+        // Moving a session between a computer and a sandbox, and ending one in a sandbox, ask once, itemised (C8, C11,
+        // C12); the steps then show in the session's own timeline.
+        .movesSession($moving, providers: providers) { opened = $0.id }
+        .endsSandboxSession($endingInSandbox)
         .confirmation($endNote) { note in
             Confirmation(
                 title: FleetWords.endFailedTitle, message: note, answers: [.init(title: "OK", kind: .ok, id: "endRun.ok")])
@@ -608,7 +592,7 @@ struct FleetList: View {
     ) -> some View {
         let selected = opened == row.id
         let model = machines.model(forSession: row.id)
-        let endable = model?.canEndRun(row.summary) == true
+        let endable = row.summary.sandboxProvider != nil ? row.summary.lifecycle == .live : model?.canEndRun(row.summary) == true
         // The iPhone's rule for its Remove: ended (or adopted), on a computer whose ccd removes runs. Never with End
         // run: a run CodeConnect started is removable only once it has ended.
         let removable = row.summary.isRemovable && model?.daemonProfile.removesSessions == true
@@ -629,7 +613,7 @@ struct FleetList: View {
             opened = selected ? nil : row.id
             keepListFocus()
         }
-        let act = { if endable { ending = row } else { removing = row } }
+        let act = { if endable { askEnd(row) } else { removing = row } }
         return Button(action: activate) {
             FleetLine(
                 row: row, project: SessionList.projectName(row),
@@ -639,6 +623,7 @@ struct FleetList: View {
                 os: model?.machineOS, offline: offline,
                 chosen: selecting && choosable ? chosen.contains(row.id) : nil,
                 refusal: batchRefused[row.id], resets: model?.limitFoot(for: row.id, now: .now)?.resetsAt,
+                standing: machines.standing(session: row.id),
                 highlight: highlight, guide: guide, greyed: entry?.greyed ?? false)
         }
         .buttonStyle(.hover(radius: Theme.size(8), choosable: !selecting || (choosable && !batchRunning), id: "fleet.row.\(row.id)"))
@@ -721,8 +706,9 @@ struct FleetList: View {
                              destructive: false) { copyToPasteboard(branch) }
             },
             action.map { action in
-                RowMenu.Item(id: "\(id).\(action.id)", title: action.title, symbol: action.symbol, destructive: true,
-                             perform: perform)
+                let blocked = action == .endRun ? machines.endBlocked(row) : nil
+                return RowMenu.Item(id: "\(id).\(action.id)", title: action.title, symbol: action.symbol, destructive: true,
+                                    enabled: blocked == nil, detail: blocked, perform: perform)
             },
             row.summary.archived ? nil : RowMenu.Item(
                 id: "\(id).pin", title: RunListWords.pin(pinned), symbol: pinned ? "pin.slash" : "pin", destructive: false
@@ -748,7 +734,7 @@ struct FleetList: View {
             RowMenu.Item(id: "\(id).sandbox", title: $0, symbol: "cloud", destructive: false, detail: block.ran, info: true) {}
         }
         let move = RowMenu.Item(id: "\(id).move", title: block.move.title, symbol: "arrow.right", destructive: false,
-                                enabled: block.move.unavailable == nil, detail: block.move.unavailable) { askMove(row) }
+                                enabled: block.move.unavailable == nil, detail: block.move.unavailable) { moving = row }
         return [info, move].compactMap { $0 }
     }
 
@@ -911,20 +897,9 @@ struct FleetList: View {
         return StartedSessionWords.endMainAsk(row.title, agent: agent, open: open.map(\.title))
     }
 
-    /// The card of the Move item, from what this Mac holds of the session and its sandbox.
-    private func askMove(_ row: FleetRow) {
-        Task {
-            if let words = await machines.moveAsk(for: row, providers: providers) { moving = MoveAsk(row: row, words: words) }
-        }
-    }
-
-    private func startMove(_ row: FleetRow) {
-        do {
-            try machines.move(row, providers: providers)
-            opened = row.id
-        } catch {
-            moveNote = error.localizedDescription
-        }
+    /// The End card: the shipped one, or for a session in a sandbox the one that brings its work home first (C12).
+    private func askEnd(_ row: FleetRow) {
+        if row.summary.sandboxProvider != nil { endingInSandbox = row } else { ending = row }
     }
 
     private func endRun(_ row: FleetRow) {
@@ -1483,6 +1458,9 @@ struct FleetLine: View {
     var refusal: String? = nil
     /// When the usage limit the session is at resets, in place of its age; nil when that is not known.
     var resets: Date? = nil
+    /// What a session in a sandbox waits on: paused, being woken, at the provider's cap (its reset date stands in its
+    /// age's place), or its agent's sign-in refused.
+    var standing: SandboxStanding? = nil
     /// Search's words, lit where the title has them.
     var highlight: String? = nil
     /// A sub-session, unfolded under its parent: on its guide line.
@@ -1605,7 +1583,7 @@ struct FleetLine: View {
                         }
                         .padding(.leading, Theme.size(6))
                     }
-                    RowMark(status: mark.status, limited: mark.summary.atLimit)
+                    RowMark(status: mark.status, limited: mark.summary.atLimit || standing?.capped == true)
                         .frame(width: marked ? nil : 0)
                         .padding(.leading, marked ? Theme.size(6) : 0)
                         .accessibilityIdentifier("fleet.row.\(row.id).status")
@@ -1634,8 +1612,8 @@ struct FleetLine: View {
             Fading {
                 HStack(spacing: Theme.size(4)) {
                     if let provider = row.summary.sandboxProvider {
-                        ComputerMark(os: "sandbox", size: 10)
-                        Text(provider)
+                        ComputerMark(os: "sandbox", size: 10).opacity(standing?.paused == true ? 0.5 : 1)
+                        Text(standing?.place ?? provider)
                     } else {
                         Image(os == "linux" ? .sidebarServer : .sidebarMac)
                             .resizable().frame(width: Theme.size(10), height: Theme.size(10))
@@ -1654,6 +1632,7 @@ struct FleetLine: View {
 
     /// At a usage limit, when it resets ("6:00 PM", "Mon"); else how long since the session last did anything.
     private func time(now: Date) -> String {
+        if standing?.capped == true { return SandboxStateWords.date(SandboxStateWords.monthEnd(after: now)) }
         if row.summary.atLimit, let resets { return Format.clock(resets, now: now) }
         let elapsed = now.timeIntervalSince(since)
         if elapsed < 1 { return "now" }

@@ -75,6 +75,7 @@ final class RenderPass: XCTestCase {
 
     func testRendersSandboxStartAtLarge() throws { try render(at: .large, RenderCatalog.sandboxStart) }
     func testRendersSandboxMoveAtLarge() throws { try render(at: .large, RenderCatalog.sandboxMove) }
+    func testRendersSandboxStatesAtLarge() throws { try render(at: .large, RenderCatalog.sandboxStates) }
 
     func testRendersSandboxSessionAtLarge() throws { try render(at: .large, RenderCatalog.sandboxSession) }
 

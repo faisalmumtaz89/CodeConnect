@@ -509,6 +509,8 @@ public final class SessionState {
     @ObservationIgnored var accountName: (String?) -> String? = { _ in nil }
     /// The run works in a worktree of its own that stays (`SessionSummary.inWorktree`), for its end's notice.
     @ObservationIgnored var keepsWorktree: () -> Bool = { false }
+    /// The provider and the agent of a session that runs in a sandbox, for its daemon's notices.
+    @ObservationIgnored var sandbox: () -> (provider: String, agent: String)? = { nil }
 
     /// What a publication now would put on screen.
     var current: Shown {
@@ -1406,7 +1408,7 @@ public final class SessionState {
         let built = TimelineBuilder.build(
             pins.values.flatMap { [$0.event] + ($0.resolution.map { [$0] } ?? []) }
                 .sorted { $0.seq < $1.seq } + events,
-            accountName: accountName, keepsWorktree: keepsWorktree())
+            accountName: accountName, keepsWorktree: keepsWorktree(), sandbox: sandbox())
         let start = windowStart ?? 0
         let next = pins.isEmpty ? built : built.filter { $0.seq >= start }
         pinnedItems = pins.isEmpty ? [] : built.filter { $0.seq < start }.map(withPinnedHold)

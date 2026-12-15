@@ -8,7 +8,8 @@ public protocol SandboxSignInLink: AnyObject {
     var state: SandboxSignInState? { get }
     /// Connects to the sandbox; throws when it does not answer.
     func open(_ record: SandboxRecord) async throws
-    func begin(agent: String) async throws
+    /// `again`: a new sign-in of an agent that is signed in already (its sign-in was refused).
+    func begin(agent: String, again: Bool) async throws
     func submit(code: String) async throws
     func cancel() async
     func close()
@@ -33,22 +34,23 @@ public final class SandboxDaemonLink: SandboxSignInLink {
         throw SandboxError.timeout
     }
 
-    public func begin(agent: String) async throws { try await connection.startSandboxSignIn(agent: agent) }
+    public func begin(agent: String, again: Bool) async throws { try await connection.startSandboxSignIn(agent: agent, again: again) }
     public func submit(code: String) async throws { try await connection.submitSandboxSignInCode(code) }
     public func cancel() async { try? await connection.cancelSandboxSignIn() }
     public func close() { connection.stop() }
 }
 
-/// **A session going into a sandbox, or coming home from one, as the person watches it** (C5, C9, C11): begun there
-/// from Start, moved there, or started there by an agent; the sandbox is made, its agent is signed in by the person,
-/// home sends the folder, and the session opens. The steps are the engine's own, in its order (`SandboxMove.out`): a
+/// **A session going into a sandbox, or coming home from one, as the person watches it** (C5, C9, C11, C12, C14): begun
+/// there from Start, moved there, or started there by an agent; the sandbox is made, its agent is signed in by the
+/// person, home sends the folder, and the session opens. Ended, a session in a sandbox comes home the same way, and its
+/// agent signs in again there when its sign-in was refused. The steps are the engine's own, in its order (`SandboxMove.out`): a
 /// Cancel before home sends gives it up and deletes the half-made sandbox. Coming home is one step the person waits
 /// for, then the sandbox is gone.
 @MainActor @Observable
 public final class SandboxFlow {
     /// What the flow does: a new session begun in a sandbox, an existing one moved out, one an agent started, one
-    /// brought home.
-    public enum Kind: Equatable, Sendable { case start, moveOut, child, moveHome }
+    /// brought home, one ended there, an agent signed in again.
+    public enum Kind: Equatable, Sendable { case start, moveOut, child, moveHome, end, signInAgain }
 
     public enum Step: Int, Comparable, CaseIterable, Sendable {
         case making, configuring, signingIn, sending, opening
@@ -81,6 +83,10 @@ public final class SandboxFlow {
         case child(StartedChild, requestID: String, say: @Sendable (ClientMessage) async throws -> Void)
         /// The session `record` names, brought home.
         case moveHome(SandboxRecord)
+        /// The session `record` names, ended: its work comes home first, or is given up when it cannot (`withoutHome`).
+        case end(SandboxRecord, withoutHome: Bool)
+        /// The agent of the session `record` names, signed in again in its sandbox, which is woken for it.
+        case signInAgain(SandboxRecord)
     }
 
     /// What the live flow does: the provider's client, home's side of the move, what to do, the sign-in link, and
@@ -92,12 +98,15 @@ public final class SandboxFlow {
         let job: Job
         let link: @MainActor @Sendable (any SandboxClient) -> any SandboxSignInLink
         let open: @MainActor @Sendable (SandboxRecord, any SandboxClient) async throws -> Void
+        /// Told the words a flow failed in.
+        let failed: @MainActor @Sendable (String) -> Void
 
         public init(
             client: @escaping @Sendable () async throws -> any SandboxClient, home: @escaping SandboxMove.Home,
             records: SandboxMove.Records = .synced, job: Job,
             link: @escaping @MainActor @Sendable (any SandboxClient) -> any SandboxSignInLink,
-            open: @escaping @MainActor @Sendable (SandboxRecord, any SandboxClient) async throws -> Void
+            open: @escaping @MainActor @Sendable (SandboxRecord, any SandboxClient) async throws -> Void,
+            failed: @escaping @MainActor @Sendable (String) -> Void = { _ in }
         ) {
             self.client = client
             self.home = home
@@ -105,6 +114,7 @@ public final class SandboxFlow {
             self.job = job
             self.link = link
             self.open = open
+            self.failed = failed
         }
     }
 
@@ -140,6 +150,8 @@ public final class SandboxFlow {
         case .moveOut: .moveOut
         case .child: .child
         case .moveHome: .moveHome
+        case .end: .end
+        case .signInAgain: .signInAgain
         }
     }
 
@@ -150,7 +162,7 @@ public final class SandboxFlow {
         case .start: if case .opened(let uid) = outcome { uid } else { nil }
         case .moveOut(let uid): uid
         case .child(let child, _, _): child.sessionUID
-        case .moveHome(let record): record.sessionID
+        case .moveHome(let record), .end(let record, _), .signInAgain(let record): record.sessionID
         }
     }
 
@@ -170,7 +182,11 @@ public final class SandboxFlow {
         } else {
             size = SandboxSize()
         }
-        step = if case .moveHome = doing.job { .sending } else { .making }
+        step = switch doing.job {
+        case .moveHome, .end: .sending
+        case .signInAgain: .signingIn
+        default: .making
+        }
     }
 
     /// Makes the sandbox and goes on from step to step by itself; once only.
@@ -178,15 +194,17 @@ public final class SandboxFlow {
         guard task == nil else { return }
         task = Task { [self] in
             do {
-                if case .moveHome(let record) = doing.job {
-                    try await bringHome(record)
-                } else {
-                    try await go()
+                switch doing.job {
+                case .moveHome(let record): try await bringHome(record, ending: false, withoutHome: false)
+                case .end(let record, let withoutHome): try await bringHome(record, ending: true, withoutHome: withoutHome)
+                case .signInAgain(let record): try await signInAgain(record)
+                default: try await go()
                 }
             } catch is CancellationError {
                 outcome = .cancelled
             } catch {
                 outcome = signIn?.step == .cancelled ? .cancelled : .failed(error.localizedDescription)
+                if case .failed(let words) = outcome { doing.failed(words) }
             }
         }
     }
@@ -224,23 +242,37 @@ public final class SandboxFlow {
                 })
             opened(record.sessionID)
             return
-        case .moveHome: return
+        case .moveHome, .end, .signInAgain: return
         }
         advance(.opening)
         try await doing.open(record, client)
         opened(record.sessionID)
     }
 
-    private func bringHome(_ record: SandboxRecord) async throws {
+    /// Brings the session home, and for an end deletes the sandbox after (`SandboxMove.end`); `doing.open` then lets the
+    /// sandbox's link go, and an end ends the session at home.
+    private func bringHome(_ record: SandboxRecord, ending: Bool, withoutHome: Bool) async throws {
         let client = try await doing.client()
+        self.client = client
         let move = SandboxMove(provider: provider, client: client, records: doing.records, home: doing.home)
         do {
-            try await move.home(record)
+            if ending { _ = try await move.end(record, withoutHome: withoutHome) } else { try await move.home(record) }
         } catch SandboxMove.Failure.stoppedShort(let moveID, let reason) {
             // The move holds at home with the sandbox kept: given up, so the session stays where it was.
             try? await move.cancel(moveID: moveID, direction: .home, record: record)
             throw SandboxMove.Failure.refused(reason)
         }
+        advance(.opening)
+        try await doing.open(record, client)
+        opened(record.sessionID)
+    }
+
+    /// The sandbox is woken, and its agent signs in again there; the session carries on by itself after.
+    private func signInAgain(_ record: SandboxRecord) async throws {
+        let client = try await doing.client()
+        self.client = client
+        _ = try await client.wake(record.id)
+        try await signIn(record)
         try await doing.open(record, client)
         opened(record.sessionID)
     }
@@ -267,14 +299,14 @@ public final class SandboxFlow {
         }
         do {
             try await link.open(record)
-            try await link.begin(agent: agent.rawValue)
+            try await link.begin(agent: agent.rawValue, again: kind == .signInAgain)
             while true {
                 try Task.checkCancellation()
                 if let state = link.state {
                     signIn = state
                     if state.step == .signedIn {
                         email = state.email
-                        advance(.sending)
+                        if kind != .signInAgain { advance(.sending) }
                         return
                     }
                     if state.step == .cancelled { throw CancellationError() }
@@ -294,14 +326,14 @@ public final class SandboxFlow {
 
     /// After a sign-in that failed or ran out: a new link and code.
     public func tryAgain() {
-        Task { try? await link?.begin(agent: agent.rawValue) }
+        Task { try? await link?.begin(agent: agent.rawValue, again: kind == .signInAgain) }
     }
 
     /// Stops the flow; the half-made sandbox is deleted by the engine.
     public func cancel() { task?.cancel() }
 
     /// Whether Cancel still gives it up: until home has the code, and never for a session on its way home.
-    public var canCancel: Bool { outcome == .running && step < .sending && kind != .moveHome }
+    public var canCancel: Bool { outcome == .running && step < .sending && kind != .moveHome && kind != .end }
 
     // MARK: What the page says
 
@@ -315,13 +347,16 @@ public final class SandboxFlow {
 
     public var lines: [Line] {
         let opened = if case .opened = outcome { true } else { false }
-        if kind == .moveHome {
+        if kind == .moveHome || kind == .end {
             return [
                 Line(id: .sending, mark: opened ? .done : .running,
                      text: opened ? SandboxMoveWords.broughtBack(agent) : SandboxMoveWords.bringing(agent), took: nil),
                 Line(id: .opening, mark: opened ? .done : .waiting,
                      text: opened ? SandboxMoveWords.signedOut(agent) : SandboxMoveWords.signsOut(agent), took: nil),
             ]
+        }
+        if kind == .signInAgain {
+            return [Line(id: .signingIn, mark: needsYou ? .needsYou : .running, text: SandboxStartWords.doing(.signingIn, agent: agent, folder: folder), took: nil)]
         }
         return Step.allCases.map { step in
             let mark: Line.Mark = opened || step < self.step ? .done : step == self.step ? (step == .signingIn && needsYou ? .needsYou : .running) : .waiting

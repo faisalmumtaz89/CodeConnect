@@ -58,6 +58,8 @@ public enum SandboxMoveWords {
     @MainActor public static func header(_ flow: SandboxFlow) -> String {
         switch flow.kind {
         case .moveHome: "Moving to \(flow.home) · you asked at \(time(flow.asked))"
+        case .end: "Ending on \(flow.provider.displayName) · you asked at \(time(flow.asked))"
+        case .signInAgain: "Signing in to \(flow.agent.shortName) · \(flow.provider.displayName)"
         case .child: "Starting in \(flow.provider.displayName)"
         case .start, .moveOut: "Moving to \(flow.provider.displayName) · you asked at \(time(flow.asked))"
         }
@@ -67,6 +69,7 @@ public enum SandboxMoveWords {
     @MainActor public static func folded(_ flow: SandboxFlow) -> String {
         switch flow.kind {
         case .moveHome: "Moved to \(flow.home)"
+        case .end, .signInAgain: ""
         case .child: "Started in \(flow.provider.displayName)"
         case .start, .moveOut: "Moved to \(flow.provider.displayName)"
         }
@@ -76,19 +79,26 @@ public enum SandboxMoveWords {
     @MainActor public static func failed(_ flow: SandboxFlow, _ words: String) -> String {
         switch flow.kind {
         case .moveHome: "Couldn’t move to \(flow.home) · \(words) The session is still on \(flow.provider.displayName); nothing was lost."
+        case .end:
+            // Once home has the session the sandbox is gone; before, it is kept.
+            "Couldn’t end the session · \(words)" + (flow.step == .opening ? "" : " The session is still on \(flow.provider.displayName); nothing was lost.")
+        case .signInAgain: "Couldn’t sign in again · \(words)"
         case .child: "Couldn’t start in \(flow.provider.displayName) · \(words)"
         case .start, .moveOut: "Couldn’t move to \(flow.provider.displayName) · \(words) The session is still on \(flow.home); nothing was lost."
         }
     }
 
     /// The reply box's words while the session is between places.
-    @MainActor public static func replyWait(_ flow: SandboxFlow) -> String {
-        "Moving to \(flow.kind == .moveHome ? flow.home : flow.provider.displayName). You can reply once it’s there."
+    @MainActor public static func replyWait(_ flow: SandboxFlow) -> String? {
+        flow.kind == .signInAgain ? nil
+            : flow.kind == .end
+            ? "Ending the session. You can reply once it’s done."
+            : "Moving to \(flow.kind == .moveHome ? flow.home : flow.provider.displayName). You can reply once it’s there."
     }
 
     /// The header's place while a move out is under way: "lumen5090 → E2B".
     @MainActor public static func route(_ flow: SandboxFlow) -> String {
-        flow.kind == .moveHome ? "\(flow.provider.displayName) → \(flow.home)" : "\(flow.home) → \(flow.provider.displayName)"
+        flow.kind == .moveHome || flow.kind == .end ? "\(flow.provider.displayName) → \(flow.home)" : "\(flow.home) → \(flow.provider.displayName)"
     }
 
     public static func time(_ date: Date) -> String { date.formatted(date: .omitted, time: .shortened) }

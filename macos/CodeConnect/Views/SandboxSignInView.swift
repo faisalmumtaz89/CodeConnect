@@ -40,7 +40,7 @@ struct SandboxSignInView: View {
             HStack(spacing: 0) {
                 Text(SandboxStartWords.claudeBefore)
                 Button { if let url = state.link { openURL(url) } } label: { link(SandboxStartWords.claudeLink, state.link) }
-                    .buttonStyle(.plain).accessibilityIdentifier("start.sandbox.link")
+                    .buttonStyle(.plain).pointerStyle(.link).accessibilityIdentifier("start.sandbox.link")
                 Text(SandboxStartWords.claudeAfter)
             }
             .font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
@@ -77,6 +77,8 @@ struct SandboxSignInView: View {
                 (Text(SandboxStartWords.codexDeviceNote) + Text(" ↗")).font(Theme.ui(11.5)).foregroundColor(Ink.link)
             }
             .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .accessibilityIdentifier("start.sandbox.deviceCode")
             buttons { EmptyView() }
         }
     }

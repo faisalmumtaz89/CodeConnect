@@ -15,7 +15,7 @@ struct IntegrationsSettings: View {
             }
             ForEach(computers, id: \.machineID) { GitHubRow(computer: $0) }
         }
-        SandboxesGroup(providers: providers)
+        SandboxesGroup(providers: providers, raisingCap: Bindable(machines).raisingCap)
     }
 }
 

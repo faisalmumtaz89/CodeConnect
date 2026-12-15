@@ -1,0 +1,267 @@
+import Foundation
+
+/// What a session in a sandbox waits on, read from the link this device holds to its sandbox (C10, C13, C14): paused or
+/// being woken, stopped at the provider's monthly cap, or its agent's sign-in refused. The session's row, header, band
+/// over its reply box and the box's own words all read it.
+public struct SandboxStanding: Equatable, Sendable {
+    public let provider: SandboxProvider
+    public let agent: StartAgent
+    /// The session's home computer, by name.
+    public let home: String
+    public let paused: Bool
+    public let waking: Bool
+    /// When this device paused the sandbox for being quiet.
+    public let quietAt: Date?
+    /// The provider's monthly cap is reached, so the sandbox stays paused.
+    public let capped: Bool
+    /// The agent's sign-in, while it is refused or being made again; nil once it is signed in.
+    public let signIn: SandboxSignInState?
+
+    /// "E2B · Paused" or "E2B · Waking": what a row and a header say of the place; nil while it runs.
+    public var place: String? {
+        waking ? SandboxStateWords.place(provider, "Waking") : paused ? SandboxStateWords.place(provider, "Paused") : nil
+    }
+
+    /// What the terminal's bar says in place of "Offline": "Paused", "Waking", "Paused at the cap"; nil while it runs.
+    public var terminalState: String? {
+        paused ? (waking ? "Waking" : capped ? SandboxStateWords.pausedAtCap : "Paused") : nil
+    }
+
+    /// What the terminal's card says in place of "<computer> is offline": "E2B · Paused at the cap".
+    public var terminal: String? { terminalState.map { SandboxStateWords.place(provider, $0) } }
+
+    /// The reply box's words, or nil when its own stand.
+    public var prompt: String? {
+        capped ? SandboxStateWords.capPrompt : signIn != nil ? SandboxStateWords.signInPrompt
+            : paused ? SandboxStateWords.replyToWake(agent, provider) : nil
+    }
+
+    /// A reply cannot go: the cap holds it, or the agent cannot answer until it signs in.
+    public var blocksReply: Bool { capped || signIn != nil }
+
+    /// The cap wins over a sign-in: nothing wakes at the cap.
+    public var band: Band? { capped ? .cap : signIn != nil ? .signIn : nil }
+
+    public enum Band: Equatable, Sendable { case cap, signIn }
+}
+
+/// The words of a session's standing, in the words both apps say them in.
+public enum SandboxStateWords {
+    public static func place(_ provider: SandboxProvider, _ state: String) -> String { "\(provider.displayName) · \(state)" }
+    public static func pausedQuiet(at date: Date) -> String { "Paused after 5 quiet minutes · \(SandboxMoveWords.time(date))" }
+    public static func replyToWake(_ agent: StartAgent, _ provider: SandboxProvider) -> String {
+        "Reply to wake \(agent.shortName) on \(provider.displayName)"
+    }
+
+    // The cap (C13).
+    public static let pausedAtCap = "Paused at the cap"
+    public static let capPrompt = "Raise the cap or move the session to carry on"
+    public static let raiseCap = "Raise Cap"
+    public static let raiseCapOnMac = "Raise the cap on a Mac"
+    public static func capTitle(_ provider: SandboxProvider) -> String { "\(provider.displayName) monthly cap reached" }
+    public static func capLine(_ provider: SandboxProvider) -> String { "Every \(provider.displayName) session is paused." }
+    /// "500 of 500 vCPU-hours · resets Jan 1".
+    public static func capUse(_ budget: SandboxBudget, resets: Date) -> String {
+        "\(figure(min(budget.used, budget.cap))) of \(figure(budget.cap)) vCPU-hours · resets \(date(resets))"
+    }
+
+    /// When the provider's month ends: the first of the next month, as the usage readings count months (UTC).
+    public static func monthEnd(after now: Date = .now) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let start = calendar.dateInterval(of: .month, for: now)!
+        return start.end
+    }
+
+    /// "Jan 1": the reset date, as the list's time slot and the cap line say it.
+    public static func date(_ date: Date) -> String {
+        var style = Date.FormatStyle(timeZone: TimeZone(identifier: "UTC")!).month(.abbreviated).day()
+        style.locale = Locale(identifier: "en_US")
+        return date.formatted(style)
+    }
+
+    private static func figure(_ hours: Double) -> String {
+        hours.rounded() == hours ? String(Int(hours)) : String(format: "%.1f", hours)
+    }
+
+    // The sign-in (C14).
+    public static let signInPrompt = "Sign in again to carry on"
+    public static let signInAgain = "Sign In Again"
+    public static func signInTitle(_ agent: StartAgent) -> String { "\(agent.displayName) needs to sign in again in this sandbox" }
+    public static func signInLine(_ agent: StartAgent) -> String { "Sign In Again shows \(agent.shortName)’s sign-in here, on any device." }
+
+    // The timeline's notices, filed by the sandbox's daemon.
+    public static func capNotice(_ provider: String) -> String { "Paused at your \(provider) cap" }
+    public static func signInNotice(_ agent: String) -> String { "\(agent)’s sandbox sign-in was refused" }
+    public static func kept(_ provider: String, at date: Date) -> String {
+        "\(provider) · \(SandboxMoveWords.time(date)). Your code and conversation are kept."
+    }
+
+    // End (C12).
+    public static let workLost = "Work only in the sandbox is lost"
+    /// What home says when the session's repository is gone, which the work in its sandbox cannot come back to.
+    public static func cannotComeHome(_ words: String) -> Bool { words.hasSuffix(" has no folder for this session.") }
+}
+
+extension SandboxMoveWords {
+    /// The End card of a session in a sandbox (C12): the shipped card with C11's rows, the sandbox's whole use and what it
+    /// loses, and, once the work cannot come home, one more row that says so.
+    public static func endAsk(
+        title: String, home: String, agent: StartAgent, ran: String?, stashes: Int, workLost: Bool
+    ) -> AskWords {
+        AskWords(
+            title: "End “\(title)”?",
+            items: [
+                .init(mark: "stop", words: "\(agent.shortName) stops"),
+                .init(mark: "arrow.right", words: "Brings back all the code and \(agent.shortName)’s conversation"),
+                .init(mark: "trash", words: "Signs \(agent.shortName) out and deletes the sandbox"),
+                .init(mark: "arrow.right", words: "The session moves to \(FleetStatus.ended.label) on \(home)"),
+            ] + (workLost ? [.init(mark: "exclamationmark.triangle", words: SandboxStateWords.workLost)] : []),
+            note: [ran.map { "It ran \($0)." }, lost(stashes)].compactMap { $0 }.joined(separator: " "),
+            cancel: "Cancel", confirm: "End Session")
+    }
+}
+
+extension Machines {
+    /// The standing of the session `key`, from its sandbox's link; nil for a session this device holds no link for, which
+    /// runs and says nothing of its sandbox.
+    @MainActor
+    public func standing(session key: String) -> SandboxStanding? {
+        #if DEBUG
+            if let fixture = fixtureStanding(session: key) { return fixture }
+        #endif
+        guard let held = sandboxes.first(where: { $0.sandboxSession == key }),
+            let summary = models.lazy.compactMap({ $0.summary(for: key) }).first,
+            let provider = summary.sandboxProvider.flatMap(SandboxProvider.init(place:)),
+            let agent = StartAgent(rawValue: summary.agent.rawValue)
+        else { return nil }
+        let link = held.connection
+        let signIn = link.sandboxSignIn.flatMap { $0.step == .signedIn ? nil : $0 }
+        let standing = SandboxStanding(
+            provider: provider, agent: agent, home: models.first { $0.lists(key) }?.machineName ?? "your computer",
+            paused: link.sandboxPaused || link.sandboxWaking, waking: link.sandboxWaking, quietAt: link.sandboxQuietAt,
+            capped: link.sandboxAtCap, signIn: signIn)
+        return standing.paused || standing.signIn != nil ? standing : nil
+    }
+
+    /// What `row` shows of where it is and what it waits on, while it is a session in a sandbox this app holds a link to:
+    /// a sign-in to approve needs the person, a cap stops it.
+    func withStanding(_ row: FleetRow) -> FleetRow {
+        guard row.summary.sandboxProvider != nil, row.status != .ended, let standing = standing(session: row.id) else { return row }
+        var row = row
+        if standing.band == .cap { row.status = .failed } else if standing.band == .signIn { row.status = .blocked }
+        return row
+    }
+
+    /// Why a reply to `key` cannot go: its move is under way, or its sandbox is at its cap or waits for a sign-in.
+    func sandboxWait(for key: String) -> String? {
+        if let flow = flows[key], flow.outcome == .running, let wait = SandboxMoveWords.replyWait(flow) { return wait }
+        guard let standing = standing(session: key), standing.blocksReply else { return nil }
+        return standing.prompt
+    }
+
+    /// Wakes a paused session's sandbox and has its agent sign in again, shown by the flow that carries the sign-in
+    /// step; the session carries on by itself once it is signed in. Throws, in words, before anything is done.
+    @MainActor
+    @discardableResult
+    public func signInAgain(_ row: FleetRow) throws -> SandboxFlow {
+        guard flows[row.id]?.outcome != .running else { throw SandboxMove.Failure.refused("This session is busy.") }
+        guard let agent = StartAgent(rawValue: row.summary.agent.rawValue), let record = try SandboxRecords.load(row.id) else {
+            throw SandboxMove.Failure.refused("This \(HostDevice.current.name) holds no key to the sandbox the session is in.")
+        }
+        let flow = SandboxFlow(
+            provider: record.provider, agent: agent, folder: row.label.project,
+            home: model(for: row.machineID)?.machineName ?? "your computer", message: "",
+            doing: .init(
+                client: { try await Machines.providerClient(record.provider) }, home: { _ in MoveState(moveID: "", stage: .unknown) },
+                job: .signInAgain(record), link: { SandboxDaemonLink(client: $0) },
+                open: { [weak self] record, _ in
+                    self?.flows[record.sessionID] = nil
+                    self?.sandboxes.first { $0.sandboxSession == record.sessionID }?.connection.retrySandbox()
+                }))
+        flows[row.id] = flow
+        flow.begin()
+        return flow
+    }
+
+    // MARK: Ending a session in a sandbox
+
+    /// Why `row`, a session in a sandbox, cannot be ended now: its home is offline, which the work comes home to. Nil
+    /// once the work cannot come home at all, which needs no home.
+    public func endBlocked(_ row: FleetRow) -> String? {
+        guard row.summary.sandboxProvider != nil, !cannotComeHome.contains(row.id),
+            let home = model(for: row.machineID), home.linkHealth.level == .offline
+        else { return nil }
+        return SandboxSessionWords.offline(home.machineName ?? "your computer")
+    }
+
+    /// The End card of `row`, a session in a sandbox (C12), from what this device holds: the sandbox's use and the stashes
+    /// left in it; with one more row when its work cannot come home, because the provider no longer has the sandbox or
+    /// home said it has no folder for the session. Nil for a session whose sandbox this device holds no key to.
+    @MainActor
+    public func endAsk(for row: FleetRow) async -> AskWords? {
+        #if DEBUG
+            if let kind = UserDefaults.standard.string(forKey: "CC_END_ASK") {
+                return SandboxMoveWords.endAsk(
+                    title: row.title, home: "lumen5090", agent: .claude, ran: SandboxMoveWords.ranInAll(vcpuMS: 5_400_000, cpus: 2),
+                    stashes: kind == "stash" ? 1 : 0, workLost: kind == "lost")
+            }
+        #endif
+        guard let agent = StartAgent(rawValue: row.summary.agent.rawValue), let home = model(for: row.machineID)?.machineName,
+            let record = (try? SandboxRecords.load(row.id)) ?? nil
+        else { return nil }
+        var gone = cannotComeHome.contains(row.id)
+        if !gone, let client = try? await Self.providerClient(record.provider), let listed = try? await client.list() {
+            gone = !listed.contains { $0.id == record.id }
+        }
+        return SandboxMoveWords.endAsk(
+            title: row.title, home: home, agent: agent,
+            ran: SandboxMoveWords.ranInAll(vcpuMS: SandboxBudget.current(for: record.provider).vcpuMS(of: record), cpus: record.size.cpus),
+            stashes: await stashes(in: record, folder: row.summary.cwd), workLost: gone)
+    }
+
+    /// End `row`: its work comes home, the sandbox goes, and the session ends at home as any other (Q13: a working turn
+    /// stops at once). Its steps land in the session's timeline. Throws, in words, before anything is done.
+    @MainActor
+    @discardableResult
+    public func end(_ row: FleetRow) throws -> SandboxFlow {
+        guard flows[row.id]?.outcome != .running else { throw SandboxMove.Failure.refused("This session is already moving.") }
+        guard let agent = StartAgent(rawValue: row.summary.agent.rawValue), let home = model(for: row.machineID),
+            let record = try SandboxRecords.load(row.id)
+        else { throw SandboxMove.Failure.refused("This \(HostDevice.current.name) holds no key to the sandbox the session is in.") }
+        let uid = row.id
+        let flow = SandboxFlow(
+            provider: record.provider, agent: agent, folder: row.label.project, home: home.machineName ?? "your computer",
+            message: "",
+            doing: .init(
+                client: { try await Machines.providerClient(record.provider) }, home: { try await home.connection.move($0) },
+                job: .end(record, withoutHome: cannotComeHome.contains(uid)), link: { SandboxDaemonLink(client: $0) },
+                open: { [weak self] record, _ in
+                    self?.dropSandbox(session: record.sessionID)
+                    if let reason = await home.endRun(row.summary) { throw SandboxMove.Failure.refused(reason) }
+                    self?.cannotComeHome.remove(uid)
+                    self?.flows[uid] = nil
+                },
+                failed: { [weak self] words in if SandboxStateWords.cannotComeHome(words) { self?.cannotComeHome.insert(uid) } }))
+        flows[uid] = flow
+        flow.begin()
+        return flow
+    }
+}
+
+#if DEBUG
+    extension Machines {
+        /// `-CC_SANDBOX_STANDING paused|waking|cap|sign-in` with `-CC_SANDBOX_STANDING_SESSION <key>`: that session standing so,
+        /// whatever links this device holds, for a render.
+        func fixtureStanding(session key: String) -> SandboxStanding? {
+            let defaults = UserDefaults.standard
+            guard let state = defaults.string(forKey: "CC_SANDBOX_STANDING"), defaults.string(forKey: "CC_SANDBOX_STANDING_SESSION") == key
+            else { return nil }
+            let quiet = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 17, minute: 2))
+            let refused = SandboxSignInState(agent: "claude", step: .expired, message: "The sign-in was refused (401).")
+            return SandboxStanding(
+                provider: .e2b, agent: .claude, home: "lumen5090", paused: true, waking: state == "waking",
+                quietAt: state == "paused" ? quiet : nil, capped: state == "cap", signIn: state == "sign-in" ? refused : nil)
+        }
+    }
+#endif

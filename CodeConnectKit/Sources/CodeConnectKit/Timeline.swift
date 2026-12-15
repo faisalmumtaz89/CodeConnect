@@ -436,9 +436,11 @@ public enum TimelineBuilder {
     /// `accountName` names an account by its id as this app's account book knows it, or nil
     /// when it does not; a failed switch's row reads it, else the label its event carries. `keepsWorktree`: the run
     /// works in a worktree of its own that stays (`SessionSummary.inWorktree`), which the end the person asked for
-    /// says.
+    /// says. `sandbox` names the provider and the agent of a session in a sandbox, whose daemon's notices of its cap and of
+    /// its agent's refused sign-in read in their words.
     static func build(
-        _ events: [Event], accountName: (String?) -> String? = { _ in nil }, keepsWorktree: Bool = false
+        _ events: [Event], accountName: (String?) -> String? = { _ in nil }, keepsWorktree: Bool = false,
+        sandbox: (provider: String, agent: String)? = nil
     ) -> [TimelineItem] {
         guard !events.isEmpty else { return [] }
 
@@ -805,7 +807,7 @@ public enum TimelineBuilder {
                 // A send_not_sent notice is consumed into the person's row it cancelled
                 // (its `notSent`, set above), not drawn as its own row.
                 if event.sendNotSentStoppedRequestID != nil { break }
-                guard let notice = notice(for: event, accountName: accountName) else {
+                guard let notice = notice(for: event, accountName: accountName, sandbox: sandbox) else {
                     break
                 }
                 if notice.continuation != nil, event.payload["direction"]?.stringValue == "to" { continuedAway = true }
@@ -1327,7 +1329,9 @@ public enum TimelineBuilder {
         return hidden
     }
 
-    private static func notice(for event: Event, accountName: (String?) -> String?) -> NoticeItem? {
+    private static func notice(
+        for event: Event, accountName: (String?) -> String?, sandbox: (provider: String, agent: String)?
+    ) -> NoticeItem? {
         let type = event.notificationType ?? "notification"
         if type == EngineNotice.sessionsStarted, let started = startedNotice(event) { return started }
         if type == EngineNotice.report, let report = reportNotice(event) { return report }
@@ -1394,6 +1398,15 @@ public enum TimelineBuilder {
         case EngineNotice.archived:
             return NoticeItem(
                 kind: .other, symbol: "check-circle", title: FleetWords.archived, detail: nil, severity: .info)
+        // A sandbox's daemon stopped its agent at the cap, or found its sign-in refused: what is kept, and when.
+        case EngineNotice.sandboxCap where sandbox != nil:
+            return NoticeItem(
+                kind: .other, symbol: "warning", title: SandboxStateWords.capNotice(sandbox!.provider),
+                detail: SandboxStateWords.kept(sandbox!.provider, at: event.date), severity: .failure)
+        case EngineNotice.sandboxSignIn where sandbox != nil:
+            return NoticeItem(
+                kind: .other, symbol: "warning", title: SandboxStateWords.signInNotice(sandbox!.agent),
+                detail: SandboxStateWords.kept(sandbox!.provider, at: event.date), severity: .failure)
         case EngineNotice.mailNudge:
             // ccd's own notice that it woke a Claude run for its mail; its message is the wake line, which is ccd's
             // words to the agent, not the reader's, so the row is the one a Codex wake draws.

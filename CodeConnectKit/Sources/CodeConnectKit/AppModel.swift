@@ -208,8 +208,11 @@ public final class AppModel {
     @ObservationIgnored var onStartedChildren: ((String, [StartedChild]) -> Void)?
     /// Called when a started session this sandbox serves finishes its turn: it is to come home.
     @ObservationIgnored var onChildFinished: ((String) -> Void)?
-    /// What a session waits for while it moves between places, in the words of its reply box; nil when it does not.
-    @ObservationIgnored var moveWait: ((String) -> String?)?
+    /// Why a reply to a session in a sandbox cannot go, in the words of its reply box: it moves between places, its
+    /// sandbox is at its cap, or its agent must sign in again; nil when it can.
+    @ObservationIgnored var sandboxWait: ((String) -> String?)?
+    /// The words of a session in a sandbox's reply box while it is paused, at its cap or waiting for a sign-in.
+    @ObservationIgnored var sandboxPrompt: ((String) -> String?)?
     /// The rows of each `sessions_start` card this device answered, by request id: the briefs of the sessions it started
     /// in sandboxes.
     @ObservationIgnored var startRows: [String: [StartAsk.Row]] = [:]
@@ -2434,6 +2437,9 @@ public final class AppModel {
         }
         fresh.accountName = { [weak self] id in self?.accountEmail(run: key, id: id) }
         fresh.keepsWorktree = { [weak self] in self?.summary(for: key)?.inWorktree == true }
+        fresh.sandbox = { [weak self] in
+            self?.summary(for: key).flatMap { summary in summary.sandboxProvider.map { ($0, summary.agent.displayName) } }
+        }
         fresh.codexTurns = { [weak self] in
             guard let controls = self?.codexControlsByKey[key] else { return ([], []) }
             return (controls.observedTurns, controls.retiredTurns)

@@ -110,6 +110,8 @@ final class SandboxLink {
     var box: ActiveSandbox?
     var token: String
     var pausing = false
+    /// The provider's cap was reached when it was last opened.
+    private(set) var atCap = false
     private var resumed = false
     private var currentDeadline: Date?
     private var month = ""
@@ -123,7 +125,8 @@ final class SandboxLink {
 
     func open(wake: Bool) async throws -> URL? {
         guard record.project == client.project else { throw SandboxError.invalidResponse }
-        guard budget().seconds(cpus: record.size.cpus) > 0 else { return nil }
+        atCap = budget().seconds(cpus: record.size.cpus) == 0
+        guard !atCap else { return nil }
         guard let listed = try await client.list().first(where: { $0.id == record.id }) else {
             throw SandboxError.gone(record.provider)
         }

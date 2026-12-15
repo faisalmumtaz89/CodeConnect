@@ -11,6 +11,7 @@ struct TerminalFoot: View {
     let row: FleetRow
     let model: AppModel
     @State private var shells = Shells.shared
+    @Environment(Machines.self) private var machines
 
     static var barHeight: CGFloat { Theme.size(28) }
     static var openHeight: CGFloat { Theme.size(300) }
@@ -19,10 +20,12 @@ struct TerminalFoot: View {
         if Self.shown(row: row, model: model) {
             let open = shells.open.contains(row.summary.sessionUID)
             VStack(spacing: 0) {
-                Bar(row: row, model: model, open: open, offline: offline) { shells.toggle(row.summary.sessionUID) }
+                Bar(row: row, model: model, open: open, offline: offline, standing: standing) { shells.toggle(row.summary.sessionUID) }
                 if open {
                     if offline {
-                        Offline(computer: computer) { model.connection.retryNow() }
+                        Offline(words: standing?.terminal ?? "\(computer) is offline", canRetry: standing?.capped != true) {
+                            model.connection.retryNow()
+                        }
                     } else {
                         ShellHost(
                             session: row.summary.sessionUID,
@@ -65,6 +68,9 @@ struct TerminalFoot: View {
 
     private var offline: Bool { model.linkHealth.level == .offline }
 
+    /// A session in a sandbox that is paused or being woken says so where "offline" would stand.
+    private var standing: SandboxStanding? { machines.standing(session: row.id) }
+
     private var computer: String { row.summary.sandboxProvider ?? row.machineName ?? "This computer" }
 }
 
@@ -74,6 +80,7 @@ private struct Bar: View {
     let model: AppModel
     let open: Bool
     let offline: Bool
+    var standing: SandboxStanding?
     let toggle: () -> Void
 
     var body: some View {
@@ -99,7 +106,7 @@ private struct Bar: View {
                     .lineLimit(1)
                     .fixedSize()
                 if offline {
-                    Text("Offline").font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
+                    Text(standing?.terminalState ?? "Offline").font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
                 } else {
                     Text(folder)
                         .font(Theme.mono(10.5))
@@ -130,14 +137,18 @@ private struct Bar: View {
 
 /// An offline computer's shell: what happened, and a way to try again.
 private struct Offline: View {
-    let computer: String
+    /// What the card says: "<computer> is offline", or a sandbox's "E2B · Paused".
+    let words: String
+    /// A sandbox at its cap stays paused, so there is nothing to try again.
+    let canRetry: Bool
     let retry: () -> Void
 
     var body: some View {
         VStack(spacing: Theme.size(8)) {
-            Text("\(computer) is offline").font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
+            Text(words).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
             Text("The shell opens again when it’s back.").font(Theme.ui(12)).foregroundStyle(Theme.text3)
             ActionButton(title: "Try Again", key: nil, prominent: false, id: "terminal.retry", action: retry)
+                .disabled(!canRetry)
                 .padding(.top, Theme.size(4))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

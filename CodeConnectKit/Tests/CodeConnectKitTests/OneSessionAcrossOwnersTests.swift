@@ -583,4 +583,59 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         machines.reconcileSandboxes()
         XCTAssertTrue(machines.sandboxes.isEmpty)
     }
+
+    // MARK: - What a session in a sandbox waits on
+
+    private let refused = SandboxSignInState(agent: "claude", step: .expired, message: "401")
+
+    /// **A session reads its standing from the link this device holds to its sandbox** (C10, C13, C14): paused and woken, at
+    /// the cap, or with its agent's sign-in refused; its row waits on the person for a sign-in and stops at the cap, a
+    /// reply is held only by the cap and the sign-in, and the box says what to do. A session with no link says nothing.
+    /// Must-fail: a standing read from the home's model instead of the sandbox's link says nothing of any of it.
+    func testASessionReadsWhatItWaitsOnFromItsSandboxLink() throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 0))
+        XCTAssertNil(machines.standing(session: uid), "no link is held")
+        let sandbox = try sandbox(of: machines)
+        XCTAssertNil(machines.standing(session: uid), "it runs")
+        func row() throws -> FleetRow { try XCTUnwrap(machines.fleet.first { $0.id == uid }) }
+
+        sandbox.connection.simulateSandboxForTesting(paused: true)
+        XCTAssertEqual(machines.standing(session: uid)?.place, "E2B · Paused")
+        XCTAssertEqual(sandbox.sandboxReplyPrompt(for: uid), "Reply to wake Claude on E2B")
+        XCTAssertNil(machines.sandboxWait(for: uid), "a reply to a paused sandbox wakes it")
+        XCTAssertNil(sandbox.sendBlockedReason(for: uid, draft: "go"))
+
+        sandbox.connection.simulateSandboxForTesting(paused: true, waking: true)
+        XCTAssertEqual(machines.standing(session: uid)?.place, "E2B · Waking")
+
+        sandbox.connection.simulateSandboxForTesting(paused: true, atCap: true)
+        XCTAssertEqual(machines.sandboxWait(for: uid), "Raise the cap or move the session to carry on")
+        XCTAssertEqual(sandbox.sendBlockedReason(for: uid, draft: "go"), "Raise the cap or move the session to carry on")
+        XCTAssertEqual(try row().status, .failed)
+
+        sandbox.connection.simulateSandboxForTesting(paused: true, signIn: refused)
+        XCTAssertEqual(machines.sandboxWait(for: uid), "Sign in again to carry on")
+        XCTAssertEqual(try row().status, .blocked)
+
+        sandbox.connection.simulateSandboxForTesting(signIn: SandboxSignInState(agent: "claude", step: .signedIn))
+        XCTAssertNil(machines.standing(session: uid), "signed in again, it carries on")
+    }
+
+    /// **Ending a session in a sandbox waits for its home, which the work comes home to, unless the work cannot come
+    /// home.** Must-fail: an End that never reads home's link leaves its menu item live while home is away.
+    func testEndingASandboxSessionNeedsItsHomeUnlessTheWorkCannotComeHome() throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        home.connection.injectForTesting(listing(out, lastSeq: 0))
+        let row = try XCTUnwrap(machines.fleet.first { $0.id == uid })
+        XCTAssertTrue(try XCTUnwrap(machines.endBlocked(row)).hasSuffix(" is offline"), "home has not answered")
+        live(home, minor: Wire.sandboxStartMinor)
+        XCTAssertNil(machines.endBlocked(row))
+        home.connection.setPhaseForTesting(.idle)
+        machines.cannotComeHome.insert(uid)
+        XCTAssertNil(machines.endBlocked(row), "its work cannot come home: no home is needed")
+    }
 }

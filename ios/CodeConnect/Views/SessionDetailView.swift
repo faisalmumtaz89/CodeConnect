@@ -992,6 +992,8 @@ struct SessionDetailView: View {
     @State private var confirmingEndRun = false
     /// Why End run did not go through, in the computer's words: said once.
     @State private var endRunNote: String?
+    /// The session in a sandbox whose End is being asked about.
+    @State private var endingInSandbox: FleetRow?
     /// The sent message being edited: non-nil dims it and what follows and puts `MessageEditor` in the reply box's place.
     @State private var rewindTarget: RewindTarget?
     @State private var appearedAt = Date()
@@ -1072,8 +1074,11 @@ struct SessionDetailView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
-                if let flow = machines.flows[key] {
+                if let flow = machines.flows[key], flow.kind != .signInAgain {
                     SandboxMoveSteps(flow: flow) { machines.dismissFlow(session: key) }
+                }
+                if machines.standing(session: key) != nil, let row = machines.fleet.first(where: { $0.id == key }) {
+                    SandboxStandingBand(row: row)
                 }
                 // An edit takes the reply box's place, and the ended line's: ccd rewinds a hosted Claude run that has
                 // ended. One editor per message: Edit on another message starts from that message's words.
@@ -1163,6 +1168,7 @@ struct SessionDetailView: View {
                     .init(title: ask.confirm, kind: .destructive, id: "endRun.confirm") { endRun() },
                 ])
         }
+        .endsSandboxSession($endingInSandbox)
         .ccConfirmation($endRunNote) { note in
             CCConfirmation(
                 title: FleetWords.endFailedTitle, message: note,
@@ -1218,7 +1224,7 @@ struct SessionDetailView: View {
     /// then the folder and computer fade. A long press copies the whole path.
     private var barTitle: some View {
         let branch = summary?.gitBranch?.displaySafe
-        let computer = summary?.sandboxProvider ?? model.machineName
+        let computer = machines.standing(session: key)?.place ?? summary?.sandboxProvider ?? model.machineName
         return VStack(alignment: .leading, spacing: 1) {
             Text(verbatim: summary?.title ?? label.project)
                 .ccType(CC.type.rowTitle)
@@ -1323,7 +1329,19 @@ struct SessionDetailView: View {
                 }
             }
             // Ending a run cannot be undone, so it is last, and asks first.
-            if let summary, model.canEndRun(summary) {
+            if let summary, summary.sandboxProvider != nil, summary.lifecycle == .live,
+                let row = machines.fleet.first(where: { $0.id == key })
+            {
+                // A session in a sandbox brings its work home first (C12).
+                let blocked = machines.endBlocked(row)
+                Button(role: .destructive) {
+                    endingInSandbox = row
+                } label: {
+                    Label("End session", image: "power")
+                }
+                .disabled(blocked != nil)
+                if let blocked { Text(blocked) }
+            } else if let summary, model.canEndRun(summary) {
                 // iOS draws a menu's destructive item in its own red and draws
                 // a coloured label in plain white, so this red is the system's.
                 Button(role: .destructive) {
@@ -2383,7 +2401,7 @@ private struct SessionComposeBar: View {
         // At a usage limit the box says when a message goes through.
         // While its computer is offline the box says so, and when a reply can go.
         let prompt = model.limitFoot(for: key, now: .now)?.prompt
-            ?? model.offlineReply(for: key, draft: "")
+            ?? model.offlineReply(for: key, draft: "") ?? model.sandboxReplyPrompt(for: key)
             ?? SessionWords.replyPrompt(summary?.agent.displayName ?? "the agent")
         let lines = typeSize.isAccessibilitySize ? 3 : 5
         return ZStack(alignment: .topLeading) {

@@ -82,8 +82,8 @@ final class SandboxStartTests: XCTestCase {
             self.script = script
         }
         func open(_ record: SandboxRecord) async throws { said.add("link open \(record.sessionID)") }
-        func begin(agent: String) async throws {
-            said.add("link begin \(agent)")
+        func begin(agent: String, again: Bool) async throws {
+            said.add("link begin \(agent)" + (again ? " again" : ""))
             state = script.isEmpty ? nil : script.removeFirst()
         }
         func submit(code: String) async throws {
@@ -440,14 +440,14 @@ extension SandboxStartTests {
         let machines = Machines()
         let flow = SandboxFlow.fixture(step: .signingIn, job: .moveOut(session: "UID1"))
         machines.flows["UID1"] = flow
-        XCTAssertEqual(machines.moveWait(for: "UID1"), "Moving to E2B. You can reply once it’s there.")
-        XCTAssertNil(machines.moveWait(for: "UID2"))
+        XCTAssertEqual(machines.sandboxWait(for: "UID1"), "Moving to E2B. You can reply once it’s there.")
+        XCTAssertNil(machines.sandboxWait(for: "UID2"))
         let done = SandboxFlow.fixture(step: .opening, outcome: .opened(session: "UID1"), job: .moveOut(session: "UID1"))
         machines.flows["UID1"] = done
-        XCTAssertNil(machines.moveWait(for: "UID1"))
+        XCTAssertNil(machines.sandboxWait(for: "UID1"))
         let home = SandboxFlow.fixture(step: .sending, job: .moveHome(Self.record))
         machines.flows["UID1"] = home
-        XCTAssertEqual(machines.moveWait(for: "UID1"), "Moving to lumen5090. You can reply once it’s there.")
+        XCTAssertEqual(machines.sandboxWait(for: "UID1"), "Moving to lumen5090. You can reply once it’s there.")
         XCTAssertEqual(SandboxMoveWords.route(home), "E2B → lumen5090")
     }
 }

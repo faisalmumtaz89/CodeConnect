@@ -365,10 +365,11 @@ private struct Composer: View {
     // MARK: The box
 
     /// The reply field's prompt: at a usage limit, when a message goes through again; while the run's computer is
-    /// offline, that it is and when a reply can go.
+    /// offline, that it is and when a reply can go; in a sandbox that is paused, at its cap or waiting for a sign-in,
+    /// what to do.
     private func prompt(_ agent: String) -> String {
         model.limitFoot(for: key, now: .now)?.prompt ?? model.offlineReply(for: key, draft: kept.reply)
-            ?? SessionWords.replyPrompt(agent)
+            ?? model.sandboxReplyPrompt(for: key) ?? SessionWords.replyPrompt(agent)
     }
 
     private var box: some View {

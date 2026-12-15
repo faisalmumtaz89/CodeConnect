@@ -87,6 +87,10 @@ struct MainWindow: View {
                         .id(open.id)
                         .environment(\.replyFocusRequest, replyFocus)
                         .environment(\.openSession, OpenSession { opened = $0 })
+                        .environment(\.openSandboxSettings, OpenSandboxSettings { provider in
+                            machines.raisingCap = provider
+                            settings = .integrations
+                        })
                         .environment(
                             \.startsNewSession,
                             StartsNewSession { choice in

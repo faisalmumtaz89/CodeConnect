@@ -15,6 +15,9 @@ extension Machines {
     /// Default provider, the sandbox's use, and the stashes left in it. Nil when nothing is to be asked.
     @MainActor
     public func moveAsk(for row: FleetRow, providers: SandboxProviders) async -> AskWords? {
+        #if DEBUG
+            if let words = fixtureMoveAsk(for: row) { return words }
+        #endif
         guard let agent = StartAgent(rawValue: row.summary.agent.rawValue), let home = model(for: row.machineID)?.machineName
         else { return nil }
         let working = row.status == .running
@@ -78,12 +81,6 @@ extension Machines {
 
     /// The flow's notice was read: its rows go.
     public func dismissFlow(session: String) { flows[session] = nil }
-
-    /// What a session says in its reply box while it is between places, or nil.
-    func moveWait(for key: String) -> String? {
-        guard let flow = flows[key], flow.outcome == .running else { return nil }
-        return SandboxMoveWords.replyWait(flow)
-    }
 
     /// How many stashes the sandbox `record` holds for the repository at `folder`: asked of a sandbox that is awake, never
     /// of one that is paused, which it would wake; 0 when it cannot be asked.
@@ -193,7 +190,17 @@ extension Array {
 
 #if DEBUG
     extension Machines {
-        /// `-CC_SANDBOX_MOVE claude|codex|sending|home|folded|failed` with `-CC_SANDBOX_MOVE_SESSION <key>`: that session
+        /// `-CC_MOVE_ASK out|home|stash`: that Move card, from a fixture's figures, for a render.
+        func fixtureMoveAsk(for row: FleetRow) -> AskWords? {
+            guard let kind = UserDefaults.standard.string(forKey: "CC_MOVE_ASK") else { return nil }
+            return kind == "out"
+                ? SandboxMoveWords.moveOutAsk(title: row.title, provider: "E2B", home: "lumen5090", agent: .claude, working: false)
+                : SandboxMoveWords.moveHomeAsk(
+                    title: row.title, home: "lumen5090", agent: .claude, working: false,
+                    ran: SandboxMoveWords.ranInAll(vcpuMS: 5_400_000, cpus: 2), stashes: kind == "stash" ? 1 : 0)
+        }
+
+        /// `-CC_SANDBOX_MOVE claude|codex|sending|home|end|again|folded|failed` with `-CC_SANDBOX_MOVE_SESSION <key>`: that session
         /// shown at that point of a move, for the renders; nothing is made.
         func applyFixtureMove() {
             let defaults = UserDefaults.standard
@@ -211,6 +218,8 @@ extension Array {
             case "codex": .fixture(agent: .codex, step: .signingIn, signIn: codex, job: out, took: took)
             case "sending": .fixture(step: .sending, email: "fm@example.test", job: out, took: took)
             case "home": .fixture(step: .sending, job: .moveHome(record))
+            case "end": .fixture(step: .sending, job: .end(record, withoutHome: false))
+            case "again": .fixture(step: .signingIn, signIn: claude, job: .signInAgain(record))
             case "folded": .fixture(step: .opening, outcome: .opened(session: key), job: out)
             case "failed": .fixture(step: .sending, outcome: .failed("E2B did not answer in time."), job: out)
             default: .fixture(step: .signingIn, signIn: claude, job: out, took: took)

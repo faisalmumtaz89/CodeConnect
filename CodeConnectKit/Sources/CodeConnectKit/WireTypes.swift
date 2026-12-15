@@ -133,6 +133,10 @@ public enum EngineNotice {
     /// This run's conversation was rewound to before an earlier message (`{op_id, target_prompt_seq, rewind_epoch, cut}`,
     /// minor 77).
     public static let rewound = "rewound"
+    /// A sandbox's agent stopped at the provider's monthly cap (`{message}`).
+    public static let sandboxCap = "sandbox_cap"
+    /// A sandbox's agent was refused its sign-in (`{message}`).
+    public static let sandboxSignIn = "sandbox_sign_in"
     /// This conversation went on with another agent, or came from one (`{message, direction, session_uid, agent}`,
     /// minor 89).
     public static let providerHandoff = "provider_handoff"

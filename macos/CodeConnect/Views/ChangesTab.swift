@@ -101,7 +101,8 @@ struct ChangesPanel: View {
                             quiet: commitWait(git) == nil && homeAway == nil, line: line)
                     } else if let target = model.archiveTarget(for: row, git: git) {
                         ArchiveRow(
-                            row: row, model: model, branch: target.branch, headOID: target.headOID, quiet: commitWait(git) == nil,
+                            row: row, model: model, branch: target.branch, headOID: target.headOID,
+                            quiet: commitWait(git) == nil && row.summary.sandboxProvider == nil,
                             line: line)
                     } else if !offline, let main, !committable, (git.ahead ?? 0) > 0 {
                         MergedByRow(line: line, title: main.title)

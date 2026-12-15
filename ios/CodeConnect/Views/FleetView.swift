@@ -63,12 +63,6 @@ private struct PendingRemoval {
 ///    a row is redrawn only when what it draws has changed (`HomeRow`).
 ///  * **Still behind a cover.** While a chat or the Deck covers the home it is drawn from the screen as it was
 ///    (`hidden`), so another session's event runs nothing behind the cover.
-/// A Move the person is asked about: the session and the card's words.
-private struct MoveAsk {
-    let row: FleetRow
-    let words: AskWords
-}
-
 struct FleetView: View {
     /// The machine the app-wide surfaces speak for — see `Machines.linkModel`.
     /// A row, a session or a card is acted on through its own machine's model.
@@ -105,8 +99,8 @@ struct FleetView: View {
     @State private var ending: FleetRow?
     @State private var endNote: String?
     /// The session the Move item asks about, with the card's words, and what went wrong when it could not begin.
-    @State private var moving: MoveAsk?
-    @State private var moveNote: String?
+    @State private var moving: FleetRow?
+    @State private var endingInSandbox: FleetRow?
     /// When this screen first appeared, so the loading state can tick an honest
     /// elapsed counter instead of a spinner with no scale.
     @State private var appearedAt = Date()
@@ -399,19 +393,10 @@ struct FleetView: View {
                         },
                     ])
             }
-            // Moving a session between a computer and a sandbox asks once (C8, C11); the steps then show in the session.
-            .ccConfirmation($moving) { ask in
-                CCConfirmation(
-                    title: ask.words.title, message: ask.words.message,
-                    answers: [
-                        .init(title: ask.words.cancel, kind: .cancel, id: "move.cancel"),
-                        .init(title: ask.words.confirm, kind: .plain, id: "move.confirm") { startMove(ask.row) },
-                    ])
-            }
-            .ccConfirmation($moveNote) { note in
-                CCConfirmation(
-                    title: SandboxMoveWords.failedTitle, message: note, answers: [.init(title: "OK", kind: .ok, id: "move.ok")])
-            }
+            // Moving a session between a computer and a sandbox, and ending one in a sandbox, ask once (C8, C11, C12); the
+            // steps then show in the session.
+            .movesSession($moving, providers: providers) { path = [SessionRoute(key: $0.id)] }
+            .endsSandboxSession($endingInSandbox)
             .ccConfirmation($endNote) { note in
                 CCConfirmation(
                     title: FleetWords.endFailedTitle, message: note,
@@ -448,21 +433,12 @@ struct FleetView: View {
                 }
             #endif
             #if DEBUG
-                // `-CC_MOVE_ASK out|home|stash`: the Move card of the list's first session, as a move out of a computer or home
-                // from a sandbox (with a stash left in it), once the fleet has one.
+                // `-CC_MOVE_ASK out|home|stash` or `-CC_END_ASK plain|stash|lost`: the Move or End card of the list's first
+                // session (`Machines.moveAsk`, `Machines.endAsk` give a fixture's words), once the fleet has one.
                 .onChange(of: machines.fleet.first?.id, initial: true) { _, key in
-                    guard key != nil, moving == nil, let kind = UserDefaults.standard.string(forKey: "CC_MOVE_ASK"),
-                        let row = machines.fleet.first
-                    else { return }
-                    let title = row.title
-                    moving = MoveAsk(
-                        row: row,
-                        words: kind == "out"
-                            ? SandboxMoveWords.moveOutAsk(
-                                title: title, provider: "E2B", home: "lumen5090", agent: .claude, working: false)
-                            : SandboxMoveWords.moveHomeAsk(
-                                title: title, home: "lumen5090", agent: .claude, working: false,
-                                ran: SandboxMoveWords.ranInAll(vcpuMS: 5_400_000, cpus: 2), stashes: kind == "stash" ? 1 : 0))
+                    guard key != nil, moving == nil, endingInSandbox == nil, let row = machines.fleet.first else { return }
+                    if UserDefaults.standard.string(forKey: "CC_MOVE_ASK") != nil { moving = row }
+                    if UserDefaults.standard.string(forKey: "CC_END_ASK") != nil { endingInSandbox = row }
                 }
             #endif
             #if DEBUG
@@ -588,7 +564,7 @@ struct FleetView: View {
     /// The place a row's second line names: its computer, unless the list is narrowed to it, or the sandbox it runs in,
     /// which the narrowing to its home does not say.
     private func placeName(_ row: FleetRow, narrowed: Bool) -> String? {
-        if let provider = row.summary.sandboxProvider { return provider }
+        if let provider = row.summary.sandboxProvider { return machines.standing(session: row.id)?.place ?? provider }
         return narrowed ? nil : SessionList.everydayName(row.machineName ?? "")
     }
 
@@ -864,6 +840,11 @@ struct FleetView: View {
         Section {
             if let target = archiveTarget(row) {
                 Button("Archive", role: .destructive) { archive(row, target: target) }
+            } else if row.summary.sandboxProvider != nil, row.summary.lifecycle == .live {
+                let blocked = machines.endBlocked(row)
+                Button(RunListWords.endSession, role: .destructive) { endingInSandbox = row }
+                    .disabled(blocked != nil)
+                if let blocked { Text(blocked) }
             } else if owner(of: row)?.canEndRun(row.summary) == true {
                 Button(RunListWords.endSession, role: .destructive) { ending = row }
             } else if removable {
@@ -880,25 +861,9 @@ struct FleetView: View {
             Label(size, systemImage: "cloud")
             if let ran = block.ran { Text(ran) }
         }
-        Button { askMove(row) } label: { Label(block.move.title, systemImage: "arrow.right") }
+        Button { moving = row } label: { Label(block.move.title, systemImage: "arrow.right") }
             .disabled(block.move.unavailable != nil)
         if let why = block.move.unavailable { Text(why) }
-    }
-
-    /// The card of the Move item, from what this phone holds of the session and its sandbox.
-    private func askMove(_ row: FleetRow) {
-        Task {
-            if let words = await machines.moveAsk(for: row, providers: providers) { moving = MoveAsk(row: row, words: words) }
-        }
-    }
-
-    private func startMove(_ row: FleetRow) {
-        do {
-            try machines.move(row, providers: providers)
-            path = [SessionRoute(key: row.id)]
-        } catch {
-            moveNote = error.localizedDescription
-        }
     }
 
     /// The start flow with this session's computer, project folder and agent chosen.
