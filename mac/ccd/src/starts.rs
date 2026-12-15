@@ -50,14 +50,16 @@ const PLACE_REFUSED: &str =
 /// What the call is told of a child whose sandbox the device that answered the ask did not make.
 const OFFLINE: &str = "The device that started it went offline";
 
+/// A sandbox row's answer: none when it is made, the provider's words when it was not.
+type RowAnswer = oneshot::Sender<Option<String>>;
+
 /// The device that answered a `sessions_start` ask, and the rows of its sandboxes it has yet to answer
 /// ([`launch`]), by the ask's request id.
 #[derive(Default)]
 pub(crate) struct Devices {
     /// The connection each Start answer came on, until its ask is launched.
     answered_on: Mutex<HashMap<String, UnboundedSender<ServerMessage>>>,
-    /// A sandbox row's answer: none when it is made, the provider's words when it was not.
-    rows: Mutex<HashMap<(String, u32), oneshot::Sender<Option<String>>>>,
+    rows: Mutex<HashMap<(String, u32), RowAnswer>>,
 }
 
 impl Devices {
