@@ -59,9 +59,10 @@ public struct SandboxCleanup: Sendable {
             case .atHome:
                 break
             case .claimed(let moveID):
-                // A claim whose sandbox no device is making: one this device is not making, and no record names.
+                // A claim whose sandbox no device is making: one this device is not making, and no record names. It is
+                // given up before anything is deleted; one home says it could not give up (the move went on) is left.
                 guard !making.contains(uid), !hasRecord(uid) else { continue }
-                _ = try? await move.home(.cancelMove(moveID: moveID))
+                guard let said = try? await move.home(.cancelMove(moveID: moveID)), said.stage == .cancelled else { continue }
             case .away, .unknown:
                 continue
             }

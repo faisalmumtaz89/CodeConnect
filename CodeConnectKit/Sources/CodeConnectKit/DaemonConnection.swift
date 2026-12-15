@@ -405,10 +405,16 @@ public final class DaemonConnection {
     /// sent to a connection that is not there, and it leaves once, after the sandbox has answered its hello.
     private func wakeSandboxIfPaused() async throws {
         guard sandbox != nil, !phase.isConnected else { return }
-        if sandboxPaused { retrySandbox() }
         let deadline = ContinuousClock.now + Self.wakeWait
+        var woken = false
         while !phase.isConnected {
-            guard !sandboxPaused, ContinuousClock.now < deadline else { throw ConnectionError.notConnected }
+            // Paused when it is sent, or found paused by the dial under way: woken once; paused again after that, it waits.
+            if sandboxPaused {
+                guard !woken else { throw ConnectionError.notConnected }
+                woken = true
+                retrySandbox()
+            }
+            guard ContinuousClock.now < deadline else { throw ConnectionError.notConnected }
             try await Task.sleep(for: .milliseconds(100))
         }
     }

@@ -122,7 +122,10 @@ public struct SandboxMove: Sendable {
         do {
             box = try await client.wake(record.id)
         } catch {
-            _ = try? await home(.cancelMove(moveID: moveID))
+            // A claim that could not be given up holds at home: the move is named so it is run again or given up.
+            guard (try? await home(.cancelMove(moveID: moveID))) != nil else {
+                throw Failure.stoppedShort(moveID: moveID, reason: error.localizedDescription)
+            }
             throw gone(error)
         }
         try await run(moveID: moveID, direction: .home, record: record, box: box,
@@ -133,7 +136,14 @@ public struct SandboxMove: Sendable {
     func existing(_ record: SandboxRecord) async throws -> SandboxListing {
         let rows: [SandboxListing]
         do { rows = try await client.list() } catch { throw gone(error) }
-        guard let row = rows.first(where: { $0.id == record.id }) else { throw SandboxError.gone(provider) }
+        guard record.project == client.project else { throw SandboxError.invalidResponse }
+        guard let row = rows.first(where: { $0.id == record.id }) else {
+            // Another sandbox under the session's name is this device's record being out of date, not the sandbox gone.
+            if rows.contains(where: { $0.name == record.name }) {
+                throw Failure.refused("This device's record of the sandbox is out of date.")
+            }
+            throw SandboxError.gone(provider)
+        }
         return row
     }
 
