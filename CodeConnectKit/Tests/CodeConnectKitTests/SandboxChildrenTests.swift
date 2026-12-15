@@ -98,8 +98,8 @@ final class SandboxChildrenTests: XCTestCase {
         let log = Log()
         let other = StartedChild(index: 0, moveID: "m", sessionUID: "UID1", cwd: child.cwd, agent: "claude", place: "Daytona")
         do {
-            _ = try await children(log, answers: [:]).begin(other, requestID: "r", homeName: nil, signIn: { _, _ in },
-                                                           start: { _ in })
+            _ = try await children(log, answers: ["claim_move": claimed, "cancel_move": MoveState(moveID: "m", stage: .cancelled)])
+                .begin(other, requestID: "r", homeName: nil, signIn: { _, _ in }, start: { _ in })
             XCTFail("a row for Daytona was made on E2B")
         } catch {}
         XCTAssertEqual(log.steps.filter { $0.hasPrefix("make") }, [])
