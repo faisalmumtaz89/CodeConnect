@@ -12,13 +12,15 @@ extension Machines {
             throw SandboxMove.Failure.refused(StartAskWords.keyMissing(provider))
         }
         let home = context.model.connection
-        return SandboxFlow(
+        let flow = SandboxFlow(
             provider: provider, agent: agent, folder: folder.name, home: context.machineName, message: message,
             doing: .init(
                 client: { try await provider.client(key: key, release: release, project: SandboxRecords.project(for: provider)) },
                 home: { try await home.move($0) }, job: .start(SandboxStart(cwd: folder.path, agent: agent.rawValue)),
                 link: { SandboxDaemonLink(client: $0) },
                 open: { [weak self] record, client in try await self?.openStarted(record, client: client, message: message) }))
+        starts.append(flow)
+        return flow
     }
 
     /// The session `record` names is in its sandbox: this device holds the sandbox's link and sends the first message,

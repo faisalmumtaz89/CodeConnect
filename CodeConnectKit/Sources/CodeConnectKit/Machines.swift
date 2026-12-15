@@ -44,6 +44,14 @@ public final class Machines {
     /// The provider whose Change Cap sheet Settings opens with, once it shows: Raise Cap on a session at its cap (C13).
     public var raisingCap: SandboxProvider?
     var linking: Set<String> = []
+    /// The flows that start a session in a sandbox, until each ends: a start does not know its session until it opens.
+    var starts: [SandboxFlow] = []
+    /// The link generation of each computer's model that the orphan sweep last ran on.
+    var sweptOn: [ObjectIdentifier: Int] = [:]
+    /// The provider clients the orphan sweep reads, one for each provider whose key this device holds.
+    @ObservationIgnored var sweepClients: () async -> [(SandboxProvider, any SandboxClient)] = Machines.keyedClients
+    /// Whether this device holds a record of the session's sandbox.
+    @ObservationIgnored var hasRecord: @Sendable (String) -> Bool = { (try? SandboxRecords.load($0)) != nil }
     /// The sessions whose End failed because their work cannot come home: the next End asks without home.
     var cannotComeHome: Set<String> = []
     /// A pairing with an address no machine has, until its daemon answers it.
@@ -110,7 +118,10 @@ public final class Machines {
             guard let self, let model else { return }
             self.join(directory, from: model)
         }
-        model.onSessions = { [weak self] in self?.reconcileSandboxes() }
+        model.onSessions = { [weak self, weak model] in
+            self?.reconcileSandboxes()
+            if let model { self?.sweepOrphans(after: model) }
+        }
         model.onStartedChildren = { [weak self, weak model] requestID, children in
             guard let self, let model else { return }
             self.begin(children, of: requestID, from: model)

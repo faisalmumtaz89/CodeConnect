@@ -2514,6 +2514,12 @@ public final class AppModel {
         shownSummaries.first { $0.sessionKey == key }
     }
 
+    /// The runs as the list this link sent has them: none while the link is down, nor from a list loaded from the cache
+    /// or sent on a link since gone, which cannot say where a session is now.
+    var liveSummaries: [SessionSummary] {
+        connection.phase.isConnected && listGeneration == connection.generation ? summaries : []
+    }
+
     /// This model's daemon lists the run, in the list it last sent or the one on screen.
     func lists(_ key: String) -> Bool { summary(for: key) != nil || shownSummary(for: key) != nil }
 
