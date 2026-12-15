@@ -516,4 +516,28 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertTrue(machines.joining.isEmpty, "no computer it lists is joined")
         XCTAssertTrue(machines.current === home)
     }
+
+    /// **A computer whose sessions are in sandboxes cannot be removed (Q7):** the count is the sessions it is home of that
+    /// run in a sandbox, whether home lists them or the sandbox that writes them does, and falls to none on the return.
+    func testAComputerCountsTheSessionsOfItsThatAreInSandboxes() throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: 94)
+        XCTAssertEqual(machines.sessionsInSandboxes(of: home.machineID), 0)
+        home.connection.injectForTesting(listing(nil, lastSeq: 0))
+        XCTAssertEqual(machines.sessionsInSandboxes(of: home.machineID), 0, "at home")
+        home.connection.injectForTesting(listing(out, lastSeq: 0))
+        XCTAssertEqual(machines.sessionsInSandboxes(of: home.machineID), 1, "home lists it as out")
+        let sandbox = try sandbox(of: machines)
+        live(sandbox, minor: 94)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 0))
+        XCTAssertEqual(machines.sessionsInSandboxes(of: home.machineID), 1, "the sandbox that writes it lists it too")
+        XCTAssertEqual(machines.sessionsInSandboxes(of: "another"), 0)
+        home.connection.injectForTesting(listing(back, lastSeq: 0))
+        sandbox.connection.injectForTesting(listing(left, lastSeq: 0))
+        XCTAssertEqual(machines.sessionsInSandboxes(of: home.machineID), 0, "back at home")
+        XCTAssertNil(ComputerRemoval.inSandboxes(0))
+        XCTAssertEqual(ComputerRemoval.inSandboxes(1), "1 session is in a sandbox")
+        XCTAssertEqual(ComputerRemoval.inSandboxes(2), "2 sessions are in sandboxes")
+    }
 }

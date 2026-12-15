@@ -699,10 +699,12 @@ private struct ComputerSettings: View {
     }
 }
 
-/// A computer's ⋯ (28 pt, t2): its menu holds Remove <name> in red, which asks first. It stays pressed (the selection
+/// A computer's ⋯ (28 pt, t2): its menu holds Remove <name> in red, which asks first and waits while sessions of the
+/// computer are in sandboxes. It stays pressed (the selection
 /// fill, t1) while its menu is open and while that ask is.
 private struct ComputerMore: View {
     @Environment(RowMenu.self) private var menu
+    @Environment(Machines.self) private var machines
     let computer: AppModel
     let id: String
     let retry: (() -> Void)?
@@ -745,10 +747,11 @@ private struct ComputerMore: View {
             items.append(.init(id: "settings.computer.\(id).tryAgain", title: PeerWords.tryAgain,
                                symbol: "arrow.clockwise", destructive: false, perform: retry))
         }
+        let held = ComputerRemoval.inSandboxes(machines.sessionsInSandboxes(of: computer.machineID))
         items.append(
             RowMenu.Item(
                 id: "settings.computer.\(id).remove", title: "Remove \(name)", symbol: PanelSymbol.remove,
-                destructive: true
+                destructive: true, enabled: held == nil, detail: held
             ) { removing = computer }
         )
         menu.toggle(frame, owner: owner, items: items, trailing: true)

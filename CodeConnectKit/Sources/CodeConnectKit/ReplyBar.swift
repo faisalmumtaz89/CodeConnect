@@ -49,7 +49,10 @@ public struct ReplyBar: Equatable, Sendable {
             else { return nil }
             return Context(used: tokens(used), window: tokens(window))
         }.first
-        guard let account = summary.account, let agent = StartAgent(rawValue: summary.agent.rawValue) else {
+        // A session in a sandbox works on its own sign-in: home's usage windows and account do not apply to it.
+        guard summary.sandboxProvider == nil, let account = summary.account,
+            let agent = StartAgent(rawValue: summary.agent.rawValue)
+        else {
             return ReplyBar(context: context, limits: [], limitsNote: nil, ring: nil, account: nil)
         }
         let facts = book?.facts(for: agent, accountID: account.id)

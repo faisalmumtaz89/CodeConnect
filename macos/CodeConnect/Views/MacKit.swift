@@ -618,16 +618,21 @@ private struct PanelRow: ViewModifier {
 
 /// A computer's mark, wherever the app names a computer (a run's header, the run list's filter, Settings): a Mac's
 /// screen, or a Linux server's stacked racks, as the daemon says its system is (`os`, "macos" or "linux"); a computer
-/// that hasn't said draws as a Mac. The words beside it name it; the mark itself is not read out.
+/// that hasn't said draws as a Mac. A sandbox (`os` "sandbox") draws a cloud. The words beside it name it; the mark itself is not read out.
 struct ComputerMark: View {
     let os: String?
     var size: CGFloat = 11
 
     var body: some View {
-        Image(os == "linux" ? "settings-server" : "settings-computers")
-            .resizable().scaledToFit()
-            .frame(width: Theme.size(size), height: Theme.size(size))
-            .accessibilityHidden(true)
+        Group {
+            if os == "sandbox" {
+                Image(systemName: "cloud").resizable().scaledToFit().padding(.vertical, Theme.size(size * 0.1))
+            } else {
+                Image(os == "linux" ? "settings-server" : "settings-computers").resizable().scaledToFit()
+            }
+        }
+        .frame(width: Theme.size(size), height: Theme.size(size))
+        .accessibilityHidden(true)
     }
 }
 
@@ -929,32 +934,78 @@ struct PanelItem: View {
     var destructive = false
     var enabled = true
     var opensPage = false
+    /// A second line under the title.
+    var detail: String?
     let id: String
     let perform: () -> Void
 
     var body: some View {
-        Button(action: perform) {
-            MenuRow {
-                // An item with no mark keeps its slot, so the words of a menu that marks one choice line up.
-                Group {
-                    if !symbol.isEmpty { PanelGlyph(symbol, size: symbol == "pencil" ? 13 : 11) }
-                }
-                .foregroundStyle(destructive ? Theme.red : Theme.text3)
-                .frame(width: Theme.size(14))
-                .accessibilityHidden(true)
-                Text(title).font(Theme.ui(12.5)).foregroundStyle(destructive ? Theme.red : Theme.text).fadingLine()
-            } trailing: {
-                if opensPage {
-                    Image(systemName: "arrow.up.right").font(.system(size: Theme.size(9))).foregroundStyle(Theme.text3)
-                        .accessibilityHidden(true)
-                }
-            }
-        }
+        Button(action: perform) { row }
         // A checked item (its mark is the check) says so to VoiceOver as well.
         .accessibilityValue(symbol == "checkmark" ? "Checked" : "")
         .buttonStyle(.panelRow)
         .panelRow(index, id: id, choosable: enabled, gap: gap, choose: perform)
         .disabled(!enabled)
+        .accessibilityIdentifier(id)
+    }
+
+    @ViewBuilder private var row: some View {
+        if let detail {
+            MenuRow {
+                mark
+                name
+            } second: {
+                Text(detail)
+            } trailing: {
+                page
+            }
+        } else {
+            MenuRow {
+                mark
+                name
+            } trailing: {
+                page
+            }
+        }
+    }
+
+    // An item with no mark keeps its slot, so the words of a menu that marks one choice line up.
+    private var mark: some View {
+        Group {
+            if !symbol.isEmpty { PanelGlyph(symbol, size: symbol == "pencil" ? 13 : 11) }
+        }
+        .foregroundStyle(destructive ? Theme.red : Theme.text3)
+        .frame(width: Theme.size(14))
+        .accessibilityHidden(true)
+    }
+
+    private var name: some View {
+        Text(title).font(Theme.ui(12.5)).foregroundStyle(destructive ? Theme.red : Theme.text).fadingLine()
+    }
+
+    @ViewBuilder private var page: some View {
+        if opensPage {
+            Image(systemName: "arrow.up.right").font(.system(size: Theme.size(9))).foregroundStyle(Theme.text3)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// A menu row that only says something: its mark, its title and a second line, with no action and no light.
+struct PanelInfo: View {
+    let title: String
+    let symbol: String
+    let detail: String?
+    let id: String
+
+    var body: some View {
+        MenuRow {
+            PanelGlyph(symbol, size: 9.5).foregroundStyle(Theme.text3).frame(width: Theme.size(14)).accessibilityHidden(true)
+            Text(title).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
+        } second: {
+            Text(detail ?? "")
+        }
+        .accessibilityElement(children: .combine)
         .accessibilityIdentifier(id)
     }
 }
@@ -1044,6 +1095,10 @@ struct MenuAnchor: NSViewRepresentable {
         var enabled = true
         /// The item opens a page outside the app: marked at its trailing end.
         var opensPage = false
+        /// A second line under the title: what the item says, or why it is dimmed.
+        var detail: String?
+        /// Words only, no action: drawn as a row that is not a button.
+        var info = false
         let perform: () -> Void
     }
 
@@ -1123,13 +1178,17 @@ private struct RowMenuHost: ViewModifier {
                                         {
                                             MenuDivider().padding(.vertical, Theme.size(4))
                                         }
-                                        PanelItem(
-                                            index: index, gap: index == 0 && shown.minimumWidth != nil ? 0 : MenuMetrics.rowGap,
-                                            title: item.title, symbol: item.symbol, destructive: item.destructive, enabled: item.enabled,
-                                            opensPage: item.opensPage, id: item.id
-                                        ) {
-                                            menu.close()
-                                            item.perform()
+                                        if item.info {
+                                            PanelInfo(title: item.title, symbol: item.symbol, detail: item.detail, id: item.id)
+                                        } else {
+                                            PanelItem(
+                                                index: index, gap: index == 0 && shown.minimumWidth != nil ? 0 : MenuMetrics.rowGap,
+                                                title: item.title, symbol: item.symbol, destructive: item.destructive,
+                                                enabled: item.enabled, opensPage: item.opensPage, detail: item.detail, id: item.id
+                                            ) {
+                                                menu.close()
+                                                item.perform()
+                                            }
                                         }
                                     }
                                 }

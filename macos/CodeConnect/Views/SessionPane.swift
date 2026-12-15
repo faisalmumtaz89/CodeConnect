@@ -215,7 +215,7 @@ private struct Band: View {
         let link = model.linkHealth
         let live = link.level != .offline
         let branch = row.summary.gitBranch?.displaySafe
-        let computer = row.machineName ?? "Unknown computer"
+        let computer = row.summary.sandboxProvider ?? row.machineName ?? "Unknown computer"
         let word = link.machineWord.map { live ? "· \($0)" : RunListWords.offline }
         let starter = row.summary.startedBy.flatMap { machines.title(ofSession: $0.sessionUID) }
         return HStack(spacing: Theme.size(5)) {
@@ -245,7 +245,8 @@ private struct Band: View {
     private func placeLine(branch: String?, computer: String, live: Bool, word: String?, starter: String?) -> some View {
         let project = SessionList.projectName(row)
         return PlaceLine(
-            project: project, branch: branch, computer: computer, os: model.machineOS, word: word, live: live,
+            project: project, branch: branch, computer: computer,
+            os: row.summary.sandboxProvider == nil ? model.machineOS : "sandbox", word: word, live: live,
             branchID: "session.branch"
         )
         .help(

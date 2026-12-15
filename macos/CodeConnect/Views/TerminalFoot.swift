@@ -65,7 +65,7 @@ struct TerminalFoot: View {
 
     private var offline: Bool { model.linkHealth.level == .offline }
 
-    private var computer: String { row.machineName ?? "This computer" }
+    private var computer: String { row.summary.sandboxProvider ?? row.machineName ?? "This computer" }
 }
 
 /// The bar: what it is, on which computer, in which folder.
@@ -83,11 +83,17 @@ private struct Bar: View {
                     .foregroundStyle(Theme.text3)
                 Text("Terminal").font(Theme.ui(11.5, .medium)).foregroundStyle(Theme.text)
                 Text("·").font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
-                Image(model.machineOS == "linux" ? .sidebarServer : .sidebarMac)
-                    .resizable().frame(width: Theme.size(11), height: Theme.size(11))
-                    .accessibilityHidden(true)
-                    .foregroundStyle(offline ? Theme.text3 : Theme.text2)
-                Text(row.machineName ?? "This computer")
+                Group {
+                    if row.summary.sandboxProvider != nil {
+                        ComputerMark(os: "sandbox", size: 11)
+                    } else {
+                        Image(model.machineOS == "linux" ? .sidebarServer : .sidebarMac)
+                            .resizable().frame(width: Theme.size(11), height: Theme.size(11))
+                            .accessibilityHidden(true)
+                    }
+                }
+                .foregroundStyle(offline ? Theme.text3 : Theme.text2)
+                Text(row.summary.sandboxProvider ?? row.machineName ?? "This computer")
                     .font(Theme.ui(11.5, offline ? .regular : .medium))
                     .foregroundStyle(offline ? Theme.text3 : Theme.text)
                     .lineLimit(1)

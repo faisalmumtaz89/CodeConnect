@@ -1691,6 +1691,7 @@ enum Fixtures {
         /// order of their ids, take these states one each, and any after the list are done; so `running,running`
         /// shows exactly two running sessions. The fleet's own order moves as its sessions load, so it gives none.
         static func restated(_ rows: [FleetRow]) -> [FleetRow] {
+            let rows = inSandbox(rows)
             guard let list = UserDefaults.standard.string(forKey: "CC_FIXTURE_STATES") else { return rows }
             let named: [String: FleetStatus] = [
                 "blocked": .blocked, "idle": .idle, "failed": .failed, "running": .running, "done": .done,
@@ -1703,6 +1704,27 @@ enum Fixtures {
                 var row = row
                 let index = place[row.id]!
                 row.status = index < states.count ? states[index] : .done
+                return row
+            }
+        }
+
+        /// `-CC_FIXTURE_IN_SANDBOX second|first`: the lowest-numbered session of the second fixture machine, or of the
+        /// first, runs in E2B.
+        private static func inSandbox(_ rows: [FleetRow]) -> [FleetRow] {
+            guard let which = UserDefaults.standard.string(forKey: "CC_FIXTURE_IN_SANDBOX") else { return rows }
+            let theirs = rows.filter { ($0.machineID == "fixture-second-machine") == (which == "second") }
+            guard let target = theirs.map(\.id).min() else { return rows }
+            return rows.map { row in
+                guard row.id == target,
+                    var object = (try? JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(row.summary)))?.objectValue
+                else { return row }
+                object["place"] = .object(["at": .string("E2B"), "here": .bool(true)])
+                var row = row
+                if let summary = try? JSONDecoder().decode(
+                    SessionSummary.self, from: JSONEncoder().encode(JSONValue.object(object)))
+                {
+                    row.summary = summary
+                }
                 return row
             }
         }

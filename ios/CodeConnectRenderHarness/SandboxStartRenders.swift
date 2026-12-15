@@ -77,3 +77,26 @@ extension RenderCatalog {
         },
     ]
 }
+
+extension RenderCatalog {
+    /// A session in a sandbox: its row, and a computer that cannot be removed while sessions of it are there.
+    static let sandboxSession: [RenderScenario] = [
+        RenderScenario(
+            name: "sandbox-session-list", purpose: "The list: a session in E2B names it where a computer's name goes",
+            arguments: ["-CC_FIXTURE", "deck", "-CC_FIXTURE_IN_SANDBOX", "first"]
+        ) { app, driver in
+            try driver.fleet(app)
+            try driver.requireExists(
+                app.buttons.matching(NSPredicate(format: "label CONTAINS 'on E2B'")).firstMatch, "a row that runs on E2B")
+        },
+        RenderScenario(
+            name: "sandbox-session-remove-computer", purpose: "Remove this computer dimmed while its sessions are in sandboxes",
+            arguments: secondMachineArguments + ["-CC_FIXTURE_SECOND_LIVE", "YES", "-CC_FIXTURE_IN_SANDBOX", "second"]
+        ) { app, driver in
+            try driver.openSettings(app)
+            try driver.require(secondMachineRow(app), "the second computer's row").tap()
+            try driver.require(app.buttons["Remove this computer"], "Remove this computer")
+            try driver.requireExists(driver.text(containing: "1 session is in a sandbox", in: app), "the reason")
+        },
+    ]
+}

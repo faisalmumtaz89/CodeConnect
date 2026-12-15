@@ -1215,7 +1215,7 @@ struct SessionDetailView: View {
     /// then the folder and computer fade. A long press copies the whole path.
     private var barTitle: some View {
         let branch = summary?.gitBranch?.displaySafe
-        let computer = model.machineName
+        let computer = summary?.sandboxProvider ?? model.machineName
         return VStack(alignment: .leading, spacing: 1) {
             Text(verbatim: summary?.title ?? label.project)
                 .ccType(CC.type.rowTitle)
@@ -1250,7 +1250,7 @@ struct SessionDetailView: View {
             }
             if let computer {
                 if !compact { Text(verbatim: "·").foregroundStyle(CC.text.tertiary) }
-                Image(systemName: model.machineOS == "linux" ? "server.rack" : "desktopcomputer")
+                Image(systemName: summary?.sandboxProvider != nil ? "cloud" : model.machineOS == "linux" ? "server.rack" : "desktopcomputer")
                     .font(.system(size: 10)).accessibilityHidden(true)
                 Text(verbatim: computer).ccFade()
             }

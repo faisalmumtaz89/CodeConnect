@@ -848,12 +848,14 @@ struct MachineScreen: View {
     /// paired, connected and cached.
     private var removeSection: some View {
         VStack(alignment: .leading, spacing: CC.space.sm) {
+            let held = ComputerRemoval.inSandboxes(machines.sessionsInSandboxes(of: model.machineID))
             CCButton("Remove this computer", variant: .destructive, size: .lg, fullWidth: true) {
                 confirmingRemove = true
             }
+            .disabled(held != nil)
 
             CCProse(
-                "Removes this computer and its saved activity from this iPhone. Other computers stay paired.",
+                held ?? "Removes this computer and its saved activity from this iPhone. Other computers stay paired.",
                 style: CC.type.footnote, color: CC.text.tertiary
             )
             .fixedSize(horizontal: false, vertical: true)

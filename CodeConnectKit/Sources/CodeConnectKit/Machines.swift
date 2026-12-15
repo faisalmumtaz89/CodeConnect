@@ -312,6 +312,11 @@ public final class Machines {
         return model
     }
 
+    /// How many sessions whose home is the computer `machineID` run in sandboxes now.
+    public func sessionsInSandboxes(of machineID: String?) -> Int {
+        fleet.filter { $0.machineID == machineID && $0.summary.sandboxProvider != nil }.count
+    }
+
     /// Let the sandbox's model for `session` go: its link closes, and nothing this device keeps for the session goes
     /// with it.
     public func dropSandbox(session: String) {

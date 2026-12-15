@@ -12,7 +12,8 @@ public enum StartSandboxWords {
     public static let needsBranch = "Needs a git branch with a commit"
     public static let noFiles = "A session in a sandbox can’t take files yet."
 
-    public static func notWith(_ agent: StartAgent) -> String { "Not with \(agent.displayName) yet" }
+    public static func notWith(_ agent: StartAgent) -> String { notWith(agent.displayName) }
+    public static func notWith(_ name: String) -> String { "Not with \(name) yet" }
 
     public static func olderHome(_ computer: String) -> String {
         "\(computer) has an older CodeConnect that cannot start a session in a sandbox. Update CodeConnect on it, then try again."

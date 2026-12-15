@@ -69,6 +69,10 @@ struct FleetView: View {
     @Environment(AppModel.self) private var model
     @Environment(Machines.self) private var machines
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// Moves a session to the place its menu's Move item names; with none, the menu has no Move item.
+    var moveSession: ((FleetRow) -> Void)? = nil
+    /// The providers added, for the Default a move out goes to.
+    @State private var providers = SandboxProviders.app()
     @State private var path: [SessionRoute] = []
     @State private var showSettings = false
     /// The one-open-swipe-row rules. Rows observe it; this view only calls
@@ -543,6 +547,13 @@ struct FleetView: View {
             choices: FleetFilterChoices(machines: machines, fleet: every))
     }
 
+    /// The place a row's second line names: its computer, unless the list is narrowed to it, or the sandbox it runs in,
+    /// which the narrowing to its home does not say.
+    private func placeName(_ row: FleetRow, narrowed: Bool) -> String? {
+        if let provider = row.summary.sandboxProvider { return provider }
+        return narrowed ? nil : SessionList.everydayName(row.machineName ?? "")
+    }
+
     /// What one row draws, read here and nowhere below: a model read inside a row would redraw it on any session's
     /// event.
     private func cell(_ entry: SessionList.Entry, narrowed: Bool) -> HomeRow.Content {
@@ -553,8 +564,8 @@ struct FleetView: View {
         return HomeRow.Content(
             row: row, mark: mark, line: line?.text, tone: line?.tone ?? .quiet,
             project: SessionList.projectName(row),
-            computer: narrowed ? nil : SessionList.everydayName(row.machineName ?? ""),
-            os: computer(of: row).machineOS,
+            computer: placeName(row, narrowed: narrowed),
+            os: row.summary.sandboxProvider == nil ? computer(of: row).machineOS : "sandbox",
             approval: ask,
             subSessions: entry.children.isEmpty ? nil : HomeRow.SubSessions(count: entry.children.count, open: entry.open))
     }
@@ -566,8 +577,8 @@ struct FleetView: View {
         return HomeRow.Content(
             row: row, mark: row, line: line?.text, tone: line?.tone ?? .quiet,
             project: SessionList.projectName(row),
-            computer: narrowed ? nil : SessionList.everydayName(row.machineName ?? ""),
-            os: computer(of: row).machineOS,
+            computer: placeName(row, narrowed: narrowed),
+            os: row.summary.sandboxProvider == nil ? computer(of: row).machineOS : "sandbox",
             approval: ask,
             highlight: words)
     }
@@ -800,6 +811,10 @@ struct FleetView: View {
     /// one offers Archive instead where `archivable`, else Remove where its computer will remove it.
     @ViewBuilder
     private func actions(_ row: FleetRow, removable: Bool, remove: @escaping () -> Void) -> some View {
+        if let block = machines.sandboxBlock(for: row, providers: providers) {
+            sandboxActions(row, block)
+            Divider()
+        }
         if let branch = row.summary.gitBranch {
             Button(RunListWords.copyBranchName) { CCPasteboard.copy(branch) }
         }
@@ -816,6 +831,21 @@ struct FleetView: View {
             } else if removable {
                 Button("Remove from CodeConnect", role: .destructive, action: remove)
             }
+        }
+    }
+
+    /// A live session's sandbox block (board C7): in a sandbox, where it runs and the way home; on a computer, the way to
+    /// the Default provider, dimmed with its reason.
+    @ViewBuilder
+    private func sandboxActions(_ row: FleetRow, _ block: SessionSandbox) -> some View {
+        if let size = block.size {
+            Label(size, systemImage: "cloud")
+            if let ran = block.ran { Text(ran) }
+        }
+        if let moveSession {
+            Button { moveSession(row) } label: { Label(block.move.title, systemImage: "arrow.right") }
+                .disabled(block.move.unavailable != nil)
+            if let why = block.move.unavailable { Text(why) }
         }
     }
 

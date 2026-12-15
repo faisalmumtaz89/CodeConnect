@@ -49,6 +49,10 @@ struct FleetList: View {
     let newSessionIn: (_ machineID: String?, _ folder: String) -> Void
     let addComputer: () -> Void
     let openSettings: () -> Void
+    /// Moves a session to the place its menu's Move item names; with none, the menu has no Move item.
+    var moveSession: ((FleetRow) -> Void)? = nil
+    /// The providers added, for the Default a move out goes to.
+    @State private var providers = SandboxProviders.app()
     /// The row under the pointer, and the row whose "…" panel is open.
     @State private var hovered: String?
     /// The window's one row menu, which a session's "…" or a right-click on its row opens.
@@ -687,9 +691,10 @@ struct FleetList: View {
         let archivable = context.list.archivable(project: key)
             .filter { machines.model(forSession: $0.id)?.archivesRuns == true }
         let action: RunMore.Action? = endable ? .endRun : removable ? .remove : nil
-        return [
+        let sandbox = sandboxItems(row, id: id)
+        return sandbox + [
             RowMenu.Item(id: "\(id).copyWorkingDirectory", title: "Copy Working Directory", symbol: PanelSymbol.copy,
-                         destructive: false) { copyToPasteboard(row.summary.cwd) },
+                         destructive: false, apart: !sandbox.isEmpty) { copyToPasteboard(row.summary.cwd) },
             row.summary.gitBranch.map { branch in
                 RowMenu.Item(id: "\(id).copyBranchName", title: "Copy Branch Name", symbol: PanelSymbol.copy,
                              destructive: false) { copyToPasteboard(branch) }
@@ -712,6 +717,20 @@ struct FleetList: View {
             RowMenu.Item(id: "\(id).hide", title: RunListWords.hide(project: name), symbol: "eye.slash",
                          destructive: false) { layout.hidden[key] = name },
         ].compactMap { $0 }
+    }
+
+    /// A live session's sandbox block (board C7): in a sandbox, where it runs and the way home; on a computer, the way
+    /// to the Default provider.
+    private func sandboxItems(_ row: FleetRow, id: String) -> [RowMenu.Item] {
+        guard let block = machines.sandboxBlock(for: row, providers: providers) else { return [] }
+        let info = block.size.map {
+            RowMenu.Item(id: "\(id).sandbox", title: $0, symbol: "cloud", destructive: false, detail: block.ran, info: true) {}
+        }
+        let move = moveSession.map { move in
+            RowMenu.Item(id: "\(id).move", title: block.move.title, symbol: "arrow.right", destructive: false,
+                         enabled: block.move.unavailable == nil, detail: block.move.unavailable) { move(row) }
+        }
+        return [info, move].compactMap { $0 }
     }
 
     /// What search found, in the list's place: the matching sessions in the list's own rows, kept together by project,
@@ -1573,16 +1592,21 @@ struct FleetLine: View {
         }
     }
 
-    /// The computer's mark and everyday name, then "· Offline" when it is not reached, which never fades with a long
-    /// name.
+    /// The computer's mark and everyday name, or a sandbox session's cloud and provider (board C7), then "· Offline"
+    /// when it is not reached, which never fades with a long name.
     private func computer(dot: Bool) -> some View {
         HStack(spacing: Theme.size(4)) {
             Fading {
                 HStack(spacing: Theme.size(4)) {
-                    Image(os == "linux" ? .sidebarServer : .sidebarMac)
-                        .resizable().frame(width: Theme.size(10), height: Theme.size(10))
-                        .accessibilityHidden(true)
-                    Text(SessionList.everydayName(row.machineName ?? "Unknown computer"))
+                    if let provider = row.summary.sandboxProvider {
+                        ComputerMark(os: "sandbox", size: 10)
+                        Text(provider)
+                    } else {
+                        Image(os == "linux" ? .sidebarServer : .sidebarMac)
+                            .resizable().frame(width: Theme.size(10), height: Theme.size(10))
+                            .accessibilityHidden(true)
+                        Text(SessionList.everydayName(row.machineName ?? "Unknown computer"))
+                    }
                 }
             }
             if offline { Text(RunListWords.offline).fixedSize() }

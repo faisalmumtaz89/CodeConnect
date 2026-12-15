@@ -15,4 +15,13 @@ public enum ComputerRemoval {
             note: device == .mac ? "You can add it again with + Add." : "You can add it again from Settings.",
             cancel: "Cancel", confirm: "Remove")
     }
+
+    /// Why Remove waits: sessions whose home this computer is are in sandboxes (Q7); nil when none are.
+    public static func inSandboxes(_ count: Int) -> String? {
+        switch count {
+        case 0: nil
+        case 1: "1 session is in a sandbox"
+        default: "\(count) sessions are in sandboxes"
+        }
+    }
 }

@@ -77,6 +77,28 @@ final class ReplyBarTests: XCTestCase {
     /// 2h 10m before D's 5-hour window resets.
     private let now = Date(timeIntervalSince1970: 1_795_900_000 - (2 * 3600 + 10 * 60))
 
+    // MARK: A session in a sandbox shows context only
+
+    /// **A session in a sandbox draws no ring, windows or account** (board C7): it works on its own sign-in, so home's
+    /// usage does not apply; its context stays. The same session at home keeps all three.
+    func testASessionInASandboxShowsItsContextOnly() throws {
+        let book = try book()
+        let (_, run) = try on("D", in: book)
+        var object = try XCTUnwrap(try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(run)).objectValue)
+        object["place"] = .object(["at": .string("E2B"), "here": .bool(true)])
+        let sandboxed = try decode(SessionSummary.self, .object(object))
+        let events = try claudeEvents()
+        let home = ReplyBar.of(events: events, summary: run, book: book, now: now)
+        let bar = ReplyBar.of(events: events, summary: sandboxed, book: book, now: now)
+        XCTAssertNotNil(home.ring)
+        XCTAssertFalse(home.limits.isEmpty)
+        XCTAssertNotNil(bar.context)
+        XCTAssertEqual(bar.context, home.context)
+        XCTAssertNil(bar.ring)
+        XCTAssertEqual(bar.limits, [])
+        XCTAssertNil(bar.account)
+    }
+
     // MARK: R4-1 The bar's figures are the Accounts page's
 
     func testTheBarShowsTheSessionsAccountsWindowsAsThePageDoes() throws {
