@@ -20,6 +20,7 @@ extension SandboxMove {
     /// the work cannot come home, after the card with the row "Work only in the sandbox is lost".
     public func end(_ record: SandboxRecord, withoutHome: Bool = false,
                     moveID: String = SandboxMove.newID()) async throws -> Ended {
+        guard record.project == client.project else { throw SandboxError.invalidResponse }
         var why: String?
         if withoutHome {
             why = "Work only in the sandbox is lost."

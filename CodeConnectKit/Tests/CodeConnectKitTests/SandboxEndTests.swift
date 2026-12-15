@@ -20,6 +20,7 @@ final class SandboxEndTests: XCTestCase {
         var listFailure: Error?
         var wakeFailure: Error?
         var deleteFailure: Error?
+        var project: SandboxProject?
         let release = SandboxRelease(version: "0.19.70", image: "image", installer: Data(), versions: Data())
         let box = ActiveSandbox(id: "sbx-1", address: URL(string: "https://8787-sbx-1.example")!, headers: [:],
                                 commandURL: URL(string: "https://command.example")!, commandHeaders: [:], timerSeconds: 3600)
@@ -236,6 +237,73 @@ final class SandboxEndTests: XCTestCase {
         XCTAssertEqual(swept.map(\.name), ["cc-A"])
     }
 
+    /// **A claim home would not give up is not one nobody is making.** The move went on between the listing and the cancel:
+    /// the sandbox writes the session, and the sweep leaves it. Must-fail: deleting after any answer to the cancel.
+    func testASweepLeavesASandboxWhoseClaimWentOn() async throws {
+        let log = Log()
+        let m = move(log, Provider(log: log), ["cancel_move": MoveState(moveID: "m", stage: .moved, sessionUID: "UID1")])
+        let swept = try await SandboxCleanup(move: m, hasRecord: { _ in false }, standing: { _ in .claimed(moveID: "m") }).sweep()
+        XCTAssertTrue(swept.isEmpty)
+        XCTAssertFalse(log.steps.contains("delete sbx-1"), "\(log.steps)")
+    }
+
+    /// **A record that names another sandbox than the one the provider lists under the session's name is out of date, not
+    /// gone.** End ends nothing and tells home nothing. Must-fail: reading a missing id as gone takes back a session whose
+    /// work is in the current sandbox.
+    func testEndWithAnOutOfDateRecordEndsNothing() async {
+        let log = Log()
+        var provider = Provider(log: log)
+        provider.rows = [SandboxListing(id: "sbx-2", name: "cc-UID1", state: "running")]
+        do {
+            _ = try await move(log, provider, ["lose_move": MoveState(moveID: "m", stage: .home)]).end(record, moveID: "m")
+            XCTFail("a stale record ended the session")
+        } catch {
+            XCTAssertEqual(error as? SandboxMove.Failure, .refused("This device's record of the sandbox is out of date."))
+        }
+        XCTAssertEqual(log.steps, [])
+        XCTAssertTrue(log.records.contains("UID1"))
+    }
+
+    /// **A record of another project is not this client's sandbox.** Must-fail: an empty listing of the wrong project
+    /// reads as gone.
+    func testEndWithAnotherProjectsRecordEndsNothing() async {
+        let log = Log()
+        var provider = Provider(log: log)
+        provider.rows = []
+        provider.project = SandboxProject(team: "team_A", project: "prj_B")
+        let other = SandboxRecord(provider: .vercel, id: "sbx-1", project: SandboxProject(team: "team_A", project: "prj_A"),
+                                  size: SandboxSize(), sessionID: "UID1", home: nil, secret: "s")
+        let m = SandboxMove(provider: .vercel, client: provider, records: .init(save: { _ in }, remove: { log.drop($0) })) { message in
+            if case .loseMove = message { log.add("lose_move") }
+            return MoveState(moveID: "m", stage: .home)
+        }
+        for without in [false, true] {
+            _ = try? await m.end(other, withoutHome: without, moveID: "m")
+        }
+        XCTAssertEqual(log.steps, [])
+        XCTAssertTrue(log.records.contains("UID1"))
+    }
+
+    /// **A claim that could not be given up after a failed wake is named, so the move is run again or given up.**
+    /// Must-fail: the original error alone leaves the session "already moving" with no id to cancel.
+    func testAClaimThatCouldNotBeGivenUpIsNamed() async {
+        let log = Log()
+        var provider = Provider(log: log)
+        provider.wakeFailure = URLError(.networkConnectionLost)
+        let m = SandboxMove(provider: .e2b, client: provider, records: .init(save: { _ in }, remove: { log.drop($0) })) { message in
+            switch message {
+            case .claimMove(let id, _, _, _, _): return MoveState(moveID: id, stage: .claimed, sessionUID: "UID1")
+            default: throw URLError(.notConnectedToInternet)
+            }
+        }
+        do {
+            try await m.home(record, moveID: "m")
+            XCTFail("a failed wake went on")
+        } catch {
+            guard case SandboxMove.Failure.stoppedShort("m", _)? = error as? SandboxMove.Failure else { return XCTFail("\(error)") }
+        }
+    }
+
     /// **Remove <provider> counts every sandbox this app made, in any state.**
     func testTheInventoryCountsEveryStateOfOurSandboxes() async throws {
         let log = Log()
@@ -312,5 +380,29 @@ final class SandboxWakeOnReplyTests: XCTestCase {
         XCTAssertEqual(result, .sent(matched: "x"))
         XCTAssertEqual(said.lines, ["wake", "send hello"])
         connection.stop()
+    }
+}
+
+extension SandboxWakeOnReplyTests {
+    /// **A reply sent while the dial is still finding the sandbox paused wakes it too.** Must-fail: a reply that only
+    /// wakes a sandbox already known to be paused throws when the dial finds it so a moment later.
+    func testAReplySentBeforeTheDialFoundThePauseStillWakesIt() async throws {
+        let said = Said()
+        let connection = DaemonConnection()
+        connection.sendTextStub = { _, text in
+            said.add("send " + text)
+            return .sent(matched: "x")
+        }
+        let record = SandboxRecord(provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: "UID1", home: nil, secret: "s")
+        connection.startSandbox(record, client: Provider(said: said), wake: false, budget: { SandboxBudget(used: 0) })
+        defer { connection.stop() }
+        let hello = Task {
+            while !said.lines.contains("wake") { try await Task.sleep(for: .milliseconds(20)) }
+            connection.simulateConnectedForTesting()
+        }
+        defer { hello.cancel() }
+        let result = try await connection.sendText(session: "UID1", text: "hello", submit: true, requestID: "r1")
+        XCTAssertEqual(result, .sent(matched: "x"))
+        XCTAssertEqual(said.lines, ["wake", "send hello"])
     }
 }
