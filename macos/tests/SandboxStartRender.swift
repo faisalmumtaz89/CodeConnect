@@ -30,7 +30,7 @@ struct SandboxStartRender {
     @MainActor static func menu(_ sandboxes: StartSandboxes, destination: SandboxProvider? = nil) -> some View {
         ComputerButton(
             computers: [
-                StartComputer(id: "mac", name: "Faisal’s Mac Studio", os: "macos"),
+                StartComputer(id: "mac", name: "Jordan’s Mac Studio", os: "macos"),
                 StartComputer(id: "lumen", name: "lumen5090", os: "linux"),
             ],
             chosen: StartComputer(id: "lumen", name: "lumen5090", os: "linux"), open: .constant(true), sandboxes: sandboxes,

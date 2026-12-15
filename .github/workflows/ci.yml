@@ -276,10 +276,12 @@ jobs:
       # the third allowance: it resolves from a fork under this account that
       # carries a one-line crash fix the upstream releases do not, and
       # Package.resolved and the pbxproj must name where it resolves from. The
-      # allowance *strips* the URL
-      # from a matching line and re-tests what remains, rather than excusing
-      # the line — an identifier sharing a line with the allowed URL still
-      # fails.
+      # sandbox image's registry path is the fourth allowance: the release
+      # publishes the image under this repository's lowercased name
+      # (ghcr.io/<owner>/<repo>/sandbox), and the app names the image it pulls.
+      # Each allowance *strips* its text from a matching line and re-tests what
+      # remains, rather than excusing the line — an identifier sharing a line
+      # with an allowed URL still fails.
       - name: No personal identifiers
         run: |
           # This file is excluded because it necessarily contains the pattern it
@@ -294,7 +296,8 @@ jobs:
           if grep -rIn --exclude-dir=.git --exclude-dir=internal --exclude-dir=site \
               --exclude=LICENSE --exclude=ci.yml \
               -iE "faisal|mumtaz|tailca[0-9]+|/Users/[a-z]+/(Documents|Desktop)|[0-9]+@gmail\.com" . \
-              | sed -E 's#github\.com/(repos/)?faisalmumtaz89/(CodeConnect|SwiftTerm)##g' \
+              | sed -E -e 's#github\.com/(repos/)?faisalmumtaz89/(CodeConnect|SwiftTerm)##g' \
+                  -e 's#ghcr\.io/faisalmumtaz89/codeconnect/##g' \
               | grep -iE "faisal|mumtaz|tailca[0-9]+|/Users/[a-z]+/(Documents|Desktop)|[0-9]+@gmail\.com"; then
             echo "::error::personal identifier found — scrub before merging"
             exit 1
