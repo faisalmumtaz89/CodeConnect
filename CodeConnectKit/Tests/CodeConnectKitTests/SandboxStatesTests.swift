@@ -69,8 +69,9 @@ final class SandboxStatesTests: XCTestCase {
         XCTAssertEqual(lost.note, "Files git ignores that were made there, like results/, and 2 stashes made there, are deleted with it.")
     }
 
-    func testOnlyHomesWordsForAGoneFolderSayTheWorkCannotComeHome() {
+    func testOnlyAGoneFolderOrAGoneSandboxSayTheWorkCannotComeHome() {
         XCTAssertTrue(SandboxStateWords.cannotComeHome("lumen5090 has no folder for this session."))
+        XCTAssertTrue(SandboxStateWords.cannotComeHome(SandboxError.gone(.e2b).localizedDescription))
         XCTAssertFalse(SandboxStateWords.cannotComeHome("E2B did not answer in time."))
     }
 
@@ -263,6 +264,14 @@ final class SandboxStatesTests: XCTestCase {
         XCTAssertEqual(log.lines.last, "failed \(words)")
         XCTAssertEqual(
             SandboxMoveWords.failed(flow, words), "Couldn’t end the session · \(words) The session is still on E2B; nothing was lost.")
+    }
+
+    /// **A provider that no longer has the sandbox does not leave the session "still" on it.** Must-fail: the notice reads
+    /// that nothing was lost under the card that next says the work only in the sandbox is lost.
+    func testAnEndTheProviderCannotHonourDoesNotSayTheSessionIsStillThere() {
+        let words = SandboxError.gone(.e2b).localizedDescription
+        let flow = flow(Log(), job: .end(record, withoutHome: false), answers: [:])
+        XCTAssertEqual(SandboxMoveWords.failed(flow, words), "Couldn’t end the session · \(words)")
     }
 
     /// **Once home has the session, a refused end at home does not claim the session is still in the sandbox.**

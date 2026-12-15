@@ -80,8 +80,10 @@ public enum SandboxMoveWords {
         switch flow.kind {
         case .moveHome: "Couldn’t move to \(flow.home) · \(words) The session is still on \(flow.provider.displayName); nothing was lost."
         case .end:
-            // Once home has the session the sandbox is gone; before, it is kept.
-            "Couldn’t end the session · \(words)" + (flow.step == .opening ? "" : " The session is still on \(flow.provider.displayName); nothing was lost.")
+            // Once home has the session the sandbox is gone; before, it is kept, unless the provider no longer has it.
+            "Couldn’t end the session · \(words)"
+                + (flow.step == .opening || words.hasSuffix(" no longer has this sandbox.")
+                    ? "" : " The session is still on \(flow.provider.displayName); nothing was lost.")
         case .signInAgain: "Couldn’t sign in again · \(words)"
         case .child: "Couldn’t start in \(flow.provider.displayName) · \(words)"
         case .start, .moveOut: "Couldn’t move to \(flow.provider.displayName) · \(words) The session is still on \(flow.home); nothing was lost."

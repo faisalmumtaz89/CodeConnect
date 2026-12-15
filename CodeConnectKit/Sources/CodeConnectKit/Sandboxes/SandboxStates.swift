@@ -99,8 +99,11 @@ public enum SandboxStateWords {
 
     // End (C12).
     public static let workLost = "Work only in the sandbox is lost"
-    /// What home says when the session's repository is gone, which the work in its sandbox cannot come back to.
-    public static func cannotComeHome(_ words: String) -> Bool { words.hasSuffix(" has no folder for this session.") }
+    /// What home says when the session's repository is gone, or the provider says when it no longer has the sandbox: the
+    /// work in the sandbox cannot come back.
+    public static func cannotComeHome(_ words: String) -> Bool {
+        words.hasSuffix(" has no folder for this session.") || words.hasSuffix(" no longer has this sandbox.")
+    }
 }
 
 extension SandboxMoveWords {
@@ -213,6 +216,7 @@ extension Machines {
         var gone = cannotComeHome.contains(row.id)
         if !gone, let client = try? await Self.providerClient(record.provider), let listed = try? await client.list() {
             gone = !listed.contains { $0.id == record.id }
+            if gone { cannotComeHome.insert(row.id) }
         }
         return SandboxMoveWords.endAsk(
             title: row.title, home: home, agent: agent,

@@ -93,31 +93,44 @@ final class SandboxEndTests: XCTestCase {
         XCTAssertTrue(running.steps.contains("home run_move"), "\(running.steps)")
     }
 
-    /// **A sandbox the provider no longer has is ended without home, in the provider's words.** Nothing is claimed
-    /// first, nothing is woken, home takes the session back as it froze it, and the record is dropped. Must-fail: a
-    /// wake of a missing sandbox is a 404 that never ends.
-    func testASandboxDeletedInTheConsoleIsEndedWithTheLostWorkRow() async throws {
+    /// **A sandbox the provider no longer has is not ended until the person has been told the work is lost.** The End
+    /// throws in the provider's words, claims and deletes nothing; End without home, after the card with the lost row,
+    /// takes the session back as it froze it and drops the record. Must-fail: an End that loses the work on its own
+    /// ends a session whose card promised to bring everything back.
+    func testASandboxDeletedInTheConsoleIsEndedOnlyOnceTheLostWorkRowWasShown() async throws {
         let log = Log()
         var provider = Provider(log: log)
         provider.rows = []
-        let ended = try await move(log, provider, ["lose_move": MoveState(moveID: "m", stage: .home)]).end(record, moveID: "m")
-        XCTAssertEqual(ended, .lostWork("E2B no longer has this sandbox."))
+        let m = move(log, provider, ["lose_move": MoveState(moveID: "m", stage: .home)])
+        do {
+            _ = try await m.end(record, moveID: "m")
+            XCTFail("the work was given up without a word")
+        } catch {
+            XCTAssertEqual((error as? SandboxError)?.localizedDescription, "E2B no longer has this sandbox.")
+        }
+        XCTAssertEqual(log.steps, [])
+        let ended = try await m.end(record, withoutHome: true, moveID: "m")
+        XCTAssertEqual(ended, .lostWork("Work only in the sandbox is lost."))
         XCTAssertEqual(log.steps, ["home lose_move", "delete sbx-1"])
         XCTAssertFalse(log.records.contains("UID1"))
     }
 
-    /// **A 404 from the wake is the same.** The claim already made at home is given up, and the end goes on without
-    /// home. Must-fail: leaving the claim leaves the session "already moving" for ever.
-    func testAWakeThatIs404GivesUpTheClaimAndEnds() async throws {
+    /// **A 404 from the wake is the same.** The claim already made at home is given up, and the end waits for the
+    /// person's word. Must-fail: leaving the claim leaves the session "already moving" for ever.
+    func testAWakeThatIs404GivesUpTheClaimAndAsksBeforeLosingTheWork() async throws {
         let log = Log()
         var provider = Provider(log: log)
         provider.wakeFailure = SandboxError.refused(404, "not found")
-        let ended = try await move(log, provider, [
-            "claim_move": claimed, "cancel_move": MoveState(moveID: "m", stage: .cancelled),
-            "lose_move": MoveState(moveID: "m", stage: .home),
-        ]).end(record, moveID: "m")
-        XCTAssertEqual(ended, .lostWork("E2B no longer has this sandbox."))
-        XCTAssertEqual(Array(log.steps.prefix(4)), ["home claim_move", "wake sbx-1", "home cancel_move", "home lose_move"])
+        do {
+            _ = try await move(log, provider, [
+                "claim_move": claimed, "cancel_move": MoveState(moveID: "m", stage: .cancelled),
+                "lose_move": MoveState(moveID: "m", stage: .home),
+            ]).end(record, moveID: "m")
+            XCTFail("the work was given up without a word")
+        } catch {
+            XCTAssertEqual((error as? SandboxError)?.localizedDescription, "E2B no longer has this sandbox.")
+        }
+        XCTAssertEqual(log.steps, ["home claim_move", "wake sbx-1", "home cancel_move"])
     }
 
     /// **A provider that is down means wait: nothing is claimed, lost or deleted.** The control for the two above.
