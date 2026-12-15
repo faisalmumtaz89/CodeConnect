@@ -604,6 +604,25 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertTrue(machines.model(forSession: uid) === sandbox)
     }
 
+    /// **Pulling to refresh and coming to the foreground leave a paused sandbox paused.** Only a reply, or Try Again on the
+    /// session itself, wakes it, and a wake costs the person's provider. Must-fail: a retry of every link wakes it.
+    func testRefreshingAndComingToTheForegroundDoNotWakeAPausedSandbox() async throws {
+        let (machines, _) = machines()
+        live(machines.models[0], minor: Wire.sandboxStartMinor)
+        machines.models[0].connection.injectForTesting(listing(out, lastSeq: 0))
+        let sandbox = try sandbox(of: machines)
+        let said = SandboxWakeOnReplyTests.Said()
+        sandbox.connection.startSandbox(
+            record, client: SandboxWakeOnReplyTests.Provider(said: said), wake: false, budget: { SandboxBudget(used: 0) })
+        while !sandbox.connection.sandboxPaused { try await Task.sleep(for: .milliseconds(20)) }
+        machines.retryNow()
+        machines.scenePhaseChanged(to: .active)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(said.lines, [])
+        XCTAssertTrue(sandbox.connection.sandboxPaused)
+        XCTAssertFalse(sandbox.connection.sandboxWaking)
+    }
+
     /// **A session reads its standing from the link this device holds to its sandbox** (C10, C13, C14): paused and woken, at
     /// the cap, or with its agent's sign-in refused; its row waits on the person for a sign-in and stops at the cap, a
     /// reply is held only by the cap and the sign-in, and the box says what to do. A session with no link says nothing.

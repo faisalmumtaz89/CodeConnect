@@ -228,9 +228,10 @@ public final class Machines {
     }
 
     /// Dial every machine whose link is down now, rather than at its next
-    /// backoff.
+    /// backoff. A sandbox is left as it is: its own supervisor dials it, and waking a paused one is the person's, by a
+    /// reply or Try Again.
     public func retryNow() {
-        for model in models + sandboxes { model.connection.retryNow() }
+        for model in models { model.connection.retryNow() }
     }
 
     public func scenePhaseChanged(to phase: ScenePhase) {

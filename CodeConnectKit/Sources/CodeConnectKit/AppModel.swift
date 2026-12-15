@@ -2108,7 +2108,7 @@ public final class AppModel {
             // Every age on screen is true on the first frame back, not a tick
             // later.
             now = Date()
-            connection.retryNow()
+            if sandboxSession == nil { connection.retryNow() }
             if !comeBack() { refreshFleet() }
             startTicking()
             startFleetRefresh()
