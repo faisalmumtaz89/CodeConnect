@@ -19,10 +19,10 @@ public struct StartAsk: Sendable, Hashable {
         public var brief: String
         public let branch: String
         /// Where it runs (minor 100): `e2b`, `daytona` or `vercel`, a sandbox the answering device makes; none, on the
-        /// asking session's computer.
-        public var place: String?
-        /// The sandbox's size in its provider's own terms.
-        public var size: JSONValue?
+        /// asking session's computer. The asking agent's, like `branch`: an answer that changes it is refused.
+        public let place: String?
+        /// The sandbox's size in its provider's own terms; the asking agent's too.
+        public let size: JSONValue?
 
         public init(
             title: String, agent: AgentKind, model: String?, effort: String?, mode: String?, brief: String,

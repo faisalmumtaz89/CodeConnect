@@ -346,21 +346,16 @@ pub(crate) async fn answer(
         match &decision {
             AnswerDecision::Deny | AnswerDecision::Text { .. } => {}
             AnswerDecision::Start { sessions } => {
+                // The branch, the place and the size are the asking agent's: the person edits the rest.
                 if sessions.len() != ask.rows.len()
-                    || sessions
-                        .iter()
-                        .zip(&ask.rows)
-                        .any(|(row, asked)| row.branch != asked.branch)
+                    || sessions.iter().zip(&ask.rows).any(|(row, asked)| {
+                        (&row.branch, &row.place, &row.size)
+                            != (&asked.branch, &asked.place, &asked.size)
+                    })
                 {
                     return rejected(
                         "the sessions answered are not the ones this card asks to start",
                     );
-                }
-                if !sessions
-                    .iter()
-                    .all(|row| place_is_sound(row.place.as_deref(), row.size.as_ref()))
-                {
-                    return rejected("a session's place is e2b, daytona or vercel");
                 }
             }
             _ => {

@@ -736,8 +736,8 @@ where
                     }
                 }
 
-                // The sandboxes a Start answer asks for are made by the device that answered ([`crate::starts`]).
-                if let ClientMessage::Answer { request_id, decision: AnswerDecision::Start { .. }, .. } = &parsed {
+                // The sandboxes a Start answer asks for are made by the paired device that answered ([`crate::starts`]).
+                if let (ClientMessage::Answer { request_id, decision: AnswerDecision::Start { .. }, .. }, Some(_)) = (&parsed, &device_id) {
                     daemon.start_devices.answering(request_id, replies_tx.clone());
                 }
 
@@ -9993,6 +9993,86 @@ mod tests {
             .into_iter()
             .map(|e| (e.seq, e.kind.as_str().to_string(), e.payload.to_string()))
             .collect()
+    }
+
+    /// **A connection that is no paired device cannot be handed sandboxes it could not make** (PB-13, review): a client on the
+    /// static token answers Start, and the call is told at once that no device was there, never left waiting.
+    #[tokio::test]
+    async fn a_client_that_is_no_paired_device_is_told_no_device_made_the_sandbox() {
+        let _env = crate::ProcessEnvRead::take();
+        let root =
+            std::path::PathBuf::from(format!("/tmp/ccs-{}", &protocol::uid::new().unwrap()[20..]));
+        let (home, _device) = live_server(protocol::config::Config::default()).await;
+        let folder = moving_folder(&root);
+        for (key, value) in [("user.name", "t"), ("user.email", "t@example.com")] {
+            let set = std::process::Command::new("git")
+                .args(["config", key, value])
+                .current_dir(&folder)
+                .status()
+                .unwrap();
+            assert!(set.success());
+        }
+        let uid = ended_claude_session(&home.store, &folder);
+        let call = {
+            let daemon = Arc::clone(&home.daemon);
+            let uid = uid.clone();
+            tokio::spawn(async move {
+                crate::starts::start_sessions(
+                    &daemon,
+                    &uid,
+                    vec![protocol::ipc::SessionToStart {
+                        title: "Static".into(),
+                        brief: "Build it.".into(),
+                        place: Some("e2b".into()),
+                        size: None,
+                    }],
+                    std::future::pending(),
+                )
+                .await
+            })
+        };
+        let card = loop {
+            let found =
+                home.store
+                    .events_after(&uid, 0, 1000)
+                    .unwrap()
+                    .into_iter()
+                    .rev()
+                    .map(|event| event.payload["card"].clone())
+                    .find(|card| {
+                        card["tool_name"] == "sessions_start"
+                            && home.daemon.start_asks.try_lock().is_ok_and(|asks| {
+                                asks.keys().any(|(_, id)| *id == card["request_id"])
+                            })
+                    });
+            if let Some(card) = found {
+                break serde_json::from_value::<protocol::ws::ApprovalCard>(card).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let (mut client, _) = home
+            .hello(protocol::PROTOCOL_VERSION, Some("static-token-for-tests"))
+            .await;
+        let sessions: Vec<protocol::ws::StartRow> =
+            serde_json::from_value(card.tool_input["sessions"].clone()).unwrap();
+        let answer = serde_json::to_value(ClientMessage::Answer {
+            request_id: card.request_id.clone(),
+            payload_hash: card.payload_hash.clone(),
+            decision: protocol::ws::AnswerDecision::Start { sessions },
+            session_id: Some(uid.clone()),
+        })
+        .unwrap();
+        client
+            .send(Message::Text(answer.to_string()))
+            .await
+            .unwrap();
+        let (said, refused) = tokio::time::timeout(Duration::from_secs(20), call)
+            .await
+            .expect("the call is told at once that no device was there")
+            .unwrap();
+        assert!(refused, "{said}");
+        assert!(said.contains("no device was there"), "{said}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// **The device that answers a `sessions_start` card is handed its sandboxes on the connection it answered on

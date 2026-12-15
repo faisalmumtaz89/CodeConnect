@@ -23746,6 +23746,104 @@ mod tests {
         let _ = std::fs::remove_dir_all(&main);
     }
 
+    /// **A child whose sandbox is lost is reported as ended, as one that came home is** (PB-13, review): End's last resort
+    /// takes the session back as it froze, with no log to land, and its starter would wait for ever for a report.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_child_whose_sandbox_is_lost_is_reported_to_its_starter() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        daemon
+            .store
+            .set_lifecycle(child, Lifecycle::Exited)
+            .unwrap();
+        daemon.store.seed_in_sandbox(child, "E2B").unwrap();
+        let (replies, _told) = tokio::sync::mpsc::unbounded_channel();
+        let said = crate::moves::handle(
+            &daemon,
+            &protocol::ws::ClientMessage::LoseMove {
+                move_id: "m-lose".into(),
+                session_id: child.into(),
+            },
+            &replies,
+        )
+        .await;
+        assert!(
+            matches!(
+                said,
+                Some(protocol::ws::ServerMessage::MoveState {
+                    stage: protocol::ws::MoveStage::Home,
+                    ..
+                })
+            ),
+            "{said:?}"
+        );
+        for _ in 0..200 {
+            if !report_notices(&daemon, main_uid).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let filed = report_notices(&daemon, main_uid);
+        assert_eq!(filed.len(), 1, "{filed:?}");
+        assert_eq!(filed[0]["outcome"], "you ended it");
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **The sandbox a row asks for is the agent's to ask and the person's to start or not** (PB-13, review): an answer whose
+    /// rows are not the card's in place and size is refused as one whose branches differ is, so a client that drops the
+    /// fields it does not know never turns a sandbox into a run on the person's own computer.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_answer_that_changes_a_rows_place_or_size_is_refused() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNB08";
+        let main = asking_run(&daemon, uid);
+        let call = {
+            let daemon = Arc::clone(&daemon);
+            tokio::spawn(async move {
+                crate::starts::start_sessions(
+                    &daemon,
+                    uid,
+                    vec![sandbox_row("Devices pane", "e2b")],
+                    std::future::pending(),
+                )
+                .await
+            })
+        };
+        let card = start_card(&daemon, uid).await;
+        let asked: Vec<protocol::ws::StartRow> =
+            serde_json::from_value(card.tool_input["sessions"].clone()).unwrap();
+        for (place, size) in [
+            (None, asked[0].size.clone()),
+            (Some("daytona".to_string()), asked[0].size.clone()),
+            (asked[0].place.clone(), None),
+            (asked[0].place.clone(), Some(json!({"cpuCount": 64}))),
+        ] {
+            let mut sessions = asked.clone();
+            sessions[0].place = place;
+            sessions[0].size = size;
+            let answered = daemon
+                .answer(
+                    &card.request_id,
+                    &card.payload_hash,
+                    AnswerDecision::Start { sessions },
+                    Some(uid),
+                    AnsweredOn::Mac,
+                )
+                .await;
+            assert!(
+                matches!(&answered, AnswerResult::Rejected { reason } if reason.contains("not the ones this card asks")),
+                "{answered:?}"
+            );
+        }
+        assert!(!call.is_finished(), "the card is still open");
+        call.abort();
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
     /// How a turn's end reads, as each agent files it.
     #[test]
     fn a_turns_ending_reads_as_each_agent_files_it() {
