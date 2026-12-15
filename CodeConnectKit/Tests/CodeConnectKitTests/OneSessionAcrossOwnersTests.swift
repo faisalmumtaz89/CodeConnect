@@ -604,6 +604,20 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertTrue(machines.model(forSession: uid) === sandbox)
     }
 
+    /// **A key replaced in Settings lets go of the links held with the old one.** Each link to a sandbox of that provider is
+    /// held again with the new key; another provider's are kept. Must-fail: a link keeps dialling with the revoked key
+    /// until the app is opened again.
+    func testReplacingAKeyLetsGoOfTheLinksHeldWithTheOldOne() throws {
+        let (machines, _) = machines()
+        live(machines.models[0], minor: Wire.sandboxStartMinor)
+        machines.models[0].connection.injectForTesting(listing(out, lastSeq: 0))
+        _ = try sandbox(of: machines)
+        SandboxProviders.app().keyReplaced(.daytona)
+        XCTAssertEqual(machines.sandboxes.count, 1, "another provider's key")
+        SandboxProviders.app().keyReplaced(.e2b)
+        XCTAssertTrue(machines.sandboxes.isEmpty)
+    }
+
     /// **Pulling to refresh and coming to the foreground leave a paused sandbox paused.** Only a reply, or Try Again on the
     /// session itself, wakes it, and a wake costs the person's provider. Must-fail: a retry of every link wakes it.
     func testRefreshingAndComingToTheForegroundDoNotWakeAPausedSandbox() async throws {

@@ -79,6 +79,7 @@ public final class Machines {
         // What an earlier build cached for its one Mac is the first machine's.
         if let first = pairing.machines.first { cache.moveUnfiledFiles(toMachine: first.id) }
         models = modelsForPairing()
+        SandboxProviders.app().keyReplaced = { [weak self] in self?.renewSandboxes(of: $0) }
     }
 
     #if DEBUG

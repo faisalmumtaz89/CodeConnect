@@ -131,6 +131,15 @@ extension Machines {
         }
     }
 
+    /// The key of `provider` was replaced: each link held to one of its sandboxes carries the old key, so it is let go and
+    /// held again with the new.
+    func renewSandboxes(of provider: SandboxProvider) {
+        for row in models.flatMap(\.fleet) where row.summary.sandboxProvider.flatMap(SandboxProvider.init(place:)) == provider {
+            dropSandbox(session: row.id)
+        }
+        reconcileSandboxes()
+    }
+
     // MARK: Sessions an agent started
 
     /// The sandboxes the card `requestID` asked for, one per child: this device makes each with its key, answers its row at

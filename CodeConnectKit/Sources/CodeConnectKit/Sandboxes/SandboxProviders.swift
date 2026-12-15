@@ -204,6 +204,9 @@ public final class SandboxProviders {
     private let store: Store
     private let asks: Provider
     public private(set) var rows: [Row] = []
+    /// Told when a provider's key is replaced, so the links held to its sandboxes, which carry the old key, are dialled
+    /// again with the new.
+    @ObservationIgnored public var keyReplaced: (SandboxProvider) -> Void = { _ in }
 
     public init(store: Store = .synced, provider: Provider = .live) {
         self.store = store
@@ -240,6 +243,7 @@ public final class SandboxProviders {
         try await asks.verify(provider, key)
         try store.setKey(provider, key)
         reload()
+        keyReplaced(provider)
     }
 
     public func setCap(_ provider: SandboxProvider, cap: Double?) throws {
