@@ -17,7 +17,7 @@ public struct SandboxMove: Sendable {
     public enum Failure: LocalizedError, Equatable {
         /// Home refused, or the move failed, in its words; the session is where it was and nothing is left behind.
         case refused(String)
-        /// The move holds at home and the sandbox is kept: `run` it again, or `cancel` it.
+        /// The move holds at home and the sandbox is kept: `run` it again, or `cancel` it. A move out is cancelled by `out`.
         case stoppedShort(moveID: String, reason: String)
 
         public var errorDescription: String? {
@@ -107,7 +107,13 @@ public struct SandboxMove: Sendable {
             }.value
             throw error
         }
-        try await run(moveID: moveID, direction: .out, record: record, box: box)
+        do {
+            try await run(moveID: moveID, direction: .out, record: record, box: box)
+        } catch Failure.stoppedShort(_, let reason) {
+            // No one runs a move out again: given up, so the session stays at home and the sandbox goes.
+            await Task { try? await cancel(moveID: moveID, direction: .out, record: record) }.value
+            throw Failure.refused(reason)
+        }
         return record
     }
 

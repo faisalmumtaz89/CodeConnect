@@ -235,6 +235,25 @@ final class SandboxMoveTests: XCTestCase {
         XCTAssertNil(kept)
     }
 
+    /// **A move out that stopped short is given up, not left holding.** Nobody runs it again: home's claim is cancelled and
+    /// the sandbox it made is signed out of and deleted, the session home. Must-fail: the claim stays, so the session reads
+    /// "already moving", and a paid sandbox stays with no one to end it.
+    func testAMoveOutThatStoppedShortIsGivenUp() async {
+        let log = Log()
+        let held = MoveState(moveID: "m", stage: .claimed, reason: "stopped")
+        do {
+            _ = try await move(log, ["claim_move": claimed, "run_move": held, "cancel_move": MoveState(moveID: "m", stage: .cancelled)])
+                .out(session: "UID1", place: "E2B", size: SandboxSize(), homeName: nil, moveID: "m")
+            XCTFail("a move that stopped short finished")
+        } catch {
+            XCTAssertEqual(error as? SandboxMove.Failure, .refused("stopped"))
+        }
+        let cancelled = log.steps.firstIndex(of: "home cancel_move")
+        XCTAssertNotNil(cancelled, "\(log.steps)")
+        XCTAssertEqual(log.steps.last, "delete sbx-1", "\(log.steps)")
+        XCTAssertNil(log.kept["UID1"])
+    }
+
     /// The move messages as home reads them.
     func testTheMoveMessagesAreWrittenAsHomeReadsThem() throws {
         let claim = ClientMessage.claimMove(moveID: "m", direction: .out, session: nil,
