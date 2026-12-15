@@ -588,6 +588,22 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
 
     private let refused = SandboxSignInState(agent: "claude", step: .expired, message: "401")
 
+    /// **A paused or waking sandbox's session opens from its sandbox's model.** Its link lists nothing while it is not
+    /// connected, and the session's home lists it as a copy, so no model writes it; the screen with the reply that wakes it
+    /// still draws from the sandbox. Must-fail: with no model the row of a paused session after a cold launch opens nothing.
+    func testAPausedSandboxSessionOpensFromItsSandboxModel() throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 0))
+        let sandbox = try sandbox(of: machines)
+        XCTAssertNil(machines.screenModel(forSession: uid), "a link that has not answered owns nothing yet")
+        sandbox.connection.simulateSandboxForTesting(paused: true)
+        XCTAssertTrue(machines.screenModel(forSession: uid) === sandbox)
+        sandbox.connection.simulateSandboxForTesting(paused: true, waking: true)
+        XCTAssertTrue(machines.model(forSession: uid) === sandbox)
+    }
+
     /// **A session reads its standing from the link this device holds to its sandbox** (C10, C13, C14): paused and woken, at
     /// the cap, or with its agent's sign-in refused; its row waits on the person for a sign-in and stops at the cap, a
     /// reply is held only by the cap and the sign-in, and the box says what to do. A session with no link says nothing.
