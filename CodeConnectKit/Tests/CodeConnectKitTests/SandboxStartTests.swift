@@ -96,33 +96,35 @@ final class SandboxStartTests: XCTestCase {
 
     private func flow(
         _ said: Said, script: [SandboxSignInState], opening: @escaping @Sendable () async throws -> Void = {},
-        answers: [String: MoveState]? = nil
-    ) -> (SandboxStartFlow, SandboxStartFlow.Doing, Link) {
+        answers: [String: MoveState]? = nil, job: SandboxFlow.Job = .start(SandboxStart(cwd: "/w/local-ai", agent: "claude")),
+        sees: @escaping @Sendable (ClientMessage) -> Void = { _ in }
+    ) -> (SandboxFlow, SandboxFlow.Doing, Link) {
         let link = Link(said, script: script)
         let claimed = MoveState(moveID: "m", stage: .claimed, sessionUID: "UID1", root: "/Users/me/.codeconnect", cwd: "/w/local-ai")
         let answers = answers ?? ["claim_move": claimed, "run_move": MoveState(moveID: "m", stage: .moved),
                                   "cancel_move": MoveState(moveID: "m", stage: .cancelled)]
         let log = SandboxMoveTests.Log()
-        let doing = SandboxStartFlow.Doing(
+        let doing = SandboxFlow.Doing(
             client: { SandboxMoveTests.Provider(log: log) },
             home: { message in
+                sees(message)
                 let type = try (JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as! [String: Any])["type"] as! String
                 said.add("home " + type)
                 return answers[type] ?? MoveState(moveID: "m", stage: .unknown)
             },
             records: .init(save: { _ in said.add("record kept") }, remove: { _ in said.add("record removed") }),
-            start: SandboxStart(cwd: "/w/local-ai", agent: "claude"),
+            job: job,
             link: { _ in link },
             open: { record, _ in
                 said.add("open \(record.sessionID)")
                 try await opening()
             })
-        let flow = SandboxStartFlow(
+        let flow = SandboxFlow(
             provider: .e2b, agent: .claude, folder: "local-ai", home: "lumen5090", message: "go", doing: doing)
         return (flow, doing, link)
     }
 
-    private func settle(_ flow: SandboxStartFlow, until done: @MainActor (SandboxStartFlow) -> Bool = { $0.outcome != .running }) async {
+    private func settle(_ flow: SandboxFlow, until done: @MainActor (SandboxFlow) -> Bool = { $0.outcome != .running }) async {
         for _ in 0..<200 where !done(flow) { try? await Task.sleep(for: .milliseconds(25)) }
     }
 
@@ -271,5 +273,181 @@ final class SandboxStartTests: XCTestCase {
         XCTAssertNil(ask.missingKey(holds: { _ in true }))
         XCTAssertEqual(StartAsk.provider(of: row("vercel")), .vercel)
         XCTAssertNil(StartAsk.provider(of: row("elsewhere")))
+    }
+}
+
+/// Moving a session out of its computer, home again, and the sandboxes an agent's started sessions are made in (C8, C9,
+/// C11): the same engine as a start, claimed for the session and shown as the rows of its own timeline.
+extension SandboxStartTests {
+    private static let signedIn = [SandboxSignInState(agent: "claude", step: .signedIn, email: "fm@example.test")]
+    private static let record = SandboxRecord(
+        provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: "UID1", home: "lumen5090", secret: "s3cret",
+        root: "/Users/me/.codeconnect")
+
+    final class Claims: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _all: [ClientMessage] = []
+        var all: [ClientMessage] { lock.withLock { _all } }
+        func add(_ message: ClientMessage) { lock.withLock { _all.append(message) } }
+    }
+
+    /// **A move out claims the session it moves, not a start** (C9): home is told the session's id and no folder, the steps
+    /// read as a move's, and the flow ends with the sandbox open. Must-fail: a flow that claims as a start sends no session.
+    func testAMoveOutIsClaimedForTheSessionAndReadsAsAMove() async {
+        let said = Said()
+        let claims = Claims()
+        let (flow, _, _) = flow(said, script: Self.signedIn, job: .moveOut(session: "UID1"), sees: { claims.add($0) })
+        flow.begin()
+        await settle(flow)
+        XCTAssertEqual(flow.outcome, .opened(session: "UID1"))
+        guard case .claimMove(_, let direction, let session, let start, let place)? = claims.all.first else {
+            return XCTFail("\(claims.all)")
+        }
+        XCTAssertEqual([direction == .out, session == "UID1", start == nil, place == "E2B"], [true, true, true, true])
+        XCTAssertEqual(flow.kind, .moveOut)
+        XCTAssertEqual(flow.lines[3].text, "Sent the code and Claude’s conversation")
+        XCTAssertEqual(flow.lines.map(\.mark), [.done, .done, .done, .done, .done])
+        XCTAssertTrue(flow.lines.allSatisfy { $0.took != nil })
+        XCTAssertFalse(flow.canCancel)
+    }
+
+    /// **A move can be given up until home has the code, and no later** (C9): the sandbox is deleted and the session stays.
+    func testAMoveCanBeCancelledOnlyBeforeHomeHasTheCode() async {
+        let said = Said()
+        let (flow, _, _) = flow(
+            said, script: [SandboxSignInState(agent: "claude", step: .waiting, needsCode: true)], job: .moveOut(session: "UID1"))
+        flow.begin()
+        await settle(flow, until: { $0.signIn != nil })
+        XCTAssertTrue(flow.canCancel)
+        XCTAssertTrue(flow.needsYou)
+        flow.cancel()
+        await settle(flow)
+        XCTAssertEqual(flow.outcome, .cancelled)
+        XCTAssertFalse(flow.needsYou)
+        XCTAssertTrue(said.said.contains("home cancel_move"), "\(said.said)")
+    }
+
+    /// **Coming home is one step the person waits for, then the sandbox is let go** (C11): no sign-in, no Cancel.
+    func testAMoveHomeIsOneStepThenTheSandboxIsLetGo() async throws {
+        let back = try JSONDecoder().decode(MoveState.self, from: Data(#"""
+            {"type":"move_state","move_id":"m","stage":"home","usage":{"month":"2026-12","vcpu_ms":0}}
+            """#.utf8))
+        let claimed = MoveState(moveID: "m", stage: .claimed, sessionUID: "UID1", root: "/r", cwd: "/w/local-ai")
+        let said = Said()
+        let (flow, _, link) = flow(
+            said, script: [], answers: ["claim_move": claimed, "run_move": back], job: .moveHome(Self.record))
+        XCTAssertEqual(flow.lines.map(\.mark), [.running, .waiting])
+        XCTAssertFalse(flow.canCancel)
+        flow.begin()
+        await settle(flow)
+        XCTAssertEqual(flow.outcome, .opened(session: "UID1"))
+        XCTAssertEqual(flow.lines.map(\.text), ["Brought back the code and Claude’s conversation", "Signed Claude out and deleted the sandbox"])
+        XCTAssertEqual(said.said, ["home claim_move", "home run_move", "record removed", "open UID1"])
+        XCTAssertTrue(link.told.isEmpty)
+    }
+
+    /// **A move home that stops short is given up at home, and the session stays in its sandbox** (C11): the notice is the
+    /// step's own words.
+    func testAMoveHomeThatStopsShortIsGivenUp() async {
+        let said = Said()
+        let held = MoveState(moveID: "m", stage: .claimed, reason: "the sandbox did not answer in time")
+        let claimed = MoveState(moveID: "m", stage: .claimed, sessionUID: "UID1", root: "/r", cwd: "/w/local-ai")
+        let (flow, _, _) = flow(
+            said, script: [],
+            answers: ["claim_move": claimed, "run_move": held, "get_move": held, "cancel_move": MoveState(moveID: "m", stage: .cancelled)],
+            job: .moveHome(Self.record))
+        flow.begin()
+        await settle(flow)
+        XCTAssertEqual(flow.outcome, .failed("the sandbox did not answer in time"))
+        XCTAssertTrue(said.said.contains("home cancel_move"), "\(said.said)")
+        XCTAssertFalse(said.said.contains("open UID1"))
+    }
+
+    /// **A child's row is answered once its sandbox exists, before the person signs in, and its brief goes in once it opens**
+    /// (C6, C9): the agent's call never waits for the sign-in.
+    func testAChildAnswersItsRowThenSignsInThenOpensWithItsBrief() async {
+        let said = Said()
+        let child = StartedChild(index: 1, moveID: "m", sessionUID: "UID1", cwd: "/w/local-ai-2", agent: "claude", place: "E2B",
+                                 size: .object(["cpuCount": .int(4)]))
+        let (flow, _, _) = flow(
+            said, script: Self.signedIn,
+            job: .child(child, requestID: "start-1", say: { message in
+                if case .childSandbox(let request, let index, let reason) = message { said.add("say \(request)#\(index) \(reason ?? "made")") }
+            }))
+        XCTAssertEqual(flow.size, SandboxSize(cpus: 4))
+        flow.begin()
+        await settle(flow)
+        XCTAssertEqual(flow.outcome, .opened(session: "UID1"))
+        XCTAssertEqual(said.said, ["home claim_move", "record kept", "say start-1#1 made", "link open UID1", "link begin claude", "link close",
+                                   "home run_move", "open UID1"])
+        XCTAssertEqual(flow.lines[0].text, "E2B made a sandbox · 4 vCPU · 4 GB")
+    }
+
+    /// **A child whose sandbox cannot be made is answered in the provider's words** (S3-a): the call is not left waiting.
+    func testAChildWhoseClientCannotBeMadeIsAnsweredInWords() async {
+        struct NoKey: LocalizedError { var errorDescription: String? { "E2B’s key isn’t on this Mac" } }
+        let said = Said()
+        let child = StartedChild(index: 0, moveID: "m", sessionUID: "UID1", cwd: "/w", agent: "claude", place: "E2B")
+        let say: @Sendable (ClientMessage) async throws -> Void = { message in
+            if case .childSandbox(_, let index, let reason) = message { said.add("say #\(index) \(reason ?? "made")") }
+        }
+        let (_, _, link) = flow(said, script: [], job: .child(child, requestID: "r", say: say))
+        let failing = SandboxFlow(
+            provider: .e2b, agent: .claude, folder: "w", home: "lumen5090", message: "go",
+            doing: .init(client: { throw NoKey() }, home: { _ in MoveState(moveID: "m", stage: .unknown) },
+                         job: .child(child, requestID: "r", say: say), link: { _ in link }, open: { _, _ in }))
+        failing.begin()
+        await settle(failing)
+        XCTAssertEqual(failing.outcome, .failed("E2B’s key isn’t on this Mac"))
+        XCTAssertEqual(said.said, ["say #0 E2B’s key isn’t on this Mac"])
+    }
+
+    /// **The cards and rows say what the boards say** (C8, C9, C11), with the stashes left in a sandbox named only when there are.
+    func testTheMoveWords() {
+        let out = SandboxMoveWords.moveOutAsk(
+            title: "Fuzz the request parser", provider: "E2B", home: "lumen5090", agent: .claude, working: false, device: .mac)
+        XCTAssertEqual(out.title, "Move “Fuzz the request parser” to E2B?")
+        XCTAssertEqual(out.items.map(\.words), [
+            "Sends the code, uncommitted changes included", "Claude carries on there without asking",
+            "You approve Claude’s sign-in there once", "2 vCPU · 4 GB; keeps working with this Mac closed"])
+        XCTAssertEqual(out.note, "Files git ignores, like .env, stay on lumen5090; anything running in the background stops.")
+        XCTAssertEqual([out.cancel, out.confirm], ["Cancel", "Move"])
+        let working = SandboxMoveWords.moveOutAsk(
+            title: "t", provider: "E2B", home: "h", agent: .codex, working: true, device: .iPhone)
+        XCTAssertEqual(working.items.first?.words, "Codex finishes its turn first")
+        XCTAssertTrue(working.items.last?.words.hasSuffix("this iPhone closed") == true)
+
+        func home(_ stashes: Int) -> AskWords {
+            SandboxMoveWords.moveHomeAsk(
+                title: "Load-test the router", home: "lumen5090", agent: .claude, working: false,
+                ran: SandboxMoveWords.ranInAll(vcpuMS: 5_400_000, cpus: 2), stashes: stashes)
+        }
+        XCTAssertEqual(home(0).title, "Move “Load-test the router” to lumen5090?")
+        XCTAssertEqual(home(0).items.map(\.words), [
+            "Brings back all the code and Claude’s conversation", "Claude carries on there in its mode from home",
+            "Signs Claude out and deletes the sandbox"])
+        XCTAssertEqual(home(0).note, "It ran 45m, 1.5 vCPU-hours in all. Files git ignores that were made there, like results/, are deleted with it.")
+        XCTAssertEqual(home(1).note, "It ran 45m, 1.5 vCPU-hours in all. Files git ignores that were made there, like results/, and 1 stash made there, are deleted with it.")
+        XCTAssertTrue(home(3).note.contains("and 3 stashes made there,"))
+        XCTAssertEqual(SandboxMoveWords.duration(1.6), "1.6s")
+        XCTAssertEqual(SandboxMoveWords.duration(41), "41s")
+        XCTAssertEqual(SandboxMoveWords.duration(123), "2m 3s")
+    }
+
+    /// **A session waits in its reply box only while it is between places** (C9): the words name where it goes, and a
+    /// finished, cancelled or failed flow says nothing.
+    func testTheReplyWaitsOnlyWhileTheMoveRuns() {
+        let machines = Machines()
+        let flow = SandboxFlow.fixture(step: .signingIn, job: .moveOut(session: "UID1"))
+        machines.flows["UID1"] = flow
+        XCTAssertEqual(machines.moveWait(for: "UID1"), "Moving to E2B. You can reply once it’s there.")
+        XCTAssertNil(machines.moveWait(for: "UID2"))
+        let done = SandboxFlow.fixture(step: .opening, outcome: .opened(session: "UID1"), job: .moveOut(session: "UID1"))
+        machines.flows["UID1"] = done
+        XCTAssertNil(machines.moveWait(for: "UID1"))
+        let home = SandboxFlow.fixture(step: .sending, job: .moveHome(Self.record))
+        machines.flows["UID1"] = home
+        XCTAssertEqual(machines.moveWait(for: "UID1"), "Moving to lumen5090. You can reply once it’s there.")
+        XCTAssertEqual(SandboxMoveWords.route(home), "E2B → lumen5090")
     }
 }

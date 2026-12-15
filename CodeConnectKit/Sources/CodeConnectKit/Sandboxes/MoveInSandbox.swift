@@ -1,0 +1,220 @@
+import Foundation
+
+extension Machines {
+    /// The provider's client on the key this device holds; throws, in words, when it holds none.
+    static func providerClient(_ provider: SandboxProvider, release: SandboxRelease = .app()) async throws -> any SandboxClient {
+        guard let key = SandboxRecords.key(for: provider) else {
+            throw SandboxMove.Failure.refused(StartAskWords.keyMissing(provider))
+        }
+        return try await provider.client(key: key, release: release, project: SandboxRecords.project(for: provider))
+    }
+
+    // MARK: Moving a session
+
+    /// The Move card of `row`'s menu item (C8 out of a computer, C11 home from a sandbox), from what this device holds: the
+    /// Default provider, the sandbox's use, and the stashes left in it. Nil when nothing is to be asked.
+    @MainActor
+    public func moveAsk(for row: FleetRow, providers: SandboxProviders) async -> AskWords? {
+        guard let agent = StartAgent(rawValue: row.summary.agent.rawValue), let home = model(for: row.machineID)?.machineName
+        else { return nil }
+        let working = row.status == .running
+        if row.summary.sandboxProvider != nil {
+            let record = (try? SandboxRecords.load(row.id)) ?? nil
+            var stashes = 0
+            if let record { stashes = await self.stashes(in: record, folder: row.summary.cwd) }
+            return SandboxMoveWords.moveHomeAsk(
+                title: row.title, home: home, agent: agent, working: working,
+                ran: record.map {
+                    SandboxMoveWords.ranInAll(vcpuMS: SandboxBudget.current(for: $0.provider).vcpuMS(of: $0), cpus: $0.size.cpus)
+                }, stashes: stashes)
+        }
+        guard let provider = providers.rows.first(where: { $0.isDefault && $0.added })?.provider else { return nil }
+        return SandboxMoveWords.moveOutAsk(
+            title: row.title, provider: provider.displayName, home: home, agent: agent, working: working)
+    }
+
+    /// Move `row` where its menu item names: out to the Default provider, or home. The steps land in the session's
+    /// timeline (`flows`) and the person approves the agent's sign-in there. Throws, in words, before anything is made.
+    @MainActor
+    @discardableResult
+    public func move(_ row: FleetRow, providers: SandboxProviders) throws -> SandboxFlow {
+        guard flows[row.id]?.outcome != .running else {
+            throw SandboxMove.Failure.refused("This session is already moving.")
+        }
+        guard let agent = StartAgent(rawValue: row.summary.agent.rawValue), let home = model(for: row.machineID) else {
+            throw SandboxMove.Failure.refused("This session’s computer is not connected.")
+        }
+        let flow: SandboxFlow
+        if row.summary.sandboxProvider != nil {
+            guard let record = try SandboxRecords.load(row.id) else {
+                throw SandboxMove.Failure.refused("This \(HostDevice.current.name) holds no key to the sandbox the session is in.")
+            }
+            flow = SandboxFlow(
+                provider: record.provider, agent: agent, folder: row.label.project, home: home.machineName ?? "your computer",
+                message: "",
+                doing: .init(
+                    client: { try await Machines.providerClient(record.provider) },
+                    home: { try await home.connection.move($0) }, job: .moveHome(record),
+                    link: { SandboxDaemonLink(client: $0) }, open: { [weak self] record, _ in self?.dropSandbox(session: record.sessionID) }))
+        } else {
+            guard let provider = providers.rows.first(where: { $0.isDefault && $0.added })?.provider else {
+                throw SandboxMove.Failure.refused("No sandbox provider is added.")
+            }
+            guard SandboxRecords.key(for: provider) != nil else {
+                throw SandboxMove.Failure.refused(StartAskWords.keyMissing(provider))
+            }
+            flow = SandboxFlow(
+                provider: provider, agent: agent, folder: row.label.project, home: home.machineName ?? "your computer", message: "",
+                doing: .init(
+                    client: { try await Machines.providerClient(provider) },
+                    home: { try await home.connection.move($0) }, job: .moveOut(session: row.id),
+                    link: { SandboxDaemonLink(client: $0) },
+                    open: { [weak self] record, client in try await self?.openStarted(record, client: client, message: "") }))
+        }
+        flows[row.id] = flow
+        flow.begin()
+        return flow
+    }
+
+    /// The flow's notice was read: its rows go.
+    public func dismissFlow(session: String) { flows[session] = nil }
+
+    /// What a session says in its reply box while it is between places, or nil.
+    func moveWait(for key: String) -> String? {
+        guard let flow = flows[key], flow.outcome == .running else { return nil }
+        return SandboxMoveWords.replyWait(flow)
+    }
+
+    /// How many stashes the sandbox `record` holds for the repository at `folder`: asked of a sandbox that is awake, never
+    /// of one that is paused, which it would wake; 0 when it cannot be asked.
+    @MainActor
+    func stashes(in record: SandboxRecord, folder: String) async -> Int {
+        guard let client = try? await Self.providerClient(record.provider), let rows = try? await client.list(),
+            let row = rows.first(where: { $0.id == record.id }), !record.provider.paused(row.state),
+            let box = try? await client.wake(record.id),
+            let out = try? await client.command("git -C \(Shell.quoted(folder)) stash list | wc -l", in: box)
+        else { return 0 }
+        return Int(out.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+    }
+
+    // MARK: Sessions already in a sandbox
+
+    /// The records of the sandboxes this device is to hold a link to: those of the sessions a computer lists as in a sandbox,
+    /// that this device has a record for and holds no link to, and whose move is not under way (its flow links it).
+    func sandboxesToLink(record: (String) -> SandboxRecord? = { (try? SandboxRecords.load($0)) ?? nil }) -> [SandboxRecord] {
+        models.flatMap(\.fleet).compactMap { row in
+            guard row.summary.sandboxProvider != nil, !sandboxes.contains(where: { $0.sandboxSession == row.id }),
+                !linking.contains(row.id), flows[row.id]?.outcome != .running
+            else { return nil }
+            return record(row.id)
+        }
+    }
+
+    /// The sessions whose sandbox this device holds a link to and that its daemon no longer writes: they came home.
+    func sandboxesToDrop() -> [String] {
+        sandboxes.compactMap { model in
+            guard let uid = model.sandboxSession, model.lists(uid), !model.writes(uid) else { return nil }
+            return uid
+        }
+    }
+
+    /// Holds the link to the sandbox of every session a computer lists as in one that this device has a record for, and lets
+    /// go of the sandbox of a session that came home.
+    @MainActor
+    func reconcileSandboxes() {
+        for uid in sandboxesToDrop() { dropSandbox(session: uid) }
+        for record in sandboxesToLink() {
+            let uid = record.sessionID
+            linking.insert(uid)
+            Task {
+                defer { linking.remove(uid) }
+                guard let client = try? await Self.providerClient(record.provider), let model = holdSandbox(session: uid) else { return }
+                model.connection.startSandbox(record, client: client, wake: false)
+            }
+        }
+    }
+
+    // MARK: Sessions an agent started
+
+    /// The sandboxes the card `requestID` asked for, one per child: this device makes each with its key, answers its row at
+    /// once and signs its agent in in the child's own timeline (C9), then the child starts with its brief. A row this device
+    /// cannot make is answered in words so the agent's call does not wait.
+    @MainActor
+    func begin(_ children: [StartedChild], of requestID: String, from model: AppModel) {
+        for child in children where flows[child.sessionUID] == nil {
+            guard let provider = SandboxProvider(place: child.place), let agent = StartAgent(rawValue: child.agent),
+                let row = model.startRows[requestID]?[safe: child.index]
+            else {
+                Task {
+                    try? await model.connection.childSandbox(
+                        requestID: requestID, index: child.index, reason: "This device could not make the sandbox.")
+                }
+                continue
+            }
+            let flow = SandboxFlow(
+                provider: provider, agent: agent, folder: (child.cwd as NSString).lastPathComponent,
+                home: model.machineName ?? "your computer", message: row.brief,
+                doing: .init(
+                    client: { try await Machines.providerClient(provider) },
+                    home: { try await model.connection.move($0) },
+                    job: .child(child, requestID: requestID, say: { try await model.connection.send($0) }),
+                    link: { SandboxDaemonLink(client: $0) },
+                    open: { [weak self] record, client in try await self?.openStarted(record, client: client, message: row.brief) }))
+            flows[child.sessionUID] = flow
+            flow.begin()
+        }
+    }
+
+    /// A child finished its turn in its sandbox: home is told, and the session comes home, by this device if it is the first
+    /// to ask.
+    @MainActor
+    func childFinished(_ uid: String) {
+        guard flows[uid]?.outcome != .running, let row = fleet.first(where: { $0.id == uid }), let home = model(for: row.machineID),
+            let record = (try? SandboxRecords.load(uid)) ?? nil, let agent = StartAgent(rawValue: row.summary.agent.rawValue)
+        else { return }
+        let flow = SandboxFlow(
+            provider: record.provider, agent: agent, folder: row.label.project, home: home.machineName ?? "your computer",
+            message: "",
+            doing: .init(
+                client: { try await Machines.providerClient(record.provider) },
+                home: { try await home.connection.move($0) }, job: .moveHome(record), link: { SandboxDaemonLink(client: $0) },
+                open: { [weak self] record, _ in self?.dropSandbox(session: record.sessionID) }))
+        flows[uid] = flow
+        Task {
+            try? await home.connection.childFinished(session: uid)
+            flow.begin()
+        }
+    }
+}
+
+extension Array {
+    fileprivate subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
+}
+
+#if DEBUG
+    extension Machines {
+        /// `-CC_SANDBOX_MOVE claude|codex|sending|home|folded|failed` with `-CC_SANDBOX_MOVE_SESSION <key>`: that session
+        /// shown at that point of a move, for the renders; nothing is made.
+        func applyFixtureMove() {
+            let defaults = UserDefaults.standard
+            guard let state = defaults.string(forKey: "CC_SANDBOX_MOVE"), let key = defaults.string(forKey: "CC_SANDBOX_MOVE_SESSION")
+            else { return }
+            let record = SandboxRecord(provider: .e2b, id: "fixture", size: SandboxSize(), sessionID: key, home: "lumen5090", secret: "")
+            let took: [SandboxFlow.Step: TimeInterval] = [.making: 1.6, .configuring: 2.4]
+            let claude = SandboxSignInState(
+                agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/oauth/authorize?x=1")!, needsCode: true)
+            let codex = SandboxSignInState(
+                agent: "codex", step: .waiting, link: URL(string: "https://auth.openai.com/codex/device")!, userCode: "AB12-CD34",
+                secondsLeft: 899)
+            let out = SandboxFlow.Job.moveOut(session: key)
+            flows[key] = switch state {
+            case "codex": .fixture(agent: .codex, step: .signingIn, signIn: codex, job: out, took: took)
+            case "sending": .fixture(step: .sending, email: "fm@example.test", job: out, took: took)
+            case "home": .fixture(step: .sending, job: .moveHome(record))
+            case "folded": .fixture(step: .opening, outcome: .opened(session: key), job: out)
+            case "failed": .fixture(step: .sending, outcome: .failed("E2B did not answer in time."), job: out)
+            default: .fixture(step: .signingIn, signIn: claude, job: out, took: took)
+            }
+        }
+    }
+#endif

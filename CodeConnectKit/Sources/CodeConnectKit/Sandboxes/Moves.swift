@@ -1,0 +1,104 @@
+import Foundation
+
+/// What a move out, a move home and a child's start say, in the words both apps say them in (C8, C9, C11).
+public enum SandboxMoveWords {
+    /// The Move card of a session on a computer (C8): what moving it to `provider` does. `working` adds the row that the
+    /// move waits for the agent's turn.
+    public static func moveOutAsk(
+        title: String, provider: String, home: String, agent: StartAgent, working: Bool, device: HostDevice = .current
+    ) -> AskWords {
+        AskWords(
+            title: "Move “\(title)” to \(provider)?",
+            items: (working ? [.init(mark: "clock", words: "\(agent.shortName) finishes its turn first")] : []) + [
+                .init(mark: "arrow.right", words: "Sends the code, uncommitted changes included"),
+                .init(mark: "terminal", words: "\(agent.shortName) carries on there without asking"),
+                .init(mark: "person", words: "You approve \(agent.shortName)’s sign-in there once"),
+                .init(mark: "cloud", words: "\(StartSandboxWords.size); keeps working with this \(device.name) closed"),
+            ],
+            note: "Files git ignores, like .env, stay on \(home); anything running in the background stops.",
+            cancel: "Cancel", confirm: "Move")
+    }
+
+    /// The Move card of a session in a sandbox (C11): what bringing it `home` does, what the sandbox used (`ran`, its
+    /// time and vCPU-hours) and, when one is left in it, the stashes that go with it (`stashes`).
+    public static func moveHomeAsk(
+        title: String, home: String, agent: StartAgent, working: Bool, ran: String?, stashes: Int
+    ) -> AskWords {
+        AskWords(
+            title: "Move “\(title)” to \(home)?",
+            items: (working ? [.init(mark: "clock", words: "\(agent.shortName) finishes its turn first")] : []) + [
+                .init(mark: "arrow.right", words: "Brings back all the code and \(agent.shortName)’s conversation"),
+                .init(mark: "terminal", words: "\(agent.shortName) carries on there in its mode from home"),
+                .init(mark: "trash", words: "Signs \(agent.shortName) out and deletes the sandbox"),
+            ],
+            note: [ran.map { "It ran \($0)." }, lost(stashes)].compactMap { $0 }.joined(separator: " "),
+            cancel: "Cancel", confirm: "Move")
+    }
+
+    /// "Files git ignores that were made there, like results/, are deleted with it", with the stashes left in the sandbox
+    /// named when there are any. Also the end of the End card.
+    public static func lost(_ stashes: Int) -> String {
+        let stash = stashes == 0 ? "" : stashes == 1 ? ", and 1 stash made there" : ", and \(stashes) stashes made there"
+        return "Files git ignores that were made there, like results/\(stash), are deleted with it."
+    }
+
+    /// "45m, 1.5 vCPU-hours in all": what a sandbox used before it goes.
+    public static func ranInAll(vcpuMS: UInt64, cpus: Int) -> String {
+        "\(SandboxSessionWords.ranTime(vcpuMS: vcpuMS, cpus: cpus)), \(SandboxSessionWords.vcpuHours(vcpuMS)) vCPU-hours in all"
+    }
+
+    // MARK: The rows
+
+    public static func bringing(_ agent: StartAgent) -> String { "Bringing back the code and \(agent.shortName)’s conversation" }
+    public static func broughtBack(_ agent: StartAgent) -> String { "Brought back the code and \(agent.shortName)’s conversation" }
+    public static func signsOut(_ agent: StartAgent) -> String { "Signing \(agent.shortName) out and deleting the sandbox" }
+    public static func signedOut(_ agent: StartAgent) -> String { "Signed \(agent.shortName) out and deleted the sandbox" }
+
+    /// The first row, over the steps: where it is going and when the person asked.
+    @MainActor public static func header(_ flow: SandboxFlow) -> String {
+        switch flow.kind {
+        case .moveHome: "Moving to \(flow.home) · you asked at \(time(flow.asked))"
+        case .child: "Starting in \(flow.provider.displayName)"
+        case .start, .moveOut: "Moving to \(flow.provider.displayName) · you asked at \(time(flow.asked))"
+        }
+    }
+
+    /// The one line the rows fold into once the session is there.
+    @MainActor public static func folded(_ flow: SandboxFlow) -> String {
+        switch flow.kind {
+        case .moveHome: "Moved to \(flow.home)"
+        case .child: "Started in \(flow.provider.displayName)"
+        case .start, .moveOut: "Moved to \(flow.provider.displayName)"
+        }
+    }
+
+    /// The notice of a flow that failed: the step's own words, and where the session stays.
+    @MainActor public static func failed(_ flow: SandboxFlow, _ words: String) -> String {
+        switch flow.kind {
+        case .moveHome: "Couldn’t move to \(flow.home) · \(words) The session is still on \(flow.provider.displayName); nothing was lost."
+        case .child: "Couldn’t start in \(flow.provider.displayName) · \(words)"
+        case .start, .moveOut: "Couldn’t move to \(flow.provider.displayName) · \(words) The session is still on \(flow.home); nothing was lost."
+        }
+    }
+
+    /// The reply box's words while the session is between places.
+    @MainActor public static func replyWait(_ flow: SandboxFlow) -> String {
+        "Moving to \(flow.kind == .moveHome ? flow.home : flow.provider.displayName). You can reply once it’s there."
+    }
+
+    /// The header's place while a move out is under way: "lumen5090 → E2B".
+    @MainActor public static func route(_ flow: SandboxFlow) -> String {
+        flow.kind == .moveHome ? "\(flow.provider.displayName) → \(flow.home)" : "\(flow.home) → \(flow.provider.displayName)"
+    }
+
+    public static func time(_ date: Date) -> String { date.formatted(date: .omitted, time: .shortened) }
+
+    /// "1.6s", "41s", "2m 3s".
+    public static func duration(_ seconds: TimeInterval) -> String {
+        if seconds < 10 { return String(format: "%.1fs", seconds) }
+        let whole = Int(seconds.rounded())
+        return whole < 60 ? "\(whole)s" : "\(whole / 60)m \(whole % 60)s"
+    }
+
+    public static let failedTitle = "Couldn’t move the session"
+}

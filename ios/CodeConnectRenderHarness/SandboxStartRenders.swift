@@ -100,3 +100,53 @@ extension RenderCatalog {
         },
     ]
 }
+
+extension RenderCatalog {
+    /// A session moving between a computer and a sandbox: the Move card and the steps above the reply box. A pass of these
+    /// alone is `testRendersSandboxMoveAtLarge`.
+    static let sandboxMove: [RenderScenario] = [
+        RenderScenario(
+            name: "sandbox-move-card-out", purpose: "The Move card of a session on a computer: what moving it to E2B does",
+            arguments: ["-CC_FIXTURE", "deck", "-CC_MOVE_ASK", "out"]
+        ) { app, driver in
+            try driver.requireExists(app.buttons["move.confirm"], "Move")
+        },
+        RenderScenario(
+            name: "sandbox-move-card-home-stash", purpose: "The Move card of a session in a sandbox, a stash left in it named",
+            arguments: ["-CC_FIXTURE", "deck", "-CC_MOVE_ASK", "stash"]
+        ) { app, driver in
+            try driver.requireExists(app.buttons["move.confirm"], "Move")
+        },
+        RenderScenario(
+            name: "sandbox-move-sign-in", purpose: "A move at Claude's sign-in in the session itself, the code pasted",
+            arguments: ["-CC_FIXTURE", "deck", "-CC_DEEPLINK", "codeconnect://session/fx-1", "-CC_SANDBOX_MOVE", "claude",
+                        "-CC_SANDBOX_MOVE_SESSION", "fx-1"]
+        ) { app, driver in
+            let field = try driver.requireExists(app.descendants(matching: .any)["sandbox-start-code"].firstMatch, "the code field")
+            field.tap()
+            field.typeText("q7N2xR8fLm4k93TwZp6Hc2#c41e9a")
+            try driver.requireExists(app.buttons["sandbox-start-sign-in"], "Sign In")
+        },
+        RenderScenario(
+            name: "sandbox-move-sending", purpose: "A move once the agent is signed in: the steps done, the code on its way",
+            arguments: ["-CC_FIXTURE", "deck", "-CC_DEEPLINK", "codeconnect://session/fx-1", "-CC_SANDBOX_MOVE", "sending",
+                        "-CC_SANDBOX_MOVE_SESSION", "fx-1"]
+        ) { app, driver in
+            try driver.requireExists(driver.text(containing: "Sending the code", in: app), "the step under way")
+        },
+        RenderScenario(
+            name: "sandbox-move-home", purpose: "A session coming home: one step, then the sandbox is gone",
+            arguments: ["-CC_FIXTURE", "deck", "-CC_DEEPLINK", "codeconnect://session/fx-1", "-CC_SANDBOX_MOVE", "home",
+                        "-CC_SANDBOX_MOVE_SESSION", "fx-1"]
+        ) { app, driver in
+            try driver.requireExists(driver.text(containing: "Bringing back the code", in: app), "the step under way")
+        },
+        RenderScenario(
+            name: "sandbox-move-failed", purpose: "A move that failed: the step's words and where the session stays",
+            arguments: ["-CC_FIXTURE", "deck", "-CC_DEEPLINK", "codeconnect://session/fx-1", "-CC_SANDBOX_MOVE", "failed",
+                        "-CC_SANDBOX_MOVE_SESSION", "fx-1"]
+        ) { app, driver in
+            try driver.requireExists(driver.text(containing: "nothing was lost", in: app), "the notice")
+        },
+    ]
+}

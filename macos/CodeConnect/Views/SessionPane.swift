@@ -30,6 +30,7 @@ struct SessionPane: View {
     @FocusedValue(\.windowCovered) private var covered
     @Environment(Setup.self) private var setup
     @Environment(\.agentsShown) private var agentsShown
+    @Environment(Machines.self) private var machines
     @Environment(\.headerClearance) private var headerClearance
 
     var body: some View {
@@ -107,6 +108,9 @@ struct SessionPane: View {
     /// The limit band, the messages a Stop kept from the agent, what waits on you and the reply box, under the
     /// conversation. The stopped cards stay while a request takes the reply box's place.
     @ViewBuilder private var foot: some View {
+        if let flow = machines.flows[row.id] {
+            SandboxMoveRows(flow: flow) { machines.dismissFlow(session: row.id) }
+        }
         LimitBand(model: model, key: row.id)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { limitHeight = $0 }
         StoppedCardsStrip(
@@ -215,7 +219,9 @@ private struct Band: View {
         let link = model.linkHealth
         let live = link.level != .offline
         let branch = row.summary.gitBranch?.displaySafe
-        let computer = row.summary.sandboxProvider ?? row.machineName ?? "Unknown computer"
+        // While a move is under way the line says where it goes: "lumen5090 → E2B".
+        let moving = machines.flows[row.id].flatMap { $0.outcome == .running && $0.kind != .start ? SandboxMoveWords.route($0) : nil }
+        let computer = moving ?? row.summary.sandboxProvider ?? row.machineName ?? "Unknown computer"
         let word = link.machineWord.map { live ? "· \($0)" : RunListWords.offline }
         let starter = row.summary.startedBy.flatMap { machines.title(ofSession: $0.sessionUID) }
         return HStack(spacing: Theme.size(5)) {

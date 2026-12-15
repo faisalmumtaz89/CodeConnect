@@ -7,16 +7,16 @@ extension Machines {
     public func sandboxStart(
         _ provider: SandboxProvider, on context: StartContext, folder: StartProject, agent: StartAgent, message: String,
         release: SandboxRelease = .app()
-    ) throws -> SandboxStartFlow {
+    ) throws -> SandboxFlow {
         guard let key = SandboxRecords.key(for: provider) else {
             throw SandboxMove.Failure.refused(StartAskWords.keyMissing(provider))
         }
         let home = context.model.connection
-        return SandboxStartFlow(
+        return SandboxFlow(
             provider: provider, agent: agent, folder: folder.name, home: context.machineName, message: message,
             doing: .init(
                 client: { try await provider.client(key: key, release: release, project: SandboxRecords.project(for: provider)) },
-                home: { try await home.move($0) }, start: SandboxStart(cwd: folder.path, agent: agent.rawValue),
+                home: { try await home.move($0) }, job: .start(SandboxStart(cwd: folder.path, agent: agent.rawValue)),
                 link: { SandboxDaemonLink(client: $0) },
                 open: { [weak self] record, client in try await self?.openStarted(record, client: client, message: message) }))
     }

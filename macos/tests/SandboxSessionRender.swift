@@ -18,7 +18,7 @@ struct SandboxList: View {
         HStack(spacing: 0) {
             FleetList(
                 layout: $layout, filter: $filter, opened: $opened, newRun: {}, newSessionIn: { _, _ in }, addComputer: {},
-                openSettings: {}, moveSession: { _ in })
+                openSettings: {})
                 .frame(width: FleetList.width + 1)
             Theme.window
         }

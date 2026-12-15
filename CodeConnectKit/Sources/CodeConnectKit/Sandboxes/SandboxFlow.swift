@@ -39,11 +39,17 @@ public final class SandboxDaemonLink: SandboxSignInLink {
     public func close() { connection.stop() }
 }
 
-/// **A session begun in a sandbox from Start** (C5): the sandbox is made, its agent is signed in by the person, home
-/// sends the folder, and the session opens. The steps are the engine's own, in its order (`SandboxMove.out`): a
-/// Cancel at any of them gives the start up and deletes the half-made sandbox.
+/// **A session going into a sandbox, or coming home from one, as the person watches it** (C5, C9, C11): begun there
+/// from Start, moved there, or started there by an agent; the sandbox is made, its agent is signed in by the person,
+/// home sends the folder, and the session opens. The steps are the engine's own, in its order (`SandboxMove.out`): a
+/// Cancel before home sends gives it up and deletes the half-made sandbox. Coming home is one step the person waits
+/// for, then the sandbox is gone.
 @MainActor @Observable
-public final class SandboxStartFlow {
+public final class SandboxFlow {
+    /// What the flow does: a new session begun in a sandbox, an existing one moved out, one an agent started, one
+    /// brought home.
+    public enum Kind: Equatable, Sendable { case start, moveOut, child, moveHome }
+
     public enum Step: Int, Comparable, CaseIterable, Sendable {
         case making, configuring, signingIn, sending, opening
         public static func < (a: Step, b: Step) -> Bool { a.rawValue < b.rawValue }
@@ -62,28 +68,41 @@ public final class SandboxStartFlow {
         public let id: Step
         public let mark: Mark
         public let text: String
+        /// How long the step took, once it is done: "1.6s", "41s", "2m 3s".
+        public let took: String?
     }
 
-    /// What the live start does: the provider's client, home's side of the move, the folder to send, the sign-in link,
-    /// and opening the session once it is in the sandbox.
+    /// What the flow does at its engine.
+    public enum Job: Sendable {
+        case start(SandboxStart)
+        /// The session `uid`, which its home holds, moved out.
+        case moveOut(session: String)
+        /// A child the card `requestID` started; `say` speaks to the computer that holds the card.
+        case child(StartedChild, requestID: String, say: @Sendable (ClientMessage) async throws -> Void)
+        /// The session `record` names, brought home.
+        case moveHome(SandboxRecord)
+    }
+
+    /// What the live flow does: the provider's client, home's side of the move, what to do, the sign-in link, and
+    /// opening the session once it is in the sandbox (for a move home, letting its link go).
     public struct Doing: Sendable {
         let client: @Sendable () async throws -> any SandboxClient
         let home: SandboxMove.Home
         let records: SandboxMove.Records
-        let start: SandboxStart
+        let job: Job
         let link: @MainActor @Sendable (any SandboxClient) -> any SandboxSignInLink
         let open: @MainActor @Sendable (SandboxRecord, any SandboxClient) async throws -> Void
 
         public init(
             client: @escaping @Sendable () async throws -> any SandboxClient, home: @escaping SandboxMove.Home,
-            records: SandboxMove.Records = .synced, start: SandboxStart,
+            records: SandboxMove.Records = .synced, job: Job,
             link: @escaping @MainActor @Sendable (any SandboxClient) -> any SandboxSignInLink,
             open: @escaping @MainActor @Sendable (SandboxRecord, any SandboxClient) async throws -> Void
         ) {
             self.client = client
             self.home = home
             self.records = records
-            self.start = start
+            self.job = job
             self.link = link
             self.open = open
         }
@@ -96,25 +115,62 @@ public final class SandboxStartFlow {
     public let home: String
     /// The first message, which goes once the session is open.
     public let message: String
-    public private(set) var step: Step = .making
+    /// When the person asked, as the first row says it.
+    public let asked: Date
+    /// The size the sandbox is made in.
+    public let size: SandboxSize
+    public private(set) var step: Step
     public private(set) var outcome: Outcome = .running
     /// The sign-in as the sandbox last said it.
     public private(set) var signIn: SandboxSignInState?
     /// The account approved, once it is.
     public private(set) var email: String?
+    /// How long each step took, once it is done.
+    private var took: [Step: TimeInterval] = [:]
 
     @ObservationIgnored private let doing: Doing
     @ObservationIgnored private var link: (any SandboxSignInLink)?
     @ObservationIgnored private var client: (any SandboxClient)?
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var stepBegan = Date()
 
-    public init(provider: SandboxProvider, agent: StartAgent, folder: String, home: String, message: String, doing: Doing) {
+    public var kind: Kind {
+        switch doing.job {
+        case .start: .start
+        case .moveOut: .moveOut
+        case .child: .child
+        case .moveHome: .moveHome
+        }
+    }
+
+    /// The session the flow is about, once it is known: the one moved, started or brought home; a start knows it when
+    /// it opens.
+    public var session: String? {
+        switch doing.job {
+        case .start: if case .opened(let uid) = outcome { uid } else { nil }
+        case .moveOut(let uid): uid
+        case .child(let child, _, _): child.sessionUID
+        case .moveHome(let record): record.sessionID
+        }
+    }
+
+    public init(
+        provider: SandboxProvider, agent: StartAgent, folder: String, home: String, message: String, doing: Doing,
+        asked: Date = Date()
+    ) {
         self.provider = provider
         self.agent = agent
         self.folder = folder
         self.home = home
         self.message = message
         self.doing = doing
+        self.asked = asked
+        if case .child(let child, _, _) = doing.job {
+            size = (try? SandboxSize(provider: provider, terms: child.size)) ?? SandboxSize()
+        } else {
+            size = SandboxSize()
+        }
+        step = if case .moveHome = doing.job { .sending } else { .making }
     }
 
     /// Makes the sandbox and goes on from step to step by itself; once only.
@@ -122,16 +178,11 @@ public final class SandboxStartFlow {
         guard task == nil else { return }
         task = Task { [self] in
             do {
-                let client = try await doing.client()
-                self.client = client
-                let move = SandboxMove(provider: provider, client: client, records: doing.records, home: doing.home)
-                let record = try await move.out(
-                    session: nil, start: doing.start, place: provider.displayName, size: SandboxSize(), homeName: home,
-                    made: { await self.advance(.configuring) },
-                    signIn: { _, record in try await self.signIn(record) })
-                advance(.opening)
-                try await doing.open(record, client)
-                outcome = .opened(session: record.sessionID)
+                if case .moveHome(let record) = doing.job {
+                    try await bringHome(record)
+                } else {
+                    try await go()
+                }
             } catch is CancellationError {
                 outcome = .cancelled
             } catch {
@@ -140,7 +191,71 @@ public final class SandboxStartFlow {
         }
     }
 
-    private func advance(_ next: Step) { if next > step { step = next } }
+    private func go() async throws {
+        let client: any SandboxClient
+        do {
+            client = try await doing.client()
+        } catch {
+            // A row of the card is answered with the provider's words, so the agent's call is not left waiting.
+            if case .child(let child, let requestID, let say) = doing.job {
+                try? await say(.childSandbox(requestID: requestID, index: child.index, reason: error.localizedDescription))
+            }
+            throw error
+        }
+        self.client = client
+        let move = SandboxMove(provider: provider, client: client, records: doing.records, home: doing.home)
+        let made: @Sendable () async -> Void = { await self.advance(.configuring) }
+        let signIn: @Sendable (ActiveSandbox, SandboxRecord) async throws -> Void = { _, record in try await self.signIn(record) }
+        let record: SandboxRecord
+        switch doing.job {
+        case .start(let start):
+            record = try await move.out(
+                session: nil, start: start, place: provider.displayName, size: size, homeName: home, made: made, signIn: signIn)
+        case .moveOut(let session):
+            record = try await move.out(
+                session: session, place: provider.displayName, size: size, homeName: home, made: made, signIn: signIn)
+        case .child(let child, let requestID, let say):
+            // The child's agent starts as the sandbox opens: its brief is the first message.
+            record = try await SandboxChildren(move: move, say: say).begin(
+                child, requestID: requestID, homeName: home, signIn: { _, record in try await self.signIn(record) },
+                start: { record in
+                    await self.advance(.opening)
+                    try await self.doing.open(record, client)
+                })
+            opened(record.sessionID)
+            return
+        case .moveHome: return
+        }
+        advance(.opening)
+        try await doing.open(record, client)
+        opened(record.sessionID)
+    }
+
+    private func bringHome(_ record: SandboxRecord) async throws {
+        let client = try await doing.client()
+        let move = SandboxMove(provider: provider, client: client, records: doing.records, home: doing.home)
+        do {
+            try await move.home(record)
+        } catch SandboxMove.Failure.stoppedShort(let moveID, let reason) {
+            // The move holds at home with the sandbox kept: given up, so the session stays where it was.
+            try? await move.cancel(moveID: moveID, direction: .home, record: record)
+            throw SandboxMove.Failure.refused(reason)
+        }
+        try await doing.open(record, client)
+        opened(record.sessionID)
+    }
+
+    private func opened(_ session: String) {
+        took[step] = Date().timeIntervalSince(stepBegan)
+        outcome = .opened(session: session)
+    }
+
+    private func advance(_ next: Step) {
+        guard next > step else { return }
+        took[step] = Date().timeIntervalSince(stepBegan)
+        stepBegan = Date()
+        step = next
+    }
 
     private func signIn(_ record: SandboxRecord) async throws {
         advance(.signingIn)
@@ -182,14 +297,17 @@ public final class SandboxStartFlow {
         Task { try? await link?.begin(agent: agent.rawValue) }
     }
 
-    /// Stops the start; the half-made sandbox is deleted by the engine.
+    /// Stops the flow; the half-made sandbox is deleted by the engine.
     public func cancel() { task?.cancel() }
+
+    /// Whether Cancel still gives it up: until home has the code, and never for a session on its way home.
+    public var canCancel: Bool { outcome == .running && step < .sending && kind != .moveHome }
 
     // MARK: What the page says
 
     /// The signed-in step waits on the person while the sign-in is open, failed or run out.
-    private var needsYou: Bool {
-        guard let state = signIn else { return false }
+    public var needsYou: Bool {
+        guard outcome == .running, step == .signingIn, let state = signIn else { return false }
         return state.step == .waiting || state.step == .failed || state.step == .expired
     }
 
@@ -197,14 +315,23 @@ public final class SandboxStartFlow {
 
     public var lines: [Line] {
         let opened = if case .opened = outcome { true } else { false }
+        if kind == .moveHome {
+            return [
+                Line(id: .sending, mark: opened ? .done : .running,
+                     text: opened ? SandboxMoveWords.broughtBack(agent) : SandboxMoveWords.bringing(agent), took: nil),
+                Line(id: .opening, mark: opened ? .done : .waiting,
+                     text: opened ? SandboxMoveWords.signedOut(agent) : SandboxMoveWords.signsOut(agent), took: nil),
+            ]
+        }
         return Step.allCases.map { step in
             let mark: Line.Mark = opened || step < self.step ? .done : step == self.step ? (step == .signingIn && needsYou ? .needsYou : .running) : .waiting
             let text = switch mark {
-            case .done: SandboxStartWords.done(step, provider: provider, agent: agent, folder: folder, home: home, email: email)
-            case .running, .needsYou: SandboxStartWords.doing(step, agent: agent, folder: folder)
-            case .waiting: SandboxStartWords.doing(step, agent: agent, folder: folder)
+            case .done:
+                SandboxStartWords.done(
+                    step, provider: provider, agent: agent, folder: folder, home: home, email: email, size: size, kind: kind)
+            case .running, .needsYou, .waiting: SandboxStartWords.doing(step, agent: agent, folder: folder, kind: kind)
             }
-            return Line(id: step, mark: mark, text: text)
+            return Line(id: step, mark: mark, text: text, took: mark == .done ? took[step].map(SandboxMoveWords.duration) : nil)
         }
     }
 }
@@ -212,29 +339,30 @@ public final class SandboxStartFlow {
 /// The words of Start in a sandbox, in the words both apps say it in.
 public enum SandboxStartWords {
     /// The step under way, as the page's heading says it and its line while it runs.
-    public static func doing(_ step: SandboxStartFlow.Step, agent: StartAgent, folder: String) -> String {
+    public static func doing(_ step: SandboxFlow.Step, agent: StartAgent, folder: String, kind: SandboxFlow.Kind = .start) -> String {
         switch step {
         case .making: "Making the sandbox"
         case .configuring: "Configuring \(agent.displayName)"
         case .signingIn: "Signing in to \(agent.shortName)"
-        case .sending: "Sending \(folder)"
+        case .sending: kind == .start ? "Sending \(folder)" : "Sending the code and \(agent.shortName)’s conversation"
         case .opening: "Opening the session"
         }
     }
 
-    public static func headline(_ step: SandboxStartFlow.Step, agent: StartAgent, folder: String) -> String {
+    public static func headline(_ step: SandboxFlow.Step, agent: StartAgent, folder: String) -> String {
         doing(step, agent: agent, folder: folder)
     }
 
     /// A step done.
     public static func done(
-        _ step: SandboxStartFlow.Step, provider: SandboxProvider, agent: StartAgent, folder: String, home: String, email: String?
+        _ step: SandboxFlow.Step, provider: SandboxProvider, agent: StartAgent, folder: String, home: String, email: String?,
+        size: SandboxSize = SandboxSize(), kind: SandboxFlow.Kind = .start
     ) -> String {
         switch step {
-        case .making: "\(provider.displayName) made a sandbox · \(StartSandboxWords.size)"
+        case .making: "\(provider.displayName) made a sandbox · \(SandboxSessionWords.figures(size))"
         case .configuring: "Configured \(agent.displayName)"
         case .signingIn: email.map { "Signed in as \($0)" } ?? "Signed in to \(agent.shortName)"
-        case .sending: "\(home) sent \(folder)"
+        case .sending: kind == .start ? "\(home) sent \(folder)" : "Sent the code and \(agent.shortName)’s conversation"
         case .opening: "Opened the session"
         }
     }
@@ -266,23 +394,26 @@ public enum SandboxStartWords {
 }
 
 #if DEBUG
-    extension SandboxStartFlow {
-        /// A start standing at `step` with the sign-in as given, for the renders; it makes nothing and `begin` does nothing
+    extension SandboxFlow {
+        /// A flow standing at `step` with the sign-in as given, for the renders; it makes nothing and `begin` does nothing
         /// more than any started flow does.
         public static func fixture(
             provider: SandboxProvider = .e2b, agent: StartAgent = .claude, folder: String = "local-ai", home: String = "lumen5090",
-            step: Step, signIn: SandboxSignInState? = nil, email: String? = nil, outcome: Outcome = .running
-        ) -> SandboxStartFlow {
-            let flow = SandboxStartFlow(
+            step: Step, signIn: SandboxSignInState? = nil, email: String? = nil, outcome: Outcome = .running, job: Job? = nil,
+            asked: Date = Date(), took: [Step: TimeInterval] = [:]
+        ) -> SandboxFlow {
+            let flow = SandboxFlow(
                 provider: provider, agent: agent, folder: folder, home: home, message: "",
                 doing: .init(
                     client: { throw SandboxError.timeout }, home: { _ in MoveState(moveID: "", stage: .unknown) },
-                    start: SandboxStart(cwd: "/", agent: agent.rawValue), link: { _ in fatalError("a fixture opens no link") },
-                    open: { _, _ in }))
+                    job: job ?? .start(SandboxStart(cwd: "/", agent: agent.rawValue)),
+                    link: { _ in fatalError("a fixture opens no link") }, open: { _, _ in }),
+                asked: asked)
             flow.step = step
             flow.signIn = signIn
             flow.email = email
             flow.outcome = outcome
+            flow.took = took
             flow.task = Task {}
             return flow
         }

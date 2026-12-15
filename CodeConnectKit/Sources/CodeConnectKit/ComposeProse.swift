@@ -212,6 +212,7 @@ extension AppModel {
             let computer = HostDevice.current.computer("your computer")
             return "These agents are not real. Pair with \(computer) to talk to your own."
         }
+        if let wait = moveWait?(key) { return wait }
         if let reason = linkHealth.disabledReason { return reason }
         if files, let reason = filesBlockedReason(for: key) { return reason }
         let summary = shownSummary(for: key)
@@ -253,6 +254,7 @@ extension AppModel {
     /// Why a reply to `key` cannot go while its computer is offline, by the computer's name, and when it can; nil when
     /// the computer is not offline, or its offline link has a cause of its own (which says more), or has no name.
     public func offlineReply(for key: String, draft: String) -> String? {
+        if let wait = moveWait?(key) { return wait }
         guard let reason = sendBlockedReason(for: key, draft: draft), reason == linkHealth.disabledReason,
             linkHealth.level == .offline, linkHealth.cause == nil
         else { return nil }

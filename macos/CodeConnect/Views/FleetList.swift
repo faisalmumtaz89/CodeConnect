@@ -29,6 +29,12 @@ struct ListLayout: Equatable {
     }
 }
 
+/// A Move the person is asked about: the session and the card's words.
+private struct MoveAsk {
+    let row: FleetRow
+    let words: AskWords
+}
+
 /// The window's session list, 256 pt down its leading side: its title row, which holds the window's buttons and the
 /// list's toggle (`MainWindow`'s); its tools row, the computer it is narrowed to ("All computers ▾") with Search and New
 /// Session; then Pinned, when anything is, and Sessions, every session on every paired computer kept together by what
@@ -49,8 +55,6 @@ struct FleetList: View {
     let newSessionIn: (_ machineID: String?, _ folder: String) -> Void
     let addComputer: () -> Void
     let openSettings: () -> Void
-    /// Moves a session to the place its menu's Move item names; with none, the menu has no Move item.
-    var moveSession: ((FleetRow) -> Void)? = nil
     /// The providers added, for the Default a move out goes to.
     @State private var providers = SandboxProviders.app()
     /// The row under the pointer, and the row whose "…" panel is open.
@@ -70,6 +74,9 @@ struct FleetList: View {
     /// The session End Session is asking about, and what its computer said when it did not end.
     @State private var ending: FleetRow?
     @State private var endNote: String?
+    /// The session the Move item asks about, with the card's words, and what went wrong when it could not begin.
+    @State private var moving: MoveAsk?
+    @State private var moveNote: String?
     /// The session Remove is asking about, and what its computer said when it was not removed.
     @State private var removing: FleetRow?
     @State private var removeNote: String?
@@ -272,6 +279,20 @@ struct FleetList: View {
             Confirmation(
                 title: FleetWords.archiveEndedNone, message: note,
                 answers: [.init(title: "OK", kind: .ok, id: "archiveEnded.ok")])
+        }
+        // Moving a session between a computer and a sandbox asks once, itemised (C8, C11); the steps then show in the
+        // session's own timeline.
+        .confirmation($moving) { ask in
+            Confirmation(
+                title: ask.words.title, items: ask.words.items, message: ask.words.note,
+                answers: [
+                    .init(title: ask.words.cancel, kind: .cancel, id: "move.cancel"),
+                    .init(title: ask.words.confirm, kind: .plain, id: "move.confirm", takesReturn: true) { startMove(ask.row) },
+                ])
+        }
+        .confirmation($moveNote) { note in
+            Confirmation(
+                title: SandboxMoveWords.failedTitle, message: note, answers: [.init(title: "OK", kind: .ok, id: "move.ok")])
         }
         .confirmation($endNote) { note in
             Confirmation(
@@ -726,10 +747,8 @@ struct FleetList: View {
         let info = block.size.map {
             RowMenu.Item(id: "\(id).sandbox", title: $0, symbol: "cloud", destructive: false, detail: block.ran, info: true) {}
         }
-        let move = moveSession.map { move in
-            RowMenu.Item(id: "\(id).move", title: block.move.title, symbol: "arrow.right", destructive: false,
-                         enabled: block.move.unavailable == nil, detail: block.move.unavailable) { move(row) }
-        }
+        let move = RowMenu.Item(id: "\(id).move", title: block.move.title, symbol: "arrow.right", destructive: false,
+                                enabled: block.move.unavailable == nil, detail: block.move.unavailable) { askMove(row) }
         return [info, move].compactMap { $0 }
     }
 
@@ -890,6 +909,22 @@ struct FleetList: View {
                 && !$0.summary.archived
         }
         return StartedSessionWords.endMainAsk(row.title, agent: agent, open: open.map(\.title))
+    }
+
+    /// The card of the Move item, from what this Mac holds of the session and its sandbox.
+    private func askMove(_ row: FleetRow) {
+        Task {
+            if let words = await machines.moveAsk(for: row, providers: providers) { moving = MoveAsk(row: row, words: words) }
+        }
+    }
+
+    private func startMove(_ row: FleetRow) {
+        do {
+            try machines.move(row, providers: providers)
+            opened = row.id
+        } catch {
+            moveNote = error.localizedDescription
+        }
     }
 
     private func endRun(_ row: FleetRow) {

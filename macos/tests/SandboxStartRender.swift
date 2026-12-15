@@ -50,7 +50,7 @@ struct SandboxStartRender {
             rows: rows, line: StartSandboxWords.line(folder: "local-ai", home: "lumen5090", agent: .claude, device: .mac))
     }
 
-    @MainActor static func page(_ flow: SandboxStartFlow) -> some View {
+    @MainActor static func page(_ flow: SandboxFlow) -> some View {
         SandboxStartPage(flow: flow, close: {}, started: { _ in })
             .padding(.horizontal, 40)
             .background(Theme.window)

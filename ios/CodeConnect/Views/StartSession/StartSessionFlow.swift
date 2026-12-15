@@ -35,7 +35,7 @@ struct StartStepsSheet: View {
     let contexts: [StartContext]
     let onStarted: (String) -> Void
     /// A start in a sandbox is made: its page takes the place of this sheet.
-    let onSandboxStarted: (SandboxStartFlow) -> Void
+    let onSandboxStarted: (SandboxFlow) -> Void
     let onClose: () -> Void
 
     /// One screen of the flow. The browser is a screen per folder visited, so
@@ -92,7 +92,7 @@ struct StartStepsSheet: View {
 
     init(
         contexts: [StartContext], seed: StartSeed? = nil, onStarted: @escaping (String) -> Void,
-        onSandboxStarted: @escaping (SandboxStartFlow) -> Void = { _ in }, onClose: @escaping () -> Void
+        onSandboxStarted: @escaping (SandboxFlow) -> Void = { _ in }, onClose: @escaping () -> Void
     ) {
         self.contexts = contexts
         self.onStarted = onStarted

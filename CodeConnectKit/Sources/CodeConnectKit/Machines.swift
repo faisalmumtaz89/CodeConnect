@@ -37,6 +37,11 @@ public final class Machines {
     public private(set) var models: [AppModel] = []
     /// One per sandbox this app holds a link to, each serving one session a computer lists (`holdSandbox`).
     public private(set) var sandboxes: [AppModel] = []
+    /// The moves between places this device is making or has made this launch, and the sandboxes it makes for sessions
+    /// an agent started, by session: what each session's timeline shows of them (C9).
+    public internal(set) var flows: [String: SandboxFlow] = [:]
+    /// The sandboxes being linked to for sessions already in them.
+    var linking: Set<String> = []
     /// A pairing with an address no machine has, until its daemon answers it.
     private(set) var candidate: AppModel?
     /// The owner's computers a daemon listed that this device holds no pairing
@@ -100,6 +105,12 @@ public final class Machines {
             guard let self, let model else { return }
             self.join(directory, from: model)
         }
+        model.onSessions = { [weak self] in self?.reconcileSandboxes() }
+        model.onStartedChildren = { [weak self, weak model] requestID, children in
+            guard let self, let model else { return }
+            self.begin(children, of: requestID, from: model)
+        }
+        model.moveWait = { [weak self] in self?.moveWait(for: $0) }
         return model
     }
 
@@ -119,6 +130,7 @@ public final class Machines {
             if models[0].fixturesActive { models = [models[0]] }
             // After the fixtures, so a link naming one of their cards resolves.
             applyAutomationDeepLink()
+            applyFixtureMove()
         #endif
         for model in models { model.start() }
         #if DEBUG
@@ -166,12 +178,17 @@ public final class Machines {
     /// copy until then; either way its row names the computer, its home.
     private var rows: [FleetRow] {
         models.flatMap(\.fleet).map { row in
-            guard row.summary.isCopy, let owner = model(forSession: row.id),
+            var row = row
+            if row.summary.isCopy, let owner = model(forSession: row.id),
                 var owned = owner.fleet.first(where: { $0.id == row.id })
-            else { return row }
-            owned.machineID = row.machineID
-            owned.machineName = row.machineName
-            return owned
+            {
+                owned.machineID = row.machineID
+                owned.machineName = row.machineName
+                row = owned
+            }
+            // A sign-in the person has yet to approve in the sandbox waits on them, as any request does.
+            if flows[row.id]?.needsYou == true { row.status = .blocked }
+            return row
         }
     }
 
@@ -320,6 +337,8 @@ public final class Machines {
                     session: session, epoch: epoch, reach: reach, action: action, requestID: requestID)
             },
             home: { [weak home] in (home?.machineName ?? "your computer", home?.linkHealth.level == .offline) })
+        model.onChildFinished = { [weak self] in self?.childFinished($0) }
+        model.moveWait = { [weak self] in self?.moveWait(for: $0) }
         model.start()
         sandboxes.append(model)
         return model

@@ -41,6 +41,8 @@ struct Confirmation {
         let id: String
         /// The answer cannot be given yet; the reason is the block's.
         var enabled = true
+        /// Return gives this answer, drawn so, though it is no notice's OK and the card has no field.
+        var takesReturn = false
         /// The card stays up after this answer, for what it starts to say how it ended.
         var staysUp = false
         var perform: () -> Void = {}
@@ -284,7 +286,7 @@ struct ConfirmationCard: View {
 
     @ViewBuilder private func button(_ each: Confirmation.Answer) -> some View {
         // With a field, the plain answer is the one Return gives, and is drawn so.
-        let takesReturn = each.kind == .ok || (each.kind == .plain && confirmation.field != nil)
+        let takesReturn = each.kind == .ok || each.takesReturn || (each.kind == .plain && confirmation.field != nil)
         let blank = confirmation.field != nil && typed.trimmingCharacters(in: .whitespaces).isEmpty
         // Each key the card answers to is drawn on its answer: Esc on the safe one, Return on the one that takes it.
         let key: String? = each.kind == .cancel ? "Esc" : takesReturn ? "↩" : nil

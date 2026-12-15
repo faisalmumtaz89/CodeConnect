@@ -202,6 +202,17 @@ public final class AppModel {
     /// Called with each list of the owner's other computers this machine's
     /// daemon sends.
     @ObservationIgnored var onPeers: ((PeerDirectory) -> Void)?
+    /// Called after each list of sessions this machine's daemon sends is kept.
+    @ObservationIgnored var onSessions: (() -> Void)?
+    /// Called with the sandboxes this device is to make for a `sessions_start` card it answered (minor 100).
+    @ObservationIgnored var onStartedChildren: ((String, [StartedChild]) -> Void)?
+    /// Called when a started session this sandbox serves finishes its turn: it is to come home.
+    @ObservationIgnored var onChildFinished: ((String) -> Void)?
+    /// What a session waits for while it moves between places, in the words of its reply box; nil when it does not.
+    @ObservationIgnored var moveWait: ((String) -> String?)?
+    /// The rows of each `sessions_start` card this device answered, by request id: the briefs of the sessions it started
+    /// in sandboxes.
+    @ObservationIgnored var startRows: [String: [StartAsk.Row]] = [:]
     /// What this machine's daemon last said about its own computer's Tailscale.
     public private(set) var tailnet: PeerDirectory?
 
@@ -2714,9 +2725,8 @@ public final class AppModel {
         case .moveState:
             // A move's own request awaits its state by the move's id (`DaemonConnection.move`).
             break
-        case .startedChildren:
-            // Kept by the connection for the device that answered the card, which makes the sandboxes.
-            break
+        case .startedChildren(let requestID, let children):
+            onStartedChildren?(requestID, children)
         case .accounts(nil, let book):
             // Pushed when the list changes on the computer (from any device, or a sign-in's end): the latest is kept.
             accountBook = book
@@ -2777,6 +2787,7 @@ public final class AppModel {
             if summaries != list { summaries = list }
             listGeneration = connection.generation
             saveFleet(list)
+            onSessions?()
             // Anything the daemon does not list is not something this app can
             // claim to know about. Dropping those states is what stops a
             // session read from a cold cache — or one left over from the old
@@ -2857,6 +2868,11 @@ public final class AppModel {
             let rewindEpochBefore = sessionState.rewindEpoch
             let cutsBefore = sessionState.activeCuts
             sessionState.ingest(event)
+            if sandboxSession != nil, event.kind == .turnComplete, summary(for: event.sessionKey)?.startedBy != nil,
+                SandboxChildren.finished(turnComplete: event.payload)
+            {
+                onChildFinished?(event.sessionKey)
+            }
             if sessionState.rewindEpoch != rewindEpochBefore || sessionState.activeCuts != cutsBefore {
                 didApplyRewindCuts(for: event.sessionKey, sessionState: sessionState)
                 persistRewoundCache(for: event.sessionKey, state: sessionState)
@@ -4485,6 +4501,7 @@ public final class AppModel {
 
     private func sendAnswer(item: ApprovalItem, decision: AnswerDecision) async -> AnswerAttempt {
         let card = item.card
+        if case .start(let rows) = decision { startRows[card.requestID] = rows }
         do {
             // Scoped to the run the card came from. On a uid daemon that ends
             // the ambiguity outright; on an older one it is a tmux name, which

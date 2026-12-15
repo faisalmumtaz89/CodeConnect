@@ -63,14 +63,18 @@ private struct PendingRemoval {
 ///    a row is redrawn only when what it draws has changed (`HomeRow`).
 ///  * **Still behind a cover.** While a chat or the Deck covers the home it is drawn from the screen as it was
 ///    (`hidden`), so another session's event runs nothing behind the cover.
+/// A Move the person is asked about: the session and the card's words.
+private struct MoveAsk {
+    let row: FleetRow
+    let words: AskWords
+}
+
 struct FleetView: View {
     /// The machine the app-wide surfaces speak for — see `Machines.linkModel`.
     /// A row, a session or a card is acted on through its own machine's model.
     @Environment(AppModel.self) private var model
     @Environment(Machines.self) private var machines
     @Environment(\.dynamicTypeSize) private var typeSize
-    /// Moves a session to the place its menu's Move item names; with none, the menu has no Move item.
-    var moveSession: ((FleetRow) -> Void)? = nil
     /// The providers added, for the Default a move out goes to.
     @State private var providers = SandboxProviders.app()
     @State private var path: [SessionRoute] = []
@@ -100,6 +104,9 @@ struct FleetView: View {
     /// A session whose End Session waits on its confirmation, and what its computer said when ending it failed.
     @State private var ending: FleetRow?
     @State private var endNote: String?
+    /// The session the Move item asks about, with the card's words, and what went wrong when it could not begin.
+    @State private var moving: MoveAsk?
+    @State private var moveNote: String?
     /// When this screen first appeared, so the loading state can tick an honest
     /// elapsed counter instead of a spinner with no scale.
     @State private var appearedAt = Date()
@@ -115,7 +122,7 @@ struct FleetView: View {
     @State private var startOpen = false
     @State private var startedRequest: String?
     /// The start in a sandbox this phone is making, while its page is up.
-    @State private var sandboxStart: SandboxStartFlow?
+    @State private var sandboxStart: SandboxFlow?
     /// Set when the start flow is reopened from the folder question's Back, so
     /// it comes back with the earlier answers in it; nil for a fresh "New".
     @State private var startSeed: StartSeed?
@@ -392,6 +399,19 @@ struct FleetView: View {
                         },
                     ])
             }
+            // Moving a session between a computer and a sandbox asks once (C8, C11); the steps then show in the session.
+            .ccConfirmation($moving) { ask in
+                CCConfirmation(
+                    title: ask.words.title, message: ask.words.message,
+                    answers: [
+                        .init(title: ask.words.cancel, kind: .cancel, id: "move.cancel"),
+                        .init(title: ask.words.confirm, kind: .plain, id: "move.confirm") { startMove(ask.row) },
+                    ])
+            }
+            .ccConfirmation($moveNote) { note in
+                CCConfirmation(
+                    title: SandboxMoveWords.failedTitle, message: note, answers: [.init(title: "OK", kind: .ok, id: "move.ok")])
+            }
             .ccConfirmation($endNote) { note in
                 CCConfirmation(
                     title: FleetWords.endFailedTitle, message: note,
@@ -428,10 +448,28 @@ struct FleetView: View {
                 }
             #endif
             #if DEBUG
-                // `-CC_SANDBOX_START <state>`: the page of a start in a sandbox standing at that state (`SandboxStartFlow.render`).
+                // `-CC_MOVE_ASK out|home|stash`: the Move card of the list's first session, as a move out of a computer or home
+                // from a sandbox (with a stash left in it), once the fleet has one.
+                .onChange(of: machines.fleet.first?.id, initial: true) { _, key in
+                    guard key != nil, moving == nil, let kind = UserDefaults.standard.string(forKey: "CC_MOVE_ASK"),
+                        let row = machines.fleet.first
+                    else { return }
+                    let title = row.title
+                    moving = MoveAsk(
+                        row: row,
+                        words: kind == "out"
+                            ? SandboxMoveWords.moveOutAsk(
+                                title: title, provider: "E2B", home: "lumen5090", agent: .claude, working: false)
+                            : SandboxMoveWords.moveHomeAsk(
+                                title: title, home: "lumen5090", agent: .claude, working: false,
+                                ran: SandboxMoveWords.ranInAll(vcpuMS: 5_400_000, cpus: 2), stashes: kind == "stash" ? 1 : 0))
+                }
+            #endif
+            #if DEBUG
+                // `-CC_SANDBOX_START <state>`: the page of a start in a sandbox standing at that state (`SandboxFlow.render`).
                 .onAppear {
                     guard let state = UserDefaults.standard.string(forKey: "CC_SANDBOX_START") else { return }
-                    sandboxStart = SandboxStartFlow.render(state)
+                    sandboxStart = SandboxFlow.render(state)
                     path = [SessionRoute(key: "sandbox-start", sandboxStart: true)]
                 }
             #endif
@@ -842,10 +880,24 @@ struct FleetView: View {
             Label(size, systemImage: "cloud")
             if let ran = block.ran { Text(ran) }
         }
-        if let moveSession {
-            Button { moveSession(row) } label: { Label(block.move.title, systemImage: "arrow.right") }
-                .disabled(block.move.unavailable != nil)
-            if let why = block.move.unavailable { Text(why) }
+        Button { askMove(row) } label: { Label(block.move.title, systemImage: "arrow.right") }
+            .disabled(block.move.unavailable != nil)
+        if let why = block.move.unavailable { Text(why) }
+    }
+
+    /// The card of the Move item, from what this phone holds of the session and its sandbox.
+    private func askMove(_ row: FleetRow) {
+        Task {
+            if let words = await machines.moveAsk(for: row, providers: providers) { moving = MoveAsk(row: row, words: words) }
+        }
+    }
+
+    private func startMove(_ row: FleetRow) {
+        do {
+            try machines.move(row, providers: providers)
+            path = [SessionRoute(key: row.id)]
+        } catch {
+            moveNote = error.localizedDescription
         }
     }
 
@@ -1032,7 +1084,7 @@ struct FleetView: View {
     }
 
     /// A flow began a start in a sandbox: close it, and show the steps of the start.
-    private func startedInSandbox(_ flow: SandboxStartFlow) {
+    private func startedInSandbox(_ flow: SandboxFlow) {
         sandboxStart = flow
         flow.begin()
         startOpen = false

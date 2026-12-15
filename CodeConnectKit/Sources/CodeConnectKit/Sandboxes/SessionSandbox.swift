@@ -62,18 +62,29 @@ public enum SandboxSessionWords {
     public static let startedSession = "Choose a sandbox when it’s started"
 
     /// "E2B · 2 vCPU · 4 GB".
-    public static func size(_ provider: String, _ size: SandboxSize) -> String {
+    public static func size(_ provider: String, _ size: SandboxSize) -> String { "\(provider) · \(figures(size))" }
+
+    /// "2 vCPU · 4 GB".
+    public static func figures(_ size: SandboxSize) -> String {
         let memory = size.memoryMB % 1024 == 0 ? "\(size.memoryMB / 1024) GB" : "\(size.memoryMB) MB"
-        return "\(provider) · \(size.cpus) vCPU · \(memory)"
+        return "\(size.cpus) vCPU · \(memory)"
     }
 
-    /// "Running 38m · 1.3 vCPU-hours so far": the vCPU time a month's reading holds, over the vCPUs it ran on.
-    public static func ran(vcpuMS: UInt64, cpus: Int) -> String {
+    /// "38m" or "1h 5m": the time a sandbox ran, from the vCPU time a month's reading holds over the vCPUs it ran on.
+    public static func ranTime(vcpuMS: UInt64, cpus: Int) -> String {
         let minutes = Int(vcpuMS / UInt64(max(cpus, 1)) / 60_000)
-        let time = minutes < 60 ? "\(minutes)m" : minutes % 60 == 0 ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
+        return minutes < 60 ? "\(minutes)m" : minutes % 60 == 0 ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
+    }
+
+    /// "1.3": vCPU-hours, "0" below a twentieth.
+    public static func vcpuHours(_ vcpuMS: UInt64) -> String {
         let hours = Double(vcpuMS) / 3_600_000
-        let figure = hours < 0.05 ? "0" : String(format: "%.1f", hours)
-        return "Running \(time) · \(figure) vCPU-hours so far"
+        return hours < 0.05 ? "0" : String(format: "%.1f", hours)
+    }
+
+    /// "Running 38m · 1.3 vCPU-hours so far".
+    public static func ran(vcpuMS: UInt64, cpus: Int) -> String {
+        "Running \(ranTime(vcpuMS: vcpuMS, cpus: cpus)) · \(vcpuHours(vcpuMS)) vCPU-hours so far"
     }
 }
 

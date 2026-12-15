@@ -1072,6 +1072,9 @@ struct SessionDetailView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
+                if let flow = machines.flows[key] {
+                    SandboxMoveSteps(flow: flow) { machines.dismissFlow(session: key) }
+                }
                 // An edit takes the reply box's place, and the ended line's: ccd rewinds a hosted Claude run that has
                 // ended. One editor per message: Edit on another message starts from that message's words.
                 if let target = rewindTarget {

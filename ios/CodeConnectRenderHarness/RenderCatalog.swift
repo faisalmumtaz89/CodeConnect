@@ -475,7 +475,7 @@ enum RenderCatalog {
     /// Ordered the way a reader meets them: the fleet, the decision, the
     /// session, the diff, the trust screen, then the kit's own
     /// gallery — which is the only reachable render several components have.
-    static let all: [RenderScenario] = product + codex + questions + gallery + integrations + sandboxStart + sandboxSession + toolCallBoards
+    static let all: [RenderScenario] = product + codex + questions + gallery + integrations + sandboxStart + sandboxSession + sandboxMove + toolCallBoards
 
     /// A pairing link as `codeconnect pair` prints it (`fixtures/wire/qr-link.txt`),
     /// naming a computer with a long name on a port other than the default.

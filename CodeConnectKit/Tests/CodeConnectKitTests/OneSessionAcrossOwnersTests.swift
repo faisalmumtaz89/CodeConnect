@@ -540,4 +540,47 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(ComputerRemoval.inSandboxes(1), "1 session is in a sandbox")
         XCTAssertEqual(ComputerRemoval.inSandboxes(2), "2 sessions are in sandboxes")
     }
+
+    // MARK: - A session already in a sandbox
+
+    private var record: SandboxRecord {
+        SandboxRecord(provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: uid, home: "studio", secret: "s")
+    }
+
+    /// **A session its computer lists as in a sandbox is linked to when this device has a record for it** (C7): not one at
+    /// home, not one this device has no record of, not one already held, and not one whose move is still under way (its flow
+    /// links it). Must-fail: a rule that links every listed sandbox session links the one with no record.
+    func testASessionInASandboxIsLinkedOnlyWithARecordAndNoLink() throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(nil, lastSeq: 0))
+        XCTAssertEqual(machines.sandboxesToLink(record: { _ in self.record }), [], "it is at home")
+        home.connection.injectForTesting(listing(out, lastSeq: 0))
+        XCTAssertEqual(machines.sandboxesToLink(record: { _ in self.record }), [record])
+        XCTAssertEqual(machines.sandboxesToLink(record: { _ in nil }), [], "no record of its sandbox on this device")
+        machines.flows[uid] = .fixture(step: .signingIn, job: .moveOut(session: uid))
+        XCTAssertEqual(machines.sandboxesToLink(record: { _ in self.record }), [], "its move links it")
+        machines.flows[uid] = nil
+        _ = try sandbox(of: machines)
+        XCTAssertEqual(machines.sandboxesToLink(record: { _ in self.record }), [], "already held")
+    }
+
+    /// **The link goes when the session comes home** (C11): the sandbox's daemon lists it as a copy once it is back, and not
+    /// before; a sandbox that still writes it is kept.
+    func testTheLinkGoesOnceTheSessionIsHome() throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 0))
+        let sandbox = try sandbox(of: machines)
+        live(sandbox, minor: Wire.sandboxStartMinor)
+        XCTAssertEqual(machines.sandboxesToDrop(), [], "it does not list the session yet")
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 0))
+        XCTAssertEqual(machines.sandboxesToDrop(), [], "it writes the session")
+        sandbox.connection.injectForTesting(listing(left, lastSeq: 0))
+        XCTAssertEqual(machines.sandboxesToDrop(), [uid])
+        machines.reconcileSandboxes()
+        XCTAssertTrue(machines.sandboxes.isEmpty)
+    }
 }

@@ -114,7 +114,7 @@ public final class StartDraft {
     /// its home (SR9).
     public var sandbox: SandboxProvider?
     /// The start begun in a sandbox, while its page is up.
-    public private(set) var sandboxStart: SandboxStartFlow?
+    public private(set) var sandboxStart: SandboxFlow?
     public private(set) var choices: [String: Choices] = [:]
     /// New Agent asked for the first message to have the keyboard, and the form has not given it yet.
     public private(set) var wantsKeyboard = false
@@ -195,7 +195,7 @@ public final class StartDraft {
     }
 
     /// Begin `flow`, which makes the sandbox and goes on by itself; its page stands in the form's place.
-    public func begin(_ flow: SandboxStartFlow) {
+    public func begin(_ flow: SandboxFlow) {
         sandboxStart = flow
         flow.begin()
     }

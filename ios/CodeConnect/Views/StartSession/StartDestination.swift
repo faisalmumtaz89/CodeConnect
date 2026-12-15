@@ -89,13 +89,11 @@ struct StartDestinationList: View {
 /// Where a start in a sandbox lands the moment it is sent: its steps ticking off, and at the sign-in step what the
 /// person does to approve the agent's sign-in (C5). The session opens in its place once it is there.
 struct SandboxStartingView: View {
-    let flow: SandboxStartFlow
+    let flow: SandboxFlow
     /// The session is open in its sandbox: show its screen.
     let onLive: (_ key: String) -> Void
     /// Back to choosing, from a start that failed or was cancelled.
     let onChooseAgain: () -> Void
-
-    @State private var code = ""
 
     var body: some View {
         Group {
@@ -135,145 +133,12 @@ struct SandboxStartingView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, TimelineSpine.content)
                     .accessibilityIdentifier("sandbox-start-headline")
-                VStack(alignment: .leading, spacing: CC.space.sm) {
-                    ForEach(flow.lines) { line in
-                        step(line)
-                        if line.id == .signingIn, line.mark == .needsYou || line.mark == .running, let state = flow.signIn {
-                            signIn(state).padding(.leading, TimelineSpine.content)
-                        }
-                    }
-                }
-                if flow.step != .signingIn || flow.signIn?.step != .waiting || flow.signIn?.needsCode != true {
-                    cancel
-                }
+                SandboxFlowSteps(flow: flow)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, CC.space.md)
             .padding(.top, CC.space.xl)
         }
-    }
-
-    private static let markSize = CCProgressRing.Size.sm.rawValue
-
-    private func step(_ line: SandboxStartFlow.Line) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: TimelineSpine.gap) {
-            Group {
-                switch line.mark {
-                case .done:
-                    CCIcon("check-circle-fill", size: Self.markSize, maxSize: Self.markSize).foregroundStyle(CC.color.success)
-                case .running:
-                    CCProgressRing()
-                case .needsYou:
-                    ZStack {
-                        Circle().strokeBorder(CC.color.warning, lineWidth: 2)
-                        Circle().fill(CC.color.warning).padding(4)
-                    }
-                    .frame(width: Self.markSize, height: Self.markSize)
-                case .waiting:
-                    CCIcon("circle-dashed", size: Self.markSize, maxSize: Self.markSize).foregroundStyle(CC.text.tertiary)
-                }
-            }
-            .ccMark(beside: CC.type.body)
-            .ccGutterMark()
-            Text(line.text)
-                .ccType(CC.type.body)
-                .foregroundStyle(line.mark == .done ? CC.text.secondary : CC.text.primary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .accessibilityIdentifier("sandbox-start-step-\(line.id.rawValue)")
-    }
-
-    // MARK: Sign in
-
-    @ViewBuilder
-    private func signIn(_ state: SandboxSignInState) -> some View {
-        switch state.step {
-        case .waiting where state.needsCode:
-            VStack(alignment: .leading, spacing: CC.space.sm) {
-                Text(linked(SandboxStartWords.claudeBefore, state.link, SandboxStartWords.claudeLink, SandboxStartWords.claudeAfter))
-                    .ccType(CC.type.footnote)
-                    .foregroundStyle(CC.text.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                CCField(
-                    label: nil, text: $code, placeholder: SandboxStartWords.codePlaceholder, autocapitalization: .never,
-                    disableAutocorrection: true, isMono: true)
-                    .accessibilityIdentifier("sandbox-start-code")
-                HStack(spacing: CC.space.sm) {
-                    CCButton(SandboxStartWords.cancel, variant: .secondary) { flow.cancel() }
-                        .accessibilityIdentifier("sandbox-start-cancel")
-                    CCButton(
-                        SandboxStartWords.signIn, variant: .filled,
-                        disabledReason: code.trimmingCharacters(in: .whitespaces).isEmpty ? .init(SandboxStartWords.codePlaceholder) : nil
-                    ) {
-                        let sent = code.trimmingCharacters(in: .whitespaces)
-                        code = ""
-                        flow.submit(code: sent)
-                    }
-                    .accessibilityIdentifier("sandbox-start-sign-in")
-                }
-            }
-        case .waiting:
-            if let link = state.link, let userCode = state.userCode {
-                let host = (link.host() ?? "") + link.path()
-                VStack(alignment: .leading, spacing: CC.space.xs) {
-                    Text(codex(link, host: host, code: userCode))
-                        .ccType(CC.type.footnote)
-                        .foregroundStyle(CC.text.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let left = state.secondsLeft {
-                        Text(SandboxStartWords.timeLeft(left))
-                            .ccType(CC.type.footnote)
-                            .foregroundStyle(CC.text.tertiary)
-                    }
-                    Text(linked("", URL(string: SandboxStartWords.codexSettingsURL), SandboxStartWords.codexDeviceNote, ""))
-                        .ccType(CC.type.footnote)
-                        .foregroundStyle(CC.text.tertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        case .checking:
-            EmptyView()
-        case .failed, .expired:
-            VStack(alignment: .leading, spacing: CC.space.sm) {
-                if let message = state.message {
-                    Text(message)
-                        .ccType(CC.type.footnote)
-                        .foregroundStyle(CC.color.danger)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                CCButton(SandboxStartWords.tryAgain, variant: .filled) { flow.tryAgain() }
-                    .accessibilityIdentifier("sandbox-start-try-again")
-            }
-        case .signedIn, .cancelled:
-            EmptyView()
-        }
-    }
-
-    private func linked(_ before: String, _ url: URL?, _ link: String, _ after: String) -> AttributedString {
-        var text = AttributedString(before)
-        var run = AttributedString(link)
-        if let url {
-            run.link = url
-            run.foregroundColor = CC.color.accent
-        }
-        text.append(run)
-        text.append(AttributedString(after))
-        return text
-    }
-
-    private func codex(_ link: URL, host: String, code: String) -> AttributedString {
-        var text = AttributedString(SandboxStartWords.codexOpen(host, code: code))
-        if let range = text.range(of: host) {
-            text[range].link = link
-            text[range].foregroundColor = CC.color.accent
-        }
-        return text
-    }
-
-    private var cancel: some View {
-        CCButton(SandboxStartWords.cancel, variant: .secondary) { flow.cancel() }
-            .padding(.leading, TimelineSpine.content)
-            .accessibilityIdentifier("sandbox-start-cancel")
     }
 
     // MARK: Failed
@@ -289,10 +154,10 @@ struct SandboxStartingView: View {
 }
 
 #if DEBUG
-    extension SandboxStartFlow {
+    extension SandboxFlow {
         /// A start standing at a state the renders name: `claude` and `codex` at the sign-in step, `refused` (Claude's
         /// code not accepted), `failed` (no sandbox made) and `making`.
-        static func render(_ state: String) -> SandboxStartFlow {
+        static func render(_ state: String) -> SandboxFlow {
             let claude = URL(string: "https://claude.ai/oauth/authorize?x=1")!
             switch state {
             case "codex":
