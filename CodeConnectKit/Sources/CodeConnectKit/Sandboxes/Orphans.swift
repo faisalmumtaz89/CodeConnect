@@ -17,6 +17,8 @@ extension Machines {
     /// Deletes the sandboxes no session needs (`SandboxCleanup`), once on each link a computer's daemon makes, as soon as
     /// the list it sends on it says where the sessions are. Not while this device is making a sandbox, whose session
     /// the list does not name until it is claimed; the next list tries again.
+    /// The sweep never gives up a claim: one left by a device that stopped for good before it finished stays, and its
+    /// sandbox with it, until the person ends the session.
     @MainActor
     func sweepOrphans(after model: AppModel) {
         starts.removeAll { $0.outcome != .running }
@@ -36,11 +38,14 @@ extension Machines {
         }
     }
 
-    /// What the lists the connected computers sent say of the session: unknown when none names it, and away when they
-    /// disagree.
+    /// What the connected computers say of the session in a list each wrote after this call: unknown when none that
+    /// answers names it, and away when they disagree.
     @MainActor
-    func standing(of uid: String) -> SandboxCleanup.Standing {
-        let said = models.compactMap { $0.liveSummaries.first { $0.sessionKey == uid } }.map { SandboxCleanup.Standing($0.place) }
+    func standing(of uid: String) async -> SandboxCleanup.Standing {
+        var said: [SandboxCleanup.Standing] = []
+        for model in models where await model.listedAnew() {
+            if let summary = model.liveSummaries.first(where: { $0.sessionKey == uid }) { said.append(.init(summary.place)) }
+        }
         guard let first = said.first else { return .unknown }
         return said.allSatisfy { $0 == first } ? first : .away
     }

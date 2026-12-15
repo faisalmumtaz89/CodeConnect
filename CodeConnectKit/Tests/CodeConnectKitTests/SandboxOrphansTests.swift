@@ -25,12 +25,39 @@ final class SandboxOrphansTests: XCTestCase {
         let home = machines.models[0]
         addTeardownBlock { home.leave() }
         home.connection.simulateConnectedForTesting()
+        home.connection.sendStub = { [weak self, weak home] message in
+            Task { @MainActor in
+                guard let self, let home else { return }
+                self.written.append(message)
+                guard case .sessions = message else { return }
+                if self.repliesSentByTest > 0 {
+                    self.repliesSentByTest -= 1
+                } else if !self.homeIsSilent {
+                    try? self.injectList(on: home)
+                }
+            }
+        }
         return (machines, home, log)
     }
 
-    /// The session as the computer lists it, at `place`.
+    /// Where the computer says the session is now, which it answers a request for its list with, unless it is silent.
+    private var placeNow: String?
+    private var homeIsSilent = false
+    /// Lists owed for requests whose reply the test sends itself.
+    private var repliesSentByTest = 0
+    /// What the app wrote to the computer.
+    private var written: [ClientMessage] = []
+
+    /// The session as the computer lists it, at `place`, in answer to a request for the list.
     private func list(_ place: String?, on home: AppModel) throws {
-        let placed = place.map { #","place":\#($0)"# } ?? ""
+        placeNow = place
+        repliesSentByTest += 1
+        home.refreshFleet()
+        try injectList(on: home)
+    }
+
+    private func injectList(on home: AppModel) throws {
+        let placed = placeNow.map { #","place":\#($0)"# } ?? ""
         let summary = try JSONDecoder().decode(
             SessionSummary.self,
             from: Data(
@@ -81,13 +108,32 @@ final class SandboxOrphansTests: XCTestCase {
     /// gives the claim up nor deletes the sandbox. Must-fail: a sweep that gives up a claim no record here names
     /// cancels a move another device is making.
     func testASweepLeavesAClaimWhoeverMadeIt() async throws {
-        let claim = #"{"at":"home","here":true,"moving":"out","move_id":"m"}"#
         let (machines, home, log) = rig()
         withExtendedLifetime(machines) {}
-        home.connection.sendStub = { message in
-            if case .cancelMove = message { XCTFail("the sweep gave up a claim") }
-        }
-        try list(claim, on: home)
+        try list(#"{"at":"home","here":true,"moving":"out","move_id":"m"}"#, on: home)
+        await settle()
+        XCTAssertEqual(deletes(log), [])
+        XCTAssertFalse(written.contains { if case .cancelMove = $0 { true } else { false } }, "the sweep gave up a claim")
+    }
+
+    /// **The list that decides is one home wrote after the provider's inventory came**: a list that said the session was
+    /// at home, and went stale while the inventory was read, deletes nothing once home says a device moved it.
+    /// Must-fail: reading the list on hand deletes the only current copy of a session that moved out meanwhile.
+    func testAListThatWentStaleBeforeTheInventoryCameDeletesNothing() async throws {
+        let (machines, home, log) = rig()
+        withExtendedLifetime(machines) {}
+        try list(#"{"at":"home","here":true}"#, on: home)
+        placeNow = #"{"at":"E2B","here":false}"#
+        await settle()
+        XCTAssertEqual(deletes(log), [])
+    }
+
+    /// **A home that does not answer for its list is not a home that said the session is at home.**
+    func testNothingIsDeletedWhileHomeDoesNotAnswerForItsList() async throws {
+        let (machines, home, log) = rig()
+        withExtendedLifetime(machines) {}
+        homeIsSilent = true
+        try list(#"{"at":"home","here":true}"#, on: home)
         await settle()
         XCTAssertEqual(deletes(log), [])
     }

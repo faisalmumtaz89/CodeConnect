@@ -394,6 +394,8 @@ public final class AppModel {
     /// `sessionsCountGeneration`.
     @ObservationIgnored private var sessionsWritten = 0
     @ObservationIgnored private var sessionsAnswered = 0
+    /// How many replies had been taken when the last list came on that link.
+    @ObservationIgnored private var sessionsListed = 0
     @ObservationIgnored private var sessionsCountGeneration = -1
     /// A fact the fleet had not seen came while a `sessions` request was unanswered (`askFleetForFact`).
     @ObservationIgnored private var factAskWaiting = false
@@ -2201,6 +2203,24 @@ public final class AppModel {
         }
     }
 
+    /// Asks this computer for its list and waits for the one written after this call: true once it came, false when
+    /// the link fell or the computer did not send it within five seconds.
+    func listedAnew() async -> Bool {
+        guard connection.phase.isConnected else { return false }
+        syncSessionsCount()
+        let generation = connection.generation
+        let before = sessionsWritten
+        requestSessions()
+        guard sessionsWritten > before else { return false }
+        let mine = sessionsWritten
+        for _ in 0..<50 {
+            guard connection.generation == generation else { return false }
+            if sessionsListed >= mine { return true }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return false
+    }
+
     /// Take the next reply's position on this link — a list, or the Mac saying
     /// it has none — and say whether it answers the open catch-up: written at
     /// or after its own request.
@@ -2220,6 +2240,7 @@ public final class AppModel {
         sessionsCountGeneration = connection.generation
         sessionsWritten = 0
         sessionsAnswered = 0
+        sessionsListed = 0
         factAskWaiting = false
     }
 
@@ -2798,6 +2819,7 @@ public final class AppModel {
             // this comparison is the whole fact.
             if summaries != list { summaries = list }
             listGeneration = connection.generation
+            sessionsListed = sessionsAnswered
             saveFleet(list)
             onSessions?()
             // Anything the daemon does not list is not something this app can

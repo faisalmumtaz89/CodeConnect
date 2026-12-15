@@ -3,12 +3,13 @@ import Foundation
 /// The sandboxes a provider holds that no session needs (minor 97), and the count Remove <provider> waits on.
 ///
 /// Sandboxes are made and deleted by devices, and the provider's own listing is the one inventory every device shares.
-/// A device that connects reads it and asks each session's home what became of it. A sandbox is deleted only once
-/// home says the session is at home with no claim of any kind; a claim, whoever made it, leaves the sandbox, because
-/// a sandbox being made for a start or a move out exists before the device making it has recorded it. One whose
-/// session a sandbox still writes, or home does not name, is left alone too. A device that cannot read the listing,
-/// or a provider that errors, deletes nothing: the next device to connect tries again. A claim left by a device that
-/// stopped for good before it finished stays, and so does its sandbox, until the person ends the session.
+/// A device that connects reads it and asks each session's home what became of it, in a list home writes after the
+/// listing came. A sandbox is deleted only once home says the session is at home with no claim of any kind; a claim,
+/// whoever made it, leaves the sandbox, because a sandbox being made for a start or a move out exists before the
+/// device making it has recorded it. One whose session a sandbox still writes, or home does not name, is left alone
+/// too. A device that cannot read the listing, or a provider that errors, deletes nothing: the next device to connect
+/// tries again. A claim left by a device that stopped for good before it finished stays, and so does its sandbox,
+/// until the person ends the session.
 public struct SandboxCleanup: Sendable {
     /// What a session's home says of it.
     public enum Standing: Equatable, Sendable {
