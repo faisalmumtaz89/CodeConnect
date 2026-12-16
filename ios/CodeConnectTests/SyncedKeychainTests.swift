@@ -19,7 +19,9 @@ final class SyncedKeychainTests: XCTestCase {
         ]
     }
 
-    private func useRunService() -> String {
+    /// Skipped rather than failed only where the build has no entitlement for the shared group (unsigned,
+    /// `-34018`): each assertion needs an item to have really been stored there. Any other Keychain error fails.
+    private func useRunService() throws -> String {
         let previous = SyncedKeychain.service
         let service = "com.codeconnect.synced.run-\(UUID().uuidString)"
         SyncedKeychain.service = service
@@ -27,6 +29,12 @@ final class SyncedKeychainTests: XCTestCase {
             SecItemDelete(self.runItems(service) as CFDictionary)
             SyncedKeychain.service = previous
         }
+        do {
+            try SyncedKeychain.set(Data(), for: "probe")
+        } catch Keychain.Failure.status(errSecMissingEntitlement) {
+            throw XCTSkip("this build has no Keychain entitlement for the shared group (unsigned)")
+        }
+        SecItemDelete(runItems(service) as CFDictionary)
         return service
     }
 
@@ -43,7 +51,7 @@ final class SyncedKeychainTests: XCTestCase {
     }
 
     func testAValueIsKeptAndTheLaterWriteWins() throws {
-        _ = useRunService()
+        _ = try useRunService()
         XCTAssertNil(SyncedKeychain.entry("e2b.key"), "a key never written is unknown here")
         try SyncedKeychain.set(Data("first".utf8), for: "e2b.key")
         XCTAssertEqual(SyncedKeychain.entry("e2b.key"), .value(Data("first".utf8)))
@@ -54,7 +62,7 @@ final class SyncedKeychainTests: XCTestCase {
     /// A removal stays in the keychain as a marker, so it reaches every device as a removal; a key a device has
     /// not synced yet reads as unknown, never as removed.
     func testARemovalIsKeptAsAMarkerNotDeleted() throws {
-        let service = useRunService()
+        let service = try useRunService()
         try SyncedKeychain.set(Data("secret".utf8), for: "sandbox.one")
         try SyncedKeychain.remove("sandbox.one")
         XCTAssertEqual(SyncedKeychain.entry("sandbox.one"), .removed)
@@ -72,7 +80,7 @@ final class SyncedKeychainTests: XCTestCase {
     /// What makes it reach the person's other devices: synchronizable, readable after first unlock (not
     /// `ThisDeviceOnly`), in the group both apps hold.
     func testItemsSyncInTheSharedGroup() throws {
-        let service = useRunService()
+        let service = try useRunService()
         try SyncedKeychain.set(Data("cap".utf8), for: "cap")
         try SyncedKeychain.remove("default")
         for key in ["cap", "default"] {
