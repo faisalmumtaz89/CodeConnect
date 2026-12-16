@@ -1,6 +1,6 @@
 #!/bin/bash
 # Installs ccd, the codeconnect wrapper it starts Codex with, and cc-agent-host.
-# Run as root with versions alongside, e.g. sudo ./install.sh 0.19.70 ubuntu
+# Run as root with versions alongside, e.g. sudo ./install.sh 0.19.71 ubuntu
 set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=ops/sandbox/versions
