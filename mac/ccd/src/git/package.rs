@@ -689,11 +689,16 @@ pub(crate) fn import_pr(
     Ok(())
 }
 
-/// Read attributes at each commit, including files edited and then removed again.
+/// Read attributes at each commit, including files edited and then removed again. Each commit's tree is read into a
+/// scratch index and its attributes asked of that index (`check-attr --cached`), which every git supports, where
+/// `check-attr --source` needs git 2.40.
 pub(crate) fn proposal(dir: &Path, base: &str, source: &str) -> Result<(String, String)> {
     let range = format!("{base}..{source}");
     let commits = git(dir, &["rev-list", "--reverse", &range, "--"])?;
     ensure!(!commits.is_empty(), "No commits to propose");
+    let scratch = tempfile::tempdir()?;
+    let index = scratch.path().join("index");
+    let names = scratch.path().join("paths");
     for oid in commits.lines() {
         let paths = git(
             dir,
@@ -710,19 +715,23 @@ pub(crate) fn proposal(dir: &Path, base: &str, source: &str) -> Result<(String, 
                 oid,
             ],
         )?;
-        for name in paths.split_terminator('\0') {
-            let attrs = git(
-                dir,
-                &[
-                    "check-attr",
-                    &format!("--source={oid}"),
-                    "-z",
-                    "filter",
-                    "--",
-                    name,
-                ],
-            )?;
-            ensure!(!attrs.ends_with("\0filter\0lfs\0"), "Git LFS file: {name}");
+        output(
+            command(dir)?
+                .env("GIT_INDEX_FILE", &index)
+                .args(["read-tree", oid]),
+        )?;
+        fs::write(&names, paths)?;
+        let attrs = output(
+            command(dir)?
+                .env("GIT_INDEX_FILE", &index)
+                .stdin(fs::File::open(&names)?)
+                .args(["check-attr", "--cached", "-z", "--stdin", "filter"]),
+        )?;
+        let mut fields = attrs.split_terminator('\0');
+        while let (Some(name), Some(_), Some(filter)) =
+            (fields.next(), fields.next(), fields.next())
+        {
+            ensure!(filter != "lfs", "Git LFS file: {name}");
         }
     }
     let title = git(dir, &["show", "-s", "--format=%s", source, "--"])?;
