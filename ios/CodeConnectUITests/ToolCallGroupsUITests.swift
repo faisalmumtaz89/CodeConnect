@@ -9,13 +9,12 @@ final class ToolCallGroupsUITests: XCTestCase {
     }
 
     private let large = "UICTContentSizeCategoryL"
-    private let ax5 = "UICTContentSizeCategoryAccessibilityXXXL"
 
-    private func launch(reads: Int, lines: Int = 0, size: String = "UICTContentSizeCategoryL") -> XCUIApplication {
+    private func launch(reads: Int, lines: Int = 0) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
             "-CC_FIXTURE", "deck", "-CC_FIXTURE_READS", "\(reads)", "-CC_OPEN", "fx-2",
-            "-CC_DEEPLINK", "codeconnect://session/fx-2", "-UIPreferredContentSizeCategoryName", size,
+            "-CC_DEEPLINK", "codeconnect://session/fx-2", "-UIPreferredContentSizeCategoryName", large,
         ] + (lines > 0 ? ["-CC_FIXTURE_READ_LINES", "\(lines)"] : [])
         app.launch()
         XCTAssertTrue(group(in: app).waitForExistence(timeout: 25), "the group's row")
@@ -219,37 +218,12 @@ final class ToolCallGroupsUITests: XCTestCase {
         assertStays(groupBefore, group.frame, "the group's row, closing a group taller than the screen")
     }
 
-    func testAGroupTallerThanTheScreenAtTheLargestTypeKeepsTheReaderOnTheirRow() throws {
-        try XCTSkipIf(true, "the hand drags of reach cannot reliably bring a row into the open part of the list at the largest type size")
-        let app = launch(reads: 16, size: ax5)
-        let group = group(in: app)
-        group.tap()
-        settle()
-        XCTAssertEqual(group.value as? String, "Open")
-        let window = window(in: app)
-        reach(window, in: app, up: true)
-        let before = window.frame
-        window.tap()
-        settle()
-        assertStays(before, window.frame, "the window row at AX5")
-        let last = call(app, "Read Route8.swift")
-        reach(last, in: app, up: false)
-        // The opened call's own line is measured by the row above it: once open, the call is its line alone, inset
-        // under the group, where closed it was the whole row.
-        let above = call(app, "Read Route7.swift")
-        let aboveBefore = above.frame
-        last.tap()
-        settle()
-        XCTAssertEqual(last.value as? String, "Open")
-        assertStays(aboveBefore, above.frame, "the row above a call opening its body at AX5")
-    }
-
     // MARK: An opened call's detail
 
     /// Three Reads of 60 numbered lines each and two searches: the run is open and the last Read is opened, which holds
     /// 40 lines, "Show 20 more lines" and "Raw input".
-    private func openedRead(size: String = "UICTContentSizeCategoryL") -> (app: XCUIApplication, read: XCUIElement) {
-        let app = launch(reads: 3, lines: 60, size: size)
+    private func openedRead() -> (app: XCUIApplication, read: XCUIElement) {
+        let app = launch(reads: 3, lines: 60)
         group(in: app).tap()
         settle()
         let read = call(app, "Read Route3.swift")
@@ -306,18 +280,5 @@ final class ToolCallGroupsUITests: XCTestCase {
         settle()
         XCTAssertTrue(element(app, prefix: "session.detail.rawText.").exists, "the call's input in place")
         XCTAssertFalse(more.exists, "the lines made way for it")
-    }
-
-    func testTheDetailKeepsItsControlsAtTheLargestType() throws {
-        try XCTSkipIf(true, "the hand drags of reach cannot reliably bring a row into the open part of the list at the largest type size")
-        let (app, _) = openedRead(size: ax5)
-        let more = element(app, prefix: "session.detail.more.")
-        let raw = element(app, prefix: "session.detail.raw.")
-        reach(more, in: app, up: false)
-        XCTAssertEqual(more.label, "Show 20 more lines")
-        reach(raw, in: app, up: false)
-        XCTAssertEqual(raw.label, "Raw input")
-        let screen = app.windows.firstMatch.frame
-        XCTAssertLessThanOrEqual(raw.frame.maxX, screen.maxX + 1, "the control stays on the screen")
     }
 }
