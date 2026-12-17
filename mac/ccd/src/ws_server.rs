@@ -10241,14 +10241,16 @@ mod tests {
             .await;
         assert_eq!(ack["type"], "hello_ack", "{ack}");
         let ask = |frame: serde_json::Value| Message::Text(frame.to_string());
+        // Its own move ids: a move's transfer is kept under its id.
+        let (m_out, m_home) = (format!("{uid}-out"), format!("{uid}-home"));
         device
             .send(ask(
-                serde_json::json!({"type": "claim_move", "move_id": "m-out", "direction": "out",
+                serde_json::json!({"type": "claim_move", "move_id": m_out, "direction": "out",
                 "session_id": uid, "place": "E2B"}),
             ))
             .await
             .unwrap();
-        let claimed = move_state_at(&mut device, "m-out", &["claimed"]).await;
+        let claimed = move_state_at(&mut device, &m_out, &["claimed"]).await;
         assert_eq!(
             claimed["cwd"],
             folder.to_string_lossy().as_ref(),
@@ -10266,12 +10268,12 @@ mod tests {
         assert_eq!(busy["reason"], "This session is already moving.");
         device
             .send(ask(
-                serde_json::json!({"type": "run_move", "move_id": "m-out",
+                serde_json::json!({"type": "run_move", "move_id": m_out,
                 "address": format!("http://{}", sandbox.addr), "secret": sandbox.token.as_str()}),
             ))
             .await
             .unwrap();
-        move_state_at(&mut device, "m-out", &["moved"]).await;
+        move_state_at(&mut device, &m_out, &["moved"]).await;
         assert_eq!(
             events_of(&sandbox.store, &uid),
             events_of(&home.store, &uid),
@@ -10320,20 +10322,20 @@ mod tests {
 
         device
             .send(ask(
-                serde_json::json!({"type": "claim_move", "move_id": "m-home", "direction": "home",
+                serde_json::json!({"type": "claim_move", "move_id": m_home, "direction": "home",
                 "session_id": uid}),
             ))
             .await
             .unwrap();
-        move_state_at(&mut device, "m-home", &["claimed"]).await;
+        move_state_at(&mut device, &m_home, &["claimed"]).await;
         device
             .send(ask(
-                serde_json::json!({"type": "run_move", "move_id": "m-home",
+                serde_json::json!({"type": "run_move", "move_id": m_home,
                 "address": format!("http://{}", sandbox.addr), "secret": sandbox.token.as_str()}),
             ))
             .await
             .unwrap();
-        move_state_at(&mut device, "m-home", &["home"]).await;
+        move_state_at(&mut device, &m_home, &["home"]).await;
         assert_eq!(
             events_of(&home.store, &uid),
             events_of(&sandbox.store, &uid),

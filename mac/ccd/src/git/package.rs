@@ -430,6 +430,10 @@ const ABSENT: &str = "0000000000000000000000000000000000000000";
 fn plan(b: &Baseline, m: &Manifest) -> Result<Plan> {
     let s = &m.snapshot;
     let current = branches(&b.common)?;
+    let home: Vec<_> = current
+        .keys()
+        .filter_map(|name| name.strip_prefix("refs/heads/").map(str::to_owned))
+        .collect();
     // A suffix must not take the name of a later incoming branch.
     let mut taken: Vec<_> = current
         .keys()
@@ -464,7 +468,12 @@ fn plan(b: &Baseline, m: &Manifest) -> Result<Plan> {
             });
         let separate = diverged || (changed && (primary || short == b.snapshot.branch));
         if separate {
-            let mut free = crate::starts::available_branch(short.to_owned(), &taken);
+            // A name home has no branch of comes back as it is; one it has takes the next free name.
+            let mut free = if crate::starts::branch_taken(short, &home) {
+                crate::starts::available_branch(short.to_owned(), &taken)
+            } else {
+                short.to_owned()
+            };
             if primary {
                 // The work comes back in a new worktree where Start makes one, named for its branch as Start's are:
                 // a name whose folder is there already is taken too.
@@ -493,7 +502,7 @@ fn plan(b: &Baseline, m: &Manifest) -> Result<Plan> {
         }
     }
     let conflict = branch != s.branch;
-    if exists && !conflict {
+    if exists && path == b.home {
         // Ignored files are outside the baseline. A path added away must
         // not replace one of them or a directory containing one of them.
         let added = git(

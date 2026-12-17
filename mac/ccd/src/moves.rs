@@ -767,10 +767,7 @@ where
         .await
         .context("putting the agent's record in place")??;
         run_folder(daemon, uid)?;
-        let came_back = landing
-            .renamed_from
-            .is_some()
-            .then(|| landing.branch.clone());
+        let came_back = (landing.path != baseline.home).then(|| landing.branch.clone());
         let m = move_id.to_string();
         match daemon
             .db

@@ -5501,7 +5501,7 @@ mod transfer_tests {
         let back = tmp.path().join("back");
         pack_return(&away, &b.tip, &back)?;
         let l = land(&b, &back)?;
-        assert_eq!(l.branch, "topic-2");
+        assert_eq!(l.branch, "topic");
         assert!(l.stash);
         assert_eq!(
             git(&home, &["rev-parse", "refs/stash"]),
@@ -5688,6 +5688,39 @@ mod transfer_tests {
                 fs::read(away.join("both"))?
             );
             assert_eq!(fs::read_dir(worktrees.join("feature-2"))?.count(), 0);
+            Ok(())
+        })
+    }
+
+    /// **A branch made in the sandbox keeps its name when home has no branch of it** (C11): home's copy changed, so the
+    /// work comes back in a new worktree, on `fix-login` as it was made there, in `.claude/worktrees/fix-login`, and
+    /// the main checkout stays on its branch. Must-fail: it comes back on `fix-login-2` while home has no `fix-login`.
+    #[test]
+    fn transfer_keeps_a_new_branchs_name_when_home_has_none() -> anyhow::Result<()> {
+        review_case(&[], |home, away, b, back| {
+            git(away, &["switch", "-c", "fix-login"]);
+            git(away, &["commit", "-am", "away work"]);
+            git(home, &["commit", "--allow-empty", "-m", "home work"]);
+            pack_return(away, &b.tip, back)?;
+            let landed = land(b, back)?;
+            assert_eq!(
+                (
+                    landed.branch.as_str(),
+                    landed.renamed_from.as_deref(),
+                    landed.path.as_path()
+                ),
+                (
+                    "fix-login",
+                    None,
+                    home.canonicalize()?
+                        .join(".claude/worktrees/fix-login")
+                        .as_path()
+                )
+            );
+            assert_eq!(
+                git(home, &["symbolic-ref", "HEAD"]),
+                b"refs/heads/feature\n"
+            );
             Ok(())
         })
     }
