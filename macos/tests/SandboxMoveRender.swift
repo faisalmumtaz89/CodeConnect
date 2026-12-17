@@ -117,8 +117,12 @@ struct SandboxMoveRender {
         if !differs(sending, homeward, in: (x: 0, y: 0, width: 400, height: 400)) { failures.append("a move home reads as a move out") }
         // The rows read inside the column's 28 pt sides, where the timeline above them starts (C9).
         for (name, render) in [("the move's steps", sending), ("the folded line", folded), ("the failed line", failed)] {
-            let start = inkStart(render) / 2
-            if start < Int(Theme.size(28)) { failures.append("\(name) at \(start) pt, inside the column's 28 pt side") }
+            let start = inkStart(render)
+            if start == render.pixelsWide {
+                failures.append("\(name) draws nothing")
+            } else if start / 2 < Int(Theme.size(28)) {
+                failures.append("\(name) at \(start / 2) pt, inside the column's 28 pt side")
+            }
         }
         if !failures.isEmpty {
             for failure in failures { print(failure) }

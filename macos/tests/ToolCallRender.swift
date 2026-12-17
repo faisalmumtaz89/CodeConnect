@@ -377,7 +377,7 @@ private struct Rows: View {
     }
 
     /// What VoiceOver reads for a running line names its time so far as of the reading: read again 2 s later, with nothing
-    /// about the call changed, it names a later time.
+    /// about the call changed, it names a time at least a second later.
     private func measureRunningLabel(wide: CGFloat) {
         let running = ToolCallBoards.states(now: Date()).first { $0.label == "Running" }!.tool
         let host = NSHostingView(rootView: ThemeRoot(content: CallLine(tool: running, id: "running").frame(width: wide).environment(model)))
@@ -390,10 +390,15 @@ private struct Rows: View {
             ToolCallMeasure.elements(in: host)["session.tool.running"]
                 .flatMap { ToolCallMeasure.attribute($0, "accessibilityLabel") as? String } ?? "no label"
         }
+        /// The seconds a running line's label names, "4 seconds so far"; nil for any other label.
+        func seconds(_ label: String) -> Int? {
+            label.firstMatch(of: #/, (\d+) seconds? so far$/#).flatMap { Int($0.1) }
+        }
         let first = label()
         RunLoop.main.run(until: Date().addingTimeInterval(2))
         let later = label()
-        ToolCallRender.check("a running line's label names the time it is read at (\(first), then \(later))", later != first)
+        let counted = seconds(first).flatMap { before in seconds(later).map { $0 >= before + 1 } } ?? false
+        ToolCallRender.check("a running line's label names the time it is read at (\(first), then \(later))", counted)
     }
 
     /// The failed command `output` opened in a box `wide` points wide, drawn with all its lines when `all`.
