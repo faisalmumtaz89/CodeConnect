@@ -12609,6 +12609,73 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// **A Codex run in a sandbox is titled with no listing of Codex kept** (minor 94): its sandbox's daemon may never
+    /// have listed Codex (a run moved there before its first turn starts again without one), so its title writer asks
+    /// Codex's own sign-in there (`login status`). Must-fail: a writer that needs a kept listing writes none, and the
+    /// first message stays the title.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_codex_run_in_a_sandbox_is_titled_with_no_listing_kept() {
+        let _env = crate::ProcessEnvRead::take();
+        let root = std::env::temp_dir().join(format!(
+            "ccd-sandbox-title-{}",
+            protocol::uid::new().unwrap()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let codex = root.join("codex");
+        std::fs::write(
+            &codex,
+            "#!/bin/sh\ncase \"$1\" in\n--version) echo 'codex-cli 0.170.0' ;;\nlogin) exit 0 ;;\n\
+             exec) cat > /dev/null; echo 'Settings dark mode toggle' ;;\n*) exit 1 ;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&codex, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let config = Config {
+            codex_bin: Some(codex.display().to_string()),
+            ..Config::default()
+        };
+        let daemon = daemon_on(shared_store(), config);
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNB02";
+        assert!(daemon
+            .sandbox
+            .set(crate::sandbox::Sandbox {
+                session_uid: uid.into(),
+                secret: "secret".into(),
+            })
+            .is_ok());
+        daemon
+            .relaunch_from
+            .set((root.clone(), Ok(root.join("codeconnect"))))
+            .unwrap();
+        seed_run_in(
+            &daemon,
+            uid,
+            &root,
+            protocol::agent::AgentKind::Codex,
+            Lifecycle::Live,
+        );
+        daemon
+            .ingest(PendingEvent::new(
+                &SessionKey::new(uid, "cc-1"),
+                EventKind::UserMessage,
+                serde_json::json!({"text": "Add a dark mode toggle to the settings page"}),
+                Source::Codex,
+            ))
+            .await
+            .unwrap();
+        let mut title = None;
+        for _ in 0..200 {
+            title = daemon.db.run_titles().await.unwrap().get(uid).cloned();
+            if title.as_deref() == Some("Settings dark mode toggle") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(title.as_deref(), Some("Settings dark mode toggle"));
+    }
+
     /// **A run's branch, once read, is listed after its daemon starts again** (C11): a start reads again only the runs
     /// that are live, so the branch read last is kept with the run. Must-fail: kept only in memory, it is gone after the
     /// restart and the header names no branch.

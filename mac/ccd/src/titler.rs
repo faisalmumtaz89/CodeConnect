@@ -287,12 +287,24 @@ async fn writer_args(
     let ready = crate::start_session::codex_probe(environment, writers.codex_bin.as_deref())
         .await
         .ok()?;
-    // Signed in as it last told a listing, with the models it offered then; never asked once, never a writer.
+    // Signed in as it last told a listing, with the models it offered then; never asked once, never a writer. A
+    // sandbox's daemon may never list Codex: there, with none kept, as `login status` reads its stored sign-in.
     let offer = writers
         .agents
-        .offered(&AgentKind::Codex, account, &ready.version)
-        .filter(|offer| offer.signed_in == Some(true))?;
-    let offers_model = offer.models.iter().any(|model| model.value == CODEX_MODEL);
+        .offered(&AgentKind::Codex, account, &ready.version);
+    let signed_in = match &offer {
+        Some(offer) => offer.signed_in == Some(true),
+        None => {
+            writers.sandbox
+                && crate::start_session::codex_signed_in(environment, account, &ready.path).await
+        }
+    };
+    if !signed_in {
+        return None;
+    }
+    let offers_model = offer
+        .as_ref()
+        .is_some_and(|offer| offer.models.iter().any(|model| model.value == CODEX_MODEL));
     let mut args: Vec<OsString> = [
         "exec",
         "--ephemeral",
