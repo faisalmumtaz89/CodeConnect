@@ -211,8 +211,11 @@ public struct StartAsk: Sendable, Hashable {
     public static func efforts(
         _ row: Row, raised: Row? = nil, session: SessionSummary
     ) -> (efforts: [EffortChoice], inForce: EffortChoice?)? {
-        guard row.agent == session.agent,
-            let entry = menuEntry(model(of: row, raised: raised, session: session), menus: session.menus),
+        let model = model(of: row, raised: raised, session: session)
+        // A row in a sandbox on its agent's Default starts the model the sandbox's agent picks, whose efforts this
+        // session's menus do not know (`StartContext.models`).
+        guard row.agent == session.agent, provider(of: row) == nil || (model ?? "default") != "default",
+            let entry = menuEntry(model, menus: session.menus),
             !entry.efforts.isEmpty
         else { return nil }
         let choice = { EffortChoice(value: $0, label: EffortConfirmation.label(for: $0)) }

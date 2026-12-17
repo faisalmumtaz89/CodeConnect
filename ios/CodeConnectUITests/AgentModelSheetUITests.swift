@@ -18,13 +18,14 @@ final class AgentModelSheetUITests: XCTestCase {
         button.tap()
     }
 
-    /// The sheet, after the computer and the folder `query-parser`.
-    private func sheet() -> XCUIApplication {
+    /// The sheet, after the computer and the folder `query-parser`; `sandboxes`: the computer is a home that takes
+    /// them, with E2B added.
+    private func sheet(sandboxes: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
             "-CC_FIXTURE", "picker", "-CC_START_AGENTS_WIRE", "picker", "-CC_ACCOUNTS_WIRE", Self.book,
             "-CC_FIXTURE_REAL_NAMES", "YES",
-        ]
+        ] + (sandboxes ? ["-CC_FIXTURE_SANDBOXES", "YES", "-CC_FIXTURE_SANDBOX_HOME", "YES"] : [])
         app.launch()
         tap(app.buttons["start-entry"])
         tap(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'start-computer-'")).firstMatch)
@@ -54,6 +55,27 @@ final class AgentModelSheetUITests: XCTestCase {
         XCTAssertFalse(app.buttons["start-summary-Agent"].exists || app.buttons["start-summary-Model"].exists)
         tap(row)
         XCTAssertTrue(app.textFields["agent-model-search"].waitForExistence(timeout: 10), "the row opens the same sheet")
+    }
+
+    /// With a sandbox chosen, the sheet opened again from Ready says nothing of this computer's model for Default: the
+    /// sandbox's agent picks its own, so the row reads as that agent's own choice, where at home it names home's.
+    func testWithASandboxChosenDefaultNamesNoModelOfHomes() {
+        let app = sheet(sandboxes: true)
+        let atHome = app.buttons["agent-model-row-claude-default"]
+        XCTAssertTrue(atHome.waitForExistence(timeout: 15) && atHome.label.contains("Opus 5.5"), "at home: \(atHome.label)")
+        tap(atHome)
+        tap(app.buttons["start-place-main"])
+        tap(app.buttons["start-summary-Place"])
+        tap(app.buttons["start-destination-e2b"])
+        tap(app.buttons["start-summary-Agent and model"])
+        let inSandbox = app.buttons["agent-model-row-claude-default"]
+        XCTAssertTrue(inSandbox.waitForExistence(timeout: 15), "the sheet again, E2B chosen")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "agent-model-sheet-e2b"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertFalse(inSandbox.label.contains("Opus 5.5"), "E2B chosen: \(inSandbox.label)")
+        XCTAssertTrue(inSandbox.label.contains("Claude Code’s own choice"), inSandbox.label)
     }
 
     func testTheEffortLevelsStandDefaultFirstThenFromTheWeakestToTheStrongest() {

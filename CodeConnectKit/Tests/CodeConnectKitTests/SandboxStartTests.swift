@@ -407,6 +407,31 @@ extension SandboxStartTests {
     }
 
     /// **The cards and rows say what the boards say** (C8, C9, C11), with the stashes left in a sandbox named only when there are.
+    /// A start in a sandbox: its agent picks its own default, so Default there carries none of this computer's model:
+    /// no description, no efforts, and a search for that model does not find it. A model named is as listed, and at
+    /// home Default is home's own.
+    func testASandboxStartsDefaultCarriesNoneOfHomesModel() {
+        let service = Keychain.service
+        Keychain.service = nil
+        defer { Keychain.service = service }
+        let model = AppModel()
+        model.starter.receive(projects: [], agents: PickerFixture.agents)
+        let context = StartContext(model: model)
+        let home = context.modelChoices.first { $0.agent == .claude && $0.isDefault }
+        XCTAssertEqual(home?.detail, "Opus 5.5 · Best for everyday, complex tasks")
+        XCTAssertFalse(home?.efforts.isEmpty ?? true)
+        let sandbox = context.modelChoices(inSandbox: true)
+        let there = sandbox.first { $0.agent == .claude && $0.isDefault }
+        XCTAssertEqual(there?.model, "default")
+        XCTAssertNil(there?.detail)
+        XCTAssertEqual(there?.efforts, [])
+        XCTAssertEqual(context.defaultChoice(for: nil, inSandbox: true), there)
+        XCTAssertEqual(sandbox.filter { !$0.isDefault }, context.modelChoices.filter { !$0.isDefault })
+        let found = ModelFilter.groups(sandbox, query: "Opus 5.5").flatMap(\.choices)
+        XCTAssertFalse(found.contains { $0.isDefault }, "searching Opus 5.5 finds \(found.map(\.label))")
+        XCTAssertTrue(found.contains { $0.model == "opus" })
+    }
+
     func testTheMoveWords() {
         let out = SandboxMoveWords.moveOutAsk(
             title: "Fuzz the request parser", provider: "E2B", home: "lumen5090", agent: .claude, working: false, device: .mac)

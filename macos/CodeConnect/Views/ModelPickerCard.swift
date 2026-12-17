@@ -20,13 +20,11 @@ enum ModelPickerMetrics {
 /// chosen taking the list to its agent. ↑ ↓ light a model and ↩ chooses it (with none lit, the first); ← and → move
 /// between the list and the rail, where ↑ ↓ choose the mark; Esc closes. Under the list, `footer` (a run's efforts) is
 /// given the number of the list's rows.
-/// `choices` are every agent's, in the menu's order; `note` says under an agent's name what choosing its model does;
-/// `detail` is what stands beside a row's label, the model's own description unless the caller says.
+/// `choices` are every agent's, in the menu's order; `note` says under an agent's name what choosing its model does.
 struct ModelPickerCard<Footer: View>: View {
     let choices: [StartModelChoice]
     let chosen: (StartModelChoice) -> Bool
     var note: (StartAgent) -> String? = { _ in nil }
-    var detail: (StartModelChoice) -> String? = { $0.detail }
     let id: (StartModelChoice) -> String
     let width: CGFloat
     /// The most the field and the list stand, before the list scrolls.
@@ -253,7 +251,7 @@ struct ModelPickerCard<Footer: View>: View {
         return Button(action: act) {
             MenuRow(chosen: marked) {
                 Text(choice.label).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine().layoutPriority(1)
-                if let detail = detail(choice) { ModelDetail(text: detail, size: 12) }
+                if let detail = choice.detail { ModelDetail(text: detail, size: 12) }
             }
         }
         .buttonStyle(.panelRow)

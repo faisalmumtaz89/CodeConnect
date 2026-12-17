@@ -20,4 +20,5 @@ xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macos26.0" -I "$produc
     -Xlinker -rpath -Xlinker "$app/MacOS" -Xlinker -rpath -Xlinker "$products" \
     "$app/MacOS/CodeConnect.debug.dylib" "$source_dir/StartSandboxModel.swift" "$source_dir/ToolCallMeasure.swift" -o "$bundle/MacOS/StartSandboxModel"
 PACKAGE_RESOURCE_BUNDLE_PATH="$products" "$bundle/MacOS/StartSandboxModel" \
-    -CC_FIXTURE deck -CC_START_AGENTS_WIRE picker -CC_MODEL_MENU YES -CC_FIXTURE_SANDBOXES YES -CC_FIXTURE_SANDBOX_HOME YES
+    -CC_FIXTURE picker -CC_START_AGENTS_WIRE picker -CC_MODEL_MENU YES -CC_PICKER_QUERY Opus \
+    -CC_FIXTURE_SANDBOXES YES -CC_FIXTURE_SANDBOX_HOME YES

@@ -4,8 +4,9 @@ import SwiftUI
 @testable import CodeConnect
 @testable import CodeConnectKit
 
-/// Start's model menu names the model Default runs only where the computer said it: at home, home's own description;
-/// with a sandbox chosen, none, since the sandbox's agent picks its own default.
+/// Start's model menu says what Default runs only where the computer said it: at home, home's own description and
+/// efforts; with a sandbox chosen, neither, since the sandbox's agent picks its own default. The menu is searched for
+/// "Opus" (`-CC_PICKER_QUERY`), which home's Default matches by its description and a sandbox's Default does not.
 @main
 struct StartSandboxModel {
     @MainActor static func main() {
@@ -13,11 +14,11 @@ struct StartSandboxModel {
             FileHandle.standardError.write(Data("FAIL: \(failure)\n".utf8))
             exit(1)
         }
-        print("PASS: with a sandbox chosen, Default in Start's model menu names no model of home's")
+        print("PASS: with a sandbox chosen, Start's Default carries none of home's model: no description, search or efforts")
     }
 
     @MainActor static func check() -> String? {
-        precondition(ProcessInfo.processInfo.arguments.contains("-CC_MODEL_MENU"))
+        precondition(RenderWindow.opensModelMenu && RenderWindow.pickerQuery == "Opus")
         RenderWindow.isolateTestLaunch()
         defer { RenderWindow.removeThrowawayData() }
         NSApplication.shared.setActivationPolicy(.prohibited)
@@ -50,11 +51,14 @@ struct StartSandboxModel {
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = host
         defer { window.contentView = nil }
-        /// Every word the menu's Claude Code Default row shows, once the menu is open.
-        func defaultRow(after wait: Double) -> String? {
+        /// The menu's elements by identifier, once it is open and searched.
+        func menu(after wait: Double) -> [String: NSObject] {
             host.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date(timeIntervalSinceNow: wait))
-            guard let row = ToolCallMeasure.elements(in: host)["start.model.claude.default"] else { return nil }
+            return ToolCallMeasure.elements(in: host)
+        }
+        /// Every word an element shows.
+        func words(_ row: NSObject) -> String {
             var words: [String] = []
             func read(_ element: NSObject) {
                 for name in ["accessibilityLabel", "accessibilityValue", "accessibilityTitle"] {
@@ -66,11 +70,18 @@ struct StartSandboxModel {
             return words.joined(separator: " | ")
         }
 
-        guard let atHome = defaultRow(after: 3) else { return "Start's model menu did not open on Claude Code's Default" }
-        guard atHome.contains("Opus 5.5") else { return "at home, Default does not say home's model: \(atHome)" }
+        let atHome = menu(after: 3)
+        guard let found = atHome["start.model.claude.default"], words(found).contains("Opus 5.5") else {
+            return "at home, searching Opus does not find Default by home's description"
+        }
+        guard atHome["effort.level.xhigh"] != nil else { return "at home, Default does not offer home's efforts" }
         draft.sandbox = .e2b
-        guard let inSandbox = defaultRow(after: 0.5) else { return "with E2B chosen the menu lost its Default row" }
-        if inSandbox.contains("Opus 5.5") { return "with E2B chosen, Default still names home's model: \(inSandbox)" }
+        let inSandbox = menu(after: 0.5)
+        if let found = inSandbox["start.model.claude.default"] {
+            return "with E2B chosen, searching Opus still finds Default: \(words(found))"
+        }
+        if inSandbox["effort.level.xhigh"] != nil { return "with E2B chosen, Default still offers home's efforts" }
+        guard inSandbox["start.model.claude.opus"] != nil else { return "with E2B chosen, searching Opus finds no Opus" }
         return nil
     }
 }

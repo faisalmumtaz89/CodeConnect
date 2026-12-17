@@ -67,6 +67,11 @@ struct StartForm: View {
     /// The sandbox chosen, while it is still offered: a provider removed meanwhile is not a destination.
     private var destination: SandboxProvider? { sandboxes.row(draft.sandbox)?.provider }
 
+    /// A sandbox is the destination, whatever the agent: its agent picks its own default (`StartContext.models`).
+    private var inSandbox: Bool {
+        context?.sandboxes(folder: folder, agent: nil, providers: providers).row(draft.sandbox) != nil
+    }
+
     /// Why the place chosen takes no files with the first message, or nil when it takes them: a sandbox takes none yet,
     /// nor a computer that doesn't take uploads. While it says why, the box draws no paperclip and takes no paste or
     /// drop, and files already in its tray say it under them and hold Start back.
@@ -138,11 +143,17 @@ struct StartForm: View {
         setup.localMachineID != nil && machines.model(for: context.id)?.connection.helloAck?.machineID == setup.localMachineID
     }
 
-    /// The chosen model while the computer still offers it, else Kit's Default for the folder.
+    /// The chosen model while the computer still offers it, else Kit's Default for the folder, as the place chosen
+    /// offers them.
     private var pick: StartModelChoice? {
         guard let context else { return nil }
-        if let chosen = choices.model, context.modelChoices.contains(chosen) { return chosen }
-        return context.defaultChoice(for: folder)
+        let offered = context.modelChoices(inSandbox: inSandbox)
+        if let chosen = choices.model,
+            let held = offered.first(where: { $0.agent == chosen.agent && $0.model == chosen.model })
+        {
+            return held
+        }
+        return context.defaultChoice(for: folder, inSandbox: inSandbox)
     }
 
     /// The effort chosen, while the model held lists it and this computer starts at one (`takesStartEffort`).
@@ -728,7 +739,7 @@ struct StartForm: View {
             }
         } trailing: {
             ModelButton(
-                context: context, pick: pick, inSandbox: destination != nil, effort: effort, open: $menuOpen,
+                context: context, pick: pick, inSandbox: inSandbox, effort: effort, open: $menuOpen,
                 choose: { choice(\.model).wrappedValue = $0 }, chooseEffort: { choice(\.effort).wrappedValue = $0 })
                 .yields(3).zIndex(menuOpen ? 1 : 0)
             if !modes.isEmpty, destination == nil {
