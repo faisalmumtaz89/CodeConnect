@@ -239,12 +239,14 @@ extension AppModel {
     }
 
     /// The line above the composer when nothing was just sent: why sending cannot work, else "observe only" with the
-    /// run's own reason it cannot be answered from here (offering "Why?"), else nil.
+    /// run's own reason it cannot be answered from here (offering "Why?"), else nil. A paused sandbox's box says only
+    /// that a reply wakes it (C10): its link is closed, not unanswered.
     public func standingNote(for key: String, draft: String) -> ComposeProse.Note? {
         if let reason = sendBlockedReason(for: key, draft: draft) {
             let text = offlineReply(for: key, draft: draft) ?? reason
             return ComposeProse.Note(text: text, tone: .warning, icon: "warning-circle-fill")
         }
+        if connection.sandboxPaused || connection.sandboxWaking { return nil }
         if let summary = shownSummary(for: key),
             let reason = FleetStatusRule.capability(summary: summary, capabilities: connection.capabilities).reason
         {

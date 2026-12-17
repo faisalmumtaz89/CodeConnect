@@ -651,6 +651,8 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertFalse(paused.shown(for: key)?.timeline.isEmpty ?? true)
         XCTAssertNotNil(paused.drafts(for: key), "its reply box")
         XCTAssertEqual(paused.sandboxReplyPrompt(for: key), "Reply to wake Claude on E2B")
+        XCTAssertNil(paused.sendBlockedReason(for: key, draft: "go"), "a reply wakes it")
+        XCTAssertNil(paused.standingNote(for: key, draft: ""), "and the box says nothing else")
         XCTAssertEqual(row.summary.lifecycle, .live, "End")
         XCTAssertNotNil(
             SessionSandbox.of(
