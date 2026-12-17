@@ -20,7 +20,7 @@
 //! puts the agent's record and the attached files in place, and adds the sandbox's events with their numbers in the
 //! same write that names home again ([`crate::store_move::Store::flip_home`]); the sandbox's copy is then released
 //! ([`release`]), and the device deletes the sandbox. The agent starts again at home, on home's own sign-in, in the
-//! mode the session had before it left.
+//! mode home filed for the session before it left, else Ask before edits or Codex's Default, never the sandbox's.
 //!
 //! **A step that fails leaves the session where it was**, in words. A move cut short (a lost answer, home's daemon
 //! restarted) is carried on by the device's next [`run`] with the same move id, from what each side holds: home asks
@@ -505,7 +505,7 @@ where
         daemon
             .terminals
             .end(uid, protocol::ws::terminal_closed::MOVED);
-        let mode = mode_at_home(daemon, uid, &row.agent).await;
+        let mode = mode_at_home(daemon, uid, &row.agent, place.arrived_seq).await;
         let (u, m) = (uid.to_string(), move_id.to_string());
         daemon
             .db
@@ -1367,10 +1367,20 @@ async fn stop_agent(daemon: &Arc<Daemon>, uid: &str) -> Result<()> {
 }
 
 /// The mode the session `uid` goes back to at home, as a move out finds it: Claude Code's mode, or Codex's approval
-/// policy and sandbox, as JSON; `None` when none was filed.
-async fn mode_at_home(daemon: &Daemon, uid: &str, agent: &AgentKind) -> Option<String> {
+/// policy and sandbox, as JSON, filed at home since its log's event `since`, the last it came home with (0 for a
+/// session that never left); `None` when none was, and home keeps the mode it kept before.
+async fn mode_at_home(daemon: &Daemon, uid: &str, agent: &AgentKind, since: u64) -> Option<String> {
     match agent {
         AgentKind::Codex => {
+            let u = uid.to_string();
+            let filed = daemon
+                .db
+                .run(move |store| store.settings_filed_after(&u, since))
+                .await
+                .ok()?;
+            if !filed {
+                return None;
+            }
             let kept = daemon
                 .db
                 .newest_codex_settings(uid.to_string())
@@ -1387,28 +1397,43 @@ async fn mode_at_home(daemon: &Daemon, uid: &str, agent: &AgentKind) -> Option<S
         }
         _ => {
             let facts = daemon.db.session_facts(uid.to_string()).await.ok()?;
-            Some(serde_json::json!({"mode": facts.permission_mode?.value}).to_string())
+            let filed = facts.permission_mode.filter(|fact| fact.seq > since)?;
+            Some(serde_json::json!({"mode": filed.value}).to_string())
         }
     }
 }
 
+/// The mode home kept for the session at `place` ([`mode_at_home`]), as JSON: null when it kept none.
+fn kept_at_home(place: &Place) -> serde_json::Value {
+    place
+        .home_mode
+        .as_deref()
+        .and_then(|kept| serde_json::from_str(kept).ok())
+        .unwrap_or_default()
+}
+
 /// The permission mode a Claude Code run of the session `uid` starts again in, where its place decides it: in a
-/// sandbox, Bypass, which asks nothing; at home, back from one, the mode it had before it left, until a mode is
-/// filed after its return. `None` when its place decides nothing.
+/// sandbox, Bypass, which asks nothing; at home, back from one, the mode home filed for it before it left, else Ask
+/// before edits, until a mode is filed after its return. `None` when its place decides nothing.
 pub(crate) fn claude_mode(
     daemon: &Daemon,
     uid: &str,
     newest: Option<&protocol::event::Fact>,
-) -> Option<Option<String>> {
+) -> Option<String> {
     if daemon.sandbox.get().is_some() {
-        return Some(Some(SANDBOX_CLAUDE_MODE.to_string()));
+        return Some(SANDBOX_CLAUDE_MODE.to_string());
     }
     let place = daemon.store.place(uid).ok().flatten()?;
-    let home: serde_json::Value = serde_json::from_str(place.home_mode.as_deref()?).ok()?;
     if !place.here || place.epoch == 0 || newest.is_some_and(|fact| fact.seq > place.arrived_seq) {
         return None;
     }
-    Some(home["mode"].as_str().map(str::to_string))
+    let home = kept_at_home(&place);
+    Some(
+        home["mode"]
+            .as_str()
+            .unwrap_or(HOME_CLAUDE_MODE)
+            .to_string(),
+    )
 }
 
 /// What a Codex run of the session `uid` resumes with, where its place decides it ([`claude_mode`]'s rule): its
@@ -1420,13 +1445,6 @@ pub(crate) async fn codex_mode(daemon: &Daemon, uid: &str, params: &mut serde_js
         return;
     }
     let Ok(Some(place)) = daemon.store.place(uid) else {
-        return;
-    };
-    let Some(home) = place
-        .home_mode
-        .as_deref()
-        .and_then(|kept| serde_json::from_str::<serde_json::Value>(kept).ok())
-    else {
         return;
     };
     if !place.here || place.epoch == 0 {
@@ -1441,6 +1459,7 @@ pub(crate) async fn codex_mode(daemon: &Daemon, uid: &str, params: &mut serde_js
     if newer {
         return;
     }
+    let home = kept_at_home(&place);
     let sandbox = match home["sandbox"].as_str() {
         Some("workspaceWrite") => "workspace-write",
         Some("readOnly") => "read-only",
@@ -1463,6 +1482,9 @@ pub(crate) fn sandbox_mode(agent: &AgentKind) -> &'static str {
 }
 
 const SANDBOX_CLAUDE_MODE: &str = "bypassPermissions";
+
+/// The mode a Claude Code run back home starts in when home filed none for it: Ask before edits.
+const HOME_CLAUDE_MODE: &str = "default";
 
 /// The line a start in a sandbox carries in its brief (GT8): git there never asks for a sign-in, and pull requests are
 /// opened from home.
