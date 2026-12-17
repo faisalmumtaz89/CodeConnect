@@ -135,6 +135,8 @@ public final class SandboxFlow {
     public private(set) var signIn: SandboxSignInState?
     /// The account approved, once it is.
     public private(set) var email: String?
+    /// The session its sandbox was recorded for, once it is.
+    private var recorded: String?
     /// How long each step took, once it is done.
     private var took: [Step: TimeInterval] = [:]
 
@@ -155,11 +157,11 @@ public final class SandboxFlow {
         }
     }
 
-    /// The session the flow is about, once it is known: the one moved, started or brought home; a start knows it when
-    /// it opens.
+    /// The session the flow is about, once it is known: the one moved, started or brought home; a start knows it once
+    /// its sandbox is recorded.
     public var session: String? {
         switch doing.job {
-        case .start: if case .opened(let uid) = outcome { uid } else { nil }
+        case .start: if case .opened(let uid) = outcome { uid } else { recorded }
         case .moveOut(let uid): uid
         case .child(let child, _, _): child.sessionUID
         case .moveHome(let record), .end(let record, _), .signInAgain(let record): record.sessionID
@@ -290,6 +292,7 @@ public final class SandboxFlow {
     }
 
     private func signIn(_ record: SandboxRecord) async throws {
+        recorded = record.sessionID
         advance(.signingIn)
         let link = doing.link(client!)
         self.link = link

@@ -169,6 +169,39 @@ final class SandboxStartTests: XCTestCase {
         XCTAssertFalse(said.said.contains("open UID1"))
     }
 
+    /// **A start waiting on its sign-in needs the person on its session's row too** (C5): the start knows its session once
+    /// its sandbox is recorded, and the row home lists for it (`claimed` in `sandbox-start-wire.json`, as ccd emits it)
+    /// waits on the person until the sign-in is approved. Must-fail: a start's flow is no session's until it opens, so its
+    /// row reads Running while the sign-in waits.
+    func testAStartWaitingOnItsSignInNeedsThePersonOnItsRow() async throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../fixtures/wire/sandbox-start-wire.json")
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        let claimed = try JSONDecoder().decode(
+            SessionSummary.self, from: JSONSerialization.data(withJSONObject: try XCTUnwrap(wire["claimed"])))
+        let said = Said()
+        let answers = [
+            "claim_move": MoveState(
+                moveID: "m", stage: .claimed, sessionUID: claimed.sessionUID, root: "/Users/me/.codeconnect", cwd: "/w/local-ai"),
+            "cancel_move": MoveState(moveID: "m", stage: .cancelled),
+        ]
+        let (flow, _, _) = flow(said, script: [SandboxSignInState(agent: "claude", step: .waiting, needsCode: true)], answers: answers)
+        let model = AppModel()
+        model.connection.simulateConnectedForTesting()
+        model.connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["session_uid": .bool(true)]), minor: Wire.sandboxStartMinor)
+        model.connection.injectForTesting(.sessions([claimed]))
+        let machines = Machines(holding: model)
+        machines.starts.append(flow)
+        XCTAssertEqual(machines.fleet.first { $0.id == claimed.sessionUID }?.status, .running, "before its sign-in")
+        flow.begin()
+        await settle(flow, until: { $0.signIn != nil })
+        XCTAssertEqual(flow.session, claimed.sessionUID)
+        XCTAssertEqual(machines.fleet.first { $0.id == claimed.sessionUID }?.status, .blocked, "its sign-in waits on the person")
+        flow.cancel()
+        await settle(flow)
+    }
+
     /// **A refusal at home is the failure, in home's words, and nothing is made.**
     func testAHomeThatRefusesFailsTheStartInItsWords() async {
         let said = Said()
