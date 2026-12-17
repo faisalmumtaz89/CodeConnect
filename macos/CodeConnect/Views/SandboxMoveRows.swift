@@ -27,6 +27,7 @@ struct SandboxMoveRows: View {
                 running
             }
         }
+        .padding(.horizontal, Theme.size(28))
         .padding(.bottom, Theme.panelGap)
         .onConversationColumn()
         .accessibilityElement(children: .contain)

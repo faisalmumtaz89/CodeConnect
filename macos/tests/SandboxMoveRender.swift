@@ -41,9 +41,11 @@ struct SandboxMoveRender {
         .background(Theme.window)
     }
 
+    /// The rows as the session's pane holds them: on the conversation's column, the 640 pt the timeline reads in and
+    /// its 28 pt sides.
     @MainActor static func rows(_ flow: SandboxFlow) -> some View {
         SandboxMoveRows(flow: flow, dismiss: {})
-            .frame(width: 640, alignment: .leading)
+            .frame(width: Theme.conversationColumn, alignment: .leading)
             .padding(.top, 20)
             .background(Theme.window)
     }
@@ -79,45 +81,63 @@ struct SandboxMoveRender {
 
         let asked = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 16, minute: 31))!
         let took: [SandboxFlow.Step: TimeInterval] = [.making: 1.6, .configuring: 2.4]
+        let column = CGSize(width: Theme.conversationColumn, height: 0)
         let waiting = SandboxSignInState(
             agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/oauth/authorize?x=1")!, needsCode: true)
         defaults.set("q7N2xR8fLm4k93TwZp6Hc2#c41e9a", forKey: "CC_SANDBOX_CODE")
         let signIn = snapshot(
             rows(.fixture(step: .signingIn, signIn: waiting, job: .moveOut(session: "u"), asked: asked, took: took)),
-            size: CGSize(width: 640, height: 0), wait: 0.5)
+            size: column, wait: 0.5)
         try write(signIn, "move-rows-sign-in", in: out)
         defaults.removeObject(forKey: "CC_SANDBOX_CODE")
         let sending = snapshot(
             rows(.fixture(step: .sending, email: "fm@example.test", job: .moveOut(session: "u"), asked: asked, took: took)),
-            size: CGSize(width: 640, height: 0), wait: 0.5)
+            size: column, wait: 0.5)
         try write(sending, "move-rows-sending", in: out)
         try write(
-            snapshot(rows(.fixture(step: .making, job: .moveOut(session: "u"), asked: asked)), size: CGSize(width: 640, height: 0), wait: 0.5),
+            snapshot(rows(.fixture(step: .making, job: .moveOut(session: "u"), asked: asked)), size: column, wait: 0.5),
             "move-rows-making", in: out)
         let record = SandboxRecord(provider: .e2b, id: "s", size: SandboxSize(), sessionID: "u", home: "lumen5090", secret: "x")
         let homeward = snapshot(
-            rows(.fixture(step: .sending, job: .moveHome(record), asked: asked)), size: CGSize(width: 640, height: 0), wait: 0.5)
+            rows(.fixture(step: .sending, job: .moveHome(record), asked: asked)), size: column, wait: 0.5)
         try write(homeward, "move-rows-home", in: out)
         let folded = snapshot(
             rows(.fixture(step: .opening, outcome: .opened(session: "u"), job: .moveOut(session: "u"), asked: asked)),
-            size: CGSize(width: 640, height: 0), wait: 0.5)
+            size: column, wait: 0.5)
         try write(folded, "move-rows-folded", in: out)
-        try write(
-            snapshot(
-                rows(.fixture(step: .sending, outcome: .failed("E2B did not answer in time."), job: .moveOut(session: "u"), asked: asked)),
-                size: CGSize(width: 640, height: 0), wait: 0.5),
-            "move-rows-failed", in: out)
+        let failed = snapshot(
+            rows(.fixture(step: .sending, outcome: .failed("E2B did not answer in time."), job: .moveOut(session: "u"), asked: asked)),
+            size: column, wait: 0.5)
+        try write(failed, "move-rows-failed", in: out)
 
         // A stash is named on the card only when one is left; a working agent adds its row; a move home has no sign-in step.
         if !differs(homeCard, stashCard, in: (x: 0, y: 0, width: 400, height: 400)) { failures.append("the stash is not named") }
         if !differs(outCard, workingCard, in: (x: 0, y: 0, width: 400, height: 400)) { failures.append("a working agent adds no row") }
         if !differs(signIn, sending, in: (x: 0, y: 0, width: 400, height: 400)) { failures.append("the sign-in step does not show") }
         if !differs(sending, homeward, in: (x: 0, y: 0, width: 400, height: 400)) { failures.append("a move home reads as a move out") }
+        // The rows read inside the column's 28 pt sides, where the timeline above them starts (C9).
+        for (name, render) in [("the move's steps", sending), ("the folded line", folded), ("the failed line", failed)] {
+            let start = inkStart(render) / 2
+            if start < Int(Theme.size(28)) { failures.append("\(name) at \(start) pt, inside the column's 28 pt side") }
+        }
         if !failures.isEmpty {
             for failure in failures { print(failure) }
             exit(EXIT_FAILURE)
         }
         print("Move renders written")
+    }
+
+    /// The first column of pixels from the left with anything drawn on the ground (`rows`' window colour, read in its top
+    /// padding): where the render's ink starts. A pixel nothing painted is not ink.
+    static func inkStart(_ bitmap: NSBitmapImageRep) -> Int {
+        let ground = bitmap.colorAt(x: 0, y: 20)
+        for x in 0..<bitmap.pixelsWide {
+            for y in 0..<bitmap.pixelsHigh {
+                guard let color = bitmap.colorAt(x: x, y: y), color.alphaComponent > 0, color != ground else { continue }
+                return x
+            }
+        }
+        return bitmap.pixelsWide
     }
 
     /// Whether the two renders differ anywhere in the box, in pixels.

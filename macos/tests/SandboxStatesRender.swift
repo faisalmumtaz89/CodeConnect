@@ -171,18 +171,18 @@ struct SandboxStatesRender {
 
         // An End under way and one that failed.
         func rows(_ flow: SandboxFlow) -> some View {
-            SandboxMoveRows(flow: flow, dismiss: {}).frame(width: 640, alignment: .leading).padding(.top, 20).background(Theme.window)
+            SandboxMoveRows(flow: flow, dismiss: {}).frame(width: 696, alignment: .leading).padding(.top, 20).background(Theme.window)
         }
         let asked = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 16, minute: 31))!
         let ending = snapshot(
-            rows(.fixture(step: .sending, job: .end(record, withoutHome: false), asked: asked)), size: CGSize(width: 640, height: 0), wait: 0.5)
+            rows(.fixture(step: .sending, job: .end(record, withoutHome: false), asked: asked)), size: CGSize(width: 696, height: 0), wait: 0.5)
         try write(ending, "end-rows", in: out)
         try write(
             snapshot(
                 rows(.fixture(
                     step: .sending, outcome: .failed("lumen5090 has no folder for this session."),
                     job: .end(record, withoutHome: false), asked: asked)),
-                size: CGSize(width: 640, height: 0), wait: 0.5),
+                size: CGSize(width: 696, height: 0), wait: 0.5),
             "end-rows-failed", in: out)
         let running = try machines()
         let none = snapshot(StatesBand(machines: running, row: try row(running)), size: CGSize(width: 696, height: 40), wait: 1)
