@@ -67,13 +67,44 @@ pub(crate) struct Moves {
     /// A sandbox: each move home's frozen package, by id; `None` while it is being made.
     frozen: Mutex<HashMap<String, Option<Arc<Vec<u8>>>>>,
     /// The sessions whose agent a move is stopping now ([`stop_agent`]).
-    stopping: Mutex<std::collections::HashSet<String>>,
+    stopping: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl Moves {
     /// A move is stopping the session `uid`'s agent now: the end its run files is the move's.
-    pub(crate) async fn stops(&self, uid: &str) -> bool {
-        self.stopping.lock().await.contains(uid)
+    pub(crate) fn stops(&self, uid: &str) -> bool {
+        self.stopping
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(uid)
+    }
+}
+
+/// A move stopping the session's agent, until the stop is over: it ends, fails, or the move is given up and the stop's
+/// task aborted with it.
+struct Stopping<'a> {
+    moves: &'a Moves,
+    uid: &'a str,
+}
+
+impl<'a> Stopping<'a> {
+    fn new(moves: &'a Moves, uid: &'a str) -> Stopping<'a> {
+        moves
+            .stopping
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(uid.to_string());
+        Stopping { moves, uid }
+    }
+}
+
+impl Drop for Stopping<'_> {
+    fn drop(&mut self) {
+        self.moves
+            .stopping
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(self.uid);
     }
 }
 
@@ -1371,17 +1402,12 @@ async fn until_quiet(daemon: &Arc<Daemon>, uid: &str) {
 /// End the session `uid`'s agent, when it runs: its end is filed as any process's end, marked the move's
 /// ([`protocol::event::MOVED`]), which its next message starts again, wherever it is then.
 async fn stop_agent(daemon: &Arc<Daemon>, uid: &str) -> Result<()> {
-    daemon.moves.stopping.lock().await.insert(uid.to_string());
-    let ended = async {
-        if !daemon.stop_through_link(uid).await {
-            return true;
-        }
-        let deadline = tokio::time::Instant::now() + STOP_WAIT;
-        crate::switch::ended_for_move(daemon, uid, deadline).await
+    let _stopping = Stopping::new(&daemon.moves, uid);
+    if !daemon.stop_through_link(uid).await {
+        return Ok(());
     }
-    .await;
-    daemon.moves.stopping.lock().await.remove(uid);
-    if ended {
+    let deadline = tokio::time::Instant::now() + STOP_WAIT;
+    if crate::switch::ended_for_move(daemon, uid, deadline).await {
         Ok(())
     } else {
         bail!("the session's agent did not end")

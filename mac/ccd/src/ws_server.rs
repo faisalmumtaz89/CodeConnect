@@ -10518,6 +10518,107 @@ mod tests {
         assert_eq!(after_end, (Lifecycle::Exited, false), "ended at home");
     }
 
+    /// **A move given up while it stops the agent marks none of the run's later ends.** The move out is cancelled while
+    /// the agent it told to stop has not ended yet; End then ends the run as any run, and it reads ended. Must-fail: the
+    /// move's mark outlives its aborted stop, so End's own end is filed as the move's and the session reads live.
+    #[tokio::test]
+    async fn a_move_cancelled_while_it_stops_the_agent_marks_no_later_end() {
+        use protocol::event::Lifecycle;
+        const HOST: protocol::proc_identity::ProcessIdentity =
+            protocol::proc_identity::ProcessIdentity {
+                pid: 4242,
+                birth: protocol::proc_identity::BirthIdentity {
+                    start_sec: 1,
+                    start_usec: 2,
+                },
+            };
+        let _env = crate::ProcessEnvRead::take();
+        let (home, sandbox, uid, root, mut device) = moving_pair("given-up").await;
+        home.store.set_lifecycle(&uid, Lifecycle::Live).unwrap();
+        home.store.record_host(&uid, &HOST, None).unwrap();
+        let (to_agent, mut agent) = tokio::sync::mpsc::unbounded_channel();
+        home.daemon
+            .host_link_attached(&uid, crate::state::HostLink::Claude(to_agent))
+            .await;
+        // Its process is slow to end: the move's stop goes unanswered, and End's ends it.
+        let (stopped, mut told) = tokio::sync::mpsc::unbounded_channel();
+        let (daemon, ending) = (Arc::clone(&home.daemon), uid.clone());
+        tokio::spawn(async move {
+            let mut stops = 0;
+            while let Some(message) = agent.recv().await {
+                if !matches!(message, protocol::host::ToHost::Stop { .. }) {
+                    continue;
+                }
+                stops += 1;
+                let _ = stopped.send(());
+                if stops == 2 {
+                    daemon
+                        .end_hosted_run(
+                            &ending,
+                            HOST,
+                            None,
+                            Lifecycle::Stopping,
+                            Lifecycle::Exited,
+                            crate::claude_host::stopped_end(),
+                        )
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+        device
+            .send(ask_frame(serde_json::json!({
+                "type": "claim_move", "move_id": "given-up", "direction": "out",
+                "session_id": uid, "place": "E2B"
+            })))
+            .await
+            .unwrap();
+        move_state_at(&mut device, "given-up", &["claimed"]).await;
+        device
+            .send(ask_frame(serde_json::json!({
+                "type": "run_move", "move_id": "given-up",
+                "address": format!("http://{}", sandbox.addr), "secret": sandbox.token.as_str()
+            })))
+            .await
+            .unwrap();
+        told.recv().await.expect("the move tells the agent to stop");
+        device
+            .send(ask_frame(
+                serde_json::json!({"type": "cancel_move", "move_id": "given-up"}),
+            ))
+            .await
+            .unwrap();
+        move_state_at(&mut device, "given-up", &["cancelled"]).await;
+        let ended = crate::claude_host::stop_run(&home.daemon, &uid).await;
+        told.recv().await.expect("End tells the agent to stop");
+        for _ in 0..200 {
+            if home.store.get_session(&uid).unwrap().unwrap().lifecycle == Lifecycle::Exited {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let ends: Vec<serde_json::Value> = home
+            .store
+            .events_after(&uid, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.kind == protocol::event::EventKind::SessionEnd)
+            .map(|event| event.payload)
+            .collect();
+        let listed = listed_lifecycle(&home.daemon, &uid).await;
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            matches!(ended, protocol::ws::StopRunResult::Stopping),
+            "{ended:?}"
+        );
+        assert_eq!(
+            ends.last().and_then(|end| end.get("moved")),
+            None,
+            "End's end: {ends:?}"
+        );
+        assert_eq!(listed, (Lifecycle::Exited, false), "ended");
+    }
+
     /// The model a daemon lists for the session `uid`, and the name it gives it.
     async fn listed_model(daemon: &Daemon, uid: &str) -> (Option<String>, Option<String>) {
         let session = daemon

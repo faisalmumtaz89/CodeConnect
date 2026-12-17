@@ -4059,7 +4059,7 @@ impl Daemon {
         if for_rewind {
             payload["rewinding"] = true.into();
         }
-        if self.moves.stops(session_uid).await {
+        if self.moves.stops(session_uid) {
             payload[protocol::event::MOVED] = true.into();
         }
         let end = PendingEvent::new(&session, EventKind::SessionEnd, payload, Source::Daemon)
