@@ -10402,6 +10402,112 @@ mod tests {
         Message::Text(frame.to_string())
     }
 
+    /// The model a daemon lists for the session `uid`, and the name it gives it.
+    async fn listed_model(daemon: &Daemon, uid: &str) -> (Option<String>, Option<String>) {
+        let session = daemon
+            .sessions()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|session| session.session_uid == uid)
+            .expect("the session is listed");
+        (session.model.map(|fact| fact.value), session.model_label)
+    }
+
+    /// **A session names its model wherever a move lands it.** Moved out, the sandbox names the model the session ran on
+    /// at home; brought home, home names the one it ran on in the sandbox, by the sandbox's own list of models. Must-fail:
+    /// 0.19.71's daemons keep the facts they held before the move (the sandbox's none, home's from before it left) and
+    /// home keeps its own list of models, so the apps print the raw id and a chip reading "Model".
+    #[tokio::test]
+    async fn a_moved_session_names_its_model_where_it_lands() {
+        use protocol::event::{EventKind, PendingEvent, SessionKey, Source};
+        let _env = crate::ProcessEnvRead::take();
+        let (home, sandbox, uid, root, mut device) = moving_pair("model").await;
+        let models = |name: &str, model: &str| {
+            serde_json::json!({"models": [
+                {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)",
+                 "description": "Use the default model (currently Opus 5.5) · $4/$20 per Mtok"},
+                {"value": name.to_lowercase(), "resolvedModel": model, "displayName": name,
+                 "description": format!("{name} 5.5 · Efficient for routine tasks")}
+            ]})
+        };
+        // A run on `model` that has ended, as a move finds it.
+        let ran = |model: &str| {
+            [
+                PendingEvent::new(
+                    &SessionKey::new(&uid, &uid),
+                    EventKind::SessionStart,
+                    serde_json::json!({"model": model, "permissionMode": "default"}),
+                    Source::Sdk,
+                ),
+                PendingEvent::new(
+                    &SessionKey::new(&uid, &uid),
+                    EventKind::TurnComplete,
+                    serde_json::json!({}),
+                    Source::Sdk,
+                ),
+                PendingEvent::new(
+                    &SessionKey::new(&uid, &uid),
+                    EventKind::SessionEnd,
+                    serde_json::json!({"exit_code": null, "reason": crate::claude_host::PROCESS_ENDED}),
+                    Source::Daemon,
+                ),
+            ]
+        };
+        home.store
+            .keep_hosted_models(&uid, &models("Sonnet", "claude-sonnet-5-5"))
+            .unwrap();
+        for event in ran("claude-sonnet-5-5") {
+            home.daemon.ingest(event).await.unwrap();
+        }
+        assert_eq!(
+            listed_model(&home.daemon, &uid).await,
+            (Some("claude-sonnet-5-5".into()), Some("Sonnet 5.5".into())),
+            "at home"
+        );
+        for direction in ["out", "home"] {
+            device
+                .send(ask_frame(serde_json::json!({
+                    "type": "claim_move", "move_id": direction, "direction": direction,
+                    "session_id": uid, "place": "E2B"
+                })))
+                .await
+                .unwrap();
+            move_state_at(&mut device, direction, &["claimed"]).await;
+            device
+                .send(ask_frame(serde_json::json!({
+                    "type": "run_move", "move_id": direction,
+                    "address": format!("http://{}", sandbox.addr), "secret": sandbox.token.as_str()
+                })))
+                .await
+                .unwrap();
+            if direction == "out" {
+                move_state_at(&mut device, direction, &["moved"]).await;
+                assert_eq!(
+                    listed_model(&sandbox.daemon, &uid).await,
+                    (Some("claude-sonnet-5-5".into()), Some("Sonnet 5.5".into())),
+                    "moved out"
+                );
+                // Its next run there, on a model of the sandbox's agent's own list.
+                sandbox
+                    .store
+                    .keep_hosted_models(&uid, &models("Haiku", "claude-haiku-5-5"))
+                    .unwrap();
+                for event in ran("claude-haiku-5-5") {
+                    sandbox.daemon.ingest(event).await.unwrap();
+                }
+            }
+        }
+        move_state_at(&mut device, "home", &["home"]).await;
+        let back = listed_model(&home.daemon, &uid).await;
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            back,
+            (Some("claude-haiku-5-5".into()), Some("Haiku 5.5".into())),
+            "brought home"
+        );
+    }
+
     #[tokio::test]
     async fn a_move_home_reports_the_sandbox_total_even_on_retry() {
         let _env = crate::ProcessEnvRead::take();

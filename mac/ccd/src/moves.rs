@@ -776,7 +776,8 @@ where
             Flip::Done(epoch) => {
                 crate::log_info!(
                     "{uid}: its move {move_id}: home's record names home, epoch {epoch}"
-                )
+                );
+                daemon.rebuild_session_facts(uid).await;
             }
             Flip::Refused(why) => {
                 let _ = link
@@ -1660,6 +1661,7 @@ async fn activate(daemon: &Arc<Daemon>, move_id: &str, epoch: u64) -> ServerMess
     match taken.await {
         Ok(()) => {
             daemon.moves.staging.lock().await.remove(move_id);
+            daemon.rebuild_session_facts(&uid).await;
             sandbox_stage(daemon, move_id).await
         }
         Err(err) => refused(

@@ -401,8 +401,9 @@ struct Inner {
     answer_locks: HashMap<ApprovalId, Arc<Mutex<()>>>,
     /// Per run: its model and permission mode as of the newest event that
     /// decided each, for the session list. Rebuilt from the log by
-    /// [`Daemon::recover`] and kept current by every ingest after it. One entry
-    /// per run that has ingested anything.
+    /// [`Daemon::recover`], by a rewind and by a move that brings the run's log
+    /// here, and kept current by every ingest after it. One entry per run that
+    /// has ingested anything.
     session_facts: HashMap<String, protocol::facts::SessionFacts>,
     /// Per run: its working tree's branch and line counts as git last read them,
     /// for the session list. Filled by [`Daemon::refresh_tree`] when a turn
@@ -4622,7 +4623,8 @@ impl Daemon {
     }
 
     /// Rebuild in-memory `session_facts` for `session_uid` from the cut-aware SQLite log so
-    /// rewound model/mode/effort changes never linger in the fleet cache.
+    /// rewound model/mode/effort changes never linger in the fleet cache, and a log a move
+    /// brought here names the model and mode the run last had.
     pub(crate) async fn rebuild_session_facts(&self, session_uid: &str) {
         match self.db.session_facts(session_uid.to_string()).await {
             Ok(facts) => {

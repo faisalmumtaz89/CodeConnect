@@ -51,11 +51,12 @@ const HOME_ONLY_HOST_COLUMNS: &[&str] = &[
     "limit_at",
 ];
 
-/// The columns of `run_hosts` the session brings home: how its agent starts again, what it said of its commands, and
-/// the host that last ran it, which a Codex start relaunches from. Home reads that host as gone: it ran under another
-/// machine's boot.
+/// The columns of `run_hosts` the session brings home: how its agent starts again, what it said of its models and its
+/// commands, and the host that last ran it, which a Codex start relaunches from. Home reads that host as gone: it ran
+/// under another machine's boot.
 const RETURNING_HOST_COLUMNS: &[&str] = &[
     "start",
+    "initialize",
     "commands",
     "commands_at",
     "screen_only",
