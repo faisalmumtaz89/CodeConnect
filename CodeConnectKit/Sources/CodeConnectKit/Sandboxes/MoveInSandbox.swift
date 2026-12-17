@@ -109,10 +109,11 @@ extension Machines {
         }
     }
 
-    /// The sessions whose sandbox this device holds a link to and that its daemon no longer writes: they came home.
+    /// The sessions whose sandbox this device holds a link to and that its daemon no longer writes nor sends home: they
+    /// came home.
     func sandboxesToDrop() -> [String] {
         sandboxes.compactMap { model in
-            guard let uid = model.sandboxSession, model.lists(uid), !model.writes(uid) else { return nil }
+            guard let uid = model.sandboxSession, model.lists(uid), !model.writes(uid), !model.sends(uid) else { return nil }
             return uid
         }
     }

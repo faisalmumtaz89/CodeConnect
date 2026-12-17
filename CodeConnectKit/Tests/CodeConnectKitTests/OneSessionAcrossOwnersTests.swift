@@ -834,4 +834,51 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
             "Move")
         XCTAssertFalse(row.summary.isRemovable, "no Remove")
     }
+
+    // MARK: - A move under way
+
+    /// **A session moving home stays the sandbox's until home writes it** (C9, C11): once the sandbox has frozen it to
+    /// send it, both daemons list it as a copy, and the sandbox, which sends it, is still its model: its row keeps the
+    /// sandbox's title and its pane its conversation, and the sandbox's link is kept. Home writing it again takes it over;
+    /// the sandbox's copy then lets the link go. A computer sending a session out is its model the same way. Must-fail:
+    /// 0.19.71 has no model for it until home writes it, so its open pane closes, its row reads home's copy, and the
+    /// sandbox's link is let go.
+    func testASessionMovingIsTheModelOfTheDaemonSendingIt() async throws {
+        let comingHome = #"{"at":"E2B","here":false,"moving":"home","move_id":"m-home","epoch":1}"#
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let sandbox = try sandbox(of: machines)
+        live(sandbox, minor: Wire.sandboxStartMinor)
+        let sent = written(sandbox)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 1, title: "Load-test the router"))
+        await until { sent.subscribed }
+        sandbox.connection.injectForTesting(message(1, "Load-test the router"))
+        await until { sandbox.shown(for: self.uid)?.drawnThrough == 1 }
+
+        home.connection.injectForTesting(listing(comingHome, lastSeq: 1))
+        sandbox.connection.injectForTesting(listing(comingHome, lastSeq: 1, title: "Load-test the router"))
+        machines.reconcileSandboxes()
+        XCTAssertTrue(machines.model(forSession: uid) === sandbox, "the sandbox sends it")
+        XCTAssertTrue(machines.screenModel(forSession: uid) === sandbox)
+        XCTAssertEqual(sandbox.shown(for: uid)?.drawnThrough, 1, "its conversation")
+        XCTAssertEqual(machines.sandboxes.count, 1, "its link kept")
+        XCTAssertEqual(rows(machines).map(\.title), ["Load-test the router"])
+
+        home.connection.injectForTesting(listing(back, lastSeq: 1))
+        XCTAssertTrue(machines.model(forSession: uid) === home, "home writes it")
+        sandbox.connection.injectForTesting(listing(left, lastSeq: 1))
+        machines.reconcileSandboxes()
+        XCTAssertTrue(machines.sandboxes.isEmpty)
+
+        home.connection.injectForTesting(listing(try sandboxStartPlace("flipped"), lastSeq: 1))
+        XCTAssertTrue(machines.model(forSession: uid) === home, "home sends it out")
+    }
+
+    /// The place of the session `moment` of `sandbox-start-wire.json`, as ccd emits it.
+    private func sandboxStartPlace(_ moment: String) throws -> String {
+        let place = try XCTUnwrap(sandboxStart(moment).place)
+        return String(decoding: try JSONEncoder().encode(place), as: UTF8.self)
+    }
 }

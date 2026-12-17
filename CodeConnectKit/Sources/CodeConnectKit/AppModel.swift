@@ -2547,6 +2547,14 @@ public final class AppModel {
     /// This model's daemon writes the run: it lists it, and not as a copy another place writes.
     func writes(_ key: String) -> Bool { (summary(for: key) ?? shownSummary(for: key)).map { !$0.isCopy } ?? false }
 
+    /// This model's daemon is sending the run away: it lists it as a copy on its way to the run's next place, a
+    /// computer's out to a sandbox, a sandbox's home. Until the other place writes it, the run is still this model's.
+    func sends(_ key: String) -> Bool { (summary(for: key) ?? shownSummary(for: key)).map(sends) ?? false }
+
+    private func sends(_ summary: SessionSummary) -> Bool {
+        summary.isCopy && summary.place?.moving == (sandboxSession == nil ? .out : .home)
+    }
+
     /// What is on screen for this run, or nil when the screen has no such run.
     public func shown(for key: String) -> SessionState.Shown? {
         shownSessions[key]?.shown
@@ -2798,8 +2806,9 @@ public final class AppModel {
         case .sessions(let list):
             let answersCatchUp = takeSessionsReply()
             // A run listed as a copy another place writes is this model's to list and never to hold: no state, no
-            // subscription, nothing a catch-up or the launch waits for.
-            let owned = list.filter { !$0.isCopy }
+            // subscription, nothing a catch-up or the launch waits for. One it is sending away it holds until the
+            // move is over.
+            let owned = list.filter { !$0.isCopy || sends($0) }
             if answersCatchUp {
                 // Its first list is progress; the fleet refresh's later ones
                 // restate what is owed and pay none of it.

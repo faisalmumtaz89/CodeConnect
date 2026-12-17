@@ -250,11 +250,13 @@ public final class Machines {
         }
     }
 
-    /// The model of the daemon that writes this session now: its computer's, or the sandbox's it runs in; a paused or
-    /// waking sandbox's link lists nothing, and is the model of its session all the same. Nil when none this app holds
-    /// does: a session its computer lists as a copy, in a sandbox this app holds no link to, is acted on nowhere.
+    /// The model of the daemon that writes this session now: its computer's, or the sandbox's it runs in; while it
+    /// moves and the place it goes to does not write it yet, the one sending it; a paused or waking sandbox's link lists
+    /// nothing, and is the model of its session all the same. Nil when none this app holds does: a session its computer
+    /// lists as a copy, in a sandbox this app holds no link to, is acted on nowhere.
     public func model(forSession key: String) -> AppModel? {
         (models + sandboxes).first { $0.writes(key) }
+            ?? (models + sandboxes).first { $0.sends(key) }
             ?? sandboxes.first { $0.sandboxSession == key && ($0.connection.sandboxPaused || $0.connection.sandboxWaking) }
     }
 
