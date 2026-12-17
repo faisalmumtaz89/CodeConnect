@@ -410,6 +410,8 @@ struct Inner {
     tree_facts: HashMap<String, crate::git::TreeFacts>,
     /// The runs an AI was asked to title while this daemon runs ([`Daemon::title_from_first_message`]).
     titling: HashSet<String>,
+    /// The runs whose title is being written now, with the writer ([`Daemon::title_written`]).
+    writing_titles: HashMap<String, tokio::task::JoinHandle<()>>,
     /// When pairing attempts failed, inside the current window.
     ///
     /// Oldest first, and never longer than `pairing_max_attempts`, so this is a
@@ -7677,12 +7679,23 @@ impl Daemon {
             titles: self.titles_tx.clone(),
             sandbox: self.sandbox.get().is_some(),
         };
-        tokio::spawn(crate::titler::title(
-            writers,
-            session_uid.to_string(),
-            row.agent,
-            text,
-        ));
+        let (inner, uid) = (Arc::clone(&self.inner), session_uid.to_string());
+        // Kept before the writer can end, so its end always finds it.
+        let mut kept = self.inner.lock().await;
+        let writing = tokio::spawn(async move {
+            crate::titler::title(writers, uid.clone(), row.agent, text).await;
+            inner.lock().await.writing_titles.remove(&uid);
+        });
+        kept.writing_titles.insert(session_uid.to_string(), writing);
+    }
+
+    /// Once the title being written for the run `session_uid`, if one is, has been written or given up: the writers'
+    /// own time limits bound the wait.
+    pub(crate) async fn title_written(&self, session_uid: &str) {
+        let writing = self.inner.lock().await.writing_titles.remove(session_uid);
+        if let Some(writing) = writing {
+            let _ = writing.await;
+        }
     }
 
     // --------------------------------------------------------- pairing

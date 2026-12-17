@@ -1719,6 +1719,8 @@ async fn freeze(daemon: &Arc<Daemon>, move_id: &str, interrupt: bool) -> ServerM
                 stop_agent(&daemon, &uid).await?;
             }
             until_quiet(&daemon, &uid).await;
+            // A title being written for it goes home with it.
+            daemon.title_written(&uid).await;
             stop_agent(&daemon, &uid).await?;
             daemon
                 .terminals

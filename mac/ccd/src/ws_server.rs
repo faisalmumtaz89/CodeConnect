@@ -10373,13 +10373,19 @@ mod tests {
         std::path::PathBuf,
         tokio_tungstenite::WebSocketStream<TcpStream>,
     ) {
-        moving_pair_with(tag, protocol::config::Config::default()).await
+        moving_pair_with(
+            tag,
+            protocol::config::Config::default(),
+            protocol::config::Config::default(),
+        )
+        .await
     }
 
-    /// [`moving_pair`] with home's daemon on `config`.
+    /// [`moving_pair`] with home's daemon on `config` and the sandbox's on `sandbox_config`.
     async fn moving_pair_with(
         tag: &str,
         mut config: protocol::config::Config,
+        sandbox_config: protocol::config::Config,
     ) -> (
         LiveServer,
         LiveServer,
@@ -10396,7 +10402,7 @@ mod tests {
             .agent_bins
             .insert("claude".into(), claude.to_string_lossy().into_owned());
         let (home, _device) = live_server(config).await;
-        let (sandbox, _) = live_server(protocol::config::Config::default()).await;
+        let (sandbox, _) = live_server(sandbox_config).await;
         let folder = moving_folder(&root);
         let uid = ended_claude_session(&home.store, &folder);
         assert!(sandbox
@@ -10591,7 +10597,8 @@ mod tests {
             git_bin: Some(git.display().to_string()),
             ..protocol::config::Config::default()
         };
-        let (home, sandbox, uid, root, mut device) = moving_pair_with("listed", config).await;
+        let (home, sandbox, uid, root, mut device) =
+            moving_pair_with("listed", config, protocol::config::Config::default()).await;
         out_and_home_after_a_home_commit(&mut device, &sandbox, &uid, &root.join("project")).await;
         let listed = home
             .daemon
@@ -10607,6 +10614,75 @@ mod tests {
             Some("feature-2"),
             "{listed:?}"
         );
+    }
+
+    /// **A title being written in a sandbox goes home with the session** (L20): the move home waits for the sandbox's
+    /// title writer as it waits for a turn, so a session moved home right after its first message comes home with the
+    /// title written for it. Must-fail: packed before the writer answers, it comes home titled by its first message.
+    #[tokio::test]
+    async fn a_title_being_written_in_a_sandbox_goes_home_with_the_session() {
+        let _env = crate::ProcessEnvRead::take();
+        let writer = tempfile::tempdir().unwrap();
+        let (claude, _) = crate::start_session::test_claude(writer.path());
+        std::fs::write(claude.with_extension("ask"), "Router load test\n").unwrap();
+        let slow = writer.path().join("slow-claude");
+        std::fs::write(
+            &slow,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = -p ] && sleep 4\nexec '{}' \"$@\"\n",
+                claude.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&slow, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let sandbox_config = protocol::config::Config {
+            claude_bin: Some(slow.display().to_string()),
+            ..protocol::config::Config::default()
+        };
+        let (home, sandbox, uid, root, mut device) =
+            moving_pair_with("title", protocol::config::Config::default(), sandbox_config).await;
+        sandbox
+            .daemon
+            .relaunch_from
+            .set((root.clone(), Ok(root.join("codeconnect"))))
+            .unwrap();
+        for (direction, reached) in [("out", "moved"), ("home", "home")] {
+            // Its own move ids: a move's transfer is kept under its id.
+            let move_id = format!("{uid}-{direction}");
+            if direction == "home" {
+                // Its first message, written down in the sandbox, starts its title writer there.
+                sandbox
+                    .daemon
+                    .ingest(protocol::event::PendingEvent::new(
+                        &protocol::event::SessionKey::new(&uid, &uid),
+                        protocol::event::EventKind::UserMessage,
+                        serde_json::json!({"text": "first"}),
+                        protocol::event::Source::Daemon,
+                    ))
+                    .await
+                    .unwrap();
+            }
+            device
+                .send(ask_frame(serde_json::json!({
+                    "type": "claim_move", "move_id": move_id, "direction": direction,
+                    "session_id": uid, "place": "E2B"
+                })))
+                .await
+                .unwrap();
+            move_state_at(&mut device, &move_id, &["claimed"]).await;
+            device
+                .send(ask_frame(serde_json::json!({
+                    "type": "run_move", "move_id": move_id,
+                    "address": format!("http://{}", sandbox.addr), "secret": sandbox.token.as_str()
+                })))
+                .await
+                .unwrap();
+            move_state_at(&mut device, &move_id, &[reached]).await;
+        }
+        let title = home.store.run_titles().unwrap().get(&uid).cloned();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(title.as_deref(), Some("Router load test"));
     }
 
     /// **Every connection that runs a move hears its end, and a move carried on after its flip finishes (review F4,
