@@ -1,6 +1,6 @@
 // Run against a Debug build of the Mac app: a session in a sandbox that is paused, at its provider's cap or has its agent's
-// sign-in refused (boards C10, C13, C14), in the list, over its reply box and as the End card (board C12), drawn offstage
-// to PNGs (2 pixels to the point) that are compared with the boards.
+// sign-in refused (boards C10, C13, C14), in the list, in its pane, over its reply box and as the End card (board C12),
+// drawn offstage to PNGs (2 pixels to the point) that are compared with the boards.
 import AppKit
 import CoreText
 import SwiftUI
@@ -29,6 +29,26 @@ struct StatesList: View {
         .rowMenuHost(menu)
         .confirmationHost()
         .background(Theme.sidebar)
+    }
+}
+
+/// The session's pane: its header, its conversation and its reply box.
+struct StatesPane: View {
+    let machines: Machines
+    let row: FleetRow
+    let menu = RowMenu()
+    var body: some View {
+        Group {
+            if let model = machines.screenModel(forSession: row.id) {
+                SessionPane(row: row, model: model, changesOpen: .constant(false))
+            }
+        }
+        .background(Theme.window)
+        .environment(machines)
+        .environment(Setup(installer: nil, pairing: machines.pairing))
+        .environment(menu)
+        .rowMenuHost(menu)
+        .confirmationHost()
     }
 }
 
@@ -145,6 +165,17 @@ struct SandboxStatesRender {
         let refused = snapshot(StatesList(machines: try machines(paused: true, signIn: signIn)), size: listSize, wait: 1)
         try write(refused, "list-sign-in", in: out)
 
+        // A paused sandbox is not offline: its row and its header read alike whether its link is down, as it is while
+        // the sandbox is paused, or up.
+        let pausedUp = try machines(paused: true, quietAt: quiet)
+        pausedUp.sandboxes.first?.connection.simulateConnectedForTesting()
+        let pausedLinked = snapshot(StatesList(machines: pausedUp), size: listSize, wait: 1)
+        let paneSize = CGSize(width: 760, height: 520)
+        let pausedPaneMachines = try machines(paused: true, quietAt: quiet)
+        let pausedPane = snapshot(StatesPane(machines: pausedPaneMachines, row: try row(pausedPaneMachines)), size: paneSize, wait: 1)
+        try write(pausedPane, "pane-paused", in: out)
+        let pausedPaneLinked = snapshot(StatesPane(machines: pausedUp, row: try row(pausedUp)), size: paneSize, wait: 1)
+
         // Over the reply box.
         let quietMachines = try machines(paused: true, quietAt: quiet)
         let quietBand = snapshot(StatesBand(machines: quietMachines, row: try row(quietMachines)), size: CGSize(width: 696, height: 0), wait: 1)
@@ -215,6 +246,10 @@ struct SandboxStatesRender {
         if !differs(capBand, awayBand, in: box) { failures.append("home away does not dim the way home") }
         if !differs(signBand, againBand, in: box) { failures.append("Sign In Again does not show the sign-in step") }
         if !differs(end, endLost, in: (x: 0, y: 0, width: 960, height: 800)) { failures.append("the lost work is not a row of the card") }
+        if differs(paused, pausedLinked, in: (x: 0, y: 0, width: 1040, height: 1200)) { failures.append("a paused row reads offline") }
+        if differs(pausedPane, pausedPaneLinked, in: (x: 0, y: 0, width: 1520, height: 140)) {
+            failures.append("a paused header reads offline")
+        }
         if !failures.isEmpty {
             for failure in failures { print(failure) }
             exit(EXIT_FAILURE)
