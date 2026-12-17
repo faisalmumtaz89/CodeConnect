@@ -4437,6 +4437,7 @@ impl Daemon {
                     (session.place.as_mut(), places.get(&session.session_uid))
                 {
                     session.lifecycle = Lifecycle::Starting;
+                    session.link = protocol::event::Link::Attached;
                     if let (true, Some(going_to)) = (listed.here, place.going_to.as_ref()) {
                         listed.at = going_to.clone();
                     }

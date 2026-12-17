@@ -7,7 +7,7 @@
     "cwd": "/work/app",
     "last_seq": 0,
     "lifecycle": "starting",
-    "link": "detached",
+    "link": "attached",
     "place": {
       "at": "E2B",
       "epoch": 0,
@@ -32,7 +32,7 @@
     "cwd": "/work/app",
     "last_seq": 0,
     "lifecycle": "starting",
-    "link": "detached",
+    "link": "attached",
     "place": {
       "at": "E2B",
       "epoch": 1,
