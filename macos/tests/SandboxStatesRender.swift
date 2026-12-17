@@ -177,13 +177,12 @@ struct SandboxStatesRender {
         let ending = snapshot(
             rows(.fixture(step: .sending, job: .end(record, withoutHome: false), asked: asked)), size: CGSize(width: 696, height: 0), wait: 0.5)
         try write(ending, "end-rows", in: out)
-        try write(
-            snapshot(
-                rows(.fixture(
-                    step: .sending, outcome: .failed("lumen5090 has no folder for this session."),
-                    job: .end(record, withoutHome: false), asked: asked)),
-                size: CGSize(width: 696, height: 0), wait: 0.5),
-            "end-rows-failed", in: out)
+        let endFailed = snapshot(
+            rows(.fixture(
+                step: .sending, outcome: .failed("lumen5090 has no folder for this session."),
+                job: .end(record, withoutHome: false), asked: asked)),
+            size: CGSize(width: 696, height: 0), wait: 0.5)
+        try write(endFailed, "end-rows-failed", in: out)
         let running = try machines()
         let none = snapshot(StatesBand(machines: running, row: try row(running)), size: CGSize(width: 696, height: 40), wait: 1)
 
@@ -215,6 +214,15 @@ struct SandboxStatesRender {
         if !differs(capBand, awayBand, in: box) { failures.append("home away does not dim the way home") }
         if !differs(signBand, againBand, in: box) { failures.append("Sign In Again does not show the sign-in step") }
         if !differs(end, endLost, in: (x: 0, y: 0, width: 960, height: 800)) { failures.append("the lost work is not a row of the card") }
+        // The pane's foot reads inside the column's 28 pt sides, where the timeline above it starts (C9, C10).
+        for (name, render) in [("the quiet pause", quietBand), ("the End's steps", ending), ("the failed End", endFailed)] {
+            let start = inkStart(render)
+            if start == render.pixelsWide {
+                failures.append("\(name) draws nothing")
+            } else if start / 2 < 28 {
+                failures.append("\(name) at \(start / 2) pt, inside the column's 28 pt side")
+            }
+        }
         if !failures.isEmpty {
             for failure in failures { print(failure) }
             exit(EXIT_FAILURE)
@@ -225,6 +233,19 @@ struct SandboxStatesRender {
     static func XCTUnwrapRow(_ row: FleetRow?) throws -> FleetRow {
         guard let row else { throw CocoaError(.fileReadUnknown) }
         return row
+    }
+
+    /// The first column of pixels from the left with anything drawn on the ground (the window colour, read in the
+    /// render's top padding): where its ink starts. A pixel nothing painted is not ink.
+    static func inkStart(_ bitmap: NSBitmapImageRep) -> Int {
+        let ground = bitmap.colorAt(x: 0, y: 20)
+        for x in 0..<bitmap.pixelsWide {
+            for y in 0..<bitmap.pixelsHigh {
+                guard let color = bitmap.colorAt(x: x, y: y), color.alphaComponent > 0, color != ground else { continue }
+                return x
+            }
+        }
+        return bitmap.pixelsWide
     }
 
     /// Whether the two renders differ anywhere in the box, in pixels.

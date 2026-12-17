@@ -49,6 +49,7 @@ struct SandboxStandingBand: View {
             Text(SandboxStateWords.pausedQuiet(at: at)).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
             Spacer(minLength: 0)
         }
+        .padding(.horizontal, Theme.size(28))
         .padding(.bottom, Theme.size(14))
         .onConversationColumn()
         .accessibilityIdentifier("session.standing.paused")
