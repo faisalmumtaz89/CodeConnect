@@ -3275,7 +3275,7 @@ async fn standing_cards(
 /// message when the start has one: each call's error, or a run ended meanwhile, stops it.
 /// The run's thread, and `thread/start`'s answer, which names the settings it runs with.
 async fn send_first(
-    daemon: &Daemon,
+    daemon: &Arc<Daemon>,
     client: &Client,
     send: &FirstSend,
 ) -> Result<(String, Value), String> {
@@ -3329,7 +3329,7 @@ async fn send_first(
         }
     }
     if !send.prompt.is_empty() {
-        client
+        let taken = client
             .call(
                 "turn/start",
                 json!({
@@ -3340,6 +3340,16 @@ async fn send_first(
             )
             .await
             .map_err(|err| format!("Codex did not take the first message: {err}"))?;
+        // The person's row keeps their words, as a later message's does: in a sandbox Codex was sent GT8's line after
+        // them, and its own record of the message is then not filed ([`unfiled`]).
+        let words = crate::moves::persons_words(daemon, &send.prompt);
+        if words != send.prompt {
+            let turn = taken["turn"]["id"].as_str().map(str::to_string);
+            let row =
+                crate::claude_host::person_row(&send.uid, &send.start_uuid, &words, None, None)
+                    .with_turn_id(turn);
+            file(daemon, &send.uid, vec![row]).await;
+        }
     }
     Ok((thread.to_string(), started))
 }
@@ -7778,6 +7788,69 @@ mod tests {
         let _ = again.await;
         drop(ws);
         end_run(&rig, &uid).await;
+    }
+
+    /// A Codex start in a sandbox: Codex is sent the person's words with GT8's line after them, as the start handler
+    /// makes them, and the person's row keeps their words alone; Codex's own record of the message, which holds the
+    /// line, is not filed.
+    #[tokio::test]
+    async fn a_sandbox_codex_starts_row_keeps_the_persons_words_and_codex_gets_the_line() {
+        let rig = rig();
+        let uid = protocol::uid::new().unwrap();
+        let sandbox = crate::sandbox::Sandbox {
+            session_uid: uid.clone(),
+            secret: "s3cret".into(),
+        };
+        assert!(rig.daemon.sandbox.set(sandbox).is_ok());
+        let begun = crate::store_move::Package {
+            registrations: Vec::new(),
+            session_uid: uid.clone(),
+            at: "E2B".into(),
+            session: None,
+            rows: Default::default(),
+            after_seq: 0,
+            events: Vec::new(),
+            files: Vec::new(),
+        };
+        rig.daemon.store.activate("m-begin", 1, &begun).unwrap();
+        let sent = format!("fix the tests\n\n{}", crate::moves::NO_GITHUB);
+        let (thread, turn) = ("thr-sandbox", "turn-1");
+        let codex = stand_in(&rig, "exec sleep 30");
+        let mut script = whole_start();
+        script.truncate(3);
+        script[2].1 = json!({"result": {"thread": {"id": thread}, "model": "gpt-test"}});
+        let started = Run {
+            prompt: &sent,
+            ..run(&rig, "req-sandbox", &codex)
+        };
+        let (result, (mut ws, first)) = tokio::join!(start(&rig.daemon, started), async {
+            let (_, mut ws) = play_app_server(&rig, script).await;
+            let first = asked(&mut ws, "turn/start").await;
+            answer(&mut ws, &first, json!({"turn": {"id": turn}})).await;
+            (ws, first)
+        });
+        assert_eq!(started_uid(&result), uid);
+        assert_eq!(
+            first["params"]["input"][0]["text"],
+            json!(sent),
+            "Codex is sent the line"
+        );
+        row_once(&rig, &uid, Lifecycle::Live).await;
+        link_attached(&rig.daemon, &uid).await;
+        let start_uuid = first["params"]["clientUserMessageId"].as_str().unwrap();
+        tell(&mut ws, &turn_started(thread, turn)).await;
+        let reply = json!({"type": "agentMessage", "id": "am-1", "text": "On it."});
+        for item in [message_item("um-1", start_uuid, &sent), reply] {
+            for frame in recorded(thread, turn, &item) {
+                tell(&mut ws, &frame).await;
+            }
+        }
+        filed_until(&rig.daemon, &uid, ":item:am-1").await;
+        assert_eq!(words(&rig.daemon, &uid, "fix the tests").await.len(), 1);
+        assert_eq!(
+            words(&rig.daemon, &uid, &sent).await,
+            Vec::<serde_json::Value>::new()
+        );
     }
 
     /// **X5-1 G1: a phone's message to an idle engine run starts a turn, and its words are

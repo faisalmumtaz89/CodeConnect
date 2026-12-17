@@ -1465,9 +1465,19 @@ pub(crate) fn sandbox_mode(agent: &AgentKind) -> &'static str {
 const SANDBOX_CLAUDE_MODE: &str = "bypassPermissions";
 
 /// The line a start in a sandbox carries in its brief (GT8): git there never asks for a sign-in, and pull requests are
-/// opened from home.
+/// opened from home. Its agent is sent it after the person's words; their row keeps their words ([`persons_words`]).
 pub(crate) const NO_GITHUB: &str =
     "No GitHub access here; CodeConnect\u{2019}s Create PR opens pull requests.";
+
+/// The person's own words in `prompt`, a start's first message as its agent was sent it: in a sandbox, without the
+/// [`NO_GITHUB`] line the start put after them (only the paths of the start's files follow that line).
+pub(crate) fn persons_words(daemon: &Daemon, prompt: &str) -> String {
+    let line = format!("\n\n{NO_GITHUB}");
+    match (daemon.sandbox.get(), prompt.rsplit_once(line.as_str())) {
+        (Some(_), Some((words, after))) => format!("{words}{after}"),
+        _ => prompt.to_string(),
+    }
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // A sandbox
