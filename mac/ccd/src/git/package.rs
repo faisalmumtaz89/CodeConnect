@@ -135,7 +135,8 @@ fn snapshot(dir: &Path, insensitive: bool) -> Result<Snapshot> {
         )
     };
     run(&["read-tree", &index])?;
-    run(&["add", "-A", "--", "."])?;
+    // The checkout's own worktrees are not part of it, as its changes reads leave them out.
+    run(&["add", "-A", "--", ".", super::CLAUDE_WORKTREES])?;
     let work = run(&["write-tree"])?;
     for tree in [&index, &work] {
         let mut seen = HashMap::new();
@@ -447,6 +448,7 @@ fn plan(b: &Baseline, m: &Manifest) -> Result<Plan> {
     };
     let mut updates = BTreeMap::new();
     let mut branch = s.branch.clone();
+    let mut path = b.home.clone();
     for (name, tip) in &m.refs {
         let Some(short) = name.strip_prefix("refs/heads/") else {
             continue;
@@ -462,12 +464,27 @@ fn plan(b: &Baseline, m: &Manifest) -> Result<Plan> {
             });
         let separate = diverged || (changed && (primary || short == b.snapshot.branch));
         if separate {
-            let free = crate::starts::available_branch(short.to_owned(), &taken);
+            let mut free = crate::starts::available_branch(short.to_owned(), &taken);
+            if primary {
+                // The work comes back in a new worktree where Start makes one, named for its branch as Start's are:
+                // a name whose folder is there already is taken too.
+                let main = super::parse_worktrees(&git(
+                    &b.common,
+                    &["worktree", "list", "--porcelain", "-z"],
+                )?)
+                .into_iter()
+                .next()
+                .context("Git listed no checkout of the home repository")?
+                .path;
+                while crate::start_session::worktree_folder(&main, &free).exists() {
+                    taken.push(free);
+                    free = crate::starts::available_branch(short.to_owned(), &taken);
+                }
+                path = crate::start_session::worktree_folder(&main, &free);
+                branch = free.clone();
+            }
             taken.push(free.clone());
             updates.insert(format!("refs/heads/{free}"), (ABSENT.into(), tip.clone()));
-            if primary {
-                branch = free;
-            }
         } else if old != Some(tip) {
             updates.insert(
                 name.clone(),
@@ -517,14 +534,6 @@ fn plan(b: &Baseline, m: &Manifest) -> Result<Plan> {
             }
         }
     }
-    let path = if conflict {
-        b.home
-            .parent()
-            .context("No worktree parent")?
-            .join(format!("cc-{}", crate::secret::device_id()?))
-    } else {
-        b.home.clone()
-    };
     Ok(Plan {
         landing: Landing {
             path,
@@ -578,6 +587,13 @@ fn apply(b: &Baseline, plan: &Plan, s: &Snapshot) -> Result<()> {
         )?;
     }
     if created || dir != &b.home {
+        // A worktree an earlier attempt made: in a folder that is not one, git would work in the checkout around it.
+        ensure!(
+            created
+                || dir.canonicalize()? == Path::new(&git(dir, &["rev-parse", "--show-toplevel"])?),
+            "{} is in the way of the worktree the work comes back in.",
+            dir.display()
+        );
         let result = git(dir, &["symbolic-ref", "HEAD", &name]).and_then(|_| checkout(dir, s));
         if created && result.is_err() {
             git(&b.common, &["worktree", "remove", "--force", path(dir)?])?;

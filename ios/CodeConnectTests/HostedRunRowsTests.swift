@@ -264,6 +264,22 @@ final class HostedRunRowsTests: XCTestCase {
             ["notice:Archived · worktree and branch removed"])
     }
 
+    /// A run whose work came home to a copy that changed meanwhile has home's note of the branch it came back on
+    /// (`came_back`, C11), with the payload ccd files, in the words of note C11.
+    func testWorkThatCameBackOnABranchOfItsOwnSaysSo() async throws {
+        let wire = try events("hosted-clear-wire")
+        var event = try XCTUnwrap(
+            try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(XCTUnwrap(wire.first { $0.seq == 4 })))
+                .objectValue)
+        event["payload"] = .object(["notification_type": .string("came_back"), "branch": .string("feature-2")])
+        event["source"] = .string("daemon")
+        let cameBack = try JSONDecoder().decode(Event.self, from: Data(JSONValue.object(event).canonicalJSONString.utf8))
+        let shown = await state(wire.filter { $0.seq < 4 } + [cameBack])
+        XCTAssertEqual(
+            shape(TimelineBuilder.drawn(shown.timeline).filter { $0.seq == 4 }),
+            ["notice:The work came back on feature-2 in a new worktree"])
+    }
+
     /// Any other command an app sends draws as a terminal run's invocation does, a command row, and starts its turn:
     /// sent after a finished turn, the run reads Running until the command's own end (the test above). It was the
     /// person's row.

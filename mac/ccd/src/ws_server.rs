@@ -10449,6 +10449,100 @@ mod tests {
         assert_eq!(retry["usage"], usage);
     }
 
+    /// **Work that comes home to a changed copy lands where Start makes a worktree, is listed as the repository's on
+    /// its branch, and its log says so (C11).** Home committed on the session's branch while it was away, so the work
+    /// comes back on `feature-2` in a new worktree: `<repository>/.claude/worktrees/feature-2`, listed at once under
+    /// the repository's name with that branch, and one notice names the branch. Must-fail: a worktree beside the
+    /// repository, listed by its folder's name with no branch, and a log that says nothing of it.
+    #[tokio::test]
+    async fn work_that_comes_home_to_a_changed_copy_lands_in_a_worktree_of_the_repository() {
+        let _env = crate::ProcessEnvRead::take();
+        let (home, sandbox, uid, root, mut device) = moving_pair("landing").await;
+        let folder = root.join("project");
+        for (direction, reached) in [("out", "moved"), ("home", "home")] {
+            // Its own move ids: a move's transfer is kept under its id.
+            let move_id = format!("{uid}-{direction}");
+            if direction == "home" {
+                let status = std::process::Command::new("git")
+                    .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                    .args(["commit", "-q", "-m", "at home"])
+                    .current_dir(&folder)
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+            }
+            device
+                .send(ask_frame(serde_json::json!({
+                    "type": "claim_move", "move_id": move_id, "direction": direction,
+                    "session_id": uid, "place": "E2B"
+                })))
+                .await
+                .unwrap();
+            move_state_at(&mut device, &move_id, &["claimed"]).await;
+            device
+                .send(ask_frame(serde_json::json!({
+                    "type": "run_move", "move_id": move_id,
+                    "address": format!("http://{}", sandbox.addr), "secret": sandbox.token.as_str()
+                })))
+                .await
+                .unwrap();
+            move_state_at(&mut device, &move_id, &[reached]).await;
+        }
+        let mut listed = None;
+        for _ in 0..100 {
+            let summary = home
+                .daemon
+                .sessions()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|summary| summary.session_uid == uid)
+                .expect("the session is listed");
+            let read = summary.git_branch.is_some();
+            listed = Some(summary);
+            if read {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let listed = listed.unwrap();
+        let notices: Vec<serde_json::Value> = home
+            .store
+            .events_after(&uid, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.payload["notification_type"] == "came_back")
+            .map(|event| event.payload)
+            .collect();
+        // Where Start makes one: the main checkout as git names it, its real path.
+        let worktree = folder
+            .canonicalize()
+            .unwrap()
+            .join(".claude/worktrees/feature-2");
+        let landed = worktree.join("a.txt").is_file();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            (
+                listed.cwd.as_str(),
+                listed.project_label.as_str(),
+                listed.git_branch.as_deref(),
+                listed.in_worktree,
+            ),
+            (
+                worktree.to_str().unwrap(),
+                "project",
+                Some("feature-2"),
+                true
+            ),
+            "{listed:?}"
+        );
+        assert!(landed, "the work is in the worktree");
+        assert_eq!(
+            notices,
+            vec![serde_json::json!({"notification_type": "came_back", "branch": "feature-2"})]
+        );
+    }
+
     /// **Every connection that runs a move hears its end, and a move carried on after its flip finishes (review F4,
     /// F3).** Home's record names the sandbox while the sandbox holds nothing (its daemon started again and lost what it
     /// staged); a device that runs the move again, on a second connection too, hears `moved`, and the sandbox writes

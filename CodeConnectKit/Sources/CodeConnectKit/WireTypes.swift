@@ -117,6 +117,9 @@ public enum EngineNotice {
     public static let report = "report"
     /// A started session's turn finished in its sandbox and it is coming home (minor 100): its uid and when.
     public static let comingHome = "coming_home"
+    /// This run's work came home on a branch of its own (`{branch}`): home's copy changed while it was in a sandbox, so
+    /// the work came back on that branch in a new worktree.
+    public static let cameBack = "came_back"
     /// This run sent a message (minor 74), filed once, before it goes anywhere.
     public static let mailSent = "mail_sent"
     /// A message this run sent now stands at a new state (minor 74), each change once.

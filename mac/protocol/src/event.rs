@@ -174,6 +174,9 @@ pub mod notice {
     /// A run this one started in a sandbox finished its turn and is coming home (`{from_uid, at}`, minor 100): its
     /// report follows once it has landed.
     pub const COMING_HOME: &str = "coming_home";
+    /// This run's work came home on a branch of its own (`{branch}`): home's copy changed while it was in a sandbox, so
+    /// the work came back on that branch in a new worktree, the run's folder from then on.
+    pub const CAME_BACK: &str = "came_back";
     /// A run this one started reported (`{from_uid, outcome, at, commits, branch, uncommitted, mailed, text}`, minor 73):
     /// how its turn or it ended, its commits on its branch, whether it left changes uncommitted, and `mailed`, false only
     /// for an End with no last message not yet sent, which mails nothing and wakes nothing (true when absent; the mail

@@ -11687,7 +11687,7 @@ mod tests {
         assert_eq!(tip(&bare, "feature"), after);
         server.abort();
         std::fs::remove_file(dir.with_extension("ssh"))?;
-        for path in [dir, bare, landed.path, gh.parent().unwrap().to_owned()] {
+        for path in [dir, bare, gh.parent().unwrap().to_owned()] {
             std::fs::remove_dir_all(path)?;
         }
         Ok(())

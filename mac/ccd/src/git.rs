@@ -5658,6 +5658,111 @@ mod transfer_tests {
         })
     }
 
+    /// **Work that comes back to a changed home lands in a new worktree where Start makes one, under a name that is
+    /// neither a branch nor a folder there** (C11): with `feature-2` a folder already, it comes back on `feature-3` in
+    /// `.claude/worktrees/feature-3` of the main checkout, and the main checkout and the folder in the way are left as
+    /// they were. Must-fail: a landing that takes that name runs git in the folder in the way, which is the main
+    /// checkout's, and moves the main checkout onto `feature-2`.
+    #[test]
+    fn transfer_to_a_changed_home_lands_in_a_new_worktree() -> anyhow::Result<()> {
+        review_case(&[], |home, away, b, back| {
+            git(home, &["commit", "--allow-empty", "-m", "home work"]);
+            let worktrees = home.canonicalize()?.join(".claude/worktrees");
+            fs::create_dir_all(worktrees.join("feature-2"))?;
+            pack_return(away, &b.tip, back)?;
+            let landed = land(b, back)?;
+            assert_eq!(
+                git(home, &["symbolic-ref", "HEAD"]),
+                b"refs/heads/feature\n"
+            );
+            assert_eq!(
+                (landed.branch.as_str(), landed.path.as_path()),
+                ("feature-3", worktrees.join("feature-3").as_path())
+            );
+            assert_eq!(
+                git(&landed.path, &["symbolic-ref", "HEAD"]),
+                b"refs/heads/feature-3\n"
+            );
+            assert_eq!(
+                fs::read(landed.path.join("both"))?,
+                fs::read(away.join("both"))?
+            );
+            assert_eq!(fs::read_dir(worktrees.join("feature-2"))?.count(), 0);
+            Ok(())
+        })
+    }
+
+    /// **The worktrees in a checkout's `.claude/worktrees` are not part of it** (C11), as its changes reads leave them
+    /// out: with one there, the checkout moves to a sandbox, whose copy matches it, and one made there while the work is
+    /// away does not count as a change at home, so the work comes back in place. Must-fail: a snapshot that takes them
+    /// in as nested repositories, which the sandbox's copy cannot match, refuses the move.
+    #[test]
+    fn transfer_leaves_out_the_checkouts_own_worktrees() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().join("home");
+        let away = tmp.path().join("away");
+        let out = tmp.path().join("out");
+        let back = tmp.path().join("back");
+        fixture(&home);
+        let worktree = |name: &str| {
+            let path = home.join(".claude/worktrees").join(name);
+            git(
+                &home,
+                &["worktree", "add", "-b", name, path.to_str().unwrap()],
+            );
+        };
+        worktree("before");
+        let baseline = send(&home, &away, &out)?;
+        install(&away, &out)?;
+        worktree("while-away");
+        fs::write(away.join("both"), "new")?;
+        pack_return(&away, &baseline.tip, &back)?;
+        let landed = land(&baseline, &back)?;
+        assert_eq!(
+            (landed.branch.as_str(), landed.path.as_path()),
+            ("feature", home.as_path())
+        );
+        assert_eq!(fs::read(home.join("both"))?, b"new");
+        for name in ["before", "while-away"] {
+            assert!(home
+                .join(".claude/worktrees")
+                .join(name)
+                .join("both")
+                .is_file());
+        }
+        Ok(())
+    }
+
+    /// **A landing carried on after a cut works only in a worktree of its own** (C11): a folder that is not one, left at
+    /// its worktree's path, is refused, and the main checkout is left as it was. Must-fail: git run in that folder works
+    /// in the main checkout around it, which moves onto `feature-2` and takes the sandbox's files.
+    #[test]
+    fn transfer_carried_on_refuses_a_folder_in_its_worktrees_place() -> anyhow::Result<()> {
+        review_case(&[], |home, away, b, back| {
+            git(home, &["commit", "--allow-empty", "-m", "home work"]);
+            pack_return(away, &b.tip, back)?;
+            let landed = land(b, back)?;
+            git(
+                home,
+                &[
+                    "worktree",
+                    "remove",
+                    "--force",
+                    landed.path.to_str().unwrap(),
+                ],
+            );
+            git(home, &["branch", "-D", "feature-2"]);
+            fs::create_dir_all(&landed.path)?;
+            let status = git(home, &["status", "--porcelain=v2", "-z", "--branch"]);
+            assert!(land(b, back).is_err());
+            assert_eq!(
+                git(home, &["status", "--porcelain=v2", "-z", "--branch"]),
+                status
+            );
+            Ok(())
+        })
+    }
+
     #[test]
     fn transfer_original_branch_commit_survives_switch() -> anyhow::Result<()> {
         review_case(&[], |home, away, b, back| {
