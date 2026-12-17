@@ -5784,6 +5784,64 @@ mod transfer_tests {
         Ok(())
     }
 
+    /// **Only a checkout nested in a checkout is left out of it** (C11): a note and an edit to a tracked file kept in
+    /// `.claude/worktrees` go to the sandbox and come back like any other work, while the worktree there stays out.
+    /// Must-fail: leaving out all of `.claude/worktrees` drops the note and the edit.
+    #[test]
+    fn transfer_carries_files_kept_beside_nested_worktrees() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().join("home");
+        let away = tmp.path().join("away");
+        let out = tmp.path().join("out");
+        let back = tmp.path().join("back");
+        fixture(&home);
+        let worktrees = home.join(".claude/worktrees");
+        fs::create_dir_all(&worktrees)?;
+        fs::write(worktrees.join("tracked.txt"), "kept")?;
+        git(&home, &["add", ".claude/worktrees/tracked.txt"]);
+        git(
+            &home,
+            &[
+                "commit",
+                "-m",
+                "tracked",
+                "--",
+                ".claude/worktrees/tracked.txt",
+            ],
+        );
+        fs::write(worktrees.join("tracked.txt"), "edited")?;
+        fs::write(worktrees.join("notes.txt"), "note")?;
+        git(
+            &home,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "side",
+                worktrees.join("side").to_str().unwrap(),
+            ],
+        );
+        let baseline = send(&home, &away, &out)?;
+        install(&away, &out)?;
+        let carried = away.join(".claude/worktrees");
+        let read = |file: &str| fs::read_to_string(carried.join(file)).unwrap_or_default();
+        assert_eq!(
+            (read("notes.txt"), read("tracked.txt")),
+            ("note".into(), "edited".into())
+        );
+        assert!(!carried.join("side").exists());
+        fs::write(carried.join("notes.txt"), "note, changed away")?;
+        pack_return(&away, &baseline.tip, &back)?;
+        let landed = land(&baseline, &back)?;
+        assert_eq!(landed.path, home);
+        assert_eq!(
+            fs::read(worktrees.join("notes.txt"))?,
+            b"note, changed away"
+        );
+        assert!(worktrees.join("side/both").is_file());
+        Ok(())
+    }
+
     /// **A landing carried on after a cut works only in a worktree of its own** (C11): a folder that is not one, left at
     /// its worktree's path, is refused, and the main checkout is left as it was. Must-fail: git run in that folder works
     /// in the main checkout around it, which moves onto `feature-2` and takes the sandbox's files.

@@ -109,6 +109,11 @@ fn snapshot(dir: &Path, insensitive: bool) -> Result<Snapshot> {
         &["diff", "--name-only", "--no-renames", "-z", "--cached"],
     )?;
     let new = git(dir, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    // A folder git lists whole holds a checkout of its own nested here (a worktree): it is no part of this one.
+    let (nested, new): (Vec<&str>, Vec<&str>) = new
+        .split_terminator('\0')
+        .partition(|path| path.ends_with('/'));
+    let new: String = new.iter().map(|path| format!("{path}\0")).collect();
     let scratch = tempfile::tempdir()?;
     // One attribute lookup even for a checkout with thousands of new paths.
     let paths = scratch.path().join("paths");
@@ -135,8 +140,13 @@ fn snapshot(dir: &Path, insensitive: bool) -> Result<Snapshot> {
         )
     };
     run(&["read-tree", &index])?;
-    // The checkout's own worktrees are not part of it, as its changes reads leave them out.
-    run(&["add", "-A", "--", ".", super::CLAUDE_WORKTREES])?;
+    let nested: Vec<String> = nested
+        .iter()
+        .map(|path| format!(":(exclude,literal,top){path}"))
+        .collect();
+    let mut add = vec!["add", "-A", "--", "."];
+    add.extend(nested.iter().map(String::as_str));
+    run(&add)?;
     let work = run(&["write-tree"])?;
     for tree in [&index, &work] {
         let mut seen = HashMap::new();
