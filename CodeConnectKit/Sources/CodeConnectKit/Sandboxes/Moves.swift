@@ -37,13 +37,17 @@ public enum SandboxMoveWords {
             cancel: "Cancel", confirm: "Move")
     }
 
-    /// The mode a session in a sandbox carries on in at home, as its menus name it, read from home's own listing of it
-    /// (`listed`), never the sandbox's: the mode home filed when it left, or new sessions' mode for one begun in a
-    /// sandbox, which home lists with none. Named only when that is the agent's plain mode; nil for any other, or with
-    /// no listing.
-    static func homeMode(_ listed: SessionSummary?) -> String? {
+    /// The mode a session in a sandbox carries on in at home, as `modes` name it (home's own, or the sandbox's: one
+    /// agent's modes are named alike everywhere), read from home's own listing of it (`listed`), never the sandbox's:
+    /// the mode home filed for it, or new sessions' mode for one home lists with none, as one begun in a sandbox. Nil
+    /// with no listing, for a mode no list names, and for a mode that asks nothing listed for a session that has been
+    /// home from a sandbox before (its epoch past 1), which may be the sandbox's own, brought home with its log.
+    static func homeMode(_ listed: SessionSummary?, modes: [MenuMode]) -> String? {
         guard let listed, let plain = StartAsk.plainMode(listed.agent) else { return nil }
-        return (listed.permissionMode?.value ?? plain.value) == plain.value ? plain.label : nil
+        guard let value = listed.permissionMode?.value else { return plain.label }
+        let mode = modes.first { $0.value == value }
+        if mode?.confirm == true, (listed.place?.epoch ?? 2) > 1 { return nil }
+        return mode?.label ?? (value == plain.value ? plain.label : nil)
     }
 
     /// "Files git ignores that were made there, like results/, are deleted with it", with the stashes left in the sandbox
