@@ -5842,32 +5842,72 @@ mod transfer_tests {
         Ok(())
     }
 
-    /// **A landing carried on after a cut works only in a worktree of its own** (C11): a folder that is not one, left at
-    /// its worktree's path, is refused, and the main checkout is left as it was. Must-fail: git run in that folder works
-    /// in the main checkout around it, which moves onto `feature-2` and takes the sandbox's files.
+    /// **A return carried on lands only in a worktree it made** (C11): its first attempt fails after choosing
+    /// `.claude/worktrees/feature-2`, someone's own worktree is made there with an edit, and the next attempt comes
+    /// back on `feature-3`, leaving that worktree's branch and edit as they were. Must-fail: the carried-on return
+    /// takes the other worktree over, moves it onto `feature-2` and replaces its files.
     #[test]
-    fn transfer_carried_on_refuses_a_folder_in_its_worktrees_place() -> anyhow::Result<()> {
+    fn transfer_carried_on_passes_by_a_worktree_it_did_not_make() -> anyhow::Result<()> {
         review_case(&[], |home, away, b, back| {
             git(home, &["commit", "--allow-empty", "-m", "home work"]);
             pack_return(away, &b.tip, back)?;
-            let landed = land(b, back)?;
+            let lock = home.join(".git/refs/heads/feature-2.lock");
+            fs::write(&lock, "")?;
+            assert!(land(b, back).is_err());
+            fs::remove_file(&lock)?;
+            let theirs = home.canonicalize()?.join(".claude/worktrees/feature-2");
             git(
                 home,
-                &[
-                    "worktree",
-                    "remove",
-                    "--force",
-                    landed.path.to_str().unwrap(),
-                ],
+                &["worktree", "add", "-b", "theirs", theirs.to_str().unwrap()],
+            );
+            fs::write(theirs.join("both"), "their edit")?;
+            let landed = land(b, back)?;
+            assert_eq!(
+                (
+                    git(&theirs, &["symbolic-ref", "HEAD"]),
+                    fs::read(theirs.join("both"))?
+                ),
+                (b"refs/heads/theirs\n".to_vec(), b"their edit".to_vec())
+            );
+            assert_eq!(
+                (landed.branch.as_str(), landed.path.as_path()),
+                (
+                    "feature-3",
+                    home.canonicalize()?
+                        .join(".claude/worktrees/feature-3")
+                        .as_path()
+                )
+            );
+            Ok(())
+        })
+    }
+
+    /// **A landing carried on after a cut works only in a worktree of its own** (C11): a folder that is not one, left at
+    /// its worktree's path, is passed by for `feature-3`, and the main checkout and that folder are left as they were.
+    /// Must-fail: git run in that folder works in the main checkout around it, which moves onto `feature-2` and takes
+    /// the sandbox's files.
+    #[test]
+    fn transfer_carried_on_passes_by_a_folder_in_its_worktrees_place() -> anyhow::Result<()> {
+        review_case(&[], |home, away, b, back| {
+            git(home, &["commit", "--allow-empty", "-m", "home work"]);
+            pack_return(away, &b.tip, back)?;
+            let first = land(b, back)?.path;
+            git(
+                home,
+                &["worktree", "remove", "--force", first.to_str().unwrap()],
             );
             git(home, &["branch", "-D", "feature-2"]);
-            fs::create_dir_all(&landed.path)?;
-            let status = git(home, &["status", "--porcelain=v2", "-z", "--branch"]);
-            assert!(land(b, back).is_err());
-            assert_eq!(
-                git(home, &["status", "--porcelain=v2", "-z", "--branch"]),
-                status
-            );
+            fs::create_dir_all(&first)?;
+            let status = || {
+                git(
+                    home,
+                    &["status", "--porcelain=v2", "-z", "--branch", "-uno"],
+                )
+            };
+            let before = status();
+            assert_eq!(land(b, back)?.branch, "feature-3");
+            assert_eq!(status(), before);
+            assert_eq!(fs::read_dir(&first)?.count(), 0);
             Ok(())
         })
     }
