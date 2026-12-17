@@ -658,12 +658,17 @@ impl Store {
                 insert_row(&tx, table, uid, row, &[])?;
             }
         }
-        // Only a collision during this landing can rename the local side of a PR.
+        // Only a collision during this landing can rename the local side of a PR, or the branch a started session's
+        // report names.
         if let Some(landing) = landing {
             if let Some(from) = &landing.renamed_from {
                 tx.execute(
                     "UPDATE pr_heads SET local_branch=?3
                      WHERE session_uid=?1 AND COALESCE(local_branch,branch)=?2",
+                    params![uid, from, landing.branch],
+                )?;
+                tx.execute(
+                    "UPDATE started_sessions SET branch=?3 WHERE session_uid=?1 AND branch=?2",
                     params![uid, from, landing.branch],
                 )?;
             }
@@ -1067,6 +1072,55 @@ mod tests {
             "fresh"
         );
     }
+    /// **A started session whose work comes home on another branch is recorded on that branch** (C11, starts): home's
+    /// copy changed, so `cc/settings-alpha` comes back as `cc/settings-alpha-2` (a real landing), and the record its
+    /// main session's report reads names it. Must-fail: the record keeps the branch it was started on, so the main
+    /// session is told to merge a branch without the work.
+    #[test]
+    fn a_started_session_coming_home_on_another_branch_is_recorded_on_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (folder, away) = (tmp.path().join("home"), tmp.path().join("away"));
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(dir)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        std::fs::create_dir_all(&folder).unwrap();
+        git(&folder, &["init", "-q", "-b", "cc/settings-alpha"]);
+        git(&folder, &["commit", "-q", "--allow-empty", "-m", "start"]);
+        let baseline = crate::git::package::send(&folder, &away, &tmp.path().join("out")).unwrap();
+        crate::git::package::install(&away, &tmp.path().join("out")).unwrap();
+        git(&away, &["commit", "-q", "--allow-empty", "-m", "away"]);
+        git(&folder, &["commit", "-q", "--allow-empty", "-m", "home"]);
+        let back = tmp.path().join("back");
+        crate::git::package::pack_return(&away, &baseline.tip, &back).unwrap();
+        let landing = crate::git::package::land(&baseline, &back).unwrap();
+        assert_eq!(landing.branch, "cc/settings-alpha-2");
+
+        let home = Store::open_temp("move-home");
+        let sandbox = Store::open_temp("move-sandbox");
+        let uid = ended_session(&home);
+        home.keep_started_session(&uid, "main", "cc/settings-alpha", "alpha")
+            .unwrap();
+        let pkg = out(&home, &uid, "m-out");
+        home.flip_out(&uid, "m-out").unwrap();
+        sandbox.activate("m-out", 1, &pkg).unwrap();
+        home.end_move(&uid, "m-out", "moved").unwrap();
+        home.claim_move(&uid, "m-home", MoveDirection::Home, "")
+            .unwrap();
+        sandbox.freeze_here(&uid, "m-home").unwrap();
+        let back = sandbox.package_home(&uid, "m-home").unwrap();
+        home.flip_home("m-home", &back, Some(&landing)).unwrap();
+        assert_eq!(
+            home.started_session(&uid).unwrap().unwrap().branch,
+            "cc/settings-alpha-2"
+        );
+    }
+
     /// **A session goes out and comes home with one running count and one writer (SR4, gate G3).** Out, the sandbox
     /// takes home's events with their numbers and goes on from home's last; home files nothing once its record names
     /// the sandbox. Back, home adds the sandbox's events with their numbers in the write that names home again, and
