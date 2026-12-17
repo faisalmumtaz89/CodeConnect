@@ -10940,6 +10940,77 @@ mod tests {
         );
     }
 
+    /// **From the move on, a sandbox lists the mode its agent runs in there (L16).** Until the run there reports a
+    /// mode, the session is listed in Bypass (Claude) or Full Access (Codex), as its agent starts there, not in the mode
+    /// home last filed, right after the move and after the sandbox's daemon reads its facts again; a mode the run
+    /// reports there then stands. Must-fail: a listing of the mode filed before the session came.
+    #[tokio::test]
+    async fn a_sandbox_lists_the_mode_its_agent_runs_in_from_the_move_on() {
+        use protocol::event::{EventKind, PendingEvent, SessionKey, Source};
+        let _env = crate::ProcessEnvRead::take();
+        for agent in ["claude", "codex"] {
+            let root = std::path::PathBuf::from(format!(
+                "/tmp/ccl-{agent}-{}",
+                &protocol::uid::new().unwrap()[20..]
+            ));
+            let (home, mut device) = mode_home(&root).await;
+            let folder = moving_folder(&root);
+            let (uid, there, reported) = if agent == "claude" {
+                let uid = ended_claude_session(&home.store, &folder);
+                claude_ran(&home.store, &uid, "default");
+                (uid, "bypassPermissions", "plan")
+            } else {
+                let uid = ended_codex_session(&home.store, &folder);
+                codex_ran(&home.store, &uid, "on-request", "workspaceWrite");
+                (uid, "full-access", "read-only")
+            };
+            let sandbox = sandbox_for(&uid).await;
+            move_by(&mut device, &sandbox, &uid, "m-out", true, false).await;
+            let listed = |sandbox: &LiveServer, uid: &str| {
+                let (daemon, uid) = (Arc::clone(&sandbox.daemon), uid.to_string());
+                async move {
+                    let sessions = daemon.sessions().await.unwrap();
+                    let session = sessions.iter().find(|s| s.session_uid == uid).unwrap();
+                    session
+                        .permission_mode
+                        .as_ref()
+                        .map(|fact| fact.value.clone())
+                }
+            };
+            assert_eq!(
+                listed(&sandbox, &uid).await.as_deref(),
+                Some(there),
+                "{agent}: right after the move"
+            );
+            sandbox.daemon.rebuild_session_facts(&uid).await;
+            assert_eq!(
+                listed(&sandbox, &uid).await.as_deref(),
+                Some(there),
+                "{agent}: its facts read again"
+            );
+            if agent == "claude" {
+                sandbox
+                    .store
+                    .append_event(&PendingEvent::new(
+                        &SessionKey::new(&uid, &uid),
+                        EventKind::Other(protocol::facts::TRANSCRIPT_PERMISSION_MODE.into()),
+                        serde_json::json!({"permissionMode": reported}),
+                        Source::Sdk,
+                    ))
+                    .unwrap();
+            } else {
+                codex_ran(&sandbox.store, &uid, "on-request", "readOnly");
+            }
+            sandbox.daemon.rebuild_session_facts(&uid).await;
+            assert_eq!(
+                listed(&sandbox, &uid).await.as_deref(),
+                Some(reported),
+                "{agent}: the mode its run reports there"
+            );
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
     /// **A session whose work cannot come home is taken back as it froze, and the sandbox's copy stays refused.**
     /// `lose_move` makes home's record name home again under a new epoch, and the listing says so; asked again, or of
     /// a session at home, it answers home. Must-fail: a record not changed leaves the session "in E2B now" for ever.

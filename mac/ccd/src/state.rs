@@ -4408,6 +4408,21 @@ impl Daemon {
                         move_id: place.move_id.clone(),
                         epoch: Some(place.epoch),
                     });
+            // A sandbox's agent runs in its mode from the move on: a mode filed before the session came here is home's.
+            if self.sandbox.get().is_some() {
+                if let Some(place) = places.get(&session.session_uid) {
+                    if session
+                        .permission_mode
+                        .as_ref()
+                        .is_none_or(|fact| fact.seq <= place.arrived_seq)
+                    {
+                        session.permission_mode = Some(protocol::event::Fact {
+                            value: crate::moves::sandbox_mode(&session.agent).to_string(),
+                            seq: place.arrived_seq,
+                        });
+                    }
+                }
+            }
             session.model_label = model_labels.remove(&session.session_uid);
             session.account = match accounts.get(&session.session_uid) {
                 Some(Some((id, Some(label)))) => Some(protocol::event::RunAccount {
