@@ -10633,11 +10633,11 @@ mod tests {
         }
     }
 
-    /// Home for the mode tests, in `root`: Claude and Codex both ready and signed in, and a message relaunching a Claude
-    /// run, whose host never starts (it names none that exists), so the start it records can be read; a device said
-    /// hello.
+    /// Home for the mode tests, in `root`: Claude and Codex both ready and signed in, and a Claude run's launches made
+    /// with `host` as its agent host, so the start a launch records can be read; a device said hello.
     async fn mode_home(
         root: &std::path::Path,
+        host: &std::path::Path,
     ) -> (LiveServer, tokio_tungstenite::WebSocketStream<TcpStream>) {
         let (claude, _) = crate::start_session::test_claude(&root.join("claude"));
         let codex = claude.with_file_name("codex");
@@ -10654,12 +10654,13 @@ mod tests {
                 .agent_bins
                 .insert(agent.into(), bin.to_string_lossy().into_owned());
         }
-        config.agent_host_bin = Some(root.join("no-host").to_string_lossy().into_owned());
+        config.claude_bin = Some(claude.to_string_lossy().into_owned());
+        config.agent_host_bin = Some(host.to_string_lossy().into_owned());
         let (home, _) = live_server(config).await;
         assert!(home
             .daemon
             .relaunch_from
-            .set((root.to_path_buf(), Ok(root.join("codeconnect"))))
+            .set((protocol::root_dir(), Ok(root.join("codeconnect"))))
             .is_ok());
         let (device, _) = home
             .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
@@ -10698,7 +10699,8 @@ mod tests {
         move_state_at(device, move_id, &["moved", "home"]).await;
     }
 
-    /// The device moves the session `uid` under `move_id`, out to `sandbox` or home from it ([`run_to_end`]).
+    /// The device moves the session `uid` under `move_id`, out to `sandbox` or home from it ([`run_to_end`]); the id
+    /// names the session too, as a device's move ids are its own, so no move of another test is carried on.
     async fn move_by(
         device: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
         sandbox: &LiveServer,
@@ -10707,6 +10709,7 @@ mod tests {
         out: bool,
         interrupt: bool,
     ) {
+        let move_id = &format!("{move_id}-{uid}");
         device
             .send(ask_frame(
                 serde_json::json!({"type": "claim_move", "move_id": move_id,
@@ -10801,18 +10804,20 @@ mod tests {
                 "/tmp/ccm-{case}-{}",
                 &protocol::uid::new().unwrap()[20..]
             ));
-            let (home, mut device) = mode_home(&root).await;
+            let (home, mut device) = mode_home(&root, &root.join("no-host")).await;
             let folder = moving_folder(&root);
             let uid = if case == "begun" {
+                let begin = format!("m-begin-{}", root.display());
+                let begin = begin.replace('/', "-");
                 device
-                    .send(ask_frame(serde_json::json!({"type": "claim_move", "move_id": "m-begin",
+                    .send(ask_frame(serde_json::json!({"type": "claim_move", "move_id": begin,
                         "direction": "out", "start": {"cwd": folder, "agent": "claude"}, "place": "E2B"})))
                     .await
                     .unwrap();
-                let claimed = move_state_at(&mut device, "m-begin", &["claimed"]).await;
+                let claimed = move_state_at(&mut device, &begin, &["claimed"]).await;
                 let uid = claimed["session_uid"].as_str().unwrap().to_string();
                 let sandbox = sandbox_for(&uid).await;
-                run_to_end(&mut device, &sandbox, "m-begin", false).await;
+                run_to_end(&mut device, &sandbox, &begin, false).await;
                 ended_claude_run(&sandbox.store, &folder, &uid);
                 claude_ran(&sandbox.store, &uid, "bypassPermissions");
                 move_by(&mut device, &sandbox, &uid, "m-home", false, false).await;
@@ -10884,7 +10889,7 @@ mod tests {
                 "/tmp/ccx-{case}-{}",
                 &protocol::uid::new().unwrap()[20..]
             ));
-            let (home, mut device) = mode_home(&root).await;
+            let (home, mut device) = mode_home(&root, &root.join("no-host")).await;
             let folder = moving_folder(&root);
             let uid = ended_codex_session(&home.store, &folder);
             if let Some(sandbox) = filed {
@@ -10940,6 +10945,95 @@ mod tests {
         );
     }
 
+    /// A host for a run's folder that starts and never answers: a launch reaches it and waits for it, the start the
+    /// launch records kept.
+    fn silent_host(root: &std::path::Path) -> std::path::PathBuf {
+        let host = root.join("silent-host");
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(
+            &host,
+            format!(
+                "#!/bin/sh\necho $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{},\"host_pid\":%s}}' \"$$\" > \
+                 \"$1/host.json\"\nexec sleep 30\n",
+                protocol::host::HOST_PROTOCOL_VERSION
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&host, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        host
+    }
+
+    /// **A rewind at home, back from a sandbox, starts in home's mode, never in the sandbox's (L15).** Back home, the
+    /// sandbox's Bypass the newest mode filed, a rewind to a prompt of the stay launches its claude in the mode home
+    /// filed before the session left, else Ask before edits. Must-fail: a rewind that takes the newest mode filed
+    /// launches in Bypass.
+    #[tokio::test]
+    async fn a_rewind_at_home_after_a_sandbox_starts_in_homes_mode() {
+        let _env = crate::ProcessEnvRead::take();
+        let cases = [
+            ("none filed", None, "default"),
+            ("filed", Some("acceptEdits"), "acceptEdits"),
+        ];
+        let mut launched = Vec::new();
+        for (case, filed, _) in cases {
+            let root = std::path::PathBuf::from(format!(
+                "/tmp/ccr-{}",
+                &protocol::uid::new().unwrap()[20..]
+            ));
+            let host = silent_host(&root);
+            let (home, mut device) = mode_home(&root, &host).await;
+            let folder = moving_folder(&root);
+            let uid = ended_claude_session(&home.store, &folder);
+            if let Some(mode) = filed {
+                claude_ran(&home.store, &uid, mode);
+            }
+            let sandbox = sandbox_for(&uid).await;
+            move_by(&mut device, &sandbox, &uid, "m-out", true, false).await;
+            claude_ran(&sandbox.store, &uid, "bypassPermissions");
+            move_by(&mut device, &sandbox, &uid, "m-home", false, false).await;
+            home.store.fixture_account("claude");
+            let rewound = crate::claude_host::relaunch_for_rewind(
+                &home.daemon,
+                &uid,
+                crate::claude_host::RewindLaunchSpec {
+                    start_uuid: "rewind:in-the-stay".into(),
+                    resume: Some("5f0c1e2a-0000-4000-8000-000000000001".into()),
+                    resume_session_at: Some("a-prompt-in-the-stay".into()),
+                    fork_session: true,
+                },
+                tokio::time::Instant::now() + Duration::from_secs(3),
+            )
+            .await;
+            assert!(
+                matches!(
+                    rewound,
+                    Err(crate::claude_host::RelaunchRewindError::Ambiguous { .. })
+                ),
+                "{case}: the launch reached the host: {rewound:?}"
+            );
+            let start = home.store.hosted_rewind_info(&uid).unwrap().unwrap().start;
+            match serde_json::from_str::<protocol::host::ToHost>(&start) {
+                Ok(protocol::host::ToHost::Start { uuid, options, .. }) => {
+                    assert_eq!(uuid, "rewind:in-the-stay", "{case}: the rewind's own start");
+                    launched.push((case, options.permission_mode));
+                }
+                other => panic!("not a start: {start}: {other:?}"),
+            }
+            let run = crate::claude_host::run_dir(&protocol::root_dir(), &uid);
+            if let Ok(pid) = std::fs::read_to_string(run.join("stub.pid")) {
+                // SAFETY: kill(2) on the pid the host this test started wrote.
+                unsafe { libc::kill(pid.trim().parse().unwrap(), libc::SIGKILL) };
+            }
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        let expected: Vec<_> = cases
+            .iter()
+            .map(|(case, _, mode)| (*case, Some(mode.to_string())))
+            .collect();
+        assert_eq!(launched, expected, "a rewind at home starts in home's mode");
+    }
+
     /// **From the move on, a sandbox lists the mode its agent runs in there (L16).** Until the run there reports a
     /// mode, the session is listed in Bypass (Claude) or Full Access (Codex), as its agent starts there, not in the mode
     /// home last filed, right after the move and after the sandbox's daemon reads its facts again; a mode the run
@@ -10953,7 +11047,7 @@ mod tests {
                 "/tmp/ccl-{agent}-{}",
                 &protocol::uid::new().unwrap()[20..]
             ));
-            let (home, mut device) = mode_home(&root).await;
+            let (home, mut device) = mode_home(&root, &root.join("no-host")).await;
             let folder = moving_folder(&root);
             let (uid, there, reported) = if agent == "claude" {
                 let uid = ended_claude_session(&home.store, &folder);
