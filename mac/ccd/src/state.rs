@@ -23852,6 +23852,109 @@ mod tests {
         let _ = std::fs::remove_dir_all(&main);
     }
 
+    const SANDBOX_START_WIRE: &str = include_str!("../../../fixtures/wire/sandbox-start-wire.json");
+    const REGENERATE_SANDBOX_START: &str =
+        "cargo test -p ccd --bin ccd -- --ignored regenerate_the_sandbox_start_fixture";
+
+    /// The session `uid` as this daemon lists it, with its uid, its folder `cwd` and its times written as fixed values.
+    #[cfg(unix)]
+    async fn listed_with_fixed_values(
+        daemon: &Arc<Daemon>,
+        uid: &str,
+        cwd: &str,
+    ) -> serde_json::Value {
+        let listed = daemon.sessions().await.unwrap();
+        let session = listed
+            .iter()
+            .find(|session| session.session_uid == uid)
+            .expect("home lists the session");
+        let text = serde_json::to_string(session)
+            .unwrap()
+            .replace(uid, "01K1B3XQ8ZC0DE5FGH7JKMS1A0")
+            .replace(cwd, "/work/app");
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for key in ["created_at", "updated_at"] {
+            value[key] = json!("2026-12-17T10:00:00Z");
+        }
+        value
+    }
+
+    /// What home lists for a session a device begins in an E2B sandbox, as an app reads it: once the start is claimed,
+    /// which holds while the sandbox is made, its agent signed in and the code sent; and once home's record names the
+    /// sandbox, before the move is over.
+    #[cfg(unix)]
+    async fn sandbox_start_wire() -> serde_json::Value {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = test_daemon();
+        let parent = std::env::temp_dir().join(format!(
+            "ccd-sandbox-start-{}-{}",
+            std::process::id(),
+            thread_tag()
+        ));
+        let folder = parent.join("app");
+        std::fs::create_dir_all(&folder).unwrap();
+        let cwd = folder.to_string_lossy().into_owned();
+        let start = protocol::ws::SandboxStart {
+            cwd: cwd.clone(),
+            agent: protocol::agent::AgentKind::Claude,
+        };
+        let claimed = crate::moves::claim(
+            &daemon,
+            "m-start",
+            protocol::ws::MoveDirection::Out,
+            None,
+            Some(&start),
+            "E2B",
+        )
+        .await;
+        let protocol::ws::ServerMessage::MoveState {
+            stage: protocol::ws::MoveStage::Claimed,
+            session_uid: Some(uid),
+            ..
+        } = claimed
+        else {
+            panic!("the start is claimed: {claimed:?}");
+        };
+        let claimed = listed_with_fixed_values(&daemon, &uid, &cwd).await;
+        // The move's own writes at home, in its order: frozen, then its record names the sandbox.
+        daemon.store.freeze_out(&uid, "m-start", None).unwrap();
+        assert_eq!(
+            daemon.store.flip_out(&uid, "m-start").unwrap(),
+            crate::store_move::Flip::Done(1)
+        );
+        let flipped = listed_with_fixed_values(&daemon, &uid, &cwd).await;
+        let _ = std::fs::remove_dir_all(&parent);
+        json!({"claimed": claimed, "flipped": flipped})
+    }
+
+    /// **The start-in-a-sandbox listing fixture is what this build emits**, for the apps' tests of the row it draws.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_sandbox_start_fixture_is_what_this_build_emits() {
+        let kept: serde_json::Value = serde_json::from_str(SANDBOX_START_WIRE).unwrap();
+        assert_eq!(
+            sandbox_start_wire().await,
+            kept,
+            "regenerate with `{REGENERATE_SANDBOX_START}`"
+        );
+    }
+
+    /// Rewrite `fixtures/wire/sandbox-start-wire.json` with what this build emits.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "generator, not a gate"]
+    async fn regenerate_the_sandbox_start_fixture() {
+        let wire = serde_json::to_string_pretty(&sandbox_start_wire().await).unwrap();
+        std::fs::write(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/wire/sandbox-start-wire.json"
+            ),
+            wire + "\n",
+        )
+        .unwrap();
+    }
+
     /// How a turn's end reads, as each agent files it.
     #[test]
     fn a_turns_ending_reads_as_each_agent_files_it() {

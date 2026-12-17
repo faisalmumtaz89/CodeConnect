@@ -687,4 +687,34 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         machines.cannotComeHome.insert(uid)
         XCTAssertNil(machines.endBlocked(row), "its work cannot come home: no home is needed")
     }
+
+    // MARK: - A session that begins in a sandbox
+
+    /// Home's listing of a session a device begins in an E2B sandbox, as ccd emits it (`fixtures/wire/sandbox-start-wire.json`,
+    /// which ccd's `the_sandbox_start_fixture_is_what_this_build_emits` re-derives): `claimed` while the sandbox is made, its
+    /// agent signed in and the code sent; `flipped` once home's record names the sandbox, before the move is over.
+    private func sandboxStart(_ moment: String) throws -> SessionSummary {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../fixtures/wire/sandbox-start-wire.json")
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        let listed = try XCTUnwrap(wire[moment], "no \(moment) in sandbox-start-wire.json")
+        return try JSONDecoder().decode(SessionSummary.self, from: JSONSerialization.data(withJSONObject: listed))
+    }
+
+    /// **A session starting in a sandbox reads as a start on a computer reads, in the sandbox, whenever home lists it**: a
+    /// start on a computer is listed `starting` and reads Running on that computer, so this one reads Running in E2B from the
+    /// claim on, never Ended and never on its home computer. Must-fail: 0.19.71's home lists it ended at home until the flip
+    /// and ended in E2B after it, which reads Ended on its home computer, then Ended in E2B.
+    func testASessionStartingInASandboxReadsRunningInIt() throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        for moment in ["claimed", "flipped"] {
+            let summary = try sandboxStart(moment)
+            home.connection.injectForTesting(.sessions([summary]))
+            let row = try XCTUnwrap(machines.fleet.first { $0.id == summary.sessionUID }, moment)
+            XCTAssertEqual(row.status, .running, moment)
+            XCTAssertEqual(row.summary.sandboxProvider, "E2B", moment)
+        }
+    }
 }
