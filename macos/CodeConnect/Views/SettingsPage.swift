@@ -484,7 +484,7 @@ private struct UpdatesRow: View {
                     }
                 }
             default:
-                SettingsRow(title: version, line: checkedLine(at: context.date)) {
+                SettingsRow(title: version, line: Updates.checkedLine(updates, at: context.date)) {
                     if let updates {
                         SettingsButton(title: "Check for Updates", id: "settings.updates") {
                             updates.checkNow()
@@ -494,15 +494,6 @@ private struct UpdatesRow: View {
                 }
             }
         }
-    }
-
-    /// "Up to date. Checked just now; …" once Sparkle has checked; before that, only that it checks.
-    private func checkedLine(at now: Date) -> String {
-        let daily = "CodeConnect also checks once a day on its own."
-        guard let checked = updates?.lastChecked else { return "CodeConnect checks once a day on its own." }
-        let ago = now.timeIntervalSince(checked) < 60
-            ? "just now" : RelativeDateTimeFormatter().localizedString(for: checked, relativeTo: now)
-        return "Up to date. Checked \(ago); \(daily)"
     }
 }
 
