@@ -25,7 +25,7 @@ struct StartForm: View {
     /// The window's start: what is chosen on each computer, the first message, and the start sent. The form keeps
     /// none of it, so it is the same start whenever and however the form is drawn again.
     @Bindable var draft: StartDraft
-    /// The chosen computer takes files: the panel takes drops for the box while it does.
+    /// The place chosen takes files: the panel takes drops for the box while it does.
     @Binding var takesFiles: Bool
     @Environment(\.filesDragged) private var filesDragged
     /// The computer button's panel is open.
@@ -66,6 +66,14 @@ struct StartForm: View {
 
     /// The sandbox chosen, while it is still offered: a provider removed meanwhile is not a destination.
     private var destination: SandboxProvider? { sandboxes.row(draft.sandbox)?.provider }
+
+    /// Why the place chosen takes no files with the first message, or nil when it takes them: a sandbox takes none yet,
+    /// nor a computer that doesn't take uploads. While it says why, the box draws no paperclip and takes no paste or
+    /// drop, and files already in its tray say it under them and hold Start back.
+    private func noFiles(_ context: StartContext) -> String? {
+        if destination != nil { return StartSandboxWords.noFiles }
+        return context.takesUploads ? nil : "\(context.machineName) can’t take files."
+    }
 
     /// The chosen computer, else the one used last.
     private var context: StartContext? {
@@ -163,7 +171,6 @@ struct StartForm: View {
         if let provider = destination {
             if let reason = sandboxes.row(provider)?.unavailable { return reason }
             if SandboxRecords.key(for: provider) == nil { return StartAskWords.keyMissing(provider) }
-            if !draft.files.isEmpty { return StartSandboxWords.noFiles }
         } else if let reason = accountProblem(pick.agent, on: computer) {
             return reason
         }
@@ -175,7 +182,7 @@ struct StartForm: View {
             return StartWords.writeTheFirstMessage
         }
         if let reason = draft.filesBlockedReason { return reason }
-        if !draft.files.isEmpty, !context.takesUploads { return "\(context.machineName) can’t take files." }
+        if !draft.files.isEmpty, let reason = noFiles(context) { return reason }
         if destination == nil, let name = newName?.trimmingCharacters(in: .whitespaces) {
             // The rule is drawn in the branch menu, where the name is typed; this says it in Start's tooltip.
             return StartPlace.newBranchProposal(name, for: pick.agent, in: context.git(folder.path) ?? nil).problem
@@ -230,7 +237,7 @@ struct StartForm: View {
             await computer?.loadAccounts()
         }
         // Only while composing: a sent start takes no more files.
-        .onChange(of: context?.takesUploads == true && phase == .composing, initial: true) { takesFiles = $1 }
+        .onChange(of: context.map { noFiles($0) == nil } == true && phase == .composing, initial: true) { takesFiles = $1 }
         // Another folder, or the same path on another computer, has its repository read, as the iPhone's folder step
         // does. Where in it the start goes is the draft's: only the person's own pick of a folder resets it.
         .task(id: [context?.id ?? "", folderPath ?? ""]) {
@@ -675,7 +682,9 @@ struct StartForm: View {
             // The files going with the first message stand above its words.
             VStack(alignment: .leading, spacing: Theme.size(12)) {
                 if !draft.files.isEmpty {
-                    FileTray(files: draft.files, reason: draft.filesBlockedReason, remove: draft.removeFile, retry: { _ in })
+                    FileTray(
+                        files: draft.files, reason: draft.filesBlockedReason ?? noFiles(context), remove: draft.removeFile,
+                        retry: { _ in })
                 }
                 TextField(
                     "", text: $draft.message,
@@ -699,7 +708,7 @@ struct StartForm: View {
                         alignment: .topLeading)
             }
         } leading: {
-            if context.takesUploads { AttachButton(id: "start.attach", take: draft.attach) }
+            if noFiles(context) == nil { AttachButton(id: "start.attach", take: draft.attach) }
             // Short of room, the words cut first where they say least for their length: the computer's name, then
             // the branch, then the folder; the model's last.
             computerChip(context).yields(0).zIndex(computerMenuOpen ? 1 : 0)
@@ -731,8 +740,8 @@ struct StartForm: View {
             }
             startButton
         }
-        .pastesFiles(context.takesUploads && messageFocused, draft.attach)
-        .environment(\.filesOver, filesDragged && context.takesUploads)
+        .pastesFiles(noFiles(context) == nil && messageFocused, draft.attach)
+        .environment(\.filesOver, filesDragged && noFiles(context) == nil)
         #if DEBUG
             .task { AppModel.seedFixtureFiles(draft) }
         #endif
