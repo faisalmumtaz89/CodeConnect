@@ -217,7 +217,20 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         card = .ready(version)
     }
 
+    /// Sparkle's check answered: when, for Settings' line, kept across launches.
+    private func noteChecked(_ updater: SPUUpdater) {
+        guard let checked = updater.lastUpdateCheckDate else { return }
+        lastChecked = checked
+        UserDefaults.standard.set(checked, forKey: Self.lastCheckedKey)
+    }
+
     // MARK: SPUUpdaterDelegate
+
+    /// A check found an update: it answered, though its cycle may never finish in this copy (a download to install on
+    /// quit holds the cycle open until the install, which ends the app).
+    nonisolated func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        MainActor.assumeIsolated { noteChecked(updater) }
+    }
 
     /// A background download is ready: Restart takes Sparkle's immediate install. Quitting installs it either way.
     nonisolated func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
@@ -238,10 +251,7 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
             let answered = (error as NSError?).map {
                 $0.domain == SUSparkleErrorDomain && $0.code == Int(SUError.noUpdateError.rawValue)
             } ?? true
-            if answered, let checked = updater.lastUpdateCheckDate {
-                lastChecked = checked
-                UserDefaults.standard.set(checked, forKey: Self.lastCheckedKey)
-            }
+            if answered { noteChecked(updater) }
             if let error { failed(error as NSError) }
             // A check that ended without an answer (an error unsaid) takes Checking away.
             if card == .checking { card = nil }
