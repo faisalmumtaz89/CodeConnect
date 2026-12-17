@@ -4408,16 +4408,18 @@ impl Daemon {
                         move_id: place.move_id.clone(),
                         epoch: Some(place.epoch),
                     });
-            // A sandbox's agent runs in its mode from the move on: a mode filed before the session came here is home's.
-            if self.sandbox.get().is_some() {
-                if let Some(place) = places.get(&session.session_uid) {
-                    if session
-                        .permission_mode
-                        .as_ref()
-                        .is_none_or(|fact| fact.seq <= place.arrived_seq)
-                    {
+            // A run starts in its place's mode from each move on: a mode filed before the session came where it is was
+            // another place's.
+            if let Some(place) = places.get(&session.session_uid) {
+                if session
+                    .permission_mode
+                    .as_ref()
+                    .is_none_or(|fact| fact.seq <= place.arrived_seq)
+                {
+                    let sandbox = self.sandbox.get().is_some();
+                    if let Some(value) = crate::moves::placed_mode(sandbox, place, &session.agent) {
                         session.permission_mode = Some(protocol::event::Fact {
-                            value: crate::moves::sandbox_mode(&session.agent).to_string(),
+                            value,
                             seq: place.arrived_seq,
                         });
                     }

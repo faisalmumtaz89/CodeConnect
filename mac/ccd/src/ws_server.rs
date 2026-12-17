@@ -11034,12 +11034,13 @@ mod tests {
         assert_eq!(launched, expected, "a rewind at home starts in home's mode");
     }
 
-    /// **From the move on, a sandbox lists the mode its agent runs in there (L16).** Until the run there reports a
-    /// mode, the session is listed in Bypass (Claude) or Full Access (Codex), as its agent starts there, not in the mode
-    /// home last filed, right after the move and after the sandbox's daemon reads its facts again; a mode the run
-    /// reports there then stands. Must-fail: a listing of the mode filed before the session came.
+    /// **A session lists the mode its next run starts in, from each move on (L16).** Until a run reports a mode where
+    /// the session now is, it is listed in that place's mode, not in the mode filed before it came, right after the
+    /// move and after the daemon reads its facts again: in a sandbox Bypass (Claude) or Full Access (Codex); back home,
+    /// the mode home filed for it before it left. A mode a run reports where the session is then stands. Must-fail: a
+    /// listing of the mode filed before the session came.
     #[tokio::test]
-    async fn a_sandbox_lists_the_mode_its_agent_runs_in_from_the_move_on() {
+    async fn a_session_lists_the_mode_its_next_run_starts_in_from_each_move_on() {
         use protocol::event::{EventKind, PendingEvent, SessionKey, Source};
         let _env = crate::ProcessEnvRead::take();
         for agent in ["claude", "codex"] {
@@ -11049,19 +11050,17 @@ mod tests {
             ));
             let (home, mut device) = mode_home(&root, &root.join("no-host")).await;
             let folder = moving_folder(&root);
-            let (uid, there, reported) = if agent == "claude" {
+            let (uid, at_home, there, reported, reported_home) = if agent == "claude" {
                 let uid = ended_claude_session(&home.store, &folder);
                 claude_ran(&home.store, &uid, "default");
-                (uid, "bypassPermissions", "plan")
+                (uid, "default", "bypassPermissions", "plan", "acceptEdits")
             } else {
                 let uid = ended_codex_session(&home.store, &folder);
                 codex_ran(&home.store, &uid, "on-request", "workspaceWrite");
-                (uid, "full-access", "read-only")
+                (uid, "auto", "full-access", "read-only", "read-only")
             };
-            let sandbox = sandbox_for(&uid).await;
-            move_by(&mut device, &sandbox, &uid, "m-out", true, false).await;
-            let listed = |sandbox: &LiveServer, uid: &str| {
-                let (daemon, uid) = (Arc::clone(&sandbox.daemon), uid.to_string());
+            let listed = |daemon: &Arc<Daemon>, uid: &str| {
+                let (daemon, uid) = (Arc::clone(daemon), uid.to_string());
                 async move {
                     let sessions = daemon.sessions().await.unwrap();
                     let session = sessions.iter().find(|s| s.session_uid == uid).unwrap();
@@ -11071,36 +11070,65 @@ mod tests {
                         .map(|fact| fact.value.clone())
                 }
             };
-            assert_eq!(
-                listed(&sandbox, &uid).await.as_deref(),
-                Some(there),
-                "{agent}: right after the move"
-            );
+            let reports = |store: &crate::store::Store, mode: &str| {
+                if agent == "claude" {
+                    store
+                        .append_event(&PendingEvent::new(
+                            &SessionKey::new(&uid, &uid),
+                            EventKind::Other(protocol::facts::TRANSCRIPT_PERMISSION_MODE.into()),
+                            serde_json::json!({"permissionMode": mode}),
+                            Source::Sdk,
+                        ))
+                        .unwrap();
+                } else {
+                    let (approval, sandbox) = match mode {
+                        "full-access" => ("never", "dangerFullAccess"),
+                        _ => ("on-request", "readOnly"),
+                    };
+                    codex_ran(store, &uid, approval, sandbox);
+                }
+            };
+            let sandbox = sandbox_for(&uid).await;
+            move_by(&mut device, &sandbox, &uid, "m-out", true, false).await;
+            let mut steps = vec![(
+                "in the sandbox, right after the move",
+                listed(&sandbox.daemon, &uid).await,
+            )];
             sandbox.daemon.rebuild_session_facts(&uid).await;
-            assert_eq!(
-                listed(&sandbox, &uid).await.as_deref(),
-                Some(there),
-                "{agent}: its facts read again"
-            );
-            if agent == "claude" {
-                sandbox
-                    .store
-                    .append_event(&PendingEvent::new(
-                        &SessionKey::new(&uid, &uid),
-                        EventKind::Other(protocol::facts::TRANSCRIPT_PERMISSION_MODE.into()),
-                        serde_json::json!({"permissionMode": reported}),
-                        Source::Sdk,
-                    ))
-                    .unwrap();
-            } else {
-                codex_ran(&sandbox.store, &uid, "on-request", "readOnly");
-            }
+            steps.push((
+                "in the sandbox, its facts read again",
+                listed(&sandbox.daemon, &uid).await,
+            ));
+            reports(&sandbox.store, reported);
             sandbox.daemon.rebuild_session_facts(&uid).await;
-            assert_eq!(
-                listed(&sandbox, &uid).await.as_deref(),
-                Some(reported),
-                "{agent}: the mode its run reports there"
-            );
+            steps.push((
+                "the mode its run reports in the sandbox",
+                listed(&sandbox.daemon, &uid).await,
+            ));
+            reports(&sandbox.store, there);
+            move_by(&mut device, &sandbox, &uid, "m-home", false, false).await;
+            steps.push((
+                "at home, right after the return",
+                listed(&home.daemon, &uid).await,
+            ));
+            home.daemon.rebuild_session_facts(&uid).await;
+            steps.push((
+                "at home, its facts read again",
+                listed(&home.daemon, &uid).await,
+            ));
+            reports(&home.store, reported_home);
+            home.daemon.rebuild_session_facts(&uid).await;
+            steps.push((
+                "the mode its run reports at home",
+                listed(&home.daemon, &uid).await,
+            ));
+            let expected = [there, there, reported, at_home, at_home, reported_home];
+            let expected: Vec<_> = steps
+                .iter()
+                .zip(expected)
+                .map(|((step, _), mode)| (*step, Some(mode.to_string())))
+                .collect();
+            assert_eq!(steps, expected, "{agent}: the listed mode");
             let _ = std::fs::remove_dir_all(&root);
         }
     }

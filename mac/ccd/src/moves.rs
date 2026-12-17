@@ -1424,16 +1424,37 @@ pub(crate) fn claude_mode(
         return Some(SANDBOX_CLAUDE_MODE.to_string());
     }
     let place = daemon.store.place(uid).ok().flatten()?;
-    if !place.here || place.epoch == 0 || newest.is_some_and(|fact| fact.seq > place.arrived_seq) {
+    if newest.is_some_and(|fact| fact.seq > place.arrived_seq) {
         return None;
     }
-    let home = kept_at_home(&place);
-    Some(
-        home["mode"]
-            .as_str()
-            .unwrap_or(HOME_CLAUDE_MODE)
-            .to_string(),
-    )
+    placed_mode(false, &place, &AgentKind::Claude)
+}
+
+/// The mode the next run of a session at `place` starts in, as its agent's menu names it, while no mode was filed
+/// since the session came there (`sandbox`: this daemon is a sandbox): in a sandbox, the one that asks nothing; at
+/// home, back from one, home's ([`claude_mode`], [`codex_mode`]). `None` when its place decides nothing.
+pub(crate) fn placed_mode(sandbox: bool, place: &Place, agent: &AgentKind) -> Option<String> {
+    if sandbox {
+        return Some(sandbox_mode(agent).to_string());
+    }
+    if !place.here || place.epoch == 0 {
+        return None;
+    }
+    let home = kept_at_home(place);
+    match agent {
+        AgentKind::Codex => protocol::facts::codex_mode(
+            home["approval_policy"].as_str().unwrap_or("on-request"),
+            home["sandbox"].as_str().unwrap_or("workspaceWrite"),
+            "default",
+        )
+        .map(str::to_string),
+        _ => Some(
+            home["mode"]
+                .as_str()
+                .unwrap_or(HOME_CLAUDE_MODE)
+                .to_string(),
+        ),
+    }
 }
 
 /// What a Codex run of the session `uid` resumes with, where its place decides it ([`claude_mode`]'s rule): its
