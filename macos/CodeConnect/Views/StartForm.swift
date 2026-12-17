@@ -728,7 +728,7 @@ struct StartForm: View {
             }
         } trailing: {
             ModelButton(
-                context: context, pick: pick, effort: effort, open: $menuOpen,
+                context: context, pick: pick, inSandbox: destination != nil, effort: effort, open: $menuOpen,
                 choose: { choice(\.model).wrappedValue = $0 }, chooseEffort: { choice(\.effort).wrappedValue = $0 })
                 .yields(3).zIndex(menuOpen ? 1 : 0)
             if !modes.isEmpty, destination == nil {

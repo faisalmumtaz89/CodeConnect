@@ -8,6 +8,8 @@ import SwiftUI
 struct ModelButton: View {
     let context: StartContext
     let pick: StartModelChoice?
+    /// The start goes to a sandbox, whose agent picks its own default: Default names no model of this computer's.
+    let inSandbox: Bool
     /// The effort chosen for the model held; nil starts at the agent's own default.
     let effort: String?
     @Binding var open: Bool
@@ -66,6 +68,7 @@ struct ModelButton: View {
     private var menu: some View {
         ModelPickerCard(
             choices: context.modelChoices, chosen: { $0 == pick },
+            detail: { inSandbox && $0.isDefault ? nil : $0.detail },
             id: { "start.model.\($0.agent.rawValue).\($0.isDefault ? "default" : $0.model ?? "default")" },
             width: placed.width,
             // Its top 8 pt inside the pane (before the button is measured, its tallest), the effort footer's height under
