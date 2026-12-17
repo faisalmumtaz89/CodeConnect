@@ -66,6 +66,15 @@ pub(crate) struct Moves {
     staging: Mutex<HashMap<String, Staging>>,
     /// A sandbox: each move home's frozen package, by id; `None` while it is being made.
     frozen: Mutex<HashMap<String, Option<Arc<Vec<u8>>>>>,
+    /// The sessions whose agent a move is stopping now ([`stop_agent`]).
+    stopping: Mutex<std::collections::HashSet<String>>,
+}
+
+impl Moves {
+    /// A move is stopping the session `uid`'s agent now: the end its run files is the move's.
+    pub(crate) async fn stops(&self, uid: &str) -> bool {
+        self.stopping.lock().await.contains(uid)
+    }
 }
 
 /// A package arriving in parts.
@@ -320,8 +329,8 @@ async fn stays_home(daemon: &Arc<Daemon>, uid: &str) -> Option<String> {
     None
 }
 
-/// Record the session `start` names, which begins in a sandbox under `move_id`: its row, ended and never run, and the
-/// move's claim, before anything is sent. Again for the same move, the session it recorded.
+/// Record the session `start` names, which begins in a sandbox under `move_id`: its row, ended and never run, titled by
+/// its first message, and the move's claim, before anything is sent. Again for the same move, the session it recorded.
 async fn begin(
     daemon: &Arc<Daemon>,
     move_id: &str,
@@ -357,9 +366,15 @@ async fn begin(
     // Home takes it in its agent's own default mode: the mode a new session starts in.
     let kept = row.clone();
     let (move_id, place) = (move_id.to_string(), place.to_string());
+    let title = start
+        .prompt
+        .as_deref()
+        .and_then(|text| crate::store::title_of(&serde_json::json!({ "text": text })));
     daemon
         .db
-        .run(move |store| store.begin_in_sandbox(&kept, &move_id, &place, Some("{}")))
+        .run(move |store| {
+            store.begin_in_sandbox(&kept, &move_id, &place, Some("{}"), title.as_deref())
+        })
         .await
         .map_err(|err| format!("The session could not be recorded: {err:#}"))?;
     Ok(row)
@@ -1353,14 +1368,20 @@ async fn until_quiet(daemon: &Arc<Daemon>, uid: &str) {
     }
 }
 
-/// End the session `uid`'s agent, when it runs: its end is filed as any process's end, which its next message starts
-/// again, wherever it is then.
+/// End the session `uid`'s agent, when it runs: its end is filed as any process's end, marked the move's
+/// ([`protocol::event::MOVED`]), which its next message starts again, wherever it is then.
 async fn stop_agent(daemon: &Arc<Daemon>, uid: &str) -> Result<()> {
-    if !daemon.stop_through_link(uid).await {
-        return Ok(());
+    daemon.moves.stopping.lock().await.insert(uid.to_string());
+    let ended = async {
+        if !daemon.stop_through_link(uid).await {
+            return true;
+        }
+        let deadline = tokio::time::Instant::now() + STOP_WAIT;
+        crate::switch::ended_for_move(daemon, uid, deadline).await
     }
-    let deadline = tokio::time::Instant::now() + STOP_WAIT;
-    if crate::switch::ended_for_move(daemon, uid, deadline).await {
+    .await;
+    daemon.moves.stopping.lock().await.remove(uid);
+    if ended {
         Ok(())
     } else {
         bail!("the session's agent did not end")

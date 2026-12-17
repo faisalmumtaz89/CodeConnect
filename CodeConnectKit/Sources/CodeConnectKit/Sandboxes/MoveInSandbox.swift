@@ -96,11 +96,13 @@ extension Machines {
 
     // MARK: Sessions already in a sandbox
 
-    /// The records of the sandboxes this device is to hold a link to: those of the sessions a computer lists as in a sandbox,
-    /// that this device has a record for and holds no link to, and whose move is not under way (its flow links it).
+    /// The records of the sandboxes this device is to hold a link to: those of the sessions a computer lists as a copy a
+    /// sandbox writes, that this device has a record for and holds no link to, and whose move is not under way (its flow
+    /// links it). A session still beginning in a sandbox is written by its computer, and its sandbox's daemon is started
+    /// by the device that begins it.
     func sandboxesToLink(record: (String) -> SandboxRecord? = { (try? SandboxRecords.load($0)) ?? nil }) -> [SandboxRecord] {
         models.flatMap(\.fleet).compactMap { row in
-            guard row.summary.sandboxProvider != nil, !sandboxes.contains(where: { $0.sandboxSession == row.id }),
+            guard row.summary.sandboxProvider != nil, row.summary.isCopy, !sandboxes.contains(where: { $0.sandboxSession == row.id }),
                 !linking.contains(row.id), flows[row.id]?.outcome != .running
             else { return nil }
             return record(row.id)

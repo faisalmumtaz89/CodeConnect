@@ -1992,9 +1992,16 @@ pub(crate) async fn stop_run(daemon: &Arc<Daemon>, uid: &str) -> StopRunResult {
     match lifecycle {
         Lifecycle::Live => {}
         Lifecycle::Stopping => return StopRunResult::Stopping,
-        // A run a switch ended reads live until its next message: End run ends it as it ends any run, filed.
+        // A run a switch or a move ended reads live until its next message: End run ends it as it ends any run, filed.
         Lifecycle::Exited | Lifecycle::Failed => {
-            if crate::switch::switched(daemon, uid).await {
+            let u = uid.to_string();
+            if crate::switch::switched(daemon, uid).await
+                || daemon
+                    .db
+                    .run(move |store| store.ended_by_move(&u))
+                    .await
+                    .unwrap_or(false)
+            {
                 crate::switch::ended(daemon, uid).await;
             }
             return StopRunResult::AlreadyEnded;

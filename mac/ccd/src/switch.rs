@@ -227,8 +227,9 @@ pub(crate) async fn switched(daemon: &Daemon, uid: &str) -> bool {
     )
 }
 
-/// End run on the run `uid`, ended by its switch and not started again: its move is off, and the end End run files
-/// on any run is filed, so it reads ended and takes no message, as any run End run ended.
+/// End run on the run `uid`, ended by its switch or by a move to another place and not started again: its move is
+/// off, and the end End run files on any run is filed, so it reads ended and takes no message, as any run End run
+/// ended.
 pub(crate) async fn ended(daemon: &Arc<Daemon>, uid: &str) {
     set(daemon, uid, None).await;
     daemon

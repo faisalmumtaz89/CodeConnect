@@ -4059,6 +4059,9 @@ impl Daemon {
         if for_rewind {
             payload["rewinding"] = true.into();
         }
+        if self.moves.stops(session_uid).await {
+            payload[protocol::event::MOVED] = true.into();
+        }
         let end = PendingEvent::new(&session, EventKind::SessionEnd, payload, Source::Daemon)
             .with_source_event_id(format!("exit:{session_uid}:{}", host.pid));
         let cut = self.cut_turn(&session, &host).await?;
@@ -4324,6 +4327,17 @@ impl Daemon {
                 relaunchable.insert(row.session_uid.clone());
             }
         }
+        // A run a move stopped, and not started since: it carries on where the move took it.
+        let mut moved: HashSet<String> = HashSet::new();
+        for row in &rows {
+            let uid = row.session_uid.clone();
+            if row.lifecycle == Lifecycle::Exited
+                && places.contains_key(&uid)
+                && self.db.run(move |store| store.ended_by_move(&uid)).await?
+            {
+                moved.insert(row.session_uid.clone());
+            }
+        }
         let inner = self.inner.lock().await;
         let mut model_ids: HashMap<String, String> = HashMap::new();
         let mut model_labels: HashMap<String, String> = HashMap::new();
@@ -4409,6 +4423,25 @@ impl Daemon {
                         move_id: place.move_id.clone(),
                         epoch: Some(place.epoch),
                     });
+            // A session a move stopped, or one begun in a sandbox that has not started yet, reads as it carries on, not
+            // as ended: live until a message starts its agent again, or starting, at the sandbox it goes to.
+            if moved.contains(&session.session_uid) {
+                session.lifecycle = Lifecycle::Live;
+                session.relaunchable = false;
+                session.link = protocol::event::Link::Attached;
+                if session.agent == protocol::agent::AgentKind::Codex {
+                    session.codex_link = protocol::event::CodexLink::Subscribed;
+                }
+            } else if session.lifecycle == Lifecycle::Exited && session.last_seq == 0 {
+                if let (Some(listed), Some(place)) =
+                    (session.place.as_mut(), places.get(&session.session_uid))
+                {
+                    session.lifecycle = Lifecycle::Starting;
+                    if let (true, Some(going_to)) = (listed.here, place.going_to.as_ref()) {
+                        listed.at = going_to.clone();
+                    }
+                }
+            }
             session.model_label = model_labels.remove(&session.session_uid);
             session.account = match accounts.get(&session.session_uid) {
                 Some(Some((id, Some(label)))) => Some(protocol::event::RunAccount {
@@ -23899,6 +23932,10 @@ mod tests {
         let start = protocol::ws::SandboxStart {
             cwd: cwd.clone(),
             agent: protocol::agent::AgentKind::Claude,
+            prompt: Some(
+                "Load-test the router at 200 concurrent requests against mock backends, and find where it falls over."
+                    .into(),
+            ),
         };
         let claimed = crate::moves::claim(
             &daemon,

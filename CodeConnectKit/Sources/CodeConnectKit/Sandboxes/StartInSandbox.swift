@@ -16,7 +16,7 @@ extension Machines {
             provider: provider, agent: agent, folder: folder.name, home: context.machineName, message: message,
             doing: .init(
                 client: { try await provider.client(key: key, release: release, project: SandboxRecords.project(for: provider)) },
-                home: { try await home.move($0) }, job: .start(SandboxStart(cwd: folder.path, agent: agent.rawValue)),
+                home: { try await home.move($0) }, job: .start(SandboxStart(cwd: folder.path, agent: agent.rawValue, prompt: message)),
                 link: { SandboxDaemonLink(client: $0) },
                 open: { [weak self] record, client in
                     try await self?.openStarted(

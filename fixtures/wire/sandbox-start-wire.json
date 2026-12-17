@@ -6,10 +6,10 @@
     "created_at": "2026-12-17T10:00:00Z",
     "cwd": "/work/app",
     "last_seq": 0,
-    "lifecycle": "exited",
+    "lifecycle": "starting",
     "link": "detached",
     "place": {
-      "at": "home",
+      "at": "E2B",
       "epoch": 0,
       "here": true,
       "move_id": "m-start",
@@ -21,6 +21,7 @@
     },
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMS1A0",
     "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMS1A0",
+    "title": "Load-test the router at 200 concurrent requests against mock backends, and find ",
     "updated_at": "2026-12-17T10:00:00Z"
   },
   "flipped": {
@@ -30,7 +31,7 @@
     "created_at": "2026-12-17T10:00:00Z",
     "cwd": "/work/app",
     "last_seq": 0,
-    "lifecycle": "exited",
+    "lifecycle": "starting",
     "link": "detached",
     "place": {
       "at": "E2B",
@@ -45,6 +46,7 @@
     },
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMS1A0",
     "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMS1A0",
+    "title": "Load-test the router at 200 concurrent requests against mock backends, and find ",
     "updated_at": "2026-12-17T10:00:00Z"
   }
 }

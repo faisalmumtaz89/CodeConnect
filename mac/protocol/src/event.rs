@@ -123,6 +123,10 @@ pub fn bounded(enrichment: serde_json::Value) -> Option<serde_json::Value> {
 /// The payload key of a [`EventKind::SessionEnd`] that is a switch of account.
 pub const SWITCHED_TO: &str = "switched_to";
 
+/// The payload key, `true`, of a [`EventKind::SessionEnd`] its session's move filed: the move stopped the run to send
+/// it, and the run carries on where the move lands it, at its next message. An older daemon's ends carry none.
+pub const MOVED: &str = "moved";
+
 /// The payload key of a [`EventKind::SessionEnd`] that says who ended the run: [`ENDED_BY_PERSON`] on the end of a run
 /// the person ended (End Session, and Archive's end), never on a switch of account's (minor 69). An older daemon's ends
 /// carry none.
@@ -690,7 +694,8 @@ pub struct SessionSummary {
     #[serde(default)]
     pub rewind: crate::rewind::SessionRewindState,
     /// Where a session that has moved is (minor 94): absent for one that never left this daemon, and from an older
-    /// daemon.
+    /// daemon. A session whose agent a move stopped ([`MOVED`]) is listed `live` until a message starts its agent
+    /// again, and one begun in a sandbox `starting` until its agent first runs, at the sandbox it goes to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<SessionPlace>,
 }
@@ -698,7 +703,8 @@ pub struct SessionSummary {
 /// Where a session that has moved runs ([`SessionSummary::place`], minor 94).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionPlace {
-    /// Where it runs: "home", or the sandbox provider's name ("E2B", "Daytona", "Vercel").
+    /// Where it runs: "home", or the sandbox provider's name ("E2B", "Daytona", "Vercel"); for a session beginning in a
+    /// sandbox, the sandbox it goes to.
     pub at: String,
     /// This daemon writes the session. False on a copy another place writes now, which refuses every change.
     pub here: bool,

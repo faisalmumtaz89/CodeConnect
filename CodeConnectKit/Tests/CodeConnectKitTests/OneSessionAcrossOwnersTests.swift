@@ -766,18 +766,72 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
 
     /// **A session starting in a sandbox reads as a start on a computer reads, in the sandbox, whenever home lists it**: a
     /// start on a computer is listed `starting` and reads Running on that computer, so this one reads Running in E2B from the
-    /// claim on, never Ended and never on its home computer. Must-fail: 0.19.71's home lists it ended at home until the flip
-    /// and ended in E2B after it, which reads Ended on its home computer, then Ended in E2B.
+    /// claim on, titled by its first message, never Ended and never on its home computer. While home writes it no device
+    /// links its sandbox, whose daemon the device that begins it starts; once it is a copy each device does. Must-fail:
+    /// 0.19.71's home lists it ended at home, untitled, until the flip and ended in E2B after it, which reads Ended on its
+    /// home computer, then Ended in E2B.
     func testASessionStartingInASandboxReadsRunningInIt() throws {
         let (machines, _) = machines()
         let home = machines.models[0]
         live(home, minor: Wire.sandboxStartMinor)
-        for moment in ["claimed", "flipped"] {
+        for (moment, links) in [("claimed", false), ("flipped", true)] {
             let summary = try sandboxStart(moment)
+            let record = SandboxRecord(
+                provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: summary.sessionUID, home: "Studio", secret: "s")
             home.connection.injectForTesting(.sessions([summary]))
             let row = try XCTUnwrap(machines.fleet.first { $0.id == summary.sessionUID }, moment)
             XCTAssertEqual(row.status, .running, moment)
             XCTAssertEqual(row.summary.sandboxProvider, "E2B", moment)
+            XCTAssertTrue(row.title.hasPrefix("Load-test the router at 200 concurrent requests"), "\(moment): \(row.title)")
+            XCTAssertEqual(machines.sandboxesToLink(record: { _ in record }), links ? [record] : [], moment)
         }
+    }
+
+    // MARK: - A session a move stopped
+
+    /// The session's event `seq` of `kind`, as its daemon files it.
+    private func event(_ seq: UInt64, _ kind: String, _ payload: String) -> ServerMessage {
+        // swiftlint:disable:next force_try
+        .event(try! JSONDecoder().decode(
+            Event.self,
+            from: Data(
+                """
+                {"seq":\(seq),"session_uid":"\(uid)","session_id":"\(uid)","ts":"2026-12-14T10:00:0\(seq).000Z",
+                 "kind":"\(kind)","source":"daemon","payload":\(payload)}
+                """.utf8)))
+    }
+
+    /// **A session a move stopped reads as it carries on, until its next message** (C8, C9): its sandbox lists it live
+    /// (ccd's `a_session_a_move_stopped_reads_live_until_its_next_message`), and the end its move filed (`moved`) draws
+    /// nothing, so it reads as its last turn left it, with End and Move and no Remove. Must-fail: 0.19.71 draws that end
+    /// as "Session ended".
+    func testASessionAMoveStoppedReadsAsItCarriesOn() async throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 3))
+        let sandbox = try sandbox(of: machines)
+        live(sandbox, minor: Wire.sandboxStartMinor)
+        let sent = written(sandbox)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 3, title: "Load-test the router"))
+        await until { sent.subscribed }
+        sandbox.connection.injectForTesting(message(1, "Load-test the router"))
+        sandbox.connection.injectForTesting(event(2, "turn_complete", "{}"))
+        sandbox.connection.injectForTesting(
+            event(3, "session_end", #"{"exit_code":null,"reason":"Stopped: its process ended","moved":true}"#))
+        await until { sandbox.shown(for: self.uid)?.drawnThrough == 3 }
+        let row = try XCTUnwrap(machines.fleet.first { $0.id == uid })
+        let timeline = try XCTUnwrap(sandbox.shown(for: uid)).timeline
+        XCTAssertFalse(
+            timeline.contains { if case .notice(let notice) = $0.content { notice.kind == .sessionEnded } else { false } },
+            "no Session ended")
+        XCTAssertTrue([.done, .doneUnreviewed].contains(row.status), "as its last turn left it: \(row.status)")
+        XCTAssertEqual(row.summary.lifecycle, .live, "End")
+        XCTAssertNotNil(
+            SessionSandbox.of(
+                row.summary, home: "Studio", homeMinor: Wire.sandboxStartMinor, homeOffline: false, startedOpen: false,
+                record: nil, vcpuMS: 0, chosen: nil),
+            "Move")
+        XCTAssertFalse(row.summary.isRemovable, "no Remove")
     }
 }

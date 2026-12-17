@@ -518,11 +518,11 @@ public final class SessionState {
         return Shown(
             drawnThrough: drawnThrough, lastPromptSeq: lastPromptSeq,
             // A switch of account's end and the daemon's start of the run on the new account are no activity: the
-            // person's message that moved it is. Nor is a background task's start or end, a quiet fact.
+            // person's message that moved it is. Nor is a move's end, or a background task's start or end, a quiet fact.
             lastActivityAt: events.last(where: { event in
                 event.kind != .linkState && event.kind != .other("codex_settings")
                     && event.kind != .other("background_task")
-                    && !(event.kind == .sessionEnd && event.switchedToLabel != nil)
+                    && !(event.kind == .sessionEnd && (event.switchedToLabel != nil || event.endedForMove))
                     && !(event.kind == .sessionStart && event.source == .daemon)
             })?.date,
             gap: gap,

@@ -10402,6 +10402,122 @@ mod tests {
         Message::Text(frame.to_string())
     }
 
+    /// The session `uid` at `server` running under an agent host this test plays: told to stop, its process ends and
+    /// its end is filed as the host's reader files the end of a process that ended.
+    async fn running_under_a_host(server: &LiveServer, uid: &str) {
+        use protocol::event::Lifecycle;
+        const HOST: protocol::proc_identity::ProcessIdentity =
+            protocol::proc_identity::ProcessIdentity {
+                pid: 4242,
+                birth: protocol::proc_identity::BirthIdentity {
+                    start_sec: 1,
+                    start_usec: 2,
+                },
+            };
+        server.store.set_lifecycle(uid, Lifecycle::Live).unwrap();
+        server.store.record_host(uid, &HOST, None).unwrap();
+        let (to_agent, mut agent) = tokio::sync::mpsc::unbounded_channel();
+        server
+            .daemon
+            .host_link_attached(uid, crate::state::HostLink::Claude(to_agent))
+            .await;
+        let (daemon, uid) = (Arc::clone(&server.daemon), uid.to_string());
+        tokio::spawn(async move {
+            if let Some(protocol::host::ToHost::Stop { .. }) = agent.recv().await {
+                daemon
+                    .end_hosted_run(
+                        &uid,
+                        HOST,
+                        None,
+                        Lifecycle::Live,
+                        Lifecycle::Exited,
+                        serde_json::json!({"exit_code": null, "reason": crate::claude_host::PROCESS_ENDED}),
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+    }
+
+    /// How a daemon lists the session `uid`: its lifecycle, and whether a message relaunches it.
+    async fn listed_lifecycle(daemon: &Daemon, uid: &str) -> (protocol::event::Lifecycle, bool) {
+        let session = daemon
+            .sessions()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|session| session.session_uid == uid)
+            .expect("the session is listed");
+        (session.lifecycle, session.relaunchable)
+    }
+
+    /// **A session a move stopped reads as it carries on, wherever it is, until its next message; End still ends it.**
+    /// Its agent stops for the move out and for nothing else, and it is listed live by home's copy, by the sandbox that
+    /// writes it and by home once it is back, its move's end marked so no app draws it as the session's end. End at home
+    /// then ends it as any run. Must-fail: 0.19.71 lists it ended at every point after the stop, which reads Ended, a
+    /// "Session ended" row, and Remove in End's and Move's place.
+    #[tokio::test]
+    async fn a_session_a_move_stopped_reads_live_until_its_next_message() {
+        use protocol::event::Lifecycle;
+        let _env = crate::ProcessEnvRead::take();
+        let (home, sandbox, uid, root, mut device) = moving_pair("carries").await;
+        running_under_a_host(&home, &uid).await;
+        for direction in ["out", "home"] {
+            device
+                .send(ask_frame(serde_json::json!({
+                    "type": "claim_move", "move_id": direction, "direction": direction,
+                    "session_id": uid, "place": "E2B"
+                })))
+                .await
+                .unwrap();
+            move_state_at(&mut device, direction, &["claimed"]).await;
+            device
+                .send(ask_frame(serde_json::json!({
+                    "type": "run_move", "move_id": direction,
+                    "address": format!("http://{}", sandbox.addr), "secret": sandbox.token.as_str()
+                })))
+                .await
+                .unwrap();
+            if direction == "out" {
+                move_state_at(&mut device, direction, &["moved"]).await;
+                assert_eq!(
+                    listed_lifecycle(&home.daemon, &uid).await,
+                    (Lifecycle::Live, false),
+                    "home's copy"
+                );
+                assert_eq!(
+                    listed_lifecycle(&sandbox.daemon, &uid).await,
+                    (Lifecycle::Live, false),
+                    "in the sandbox"
+                );
+                let ends: Vec<serde_json::Value> = sandbox
+                    .store
+                    .events_after(&uid, 0, 1000)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|event| event.kind == protocol::event::EventKind::SessionEnd)
+                    .map(|event| event.payload)
+                    .collect();
+                assert_eq!(
+                    ends.last().and_then(|end| end.get("moved")),
+                    Some(&serde_json::Value::Bool(true)),
+                    "the move's end: {ends:?}"
+                );
+            }
+        }
+        move_state_at(&mut device, "home", &["home"]).await;
+        let back = listed_lifecycle(&home.daemon, &uid).await;
+        let ended = crate::claude_host::stop_run(&home.daemon, &uid).await;
+        let after_end = listed_lifecycle(&home.daemon, &uid).await;
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(back, (Lifecycle::Live, false), "back home");
+        assert!(
+            matches!(ended, protocol::ws::StopRunResult::AlreadyEnded),
+            "{ended:?}"
+        );
+        assert_eq!(after_end, (Lifecycle::Exited, false), "ended at home");
+    }
+
     /// The model a daemon lists for the session `uid`, and the name it gives it.
     async fn listed_model(daemon: &Daemon, uid: &str) -> (Option<String>, Option<String>) {
         let session = daemon

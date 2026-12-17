@@ -681,14 +681,15 @@ impl Store {
     }
 
     /// Home: record the session `begins` that a device starts in a sandbox under `move_id`, before anything is sent:
-    /// its row, ended and never run, with nothing in its log, claimed by the move. `mode` is the mode it takes when it
-    /// comes home. Again for the same move, nothing new.
+    /// its row, ended and never run, with nothing in its log, claimed by the move, and its `title`. `mode` is the mode
+    /// it takes when it comes home. Again for the same move, nothing new.
     pub(crate) fn begin_in_sandbox(
         &self,
         begins: &crate::store::SessionRow,
         move_id: &str,
         going_to: &str,
         mode: Option<&str>,
+        title: Option<&str>,
     ) -> Result<()> {
         if self
             .begin_run(begins, &format!("move:{move_id}"), None, None)?
@@ -702,6 +703,12 @@ impl Store {
              VALUES (?1, 1, ?2, 0, 0, 0, ?3, 'out', ?4, ?5)",
             params![begins.session_uid, HOME, move_id, going_to, mode],
         )?;
+        if let Some(title) = title {
+            self.write().execute(
+                "INSERT OR IGNORE INTO run_titles(session_uid, title) VALUES (?1, ?2)",
+                params![begins.session_uid, title],
+            )?;
+        }
         Ok(())
     }
 
@@ -724,6 +731,21 @@ impl Store {
             params![uid, format!("move:{move_id}")],
             |row| row.get(0),
         )?)
+    }
+
+    /// Whether the run `uid`'s last end is the one its move filed ([`protocol::event::MOVED`]): its agent stopped to move,
+    /// and has not run since.
+    pub(crate) fn ended_by_move(&self, uid: &str) -> Result<bool> {
+        Ok(self
+            .read()
+            .query_row(
+                "SELECT COALESCE(json_extract(payload, '$.moved'), 0) FROM events
+                  WHERE session_uid = ?1 AND kind = ?2 ORDER BY seq DESC LIMIT 1",
+                params![uid, protocol::event::EventKind::SessionEnd.as_str()],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false))
     }
 
     /// A sandbox: take the session over from `pkg` under `epoch`, home's record naming this sandbox, in one write:
@@ -1276,9 +1298,9 @@ mod tests {
             agent: AgentKind::Claude,
             codex_thread_id: None,
         };
-        home.begin_in_sandbox(&row, "m-s1", "Daytona", Some("{}"))
+        home.begin_in_sandbox(&row, "m-s1", "Daytona", Some("{}"), None)
             .unwrap();
-        home.begin_in_sandbox(&row, "m-s1", "Daytona", Some("{}"))
+        home.begin_in_sandbox(&row, "m-s1", "Daytona", Some("{}"), None)
             .unwrap();
         assert!(home.begun_for(&uid, "m-s1").unwrap());
         assert!(home.get_session(&uid).unwrap().is_some() && home.max_seq(&uid).unwrap() == 0);
@@ -1415,7 +1437,7 @@ mod tests {
             agent: AgentKind::Codex,
             codex_thread_id: None,
         };
-        home.begin_in_sandbox(&row, "m-s1", "E2B", Some("{}"))
+        home.begin_in_sandbox(&row, "m-s1", "E2B", Some("{}"), None)
             .unwrap();
         home.freeze_out(&uid, "m-s1", None).unwrap();
         home.flip_out(&uid, "m-s1").unwrap();
