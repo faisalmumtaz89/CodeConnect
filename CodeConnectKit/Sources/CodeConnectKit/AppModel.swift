@@ -3702,7 +3702,10 @@ public final class AppModel {
         // permission to destroy every real run's review marks — the cached
         // fleet is loaded even unpaired.
         if !fixturesActive { departedMarks.insert(key) }
-        enqueueCacheWork { await $0.clearEvents(key: key) }
+        enqueueCacheWork {
+            await $0.clearEvents(key: key)
+            await $0.clearFleet(sandbox: key)
+        }
     }
 
     /// Let go of a run this model no longer holds: what it keeps of the run in memory goes, its shell's replay offset
@@ -3726,11 +3729,10 @@ public final class AppModel {
         terminal.forgetScreen(session: key)
     }
 
-    /// The list as this model last had it, kept for the next cold launch. A sandbox's model keeps none: its cache is
-    /// its session's home's, whose list that is.
+    /// The list as this model last had it, kept for the next cold launch. A sandbox's model keeps its own in its
+    /// session's home's cache, beside the session's events: a paused sandbox lists nothing until it is woken.
     private func saveFleet(_ list: [SessionSummary]) {
-        guard sandboxSession == nil else { return }
-        enqueueCacheWork { await $0.saveFleet(list) }
+        enqueueCacheWork { [sandboxSession] in await $0.saveFleet(list, sandbox: sandboxSession) }
     }
 
     /// The fleet on screen came off the wire, so it carries no age.
@@ -3762,10 +3764,11 @@ public final class AppModel {
     private func loadCachedFleet() async {
         // A fixture run is hermetic: it *is* the cache, and reading the real one
         // over it is how half a previous live session ends up in a render. A
-        // sandbox's model has no list of its own there.
-        guard !fixturesActive, sandboxSession == nil else { return }
+        // sandbox's model holds its session as it last listed it, which is how
+        // a paused sandbox's session reads until it is woken (C10).
+        guard !fixturesActive else { return }
         await cacheSettled()
-        guard let cached = await cache.loadFleet(), !fleetSource.isLive else { return }
+        guard let cached = await cache.loadFleet(sandbox: sandboxSession), !fleetSource.isLive else { return }
         summaries = cached.sessions
         fleetSource = FleetSource(isLive: false, cachedAt: cached.cachedAt, restoredAt: Date())
         let owned = cached.sessions.filter { !$0.isCopy }

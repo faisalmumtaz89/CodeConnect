@@ -13,11 +13,12 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
 
     // MARK: - The rig
 
-    /// The home computer paired, over a cache and settings of their own.
-    private func machines() -> (Machines, URL) {
-        let pairing = PairingStore(ephemeral: true)
-        pairing.save(studio)
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("owners-\(UUID().uuidString)")
+    /// The home computer paired, over a cache and settings of their own; or the pairing and cache of `earlier`, as the
+    /// app finds them when it opens again.
+    private func machines(after earlier: (Machines, URL)? = nil) -> (Machines, URL) {
+        let pairing = earlier?.0.pairing ?? PairingStore(ephemeral: true)
+        if earlier == nil { pairing.save(studio) }
+        let root = earlier?.1 ?? FileManager.default.temporaryDirectory.appendingPathComponent("owners-\(UUID().uuidString)")
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let machines = Machines(
             pairing: pairing, cache: EventCache(root: root),
@@ -60,29 +61,34 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
             minor: minor)
     }
 
-    /// The session as a daemon lists it, at `place` (none: it never moved).
-    private func listing(_ place: String?, lastSeq: UInt64) -> ServerMessage {
+    /// The session `session` as a daemon lists it, live, at `place` (none: it never moved), with `title`.
+    private func listing(
+        _ place: String?, lastSeq: UInt64, session: String? = nil, title: String? = nil
+    ) -> ServerMessage {
+        let session = session ?? uid
         let placed = place.map { #","place":\#($0)"# } ?? ""
+        let titled = title.map { #","title":"\#($0)""# } ?? ""
         // swiftlint:disable:next force_try
         let summary = try! JSONDecoder().decode(
             SessionSummary.self,
             from: Data(
                 """
-                {"session_uid":"\(uid)","session_id":"\(uid)","cwd":"/work/app","project_label":"app",
+                {"session_uid":"\(session)","session_id":"\(session)","cwd":"/work/app","project_label":"app",
                  "lifecycle":"live","link":"attached","last_seq":\(lastSeq),"created_at":"2026-12-14T10:00:00Z",
-                 "updated_at":"2026-12-14T10:00:00Z","blocked_on":[],"agent":"claude"\(placed)}
+                 "updated_at":"2026-12-14T10:00:00Z","blocked_on":[],"agent":"claude"\(placed)\(titled)}
                 """.utf8))
         return .sessions([summary])
     }
 
-    /// The session's event `seq`: a message the person sent it.
-    private func message(_ seq: UInt64, _ text: String) -> ServerMessage {
+    /// The session `session`'s event `seq`: a message the person sent it.
+    private func message(_ seq: UInt64, _ text: String, session: String? = nil) -> ServerMessage {
+        let session = session ?? uid
         // swiftlint:disable:next force_try
-        .event(try! JSONDecoder().decode(
+        return .event(try! JSONDecoder().decode(
             Event.self,
             from: Data(
                 """
-                {"seq":\(seq),"session_uid":"\(uid)","session_id":"\(uid)","ts":"2026-12-14T10:00:0\(seq).000Z",
+                {"seq":\(seq),"session_uid":"\(session)","session_id":"\(session)","ts":"2026-12-14T10:00:0\(seq).000Z",
                  "kind":"user_message","source":"daemon","payload":{"text":"\(text)"}}
                 """.utf8)))
     }
@@ -602,6 +608,63 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertTrue(machines.screenModel(forSession: uid) === sandbox)
         sandbox.connection.simulateSandboxForTesting(paused: true, waking: true)
         XCTAssertTrue(machines.model(forSession: uid) === sandbox)
+    }
+
+    /// **A paused sandbox's session reads as this device last saw it when the app opens again** (C10): its title, its own
+    /// status, its conversation, the reply that wakes it, and End and Move, while its sandbox lists nothing and its home
+    /// lists only its copy (`flipped` in `sandbox-start-wire.json`, as ccd emits it). Must-fail: 0.19.71 draws home's copy
+    /// after the relaunch: untitled, ended, nothing recorded, no reply box, and Remove in End's and Move's place.
+    func testAPausedSandboxSessionReadsAsLastSeenWhenTheAppOpensAgain() async throws {
+        defer { KeptReplies().forget(sessionKey: "01K1B3XQ8ZC0DE5FGH7JKMS1A0") }
+        let copy = try sandboxStart("flipped")
+        let key = copy.sessionUID
+        let launch = machines()
+        let first = launch.0
+        let home = first.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(.sessions([copy]))
+        home.flushCache()
+        await home.cacheSettledForTesting()
+        let sandbox = try XCTUnwrap(first.holdSandbox(session: key))
+        live(sandbox, minor: Wire.sandboxStartMinor)
+        let sent = written(sandbox)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 2, session: key, title: "Load-test the router"))
+        await until { sent.subscribed }
+        sandbox.connection.injectForTesting(message(1, "Load-test the router", session: key))
+        sandbox.connection.injectForTesting(message(2, "and find where it falls over", session: key))
+        let seen = try XCTUnwrap(first.fleet.first { $0.id == key })
+        sandbox.flushCache()
+        await sandbox.cacheSettledForTesting()
+
+        let (again, _) = machines(after: launch)
+        let homeAgain = again.models[0]
+        await homeAgain.loadCachedFleetForTesting()
+        let paused = try XCTUnwrap(again.holdSandbox(session: key))
+        paused.connection.simulateSandboxForTesting(paused: true)
+        await until { paused.shown(for: key) != nil }
+        let row = try XCTUnwrap(again.fleet.first { $0.id == key })
+        XCTAssertEqual(row.title, "Load-test the router", "its title")
+        XCTAssertEqual(row.status, seen.status, "its own status")
+        XCTAssertNotEqual(row.status, .ended)
+        XCTAssertTrue(again.screenModel(forSession: key) === paused)
+        XCTAssertEqual(paused.shown(for: key)?.drawnThrough, 2, "its conversation")
+        XCTAssertFalse(paused.shown(for: key)?.timeline.isEmpty ?? true)
+        XCTAssertNotNil(paused.drafts(for: key), "its reply box")
+        XCTAssertEqual(paused.sandboxReplyPrompt(for: key), "Reply to wake Claude on E2B")
+        XCTAssertEqual(row.summary.lifecycle, .live, "End")
+        XCTAssertNotNil(
+            SessionSandbox.of(
+                row.summary, home: "Studio", homeMinor: Wire.sandboxStartMinor, homeOffline: false, startedOpen: false,
+                record: nil, vcpuMS: 0, chosen: nil),
+            "Move")
+        XCTAssertFalse(row.summary.isRemovable, "no Remove")
+
+        live(homeAgain, minor: Wire.sandboxStartMinor)
+        homeAgain.connection.injectForTesting(listing(back, lastSeq: 2, session: key, title: "Load-test the router"))
+        homeAgain.connection.injectForTesting(.sessions([]))
+        await homeAgain.cacheSettledForTesting()
+        let kept = await EventCache(root: launch.1).machine(try XCTUnwrap(homeAgain.machineID)).loadFleet(sandbox: key)
+        XCTAssertNil(kept, "home, then gone from its home's list: its sandbox's list goes with it")
     }
 
     /// **A key replaced in Settings lets go of the links held with the old one.** Each link to a sandbox of that provider is
