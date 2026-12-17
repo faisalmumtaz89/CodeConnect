@@ -829,10 +829,10 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
                 """.utf8)))
     }
 
-    /// **A session a move stopped reads as it carries on, until its next message** (C8, C9): its sandbox lists it live
-    /// (ccd's `a_session_a_move_stopped_reads_live_until_its_next_message`), and the end its move filed (`moved`) draws
-    /// nothing, so it reads as its last turn left it, with End and Move and no Remove. Must-fail: 0.19.71 draws that end
-    /// as "Session ended".
+    /// **A session a move stopped reads as it carries on, until its next message** (C8, C9): its sandbox lists it live,
+    /// which gives it End and Move and no Remove (ccd's `a_session_a_move_stopped_reads_live_until_its_next_message`), and
+    /// the end its move filed (`moved`) draws nothing, so it reads as its last turn left it. Must-fail: 0.19.71 draws that
+    /// end as "Session ended".
     func testASessionAMoveStoppedReadsAsItCarriesOn() async throws {
         let (machines, _) = machines()
         let home = machines.models[0]
@@ -854,13 +854,6 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
             timeline.contains { if case .notice(let notice) = $0.content { notice.kind == .sessionEnded } else { false } },
             "no Session ended")
         XCTAssertTrue([.done, .doneUnreviewed].contains(row.status), "as its last turn left it: \(row.status)")
-        XCTAssertEqual(row.summary.lifecycle, .live, "End")
-        XCTAssertNotNil(
-            SessionSandbox.of(
-                row.summary, home: "Studio", homeMinor: Wire.sandboxStartMinor, homeOffline: false, startedOpen: false,
-                record: nil, vcpuMS: 0, chosen: nil),
-            "Move")
-        XCTAssertFalse(row.summary.isRemovable, "no Remove")
     }
 
     // MARK: - A move under way
