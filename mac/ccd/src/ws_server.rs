@@ -10373,12 +10373,25 @@ mod tests {
         std::path::PathBuf,
         tokio_tungstenite::WebSocketStream<TcpStream>,
     ) {
+        moving_pair_with(tag, protocol::config::Config::default()).await
+    }
+
+    /// [`moving_pair`] with home's daemon on `config`.
+    async fn moving_pair_with(
+        tag: &str,
+        mut config: protocol::config::Config,
+    ) -> (
+        LiveServer,
+        LiveServer,
+        String,
+        std::path::PathBuf,
+        tokio_tungstenite::WebSocketStream<TcpStream>,
+    ) {
         let root = std::path::PathBuf::from(format!(
             "/tmp/ccm-{tag}-{}",
             &protocol::uid::new().unwrap()[20..]
         ));
         let (claude, _) = crate::start_session::test_claude(&root.join("claude"));
-        let mut config = protocol::config::Config::default();
         config
             .agent_bins
             .insert("claude".into(), claude.to_string_lossy().into_owned());
@@ -10451,16 +10464,14 @@ mod tests {
         assert_eq!(retry["usage"], usage);
     }
 
-    /// **Work that comes home to a changed copy lands where Start makes a worktree, is listed as the repository's on
-    /// its branch, and its log says so (C11).** Home committed on the session's branch while it was away, so the work
-    /// comes back on `feature-2` in a new worktree: `<repository>/.claude/worktrees/feature-2`, listed at once under
-    /// the repository's name with that branch, and one notice names the branch. Must-fail: a worktree beside the
-    /// repository, listed by its folder's name with no branch, and a log that says nothing of it.
-    #[tokio::test]
-    async fn work_that_comes_home_to_a_changed_copy_lands_in_a_worktree_of_the_repository() {
-        let _env = crate::ProcessEnvRead::take();
-        let (home, sandbox, uid, root, mut device) = moving_pair("landing").await;
-        let folder = root.join("project");
+    /// Move the pair's session out and home again under ids of its own, with a commit at home on its branch while it
+    /// is away.
+    async fn out_and_home_after_a_home_commit(
+        device: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
+        sandbox: &LiveServer,
+        uid: &str,
+        folder: &std::path::Path,
+    ) {
         for (direction, reached) in [("out", "moved"), ("home", "home")] {
             // Its own move ids: a move's transfer is kept under its id.
             let move_id = format!("{uid}-{direction}");
@@ -10468,7 +10479,7 @@ mod tests {
                 let status = std::process::Command::new("git")
                     .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
                     .args(["commit", "-q", "-m", "at home"])
-                    .current_dir(&folder)
+                    .current_dir(folder)
                     .status()
                     .unwrap();
                 assert!(status.success());
@@ -10480,7 +10491,7 @@ mod tests {
                 })))
                 .await
                 .unwrap();
-            move_state_at(&mut device, &move_id, &["claimed"]).await;
+            move_state_at(device, &move_id, &["claimed"]).await;
             device
                 .send(ask_frame(serde_json::json!({
                     "type": "run_move", "move_id": move_id,
@@ -10488,8 +10499,21 @@ mod tests {
                 })))
                 .await
                 .unwrap();
-            move_state_at(&mut device, &move_id, &[reached]).await;
+            move_state_at(device, &move_id, &[reached]).await;
         }
+    }
+
+    /// **Work that comes home to a changed copy lands where Start makes a worktree, is listed as the repository's on
+    /// its branch, and its log says so (C11).** Home committed on the session's branch while it was away, so the work
+    /// comes back on `feature-2` in a new worktree: `<repository>/.claude/worktrees/feature-2`, listed at once under
+    /// the repository's name with that branch, and one notice names the branch. Must-fail: a worktree beside the
+    /// repository, listed by its folder's name with no branch, and a log that says nothing of it.
+    #[tokio::test]
+    async fn work_that_comes_home_to_a_changed_copy_lands_in_a_worktree_of_the_repository() {
+        let _env = crate::ProcessEnvRead::take();
+        let (home, sandbox, uid, root, mut device) = moving_pair("landing").await;
+        let folder = root.join("project");
+        out_and_home_after_a_home_commit(&mut device, &sandbox, &uid, &folder).await;
         let mut listed = None;
         for _ in 0..100 {
             let summary = home
@@ -10542,6 +10566,46 @@ mod tests {
         assert_eq!(
             notices,
             vec![serde_json::json!({"notification_type": "came_back", "branch": "feature-2"})]
+        );
+    }
+
+    /// **Work that comes home is listed on its branch as soon as the move ends** (C11): home reads the folder the work
+    /// landed in before it says the move is over, so with home's git slow the first listing after `home` names
+    /// `feature-2`. Must-fail: a read left running in the background lists no branch there.
+    #[tokio::test]
+    async fn work_that_comes_home_is_listed_on_its_branch_when_the_move_ends() {
+        let _env = crate::ProcessEnvRead::take();
+        let slow = tempfile::tempdir().unwrap();
+        let git = slow.path().join("git");
+        std::fs::write(
+            &git,
+            format!(
+                "#!/bin/sh\nsleep 1\nexec {} \"$@\"\n",
+                crate::git::git_bin(None).unwrap().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let config = protocol::config::Config {
+            git_bin: Some(git.display().to_string()),
+            ..protocol::config::Config::default()
+        };
+        let (home, sandbox, uid, root, mut device) = moving_pair_with("listed", config).await;
+        out_and_home_after_a_home_commit(&mut device, &sandbox, &uid, &root.join("project")).await;
+        let listed = home
+            .daemon
+            .sessions()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|summary| summary.session_uid == uid)
+            .expect("the session is listed");
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            listed.git_branch.as_deref(),
+            Some("feature-2"),
+            "{listed:?}"
         );
     }
 

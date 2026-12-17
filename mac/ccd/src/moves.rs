@@ -778,8 +778,8 @@ where
                 crate::log_info!(
                     "{uid}: its move {move_id}: home's record names home, epoch {epoch}"
                 );
-                // The list reads the folder the work landed in, its repository and branch, at once.
-                daemon.refresh_tree(uid);
+                // The folder the work landed in, its repository and branch, is read before the move is said to be over.
+                daemon.read_tree(uid).await;
                 if let Some(branch) = came_back {
                     let notice = protocol::event::PendingEvent::new(
                         &protocol::event::SessionKey::new(&row.session_uid, &row.session_id),

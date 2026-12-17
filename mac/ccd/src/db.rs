@@ -129,6 +129,10 @@ db_ops! {
     fn keep_run_repo(session_uid: String, cwd: String, repo: protocol::event::RepoFact) -> ();
     /// Each run's repository ([`Store::run_repos`]).
     fn run_repos() -> std::collections::HashMap<String, (String, protocol::event::RepoFact)>;
+    /// Keep the branch last read in a run's folder ([`Store::keep_run_branch`]).
+    fn keep_run_branch(session_uid: String, cwd: String, branch: Option<String>) -> ();
+    /// Each run's branch as last read ([`Store::run_branches`]).
+    fn run_branches() -> std::collections::HashMap<String, (String, Option<String>)>;
     /// Keep a run as started by another session ([`Store::keep_started_session`]).
     fn keep_started_session(session_uid: String, main_uid: String, branch: String, title: String) -> ();
     /// Note that a started run is coming home from its sandbox ([`Store::keep_coming_home`]).

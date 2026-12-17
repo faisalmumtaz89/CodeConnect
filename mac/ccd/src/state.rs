@@ -4214,6 +4214,7 @@ impl Daemon {
         let titles = self.db.run_titles().await?;
         let archived = self.db.archived_runs().await?;
         let repos = self.db.run_repos().await?;
+        let branches = self.db.run_branches().await?;
         let started = self.db.started_sessions().await?;
         let active_cuts = self.db.all_active_cuts().await?;
         let mut prompts = self.db.editable_prompts(None).await?;
@@ -4387,6 +4388,7 @@ impl Daemon {
             &titles,
             &archived,
             &repos,
+            &branches,
             &started,
             &pending_reports,
             &active_cuts,
@@ -5910,6 +5912,7 @@ impl Daemon {
         titles: &HashMap<String, String>,
         archived: &HashSet<String>,
         repos: &HashMap<String, (String, protocol::event::RepoFact)>,
+        branches: &HashMap<String, (String, Option<String>)>,
         started: &HashMap<String, (String, String)>,
         pending_reports: &HashSet<String>,
         active_cuts: &HashMap<String, (u64, Vec<protocol::rewind::RewindCut>)>,
@@ -5966,6 +5969,10 @@ impl Daemon {
                 .get(&row.session_uid)
                 .filter(|(cwd, _)| *cwd == row.cwd)
                 .map(|(_, repo)| repo.clone());
+            let branch = branches
+                .get(&row.session_uid)
+                .filter(|(cwd, _)| *cwd == row.cwd)
+                .map(|(_, branch)| branch.clone());
             let (rewind_epoch, session_cuts) = active_cuts
                 .get(&row.session_uid)
                 .cloned()
@@ -6030,13 +6037,16 @@ impl Daemon {
                 model_label: None,
                 // Read from the cache `refresh_tree` fills, never from git here:
                 // this listing is answered on every fleet refresh.
-                // Until its tree is read (after a restart, a run no longer live), a started run lists the branch
-                // it was started on, unless it is archived, its branch gone with its worktree.
+                // Until its tree is read (after a restart, a run no longer live), a run lists the branch last read in
+                // its folder, else a started run the branch it was started on, unless it is archived, its branch gone
+                // with its worktree.
                 git_branch: match tree {
                     Some(tree) => tree.branch.clone(),
-                    None if !archived.contains(&row.session_uid) => started
-                        .get(&row.session_uid)
-                        .map(|(_, branch)| branch.clone()),
+                    None if !archived.contains(&row.session_uid) => branch.unwrap_or_else(|| {
+                        started
+                            .get(&row.session_uid)
+                            .map(|(_, branch)| branch.clone())
+                    }),
                     None => None,
                 },
                 diff_stat: tree.and_then(|tree| tree.diff_stat),
@@ -7578,30 +7588,44 @@ impl Daemon {
         outcome
     }
 
-    /// Read a run's branch, line counts and repository from git into the session list, on a
-    /// task of its own so no caller waits on git; the repository is kept in the store. A run
-    /// whose row is gone is left alone.
+    /// Read a run's branch, line counts and repository ([`Daemon::read_tree`]) on a task of its own, so no caller
+    /// waits on git.
     pub(crate) fn refresh_tree(&self, session_uid: &str) {
+        tokio::spawn(self.read_tree(session_uid));
+    }
+
+    /// Read a run's branch, line counts and repository from git into the session list; the branch and the repository
+    /// are kept in the store. A run whose row is gone is left alone.
+    pub(crate) fn read_tree(
+        &self,
+        session_uid: &str,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
         let db = self.db.clone();
         let inner = Arc::clone(&self.inner);
         let git_bin = self.config.git_bin.clone();
         let timeout = Duration::from_millis(self.config.diff_timeout_ms);
         let session_uid = session_uid.to_string();
         let gates = Arc::clone(&self.git_gates);
-        tokio::spawn(async move {
+        async move {
             let Ok(Some(row)) = db.get_session(session_uid.clone()).await else {
                 return;
             };
             let gate = git_gate_in(&gates, &row.cwd).await;
             let _one_at_a_time = gate.lock().await;
             let tree = crate::git::tree_facts(&row.cwd, git_bin.as_deref(), timeout).await;
+            if let Err(err) = db
+                .keep_run_branch(session_uid.clone(), row.cwd.clone(), tree.branch.clone())
+                .await
+            {
+                crate::log_error!("{session_uid}: could not keep its branch: {err:#}");
+            }
             if let Some(repo) = tree.repo.clone() {
                 if let Err(err) = db.keep_run_repo(session_uid.clone(), row.cwd, repo).await {
                     crate::log_error!("{session_uid}: could not keep its repository: {err:#}");
                 }
             }
             inner.lock().await.tree_facts.insert(session_uid, tree);
-        });
+        }
     }
 
     /// A run's first real message, filed with its title that message's first line: an AI is asked to write a better
@@ -12583,6 +12607,58 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// **A run's branch, once read, is listed after its daemon starts again** (C11): a start reads again only the runs
+    /// that are live, so the branch read last is kept with the run. Must-fail: kept only in memory, it is gone after the
+    /// restart and the header names no branch.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_runs_branch_is_listed_after_its_daemon_starts_again() {
+        let _env = crate::ProcessEnvRead::take();
+        let store = shared_store();
+        let daemon = daemon_on(Arc::clone(&store), Config::default());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNB01";
+        let dir = std::env::temp_dir().join(format!("ccd-branch-{uid}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main-2"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "first",
+            ],
+        ] {
+            git_in(&dir, args);
+        }
+        seed_run_in(
+            &daemon,
+            uid,
+            &dir,
+            protocol::agent::AgentKind::Claude,
+            Lifecycle::Exited,
+        );
+        daemon.refresh_tree(uid);
+        let mut branch = None;
+        for _ in 0..200 {
+            branch = summary_of(&daemon, uid).await.git_branch;
+            if branch.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(branch.as_deref(), Some("main-2"), "read once");
+        drop(daemon);
+        let again = daemon_on(store, Config::default());
+        let listed = summary_of(&again, uid).await.git_branch;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(listed.as_deref(), Some("main-2"), "after the restart");
     }
 
     /// **A started session's header has its branch after a restart** (Release 3, 52): until ccd reads the run's tree

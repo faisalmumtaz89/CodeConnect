@@ -967,6 +967,7 @@ const SESSION_SCOPED_TABLES: &[&str] = &[
     "spread_destination",
     "run_titles",
     "run_repos",
+    "run_branches",
     "pr_heads",
     "started_sessions",
     "archived_runs",
@@ -2220,6 +2221,32 @@ impl Store {
             params![session_uid, cwd, repo.name, repo.remote, repo.main_path],
         )?;
         Ok(())
+    }
+
+    /// Keep the branch checked out in the run `session_uid`'s folder `cwd` as ccd last read it, `None` for none.
+    pub fn keep_run_branch(
+        &self,
+        session_uid: &str,
+        cwd: &str,
+        branch: &Option<String>,
+    ) -> Result<()> {
+        self.write().execute(
+            "INSERT OR REPLACE INTO run_branches(session_uid, cwd, branch) VALUES(?1, ?2, ?3)",
+            params![session_uid, cwd, branch],
+        )?;
+        Ok(())
+    }
+
+    /// Each run's branch as last read ([`Store::keep_run_branch`]), by its uid, with the folder it was read in.
+    pub fn run_branches(
+        &self,
+    ) -> Result<std::collections::HashMap<String, (String, Option<String>)>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached("SELECT session_uid, cwd, branch FROM run_branches")?;
+        let branches = stmt
+            .query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(branches)
     }
 
     /// Keep the run `session_uid` as started by the session `main_uid`, on its own branch `branch`, titled `title`
@@ -8284,6 +8311,14 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             name        TEXT NOT NULL,
             remote      TEXT,
             main_path   TEXT NOT NULL
+        );
+
+        -- The branch checked out in a run's folder when ccd last read it, with that folder: listed until the folder is
+        -- read again, after a restart too. Home's own record: a move does not carry it.
+        CREATE TABLE IF NOT EXISTS run_branches(
+            session_uid TEXT PRIMARY KEY,
+            cwd         TEXT NOT NULL,
+            branch      TEXT
         );
 
         -- A run started by another session (`SessionSummary::started_by`), with the branch it was started on; removed
