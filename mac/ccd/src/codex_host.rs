@@ -2393,7 +2393,9 @@ async fn file(daemon: &Arc<Daemon>, uid: &str, events: Vec<PendingEvent>) -> Vec
 
 /// `events` but the person's messages among `items` that a phone's message already filed
 /// (its `say:` row, named by the item's `clientId`): Codex's own record of those words is not
-/// filed a second time. A message whose row was never filed keeps Codex's.
+/// filed a second time. A message whose row was never filed keeps Codex's, with the person's
+/// words: in a sandbox, a start's first message without the GT8 line Codex was sent after them
+/// ([`crate::moves::persons_words`]).
 async fn unfiled(
     daemon: &Daemon,
     uid: &str,
@@ -2424,6 +2426,14 @@ async fn unfiled(
                     .item_id
                     .as_deref()
                     .is_some_and(|id| said.contains(&id))
+        })
+        .map(|mut event| {
+            if event.kind == EventKind::UserMessage {
+                if let Some(text) = event.payload["text"].as_str() {
+                    event.payload["text"] = crate::moves::persons_words(daemon, text).into();
+                }
+            }
+            event
         })
         .collect()
 }
@@ -3275,7 +3285,7 @@ async fn standing_cards(
 /// message when the start has one: each call's error, or a run ended meanwhile, stops it.
 /// The run's thread, and `thread/start`'s answer, which names the settings it runs with.
 async fn send_first(
-    daemon: &Arc<Daemon>,
+    daemon: &Daemon,
     client: &Client,
     send: &FirstSend,
 ) -> Result<(String, Value), String> {
@@ -3329,7 +3339,7 @@ async fn send_first(
         }
     }
     if !send.prompt.is_empty() {
-        let taken = client
+        client
             .call(
                 "turn/start",
                 json!({
@@ -3340,16 +3350,6 @@ async fn send_first(
             )
             .await
             .map_err(|err| format!("Codex did not take the first message: {err}"))?;
-        // The person's row keeps their words, as a later message's does: in a sandbox Codex was sent GT8's line after
-        // them, and its own record of the message is then not filed ([`unfiled`]).
-        let words = crate::moves::persons_words(daemon, &send.prompt);
-        if words != send.prompt {
-            let turn = taken["turn"]["id"].as_str().map(str::to_string);
-            let row =
-                crate::claude_host::person_row(&send.uid, &send.start_uuid, &words, None, None)
-                    .with_turn_id(turn);
-            file(daemon, &send.uid, vec![row]).await;
-        }
     }
     Ok((thread.to_string(), started))
 }
@@ -7791,8 +7791,8 @@ mod tests {
     }
 
     /// A Codex start in a sandbox: Codex is sent the person's words with GT8's line after them, as the start handler
-    /// makes them, and the person's row keeps their words alone; Codex's own record of the message, which holds the
-    /// line, is not filed.
+    /// makes them, and its record of the message is filed as the person's row with their words alone, after the
+    /// session's start as at home.
     #[tokio::test]
     async fn a_sandbox_codex_starts_row_keeps_the_persons_words_and_codex_gets_the_line() {
         let rig = rig();
@@ -7825,6 +7825,13 @@ mod tests {
         };
         let (result, (mut ws, first)) = tokio::join!(start(&rig.daemon, started), async {
             let (_, mut ws) = play_app_server(&rig, script).await;
+            // Codex announces the thread as soon as it has started it, before it is sent the first message.
+            tell(
+                &mut ws,
+                &json!({"method": "thread/started", "params": {"thread": {"id": thread, "cwd": "/work/proj",
+                    "path": "/tmp/cch.x/rollout-thr-sandbox.jsonl", "cliVersion": "0.170.0"}}}),
+            )
+            .await;
             let first = asked(&mut ws, "turn/start").await;
             answer(&mut ws, &first, json!({"turn": {"id": turn}})).await;
             (ws, first)
@@ -7850,6 +7857,21 @@ mod tests {
         assert_eq!(
             words(&rig.daemon, &uid, &sent).await,
             Vec::<serde_json::Value>::new()
+        );
+        let opening: Vec<EventKind> = rig
+            .daemon
+            .db
+            .events_after(uid.clone(), 0, 10_000)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|event| event.kind)
+            .filter(|kind| matches!(kind, EventKind::SessionStart | EventKind::UserMessage))
+            .collect();
+        assert_eq!(
+            opening,
+            [EventKind::SessionStart, EventKind::UserMessage],
+            "the session starts, then the person's first message"
         );
     }
 
