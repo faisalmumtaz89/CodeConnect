@@ -669,6 +669,32 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertNil(kept, "home, then gone from its home's list: its sandbox's list goes with it")
     }
 
+    /// **A session's next trip to a sandbox starts from nothing its last one kept.** Once the first sandbox lists the
+    /// session as home's again, the list it keeps for a cold launch goes; the second sandbox's link, held as home lists the
+    /// session out again, is kept until it answers. Must-fail: the second link loads the first sandbox's last list, which
+    /// says the session is home, and is let go before it connects.
+    func testASessionsNextTripToASandboxStartsFromNothingItsLastOneKept() async throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let first = try sandbox(of: machines)
+        live(first, minor: Wire.sandboxStartMinor)
+        first.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        home.connection.injectForTesting(listing(back, lastSeq: 1))
+        first.connection.injectForTesting(listing(left, lastSeq: 1))
+        await first.cacheSettledForTesting()
+        machines.reconcileSandboxes()
+        XCTAssertTrue(machines.sandboxes.isEmpty, "home again")
+
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let second = try sandbox(of: machines)
+        await second.loadCachedFleetForTesting()
+        machines.reconcileSandboxes()
+        XCTAssertTrue(machines.sandboxes.first === second, "the second sandbox's link is kept")
+        XCTAssertFalse(second.lists(uid), "nothing of the first trip")
+    }
+
     /// **A key replaced in Settings lets go of the links held with the old one.** Each link to a sandbox of that provider is
     /// held again with the new key; another provider's are kept. Must-fail: a link keeps dialling with the revoked key
     /// until the app is opened again.

@@ -3739,9 +3739,16 @@ public final class AppModel {
     }
 
     /// The list as this model last had it, kept for the next cold launch. A sandbox's model keeps its own in its
-    /// session's home's cache, beside the session's events: a paused sandbox lists nothing until it is woken.
+    /// session's home's cache, beside the session's events, while the sandbox writes the session or sends it home: a
+    /// paused sandbox lists nothing until it is woken. Once home has the session back the list goes, so the session's
+    /// next sandbox starts from nothing of this one.
     private func saveFleet(_ list: [SessionSummary]) {
-        enqueueCacheWork { [sandboxSession] in await $0.saveFleet(list, sandbox: sandboxSession) }
+        guard let session = sandboxSession else { return enqueueCacheWork { await $0.saveFleet(list) } }
+        if list.contains(where: { $0.sessionKey == session && (!$0.isCopy || sends($0)) }) {
+            enqueueCacheWork { await $0.saveFleet(list, sandbox: session) }
+        } else {
+            enqueueCacheWork { await $0.clearFleet(sandbox: session) }
+        }
     }
 
     /// The fleet on screen came off the wire, so it carries no age.
