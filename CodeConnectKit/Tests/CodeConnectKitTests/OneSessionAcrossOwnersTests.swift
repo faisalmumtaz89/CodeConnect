@@ -60,9 +60,11 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
             minor: minor)
     }
 
-    /// The session as a daemon lists it, at `place` (none: it never moved).
-    private func listing(_ place: String?, lastSeq: UInt64) -> ServerMessage {
-        let placed = place.map { #","place":\#($0)"# } ?? ""
+    /// The session as a daemon lists it, at `place` (none: it never moved), in the permission mode `mode` when one is
+    /// filed.
+    private func listing(_ place: String?, lastSeq: UInt64, mode: String? = nil) -> ServerMessage {
+        let placed = (place.map { #","place":\#($0)"# } ?? "")
+            + (mode.map { #","permission_mode":{"value":"\#($0)","seq":1}"# } ?? "")
         // swiftlint:disable:next force_try
         let summary = try! JSONDecoder().decode(
             SessionSummary.self,
@@ -165,6 +167,34 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         sandbox.connection.injectForTesting(listing(left, lastSeq: 2))
         XCTAssertEqual(rows(machines).map(\.machineID), [homeID], "after the return")
         XCTAssertEqual(rows(machines).first?.summary.lastSeq, 3, "home's own row")
+    }
+
+    /// The Move card of the session in the sandbox names the mode it carries on in at home (board C11), from home's
+    /// own listing of it, never the sandbox's Bypass: new sessions' mode for one begun in a sandbox, which home lists
+    /// with none, or the mode home filed when it left; another mode stays unnamed.
+    func testTheMoveCardNamesTheModeTheSessionCarriesOnInAtHome() async throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: 94)
+        home.connection.injectForTesting(listing(out, lastSeq: 0))
+        let sandbox = try sandbox(of: machines)
+        live(sandbox, minor: 94)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 2, mode: "bypassPermissions"))
+        XCTAssertEqual(rows(machines).first?.summary.permissionMode?.value, "bypassPermissions", "the sandbox's own row")
+        let providers = SandboxProviders(store: SandboxProvidersTests.Memory().store)
+        func carriesOn() async throws -> String? {
+            let ask = await machines.moveAsk(for: try XCTUnwrap(rows(machines).first), providers: providers)
+            return try XCTUnwrap(ask).items.first { $0.mark == "terminal" }?.words
+        }
+
+        let begun = try await carriesOn()
+        XCTAssertEqual(begun, "Claude carries on there in Ask before edits", "begun in a sandbox")
+        home.connection.injectForTesting(listing(out, lastSeq: 1, mode: "default"))
+        let left = try await carriesOn()
+        XCTAssertEqual(left, "Claude carries on there in Ask before edits", "left home in Ask before edits")
+        home.connection.injectForTesting(listing(out, lastSeq: 1, mode: "acceptEdits"))
+        let other = try await carriesOn()
+        XCTAssertEqual(other, "Claude carries on there in its mode from home", "left home in another mode")
     }
 
     // MARK: - T2: actions reach the owner

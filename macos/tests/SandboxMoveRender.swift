@@ -71,7 +71,7 @@ struct SandboxMoveRender {
         try write(workingCard, "move-out-card-working", in: out)
         func home(_ stashes: Int) -> AskWords {
             SandboxMoveWords.moveHomeAsk(
-                title: "Load-test the router", home: "lumen5090", agent: .claude, working: false,
+                title: "Load-test the router", home: "lumen5090", agent: .claude, mode: "Ask before edits", working: false,
                 ran: SandboxMoveWords.ranInAll(vcpuMS: 5_400_000, cpus: 2), stashes: stashes)
         }
         let homeCard = snapshot(card(home(0)), size: CGSize(width: 480, height: 0), wait: 0.5)

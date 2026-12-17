@@ -26,7 +26,8 @@ extension Machines {
             var stashes: Int?
             if let record { stashes = await self.stashes(in: record, folder: row.summary.cwd) }
             return SandboxMoveWords.moveHomeAsk(
-                title: row.title, home: home, agent: agent, working: working,
+                title: row.title, home: home, agent: agent,
+                mode: SandboxMoveWords.homeMode(model(for: row.machineID)?.summary(for: row.id)), working: working,
                 ran: record.map {
                     SandboxMoveWords.ranInAll(vcpuMS: SandboxBudget.current(for: $0.provider).vcpuMS(of: $0), cpus: $0.size.cpus)
                 }, stashes: stashes)
@@ -209,7 +210,7 @@ extension Array {
             return kind == "out"
                 ? SandboxMoveWords.moveOutAsk(title: row.title, provider: "E2B", home: "lumen5090", agent: .claude, working: false)
                 : SandboxMoveWords.moveHomeAsk(
-                    title: row.title, home: "lumen5090", agent: .claude, working: false,
+                    title: row.title, home: "lumen5090", agent: .claude, mode: "Ask before edits", working: false,
                     ran: SandboxMoveWords.ranInAll(vcpuMS: 5_400_000, cpus: 2), stashes: kind == "stash" ? 1 : 0)
         }
 

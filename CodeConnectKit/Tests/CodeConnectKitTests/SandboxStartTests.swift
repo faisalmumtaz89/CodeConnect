@@ -421,15 +421,16 @@ extension SandboxStartTests {
         XCTAssertEqual(working.items.first?.words, "Codex finishes its turn first")
         XCTAssertTrue(working.items.last?.words.hasSuffix("this iPhone closed") == true)
 
-        func home(_ stashes: Int) -> AskWords {
+        func home(_ stashes: Int, mode: String? = "Ask before edits") -> AskWords {
             SandboxMoveWords.moveHomeAsk(
-                title: "Load-test the router", home: "lumen5090", agent: .claude, working: false,
+                title: "Load-test the router", home: "lumen5090", agent: .claude, mode: mode, working: false,
                 ran: SandboxMoveWords.ranInAll(vcpuMS: 5_400_000, cpus: 2), stashes: stashes)
         }
         XCTAssertEqual(home(0).title, "Move “Load-test the router” to lumen5090?")
         XCTAssertEqual(home(0).items.map(\.words), [
-            "Brings back all the code and Claude’s conversation", "Claude carries on there in its mode from home",
+            "Brings back all the code and Claude’s conversation", "Claude carries on there in Ask before edits",
             "Signs Claude out and deletes the sandbox"])
+        XCTAssertEqual(home(0, mode: nil).items[1].words, "Claude carries on there in its mode from home")
         XCTAssertEqual(home(0).note, "It ran 45m, 1.5 vCPU-hours in all. Files git ignores that were made there, like results/, are deleted with it.")
         XCTAssertEqual(home(1).note, "It ran 45m, 1.5 vCPU-hours in all. Files git ignores that were made there, like results/, and 1 stash made there, are deleted with it.")
         XCTAssertTrue(home(3).note.contains("and 3 stashes made there,"))
