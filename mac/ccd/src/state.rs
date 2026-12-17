@@ -7651,6 +7651,7 @@ impl Daemon {
             codex_bin: self.config.codex_bin.clone(),
             agents: Arc::clone(&self.agents),
             titles: self.titles_tx.clone(),
+            sandbox: self.sandbox.get().is_some(),
         };
         tokio::spawn(crate::titler::title(
             writers,

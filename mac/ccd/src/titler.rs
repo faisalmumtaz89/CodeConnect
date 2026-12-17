@@ -29,6 +29,9 @@ pub(crate) struct Writers {
     pub(crate) agents: Arc<crate::start_session::KnownAgents>,
     /// Where a written title is told to the connections that have read the session list.
     pub(crate) titles: tokio::sync::broadcast::Sender<protocol::ws::ServerMessage>,
+    /// A sandbox's daemon, which keeps no accounts: its writers run on the sign-in on its own disk, as its agent does
+    /// (minor 94).
+    pub(crate) sandbox: bool,
 }
 
 /// The most of the first message a writer is given, in characters.
@@ -196,7 +199,8 @@ async fn write(writers: &Writers, uid: &str, agent: &AgentKind, prompt: &str) ->
     let own = crate::accounts::AccountEnv::for_session(&writers.store, root, agent, uid).ok()?;
     let mut signed_in = false;
     for writer in order {
-        // A run's own agent writes on the run's account; the other, on its active one.
+        // A run's own agent writes on the run's account; the other, on its active one. A sandbox keeps none: there each
+        // writes on the sign-in on the sandbox's own disk.
         let account = if writer == *agent {
             own.clone()
         } else {
@@ -204,15 +208,15 @@ async fn write(writers: &Writers, uid: &str, agent: &AgentKind, prompt: &str) ->
                 .ok()
                 .flatten()
         };
-        let Some(account) = account else {
+        if account.is_none() && !writers.sandbox {
             continue;
-        };
-        let Some(args) = writer_args(writers, environment, Some(&account), &writer).await else {
+        }
+        let Some(args) = writer_args(writers, environment, account.as_ref(), &writer).await else {
             continue;
         };
         signed_in = true;
         let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
-        if let Some(said) = ask_twice(environment, Some(&account), &args, &folder, prompt).await {
+        if let Some(said) = ask_twice(environment, account.as_ref(), &args, &folder, prompt).await {
             return Some(said);
         }
     }
@@ -612,6 +616,15 @@ mod tests {
     const FIRST: &str = "Add a dark mode toggle to the settings page\nand keep it after a restart";
 
     fn run_on(agent: AgentKind) -> Rig {
+        rig(agent, false)
+    }
+
+    /// As [`run_on`], on a sandbox's daemon: no account kept, every stand-in signed in on its own disk.
+    fn in_sandbox(agent: AgentKind) -> Rig {
+        rig(agent, true)
+    }
+
+    fn rig(agent: AgentKind, sandbox: bool) -> Rig {
         let dir = std::env::temp_dir().join(format!("cc-titler-{}", protocol::uid::new().unwrap()));
         let (claude, environment) = crate::start_session::test_claude(&dir);
         let bin = claude.parent().unwrap().to_path_buf();
@@ -652,11 +665,20 @@ mod tests {
             agent: agent.clone(),
             codex_thread_id: None,
         };
-        let own = store.fixture_account(agent.as_str());
-        store.fixture_account("claude");
-        store.fixture_account("codex");
+        let own = (!sandbox).then(|| {
+            let own = store.fixture_account(agent.as_str());
+            store.fixture_account("claude");
+            store.fixture_account("codex");
+            own
+        });
         store
-            .begin_run(&row, &uid, None, Some((&own.id, &own.slot_id)))
+            .begin_run(
+                &row,
+                &uid,
+                None,
+                own.as_ref()
+                    .map(|own| (own.id.as_str(), own.slot_id.as_str())),
+            )
             .unwrap();
         let mut first = protocol::event::PendingEvent::new(
             &session,
@@ -676,6 +698,7 @@ mod tests {
             codex_bin: Some(bin.join("codex").display().to_string()),
             agents: Arc::default(),
             titles: titles_tx,
+            sandbox,
         };
         Rig {
             bin,
@@ -801,6 +824,25 @@ mod tests {
             let stored = rig.store.run_titles().unwrap()[&rig.uid].clone();
             assert_eq!(stored, expected, "{answer}");
             assert_eq!(rig.pushed().as_deref(), Some(expected), "{answer}");
+        }
+    }
+
+    /// **A run started in a sandbox is titled as a run at home is, on the sign-in on the sandbox's own disk** (minor 94):
+    /// a sandbox keeps no accounts and its agent starts on that sign-in, so its writers write on it too, Claude's for a
+    /// Claude run and Codex's for a Codex run. Must-fail: writers only on a kept account leave every run started in a
+    /// sandbox with its first line.
+    #[tokio::test]
+    async fn a_run_started_in_a_sandbox_is_titled_on_the_sign_in_on_its_own_disk() {
+        for agent in [AgentKind::Claude, AgentKind::Codex] {
+            let mut rig = in_sandbox(agent.clone());
+            rig.says(agent.as_str(), "Settings dark mode toggle\n");
+            rig.signed_in_to_codex_offering(&[]);
+            assert_eq!(
+                rig.title(agent.clone()).await,
+                "Settings dark mode toggle",
+                "{agent:?}"
+            );
+            assert_eq!(rig.pushed().as_deref(), Some("Settings dark mode toggle"));
         }
     }
 
