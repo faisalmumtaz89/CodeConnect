@@ -1361,10 +1361,15 @@ fn free_branch(branch: &str, title: &str, taken: &[String]) -> String {
     available_branch(base, taken)
 }
 
+/// `base`, else `base-2`, `base-3`…: the first that git can make beside `taken`, neither one of them nor a name with
+/// one of them under it (`fix` beside `fix/x`).
 pub(crate) fn available_branch(base: String, taken: &[String]) -> String {
     let mut name = base.clone();
     let mut n = 2;
-    while taken.contains(&name) {
+    while taken
+        .iter()
+        .any(|branch| *branch == name || branch.starts_with(&format!("{name}/")))
+    {
         name = format!("{base}-{n}");
         n += 1;
     }

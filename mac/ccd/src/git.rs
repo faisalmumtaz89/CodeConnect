@@ -5692,6 +5692,24 @@ mod transfer_tests {
         })
     }
 
+    /// **Work coming back takes a branch name git can make** (C11): with `feature-2/wip` at home, `feature-2` cannot be
+    /// made, so the work comes back on `feature-3`. Must-fail: a name with a branch under it is taken, the branch
+    /// update is refused, and the work never lands.
+    #[test]
+    fn transfer_skips_a_name_with_a_branch_under_it() -> anyhow::Result<()> {
+        review_case(&["branch", "feature-2/wip"], |home, away, b, back| {
+            git(home, &["commit", "--allow-empty", "-m", "home work"]);
+            pack_return(away, &b.tip, back)?;
+            let landed = land(b, back)?;
+            assert_eq!(landed.branch, "feature-3");
+            assert_eq!(
+                git(&landed.path, &["symbolic-ref", "HEAD"]),
+                b"refs/heads/feature-3\n"
+            );
+            Ok(())
+        })
+    }
+
     /// **The worktrees in a checkout's `.claude/worktrees` are not part of it** (C11), as its changes reads leave them
     /// out: with one there, the checkout moves to a sandbox, whose copy matches it, and one made there while the work is
     /// away does not count as a change at home, so the work comes back in place. Must-fail: a snapshot that takes them
