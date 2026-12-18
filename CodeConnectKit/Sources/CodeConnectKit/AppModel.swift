@@ -2632,11 +2632,12 @@ public final class AppModel {
     }
 
     /// The run's permission mode as drawn: what its held events last said, or
-    /// the Mac's own account where that rests on a newer event — the event that
-    /// set the mode can be older than the window.
+    /// the Mac's own account where that rests on an event as new or newer — the
+    /// event that set the mode can be older than the window, and a mode a move
+    /// decides is named as of the move. The mode chip reads the same account.
     public func permissionMode(for key: String) -> String? {
         let shown = shown(for: key)
-        if let fact = shownSummary(for: key)?.permissionMode, fact.seq > shown?.permissionModeSeq ?? 0 {
+        if let fact = shownSummary(for: key)?.permissionMode, fact.seq >= shown?.permissionModeSeq ?? 0 {
             return fact.value
         }
         return shown?.permissionMode
@@ -4138,9 +4139,13 @@ public final class AppModel {
         if let setting = state.outcomeSetting, factSeq(summary, setting) > state.outcomeBaselineSeq {
             outcome = nil
         }
+        // A Codex run plans as its newest settings report says, unless the list names its mode as of a later event: a
+        // mode a move decides, the report then another place's.
+        let shown = shown(for: key)
+        let reportedBefore = summary.permissionMode.map { $0.seq > (shown?.codexCollaborationSeq ?? 0) } == true
         return RunSettings.of(
             summary: summary, confirmed: confirmedModel(for: key)?.name, inFlight: state.inFlight, lastOutcome: outcome,
-            collaboration: shown(for: key)?.codexCollaboration)
+            collaboration: reportedBefore ? nil : shown?.codexCollaboration)
     }
 
     /// A message this device sends to the run ends its settings notice: a change that applies from the

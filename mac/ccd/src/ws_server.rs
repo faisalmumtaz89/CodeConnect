@@ -9911,12 +9911,18 @@ mod tests {
 
     /// An ended Claude run in `folder` with two messages and its record in the agent's home, as a move finds it.
     fn ended_claude_session(store: &crate::store::Store, folder: &std::path::Path) -> String {
-        use protocol::event::{EventKind, Lifecycle, PendingEvent, SessionKey, Source};
         let uid = protocol::uid::new().unwrap();
+        ended_claude_run(store, folder, &uid);
+        uid
+    }
+
+    /// [`ended_claude_session`]'s run, as the session `uid`.
+    fn ended_claude_run(store: &crate::store::Store, folder: &std::path::Path, uid: &str) {
+        use protocol::event::{EventKind, Lifecycle, PendingEvent, SessionKey, Source};
         let now = protocol::time::now_rfc3339();
         let row = crate::store::SessionRow {
-            session_uid: uid.clone(),
-            session_id: uid.clone(),
+            session_uid: uid.to_string(),
+            session_id: uid.to_string(),
             cwd: folder.to_string_lossy().into_owned(),
             claude_session_id: Some("5f0c1e2a-0000-4000-8000-000000000001".into()),
             transcript_path: None,
@@ -9926,10 +9932,15 @@ mod tests {
             agent: protocol::agent::AgentKind::Claude,
             codex_thread_id: None,
         };
+        let start =
+            serde_json::json!({"type": "start", "uuid": format!("r-{uid}"), "prompt": "first",
+            "options": {"cwd": folder, "claude_path": "claude", "trust": "trusted",
+                        "mail": {"command": "codeconnect", "args": []}}})
+            .to_string();
         store
-            .begin_run(&row, &format!("r-{uid}"), Some(r#"{"type":"start"}"#), None)
+            .begin_run(&row, &format!("r-{uid}"), Some(&start), None)
             .unwrap();
-        let key = SessionKey::new(&uid, &uid);
+        let key = SessionKey::new(uid, uid);
         for text in ["first", "second"] {
             store
                 .append_event(&PendingEvent::new(
@@ -9948,7 +9959,7 @@ mod tests {
                 Source::Daemon,
             ))
             .unwrap();
-        store.set_lifecycle(&uid, Lifecycle::Exited).unwrap();
+        store.set_lifecycle(uid, Lifecycle::Exited).unwrap();
         let home = crate::agent_record::agent_home(
             &protocol::agent::AgentKind::Claude,
             None,
@@ -9963,6 +9974,52 @@ mod tests {
         )
         .unwrap();
         std::fs::write(project.join("memory").join("MEMORY.md"), "a note\n").unwrap();
+    }
+
+    /// An ended Codex run in `folder` with a message and its thread's rollout in the agent's home, as a move finds it.
+    fn ended_codex_session(store: &crate::store::Store, folder: &std::path::Path) -> String {
+        use protocol::event::{EventKind, Lifecycle, PendingEvent, SessionKey, Source};
+        let uid = protocol::uid::new().unwrap();
+        let thread = "019b2c00-0000-7000-8000-000000000001";
+        let now = protocol::time::now_rfc3339();
+        let row = crate::store::SessionRow {
+            session_uid: uid.clone(),
+            session_id: uid.clone(),
+            cwd: folder.to_string_lossy().into_owned(),
+            claude_session_id: None,
+            transcript_path: None,
+            lifecycle: Lifecycle::Starting,
+            created_at: now.clone(),
+            updated_at: now,
+            agent: protocol::agent::AgentKind::Codex,
+            codex_thread_id: None,
+        };
+        store
+            .begin_run(&row, &format!("r-{uid}"), None, None)
+            .unwrap();
+        assert!(store.record_hosted_thread(&uid, thread).unwrap());
+        store
+            .append_event(&PendingEvent::new(
+                &SessionKey::new(&uid, &uid),
+                EventKind::UserMessage,
+                serde_json::json!({"text": "first"}),
+                Source::Daemon,
+            ))
+            .unwrap();
+        store.set_lifecycle(&uid, Lifecycle::Exited).unwrap();
+        let home = crate::agent_record::agent_home(
+            &protocol::agent::AgentKind::Codex,
+            None,
+            &crate::start_session::phone_environment(),
+        )
+        .unwrap();
+        let day = home.join("sessions").join("2026").join("12").join("17");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-12-17T00-00-00-{thread}.jsonl")),
+            "{\"line\":1}\n",
+        )
+        .unwrap();
         uid
     }
 
@@ -10574,6 +10631,1436 @@ mod tests {
             move_state_at(&mut device, "m-back", &["home"]).await;
             let _ = std::fs::remove_dir_all(&root);
         }
+    }
+
+    /// A daemon for the mode tests, in `root`: Claude and Codex both ready and signed in, a Claude run's launches made
+    /// with `host` as its agent host, so the start a launch records can be read, and Codex's with a stand-in that counts
+    /// each app-server launch in `<root>/launches` and waits, the test playing the app-server ([`codex_relaunched`]);
+    /// given `serves`, a sandbox serving that session.
+    async fn mode_daemon(
+        root: &std::path::Path,
+        host: &std::path::Path,
+        serves: Option<&str>,
+    ) -> LiveServer {
+        let (claude, _) = crate::start_session::test_claude(&root.join("claude"));
+        let codex = claude.with_file_name("codex");
+        std::fs::write(
+            &codex,
+            format!(
+                "#!/bin/sh\ncase \" $* \" in *\" app-server \"*) echo launched >> '{}'; exec sleep 30;; esac\n\
+                 [ \"$1\" = --version ] && echo 'codex-cli 9.9.9'\nexit 0\n",
+                root.join("launches").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&codex, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let mut config = protocol::config::Config::default();
+        for (agent, bin) in [("claude", &claude), ("codex", &codex)] {
+            config
+                .agent_bins
+                .insert(agent.into(), bin.to_string_lossy().into_owned());
+        }
+        config.claude_bin = Some(claude.to_string_lossy().into_owned());
+        config.codex_bin = Some(codex.to_string_lossy().into_owned());
+        config.agent_host_bin = Some(host.to_string_lossy().into_owned());
+        let (daemon, _) = live_server(config).await;
+        assert!(daemon
+            .daemon
+            .relaunch_from
+            .set((root.to_path_buf(), Ok(root.join("codeconnect"))))
+            .is_ok());
+        if let Some(uid) = serves {
+            assert!(daemon
+                .daemon
+                .sandbox
+                .set(crate::sandbox::Sandbox {
+                    session_uid: uid.to_string(),
+                    secret: daemon.token.to_string()
+                })
+                .is_ok());
+        }
+        daemon
+    }
+
+    /// Home for the mode tests ([`mode_daemon`]), a device said hello.
+    async fn mode_home(
+        root: &std::path::Path,
+        host: &std::path::Path,
+    ) -> (LiveServer, tokio_tungstenite::WebSocketStream<TcpStream>) {
+        let home = mode_daemon(root, host, None).await;
+        let (device, _) = home
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        (home, device)
+    }
+
+    /// A sandbox's daemon serving the session `uid`: each move out makes a new one.
+    async fn sandbox_for(uid: &str) -> LiveServer {
+        let (sandbox, _) = live_server(protocol::config::Config::default()).await;
+        assert!(sandbox
+            .daemon
+            .sandbox
+            .set(crate::sandbox::Sandbox {
+                session_uid: uid.to_string(),
+                secret: sandbox.token.to_string()
+            })
+            .is_ok());
+        sandbox
+    }
+
+    /// The device runs the claimed move `move_id` with `sandbox`, out or home, interrupting as End does when asked,
+    /// until it is over.
+    async fn run_to_end(
+        device: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
+        sandbox: &LiveServer,
+        move_id: &str,
+        interrupt: bool,
+    ) {
+        let mut run = serde_json::json!({"type": "run_move", "move_id": move_id,
+            "address": format!("http://{}", sandbox.addr), "secret": sandbox.token.as_str()});
+        if interrupt {
+            run["interrupt"] = true.into();
+        }
+        device.send(ask_frame(run)).await.unwrap();
+        move_state_at(device, move_id, &["moved", "home"]).await;
+    }
+
+    /// The device moves the session `uid` under `move_id`, out to `sandbox` or home from it ([`run_to_end`]); the id
+    /// names the session too, as a device's move ids are its own, so no move of another test is carried on.
+    async fn move_by(
+        device: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
+        sandbox: &LiveServer,
+        uid: &str,
+        move_id: &str,
+        out: bool,
+        interrupt: bool,
+    ) {
+        let move_id = &format!("{move_id}-{uid}");
+        device
+            .send(ask_frame(
+                serde_json::json!({"type": "claim_move", "move_id": move_id,
+                "direction": if out { "out" } else { "home" }, "session_id": uid, "place": "E2B"}),
+            ))
+            .await
+            .unwrap();
+        move_state_at(device, move_id, &["claimed"]).await;
+        run_to_end(device, sandbox, move_id, interrupt).await;
+    }
+
+    /// A turn of the Claude run `uid` in `store`, its claude's init reporting `mode`, as claude's init is filed.
+    fn claude_ran(store: &crate::store::Store, uid: &str, mode: &str) {
+        use protocol::event::{EventKind, PendingEvent, SessionKey, Source};
+        let key = SessionKey::new(uid, uid);
+        for (kind, payload) in [
+            (
+                EventKind::SessionStart,
+                serde_json::json!({"model": "claude-sonnet-5-5", "permissionMode": mode}),
+            ),
+            (EventKind::TurnComplete, serde_json::json!({})),
+        ] {
+            store
+                .append_event(&PendingEvent::new(&key, kind, payload, Source::Sdk))
+                .unwrap();
+        }
+    }
+
+    /// The Codex run `uid` in `store` names its settings, `approval` and `sandbox`, as its adapter files Codex's.
+    fn codex_ran(store: &crate::store::Store, uid: &str, approval: &str, sandbox: &str) {
+        codex_ran_in(store, uid, approval, sandbox, "default");
+    }
+
+    /// [`codex_ran`], in the collaboration mode `collaboration`.
+    fn codex_ran_in(
+        store: &crate::store::Store,
+        uid: &str,
+        approval: &str,
+        sandbox: &str,
+        collaboration: &str,
+    ) {
+        store
+            .append_event(&protocol::event::PendingEvent::new(
+                &protocol::event::SessionKey::new(uid, uid),
+                protocol::event::EventKind::Other(protocol::facts::CODEX_SETTINGS.into()),
+                serde_json::json!({"model": "gpt-5.5", "effort": "medium", "approval_policy": approval,
+                    "sandbox": sandbox, "collaboration_mode": collaboration, "model_provider": "openai"}),
+                protocol::event::Source::Codex,
+            ))
+            .unwrap();
+    }
+
+    /// The Codex run `uid`'s stay in the sandbox whose store is `store`: its app-server names never and full access,
+    /// and ends ([`codex_stay_ends`]).
+    fn codex_stay(store: &crate::store::Store, uid: &str) {
+        codex_ran(store, uid, "never", "dangerFullAccess");
+        codex_stay_ends(store, uid);
+    }
+
+    /// The Codex run `uid`'s app-server, in the store `store`, recorded as a run's is (in an earlier boot, so nothing
+    /// waits for it), ends without ccd stopping it.
+    fn codex_stay_ends(store: &crate::store::Store, uid: &str) {
+        let host = protocol::proc_identity::ProcessIdentity {
+            pid: 999_999,
+            birth: protocol::proc_identity::BirthIdentity {
+                start_sec: 1,
+                start_usec: 0,
+            },
+        };
+        let boot = protocol::proc_identity::BootIdentity {
+            boot_sec: 1,
+            boot_usec: 0,
+        };
+        store.record_host(uid, &host, Some(boot)).unwrap();
+        store
+            .append_event(&protocol::event::PendingEvent::new(
+                &protocol::event::SessionKey::new(uid, uid),
+                protocol::event::EventKind::SessionEnd,
+                serde_json::json!({"exit_code": null, "reason": crate::claude_host::PROCESS_ENDED}),
+                protocol::event::Source::Daemon,
+            ))
+            .unwrap();
+    }
+
+    /// The Codex sandbox type a resume's `sandbox` names, as Codex's answer names it.
+    fn sandbox_type(named: &serde_json::Value) -> &'static str {
+        match named.as_str() {
+            Some("read-only") => "readOnly",
+            Some("danger-full-access") => "dangerFullAccess",
+            _ => "workspaceWrite",
+        }
+    }
+
+    /// Codex's answer to a `thread/resume` asking `params`: a captured answer (Codex 0.164.0, two finished turns) for the
+    /// thread asked, resumed as it was asked.
+    fn resumed_as_asked(params: &serde_json::Value) -> serde_json::Value {
+        let capture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/codex/resume-follow-up-turn-0.164.0.json"
+        ))
+        .unwrap();
+        let mut answer = capture["answerAfter"]["result"].clone();
+        answer["thread"]["id"] = params["threadId"].clone();
+        answer["thread"]["sessionId"] = params["threadId"].clone();
+        answer["model"] = params["model"].as_str().unwrap_or("gpt-5.5").into();
+        if !params["modelProvider"].is_null() {
+            answer["modelProvider"] = params["modelProvider"].clone();
+        }
+        answer["approvalPolicy"] = params["approvalPolicy"].clone();
+        answer["sandbox"] = serde_json::json!({"type": sandbox_type(&params["sandbox"])});
+        answer["collaborationMode"] = serde_json::json!({"mode": "default"});
+        answer
+    }
+
+    /// What a message to the Codex run `uid` on `daemon` (made by [`mode_daemon`] in `root`) sends the codex it
+    /// relaunches: this plays its app-server on the run's socket and answers each request, a `thread/resume` with
+    /// `resume` of its params (`None`: refused, as Codex refuses a thread with no rollout), until ccd asks nothing for a
+    /// while. The requests by method, with their params, and the message's result.
+    async fn codex_relaunched(
+        daemon: &LiveServer,
+        root: &std::path::Path,
+        uid: &str,
+        resume: impl Fn(&serde_json::Value) -> Option<serde_json::Value>,
+    ) -> (
+        Vec<(String, serde_json::Value)>,
+        protocol::ws::ComposeResult,
+    ) {
+        daemon.store.fixture_account("codex");
+        let folder = runs_folder(daemon, uid);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("host.log"), "").unwrap();
+        let said = {
+            let (daemon, uid) = (Arc::clone(&daemon.daemon), uid.to_string());
+            tokio::spawn(async move {
+                let hash = protocol::hash::compose_hash(&uid, "go on");
+                daemon
+                    .compose(&uid, "r-codex", "go on".into(), &hash, 0, &[])
+                    .await
+            })
+        };
+        let launches = root.join("launches");
+        let waited = tokio::time::Instant::now() + Duration::from_secs(20);
+        while !launches.exists() {
+            if said.is_finished() || tokio::time::Instant::now() >= waited {
+                panic!("codex was not launched: {:?}", said.await);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let socket = runs_folder(daemon, uid).join("as.sock");
+        let _ = std::fs::remove_file(&socket);
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let (stream, _) = tokio::time::timeout(Duration::from_secs(20), listener.accept())
+            .await
+            .expect("ccd connected to the app-server")
+            .unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let mut asked = Vec::new();
+        while let Ok(Some(Ok(frame))) =
+            tokio::time::timeout(Duration::from_secs(3), ws.next()).await
+        {
+            let Message::Text(text) = frame else { continue };
+            let request: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let (Some(method), Some(id)) = (request["method"].as_str(), request.get("id")) else {
+                continue;
+            };
+            let params = request["params"].clone();
+            let reply = match method {
+                "initialize" => serde_json::json!({"id": id, "result": {"userAgent": "stand-in"}}),
+                "model/list" => serde_json::json!({"id": id, "result": {"data": [
+                    {"model": "gpt-5.5", "displayName": "GPT-5.5"}]}}),
+                "thread/resume" => match resume(&params) {
+                    Some(result) => serde_json::json!({"id": id, "result": result}),
+                    None => serde_json::json!({"id": id, "error": {"code": -32600,
+                        "message": format!("no rollout found for thread id {}", params["threadId"])}}),
+                },
+                "thread/start" => serde_json::json!({"id": id, "result": {
+                    "thread": {"id": "thr-started"}, "model": "gpt-5.5"}}),
+                "skills/list" => serde_json::json!({"id": id, "result": {"data": []}}),
+                _ => serde_json::json!({"id": id, "result": {}}),
+            };
+            asked.push((method.to_string(), params));
+            ws.send(Message::Text(reply.to_string())).await.unwrap();
+        }
+        let result = tokio::time::timeout(Duration::from_secs(30), said)
+            .await
+            .expect("the message was answered")
+            .unwrap();
+        if let Ok(Some(watched)) = daemon.store.watched_host(uid) {
+            // SAFETY: kill(2) on the stand-in this test's daemon launched.
+            unsafe { libc::kill(watched.host.pid, libc::SIGKILL) };
+        }
+        (asked, result)
+    }
+
+    /// The folder the run `uid`'s launches on `daemon` use, under the root it relaunches runs in (in production the
+    /// state folder, where a move makes the run's folder; a test's root is short, for the socket a launch listens on).
+    fn runs_folder(daemon: &LiveServer, uid: &str) -> std::path::PathBuf {
+        let (root, _) = daemon.daemon.relaunch_from.get().unwrap();
+        crate::claude_host::run_dir(root, uid)
+    }
+
+    /// The approval policy and sandbox, and the collaboration mode set after it, that a relaunch's requests name: the
+    /// `thread/start` that replaced a thread with no rollout, else the `thread/resume`.
+    fn codex_launched_in(asked: &[(String, serde_json::Value)]) -> (String, String, String) {
+        let launch = asked
+            .iter()
+            .rev()
+            .find(|(method, _)| method == "thread/start")
+            .or_else(|| asked.iter().find(|(method, _)| method == "thread/resume"))
+            .map(|(_, params)| params)
+            .expect("codex was asked to resume the thread");
+        let plan = asked.iter().any(|(method, params)| {
+            method == "thread/settings/update" && params["collaborationMode"]["mode"] == "plan"
+        });
+        let text = |key: &str| launch[key].as_str().unwrap_or("none").to_string();
+        (
+            text("approvalPolicy"),
+            text("sandbox"),
+            if plan { "plan" } else { "default" }.to_string(),
+        )
+    }
+
+    /// The mode a message to the Claude run `uid` relaunches it in at home, on home's Claude account: the start home
+    /// records for it, read once the send is answered.
+    async fn relaunched_mode(
+        home: &LiveServer,
+        device: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
+        uid: &str,
+    ) -> Option<String> {
+        home.store.fixture_account("claude");
+        device
+            .send(ask_frame(
+                serde_json::json!({"type": "send_text", "session_id": uid,
+                "text": "go on", "submit": true, "request_id": "r-go-on",
+                "payload_hash": protocol::hash::send_text_hash(uid, "go on", true)}),
+            ))
+            .await
+            .unwrap();
+        let answer = loop {
+            let frame = next_json_within(device, Duration::from_secs(60))
+                .await
+                .expect("the send is answered");
+            if frame["type"] == "send_text_result" {
+                break frame;
+            }
+        };
+        let start = home.store.claude_relaunch(uid).unwrap().unwrap().start;
+        match serde_json::from_str::<protocol::host::ToHost>(&start) {
+            Ok(protocol::host::ToHost::Start { uuid, options, .. }) => {
+                assert_ne!(uuid, format!("r-{uid}"), "nothing relaunched: {answer}");
+                options.permission_mode
+            }
+            other => panic!("not a start: {start}: {other:?}"),
+        }
+    }
+
+    /// **A Claude session back from a sandbox goes on at home in home's mode, never in the sandbox's (L15).** Its run
+    /// in the sandbox reports Bypass; back home, the start a message relaunches it with names the mode home filed for it
+    /// before it left, else Ask before edits: after End when home had filed none, after it began in the sandbox and
+    /// came home, and after a second stay with nothing filed at home between the two. Must-fail: home's place
+    /// deciding nothing, or naming no mode, or keeping the sandbox's mode as home's.
+    #[tokio::test]
+    async fn a_claude_session_back_from_a_sandbox_goes_on_in_homes_mode() {
+        let _env = crate::ProcessEnvRead::take();
+        let cases = [
+            ("end", None, 1, "default"),
+            ("begun", None, 1, "default"),
+            ("again", Some("acceptEdits"), 2, "acceptEdits"),
+        ];
+        let mut relaunched = Vec::new();
+        for (case, filed, stays, _) in cases {
+            let root = std::path::PathBuf::from(format!(
+                "/tmp/ccm-{case}-{}",
+                &protocol::uid::new().unwrap()[20..]
+            ));
+            let (home, mut device) = mode_home(&root, &root.join("no-host")).await;
+            let folder = moving_folder(&root);
+            let uid = if case == "begun" {
+                let begin = format!("m-begin-{}", root.display());
+                let begin = begin.replace('/', "-");
+                device
+                    .send(ask_frame(serde_json::json!({"type": "claim_move", "move_id": begin,
+                        "direction": "out", "start": {"cwd": folder, "agent": "claude"}, "place": "E2B"})))
+                    .await
+                    .unwrap();
+                let claimed = move_state_at(&mut device, &begin, &["claimed"]).await;
+                let uid = claimed["session_uid"].as_str().unwrap().to_string();
+                let sandbox = sandbox_for(&uid).await;
+                run_to_end(&mut device, &sandbox, &begin, false).await;
+                ended_claude_run(&sandbox.store, &folder, &uid);
+                claude_ran(&sandbox.store, &uid, "bypassPermissions");
+                move_by(&mut device, &sandbox, &uid, "m-home", false, false).await;
+                uid
+            } else {
+                let uid = ended_claude_session(&home.store, &folder);
+                if let Some(mode) = filed {
+                    claude_ran(&home.store, &uid, mode);
+                }
+                for stay in 0..stays {
+                    let sandbox = sandbox_for(&uid).await;
+                    move_by(
+                        &mut device,
+                        &sandbox,
+                        &uid,
+                        &format!("m-out-{stay}"),
+                        true,
+                        false,
+                    )
+                    .await;
+                    claude_ran(&sandbox.store, &uid, "bypassPermissions");
+                    let end = case == "end";
+                    move_by(
+                        &mut device,
+                        &sandbox,
+                        &uid,
+                        &format!("m-home-{stay}"),
+                        false,
+                        end,
+                    )
+                    .await;
+                }
+                uid
+            };
+            let newest = home.store.session_facts(&uid).unwrap().permission_mode;
+            assert_eq!(
+                newest.map(|fact| fact.value).as_deref(),
+                Some("bypassPermissions"),
+                "{case}: the sandbox's report came home with its log"
+            );
+            relaunched.push((case, relaunched_mode(&home, &mut device, &uid).await));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        let expected: Vec<_> = cases
+            .iter()
+            .map(|(case, _, _, mode)| (*case, Some(mode.to_string())))
+            .collect();
+        assert_eq!(
+            relaunched, expected,
+            "home relaunches the session in its own mode"
+        );
+    }
+
+    /// **A Codex session back from a sandbox resumes at home with home's approval policy and sandbox (L15).** Its run in
+    /// the sandbox names never and full access; back home, the resume a message relaunches codex with (its app-server
+    /// played here) names the settings home filed before it left, else the preset Default: after End when home had
+    /// filed none, and after a second stay with nothing filed at home between the two. Must-fail: home's place naming
+    /// nothing, so the resume keeps the newest settings filed, the sandbox's, or keeping the sandbox's settings as
+    /// home's.
+    #[tokio::test]
+    async fn a_codex_session_back_from_a_sandbox_resumes_in_homes_mode() {
+        let _env = crate::ProcessEnvRead::take();
+        let cases = [
+            ("end", None, 1, ("on-request", "workspace-write")),
+            ("again", Some("readOnly"), 2, ("on-request", "read-only")),
+        ];
+        let mut resumed = Vec::new();
+        for (case, filed, stays, _) in cases {
+            let root = std::path::PathBuf::from(format!(
+                "/tmp/ccx-{case}-{}",
+                &protocol::uid::new().unwrap()[20..]
+            ));
+            let (home, mut device) = mode_home(&root, &root.join("no-host")).await;
+            let folder = moving_folder(&root);
+            let uid = ended_codex_session(&home.store, &folder);
+            if let Some(sandbox) = filed {
+                codex_ran(&home.store, &uid, "on-request", sandbox);
+            }
+            for stay in 0..stays {
+                let sandbox = sandbox_for(&uid).await;
+                move_by(
+                    &mut device,
+                    &sandbox,
+                    &uid,
+                    &format!("m-out-{stay}"),
+                    true,
+                    false,
+                )
+                .await;
+                codex_stay(&sandbox.store, &uid);
+                let end = case == "end";
+                move_by(
+                    &mut device,
+                    &sandbox,
+                    &uid,
+                    &format!("m-home-{stay}"),
+                    false,
+                    end,
+                )
+                .await;
+            }
+            let newest = home.store.newest_codex_settings(&uid).unwrap().unwrap();
+            assert_eq!(
+                (
+                    newest["approval_policy"].as_str(),
+                    newest["sandbox"].as_str()
+                ),
+                (Some("never"), Some("dangerFullAccess")),
+                "{case}: the sandbox's settings came home with its log"
+            );
+            let (asked, _) =
+                codex_relaunched(&home, &root, &uid, |params| Some(resumed_as_asked(params))).await;
+            let (approval, sandbox, _) = codex_launched_in(&asked);
+            resumed.push((case, Some(approval), Some(sandbox)));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        let expected: Vec<_> = cases
+            .iter()
+            .map(|(case, _, _, (approval, sandbox))| {
+                (*case, Some(approval.to_string()), Some(sandbox.to_string()))
+            })
+            .collect();
+        assert_eq!(
+            resumed, expected,
+            "home resumes the session with its own settings"
+        );
+    }
+
+    /// A host for a run's folder that starts and never answers: a launch reaches it and waits for it, the start the
+    /// launch records kept.
+    fn silent_host(root: &std::path::Path) -> std::path::PathBuf {
+        let host = root.join("silent-host");
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(
+            &host,
+            format!(
+                "#!/bin/sh\necho $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{},\"host_pid\":%s}}' \"$$\" > \
+                 \"$1/host.json\"\nexec sleep 30\n",
+                protocol::host::HOST_PROTOCOL_VERSION
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&host, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        host
+    }
+
+    /// The mode a rewind of the Claude run `uid` on `daemon` launches its claude in, on its Claude account: the start the
+    /// launch records, read once its host (a [`silent_host`]) has been reached and left waiting.
+    async fn rewound_mode(daemon: &LiveServer, uid: &str) -> Option<String> {
+        daemon.store.fixture_account("claude");
+        let folder = runs_folder(daemon, uid);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(folder.join("host.log"))
+            .unwrap();
+        let rewound = crate::claude_host::relaunch_for_rewind(
+            &daemon.daemon,
+            uid,
+            crate::claude_host::RewindLaunchSpec {
+                start_uuid: "rewind:a-prompt".into(),
+                resume: Some("5f0c1e2a-0000-4000-8000-000000000001".into()),
+                resume_session_at: Some("a-prompt".into()),
+                fork_session: true,
+            },
+            tokio::time::Instant::now() + Duration::from_secs(3),
+        )
+        .await;
+        assert!(
+            matches!(
+                rewound,
+                Err(crate::claude_host::RelaunchRewindError::Ambiguous { .. })
+            ),
+            "the launch reached the host: {rewound:?}"
+        );
+        let start = daemon.store.hosted_rewind_info(uid).unwrap().unwrap().start;
+        if let Ok(pid) = std::fs::read_to_string(runs_folder(daemon, uid).join("stub.pid")) {
+            // SAFETY: kill(2) on the pid the host this test started wrote.
+            unsafe { libc::kill(pid.trim().parse().unwrap(), libc::SIGKILL) };
+        }
+        match serde_json::from_str::<protocol::host::ToHost>(&start) {
+            Ok(protocol::host::ToHost::Start { uuid, options, .. }) => {
+                assert_eq!(uuid, "rewind:a-prompt", "the rewind's own start");
+                options.permission_mode
+            }
+            other => panic!("not a start: {start}: {other:?}"),
+        }
+    }
+
+    /// **A rewind at home, back from a sandbox, starts in home's mode, never in the sandbox's (L15).** Back home, the
+    /// sandbox's Bypass the newest mode filed, a rewind to a prompt of the stay launches its claude in the mode home
+    /// filed before the session left, else Ask before edits. Must-fail: a rewind that takes the newest mode filed
+    /// launches in Bypass.
+    #[tokio::test]
+    async fn a_rewind_at_home_after_a_sandbox_starts_in_homes_mode() {
+        let _env = crate::ProcessEnvRead::take();
+        let cases = [
+            ("none filed", None, "default"),
+            ("filed", Some("acceptEdits"), "acceptEdits"),
+        ];
+        let mut launched = Vec::new();
+        for (case, filed, _) in cases {
+            let root = std::path::PathBuf::from(format!(
+                "/tmp/ccr-{}",
+                &protocol::uid::new().unwrap()[20..]
+            ));
+            let host = silent_host(&root);
+            let (home, mut device) = mode_home(&root, &host).await;
+            let folder = moving_folder(&root);
+            let uid = ended_claude_session(&home.store, &folder);
+            if let Some(mode) = filed {
+                claude_ran(&home.store, &uid, mode);
+            }
+            let sandbox = sandbox_for(&uid).await;
+            move_by(&mut device, &sandbox, &uid, "m-out", true, false).await;
+            claude_ran(&sandbox.store, &uid, "bypassPermissions");
+            move_by(&mut device, &sandbox, &uid, "m-home", false, false).await;
+            launched.push((case, rewound_mode(&home, &uid).await));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        let expected: Vec<_> = cases
+            .iter()
+            .map(|(case, _, mode)| (*case, Some(mode.to_string())))
+            .collect();
+        assert_eq!(launched, expected, "a rewind at home starts in home's mode");
+    }
+
+    /// **A session lists the mode its next run starts in, from each move on (L16).** Until a run reports a mode where
+    /// the session now is, it is listed in that place's mode, not in the mode filed before it came, right after the
+    /// move and after the daemon reads its facts again: in a sandbox Bypass (Claude) or Full Access (Codex); back home,
+    /// the mode home filed for it before it left. A mode a run reports where the session is then stands. Must-fail: a
+    /// listing of the mode filed before the session came.
+    #[tokio::test]
+    async fn a_session_lists_the_mode_its_next_run_starts_in_from_each_move_on() {
+        use protocol::event::{EventKind, PendingEvent, SessionKey, Source};
+        let _env = crate::ProcessEnvRead::take();
+        for agent in ["claude", "codex", "codex in plan"] {
+            let root = std::path::PathBuf::from(format!(
+                "/tmp/ccl-{}-{}",
+                agent.replace(' ', "-"),
+                &protocol::uid::new().unwrap()[20..]
+            ));
+            let (home, mut device) = mode_home(&root, &root.join("no-host")).await;
+            let folder = moving_folder(&root);
+            let (uid, at_home, there, reported, reported_home) = if agent == "claude" {
+                let uid = ended_claude_session(&home.store, &folder);
+                claude_ran(&home.store, &uid, "default");
+                (uid, "default", "bypassPermissions", "plan", "acceptEdits")
+            } else if agent == "codex" {
+                let uid = ended_codex_session(&home.store, &folder);
+                codex_ran(&home.store, &uid, "on-request", "workspaceWrite");
+                (uid, "auto", "full-access", "read-only", "read-only")
+            } else {
+                let uid = ended_codex_session(&home.store, &folder);
+                codex_ran_in(&home.store, &uid, "on-request", "workspaceWrite", "plan");
+                (uid, "plan", "full-access", "read-only", "read-only")
+            };
+            let listed = |daemon: &Arc<Daemon>, uid: &str| {
+                let (daemon, uid) = (Arc::clone(daemon), uid.to_string());
+                async move {
+                    let sessions = daemon.sessions().await.unwrap();
+                    let session = sessions.iter().find(|s| s.session_uid == uid).unwrap();
+                    session
+                        .permission_mode
+                        .as_ref()
+                        .map(|fact| fact.value.clone())
+                }
+            };
+            let reports = |store: &crate::store::Store, mode: &str| {
+                if agent == "claude" {
+                    store
+                        .append_event(&PendingEvent::new(
+                            &SessionKey::new(&uid, &uid),
+                            EventKind::Other(protocol::facts::TRANSCRIPT_PERMISSION_MODE.into()),
+                            serde_json::json!({"permissionMode": mode}),
+                            Source::Sdk,
+                        ))
+                        .unwrap();
+                } else {
+                    let (approval, sandbox) = match mode {
+                        "full-access" => ("never", "dangerFullAccess"),
+                        _ => ("on-request", "readOnly"),
+                    };
+                    codex_ran(store, &uid, approval, sandbox);
+                }
+            };
+            let sandbox = sandbox_for(&uid).await;
+            move_by(&mut device, &sandbox, &uid, "m-out", true, false).await;
+            let mut steps = vec![(
+                "in the sandbox, right after the move",
+                listed(&sandbox.daemon, &uid).await,
+            )];
+            sandbox.daemon.rebuild_session_facts(&uid).await;
+            steps.push((
+                "in the sandbox, its facts read again",
+                listed(&sandbox.daemon, &uid).await,
+            ));
+            reports(&sandbox.store, reported);
+            sandbox.daemon.rebuild_session_facts(&uid).await;
+            steps.push((
+                "the mode its run reports in the sandbox",
+                listed(&sandbox.daemon, &uid).await,
+            ));
+            reports(&sandbox.store, there);
+            move_by(&mut device, &sandbox, &uid, "m-home", false, false).await;
+            steps.push((
+                "at home, right after the return",
+                listed(&home.daemon, &uid).await,
+            ));
+            home.daemon.rebuild_session_facts(&uid).await;
+            steps.push((
+                "at home, its facts read again",
+                listed(&home.daemon, &uid).await,
+            ));
+            reports(&home.store, reported_home);
+            home.daemon.rebuild_session_facts(&uid).await;
+            steps.push((
+                "the mode its run reports at home",
+                listed(&home.daemon, &uid).await,
+            ));
+            let expected = [there, there, reported, at_home, at_home, reported_home];
+            let expected: Vec<_> = steps
+                .iter()
+                .zip(expected)
+                .map(|((step, _), mode)| (*step, Some(mode.to_string())))
+                .collect();
+            assert_eq!(steps, expected, "{agent}: the listed mode");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// The person's message in the run `uid`, filed in `store`, a prompt a rewind can go back to: its seq.
+    fn prompted(store: &crate::store::Store, uid: &str) -> u64 {
+        store
+            .append_event(&protocol::event::PendingEvent::new(
+                &protocol::event::SessionKey::new(uid, uid),
+                protocol::event::EventKind::UserMessage,
+                serde_json::json!({"text": "a prompt"}),
+                protocol::event::Source::Daemon,
+            ))
+            .unwrap()
+            .unwrap()
+            .seq
+    }
+
+    /// A rewind of the run `uid` in `store` to its prompt at `prompt`, claimed and so under way: its cut, from the
+    /// prompt to the log's end, is made only once the agent has been launched again ([`rewound_through`]).
+    fn rewinding_to(store: &crate::store::Store, uid: &str, prompt: u64) -> String {
+        let (op, now) = (format!("op-{uid}"), protocol::time::now_rfc3339());
+        let cut = protocol::rewind::RewindCut::new(prompt, store.max_seq(uid).unwrap()).unwrap();
+        let claim = store
+            .begin_rewind_op(&op, uid, "r-rewind", prompt, cut, 0, &now)
+            .unwrap();
+        assert!(
+            matches!(claim, crate::store_rewind::RewindOpClaim::Claimed(_)),
+            "{claim:?}"
+        );
+        op
+    }
+
+    /// [`rewinding_to`], the rewind then made: its cut is in the log.
+    fn rewound_through(store: &crate::store::Store, uid: &str, prompt: u64) {
+        let op = rewinding_to(store, uid, prompt);
+        store
+            .commit_rewind_op_with_cut(&op, &protocol::time::now_rfc3339())
+            .unwrap();
+    }
+
+    /// Home's record of the session `uid` says it cannot be read: its place's epoch is no number.
+    fn place_unreadable(store: &crate::store::Store, uid: &str) {
+        store
+            .write()
+            .execute(
+                "UPDATE session_place SET epoch = 'unreadable' WHERE session_uid = ?1",
+                [uid],
+            )
+            .unwrap();
+        assert!(store.place(uid).is_err(), "the premise");
+    }
+
+    /// Home's record of the session `uid` holds `kept` as the mode it goes back to, as 0.19.71 kept it: none when home
+    /// had filed none, else the newest mode filed, the sandbox's from a first stay at a second move out.
+    fn kept_by_0_19_71(store: &crate::store::Store, uid: &str, kept: Option<&str>) {
+        store
+            .write()
+            .execute(
+                "UPDATE session_place SET home_mode = ?2 WHERE session_uid = ?1",
+                rusqlite::params![uid, kept],
+            )
+            .unwrap();
+    }
+
+    /// **A Claude run at home starts only in a mode home chose (L15 class).** Back from a sandbox whose run reported
+    /// Bypass, its claude starts in Ask before edits: when home's record of its place cannot be read; and when 0.19.71
+    /// kept the sandbox's Bypass as home's at a second move out. Must-fail: a lookup that fails open to the newest mode
+    /// filed, or a kept mode trusted that this build did not keep.
+    #[tokio::test]
+    async fn a_claude_run_at_home_starts_only_in_a_mode_home_chose() {
+        let _env = crate::ProcessEnvRead::take();
+        let cases = ["lookup fails", "kept by 0.19.71"];
+        let mut launched = Vec::new();
+        for case in cases {
+            let root = std::path::PathBuf::from(format!(
+                "/tmp/ccq-{}",
+                &protocol::uid::new().unwrap()[20..]
+            ));
+            let (home, mut device) = mode_home(&root, &root.join("no-host")).await;
+            let folder = moving_folder(&root);
+            let uid = ended_claude_session(&home.store, &folder);
+            let stays = if case == "kept by 0.19.71" { 2 } else { 1 };
+            for stay in 0..stays {
+                let sandbox = sandbox_for(&uid).await;
+                let (out, back) = (format!("m-out-{stay}"), format!("m-home-{stay}"));
+                move_by(&mut device, &sandbox, &uid, &out, true, false).await;
+                if stay == 1 {
+                    kept_by_0_19_71(&home.store, &uid, Some(r#"{"mode":"bypassPermissions"}"#));
+                }
+                claude_ran(&sandbox.store, &uid, "bypassPermissions");
+                move_by(&mut device, &sandbox, &uid, &back, false, false).await;
+            }
+            let mode = match case {
+                "lookup fails" => {
+                    place_unreadable(&home.store, &uid);
+                    relaunched_mode(&home, &mut device, &uid).await
+                }
+                _ => relaunched_mode(&home, &mut device, &uid).await,
+            };
+            launched.push((case, mode));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        let expected: Vec<_> = cases
+            .iter()
+            .map(|case| (*case, Some("default".to_string())))
+            .collect();
+        assert_eq!(
+            launched, expected,
+            "a Claude run at home starts in a mode home chose"
+        );
+    }
+
+    /// **A Codex run at home resumes only in a mode home chose (L15 class).** Back from a sandbox whose run named
+    /// never and full access, home's relaunch of codex (its app-server played here) resumes the thread with home's
+    /// approval policy, sandbox and collaboration mode, else the preset Default: after a rewind at home takes away
+    /// home's own settings; when the thread has no rollout and a new one is started; when home's record of its place
+    /// cannot be read; when 0.19.71 kept the sandbox's settings as home's; with home's Plan kept; and on an account
+    /// switch, whose resume is checked against the settings asked. Must-fail: the newest settings a rewind left taken as
+    /// home's, a new thread started from the sandbox's settings, a lookup that fails open, a kept mode trusted that this
+    /// build did not keep, Plan left out of home's mode, or a switch checked against the sandbox's settings.
+    #[tokio::test]
+    async fn a_codex_run_at_home_resumes_only_in_a_mode_home_chose() {
+        let _env = crate::ProcessEnvRead::take();
+        let asked_for = "on-request/workspace-write/default";
+        let cases = [
+            ("rewound", asked_for),
+            ("no rollout", asked_for),
+            ("lookup fails", asked_for),
+            ("kept by 0.19.71", asked_for),
+            ("plan kept", "on-request/workspace-write/plan"),
+            ("account switch", asked_for),
+        ];
+        let mut resumed = Vec::new();
+        for (case, _) in cases {
+            let root = std::path::PathBuf::from(format!(
+                "/tmp/ccc-{}",
+                &protocol::uid::new().unwrap()[20..]
+            ));
+            let (home, mut device) = mode_home(&root, &root.join("no-host")).await;
+            let folder = moving_folder(&root);
+            let uid = ended_codex_session(&home.store, &folder);
+            match case {
+                "rewound" => codex_ran(&home.store, &uid, "on-request", "workspaceWrite"),
+                "plan kept" => {
+                    codex_ran_in(&home.store, &uid, "on-request", "workspaceWrite", "plan")
+                }
+                _ => {}
+            }
+            let stays = if case == "kept by 0.19.71" { 2 } else { 1 };
+            for stay in 0..stays {
+                let sandbox = sandbox_for(&uid).await;
+                let (out, back) = (format!("m-out-{stay}"), format!("m-home-{stay}"));
+                move_by(&mut device, &sandbox, &uid, &out, true, false).await;
+                if stay == 1 {
+                    kept_by_0_19_71(
+                        &home.store,
+                        &uid,
+                        Some(r#"{"approval_policy":"never","sandbox":"dangerFullAccess"}"#),
+                    );
+                }
+                codex_stay(&sandbox.store, &uid);
+                move_by(&mut device, &sandbox, &uid, &back, false, false).await;
+            }
+            match case {
+                "rewound" => {
+                    let prompt = prompted(&home.store, &uid);
+                    codex_ran(&home.store, &uid, "on-request", "workspaceWrite");
+                    rewound_through(&home.store, &uid, prompt);
+                }
+                "lookup fails" => place_unreadable(&home.store, &uid),
+                "account switch" => {
+                    let account = home.store.fixture_account("codex");
+                    home.store
+                        .write()
+                        .execute(
+                            "INSERT INTO spread_destination(session_uid, account_id, slot_id, label, approved,
+                                                            move_id)
+                             VALUES (?1, ?2, ?3, 'Work', 1, 'm-switch')",
+                            [&uid, &account.id, &account.slot_id],
+                        )
+                        .unwrap();
+                }
+                _ => {}
+            }
+            let refused = case == "no rollout";
+            let (asked, result) = codex_relaunched(&home, &root, &uid, |params| {
+                (!refused).then(|| resumed_as_asked(params))
+            })
+            .await;
+            // A switch's relaunch is refused when its resume is not the one asked; the refusal says only that nothing
+            // was sent, and its reason is in the daemon's log.
+            let outcome = match (case, result) {
+                ("account switch", protocol::ws::ComposeResult::Rejected { reason }) => {
+                    format!("refused: {reason}")
+                }
+                _ => {
+                    let (approval, sandbox, collaboration) = codex_launched_in(&asked);
+                    format!("{approval}/{sandbox}/{collaboration}")
+                }
+            };
+            resumed.push((case, outcome));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        let expected: Vec<_> = cases
+            .iter()
+            .map(|(case, outcome)| (*case, outcome.to_string()))
+            .collect();
+        assert_eq!(
+            resumed, expected,
+            "a Codex run at home resumes in a mode home chose"
+        );
+    }
+
+    /// **In a sandbox, a run starts again in the mode the person chose there, else in the one that asks nothing (L16
+    /// class, note C7: "Switch it back like any session's").** The person switches a session in a sandbox to Ask before
+    /// edits (Claude) or Read Only (Codex), and its agent then ends: the next run there starts in that mode, as the
+    /// listing shows it. Must-fail: a sandbox's run that always starts in Bypass or Full Access.
+    #[tokio::test]
+    async fn a_sandbox_run_starts_again_in_the_mode_the_person_chose_there() {
+        let _env = crate::ProcessEnvRead::take();
+        let mut launched = Vec::new();
+        for agent in ["claude", "codex"] {
+            let root = std::path::PathBuf::from(format!(
+                "/tmp/ccw-{agent}-{}",
+                &protocol::uid::new().unwrap()[20..]
+            ));
+            let (home, mut device) = mode_home(&root, &root.join("no-host")).await;
+            let folder = moving_folder(&root);
+            let uid = if agent == "claude" {
+                ended_claude_session(&home.store, &folder)
+            } else {
+                ended_codex_session(&home.store, &folder)
+            };
+            let there = root.join("sandbox");
+            let sandbox = mode_daemon(&there, &root.join("no-host"), Some(&uid)).await;
+            move_by(&mut device, &sandbox, &uid, "m-out", true, false).await;
+            let mode = if agent == "claude" {
+                claude_ran(&sandbox.store, &uid, "bypassPermissions");
+                sandbox
+                    .store
+                    .append_event(&protocol::event::PendingEvent::new(
+                        &protocol::event::SessionKey::new(&uid, &uid),
+                        protocol::event::EventKind::Other(
+                            protocol::facts::TRANSCRIPT_PERMISSION_MODE.into(),
+                        ),
+                        serde_json::json!({"permissionMode": "default"}),
+                        protocol::event::Source::Sdk,
+                    ))
+                    .unwrap();
+                let (mut on_sandbox, _) = sandbox
+                    .hello_with_frame(hello_as(&sandbox.token, "CodeConnect"))
+                    .await;
+                relaunched_mode(&sandbox, &mut on_sandbox, &uid)
+                    .await
+                    .unwrap_or_else(|| "none".into())
+            } else {
+                codex_ran(&sandbox.store, &uid, "never", "dangerFullAccess");
+                codex_ran(&sandbox.store, &uid, "on-request", "readOnly");
+                codex_stay_ends(&sandbox.store, &uid);
+                let (asked, _) = codex_relaunched(&sandbox, &there, &uid, |params| {
+                    Some(resumed_as_asked(params))
+                })
+                .await;
+                let (approval, sandbox_type, collaboration) = codex_launched_in(&asked);
+                format!("{approval}/{sandbox_type}/{collaboration}")
+            };
+            launched.push((agent, mode));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        assert_eq!(
+            launched,
+            [
+                ("claude", "default".to_string()),
+                ("codex", "on-request/read-only/default".to_string())
+            ],
+            "a sandbox's run starts again in the mode the person chose there"
+        );
+    }
+
+    /// The person's switch of the Claude run `uid`'s mode to `mode`, as claude reports it, filed in `store`.
+    fn claude_switched(store: &crate::store::Store, uid: &str, mode: &str) {
+        store
+            .append_event(&protocol::event::PendingEvent::new(
+                &protocol::event::SessionKey::new(uid, uid),
+                protocol::event::EventKind::Other(
+                    protocol::facts::TRANSCRIPT_PERMISSION_MODE.into(),
+                ),
+                serde_json::json!({"permissionMode": mode}),
+                protocol::event::Source::Sdk,
+            ))
+            .unwrap();
+    }
+
+    /// The run `uid` in `store` files, by its `agent`, the mode that asks nothing (`free`): Claude's run reports Bypass,
+    /// Codex names never and full access; or else the mode that asks: the person's switch to Ask before edits, or
+    /// Codex's Default.
+    fn files_mode(store: &crate::store::Store, uid: &str, agent: &str, free: bool) {
+        match (agent, free) {
+            ("claude", true) => claude_ran(store, uid, "bypassPermissions"),
+            ("claude", false) => claude_switched(store, uid, "default"),
+            (_, true) => codex_ran(store, uid, "never", "dangerFullAccess"),
+            (_, false) => codex_ran(store, uid, "on-request", "workspaceWrite"),
+        }
+    }
+
+    /// The newest event of the run `uid` in `store`, a mode filed, made one no read of its modes can take (its time no
+    /// text): its seq and its time, as [`mode_mended`] puts it back.
+    fn mode_unreadable(store: &crate::store::Store, uid: &str) -> (i64, String) {
+        let conn = store.write();
+        let (seq, ts) = conn
+            .query_row(
+                "SELECT seq, ts FROM events WHERE session_uid = ?1 ORDER BY seq DESC LIMIT 1",
+                [uid],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .unwrap();
+        conn.execute(
+            "UPDATE events SET ts = CAST(X'FF' AS TEXT) WHERE session_uid = ?1 AND seq = ?2",
+            rusqlite::params![uid, seq],
+        )
+        .unwrap();
+        drop(conn);
+        assert!(store.session_facts(uid).is_err(), "the premise");
+        (seq, ts)
+    }
+
+    /// The event [`mode_unreadable`] spoilt, in `store`, as it was.
+    fn mode_mended(store: &crate::store::Store, uid: &str, (seq, ts): &(i64, String)) {
+        store
+            .write()
+            .execute(
+                "UPDATE events SET ts = ?3 WHERE session_uid = ?1 AND seq = ?2",
+                rusqlite::params![uid, seq, ts],
+            )
+            .unwrap();
+    }
+
+    /// A temporary root for a mode test, short for the sockets a launch listens on.
+    fn mode_root(tag: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(format!(
+            "/tmp/cc{tag}-{}",
+            &protocol::uid::new().unwrap()[20..]
+        ))
+    }
+
+    /// **A rewind at home starts in the mode the person chose there last, never in one from before the prompt it goes
+    /// back to (L15 class).** Home's Bypass, then a prompt (at home, or in a sandbox stay the session came back from),
+    /// then Ask before edits chosen at home: a rewind to that prompt launches its claude in Ask before edits. Must-fail:
+    /// a rewind that reads the mode from before its prompt launches in Bypass.
+    #[tokio::test]
+    async fn a_rewind_at_home_starts_in_the_mode_the_person_chose_there_last() {
+        let _env = crate::ProcessEnvRead::take();
+        let cases = ["never moved", "back from a sandbox"];
+        let mut launched = Vec::new();
+        for case in cases {
+            let root = mode_root("r");
+            let host = silent_host(&root);
+            let (home, mut device) = mode_home(&root, &host).await;
+            let folder = moving_folder(&root);
+            let uid = ended_claude_session(&home.store, &folder);
+            claude_ran(&home.store, &uid, "bypassPermissions");
+            let prompt = if case == "never moved" {
+                prompted(&home.store, &uid)
+            } else {
+                let sandbox = sandbox_for(&uid).await;
+                move_by(&mut device, &sandbox, &uid, "m-out", true, false).await;
+                let prompt = prompted(&sandbox.store, &uid);
+                claude_ran(&sandbox.store, &uid, "bypassPermissions");
+                move_by(&mut device, &sandbox, &uid, "m-home", false, false).await;
+                prompt
+            };
+            claude_switched(&home.store, &uid, "default");
+            rewinding_to(&home.store, &uid, prompt);
+            launched.push((case, rewound_mode(&home, &uid).await));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        let expected: Vec<_> = cases
+            .iter()
+            .map(|case| (*case, Some("default".to_string())))
+            .collect();
+        assert_eq!(
+            launched, expected,
+            "a rewind at home starts in the mode the person chose there last"
+        );
+    }
+
+    /// The mode the run `uid` at home (made by [`mode_home`] in `root`) starts again in, by its agent: Claude's start,
+    /// or Codex's approval policy, sandbox and collaboration mode.
+    async fn next_run(
+        home: &LiveServer,
+        device: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
+        root: &std::path::Path,
+        uid: &str,
+        agent: &str,
+    ) -> String {
+        if agent == "claude" {
+            relaunched_mode(home, device, uid)
+                .await
+                .unwrap_or_else(|| "none".into())
+        } else {
+            let (asked, _) =
+                codex_relaunched(home, root, uid, |params| Some(resumed_as_asked(params))).await;
+            let (approval, sandbox, collaboration) = codex_launched_in(&asked);
+            format!("{approval}/{sandbox}/{collaboration}")
+        }
+    }
+
+    /// The mode a run asks in, by agent, as [`next_run`] reads it.
+    fn asking(agent: &str) -> String {
+        if agent == "claude" {
+            "default"
+        } else {
+            "on-request/workspace-write/default"
+        }
+        .to_string()
+    }
+
+    /// **After an upgrade, a mode an earlier build filed at home by itself is not the person's (L15 class).** 0.19.71
+    /// kept no mode for a session home had filed none for and, back from the sandbox, started its agent in the
+    /// sandbox's Bypass or Full Access, whose report is home's newest mode: the next run at home starts in the agent's
+    /// mode that asks. Must-fail: a mode filed after the return taken as the person's starts in Bypass or Full Access.
+    #[tokio::test]
+    async fn a_mode_an_earlier_build_filed_at_home_by_itself_is_not_the_persons() {
+        let _env = crate::ProcessEnvRead::take();
+        let mut launched = Vec::new();
+        for agent in ["claude", "codex"] {
+            let root = mode_root("u");
+            let (home, mut device) = mode_home(&root, &root.join("no-host")).await;
+            let folder = moving_folder(&root);
+            let uid = if agent == "claude" {
+                ended_claude_session(&home.store, &folder)
+            } else {
+                ended_codex_session(&home.store, &folder)
+            };
+            let sandbox = sandbox_for(&uid).await;
+            move_by(&mut device, &sandbox, &uid, "m-out", true, false).await;
+            if agent == "claude" {
+                claude_ran(&sandbox.store, &uid, "bypassPermissions");
+            } else {
+                codex_stay(&sandbox.store, &uid);
+            }
+            move_by(&mut device, &sandbox, &uid, "m-home", false, false).await;
+            kept_by_0_19_71(&home.store, &uid, None);
+            if agent == "claude" {
+                claude_ran(&home.store, &uid, "bypassPermissions");
+            } else {
+                codex_ran(&home.store, &uid, "never", "dangerFullAccess");
+            }
+            launched.push((
+                agent,
+                next_run(&home, &mut device, &root, &uid, agent).await,
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        assert_eq!(
+            launched,
+            [("claude", asking("claude")), ("codex", asking("codex"))],
+            "a mode an earlier build filed at home by itself is not the person's"
+        );
+    }
+
+    /// **A move out whose read of home's mode fails keeps no older mode (L15 class).** Home's Bypass or Full Access
+    /// kept at a first move out, the person turns it off at home after the return, and the second move out cannot read
+    /// the modes filed: back home, the next run starts in the agent's mode that asks. Must-fail: a failed read that
+    /// leaves the kept mode as it was brings back the Bypass or Full Access the person turned off.
+    #[tokio::test]
+    async fn a_move_out_that_cannot_read_homes_mode_keeps_no_older_one() {
+        let _env = crate::ProcessEnvRead::take();
+        let mut launched = Vec::new();
+        for agent in ["claude", "codex"] {
+            let root = mode_root("f");
+            let (home, mut device) = mode_home(&root, &root.join("no-host")).await;
+            let folder = moving_folder(&root);
+            let uid = if agent == "claude" {
+                ended_claude_session(&home.store, &folder)
+            } else {
+                ended_codex_session(&home.store, &folder)
+            };
+            files_mode(&home.store, &uid, agent, true);
+            for stay in 0..2 {
+                let sandbox = sandbox_for(&uid).await;
+                let (out, back) = (format!("m-out-{stay}"), format!("m-home-{stay}"));
+                let unreadable = (stay == 1).then(|| mode_unreadable(&home.store, &uid));
+                move_by(&mut device, &sandbox, &uid, &out, true, false).await;
+                if let Some(event) = &unreadable {
+                    mode_mended(&home.store, &uid, event);
+                    mode_mended(&sandbox.store, &uid, event);
+                }
+                files_mode(&sandbox.store, &uid, agent, true);
+                if agent == "codex" {
+                    codex_stay_ends(&sandbox.store, &uid);
+                }
+                move_by(&mut device, &sandbox, &uid, &back, false, false).await;
+                if stay == 0 {
+                    files_mode(&home.store, &uid, agent, false);
+                }
+            }
+            launched.push((
+                agent,
+                next_run(&home, &mut device, &root, &uid, agent).await,
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        assert_eq!(
+            launched,
+            [("claude", asking("claude")), ("codex", asking("codex"))],
+            "a move out that cannot read home's mode keeps no older one"
+        );
+    }
+
+    /// **Home's mode is kept from one stay in a sandbox to the next whatever a live rewind at home cut (L15 class).**
+    /// Codex in Read Only at home, a prompt, then Plan chosen at home; the session goes to a sandbox and back, runs in
+    /// Plan at home, and a rewind at home goes back to that first prompt, which files no settings after its cut; after
+    /// a second stay, the next run at home resumes in Read Only and Plan again, never in a mode that asks less.
+    /// Must-fail: home's mode read only from what the rewind left, or only from what was filed after the return,
+    /// widens it to Default.
+    #[tokio::test]
+    async fn homes_mode_is_kept_from_one_stay_to_the_next_whatever_a_rewind_cut() {
+        let _env = crate::ProcessEnvRead::take();
+        let root = mode_root("k");
+        let (home, mut device) = mode_home(&root, &root.join("no-host")).await;
+        let folder = moving_folder(&root);
+        let uid = ended_codex_session(&home.store, &folder);
+        codex_ran(&home.store, &uid, "on-request", "readOnly");
+        let prompt = prompted(&home.store, &uid);
+        codex_ran_in(&home.store, &uid, "on-request", "readOnly", "plan");
+        for stay in 0..2 {
+            let sandbox = sandbox_for(&uid).await;
+            let (out, back) = (format!("m-out-{stay}"), format!("m-home-{stay}"));
+            move_by(&mut device, &sandbox, &uid, &out, true, false).await;
+            codex_stay(&sandbox.store, &uid);
+            move_by(&mut device, &sandbox, &uid, &back, false, false).await;
+            if stay == 0 {
+                codex_ran_in(&home.store, &uid, "on-request", "readOnly", "plan");
+                rewound_through(&home.store, &uid, prompt);
+            }
+        }
+        let resumed = next_run(&home, &mut device, &root, &uid, "codex").await;
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            resumed, "on-request/read-only/plan",
+            "home's mode is kept from one stay to the next"
+        );
+    }
+
+    /// **A mode the person chooses at home is the mode the session goes on in there, also where an earlier build kept
+    /// none (L15 class).** Back from a sandbox with no mode 0.19.71 kept, the session starts in the mode that asks; the
+    /// person then chooses Read Only at home, which Codex takes and reports: the run resumes, and is listed, in Read
+    /// Only. Must-fail: a choice only Codex's report holds is not taken as the person's there, and the run resumes in
+    /// Default.
+    #[tokio::test]
+    async fn a_mode_the_person_chooses_at_home_is_the_one_the_session_goes_on_in() {
+        let _env = crate::ProcessEnvRead::take();
+        let root = mode_root("c");
+        let (home, mut device) = mode_home(&root, &root.join("no-host")).await;
+        let folder = moving_folder(&root);
+        let uid = ended_codex_session(&home.store, &folder);
+        let sandbox = sandbox_for(&uid).await;
+        move_by(&mut device, &sandbox, &uid, "m-out", true, false).await;
+        codex_stay(&sandbox.store, &uid);
+        move_by(&mut device, &sandbox, &uid, "m-home", false, false).await;
+        kept_by_0_19_71(&home.store, &uid, None);
+        home.store
+            .set_lifecycle(&uid, protocol::event::Lifecycle::Live)
+            .unwrap();
+        let (answers, _asked) = crate::codex_host::answer_channel();
+        let (commands, mut commanded) = tokio::sync::mpsc::unbounded_channel();
+        home.daemon
+            .host_link_attached(&uid, crate::state::HostLink::Codex(answers, commands))
+            .await;
+        // Codex takes the change and reports the thread's settings.
+        let link = {
+            let (store, uid) = (Arc::clone(&home.store), uid.clone());
+            tokio::spawn(async move {
+                while let Some(command) = commanded.recv().await {
+                    if let crate::codex_host::LinkCommand::Settings { reply, .. } = command {
+                        codex_ran(&store, &uid, "on-request", "readOnly");
+                        let _ = reply.send(protocol::ws::SettingResult::Applied {
+                            applies: protocol::ws::Applies::Now,
+                        });
+                    }
+                }
+            })
+        };
+        let told = home
+            .daemon
+            .set_setting(
+                &uid,
+                crate::claude_host::Setting::Mode {
+                    mode: "read-only".into(),
+                    confirmed: false,
+                },
+            )
+            .await;
+        assert!(
+            matches!(told, protocol::ws::SettingResult::Applied { .. }),
+            "{told:?}"
+        );
+        link.abort();
+        let newest = home.store.newest_codex_settings(&uid).unwrap();
+        let resumed = crate::moves::codex_settings(&home.daemon, &uid, newest)
+            .await
+            .unwrap_or_default();
+        let listed = home
+            .daemon
+            .sessions()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.session_uid == uid)
+            .unwrap()
+            .permission_mode
+            .map(|fact| fact.value);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            (
+                format!("{}/{}", resumed["approval_policy"], resumed["sandbox"]),
+                listed
+            ),
+            (
+                r#""on-request"/"readOnly""#.to_string(),
+                Some("read-only".to_string())
+            ),
+            "a mode the person chooses at home is the one the session goes on in"
+        );
+    }
+
+    /// **Sessions a session starts at home start in its mode at home, never in a sandbox's (L15 class).** Home's Ask
+    /// before edits (Claude) or Default (Codex), a stay whose run reports Bypass or Full Access, and back home a rewind
+    /// to a prompt of the stay: the sessions it asks to start on this computer are listed, and started, in home's mode.
+    /// Must-fail: the asking run's newest mode the rewind left, the sandbox's, starts them in Bypass or Full Access.
+    #[tokio::test]
+    async fn sessions_a_session_starts_at_home_start_in_its_mode_at_home() {
+        let _env = crate::ProcessEnvRead::take();
+        let mut asked = Vec::new();
+        for agent in ["claude", "codex"] {
+            let root = mode_root("s");
+            let (home, mut device) = mode_home(&root, &root.join("no-host")).await;
+            let folder = moving_folder(&root);
+            let uid = if agent == "claude" {
+                ended_claude_session(&home.store, &folder)
+            } else {
+                ended_codex_session(&home.store, &folder)
+            };
+            files_mode(&home.store, &uid, agent, false);
+            let sandbox = sandbox_for(&uid).await;
+            move_by(&mut device, &sandbox, &uid, "m-out", true, false).await;
+            files_mode(&sandbox.store, &uid, agent, true);
+            let prompt = prompted(&sandbox.store, &uid);
+            move_by(&mut device, &sandbox, &uid, "m-home", false, false).await;
+            files_mode(&home.store, &uid, agent, false);
+            rewound_through(&home.store, &uid, prompt);
+            let call = {
+                let (daemon, uid) = (Arc::clone(&home.daemon), uid.clone());
+                tokio::spawn(async move {
+                    crate::starts::start_sessions(
+                        &daemon,
+                        &uid,
+                        vec![protocol::ipc::SessionToStart {
+                            title: "Devices pane".into(),
+                            brief: "Build the devices pane.".into(),
+                            ..Default::default()
+                        }],
+                        std::future::pending(),
+                    )
+                    .await
+                })
+            };
+            let waited = tokio::time::Instant::now() + Duration::from_secs(20);
+            let card = loop {
+                let card = home
+                    .store
+                    .events_after(&uid, 0, 1000)
+                    .unwrap()
+                    .into_iter()
+                    .map(|event| event.payload["card"].clone())
+                    .find(|card| card["tool_name"] == crate::starts::TOOL);
+                if let Some(card) = card {
+                    break card;
+                }
+                assert!(
+                    !call.is_finished() && tokio::time::Instant::now() < waited,
+                    "no ask was made: {:?}",
+                    call.await
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            asked.push((
+                agent,
+                card["tool_input"]["sessions"][0]["mode"]
+                    .as_str()
+                    .unwrap_or("none")
+                    .to_string(),
+            ));
+            crate::starts::close(&home.daemon, &uid, crate::starts::TURN_ENDED).await;
+            let _ = tokio::time::timeout(Duration::from_secs(10), call).await;
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        assert_eq!(
+            asked,
+            [
+                ("claude", "default".to_string()),
+                ("codex", "auto".to_string())
+            ],
+            "sessions a session starts at home start in its mode at home"
+        );
     }
 
     /// **A session whose work cannot come home is taken back as it froze, and the sandbox's copy stays refused.**

@@ -2916,10 +2916,9 @@ pub(crate) const STILL_ENDING: &str =
 /// own checks. The start line resumes claude's session in the folder claude ran in, with the
 /// run's model as its menu marks it chosen ([`Daemon::selected_model`]), else the start's; the
 /// kept folder answer, lowered when the folder has since been answered not trusted; the mode
-/// the run was in when it is one an app may choose without the person's confirmation
-/// ([`relaunch_mode`]), so a run never gains
-/// permissions by starting again, and none otherwise, so a run in Full Access comes
-/// back in the person's own default (a run moved by a switch of account keeps even that, [`relaunch_mode`]); and the message as its prompt under the send's uuid. One write moves the
+/// its place decides ([`crate::moves::claude_mode`]), else the mode the run was in when it is one the apps offer,
+/// Full Access included, and none for one they do not ([`relaunch_mode`]); and the message as its prompt under the
+/// send's uuid. One write moves the
 /// run `exited` → `starting`, its host cleared, its cursor zeroed and that start line kept
 /// ([`crate::store::Store::begin_claude_relaunch`]), so a second message meets `starting`.
 /// The host is spawned into the run's folder and sent the start ([`bring_up`]); a failure
@@ -3130,15 +3129,14 @@ async fn relaunch(
     // whatever it is; Claude's when the apps offer it) and its effort.
     let (mode, effort) = match daemon.db.session_facts(uid.to_string()).await {
         Ok(facts) => {
-            // Where the session is decides it first: a sandbox's asks nothing, and one back from a sandbox goes on in
-            // the mode it had before it left (minor 94).
-            let placed = crate::moves::claude_mode(daemon, uid, facts.permission_mode.as_ref());
+            // Where the session is decides it first: a sandbox's asks nothing until the person chooses a mode there,
+            // and one back from a sandbox goes on in home's mode, never the sandbox's (minor 94).
+            let placed = crate::moves::claude_mode(daemon, uid).await;
             let mode = facts.permission_mode.map(|fact| fact.value);
             (
-                match (&kept.agent, placed) {
-                    (AgentKind::Acp(_), _) => mode,
-                    (_, Some(placed)) => relaunch_mode(placed),
-                    (_, None) => relaunch_mode(mode),
+                match &kept.agent {
+                    AgentKind::Acp(_) => mode,
+                    _ => relaunch_mode(placed),
                 },
                 facts.ended_with.map(|fact| fact.value),
             )
@@ -3321,12 +3319,12 @@ pub(crate) enum RelaunchRewindError {
 /// (so the new host completes its handshake and sits idle, ready for the next user message).
 ///
 /// Unlike [`relaunch`], this uses [`crate::store::Store::hosted_rewind_info`] and
-/// [`crate::store::Store::begin_rewind_relaunch`] so sessions stopped explicitly by rewind
-/// (`SessionEnd` reason `"Stopped"`) or freshly rewound without a prior `claude_session_id` are
-/// admitted cleanly. Preserves the run's existing `claude_session_id` until the new host emits its
-/// own init (or the cut commits), inherits the latest model/mode/effort via `session_facts_before`,
-/// restores `run_hosts.start` on definitive post-swap failures, and calls `undo_relaunch` only if
-/// `bring_up` fails with no live spawned host process.
+/// [`crate::store::Store::begin_rewind_relaunch`] so sessions stopped explicitly by rewind (`SessionEnd` reason
+/// `"Stopped"`) or freshly rewound without a prior `claude_session_id` are admitted cleanly. Preserves the run's
+/// existing `claude_session_id` until the new host emits its own init (or the cut commits), inherits the latest model
+/// and effort via `session_facts_before` and the mode the session goes on in ([`crate::moves::claude_mode`]),
+/// restores `run_hosts.start` on definitive post-swap failures, and calls `undo_relaunch` only if `bring_up` fails with
+/// no live spawned host process.
 pub(crate) async fn relaunch_for_rewind(
     daemon: &Arc<Daemon>,
     uid: &str,
@@ -3455,8 +3453,10 @@ pub(crate) async fn relaunch_for_rewind(
     } else {
         kept.trust
     };
+    // The mode the session goes on in, as for a relaunch: the one the person chose last, never one from before the
+    // rewind's prompt (minor 94).
     let mode = rewind_mode(
-        facts.permission_mode.map(|fact| fact.value),
+        crate::moves::claude_mode(daemon, uid).await,
         kept.permission_mode.clone(),
     );
     let effort = facts.effort.or(facts.ended_with).map(|fact| fact.value);

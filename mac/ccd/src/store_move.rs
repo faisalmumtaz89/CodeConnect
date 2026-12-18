@@ -534,29 +534,33 @@ impl Store {
         Ok(ids)
     }
 
-    /// Whether the session `uid` filed Codex's settings after its event `seq`.
-    pub(crate) fn settings_filed_after(&self, uid: &str, seq: u64) -> Result<bool> {
-        Ok(self.read().query_row(
-            "SELECT EXISTS(SELECT 1 FROM events WHERE session_uid = ?1 AND seq > ?2 AND kind = ?3)",
-            params![uid, seq as i64, protocol::facts::CODEX_SETTINGS],
-            |row| row.get(0),
-        )?)
-    }
-
     /// Home: the session `uid`, its agent stopped for the move out `move_id`, freezes at its log's last event, which
-    /// the flip checks, with `mode`, the mode it goes back to. The point it froze at.
+    /// the flip checks, with `mode`, the mode it goes back to, kept as of that event (none without one). The point it
+    /// froze at.
     pub(crate) fn freeze_out(&self, uid: &str, move_id: &str, mode: Option<&str>) -> Result<u64> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let seq = max_seq_in(&tx, uid)?;
         let changed = tx.execute(
-            "UPDATE session_place SET frozen_seq = ?3, home_mode = coalesce(?4, home_mode)
+            "UPDATE session_place SET frozen_seq = ?3, home_mode = json_set(?4, '$.seq', ?3)
               WHERE session_uid = ?1 AND move_id = ?2 AND direction = 'out' AND here = 1",
             params![uid, move_id, seq as i64, mode],
         )?;
         ensure!(changed == 1, "{uid} is not moving out under {move_id}");
         tx.commit()?;
         Ok(seq)
+    }
+
+    /// Home: `mode` the mode the session `uid`, back from a sandbox, goes on in at home, as the person chose it there,
+    /// kept as of its log's newest event.
+    pub(crate) fn keep_home_mode(&self, uid: &str, mode: &str) -> Result<()> {
+        self.write().execute(
+            "UPDATE session_place SET home_mode = json_set(?2, '$.seq',
+                    (SELECT coalesce(max(seq), 0) FROM events WHERE session_uid = ?1))
+              WHERE session_uid = ?1 AND here = 1 AND epoch > 0",
+            params![uid, mode],
+        )?;
+        Ok(())
     }
 
     /// Home: the package of the session `uid` its move out `move_id` sends: its row, the [`CARRIED`] rows and its
@@ -1155,7 +1159,7 @@ mod tests {
         assert_eq!(home.session_facts(&uid).unwrap().permission_mode, None);
         assert_eq!(
             home.place(&uid).unwrap().unwrap().home_mode.as_deref(),
-            Some(r#"{"mode":"acceptEdits"}"#)
+            Some(r#"{"mode":"acceptEdits","seq":3}"#)
         );
     }
 

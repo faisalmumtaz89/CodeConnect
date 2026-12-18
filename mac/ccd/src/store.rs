@@ -2803,8 +2803,7 @@ impl Store {
     }
 
     /// Cut-aware [`Store::session_facts`] restricted strictly to visible events with
-    /// `seq < before_seq`, so a rewind relaunch inherits the model, permission mode, and effort
-    /// active *before* the rewound prompt rather than leaking settings from rewound-away turns.
+    /// `seq < before_seq`: the run's facts as they stood before that event.
     pub fn session_facts_before(
         &self,
         session_uid: &str,
@@ -3399,6 +3398,35 @@ impl Store {
         }
         tx.commit()?;
         Ok(Some(filed))
+    }
+
+    /// The newest event of the run `session_uid` that names its mode, Codex's settings or a mode
+    /// [`protocol::facts::permission_mode_fact`] reads, whether or not a rewind cut it: a rewind takes turns away,
+    /// never the mode chosen after them.
+    pub fn newest_mode_filed(&self, session_uid: &str) -> Result<Option<Event>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached(
+            "SELECT seq, session_id, ts, kind, payload, source, source_event_id, turn_id, item_id FROM events
+              WHERE session_uid = ?1 AND (kind IN (?2, ?3, ?4, ?5) OR source = ?6)
+              ORDER BY seq DESC",
+        )?;
+        let mut rows = stmt.query(params![
+            session_uid,
+            EventKind::SessionStart.as_str(),
+            protocol::facts::CODEX_SETTINGS,
+            protocol::facts::TRANSCRIPT_PERMISSION_MODE,
+            protocol::facts::ACP_SETTINGS,
+            Source::Hook.as_str(),
+        ])?;
+        while let Some(row) = rows.next()? {
+            let event = event_from_row(session_uid, row)?;
+            if event.kind.as_str() == protocol::facts::CODEX_SETTINGS
+                || protocol::facts::permission_mode_fact(&event).is_some()
+            {
+                return Ok(Some(event));
+            }
+        }
+        Ok(None)
     }
 
     /// The newest `codex_settings` fact of the run `session_uid` as it was filed: the settings

@@ -168,7 +168,11 @@ pub(crate) async fn start_sessions(
         protocol::agent::AgentKind::Claude => daemon.selected_model(from_uid).await.ok().flatten(),
         _ => fact(facts.model),
     };
-    let (mode, effort) = (fact(facts.permission_mode), fact(facts.effort));
+    // The mode the asking run goes on in where it is, never one a rewind left from a sandbox (minor 94).
+    let mode = crate::moves::mode_from(daemon, from_uid, &row.agent)
+        .await
+        .and_then(|(mode, _)| crate::moves::menu_mode(&row.agent, &mode));
+    let effort = fact(facts.effort);
     let short = short_title(&title_of(daemon, from_uid, &row.session_id).await);
     let mut taken = crate::git::local_branches(&row.cwd, git_bin, GIT_TIMEOUT)
         .await

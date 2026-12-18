@@ -316,4 +316,57 @@ final class ModeFollowTests: XCTestCase {
         await settle(model)
         XCTAssertEqual(asks, 0, "ordinary turn inits cause no fleet ask (no poll storm)")
     }
+
+    // MARK: The mode a list names as of a move
+
+    /// The run `name` in the wire `wire` with its mode fact `mode` as of `seq`, its newest event, as a list names the
+    /// mode its next run starts in right after a move, as of the move.
+    private func listed(_ name: String, in wire: String, mode: String, seq: Int) throws -> SessionSummary {
+        var object = try JSONSerialization.jsonObject(
+            with: Data(try XCTUnwrap(try self.wire(wire)[name]).canonicalJSONString.utf8)) as! [String: Any]
+        object["permission_mode"] = ["value": mode, "seq": seq]
+        object["last_seq"] = seq
+        return try summary(object)
+    }
+
+    /// A Codex settings report, `collaboration` its collaboration mode, as the daemon files Codex's.
+    private func codexSettings(_ seq: Int, _ collaboration: String) throws -> Event {
+        try event(
+            #"{"seq":\#(seq),"session_uid":"01K1B3XQ8ZC0DE5FGH7JKMNPQR","session_id":"thr-1","ts":"2026-12-10T10:00:00Z","kind":"codex_settings","payload":{"model":"gpt-6-astra","effort":"high","approval_policy":"never","sandbox":"dangerFullAccess","collaboration_mode":"\#(collaboration)"},"source":"codex"}"#)
+    }
+
+    private func planMark(_ model: AppModel) -> Bool? {
+        if case .hostedLive(let s) = model.runSettings(for: key) { return s.planMark }
+        return nil
+    }
+
+    /// **The Full Access notice reads the mode the chip reads** (Part B 9): the list names the run's mode as of the
+    /// same event as the window's newest mode line, as it does right after a move when that line was the last event:
+    /// the list's mode is the run's, on the chip and in the notice.
+    func testTheNoticeReadsTheListsModeAsOfTheWindowsNewestModeLine() async throws {
+        let listed = try listed("session_hosted_live", in: "minor-39-wire", mode: "default", seq: 200)
+        let model = try await live(initial: listed, after: listed)
+        model.connection.injectForTesting(.event(try event(modeEventJSON)))
+        await settle(model)
+        XCTAssertEqual(selectedMode(model), "default", "the chip reads the list")
+        XCTAssertEqual(model.permissionMode(for: key), "default", "and so does the notice")
+    }
+
+    /// **A Plan report older than the mode the list names marks no Plan** (Part B 6): a Codex run planning in a sandbox
+    /// comes home, and the list names the mode home had for it, Default, as of the return: the sandbox's report, older,
+    /// marks no Plan. A report newer than the listed mode marks it, as before.
+    func testAPlanReportOlderThanTheListedModeMarksNoPlan() async throws {
+        let inSandbox = try listed("session_codex_live", in: "codex-settings-wire", mode: "full-access", seq: 150)
+        let home = try listed("session_codex_live", in: "codex-settings-wire", mode: "auto", seq: 200)
+        let model = try await live(initial: inSandbox, after: home)
+        model.connection.injectForTesting(.event(try codexSettings(150, "plan")))
+        await settle(model)
+        model.connection.injectForTesting(.sessions([home]))
+        await settle(model)
+        XCTAssertEqual(selectedMode(model), "auto", "the list names home's mode")
+        XCTAssertEqual(planMark(model), false, "the sandbox's report is older than the listed mode")
+        model.connection.injectForTesting(.event(try codexSettings(201, "plan")))
+        await settle(model)
+        XCTAssertEqual(planMark(model), true, "a report newer than the listed mode")
+    }
 }

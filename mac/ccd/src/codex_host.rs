@@ -699,6 +699,12 @@ pub(crate) enum LinkCommand {
         setting: crate::claude_host::Setting,
         reply: tokio::sync::oneshot::Sender<SettingResult>,
     },
+    /// The thread set to `mode`, as home keeps a mode, before a rewind's edited turn: its outcome told on `reply`
+    /// ([`mode_params`]).
+    Mode {
+        mode: Value,
+        reply: tokio::sync::oneshot::Sender<SettingResult>,
+    },
     /// Live prompt rewind preflight, revert, or post-crash recovery on this Codex thread (minor 77).
     Rewind(CodexRewindCmd),
 }
@@ -1097,6 +1103,15 @@ async fn link(
                             .await;
                         }
                     }
+                    let _ = reply.send(told);
+                }
+                LinkCommand::Mode { mode, reply } => {
+                    let current = adapter.settings().cloned();
+                    let params = mode_params(&mode, current.as_ref());
+                    let told = update_settings(
+                        &client, &thread, &mut adapter, current, running.is_some(), params,
+                    )
+                    .await;
                     let _ = reply.send(told);
                 }
                 LinkCommand::Rewind(cmd) => {
@@ -2229,17 +2244,23 @@ async fn handle_codex_rewind(
     }
 }
 
+/// A test's link to the app-server at `sock_path` for the run `uid`'s `thread`, the thread's settings those Codex
+/// `answered` its resume with, when given.
 #[cfg(test)]
 pub(crate) async fn attach_test_link(
     daemon: Arc<Daemon>,
     uid: String,
     thread: String,
     sock_path: &Path,
+    answered: Option<&Value>,
 ) -> tokio::task::JoinHandle<()> {
     let client = crate::codex_client::connect(sock_path)
         .await
         .expect("connect to test mock codex socket");
-    let adapter = CodexAdapter::new(SessionKey::new(&uid, &uid));
+    let mut adapter = CodexAdapter::new(SessionKey::new(&uid, &uid));
+    if let Some(answer) = answered {
+        adapter.settings_answered(&thread, answer);
+    }
     let daemon_for_wait = Arc::clone(&daemon);
     let uid_for_wait = uid.clone();
     let handle = tokio::spawn(link(
@@ -2599,8 +2620,9 @@ async fn resume(
 
 /// The run's thread resumed on `client`, connected and initialized: a fresh skills scan, then
 /// `thread/resume` with the run's thread config and the approval policy and sandbox `kept`
-/// names (its newest `codex_settings` fact, [`keep_settings`]), the preset Default's without
-/// one, its answer filed and the run put back in Plan when `kept` was in Plan ([`resumed`]).
+/// names (its newest `codex_settings` fact, with where the session is deciding them first,
+/// [`crate::moves::codex_settings`], [`keep_settings`]), the preset Default's without one, its answer filed and the run
+/// put back in Plan when `kept` was in Plan ([`resumed`]).
 /// The adapter told what was filed, the turn the answer reports running owed its follow-up, and
 /// the run's standing cards. A run that has had no message has a thread with no rollout, which
 /// Codex cannot resume: it is given a new thread instead ([`new_thread`]), `run` naming it.
@@ -2621,12 +2643,14 @@ async fn resume_thread(
         )
         .await
         .map_err(|err| format!("Codex did not list the folder's skills: {err}"))?;
+    // Where the session is decides its approval policy, sandbox and collaboration mode first (minor 94): the resume,
+    // a new thread in its place, Plan set again and a switch's check of the answer all take them.
+    let kept = crate::moves::codex_settings(daemon, uid, kept).await;
     // `model` given, the thread is resumed on it; otherwise Codex keeps the thread's own.
     let mut params = thread_params(&run.cwd, model.as_deref());
     if let Some(kept) = &kept {
         keep_settings(&mut params, kept);
     }
-    crate::moves::codex_mode(daemon, uid, &mut params).await;
     params["threadId"] = json!(run.thread);
     // A run started by another session starts none, resumed too, and neither does one in a sandbox.
     let starts = daemon.sandbox.get().is_none()
@@ -3462,19 +3486,41 @@ fn update_params(setting: &crate::claude_host::Setting, current: Option<&Value>)
             let mut params = json!({
                 "collaborationMode": collaboration(into, &current["model"], &current["effort"]),
             });
-            let preset = match mode.as_str() {
-                "auto" => Some(("on-request", "workspaceWrite")),
-                "read-only" => Some(("on-request", "readOnly")),
-                "full-access" => Some(("never", "dangerFullAccess")),
-                _ => None,
-            };
-            if let Some((approval, sandbox)) = preset {
+            if let Some((approval, sandbox)) = preset(mode) {
                 params["approvalPolicy"] = approval.into();
                 params["sandboxPolicy"] = json!({ "type": sandbox });
             }
             Some(params)
         }
     }
+}
+
+/// The approval policy and sandbox of the Codex preset `mode` ([`MODES`]); none for Plan, which keeps the run's own
+/// (decision 174).
+pub(crate) fn preset(mode: &str) -> Option<(&'static str, &'static str)> {
+    match mode {
+        "auto" => Some(("on-request", "workspaceWrite")),
+        "read-only" => Some(("on-request", "readOnly")),
+        "full-access" => Some(("never", "dangerFullAccess")),
+        _ => None,
+    }
+}
+
+/// The `thread/settings/update` fields that set the thread to `mode`, as home keeps a mode: its approval policy and
+/// sandbox, and its collaboration mode as [`update_params`] sets one, with the model and the effort of the thread's
+/// settings as Codex last named them (`current`). `None` when no settings were named.
+fn mode_params(mode: &Value, current: Option<&Value>) -> Option<Value> {
+    let collaboration = crate::claude_host::Setting::Mode {
+        mode: mode["collaboration_mode"]
+            .as_str()
+            .unwrap_or("default")
+            .to_string(),
+        confirmed: true,
+    };
+    let mut params = update_params(&collaboration, current)?;
+    params["approvalPolicy"] = mode["approval_policy"].clone();
+    params["sandboxPolicy"] = json!({ "type": mode["sandbox"] });
+    Some(params)
 }
 
 /// How long the link waits for Codex to answer a settings change.
@@ -3496,7 +3542,21 @@ async fn change_settings(
     running: bool,
     setting: &crate::claude_host::Setting,
 ) -> SettingResult {
-    let Some(mut params) = update_params(setting, current.as_ref()) else {
+    let params = update_params(setting, current.as_ref());
+    update_settings(client, thread, adapter, current, running, params).await
+}
+
+/// One `thread/settings/update` of `params` on `thread`, as [`change_settings`] sends an app's change; refused with
+/// nothing sent without them.
+async fn update_settings(
+    client: &Client,
+    thread: &str,
+    adapter: &mut CodexAdapter,
+    current: Option<Value>,
+    running: bool,
+    params: Option<Value>,
+) -> SettingResult {
+    let Some(mut params) = params else {
         return SettingResult::Refused {
             reason: "Codex hasn't said what this session's settings are yet, so nothing was \
                      changed."
