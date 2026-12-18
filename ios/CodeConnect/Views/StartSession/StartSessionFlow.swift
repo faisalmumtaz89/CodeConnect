@@ -546,11 +546,12 @@ struct StartStepsSheet: View {
             chooseDefault: { effort = nil }, choose: { effort = $0.value })
     }
 
-    /// The modes of the agent in force, as the computer lists them; none when it lists none, and the row is not drawn.
-    /// A mode asks first when the list marks it `confirm`, as a session's does.
+    /// The modes of the agent in force, as the computer lists them; none when it lists none, or for a start in a sandbox,
+    /// which works without asking (as the Mac's Start offers no mode for one), and the row is not drawn. A mode asks first
+    /// when the list marks it `confirm`, as a session's does.
     private func permissionSetting(for current: StartModelChoice?) -> PermissionSetting? {
         let modes = current.map { context.modes($0.agent) } ?? []
-        guard let current, !modes.isEmpty else { return nil }
+        guard sandbox == nil, let current, !modes.isEmpty else { return nil }
         return PermissionSetting(
             modes: modes, selected: mode(of: current.agent)?.value,
             choose: { chosen in
