@@ -1740,6 +1740,7 @@ private struct SessionTimeline: View {
     @Environment(\.rewindFrom) private var rewindFrom
 
     @Environment(AppModel.self) private var model
+    @Environment(Machines.self) private var machines
     /// Every tool label's width in this timeline, so every command beside one
     /// starts on the same edge. See `CCToolColumn`.
     @State private var toolLabelWidths: Set<CGFloat> = []
@@ -1754,14 +1755,8 @@ private struct SessionTimeline: View {
     /// body and not the screen around it.
     private var state: SessionState.Shown { model.shown(for: key) ?? .empty }
 
-    /// "Working 0:45" at the list's foot while the run works (`WorkingLine`).
-    private var working: WorkingLine? {
-        model.shownSummary(for: key).flatMap {
-            WorkingLine.of(
-                summary: $0, shown: state, stopping: model.codexStop(for: key) == .inFlight,
-                connected: model.connection.phase.isConnected)
-        }
-    }
+    /// "Working 0:45" at the list's foot while the session works, by Kit's rule (`Machines.workingLine`).
+    private var working: WorkingLine? { machines.workingLine(session: key, in: model) }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -1818,7 +1813,9 @@ private struct SessionTimeline: View {
                         HistoryHead(key: key, anchor: pageAnchor)
                     }
 
-                    if state.timeline.isEmpty {
+                    // Said only of a conversation with nothing else on it: not beside Working, nor beside the
+                    // band over the reply box that its sandbox waits on.
+                    if state.timeline.isEmpty, working == nil, machines.standing(session: key)?.band == nil {
                         emptyTimeline
                     }
 
@@ -2403,12 +2400,15 @@ private struct SessionComposeBar: View {
             .accessibilityIdentifier(phase == .stopTurn ? "stop-\(key)" : "session.composer.send")
     }
 
-    private var field: some View {
-        // At a usage limit the box says when a message goes through.
-        // While its computer is offline the box says so, and when a reply can go.
-        let prompt = model.limitFoot(for: key, now: .now)?.prompt
+    /// The empty box's words. At a usage limit the box says when a message goes through; while its computer is
+    /// offline, or the session moves or starts in a sandbox, it says so, and when a reply can go.
+    private var prompt: String {
+        model.limitFoot(for: key, now: .now)?.prompt
             ?? model.offlineReply(for: key, draft: "") ?? model.sandboxReplyPrompt(for: key)
             ?? SessionWords.replyPrompt(summary?.agent.displayName ?? "the agent")
+    }
+
+    private var field: some View {
         let lines = typeSize.isAccessibilitySize ? 3 : 5
         return ZStack(alignment: .topLeading) {
             // iOS draws a field's prompt on one line, cut; drawn here it wraps to the field's lines while the field is
@@ -2556,14 +2556,16 @@ private struct SessionComposeBar: View {
         // so the precedence has a test; the neutral "observe only" note stays below, as before.
         // The files' own reason is said once, under the tray.
         let filesReason = model.filesBlockedReason(for: key)
-        if let note = model.composeOutcomeOrBlock(for: key, draft: text, lastSend: result), note.text != filesReason {
+        // What the empty box already says (an offline computer, a move or a start under way) is said once: there, else
+        // here over the draft.
+        let boxSays = text.isEmpty ? prompt : nil
+        if let note = model.composeOutcomeOrBlock(for: key, draft: text, lastSend: result), note.text != filesReason,
+            note.text != boxSays
+        {
             composeNote(note)
         } else if case .failed(let reason, let needsSettings) = dictation.phase {
             micFailureNote(reason: reason, needsSettings: needsSettings)
-        } else if let note = model.standingNote(for: key, draft: text), note.text != filesReason,
-            !(text.isEmpty && note.text == model.offlineReply(for: key, draft: text))
-        {
-            // An offline computer is said once: in the empty box's placeholder, else here over the draft.
+        } else if let note = model.standingNote(for: key, draft: text), note.text != filesReason, note.text != boxSays {
             composeNote(note)
         }
     }

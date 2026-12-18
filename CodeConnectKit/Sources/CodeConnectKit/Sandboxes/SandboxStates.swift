@@ -157,18 +157,36 @@ extension Machines {
         return row
     }
 
-    /// Why a reply to `key` cannot go: its move is under way, or its sandbox is at its cap or waits for a sign-in.
+    /// Why a reply to `key` cannot go: its move or its start is under way, or its sandbox is at its cap or waits for a
+    /// sign-in.
     func sandboxWait(for key: String) -> String? {
         if let flow = flows[key], flow.outcome == .running, let wait = SandboxMoveWords.replyWait(flow) { return wait }
+        if let wait = startWait(key) { return wait }
         guard let standing = standing(session: key), standing.blocksReply else { return nil }
-        return sandboxPrompt(session: key)
+        return standing.prompt
     }
 
-    /// The reply box's words for the session `key`, while its sandbox has something to say of it: one another device is
-    /// starting there waits for the start, as a move does.
+    /// The reply box's words for the session `key`, while it is starting in a sandbox or its sandbox has something to
+    /// say of it.
     func sandboxPrompt(session key: String) -> String? {
-        guard let standing = standing(session: key) else { return nil }
-        return startsElsewhere(key) ? SandboxMoveWords.replyWait(movingTo: standing.provider.displayName) : standing.prompt
+        startWait(key) ?? standing(session: key)?.prompt
+    }
+
+    /// A session starting in a sandbox, on any device, waits for the start to open it there, as a move does.
+    private func startWait(_ key: String) -> String? {
+        guard startUnderWay(key), let place = models.lazy.compactMap({ $0.summary(for: key) }).first?.sandboxProvider
+        else { return nil }
+        return SandboxMoveWords.replyWait(movingTo: place)
+    }
+
+    /// "Working" at the foot of the conversation of `key` in `model` while it works (`WorkingLine`): not while its
+    /// sandbox's band waits on the person or the cap, which its row says instead.
+    @MainActor
+    public func workingLine(session key: String, in model: AppModel) -> WorkingLine? {
+        guard standing(session: key)?.band == nil, let summary = model.shownSummary(for: key) else { return nil }
+        return WorkingLine.of(
+            summary: summary, shown: model.shown(for: key), stopping: model.codexStop(for: key) == .inFlight,
+            connected: model.connection.phase.isConnected)
     }
 
     /// Wakes a paused session's sandbox and has its agent sign in again, shown by the flow that carries the sign-in
