@@ -161,22 +161,26 @@ extension Machines {
     /// sign-in.
     func sandboxWait(for key: String) -> String? {
         if let flow = flows[key], flow.outcome == .running, let wait = SandboxMoveWords.replyWait(flow) { return wait }
-        if let wait = startWait(key) { return wait }
+        if let wait = moveWait(key) { return wait }
         guard let standing = standing(session: key), standing.blocksReply else { return nil }
         return standing.prompt
     }
 
-    /// The reply box's words for the session `key`, while it is starting in a sandbox or its sandbox has something to
-    /// say of it.
+    /// The reply box's words for the session `key`, while it is starting in a sandbox or moving home, or its sandbox has
+    /// something to say of it.
     func sandboxPrompt(session key: String) -> String? {
-        startWait(key) ?? standing(session: key)?.prompt
+        moveWait(key) ?? standing(session: key)?.prompt
     }
 
-    /// A session starting in a sandbox, on any device, waits for the start to open it there, as a move does.
-    private func startWait(_ key: String) -> String? {
-        guard startUnderWay(key), let place = models.lazy.compactMap({ $0.summary(for: key) }).first?.sandboxProvider
-        else { return nil }
-        return SandboxMoveWords.replyWait(movingTo: place)
+    /// A session starting in a sandbox or moving home waits, on any device, for it to be there, as the device moving it
+    /// says: its home takes no change to a session a move holds.
+    private func moveWait(_ key: String) -> String? {
+        guard let home = models.first(where: { $0.summary(for: key) != nil }), let summary = home.summary(for: key) else {
+            return nil
+        }
+        if startUnderWay(key) { return summary.sandboxProvider.map(SandboxMoveWords.replyWait(movingTo:)) }
+        guard summary.place?.moving == .home else { return nil }
+        return home.machineName.map(SandboxMoveWords.replyWait(movingTo:))
     }
 
     /// "Working" at the foot of the conversation of `key` in `model` while it works (`WorkingLine`): not while its

@@ -959,6 +959,33 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertTrue(machines.model(forSession: uid) === home, "home sends it out")
     }
 
+    /// **A reply waits while the session moves home, on a device not moving it** (C11). From home's claim to its flip home
+    /// takes no change to the session ("This session is moving."), so its reply box says why, by home's name, as on the
+    /// device moving it, also once the sandbox handed it home; a reply goes again once home writes it. Must-fail: the box
+    /// takes a reply home refuses.
+    func testAReplyWaitsWhileTheSessionMovesHomeOnADeviceNotMovingIt() throws {
+        let comingHome = #"{"at":"E2B","here":false,"moving":"home","move_id":"m-home","epoch":1}"#
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let sandbox = try sandbox(of: machines)
+        live(sandbox, minor: Wire.sandboxStartMinor)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        XCTAssertNil(machines.sandboxWait(for: uid), "in E2B, a reply goes")
+
+        home.connection.injectForTesting(listing(comingHome, lastSeq: 1))
+        sandbox.connection.injectForTesting(listing(comingHome, lastSeq: 1))
+        let wait = "Moving to \(try XCTUnwrap(home.machineName)). You can reply once it’s there."
+        XCTAssertEqual(machines.sandboxWait(for: uid), wait, "a reply waits")
+        XCTAssertEqual(machines.sandboxPrompt(session: uid), wait, "and its reply box says why")
+        sandbox.connection.injectForTesting(listing(left, lastSeq: 1))
+        XCTAssertEqual(machines.sandboxWait(for: uid), wait, "handed home, not yet written there")
+
+        home.connection.injectForTesting(listing(back, lastSeq: 1))
+        XCTAssertNil(machines.sandboxWait(for: uid), "home writes it: a reply goes")
+    }
+
     /// **A relaunch while a session moves home shows its conversation** (C9). The sandbox sending it home keeps it in the
     /// list it keeps for a cold launch, and a relaunch reads it back with its events, as the live list holds it. Must-fail:
     /// a cold launch reads only the sessions a sandbox writes, and the pane it opens has nothing recorded.
