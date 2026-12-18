@@ -1078,6 +1078,33 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(machines.sandboxPrompt(session: uid), wait, "and its reply box says why")
     }
 
+    /// **The header says the route whenever the reply box waits on a move, on a device not moving it** (C9, C11): both
+    /// read where the session goes from one listing, the one of the daemon a reply would go to, so they never disagree.
+    /// Must-fail: the sandbox has handed the session home, home does not write it yet, and the box waits for home while
+    /// the header names home alone.
+    func testTheHeaderSaysTheRouteWheneverTheReplyWaitsOnAMove() throws {
+        let comingHome = #"{"at":"E2B","here":false,"moving":"home","move_id":"m-home","epoch":1}"#
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let sandbox = try sandbox(of: machines)
+        live(sandbox, minor: Wire.sandboxStartMinor)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        let name = try XCTUnwrap(home.machineName)
+        let homeward = ["E2B → \(name)", "Moving to \(name). You can reply once it’s there."]
+        func said() -> [String?] { [rows(machines).first.flatMap(machines.route), machines.sandboxWait(for: uid)] }
+        XCTAssertEqual(said(), [nil, nil], "in E2B")
+        home.connection.injectForTesting(listing(comingHome, lastSeq: 1))
+        XCTAssertEqual(said(), [nil, nil], "home's claim alone: the sandbox still writes it")
+        sandbox.connection.injectForTesting(listing(comingHome, lastSeq: 1))
+        XCTAssertEqual(said(), homeward, "the sandbox sending it home")
+        sandbox.connection.injectForTesting(listing(left, lastSeq: 1))
+        XCTAssertEqual(said(), homeward, "handed home, not yet written there")
+        home.connection.injectForTesting(listing(back, lastSeq: 1))
+        XCTAssertEqual(said(), [nil, nil], "home writes it")
+    }
+
     /// **A relaunch while a session moves home shows its conversation** (C9). The sandbox sending it home keeps it in the
     /// list it keeps for a cold launch, and a relaunch reads it back with its events, as the live list holds it. Must-fail:
     /// a cold launch reads only the sessions a sandbox writes, and the pane it opens has nothing recorded.

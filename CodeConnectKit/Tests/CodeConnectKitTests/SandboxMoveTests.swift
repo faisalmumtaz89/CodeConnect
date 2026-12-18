@@ -273,7 +273,8 @@ final class SandboxMoveTests: XCTestCase {
     }
 
     /// **Every device's header says where a moving session goes, as its listing says it (C9)**, not only the device
-    /// whose move it is: on its way home "E2B → lumen5090", on its way out "lumen5090 → E2B". A start is no move, and a
+    /// whose move it is: on its way out "lumen5090 → E2B" (on its way home, with the sandbox sending it:
+    /// `OneSessionAcrossOwnersTests.testTheHeaderSaysTheRouteWheneverTheReplyWaitsOnAMove`). A start is no move, and a
     /// session not moving has no route. Must-fail: the rule read from this device's own move alone says none of them.
     @MainActor
     func testEveryDeviceSaysTheRouteOfAMoveItsListingNames() throws {
@@ -292,7 +293,6 @@ final class SandboxMoveTests: XCTestCase {
             let machines = Machines(holding: model)
             return machines.route(try XCTUnwrap(machines.fleet.first { $0.id == "s" }))
         }
-        XCTAssertEqual(try route(#"{"at":"E2B","here":false,"moving":"home","move_id":"m"}"#), "E2B → lumen5090")
         XCTAssertEqual(try route(#"{"at":"E2B","here":false,"moving":"out","move_id":"m"}"#), "lumen5090 → E2B")
         XCTAssertNil(try route(#"{"at":"E2B","here":false,"moving":"out","move_id":"m"}"#, lifecycle: "starting"), "a start")
         XCTAssertNil(try route(#"{"at":"E2B","here":false}"#), "not moving")
