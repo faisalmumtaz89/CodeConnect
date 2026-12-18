@@ -221,6 +221,9 @@ public final class AppModel {
     @ObservationIgnored var sandboxWait: ((String) -> String?)?
     /// The words of a session in a sandbox's reply box while it is paused, at its cap or waiting for a sign-in.
     @ObservationIgnored var sandboxPrompt: ((String) -> String?)?
+    /// Where a session's sandbox stands while it is paused or waking, as the session's row says it ("E2B · Paused"),
+    /// for a sandbox's model; nil while it runs.
+    @ObservationIgnored var sandboxPlace: ((String) -> String?)?
     /// The rows of each `sessions_start` card this device answered, by request id: the briefs of the sessions it started
     /// in sandboxes.
     @ObservationIgnored var startRows: [String: [StartAsk.Row]] = [:]
@@ -2323,9 +2326,13 @@ public final class AppModel {
     /// The link's own sentence, except in the sample fleet — which reports no
     /// link precisely because it has none, and would therefore disable every
     /// control on the one screen somebody came here to read. Those controls
-    /// answer inline instead; see `DecisionCardView.submit`.
+    /// answer inline instead; see `DecisionCardView.submit`. A paused or
+    /// waking sandbox's link is closed, not unpaired: it says where the
+    /// sandbox stands, as its session's row does.
     public var actionsBlockedReason: String? {
-        sampleFleetActive ? nil : linkHealth.disabledReason
+        if sampleFleetActive { return nil }
+        if let key = sandboxSession, let place = sandboxPlace?(key) { return place }
+        return linkHealth.disabledReason
     }
 
     /// Which daemon build this is, and therefore which of the newer surfaces

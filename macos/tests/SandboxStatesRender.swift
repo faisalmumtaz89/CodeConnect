@@ -90,10 +90,10 @@ struct SandboxStatesRender {
     }
 
     /// The home computer, paired and live, listing a session in E2B whose sandbox this device holds a link to, standing as
-    /// `standing` says.
+    /// `standing` says; with `asks`, its turn there asked at that time to run a command and waits on the card.
     @MainActor static func machines(
         paused: Bool = false, waking: Bool = false, atCap: Bool = false, quietAt: Date? = nil, signIn: SandboxSignInState? = nil,
-        homeOffline: Bool = false
+        homeOffline: Bool = false, asks: Date? = nil
     ) throws -> Machines {
         let pairing = PairingStore(ephemeral: true)
         pairing.save(DaemonEndpoint(host: "lumen.tail1234.ts.net", port: 8787, credential: .token("t"), useTLS: false))
@@ -127,8 +127,12 @@ struct SandboxStatesRender {
         }
         let held = try XCTUnwrapModel(machines.holdSandbox(session: "load-test"))
         held.connection.simulateConnectedForTesting()
-        held.connection.injectForTesting(.sessions([try inSandbox("load-test", place: #"{"at":"E2B","here":true}"#)]))
-        for event in try conversation("load-test") { held.connection.injectForTesting(event) }
+        held.connection.injectForTesting(.sessions([
+            try inSandbox("load-test", place: #"{"at":"E2B","here":true}"#, mode: asks == nil ? "bypassPermissions" : "default")
+        ]))
+        for event in try asks.map({ try asking("load-test", at: $0) }) ?? conversation("load-test") {
+            held.connection.injectForTesting(event)
+        }
         held.connection.simulateDisconnectForTesting()
         held.connection.simulateSandboxForTesting(paused: paused, waking: waking, atCap: atCap, quietAt: quietAt, signIn: signIn)
         return machines
@@ -186,6 +190,14 @@ struct SandboxStatesRender {
         let pausedPane = snapshot(StatesPane(machines: pausedPaneMachines, row: try row(pausedPaneMachines)), size: paneSize, wait: 1)
         try write(pausedPane, "pane-paused", in: out)
         let pausedPaneLinked = snapshot(StatesPane(machines: pausedUp, row: try row(pausedUp)), size: paneSize, wait: 1)
+        // A card that waited an hour, after which ccd's quiet rule let the sandbox pause, four minutes ago: its link closed,
+        // nothing known of its daemon, as a pause leaves it.
+        let pausedAt = Date.now.addingTimeInterval(-4 * 60)
+        let carded = try machines(paused: true, quietAt: pausedAt, asks: pausedAt.addingTimeInterval(-65 * 60))
+        try XCTUnwrapModel(carded.sandboxes.first).connection.setPhaseForTesting(.idle)
+        try write(
+            snapshot(StatesPane(machines: carded, row: try row(carded)), size: CGSize(width: 760, height: 620), wait: 1),
+            "pane-paused-card", in: out)
 
         // Over the reply box.
         let quietMachines = try machines(paused: true, quietAt: quiet)
@@ -348,14 +360,15 @@ struct SandboxStatesRender {
         return try JSONDecoder().decode(SessionSummary.self, from: JSONSerialization.data(withJSONObject: listed))
     }
 
-    /// The session `id` as its sandbox lists it, live at `place`, titled, on Sonnet 5.5, in the mode a sandbox runs it in.
-    static func inSandbox(_ id: String, place: String) throws -> SessionSummary {
+    /// The session `id` as its sandbox lists it, live at `place`, titled, on Sonnet 5.5, in the mode a sandbox runs it in
+    /// unless the person chose another (`mode`).
+    static func inSandbox(_ id: String, place: String, mode: String = "bypassPermissions") throws -> SessionSummary {
         try JSONDecoder().decode(SessionSummary.self, from: Data("""
             {"session_uid":"\(id)","session_id":"\(id)","cwd":"/work/local-ai","project_label":"local-ai",
              "title":"Load-test the router","lifecycle":"live","link":"attached","last_seq":4,
              "created_at":"2026-12-15T16:30:00Z","updated_at":"2026-12-15T16:34:00Z","blocked_on":[],"agent":"claude",
              "git_branch":"router-load-test","place":\(place),"model":{"value":"claude-sonnet-5-5","seq":1},
-             "model_label":"Sonnet 5.5","permission_mode":{"value":"bypassPermissions","seq":1}}
+             "model_label":"Sonnet 5.5","permission_mode":{"value":"\(mode)","seq":1}}
             """.utf8))
     }
 
@@ -369,6 +382,26 @@ struct SandboxStatesRender {
         ].map { seq, kind, source, payload in
             .event(try JSONDecoder().decode(Event.self, from: Data("""
                 {"seq":\(seq),"session_uid":"\(id)","session_id":"\(id)","ts":"2026-12-15T16:3\(seq):00.000Z",
+                 "kind":"\(kind)","source":"\(source)","payload":\(payload)}
+                """.utf8)))
+        }
+    }
+
+    /// The session `id`'s turn in its sandbox that asks, at `time`, to run a load test, in Claude's default mode, which
+    /// asks before a command: its start and the message two minutes before, the call and its card.
+    static func asking(_ id: String, at time: Date) throws -> [ServerMessage] {
+        let input = #"{"command":"wrk -t8 -c200 -d30s localhost:8080"}"#
+        let shown = "Bash\\n" + input.replacingOccurrences(of: "\"", with: "\\\"")
+        return try [
+            (1, "session_start", "sdk", #"{"model":"claude-sonnet-5-5","permissionMode":"default"}"#, -120.0),
+            (2, "user_message", "daemon", #"{"text":"Load-test the router at 200 concurrent requests"}"#, -120),
+            (3, "tool_call", "hook", #"{"tool_use_id":"toolu_1","tool_name":"Bash","tool_input":\#(input)}"#, 0),
+            (4, "approval_request", "hook",
+             #"{"card":{"request_id":"toolu_1","tool_name":"Bash","tool_input":\#(input),"display_text":"\#(shown)","#
+                + #""payload_hash":"205297043eb54b44028bba436dec15040f3e6948de3b938df166a0513115b857"}}"#, 0),
+        ].map { seq, kind, source, payload, offset in
+            .event(try JSONDecoder().decode(Event.self, from: Data("""
+                {"seq":\(seq),"session_uid":"\(id)","session_id":"\(id)","ts":"\(time.addingTimeInterval(offset).formatted(.iso8601))",
                  "kind":"\(kind)","source":"\(source)","payload":\(payload)}
                 """.utf8)))
         }

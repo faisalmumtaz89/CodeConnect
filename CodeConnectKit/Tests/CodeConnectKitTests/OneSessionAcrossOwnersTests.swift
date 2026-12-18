@@ -820,6 +820,38 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertNil(machines.standing(session: uid), "signed in again, it carries on")
     }
 
+    /// **A card on a paused sandbox says the sandbox is paused** (C10): a card that waits past the quiet time lets the
+    /// sandbox pause, and its link is then closed with nothing known of the daemon, not unpaired; what stops an answer,
+    /// under the dock's buttons or on the card, reads as the session's row does, and while the sandbox wakes, so.
+    /// Must-fail: the closed link's own sentence, "Not paired with a computer.", for a session whose computer is paired.
+    func testACardOnAPausedSandboxSaysTheSandboxIsPaused() async throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 0))
+        let sandbox = try sandbox(of: machines)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        sandbox.connection.injectForTesting(event(
+            1, "approval_request",
+            #"{"card":{"request_id":"toolu_1","payload_hash":"h","tool_name":"Bash","tool_input":{"command":"make"},"display_text":"Bash"}}"#))
+        let state = try XCTUnwrap(sandbox.statesForTesting[uid])
+        await state.settleForTesting()
+        let card = try XCTUnwrap(state.pendingApprovals.first)
+        func onTheCard() -> String {
+            DecisionCard.claudeUnanswerableReason(
+                isQuestion: false, hookOnlyApprovals: sandbox.daemonProfile.capabilities?.hookOnlyApprovals,
+                linkReason: sandbox.actionsBlockedReason, computer: sandbox.machineName)
+        }
+
+        sandbox.connection.simulateSandboxForTesting(paused: true)
+        XCTAssertEqual(sandbox.answerBlockedReason(for: card, inFlight: false), "E2B · Paused")
+        XCTAssertEqual(onTheCard(), "E2B · Paused")
+        sandbox.connection.simulateSandboxForTesting(paused: true, waking: true)
+        sandbox.connection.setPhaseForTesting(.connecting)
+        XCTAssertEqual(sandbox.answerBlockedReason(for: card, inFlight: false), "E2B · Waking")
+        XCTAssertEqual(onTheCard(), "E2B · Waking")
+    }
+
     /// **Ending a session in a sandbox waits for its home, which the work comes home to, unless the work cannot come
     /// home.** Must-fail: an End that never reads home's link leaves its menu item live while home is away.
     func testEndingASandboxSessionNeedsItsHomeUnlessTheWorkCannotComeHome() throws {
