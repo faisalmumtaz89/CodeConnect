@@ -385,18 +385,15 @@ private struct CallFace: View {
 struct CallLine: View {
     let tool: ToolItem
     let id: String
-    /// The session's sandbox is paused or waking, so a call at work runs nothing (`ToolLine`).
-    let paused: Bool
     @State private var own = RowOpenings()
     @Environment(RowOpenings.self) private var openings: RowOpenings?
     @Environment(\.conversationTail) private var tail
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown: Bool
 
-    init(tool: ToolItem, id: String, paused: Bool = false) {
+    init(tool: ToolItem, id: String) {
         self.tool = tool
         self.id = id
-        self.paused = paused
         _shown = State(initialValue: !ToolLine(tool).isArriving(now: .now))
     }
 
@@ -407,7 +404,7 @@ struct CallLine: View {
     private var opens: Bool { tool.input?.isNull == false || tool.output?.isEmpty == false || tool.isCutShort }
 
     var body: some View {
-        let line = ToolLine(tool, paused: paused)
+        let line = ToolLine(tool)
         VStack(alignment: .leading, spacing: 0) {
             if opens {
                 Button { toggle() } label: { CallFace(line: line, open: open) }
@@ -466,7 +463,7 @@ struct GroupLine: View {
                 .frame(width: Theme.size(13))
                 .accessibilityHidden(true)
                 Fading { sentence }
-                if group.isLive, let latest = group.tools.last, let name = ToolLine(latest).named {
+                if group.isLive, let latest = group.tools.last.map(ToolLine.init), let name = latest.named {
                     Text("\u{00B7}").font(Theme.ui(12.5)).foregroundStyle(Ink.t3).fixedSize()
                     RunningWords(text: name.oneLine, font: Theme.mono(11.5))
                 }

@@ -2336,7 +2336,7 @@ public final class AppModel {
     }
 
     /// The sandbox this model serves is paused or waking, as its session's row says ("E2B · Paused"): it runs nothing,
-    /// so a call at work in its conversation reads as settled (`ToolLine`). False for a computer's model.
+    /// so its conversation draws no call still at work (`TimelineBuilder.withoutHeldCalls`). False for a computer's model.
     public var sandboxPaused: Bool { sandboxSession.flatMap { sandboxPlace?($0) } != nil }
 
     /// Which daemon build this is, and therefore which of the newer surfaces

@@ -1798,7 +1798,8 @@ private struct SessionTimeline: View {
                 let visible = cards.isEmpty ? items : items.filter { item in
                     item.stoppedRequestID.map { !cards.contains($0) } ?? true
                 }
-                return PhoneRows.drawn(visible, agent: model?.shownSummary(for: key)?.agent)
+                return TimelineBuilder.withoutHeldCalls(
+                    PhoneRows.drawn(visible, agent: model?.shownSummary(for: key)?.agent), paused: model?.sandboxPaused == true)
             }
             // A `List`, drawn to look like a plain stack, **not** a
             // `ScrollView` over a `LazyVStack`. The lazy stack estimated its

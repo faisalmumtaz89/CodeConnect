@@ -856,11 +856,10 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(onTheCard(), "E2B · Waking")
     }
 
-    /// **A call held on a paused sandbox runs nothing** (C10): while the sandbox is paused or waking, the call its card
-    /// holds reads in the past, as the session's menu says the sandbox ran: "Ran", with its kind's mark and nothing at its
-    /// edge, no spinner and no clock. While the sandbox runs it reads as such a call does on a computer: "Running", its
-    /// clock counting from the call. Must-fail: "Running" and a counting clock on a paused sandbox.
-    func testACallHeldOnAPausedSandboxRunsNothing() async throws {
+    /// **A call waiting on its card on a paused sandbox has no line** (C10): while the sandbox is paused or waking it runs
+    /// nothing, and the card that holds the call stands for it, so no line says that the call runs or that it ran. While
+    /// the sandbox runs, the call is drawn as such a call is on a computer. Must-fail: the call's line on a paused sandbox.
+    func testACallWaitingOnItsCardOnAPausedSandboxHasNoLine() async throws {
         let (machines, _) = machines()
         let home = machines.models[0]
         live(home, minor: Wire.sandboxStartMinor)
@@ -874,23 +873,23 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
             #"{"card":{"request_id":"toolu_1","payload_hash":"h","tool_name":"Bash","tool_input":{"command":"make"},"display_text":"Bash"}}"#))
         let state = try XCTUnwrap(sandbox.statesForTesting[uid])
         await state.settleForTesting()
-        let call = try XCTUnwrap(state.timeline.lazy.compactMap { item -> ToolItem? in
-            if case .tool(let tool) = item.content { return tool }
-            return nil
-        }.first)
-        func line() -> ToolLine { ToolLine(call, paused: sandbox.sandboxPaused) }
+        func drawn() -> [String] {
+            TimelineBuilder.withoutHeldCalls(state.timeline, paused: sandbox.sandboxPaused).map { item in
+                switch item.content {
+                case .tool: "call"
+                case .approval: "card"
+                default: "other"
+                }
+            }
+        }
 
-        XCTAssertNotNil(call.startedAt)
-        XCTAssertEqual(line().verb, "Running", "the sandbox runs")
-        XCTAssertEqual(line().state, .running(since: call.startedAt), "its clock counts")
+        XCTAssertEqual(drawn(), ["call", "card"], "the sandbox runs")
         for waking in [false, true] {
             sandbox.connection.simulateSandboxForTesting(paused: !waking, waking: waking)
-            XCTAssertEqual(line().verb, "Ran", waking ? "waking" : "paused")
-            XCTAssertEqual(line().state, .done, "no spinner and no clock, \(waking ? "waking" : "paused")")
-            XCTAssertNil(line().edge, "nothing at its edge, \(waking ? "waking" : "paused")")
+            XCTAssertEqual(drawn(), ["card"], waking ? "waking" : "paused")
         }
         sandbox.connection.simulateSandboxForTesting()
-        XCTAssertEqual(line().verb, "Running", "woken")
+        XCTAssertEqual(drawn(), ["call", "card"], "woken")
     }
 
     /// **Ending a session in a sandbox waits for its home, which the work comes home to, unless the work cannot come

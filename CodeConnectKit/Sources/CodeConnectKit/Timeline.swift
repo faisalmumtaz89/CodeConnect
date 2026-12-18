@@ -395,6 +395,18 @@ public enum TimelineBuilder {
         }
     }
 
+    /// While its sandbox is paused or waking (`AppModel.sandboxPaused`) a session runs nothing, and a call still at work
+    /// there waits on its card: only a turn held by a card lets a sandbox go quiet (ccd's quiet rule). A call waiting on
+    /// its card has not run, and the card stands for it, as a waiting card stands for its call (tool calls, board 3): the
+    /// conversation draws no line of the call, which would say that it runs or that it ran.
+    public static func withoutHeldCalls(_ items: [TimelineItem], paused: Bool) -> [TimelineItem] {
+        guard paused else { return items }
+        return items.filter { item in
+            guard case .tool(let tool) = item.content else { return true }
+            return tool.status != .running
+        }
+    }
+
     private static func loadsOnlyOurTools(_ tool: ToolItem) -> Bool {
         guard tool.name == "ToolSearch", let query = tool.input?["query"]?.stringValue, query.hasPrefix("select:") else {
             return false
