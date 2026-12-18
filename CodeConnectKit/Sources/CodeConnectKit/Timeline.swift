@@ -535,6 +535,8 @@ public enum TimelineBuilder {
         /// new start, the link says nothing about anything still running.
         var runEnded = false
         let opening = openingEvent(in: events)?.seq
+        /// The model Codex's settings named last: a Codex start names none of its own, and its settings come first.
+        var codexModel: String?
         /// The run was moved to another account and has not started again yet: the start that follows is that
         /// restart, which says nothing to the reader.
         var switched = false
@@ -862,7 +864,9 @@ public enum TimelineBuilder {
                     switched = false
                     break
                 }
-                if event.seq != opening, let start = startItem(event) { items.append(start) }
+                if event.seq != opening, let start = startItem(event, model: event.modelName ?? codexModel) {
+                    items.append(start)
+                }
 
             case .linkState:
                 guard !runEnded, let fact = event.linkStateFact else { break }
@@ -892,11 +896,31 @@ public enum TimelineBuilder {
                                     ?? event.payload.prettyJSONString,
                                 severity: .failure))))
 
+            case .other("codex_settings"):
+                codexModel = event.payload["model"]?.stringValue
+
             case .resync, .usage, .reasoning, .other:
                 // resync is a banner, not a row; usage/reasoning are noise
                 break
             }
 
+        }
+
+        // A session opens with its start, then the person's first message, for every agent, however ccd filed the
+        // two (a hosted Claude start's message before Claude's start); only while its first event is loaded and its
+        // start is one of the rows, so a restart or a later page is never put above a message.
+        if opening == nil, events.contains(where: { $0.seq == 1 }),
+            let first = items.firstIndex(where: { item in
+                switch item.content {
+                case .userMessage: true
+                case .notice(let notice): notice.kind == .sessionStart
+                default: false
+                }
+            }),
+            case .userMessage = items[first].content, items.indices.contains(first + 1),
+            case .notice(let start) = items[first + 1].content, start.title == SessionWords.sessionStarted
+        {
+            items.swapAt(first, first + 1)
         }
 
         // A started session opens with who started it, then its brief, marked as theirs (52), however ccd filed the two;
@@ -978,13 +1002,14 @@ public enum TimelineBuilder {
     }
 
     static func opening(in events: [Event]) -> TimelineItem? {
-        openingEvent(in: events).flatMap(startItem)
+        openingEvent(in: events).flatMap { startItem($0, model: $0.modelName) }
     }
 
-    private static func startItem(_ event: Event) -> TimelineItem? {
+    /// The start's row, naming `model`, the model the agent started on.
+    private static func startItem(_ event: Event, model: String?) -> TimelineItem? {
         guard let title = startTitle(source: event.payload["source"]?.stringValue, origin: event.source) else { return nil }
         return event.item(.notice(NoticeItem(
-            kind: .sessionStart, symbol: "play-circle", title: title, detail: event.modelName, severity: .info)))
+            kind: .sessionStart, symbol: "play-circle", title: title, detail: model, severity: .info)))
     }
 
     private static func startTitle(source: String?, origin: EventSource) -> String? {

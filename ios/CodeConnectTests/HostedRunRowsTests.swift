@@ -83,9 +83,9 @@ final class HostedRunRowsTests: XCTestCase {
     /// A Codex thread started mid-run files a start with no source too; it is a new conversation and keeps its row.
     func testACodexStartMidRunKeepsItsRow() throws {
         let events = [
-            try event(1, "user_message", #"{"text":"Fix the build"}"#, source: "codex"),
+            try event(8, "user_message", #"{"text":"Fix the build"}"#, source: "codex"),
             try event(
-                2, "session_start",
+                9, "session_start",
                 #"{"thread_id":"t-2","cwd":"/tmp/p","rollout_path":"/tmp/r.jsonl","cli_version":"0.164.0"}"#,
                 source: "codex"),
         ]
@@ -112,12 +112,13 @@ final class HostedRunRowsTests: XCTestCase {
     }
 
     /// The fleet reads the run as it did with the row drawn: Running through the woken turn, done when it ends. The
-    /// preview after the woken turn's start is the mail notice, where it was "Session started".
+    /// preview after the launch is the person's message, under its start, and after the woken turn's start the mail
+    /// notice, where it was "Session started".
     func testAHostedRunsStatusAndPreviewThroughAWokenTurn() async throws {
         let all = try events("mail-wake-wire")
         let summary = try decoded(SessionSummary.self, "session_hosted_live", in: "mail-wake-wire")
         let expected: [(through: UInt64, status: FleetStatus, preview: String)] = [
-            (3, .running, "notice:Session started"),
+            (3, .running, "you:fix the tests"),
             (4, .doneUnreviewed, "notice:Turn complete"),
             (7, .running, "notice:Reading CodeConnect messages"),
             (8, .running, "reply:I read my mail."),
