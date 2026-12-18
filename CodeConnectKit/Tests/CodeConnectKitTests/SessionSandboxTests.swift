@@ -46,7 +46,7 @@ final class SessionSandboxTests: XCTestCase {
         XCTAssertEqual(sandbox.size, "E2B · 2 vCPU · 4 GB")
         XCTAssertEqual(sandbox.ran, "Running 38m · 1.3 vCPU-hours so far")
         XCTAssertEqual(sandbox.move, .init(title: "Move to lumen5090", unavailable: nil))
-        XCTAssertEqual(block(try summary(place: "E2B"), paused: true, vcpuMS: 4_560_000)?.ran, "Ran 38m · 1.3 vCPU-hours so far")
+        XCTAssertEqual(block(try summary(place: "E2B"), paused: true, vcpuMS: 4_560_000)?.ran, "Ran 38m · 1.3 vCPU-hours")
         XCTAssertEqual(SandboxSessionWords.ran(vcpuMS: 7_200_000, cpus: 2, paused: false), "Running 1h · 2.0 vCPU-hours so far")
         XCTAssertEqual(SandboxSessionWords.ran(vcpuMS: 8_280_000, cpus: 2, paused: false), "Running 1h 9m · 2.3 vCPU-hours so far")
         XCTAssertEqual(SandboxSessionWords.ran(vcpuMS: 0, cpus: 2, paused: false), "Running 0m · 0 vCPU-hours so far")

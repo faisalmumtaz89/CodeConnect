@@ -82,9 +82,11 @@ public enum SandboxSessionWords {
         return hours < 0.05 ? "0" : String(format: "%.1f", hours)
     }
 
-    /// "Running 38m · 1.3 vCPU-hours so far"; "Ran 38m · …" while the sandbox is paused, as the Move card's "It ran 45m".
+    /// "Running 38m · 1.3 vCPU-hours so far"; while the sandbox is paused, what it ran, "Ran 38m · 1.3 vCPU-hours", as the
+    /// Move card's "It ran 45m".
     public static func ran(vcpuMS: UInt64, cpus: Int, paused: Bool) -> String {
-        "\(paused ? "Ran" : "Running") \(ranTime(vcpuMS: vcpuMS, cpus: cpus)) · \(vcpuHours(vcpuMS)) vCPU-hours so far"
+        let used = "\(ranTime(vcpuMS: vcpuMS, cpus: cpus)) · \(vcpuHours(vcpuMS)) vCPU-hours"
+        return paused ? "Ran \(used)" : "Running \(used) so far"
     }
 }
 
