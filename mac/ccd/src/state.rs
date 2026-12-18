@@ -23994,16 +23994,17 @@ mod tests {
         json!({"claimed": claimed, "flipped": flipped, "failed": failed})
     }
 
-    /// **A start in a sandbox whose move failed reads ended, not starting.** Home keeps the row its start recorded once the
-    /// move has ended failed; nothing is starting any more, so it reads as the ended session it is. Must-fail: a row
-    /// begun in a sandbox with nothing in its log reads starting for ever.
+    /// **A start in a sandbox whose move is over reads ended, not starting.** Home keeps the row its start recorded once
+    /// the move has ended failed, or once home took the session back from a sandbox that could not give it back (End on
+    /// a lost sandbox); nothing is starting any more, so it reads as the ended session it is. Must-fail: a row begun in a
+    /// sandbox with nothing in its log reads starting for ever.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_start_in_a_sandbox_whose_move_failed_reads_ended() {
+    async fn a_start_in_a_sandbox_whose_move_is_over_reads_ended() {
         let _env = crate::ProcessEnvRead::take();
         let daemon = test_daemon();
         let parent = std::env::temp_dir().join(format!(
-            "ccd-sandbox-failed-{}-{}",
+            "ccd-sandbox-over-{}-{}",
             std::process::id(),
             thread_tag()
         ));
@@ -24014,30 +24015,52 @@ mod tests {
             agent: protocol::agent::AgentKind::Claude,
             prompt: Some("Load-test the router".into()),
         };
-        let claimed = crate::moves::claim(
-            &daemon,
-            "m-failed",
-            protocol::ws::MoveDirection::Out,
-            None,
-            Some(&start),
-            "E2B",
-        )
-        .await;
-        let protocol::ws::ServerMessage::MoveState {
-            session_uid: Some(uid),
-            ..
-        } = claimed
-        else {
-            panic!("the start is claimed: {claimed:?}");
-        };
-        daemon.store.end_move(&uid, "m-failed", "failed").unwrap();
+        let mut uids = Vec::new();
+        for move_id in ["m-failed", "m-lost"] {
+            let claimed = crate::moves::claim(
+                &daemon,
+                move_id,
+                protocol::ws::MoveDirection::Out,
+                None,
+                Some(&start),
+                "E2B",
+            )
+            .await;
+            let protocol::ws::ServerMessage::MoveState {
+                session_uid: Some(uid),
+                ..
+            } = claimed
+            else {
+                panic!("the start is claimed: {claimed:?}");
+            };
+            uids.push(uid);
+        }
+        daemon
+            .store
+            .end_move(&uids[0], "m-failed", "failed")
+            .unwrap();
+        assert!(matches!(
+            daemon.store.flip_out(&uids[1], "m-lost").unwrap(),
+            crate::store_move::Flip::Done(_)
+        ));
+        assert!(daemon.store.lose_place(&uids[1]).unwrap());
         let listed = daemon.sessions().await.unwrap();
         let _ = std::fs::remove_dir_all(&parent);
-        let session = listed
+        let read: Vec<Lifecycle> = uids
             .iter()
-            .find(|session| session.session_uid == uid)
-            .expect("home keeps the row");
-        assert_eq!(session.lifecycle, Lifecycle::Exited);
+            .map(|uid| {
+                listed
+                    .iter()
+                    .find(|session| &session.session_uid == uid)
+                    .expect("home keeps the row")
+                    .lifecycle
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [Lifecycle::Exited; 2],
+            "its move failed, its sandbox lost"
+        );
     }
 
     /// **The start-in-a-sandbox listing fixture is what this build emits**, for the apps' tests of the row it draws.
