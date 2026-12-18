@@ -1072,7 +1072,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         live(home, minor: Wire.sandboxStartMinor)
         home.connection.injectForTesting(listing(claimed, lastSeq: 1))
         let name = try XCTUnwrap(home.machineName)
-        XCTAssertEqual(machines.route(try XCTUnwrap(rows(machines).first)), "\(name) → E2B", "its header")
+        XCTAssertEqual(machines.route(try XCTUnwrap(rows(machines).first))?.words, "\(name) → E2B", "its header")
         let wait = "Moving to E2B. You can reply once it’s there."
         XCTAssertEqual(machines.sandboxWait(for: uid), wait, "a reply waits")
         XCTAssertEqual(machines.sandboxPrompt(session: uid), wait, "and its reply box says why")
@@ -1093,7 +1093,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
         let name = try XCTUnwrap(home.machineName)
         let homeward = ["E2B → \(name)", "Moving to \(name). You can reply once it’s there."]
-        func said() -> [String?] { [rows(machines).first.flatMap(machines.route), machines.sandboxWait(for: uid)] }
+        func said() -> [String?] { [rows(machines).first.flatMap(machines.route)?.words, machines.sandboxWait(for: uid)] }
         XCTAssertEqual(said(), [nil, nil], "in E2B")
         home.connection.injectForTesting(listing(comingHome, lastSeq: 1))
         XCTAssertEqual(said(), [nil, nil], "home's claim alone: the sandbox still writes it")
@@ -1103,6 +1103,41 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(said(), homeward, "handed home, not yet written there")
         home.connection.injectForTesting(listing(back, lastSeq: 1))
         XCTAssertEqual(said(), [nil, nil], "home writes it")
+    }
+
+    /// **A route names each place with the kind its mark is drawn for** (C9), as rows draw each place's mark: the sandbox
+    /// as a sandbox, home by its computer's OS, whichever way the session goes and whichever device moves it. Must-fail:
+    /// the route is words alone, and the header draws a mark only for where the session leaves.
+    func testARouteNamesEachPlaceByItsKind() throws {
+        let comingHome = #"{"at":"E2B","here":false,"moving":"home","move_id":"m-home","epoch":1}"#
+        let claimed = #"{"at":"home","here":true,"moving":"out","move_id":"m-out","epoch":0,"going_to":"E2B"}"#
+        func device() throws -> (Machines, AppModel) {
+            let (machines, _) = machines()
+            let home = machines.models[0]
+            live(home, minor: Wire.sandboxStartMinor)
+            machines.pairing.noteMachine(name: "lumen5090", os: "linux", daemonID: "lumen", id: try XCTUnwrap(home.machineID))
+            return (machines, home)
+        }
+        func route(_ machines: Machines) throws -> SandboxRoute? { machines.route(try XCTUnwrap(rows(machines).first)) }
+        let (outward, home) = try device()
+        home.connection.injectForTesting(listing(claimed, lastSeq: 1))
+        let way = try XCTUnwrap(route(outward))
+        XCTAssertEqual([way.from, way.fromOS, way.to, way.toOS], ["lumen5090", "linux", "E2B", "sandbox"], "on its way out")
+
+        let (back, homeAgain) = try device()
+        homeAgain.connection.injectForTesting(listing(comingHome, lastSeq: 1))
+        let sandbox = try sandbox(of: back)
+        live(sandbox, minor: Wire.sandboxStartMinor)
+        sandbox.connection.injectForTesting(listing(comingHome, lastSeq: 1))
+        let wayBack = try XCTUnwrap(route(back))
+        XCTAssertEqual([wayBack.from, wayBack.fromOS, wayBack.to, wayBack.toOS], ["E2B", "sandbox", "lumen5090", "linux"], "on its way home")
+
+        let (moving, own) = try device()
+        own.connection.injectForTesting(listing(out, lastSeq: 1))
+        let record = SandboxRecord(provider: .e2b, id: "sbx", size: SandboxSize(), sessionID: uid, home: "lumen5090", secret: "s")
+        moving.flows[uid] = .fixture(step: .sending, job: .moveHome(record))
+        let ownWay = try XCTUnwrap(route(moving))
+        XCTAssertEqual([ownWay.from, ownWay.fromOS, ownWay.to, ownWay.toOS], ["E2B", "sandbox", "lumen5090", "linux"], "this device's own move home")
     }
 
     /// **A relaunch while a session moves home shows its conversation** (C9). The sandbox sending it home keeps it in the

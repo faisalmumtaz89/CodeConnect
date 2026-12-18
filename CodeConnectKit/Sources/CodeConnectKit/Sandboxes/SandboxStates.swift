@@ -45,6 +45,23 @@ public struct SandboxStanding: Equatable, Sendable {
     public enum Band: Equatable, Sendable { case cap, signIn }
 }
 
+/// A move's way, as a header draws it (C9): where the session leaves and where it goes, each by its name and the kind its
+/// mark is drawn for, a sandbox or its computer's OS, as a row draws each place's mark.
+public struct SandboxRoute: Equatable, Sendable {
+    public let from: String
+    public let fromOS: String?
+    public let to: String
+    public let toOS: String?
+
+    /// The way between the computer `home`, of `os`, and `sandbox`: out to the sandbox, or `homeward`.
+    init(home: String, os: String?, sandbox: String, homeward: Bool) {
+        (from, fromOS, to, toOS) = homeward ? (sandbox, "sandbox", home, os) : (home, os, sandbox, "sandbox")
+    }
+
+    /// "lumen5090 → E2B".
+    public var words: String { SandboxMoveWords.route(from: from, to: to) }
+}
+
 /// The words of a session's standing, in the words both apps say them in.
 public enum SandboxStateWords {
     public static func place(_ provider: SandboxProvider, _ state: String) -> String { "\(provider.displayName) · \(state)" }
@@ -153,12 +170,15 @@ extension Machines {
     /// (`listedMove`), so every device says the same and the header says the route whenever the box waits on the move. A
     /// start and a sign-in again are not moves. Nil while it is not moving.
     @MainActor
-    public func route(_ row: FleetRow) -> String? {
+    public func route(_ row: FleetRow) -> SandboxRoute? {
         if let flow = flows[row.id], flow.outcome == .running {
-            return flow.kind == .start || flow.kind == .signInAgain ? nil : SandboxMoveWords.route(flow)
+            guard flow.kind != .start, flow.kind != .signInAgain else { return nil }
+            return SandboxRoute(
+                home: flow.home, os: model(for: row.machineID)?.machineOS, sandbox: flow.provider.displayName,
+                homeward: flow.kind == .moveHome || flow.kind == .end)
         }
-        guard row.summary.lifecycle != .starting, let move = listedMove(row.id) else { return nil }
-        return SandboxMoveWords.route(from: move.from, to: move.to)
+        guard row.summary.lifecycle != .starting else { return nil }
+        return listedMove(row.id)
     }
 
     /// What `row` shows of where it is and what it waits on, while it is a session in a sandbox this app holds a link to:
@@ -196,13 +216,14 @@ extension Machines {
     /// writes, else to the sandbox. The sandbox is the one home's listing names, from the claim until the move is over,
     /// as the sandbox's own listing no longer does once it has handed the session home; a move out an older daemon names
     /// no sandbox for yet is none.
-    private func listedMove(_ key: String) -> (from: String, to: String)? {
+    private func listedMove(_ key: String) -> SandboxRoute? {
         guard let place = model(forSession: key)?.summary(for: key)?.place, place.moving != nil || !place.here,
             let home = models.first(where: { $0.lists(key) }), let listed = home.summary(for: key),
             let sandbox = listed.place?.goingTo ?? listed.sandboxProvider
         else { return nil }
-        let name = home.machineName ?? "your computer"
-        return place.moving == .home || place.moving == nil && place.at == "home" ? (sandbox, name) : (name, sandbox)
+        return SandboxRoute(
+            home: home.machineName ?? "your computer", os: home.machineOS, sandbox: sandbox,
+            homeward: place.moving == .home || place.moving == nil && place.at == "home")
     }
 
     /// "Working" at the foot of the conversation of `key` in `model` while it works (`WorkingLine`): not while its

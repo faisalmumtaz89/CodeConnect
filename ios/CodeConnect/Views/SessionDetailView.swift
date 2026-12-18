@@ -1228,7 +1228,8 @@ struct SessionDetailView: View {
         // The computer as its row names it, whichever daemon draws the session now (a sandbox handing it home); while a
         // move is under way, where it goes: "lumen5090 → E2B".
         let home = row.flatMap { machines.model(for: $0.machineID) } ?? model
-        let computer = row.flatMap(machines.route) ?? machines.standing(session: key)?.place ?? summary?.sandboxProvider ?? home.machineName
+        let route = row.flatMap(machines.route)
+        let computer = route?.words ?? machines.standing(session: key)?.place ?? summary?.sandboxProvider ?? home.machineName
         let os = summary?.sandboxProvider != nil ? "sandbox" : home.machineOS
         return VStack(alignment: .leading, spacing: 1) {
             Text(verbatim: summary?.title ?? label.project)
@@ -1236,8 +1237,8 @@ struct SessionDetailView: View {
                 .foregroundStyle(CC.text.primary)
                 .ccFade()
             ViewThatFits(in: .horizontal) {
-                barPlace(branch: branch, computer: computer, os: os).fixedSize()
-                barPlace(branch: nil, computer: computer, os: os)
+                barPlace(branch: branch, computer: computer, os: os, route: route).fixedSize()
+                barPlace(branch: nil, computer: computer, os: os, route: route)
             }
             .ccType(CC.type.footnote)
             .foregroundStyle(CC.text.secondary)
@@ -1254,7 +1255,8 @@ struct SessionDetailView: View {
         .accessibilityIdentifier("session-title")
     }
 
-    private func barPlace(branch: String?, computer: String?, os: String?) -> some View {
+    /// While the session moves, its `route` stands in the computer's place, each place with its mark (C9).
+    private func barPlace(branch: String?, computer: String?, os: String?, route: SandboxRoute?) -> some View {
         HStack(spacing: 4) {
             Text(verbatim: project).ccFade()
             if let branch {
@@ -1263,11 +1265,23 @@ struct SessionDetailView: View {
             }
             if let computer {
                 Text(verbatim: "·").foregroundStyle(CC.text.tertiary)
-                Image(systemName: os == "sandbox" ? "cloud" : os == "linux" ? "server.rack" : "desktopcomputer")
-                    .font(.system(size: 10)).accessibilityHidden(true)
-                Text(verbatim: computer).ccFade()
+                if let route {
+                    barMark(route.fromOS)
+                    Text(verbatim: route.from).ccFade()
+                    Text(verbatim: "→").foregroundStyle(CC.text.tertiary)
+                    barMark(route.toOS)
+                    Text(verbatim: route.to).ccFade()
+                } else {
+                    barMark(os)
+                    Text(verbatim: computer).ccFade()
+                }
             }
         }
+    }
+
+    private func barMark(_ os: String?) -> some View {
+        Image(systemName: os == "sandbox" ? "cloud" : os == "linux" ? "server.rack" : "desktopcomputer")
+            .font(.system(size: 10)).accessibilityHidden(true)
     }
 
     /// **The session's changes, at the bar's end**: the Mac's changes mark (a right sidebar) and +N −M uncommitted, its

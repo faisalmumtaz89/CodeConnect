@@ -226,7 +226,8 @@ private struct Band: View {
         let live = link.level != .offline && !paused
         let branch = row.summary.gitBranch?.displaySafe
         // While a move is under way the line says where it goes: "lumen5090 → E2B".
-        let computer = machines.route(row) ?? standing?.place ?? row.summary.sandboxProvider ?? row.machineName ?? "Unknown computer"
+        let route = machines.route(row)
+        let computer = route?.words ?? standing?.place ?? row.summary.sandboxProvider ?? row.machineName ?? "Unknown computer"
         let word = paused ? nil : link.machineWord.map { live ? "· \($0)" : RunListWords.offline }
         let starter = row.summary.startedBy.flatMap { machines.title(ofSession: $0.sessionUID) }
         return HStack(spacing: Theme.size(5)) {
@@ -244,7 +245,7 @@ private struct Band: View {
                 .accessibilityIdentifier("session.startedBy")
                 Text(verbatim: "·").accessibilityHidden(true)
             }
-            placeLine(branch: branch, computer: computer, live: live, word: word, starter: starter)
+            placeLine(branch: branch, computer: computer, route: route, live: live, word: word, starter: starter)
         }
         .font(Theme.ui(11.5))
         .foregroundStyle(Theme.text3)
@@ -253,12 +254,14 @@ private struct Band: View {
 
     /// Where the run is, read as one line, its project named as the list names its group (`SessionList.projectName`),
     /// not by the worktree folder it runs in.
-    private func placeLine(branch: String?, computer: String, live: Bool, word: String?, starter: String?) -> some View {
+    private func placeLine(
+        branch: String?, computer: String, route: SandboxRoute?, live: Bool, word: String?, starter: String?
+    ) -> some View {
         let project = SessionList.projectName(row)
         return PlaceLine(
             project: project, branch: branch, computer: computer,
             os: row.summary.sandboxProvider == nil ? (machines.model(for: row.machineID) ?? model).machineOS : "sandbox",
-            word: word, live: live,
+            route: route, word: word, live: live,
             branchID: "session.branch"
         )
         .help(
@@ -277,6 +280,8 @@ struct PlaceLine: View {
     let branch: String?
     let computer: String
     let os: String?
+    /// The header's while the session moves: its way in the computer's place, each place with its mark (C9).
+    var route: SandboxRoute? = nil
     /// The header's: its link's word after the computer, and whether the link is up.
     var word: String? = nil
     var live = true
@@ -292,8 +297,16 @@ struct PlaceLine: View {
             }
             Text(verbatim: "·").accessibilityHidden(true)
             HStack(spacing: Theme.size(4)) {
-                ComputerMark(os: os, size: 9)
-                Text(computer).fadingLine()
+                if let route {
+                    ComputerMark(os: route.fromOS, size: 9)
+                    Text(route.from).fadingLine()
+                    Text(verbatim: "→").foregroundStyle(Theme.text3)
+                    ComputerMark(os: route.toOS, size: 9)
+                    Text(route.to).fadingLine()
+                } else {
+                    ComputerMark(os: os, size: 9)
+                    Text(computer).fadingLine()
+                }
                 if let word { Text(word).foregroundStyle(Theme.text3).fixedSize() }
             }
             .foregroundStyle(live ? Theme.text2 : Theme.text3)

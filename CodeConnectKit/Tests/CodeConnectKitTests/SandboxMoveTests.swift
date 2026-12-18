@@ -291,7 +291,7 @@ final class SandboxMoveTests: XCTestCase {
                 minor: Wire.sandboxStartMinor, machineName: "lumen5090")
             model.connection.injectForTesting(.sessions([summary]))
             let machines = Machines(holding: model)
-            return machines.route(try XCTUnwrap(machines.fleet.first { $0.id == "s" }))
+            return machines.route(try XCTUnwrap(machines.fleet.first { $0.id == "s" }))?.words
         }
         XCTAssertEqual(try route(#"{"at":"E2B","here":false,"moving":"out","move_id":"m"}"#), "lumen5090 → E2B")
         XCTAssertNil(try route(#"{"at":"E2B","here":false,"moving":"out","move_id":"m"}"#, lifecycle: "starting"), "a start")

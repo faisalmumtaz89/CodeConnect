@@ -783,7 +783,6 @@ extension SandboxStartTests {
         let home = SandboxFlow.fixture(step: .sending, job: .moveHome(Self.record))
         machines.flows["UID1"] = home
         XCTAssertEqual(machines.sandboxWait(for: "UID1"), "Moving to lumen5090. You can reply once it’s there.")
-        XCTAssertEqual(SandboxMoveWords.route(home), "E2B → lumen5090")
     }
 
     private final class Sent: @unchecked Sendable {
