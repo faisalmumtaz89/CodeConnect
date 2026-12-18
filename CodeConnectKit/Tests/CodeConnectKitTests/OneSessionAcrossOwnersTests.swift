@@ -474,6 +474,8 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         home.connection.injectForTesting(listing(back, lastSeq: 2))
         sandbox.connection.injectForTesting(listing(left, lastSeq: 2))
         await home.statesForTesting[uid]?.settleForTesting()
+        // Home has read its kept events of the session back.
+        await until { home.shown(for: self.uid)?.drawnThrough == 2 }
         let homeRow = rows(machines)
         sandbox.connection.injectForTesting(message(3, "late from the sandbox"))
         sandbox.flushCache()
@@ -907,6 +909,67 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
 
         home.connection.injectForTesting(listing(try sandboxStartPlace("flipped"), lastSeq: 1))
         XCTAssertTrue(machines.model(forSession: uid) === home, "home sends it out")
+    }
+
+    /// **A relaunch while a session moves home shows its conversation** (C9). The sandbox sending it home keeps it in the
+    /// list it keeps for a cold launch, and a relaunch reads it back with its events, as the live list holds it. Must-fail:
+    /// a cold launch reads only the sessions a sandbox writes, and the pane it opens has nothing recorded.
+    func testARelaunchWhileASessionMovesHomeShowsItsConversation() async throws {
+        let comingHome = #"{"at":"E2B","here":false,"moving":"home","move_id":"m-home","epoch":1}"#
+        let launch = machines()
+        let home = launch.0.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let sandbox = try sandbox(of: launch.0)
+        live(sandbox, minor: Wire.sandboxStartMinor)
+        let sent = written(sandbox)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 1, title: "Load-test the router"))
+        await until { sent.subscribed }
+        sandbox.connection.injectForTesting(message(1, "Load-test the router"))
+        await until { sandbox.shown(for: self.uid)?.drawnThrough == 1 }
+        home.connection.injectForTesting(listing(comingHome, lastSeq: 1))
+        sandbox.connection.injectForTesting(listing(comingHome, lastSeq: 1, title: "Load-test the router"))
+        for model in [home, sandbox] {
+            model.flushCache()
+            await model.cacheSettledForTesting()
+        }
+
+        let (again, _) = machines(after: launch)
+        await again.models[0].loadCachedFleetForTesting()
+        let sending = try self.sandbox(of: again)
+        await until { sending.shown(for: self.uid) != nil }
+        XCTAssertTrue(again.model(forSession: uid) === sending, "the sandbox sends it")
+        XCTAssertEqual(sending.shown(for: uid)?.drawnThrough, 1, "its conversation")
+        XCTAssertEqual(rows(again).map(\.title), ["Load-test the router"])
+    }
+
+    /// **A session that came home leaves nothing of its sandbox to its next one** (C11). The sandbox's link is let go as the
+    /// session comes home, by its move, its End or home's list, also when the sandbox, paused or deleted, never lists it as
+    /// home's; the list the link kept for a cold launch goes with it. A key replaced keeps it: the session is still there.
+    /// Must-fail: the next sandbox's link loads the last trip's list.
+    func testASessionThatCameHomeLeavesNothingOfItsSandboxToTheNextOne() async throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let first = try sandbox(of: machines)
+        live(first, minor: Wire.sandboxStartMinor)
+        first.connection.injectForTesting(listing(inSandbox, lastSeq: 1, title: "Load-test the router"))
+        await first.cacheSettledForTesting()
+        SandboxProviders.app().keyReplaced(.e2b)
+        XCTAssertTrue(machines.sandboxes.isEmpty, "let go with the old key")
+        let renewed = try sandbox(of: machines)
+        await renewed.loadCachedFleetForTesting()
+        XCTAssertTrue(renewed.lists(uid), "held again with the new key, as last seen")
+
+        home.connection.injectForTesting(listing(back, lastSeq: 1))
+        machines.reconcileSandboxes()
+        XCTAssertTrue(machines.sandboxes.isEmpty, "home again")
+        await renewed.cacheSettledForTesting()
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let second = try sandbox(of: machines)
+        await second.loadCachedFleetForTesting()
+        XCTAssertFalse(second.lists(uid), "nothing of the first trip")
     }
 
     /// The place of the session `moment` of `sandbox-start-wire.json`, as ccd emits it.

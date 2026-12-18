@@ -3751,6 +3751,13 @@ public final class AppModel {
         }
     }
 
+    /// The session left this sandbox: the list kept for a cold launch goes, so the session's next sandbox starts from
+    /// nothing of this one.
+    func forgetSandboxList() {
+        guard let session = sandboxSession else { return }
+        enqueueCacheWork { await $0.clearFleet(sandbox: session) }
+    }
+
     /// The fleet on screen came off the wire, so it carries no age.
     ///
     /// Factored out of `handle(_:)` because `-CC_FIXTURE_CACHED` needs one place
@@ -3787,7 +3794,7 @@ public final class AppModel {
         guard let cached = await cache.loadFleet(sandbox: sandboxSession), !fleetSource.isLive else { return }
         summaries = cached.sessions
         fleetSource = FleetSource(isLive: false, cachedAt: cached.cachedAt, restoredAt: Date())
-        let owned = cached.sessions.filter { !$0.isCopy }
+        let owned = cached.sessions.filter { !$0.isCopy || sends($0) }
         for summary in owned {
             let sessionState = state(for: summary.sessionKey)
             _ = sessionState.syncRewindState(

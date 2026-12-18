@@ -364,6 +364,33 @@ struct SandboxStatesRender {
             pairing: pairing(), root: scratch())
         try scene(moving, "load-test", "moving-home", in: out)
 
+        // The app opened again while the session moves home: as its sandbox last listed it, sending it, with the
+        // conversation it wrote before.
+        let (sendingPairing, sendingRoot) = (pairing(), scratch())
+        let sending = try handedOver(
+            copy: try inSandbox("load-test", place: away), own: try inSandbox("load-test", place: #"{"at":"E2B","here":true}"#),
+            pairing: sendingPairing, root: sendingRoot)
+        sending.models[0].connection.injectForTesting(.sessions([try inSandbox("load-test", place: comingHome)]))
+        try XCTUnwrapModel(sending.sandboxes.first).connection.injectForTesting(.sessions([try inSandbox("load-test", place: comingHome)]))
+        done {
+            for model in sending.models + sending.sandboxes {
+                model.flushCache()
+                await model.cacheSettledForTesting()
+            }
+        }
+        let reopenedMoving = Machines(
+            pairing: sendingPairing, cache: EventCache(root: sendingRoot),
+            settings: AppSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!))
+        reopenedMoving.models[0].connection.simulateConnectedForTesting()
+        reopenedMoving.models[0].connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["session_uid": .bool(true)]), minor: Wire.sandboxStartMinor)
+        done { await reopenedMoving.models[0].loadCachedFleetForTesting() }
+        let reconnected = try XCTUnwrapModel(reopenedMoving.holdSandbox(session: "load-test"))
+        reconnected.connection.simulateConnectedForTesting()
+        reconnected.connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["session_uid": .bool(true)]), minor: Wire.sandboxStartMinor)
+        try scene(reopenedMoving, "load-test", "reopened-moving-home", in: out)
+
         // Starting in E2B on another device, at its agent's sign-in (C5): the step here, from this device's link, a code pasted.
         let elsewhere = try handedOver(copy: starting, own: nil, pairing: pairing(), root: scratch())
         let held = try XCTUnwrapModel(elsewhere.holdSandbox(session: starting.sessionUID))

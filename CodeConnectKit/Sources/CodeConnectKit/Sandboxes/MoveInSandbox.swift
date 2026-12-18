@@ -160,7 +160,7 @@ extension Machines {
     /// held again with the new.
     func renewSandboxes(of provider: SandboxProvider) {
         for row in models.flatMap(\.fleet) where row.summary.sandboxProvider.flatMap(SandboxProvider.init(place:)) == provider {
-            dropSandbox(session: row.id)
+            dropSandbox(session: row.id, keepingItsList: true)
         }
         reconcileSandboxes()
     }

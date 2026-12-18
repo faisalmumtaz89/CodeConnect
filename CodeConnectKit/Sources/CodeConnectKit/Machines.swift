@@ -370,11 +370,13 @@ public final class Machines {
         fleet.filter { $0.machineID == machineID && $0.summary.sandboxProvider != nil }.count
     }
 
-    /// Let the sandbox's model for `session` go: its link closes, and nothing this device keeps for the session goes
-    /// with it.
-    public func dropSandbox(session: String) {
+    /// Let the sandbox's model for `session` go: its link closes. The session left that sandbox, so the list the link
+    /// kept for a cold launch goes too, unless `keepingItsList` (the same sandbox is held again); the session's events stay.
+    public func dropSandbox(session: String, keepingItsList: Bool = false) {
         guard let index = sandboxes.firstIndex(where: { $0.sandboxSession == session }) else { return }
-        sandboxes.remove(at: index).leave()
+        let model = sandboxes.remove(at: index)
+        if !keepingItsList { model.forgetSandboxList() }
+        model.leave()
     }
 
     // MARK: - Pairing
