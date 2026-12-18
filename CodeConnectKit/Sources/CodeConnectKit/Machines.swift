@@ -335,10 +335,10 @@ public final class Machines {
     // MARK: - Sandboxes
 
     /// The model of the sandbox daemon that serves `session`, which a computer lists: made once, and held until
-    /// `dropSandbox`. It pairs with nothing and is no computer, and its cache is its session's home's. Nil when no
-    /// computer lists the session.
+    /// `dropSandbox`, for the sandbox `sandboxID` names (the session's record's). It pairs with nothing and is no computer,
+    /// and its cache is its session's home's. Nil when no computer lists the session.
     @discardableResult
-    public func holdSandbox(session: String) -> AppModel? {
+    public func holdSandbox(session: String, sandboxID: String? = nil) -> AppModel? {
         if let held = sandboxes.first(where: { $0.sandboxSession == session }) { return held }
         guard let home = models.first(where: { $0.lists(session) }) else { return nil }
         let model = AppModel(
@@ -360,7 +360,7 @@ public final class Machines {
         model.onChildFinished = { [weak self] in self?.childFinished($0) }
         model.sandboxWait = { [weak self] in self?.sandboxWait(for: $0) }
         model.sandboxPrompt = { [weak self] in self?.sandboxPrompt(session: $0) }
-        model.sandboxTrip = home.summary(for: session)?.place?.epoch
+        model.sandboxID = sandboxID
         model.sandboxHomeWrites = { [weak home] in home?.writes(session) == true }
         model.start()
         sandboxes.append(model)

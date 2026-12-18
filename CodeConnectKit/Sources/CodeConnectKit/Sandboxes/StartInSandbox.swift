@@ -32,7 +32,7 @@ extension Machines {
     func openLinked(_ record: SandboxRecord, client: any SandboxClient) async throws -> AppModel {
         let uid = record.sessionID
         for _ in 0..<150 where !models.contains(where: { $0.lists(uid) }) { try await Task.sleep(for: .milliseconds(200)) }
-        guard let held = holdSandbox(session: uid) else { throw SandboxError.timeout }
+        guard let held = holdSandbox(session: uid, sandboxID: record.id) else { throw SandboxError.timeout }
         held.connection.startSandbox(record, client: client, wake: false)
         for _ in 0..<600 where !held.connection.phase.isConnected { try await Task.sleep(for: .milliseconds(100)) }
         guard held.connection.phase.isConnected else { throw SandboxError.timeout }

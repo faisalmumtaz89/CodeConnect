@@ -124,13 +124,14 @@ extension Machines {
 
     /// The sessions whose sandbox this device holds a link to and that its daemon no longer writes nor sends home: they
     /// came home. And those no computer lists any more, a start given up, or whose computer writes them with no sandbox,
-    /// home again or a start that failed.
-    func sandboxesToDrop() -> [String] {
+    /// home again or a start that failed; and those whose record names another sandbox now, a later trip's.
+    func sandboxesToDrop(record: (String) -> SandboxRecord? = { (try? SandboxRecords.load($0)) ?? nil }) -> [String] {
         sandboxes.compactMap { model in
             guard let uid = model.sandboxSession else { return nil }
             let cameHome = model.lists(uid) && !model.writes(uid) && !model.sends(uid)
             let homeHasIt = models.contains { $0.writes(uid) && ($0.summary(for: uid) ?? $0.shownSummary(for: uid))?.sandboxProvider == nil }
-            return cameHome || homeHasIt || !models.contains(where: { $0.lists(uid) }) ? uid : nil
+            let left = model.sandboxID.map { id in record(uid).map { $0.id != id } ?? false } ?? false
+            return cameHome || homeHasIt || left || !models.contains(where: { $0.lists(uid) }) ? uid : nil
         }
     }
 
@@ -149,7 +150,7 @@ extension Machines {
             linking.insert(uid)
             Task {
                 defer { linking.remove(uid) }
-                guard let client = try? await Self.providerClient(record.provider), let model = holdSandbox(session: uid) else { return }
+                guard let client = try? await Self.providerClient(record.provider), let model = holdSandbox(session: uid, sandboxID: record.id) else { return }
                 model.connection.startSandbox(record, client: client, wake: false, attachOnly: { [weak self] in
                     self?.startUnderWay(uid) == true
                 })

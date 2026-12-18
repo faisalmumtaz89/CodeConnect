@@ -184,9 +184,9 @@ public final class AppModel {
     /// home's, and of what this device keeps for the session it deletes only the list it kept itself
     /// (`forgetSandboxList`); the rest only the home decides.
     public let sandboxSession: String?
-    /// The trip this sandbox serves `sandboxSession` on: the move's epoch its home lists the session at when the link is
-    /// held. The list it kept for a cold launch is restored only for that trip.
-    @ObservationIgnored var sandboxTrip: UInt64?
+    /// The sandbox this model's link is held to, by its provider's id; nil when held without its record. The list kept for
+    /// a cold launch says which sandbox kept it, and only this sandbox's is restored.
+    @ObservationIgnored var sandboxID: String?
     /// Whether the home of `sandboxSession` writes the session again, for a sandbox's model.
     @ObservationIgnored var sandboxHomeWrites: () -> Bool = { false }
     /// Where this sandbox's session reads and does its GitHub: its home. Set when the model is made; nil for a computer's.
@@ -3754,7 +3754,8 @@ public final class AppModel {
     private func saveFleet(_ list: [SessionSummary]) {
         guard let session = sandboxSession else { return enqueueCacheWork { await $0.saveFleet(list) } }
         if list.contains(where: { $0.sessionKey == session && (!$0.isCopy || sends($0)) }) {
-            enqueueCacheWork { await $0.saveFleet(list, sandbox: session) }
+            let id = sandboxID
+            enqueueCacheWork { await $0.saveFleet(list, sandbox: session, sandboxID: id) }
         } else {
             enqueueCacheWork { await $0.clearFleet(sandbox: session) }
         }
@@ -3801,10 +3802,8 @@ public final class AppModel {
         guard !fixturesActive else { return }
         await cacheSettled()
         guard let cached = await cache.loadFleet(sandbox: sandboxSession), !fleetSource.isLive else { return }
-        // A list kept on an earlier trip of the session, to this sandbox or another, is not this one's.
-        if let session = sandboxSession, cached.sessions.first(where: { $0.sessionKey == session })?.place?.epoch != sandboxTrip {
-            return
-        }
+        // A list another sandbox kept, on an earlier trip of the session, is not this one's.
+        if sandboxSession != nil, cached.sandboxID != sandboxID { return }
         summaries = cached.sessions
         fleetSource = FleetSource(isLive: false, cachedAt: cached.cachedAt, restoredAt: Date())
         let owned = cached.sessions.filter { !$0.isCopy || sends($0) }

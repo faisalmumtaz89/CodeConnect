@@ -973,16 +973,17 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertFalse(second.lists(uid), "nothing of the first trip")
     }
 
-    /// **A sandbox's kept list is its own trip's** (C10). A device closed while the session is in E2B opens again after
-    /// another device brought the session home and moved it to Daytona, which paused it: the link to Daytona's sandbox
-    /// reads nothing of the E2B trip, and the row reads as home lists it there. Must-fail: it reads E2B's last list, its
-    /// title and its provider, for Daytona's sandbox.
-    func testASandboxsKeptListIsOnlyItsOwnTrips() async throws {
+    /// **A sandbox's kept list is that sandbox's** (C10). A device closed while the session is in E2B opens again after
+    /// another device brought the session home and moved it to Daytona, which paused it. At launch its kept lists, home's
+    /// and E2B's, are both from the E2B trip, and the session's synced record names Daytona's sandbox: the link held to it
+    /// reads nothing of E2B's, before home answers and after. Must-fail: it reads E2B's last list, its title and its
+    /// provider, for Daytona's sandbox.
+    func testASandboxsKeptListIsOnlyThatSandboxs() async throws {
         let launch = machines()
         let home = launch.0.models[0]
         live(home, minor: Wire.sandboxStartMinor)
         home.connection.injectForTesting(listing(#"{"at":"E2B","here":false,"epoch":1}"#, lastSeq: 1))
-        let first = try sandbox(of: launch.0)
+        let first = try XCTUnwrap(launch.0.holdSandbox(session: uid, sandboxID: "sbx-1"))
         live(first, minor: Wire.sandboxStartMinor)
         first.connection.injectForTesting(listing(#"{"at":"E2B","here":true,"epoch":1}"#, lastSeq: 1, title: "Load-test the router"))
         for model in [home, first] {
@@ -992,13 +993,35 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
 
         let (again, _) = machines(after: launch)
         let homeAgain = again.models[0]
-        live(homeAgain, minor: Wire.sandboxStartMinor)
-        homeAgain.connection.injectForTesting(listing(#"{"at":"Daytona","here":false,"epoch":3}"#, lastSeq: 2))
-        let paused = try sandbox(of: again)
+        await homeAgain.loadCachedFleetForTesting()
+        let paused = try XCTUnwrap(again.holdSandbox(session: uid, sandboxID: "sbx-2"))
         paused.connection.simulateSandboxForTesting(paused: true)
         await paused.loadCachedFleetForTesting()
-        XCTAssertFalse(paused.lists(uid), "nothing of the E2B trip")
+        XCTAssertFalse(paused.lists(uid), "nothing of the E2B trip, before home answers")
+        live(homeAgain, minor: Wire.sandboxStartMinor)
+        homeAgain.connection.injectForTesting(listing(#"{"at":"Daytona","here":false,"epoch":3}"#, lastSeq: 2))
+        XCTAssertFalse(paused.lists(uid), "nor after")
         XCTAssertEqual(again.fleet.first { $0.id == uid }?.summary.sandboxProvider, "Daytona")
+    }
+
+    /// **A link held to a sandbox the session has left for another is let go** (C11). A device heard its sandbox hand the
+    /// session home, then nothing from home until the session was in Daytona: the session's record names Daytona's
+    /// sandbox, so the E2B link goes and Daytona's is held. Must-fail: the handed-home copy keeps the dead E2B link, and no
+    /// link to Daytona is made.
+    func testALinkToASandboxTheSessionLeftForAnotherIsLetGo() throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let e2b = try XCTUnwrap(machines.holdSandbox(session: uid, sandboxID: "sbx-1"))
+        live(e2b, minor: Wire.sandboxStartMinor)
+        e2b.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        e2b.connection.injectForTesting(listing(left, lastSeq: 1))
+        home.connection.injectForTesting(listing(#"{"at":"Daytona","here":false,"epoch":3}"#, lastSeq: 1))
+        let daytona = SandboxRecord(provider: .daytona, id: "sbx-2", size: SandboxSize(), sessionID: uid, home: nil, secret: "s")
+        XCTAssertEqual(machines.sandboxesToDrop(record: { _ in daytona }), [uid])
+        machines.dropSandbox(session: uid)
+        XCTAssertEqual(machines.sandboxesToLink(record: { _ in daytona }), [daytona])
     }
 
     /// **A session moving home keeps its model whichever daemon answers first** (C11, L12). On a device that did not run

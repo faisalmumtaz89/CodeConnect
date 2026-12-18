@@ -17,6 +17,8 @@ public actor EventCache {
     struct CachedFleet: Sendable {
         var sessions: [SessionSummary]
         var cachedAt: Date
+        /// The sandbox that kept it, by its provider's id; nil for a computer's list.
+        var sandboxID: String?
     }
 
     /// What the keys in this cache *mean*.
@@ -117,6 +119,7 @@ public actor EventCache {
         var keying: Keying
         var cachedAt: Date
         var sessions: [SessionSummary]
+        var sandboxID: String?
     }
 
     /// The regime the files on disk were written under.
@@ -230,7 +233,7 @@ public actor EventCache {
             envelope.version == Self.formatVersion,
             envelope.keying == effectiveKeying
         else { return nil }
-        return CachedFleet(sessions: envelope.sessions, cachedAt: envelope.cachedAt)
+        return CachedFleet(sessions: envelope.sessions, cachedAt: envelope.cachedAt, sandboxID: envelope.sandboxID)
     }
 
     // MARK: - Writes
@@ -244,11 +247,11 @@ public actor EventCache {
             to: url(forSession: key))
     }
 
-    func saveFleet(_ sessions: [SessionSummary], sandbox: String? = nil) {
+    func saveFleet(_ sessions: [SessionSummary], sandbox: String? = nil, sandboxID: String? = nil) {
         write(
             FleetEnvelope(
                 version: Self.formatVersion, keying: effectiveKeying, cachedAt: Date(),
-                sessions: sessions),
+                sessions: sessions, sandboxID: sandboxID),
             to: fleetURL(sandbox: sandbox))
     }
 
