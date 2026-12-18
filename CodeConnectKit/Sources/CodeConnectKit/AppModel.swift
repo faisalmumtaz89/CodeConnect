@@ -181,8 +181,12 @@ public final class AppModel {
     public let machineID: String?
     /// The one session a sandbox's daemon serves, for a sandbox's model; nil for a computer's. A sandbox is where a
     /// session runs, never a computer: its model has no machine id and writes no pairing, its cache is its session's
-    /// home's, and it deletes nothing this device keeps for the session, which only the home decides.
+    /// home's, and of what this device keeps for the session it deletes only the list it kept itself
+    /// (`forgetSandboxList`); the rest only the home decides.
     public let sandboxSession: String?
+    /// The trip this sandbox serves `sandboxSession` on: the move's epoch its home lists the session at when the link is
+    /// held. The list it kept for a cold launch is restored only for that trip.
+    @ObservationIgnored var sandboxTrip: UInt64?
     /// Where this sandbox's session reads and does its GitHub: its home. Set when the model is made; nil for a computer's.
     var sandboxGithub: SandboxGithub?
     public let pairing: PairingStore
@@ -3792,6 +3796,10 @@ public final class AppModel {
         guard !fixturesActive else { return }
         await cacheSettled()
         guard let cached = await cache.loadFleet(sandbox: sandboxSession), !fleetSource.isLive else { return }
+        // A list kept on an earlier trip of the session, to this sandbox or another, is not this one's.
+        if let session = sandboxSession, cached.sessions.first(where: { $0.sessionKey == session })?.place?.epoch != sandboxTrip {
+            return
+        }
         summaries = cached.sessions
         fleetSource = FleetSource(isLive: false, cachedAt: cached.cachedAt, restoredAt: Date())
         let owned = cached.sessions.filter { !$0.isCopy || sends($0) }

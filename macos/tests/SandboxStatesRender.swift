@@ -404,7 +404,7 @@ struct SandboxStatesRender {
         let copy = try started("flipped")
         let (kept, root) = (pairing(), scratch())
         let first = try handedOver(
-            copy: copy, own: try inSandbox(copy.sessionUID, place: #"{"at":"E2B","here":true}"#), pairing: kept, root: root)
+            copy: copy, own: try inSandbox(copy.sessionUID, place: #"{"at":"E2B","here":true,"epoch":1}"#), pairing: kept, root: root)
         done {
             for model in first.models + first.sandboxes {
                 model.flushCache()

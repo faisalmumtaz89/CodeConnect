@@ -360,6 +360,7 @@ public final class Machines {
         model.onChildFinished = { [weak self] in self?.childFinished($0) }
         model.sandboxWait = { [weak self] in self?.sandboxWait(for: $0) }
         model.sandboxPrompt = { [weak self] in self?.sandboxPrompt(session: $0) }
+        model.sandboxTrip = home.summary(for: session)?.place?.epoch
         model.start()
         sandboxes.append(model)
         return model

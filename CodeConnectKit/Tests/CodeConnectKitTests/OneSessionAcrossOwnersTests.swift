@@ -630,7 +630,8 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         let sandbox = try XCTUnwrap(first.holdSandbox(session: key))
         live(sandbox, minor: Wire.sandboxStartMinor)
         let sent = written(sandbox)
-        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 2, session: key, title: "Load-test the router"))
+        sandbox.connection.injectForTesting(
+            listing(#"{"at":"E2B","here":true,"epoch":1}"#, lastSeq: 2, session: key, title: "Load-test the router"))
         await until { sent.subscribed }
         sandbox.connection.injectForTesting(message(1, "Load-test the router", session: key))
         sandbox.connection.injectForTesting(message(2, "and find where it falls over", session: key))
@@ -970,6 +971,34 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         let second = try sandbox(of: machines)
         await second.loadCachedFleetForTesting()
         XCTAssertFalse(second.lists(uid), "nothing of the first trip")
+    }
+
+    /// **A sandbox's kept list is its own trip's** (C10). A device closed while the session is in E2B opens again after
+    /// another device brought the session home and moved it to Daytona, which paused it: the link to Daytona's sandbox
+    /// reads nothing of the E2B trip, and the row reads as home lists it there. Must-fail: it reads E2B's last list, its
+    /// title and its provider, for Daytona's sandbox.
+    func testASandboxsKeptListIsOnlyItsOwnTrips() async throws {
+        let launch = machines()
+        let home = launch.0.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(#"{"at":"E2B","here":false,"epoch":1}"#, lastSeq: 1))
+        let first = try sandbox(of: launch.0)
+        live(first, minor: Wire.sandboxStartMinor)
+        first.connection.injectForTesting(listing(#"{"at":"E2B","here":true,"epoch":1}"#, lastSeq: 1, title: "Load-test the router"))
+        for model in [home, first] {
+            model.flushCache()
+            await model.cacheSettledForTesting()
+        }
+
+        let (again, _) = machines(after: launch)
+        let homeAgain = again.models[0]
+        live(homeAgain, minor: Wire.sandboxStartMinor)
+        homeAgain.connection.injectForTesting(listing(#"{"at":"Daytona","here":false,"epoch":3}"#, lastSeq: 2))
+        let paused = try sandbox(of: again)
+        paused.connection.simulateSandboxForTesting(paused: true)
+        await paused.loadCachedFleetForTesting()
+        XCTAssertFalse(paused.lists(uid), "nothing of the E2B trip")
+        XCTAssertEqual(again.fleet.first { $0.id == uid }?.summary.sandboxProvider, "Daytona")
     }
 
     /// The place of the session `moment` of `sandbox-start-wire.json`, as ccd emits it.
