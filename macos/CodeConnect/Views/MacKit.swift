@@ -705,8 +705,9 @@ extension View {
 /// The one menu's row: what it says on one line, and under it, where the row has one, a second line in 11.5 pt, muted
 /// (a row that leads with a mark sets it past the mark, under the name); 28 pt tall, 40 with the second line, 10 pt in at
 /// its sides, 2 pt below the row above. In a menu that chooses
-/// (`chosen` given) a check slot leads every row, checked on the chosen one; what is chosen is never filled. Where the
-/// row has one, a trailing view stands at its trailing edge, centred on its lines. The row the pointer or keys light
+/// (`chosen` given) a check slot leads every row, on its first line, checked on the chosen one; what is chosen is never
+/// filled. Where the row has one, a trailing view stands at its trailing edge, centred on a row of one line and on the
+/// name's line, by its baseline, of a row of two. The row the pointer or keys light
 /// (`panelRow`) is filled, at corners of 5.
 struct MenuRow<Content: View, Second: View, Trailing: View>: View {
     var chosen: Bool?
@@ -735,16 +736,22 @@ struct MenuRow<Content: View, Second: View, Trailing: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: Theme.size(8)) {
-            if let chosen {
-                PanelGlyph("checkmark", size: 11).foregroundStyle(Theme.text)
-                    .frame(width: Theme.size(checkWidth))
-                    .opacity(chosen ? 1 : 0)
-                    .accessibilityHidden(true)
-            }
+        HStack(alignment: twoLines ? .firstTextBaseline : .center, spacing: Theme.size(8)) {
             VStack(alignment: .leading, spacing: Theme.size(2)) {
-                HStack(spacing: Theme.size(8)) { content }
-                if twoLines { second.font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fadingLine() }
+                // The check marks the name's line, not the middle of two.
+                HStack(spacing: Theme.size(8)) {
+                    if let chosen {
+                        PanelGlyph("checkmark", size: 11).foregroundStyle(Theme.text)
+                            .frame(width: Theme.size(checkWidth))
+                            .opacity(chosen ? 1 : 0)
+                            .accessibilityHidden(true)
+                    }
+                    content
+                }
+                if twoLines {
+                    second.font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fadingLine()
+                        .padding(.leading, chosen == nil ? 0 : Theme.size(checkWidth + 8))
+                }
             }
             Spacer(minLength: 0)
             trailing
