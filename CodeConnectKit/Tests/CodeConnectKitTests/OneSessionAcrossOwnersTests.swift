@@ -869,7 +869,11 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
             XCTAssertTrue(row.title.hasPrefix("Load-test the router at 200 concurrent requests"), "\(moment): \(row.title)")
             XCTAssertEqual(machines.sandboxesToLink(record: { _ in record }), [record], moment)
             XCTAssertEqual(machines.startsElsewhere(summary.sessionUID), attachesOnly, moment)
-            XCTAssertNil(home.standingNote(for: summary.sessionUID, draft: ""), "\(moment): its link is not lost")
+            // Never a lost link; while it starts a reply waits for it, as for a move: home refuses a change to a session
+            // whose move is under way ("This session is moving.").
+            XCTAssertEqual(
+                home.standingNote(for: summary.sessionUID, draft: "")?.text,
+                moment == "claimed" ? "Moving to E2B. You can reply once it’s there." : nil, "\(moment): its link is not lost")
         }
     }
 
