@@ -28,13 +28,13 @@ extension RenderCatalog {
                 name: "sandbox-state-paused-reopened",
                 purpose: "A paused session opened with its sandbox's link down and its conversation from the cache: as last seen",
                 // A session that paused 5 quiet minutes after its turn, at 5:02 PM, with nothing waiting on the person:
-                // `timeline`'s first conversation, its turn ending at 4:57 PM.
+                // `timeline`'s first conversation, drawn as the Mac's renders draw the session, its turn ending at 4:57 PM.
                 arguments: ["-CC_FIXTURE", "timeline", "-CC_FIXTURE_NOW", "2026-12-15T16:58:08+03:00",
                             "-CC_SANDBOX_STANDING", "paused", "-CC_SANDBOX_STANDING_SESSION", "fx-6",
                             "-CC_DEEPLINK", "codeconnect://session/fx-6", "-CC_FIXTURE_LINK", "offline", "-CC_FIXTURE_CACHED", "300"]
             ) { app, driver in
                 try driver.requireExists(driver.text(containing: "Paused after 5 quiet minutes", in: app), "when it paused")
-                try driver.requireExists(driver.text(containing: "Hi! What can I help you with?", in: app), "its conversation")
+                try driver.requireExists(driver.text(containing: "The router held 200 concurrent requests", in: app), "its conversation")
                 XCTAssertFalse(app.buttons["Try again"].exists, "no banner of the link's")
                 XCTAssertFalse(driver.text(containing: "From the cache", in: app).exists, "no banner of the cache's")
                 XCTAssertFalse(driver.text(containing: "Can’t reach", in: app).exists, "nothing says a computer is out of reach")

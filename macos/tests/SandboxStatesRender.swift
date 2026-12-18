@@ -112,7 +112,7 @@ struct SandboxStatesRender {
             let placed = place.map { #","place":{"at":"\#($0)","here":false}"# } ?? ""
             return try JSONDecoder().decode(SessionSummary.self, from: Data("""
                 {"session_uid":"\(id)","session_id":"\(id)","cwd":"/work/local-ai","project_label":"local-ai","title":"\(title)",
-                 "lifecycle":"live","link":"attached","last_seq":3,"created_at":"2026-12-14T10:00:00Z",
+                 "lifecycle":"live","link":"attached","last_seq":4,"created_at":"2026-12-14T10:00:00Z",
                  "updated_at":"2026-12-14T10:00:00Z","blocked_on":[],"agent":"claude","git_branch":"\(branch)"\(placed)}
                 """.utf8))
         }
@@ -123,7 +123,7 @@ struct SandboxStatesRender {
         ]))
         // Each with the turn it had: home's own, and the one in E2B as its sandbox wrote it before its link went down.
         for id in ["retry", "fuzz"] {
-            for event in try conversation(id).prefix(3) { home.connection.injectForTesting(event) }
+            for event in try conversation(id).prefix(4) { home.connection.injectForTesting(event) }
         }
         let held = try XCTUnwrapModel(machines.holdSandbox(session: "load-test"))
         held.connection.simulateConnectedForTesting()
@@ -433,20 +433,23 @@ struct SandboxStatesRender {
     static func inSandbox(_ id: String, place: String, mode: String = "bypassPermissions") throws -> SessionSummary {
         try JSONDecoder().decode(SessionSummary.self, from: Data("""
             {"session_uid":"\(id)","session_id":"\(id)","cwd":"/work/local-ai","project_label":"local-ai",
-             "title":"Load-test the router","lifecycle":"live","link":"attached","last_seq":4,
+             "title":"Load-test the router","lifecycle":"live","link":"attached","last_seq":5,
              "created_at":"2026-12-15T16:30:00Z","updated_at":"2026-12-15T16:34:00Z","blocked_on":[],"agent":"claude",
              "git_branch":"router-load-test","place":\(place),"model":{"value":"claude-sonnet-5-5","seq":1},
              "model_label":"Sonnet 5.5","permission_mode":{"value":"\(mode)","seq":1}}
             """.utf8))
     }
 
-    /// The session `id`'s conversation in its sandbox: its start, a message, its turn's end, and the end its move filed.
+    /// The session `id`'s conversation in its sandbox, as ccd files a turn: the message, Claude's start on it (a launch),
+    /// its answer, the turn's end, and the end its move filed.
     static func conversation(_ id: String) throws -> [ServerMessage] {
         try [
-            (1, "session_start", "sdk", #"{"model":"claude-sonnet-5-5","permissionMode":"bypassPermissions"}"#),
-            (2, "user_message", "daemon", #"{"text":"Load-test the router at 200 concurrent requests"}"#),
-            (3, "turn_complete", "sdk", "{}"),
-            (4, "session_end", "daemon", #"{"exit_code":null,"reason":"Stopped: its process ended","moved":true}"#),
+            (1, "user_message", "daemon", #"{"text":"Load-test the router at 200 concurrent requests"}"#),
+            (2, "session_start", "sdk", #"{"model":"claude-sonnet-5-5","permissionMode":"bypassPermissions","source":"startup"}"#),
+            (3, "agent_message", "sdk",
+             #"{"message":{"content":[{"type":"text","text":"The router held 200 concurrent requests for 30 seconds with no errors: p50 42 ms, p99 188 ms."}],"model":"claude-sonnet-5-5"}}"#),
+            (4, "turn_complete", "sdk", "{}"),
+            (5, "session_end", "daemon", #"{"exit_code":null,"reason":"Stopped: its process ended","moved":true}"#),
         ].map { seq, kind, source, payload in
             .event(try JSONDecoder().decode(Event.self, from: Data("""
                 {"seq":\(seq),"session_uid":"\(id)","session_id":"\(id)","ts":"2026-12-15T16:3\(seq):00.000Z",
@@ -456,13 +459,13 @@ struct SandboxStatesRender {
     }
 
     /// The session `id`'s turn in its sandbox that asks, at `time`, to run a load test, in Claude's default mode, which
-    /// asks before a command: its start and the message two minutes before, the call and its card.
+    /// asks before a command: the message two minutes before and Claude's start on it, the call and its card.
     static func asking(_ id: String, at time: Date) throws -> [ServerMessage] {
         let input = #"{"command":"wrk -t8 -c200 -d30s localhost:8080"}"#
         let shown = "Bash\\n" + input.replacingOccurrences(of: "\"", with: "\\\"")
         return try [
-            (1, "session_start", "sdk", #"{"model":"claude-sonnet-5-5","permissionMode":"default"}"#, -120.0),
-            (2, "user_message", "daemon", #"{"text":"Load-test the router at 200 concurrent requests"}"#, -120),
+            (1, "user_message", "daemon", #"{"text":"Load-test the router at 200 concurrent requests"}"#, -120.0),
+            (2, "session_start", "sdk", #"{"model":"claude-sonnet-5-5","permissionMode":"default","source":"startup"}"#, -120),
             (3, "tool_call", "hook", #"{"tool_use_id":"toolu_1","tool_name":"Bash","tool_input":\#(input)}"#, 0),
             (4, "approval_request", "hook",
              #"{"card":{"request_id":"toolu_1","tool_name":"Bash","tool_input":\#(input),"display_text":"\#(shown)","#

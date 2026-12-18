@@ -103,11 +103,18 @@ extension Machines {
         let startedOpen = fleet.contains {
             $0.summary.startedBy?.sessionUID == row.summary.sessionUID && [.starting, .live].contains($0.summary.lifecycle)
         }
+        #if DEBUG
+            // `-CC_FIXTURE_SANDBOXES YES`: a render holds no record, the synced keychain being the person's, so a session in
+            // a sandbox reads the use the renders' End card names (`CC_END_ASK`): 45m on 2 vCPUs.
+            let rendered: UInt64? = record == nil && UserDefaults.standard.bool(forKey: "CC_FIXTURE_SANDBOXES") ? 5_400_000 : nil
+        #else
+            let rendered: UInt64? = nil
+        #endif
         return SessionSandbox.of(
             row.summary, home: home?.machineName ?? "your computer", homeMinor: home?.connection.profile.protocolMinor ?? 0,
             homeOffline: home?.linkHealth.level == .offline, startedOpen: startedOpen, record: record,
             paused: standing(session: row.id)?.paused == true,
-            vcpuMS: record.map { SandboxBudget.current(for: $0.provider).vcpuMS(of: $0) } ?? 0,
+            vcpuMS: rendered ?? record.map { SandboxBudget.current(for: $0.provider).vcpuMS(of: $0) } ?? 0,
             chosen: providers.rows.first { $0.isDefault && $0.added }?.provider)
     }
 }

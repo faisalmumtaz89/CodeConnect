@@ -1102,25 +1102,35 @@ enum Fixtures {
             var lifecycle = "live"
             var git = gitFacts(index)
             var lastSeq = 10
+            var (label, folder) = (projectLabel(index), cwd(index))
             #if DEBUG
                 // `-CC_SANDBOX_STANDING start-sign-in`: the session that standing names is listed as home lists one
                 // another device is starting in E2B (`fixtures/wire/sandbox-start-wire.json`'s `claimed`): starting,
-                // on its way out, titled by its first message, with nothing recorded and nothing changed yet.
+                // on its way out, in its project, titled by its first message, with nothing recorded and nothing changed
+                // yet.
                 if UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING") == "start-sign-in",
                     UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING_SESSION") == id
                 {
                     lifecycle = "starting"
                     git = ""
                     lastSeq = 0
+                    (label, folder) = ("app", "/work/app")
                     hosted += #""place":{"at":"E2B","here":true,"moving":"out","move_id":"m-start","epoch":0,"going_to":"E2B"},"#
-                        + #""title":"Load-test the router at 200 concurrent requests","#
+                        + #""title":"Load-test the router at 200 concurrent requests against mock backends, and find…","#
                 }
                 // Any other standing: the session it is drawn for, there, lists the mode a sandbox runs it in, as ccd
-                // lists it from the move on, so its screen says it asks nothing.
+                // lists it from the move on, so its screen says it asks nothing. In `timeline`, it is the session the
+                // Mac's renders draw there (SandboxStatesRender): its project, branch, title and model, and its turn
+                // (`conversationsJSON`).
                 if let standing = UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING"), standing != "start-sign-in",
                     UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING_SESSION") == id
                 {
                     hosted += #""permission_mode":{"value":"bypassPermissions","seq":1},"#
+                    if variant == .timeline {
+                        (label, folder) = ("local-ai", "/work/local-ai")
+                        git = #""git_branch":"router-load-test","#
+                        hosted += #""title":"Load-test the router","model":{"value":"claude-sonnet-5-5","seq":2},"model_label":"Sonnet 5.5","#
+                    }
                 }
                 // `-CC_FIXTURE_TITLES YES`: each run carries a title (minor 63), the first line of its first message,
                 // as ccd sends one, so the list and the run's header draw it.
@@ -1147,7 +1157,7 @@ enum Fixtures {
             #endif
             return """
                 {"session_id":"\(id)",\(agent)\(hosted)\(git)\
-                "cwd":"\(cwd(index))","project_label":"\(projectLabel(index))",\
+                "cwd":"\(folder)","project_label":"\(label)",\
                 "lifecycle":"\(lifecycle)","link":"attached",\
                 "last_seq":\(lastSeq),"created_at":"\(stamp)","updated_at":"\(stamp)",\
                 "blocked_on":[\(blocked.joined(separator: ","))]}
@@ -1580,11 +1590,28 @@ enum Fixtures {
                 + "\"is_error\":false,\"content\":\(quoted(output))}]}}"
         }
         let stop = "{\"hook_event_name\":\"Stop\"}"
-        let events = [
-            event("fx-6", 1, 70, "user_message", "transcript", said("hi")),
-            event("fx-6", 2, 68, "agent_message", "transcript", reply("Hi! What can I help you with?")),
-            event("fx-6", 3, 68, "turn_complete", "hook", stop),
-
+        #if DEBUG
+            // `-CC_SANDBOX_STANDING_SESSION fx-6`: the turn the Mac's renders draw for the session (SandboxStatesRender):
+            // the message, Claude's start on it, its answer.
+            let drawnAsTheMacs = UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING_SESSION") == "fx-6"
+        #else
+            let drawnAsTheMacs = false
+        #endif
+        let first = drawnAsTheMacs
+            ? [
+                event("fx-6", 1, 70, "user_message", "transcript", said("Load-test the router at 200 concurrent requests")),
+                event("fx-6", 2, 69, "session_start", "sdk",
+                      "{\"model\":\"claude-sonnet-5-5\",\"permissionMode\":\"bypassPermissions\",\"source\":\"startup\"}"),
+                event("fx-6", 3, 68, "agent_message", "transcript",
+                      reply("The router held 200 concurrent requests for 30 seconds with no errors: p50 42 ms, p99 188 ms.")),
+                event("fx-6", 4, 68, "turn_complete", "hook", stop),
+            ]
+            : [
+                event("fx-6", 1, 70, "user_message", "transcript", said("hi")),
+                event("fx-6", 2, 68, "agent_message", "transcript", reply("Hi! What can I help you with?")),
+                event("fx-6", 3, 68, "turn_complete", "hook", stop),
+            ]
+        let events = first + [
             event("fx-7", 1, 300, "user_message", "transcript",
                   said("Run the tests and fix whatever fails.")),
             event("fx-7", 2, 298, "agent_message", "transcript", reply("I'll run the suite first.")),
