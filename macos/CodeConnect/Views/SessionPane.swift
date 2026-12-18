@@ -31,12 +31,13 @@ struct SessionPane: View {
     @Environment(Setup.self) private var setup
     @Environment(\.agentsShown) private var agentsShown
     @Environment(Machines.self) private var machines
+    @Environment(\.headerClearance) private var headerClearance
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // The header, closed by its hairline: the run's band and, for a run that decides for itself, that notice as
-            // its last line, as the iPhone's header carries it (`AppModel.silentNotice`): as the conversation's
-            // notices read, its mark and its words on their columns. Not while the changes stand in its place.
+            // its last line, as the iPhone's header carries it (`AppModel.silentNotice`): on the header's own columns,
+            // its mark on the title's left edge at every width. Not while the changes stand in its place.
             VStack(alignment: .leading, spacing: 0) {
                 Band(row: row, model: model, changesOpen: $changesOpen)
                 if !inPlace, let notice = model.silentNotice(for: row.id) {
@@ -47,12 +48,11 @@ struct SessionPane: View {
                             .accessibilityIdentifier("session.permission.notice")
                         Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, Theme.size(28))
                     .padding(.bottom, Theme.size(12))
-                    .onConversationColumn()
-                    .padding(.trailing, changesOpen ? Self.panelWidth : 0)
                 }
             }
+            .padding(.leading, max(Theme.size(20), headerClearance.leading))
+            .padding(.trailing, max(Theme.size(14), headerClearance.trailing))
             .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
             // The conversation stays mounted under its changes, so neither loses its place when the pane crosses the
             // width that holds them side by side: there the panel stands beside it, narrower it covers it. Covered, its
@@ -195,7 +195,6 @@ private struct Band: View {
     let row: FleetRow
     let model: AppModel
     @Binding var changesOpen: Bool
-    @Environment(\.headerClearance) private var headerClearance
     @Environment(Machines.self) private var machines
     @Environment(\.openSession) private var openSession
 
@@ -213,8 +212,6 @@ private struct Band: View {
             Spacer(minLength: 0)
             PanelToggle(diff: row.summary.diffStat, open: $changesOpen)
         }
-        .padding(.leading, max(Theme.size(20), headerClearance.leading))
-        .padding(.trailing, max(Theme.size(14), headerClearance.trailing))
         .padding(.bottom, 1)
         .frame(height: Theme.size(52))
     }
