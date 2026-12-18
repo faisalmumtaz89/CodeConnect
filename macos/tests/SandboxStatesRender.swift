@@ -346,8 +346,8 @@ struct SandboxStatesRender {
             "pane-\(name)", in: out)
     }
 
-    /// Starting in E2B (C5); moved there and waiting for its next message (C9); coming home (C11); and paused, the app
-    /// opened again (C10).
+    /// Starting in E2B (C5), and on another device at its agent's sign-in; moved there and waiting for its next message
+    /// (C9); coming home (C11); and paused, the app opened again (C10).
     @MainActor static func handovers(in out: URL) throws {
         let starting = try started("claimed")
         try scene(try handedOver(copy: starting, own: nil, pairing: pairing(), root: scratch()), starting.sessionUID, "starting", in: out)
@@ -363,6 +363,16 @@ struct SandboxStatesRender {
             copy: try inSandbox("load-test", place: comingHome), own: try inSandbox("load-test", place: comingHome),
             pairing: pairing(), root: scratch())
         try scene(moving, "load-test", "moving-home", in: out)
+
+        // Starting in E2B on another device, at its agent's sign-in (C5): the step here, from this device's link, a code pasted.
+        let elsewhere = try handedOver(copy: starting, own: nil, pairing: pairing(), root: scratch())
+        let held = try XCTUnwrapModel(elsewhere.holdSandbox(session: starting.sessionUID))
+        held.connection.simulateConnectedForTesting()
+        held.connection.injectForTesting(.sandboxSignIn(SandboxSignInState(
+            agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/oauth/authorize?x=1")!, needsCode: true)))
+        UserDefaults.standard.set("q7N2xR8fLm4k93TwZp6Hc2#c41e9a", forKey: "CC_SANDBOX_CODE")
+        try scene(elsewhere, starting.sessionUID, "signing-in-elsewhere", in: out)
+        UserDefaults.standard.removeObject(forKey: "CC_SANDBOX_CODE")
 
         let copy = try started("flipped")
         let (kept, root) = (pairing(), scratch())

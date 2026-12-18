@@ -43,6 +43,14 @@ extension RenderCatalog {
                 try driver.requireExists(app.descendants(matching: .any)["sandbox-start-code"].firstMatch, "the code field")
             },
             RenderScenario(
+                name: "sandbox-state-start-sign-in",
+                purpose: "A session another device is starting in E2B, at its agent's sign-in: the step here, Claude's link and a code box",
+                arguments: standing("start-sign-in")
+            ) { app, driver in
+                try driver.requireExists(driver.text(containing: "Signing in to Claude", in: app), "the step")
+                try driver.requireExists(app.descendants(matching: .any)["sandbox-start-code"].firstMatch, "the code field")
+            },
+            RenderScenario(
                 name: "sandbox-state-end-card", purpose: "The End card of a session in a sandbox: its work comes home first",
                 arguments: ["-CC_FIXTURE", "deck", "-CC_END_ASK", "plain"]
             ) { app, driver in
