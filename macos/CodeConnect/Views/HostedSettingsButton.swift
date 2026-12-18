@@ -334,7 +334,8 @@ struct HostedSettingsButton: View {
 
 /// A Claude or Codex run started from the app that offers no menus (its link is down, it has ended or is starting, or
 /// its computer's CodeConnect is older): no list, the run's agent mark and its model, by its menu's name when the
-/// daemon gives one, else as the run's fact names it.
+/// daemon gives one, else as the run's fact names it; the mark alone while the run has named no model, as a start's
+/// listing names none.
 struct ModelFactLabel: View {
     let agent: AgentKind
     let fact: RunModelName?
@@ -344,15 +345,17 @@ struct ModelFactLabel: View {
     var body: some View {
         HStack(spacing: Theme.size(5)) {
             AgentMark(agent: agent, iconSize: 9)
-            // By its menu's name, or as the run reported it in code type; "Model" while it has reported none.
-            Text(fact?.text ?? "Model").font(fact?.reported == true ? Theme.mono(11.5) : InputBoxChip.font)
-                .foregroundStyle(Theme.text)
-                .fadingLine()
+            // By its menu's name, or as the run reported it in code type.
+            if let fact {
+                Text(fact.text).font(fact.reported ? Theme.mono(11.5) : InputBoxChip.font)
+                    .foregroundStyle(Theme.text)
+                    .fadingLine()
+            }
             if let effort { Text("· \(effort)").foregroundStyle(Theme.text2).fixedSize() }
         }
         .font(InputBoxChip.font)
         .inputBoxChip(open: false)
-        .help(effort.map { "\(fact?.text ?? "Model") · \($0)" } ?? fact?.text ?? "Model")
+        .help([fact?.text, effort].compactMap { $0 }.joined(separator: " · "))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("session.composer.model")
     }

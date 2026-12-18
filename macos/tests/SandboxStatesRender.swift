@@ -275,7 +275,7 @@ struct SandboxStatesRender {
         if differs(pausedPane, pausedPaneLinked, in: (x: 0, y: 0, width: 1520, height: 140)) {
             failures.append("a paused header reads offline")
         }
-        try handovers(in: out)
+        failures += try handovers(in: out)
         if !failures.isEmpty {
             for failure in failures { print(failure) }
             exit(EXIT_FAILURE)
@@ -397,8 +397,10 @@ struct SandboxStatesRender {
         return machines
     }
 
-    /// A list, its row's menu open, and the session's pane, for `machines`, named `name`.
-    @MainActor static func scene(_ machines: Machines, _ id: String, _ name: String, in out: URL) throws {
+    /// A list, its row's menu open, and the session's pane, for `machines`, named `name`; the pane's render.
+    @MainActor @discardableResult static func scene(
+        _ machines: Machines, _ id: String, _ name: String, in out: URL
+    ) throws -> NSBitmapImageRep {
         let defaults = UserDefaults.standard
         try write(snapshot(StatesList(machines: machines, opened: id), size: CGSize(width: 260, height: 300), wait: 1), "list-\(name)", in: out)
         defaults.set("fleet.row.\(id)", forKey: "CC_HOVER")
@@ -406,16 +408,24 @@ struct SandboxStatesRender {
         try write(snapshot(StatesList(machines: machines, opened: id), size: CGSize(width: 520, height: 700), wait: 3), "menu-\(name)", in: out)
         defaults.removeObject(forKey: "CC_HOVER")
         defaults.removeObject(forKey: "CC_RUN_MENU")
-        try write(
-            snapshot(StatesPane(machines: machines, row: try XCTUnwrapRow(machines.fleet.first { $0.id == id })), size: CGSize(width: 760, height: 620), wait: 1),
-            "pane-\(name)", in: out)
+        let pane = snapshot(
+            StatesPane(machines: machines, row: try XCTUnwrapRow(machines.fleet.first { $0.id == id })), size: CGSize(width: 760, height: 620),
+            wait: 1)
+        try write(pane, "pane-\(name)", in: out)
+        return pane
     }
 
     /// Starting in E2B (C5), and on another device at its agent's sign-in; moved there and waiting for its next message
-    /// (C9); coming home (C11); and paused, the app opened again (C10).
-    @MainActor static func handovers(in out: URL) throws {
+    /// (C9); coming home (C11); and paused, the app opened again (C10). What the starts' panes draw wrong, in words.
+    @MainActor static func handovers(in out: URL) throws -> [String] {
+        var failures: [String] = []
+        // A start's reply box names no model home has not listed: the chip is the agent's mark alone (its glyph ends at
+        // 93 pt), nothing beside it up to the send button.
+        let chipWords = (x: 196, y: 1120, width: 1104, height: 70)
         let starting = try started("claimed")
-        try scene(try handedOver(copy: starting, own: nil, pairing: pairing(), root: scratch()), starting.sessionUID, "starting", in: out)
+        let startingPane = try scene(
+            try handedOver(copy: starting, own: nil, pairing: pairing(), root: scratch()), starting.sessionUID, "starting", in: out)
+        if inked(startingPane, in: chipWords) { failures.append("the chip of a start names a model") }
 
         let away = #"{"at":"E2B","here":false}"#
         let moved = try handedOver(
@@ -475,8 +485,9 @@ struct SandboxStatesRender {
         held.connection.injectForTesting(.sandboxSignIn(SandboxSignInState(
             agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/oauth/authorize?x=1")!, needsCode: true)))
         UserDefaults.standard.set("q7N2xR8fLm4k93TwZp6Hc2#c41e9a", forKey: "CC_SANDBOX_CODE")
-        try scene(elsewhere, starting.sessionUID, "signing-in-elsewhere", in: out)
+        let elsewherePane = try scene(elsewhere, starting.sessionUID, "signing-in-elsewhere", in: out)
         UserDefaults.standard.removeObject(forKey: "CC_SANDBOX_CODE")
+        if inked(elsewherePane, in: chipWords) { failures.append("the chip of a start at its sign-in names a model") }
 
         let copy = try started("flipped")
         let (kept, root) = (pairing(), scratch())
@@ -499,6 +510,7 @@ struct SandboxStatesRender {
         let quietAt = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 17, minute: 2))
         paused.connection.simulateSandboxForTesting(paused: true, quietAt: quietAt)
         try scene(reopened, copy.sessionUID, "reopened", in: out)
+        return failures
     }
 
     @MainActor static func pairing() -> PairingStore {
@@ -508,6 +520,18 @@ struct SandboxStatesRender {
     }
 
     static func scratch() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("sandbox-states-\(UUID().uuidString)") }
+
+    /// Whether anything bright is drawn in the box, in pixels: words or a glyph, not the dark ground a box or a chip
+    /// stands on.
+    static func inked(_ bitmap: NSBitmapImageRep, in box: (x: Int, y: Int, width: Int, height: Int)) -> Bool {
+        for x in box.x..<min(box.x + box.width, bitmap.pixelsWide) {
+            for y in box.y..<min(box.y + box.height, bitmap.pixelsHigh) {
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                if max(color.redComponent, color.greenComponent, color.blueComponent) > 0.25 { return true }
+            }
+        }
+        return false
+    }
 
     /// Whether the two renders differ anywhere in the box, in pixels.
     static func differs(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep, in box: (x: Int, y: Int, width: Int, height: Int)) -> Bool {
