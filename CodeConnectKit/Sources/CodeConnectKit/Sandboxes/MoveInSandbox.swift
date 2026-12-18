@@ -149,7 +149,9 @@ extension Machines {
             Task {
                 defer { linking.remove(uid) }
                 guard let client = try? await Self.providerClient(record.provider), let model = holdSandbox(session: uid) else { return }
-                model.connection.startSandbox(record, client: client, wake: false) { [weak self] in self?.startUnderWay(uid) == true }
+                model.connection.startSandbox(record, client: client, wake: false, attachOnly: { [weak self] in
+                    self?.startUnderWay(uid) == true
+                })
             }
         }
     }

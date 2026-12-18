@@ -391,7 +391,9 @@ struct SandboxStatesRender {
             Capabilities(canApproveReliably: true, sendText: true, extra: ["session_uid": .bool(true)]), minor: Wire.sandboxStartMinor)
         done { await reopened.models[0].loadCachedFleetForTesting() }
         let paused = try XCTUnwrapModel(reopened.holdSandbox(session: copy.sessionUID))
-        paused.connection.simulateSandboxForTesting(paused: true)
+        // As its record says when a device paused it for being quiet.
+        let quietAt = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 17, minute: 2))
+        paused.connection.simulateSandboxForTesting(paused: true, quietAt: quietAt)
         try scene(reopened, copy.sessionUID, "reopened", in: out)
     }
 

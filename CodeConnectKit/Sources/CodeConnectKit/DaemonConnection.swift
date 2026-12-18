@@ -388,7 +388,8 @@ public final class DaemonConnection {
     public private(set) var sandboxWaking = false
     /// The provider's monthly cap is reached: the sandbox is paused and not woken until it is raised.
     public private(set) var sandboxAtCap = false
-    /// When this device paused the sandbox for being quiet (not at the cap); nil otherwise and once it is woken.
+    /// When the sandbox was paused for being quiet (not at the cap), by this device or, as its record says, another;
+    /// nil otherwise and once it is woken.
     public private(set) var sandboxQuietAt: Date?
     public private(set) var sandboxHours = 0.0
     /// Where the sandbox's sign-in stands (minor 96): the latest `sandbox_sign_in` frame, every device told alike. Held
@@ -401,13 +402,15 @@ public final class DaemonConnection {
     /// A fresh start, or Try Again on a paused session, may wake it. A redial cannot. `attachOnly` says when this device
     /// only attaches to the sandbox's daemon (`SandboxLink.attachOnly`).
     public func startSandbox(_ record: SandboxRecord, client: any SandboxClient,
-                             wake: Bool, budget: (() -> SandboxBudget)? = nil, attachOnly: @escaping () -> Bool = { false }) {
+                             wake: Bool, budget: (() -> SandboxBudget)? = nil, attachOnly: @escaping () -> Bool = { false },
+                             keepQuietAt: ((Date?) -> Void)? = nil) {
         stop()
         endpoint = nil
         dialIsForPairing = false
         usingTLS = true
         let link = SandboxLink(
-            client: client, record: record, budget: budget ?? { .current(for: record.provider) }, attachOnly: attachOnly)
+            client: client, record: record, budget: budget ?? { .current(for: record.provider) }, attachOnly: attachOnly,
+            keepQuietAt: keepQuietAt)
         sandbox = link
         superviseSandbox(link, wake: wake)
     }
@@ -454,6 +457,7 @@ public final class DaemonConnection {
                     try Task.checkCancellation()
                     guard let url else {
                         sandboxAtCap = link.atCap
+                        sandboxQuietAt = link.atCap ? nil : link.quietAt
                         sandboxPaused = true
                         phase = .idle
                         return
@@ -958,10 +962,8 @@ public final class DaemonConnection {
                 do { try SandboxBudget.record(month: time.month, vcpuMS: time.vcpu_ms, for: sandbox.record) }
                 catch { lastErrorMessage = error.localizedDescription }
                 if time.quiet || time.capped {
-                    try await sandbox.client.pause(sandbox.record.id)
-                    sandboxQuietAt = time.capped ? nil : Date()
+                    sandboxQuietAt = try await sandbox.pause(capped: time.capped)
                     sandboxAtCap = time.capped
-                    sandbox.pausing = true
                     throw CancellationError()
                 }
                 continue

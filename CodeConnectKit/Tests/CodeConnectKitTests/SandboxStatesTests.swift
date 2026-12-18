@@ -165,6 +165,36 @@ final class SandboxStatesTests: XCTestCase {
         XCTAssertFalse(connection.sandboxWaking)
     }
 
+    /// **A paused sandbox says when it was paused for being quiet, after a relaunch and on any device** (C10, "Paused
+    /// after 5 quiet minutes · time"). The device that pauses it keeps the time on the sandbox's synced record; a link
+    /// that finds it paused reads it from the record, and a wake, or a pause at the cap, clears it. Must-fail: the time
+    /// lives only in the memory of the device that paused it, and a relaunch reads none.
+    func testAPausedSandboxSaysWhenItWasPausedForBeingQuietAfterARelaunch() async throws {
+        let budget = { SandboxBudget(cap: 500, used: 0) }
+        var kept: [Date?] = []
+        let pausing = SandboxLink(client: Provider(said: Said()), record: record, budget: budget) { kept.append($0) }
+        let quietAt = try await pausing.pause(capped: false)
+        XCTAssertNotNil(quietAt)
+        XCTAssertEqual(kept, [quietAt], "kept on its record")
+
+        var synced = record
+        synced.quietAt = quietAt
+        let said = Said()
+        let relaunched = DaemonConnection()
+        relaunched.startSandbox(synced, client: Provider(said: said), wake: false, budget: budget) { kept.append($0) }
+        while !relaunched.sandboxPaused { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(relaunched.sandboxQuietAt, quietAt, "read from its record")
+        relaunched.retrySandbox()
+        while !said.lines.contains("wake") { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNil(relaunched.sandboxQuietAt)
+        XCTAssertEqual(kept, [quietAt, nil], "woken: no longer kept")
+        relaunched.stop()
+
+        let atCap = try await pausing.pause(capped: true)
+        XCTAssertNil(atCap)
+        XCTAssertEqual(kept, [quietAt, nil, nil], "paused at the cap: none")
+    }
+
     /// **The terminal says what the sandbox is doing where it said "offline", and Try Again wakes it.** Must-fail: a Try
     /// Again that only redials a link with no computer behind it does nothing for a paused sandbox.
     func testTheTerminalSaysPausedWakingOrTheCapAndTryAgainWakes() async throws {

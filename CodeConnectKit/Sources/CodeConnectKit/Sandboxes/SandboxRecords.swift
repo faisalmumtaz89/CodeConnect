@@ -28,6 +28,9 @@ public struct SandboxRecord: Codable, Equatable, Sendable {
     /// The state root of the session's home, which its sandbox's daemon keeps (minor 94); none for a record made
     /// before moves.
     public let root: String?
+    /// When a device last paused the sandbox for being quiet (C10's "Paused after 5 quiet minutes · time"), for any
+    /// device and the next launch to say; nil once it is woken or paused at the cap, and on a record made before.
+    public var quietAt: Date?
 
     public var name: String { "cc-" + sessionID }
 
@@ -52,6 +55,13 @@ public enum SandboxRecords {
     public static func load(_ sessionID: String) throws -> SandboxRecord? {
         guard case .value(let bytes) = SyncedKeychain.entry("sandbox." + sessionID) else { return nil }
         return try JSONDecoder().decode(SandboxRecord.self, from: bytes)
+    }
+
+    /// Keeps `quietAt` on the session's record while the record still names the sandbox `record` names.
+    static func keep(quietAt: Date?, of record: SandboxRecord) throws {
+        guard var current = try load(record.sessionID), current.id == record.id, current.quietAt != quietAt else { return }
+        current.quietAt = quietAt
+        try save(current)
     }
 
     public static func remove(_ sessionID: String) throws {
