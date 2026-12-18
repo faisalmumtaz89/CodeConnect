@@ -10,7 +10,7 @@ public struct SandboxStanding: Equatable, Sendable {
     public let home: String
     public let paused: Bool
     public let waking: Bool
-    /// When this device paused the sandbox for being quiet.
+    /// When the sandbox was paused for being quiet, by this device or, as its record says, another.
     public let quietAt: Date?
     /// The provider's monthly cap is reached, so the sandbox stays paused.
     public let capped: Bool
