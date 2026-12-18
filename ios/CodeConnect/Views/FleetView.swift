@@ -820,23 +820,22 @@ struct FleetView: View {
         }
     }
 
-    /// A session's own actions, the same from its long press and from VoiceOver: copy its branch's name and its
-    /// working directory, start a new session in its project, then End Session in red, which asks first; a finished
-    /// one offers Archive instead where `archivable`, else Remove where its computer will remove it.
+    /// A session's own actions, the same from its long press and from VoiceOver, in board C7's order as the Mac's menu:
+    /// copy its working directory and its branch's name, then End Session in red, which asks first (a finished one offers
+    /// Archive instead where `archivable`, else Remove where its computer will remove it), then a new session in its
+    /// project.
     @ViewBuilder
     private func actions(_ row: FleetRow, removable: Bool, remove: @escaping () -> Void) -> some View {
         if let block = machines.sandboxBlock(for: row, providers: providers) {
             sandboxActions(row, block)
             Divider()
         }
-        if let branch = row.summary.gitBranch {
-            Button(RunListWords.copyBranchName) { CCPasteboard.copy(branch) }
-        }
         Button(RunListWords.copyWorkingDirectory) {
             CCPasteboard.copy(row.summary.cwd)
         }
-        Divider()
-        Button(RunListWords.newSession(in: SessionList.projectName(row))) { newSession(like: row) }
+        if let branch = row.summary.gitBranch {
+            Button(RunListWords.copyBranchName) { CCPasteboard.copy(branch) }
+        }
         Section {
             if let target = archiveTarget(row) {
                 Button("Archive", role: .destructive) { archive(row, target: target) }
@@ -850,6 +849,9 @@ struct FleetView: View {
             } else if removable {
                 Button("Remove from CodeConnect", role: .destructive, action: remove)
             }
+        }
+        Section {
+            Button(RunListWords.newSession(in: SessionList.projectName(row))) { newSession(like: row) }
         }
     }
 

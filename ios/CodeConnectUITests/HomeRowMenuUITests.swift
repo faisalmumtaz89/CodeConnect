@@ -1,7 +1,8 @@
 import XCTest
 
-/// A long press on a session lifts its row and offers its own actions: copy its working directory, a new session in
-/// its project, and End Session in red, which asks first and does nothing until it is answered.
+/// A long press on a session lifts its row and offers its own actions in board C7's order, as the Mac's menu: copy its
+/// working directory and its branch's name, End Session in red, which asks first and does nothing until it is
+/// answered, then a new session in its project.
 final class HomeRowMenuUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -34,11 +35,20 @@ final class HomeRowMenuUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 25), "the home")
 
         row.press(forDuration: 1.0)
-        XCTAssertTrue(app.buttons["Copy Working Directory"].waitForExistence(timeout: 5), "the session's menu")
+        let directory = app.buttons["Copy Working Directory"]
+        XCTAssertTrue(directory.waitForExistence(timeout: 5), "the session's menu")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "home-row-menu"
+        shot.lifetime = .keepAlways
+        add(shot)
+        let branch = app.buttons["Copy Branch Name"]
+        XCTAssertTrue(branch.exists, "its branch's name")
         let newSession = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New Session in ")).firstMatch
         XCTAssertTrue(newSession.exists, "a new session in its project")
         let end = app.buttons["End Session"]
         XCTAssertTrue(end.exists, "End Session, for a session that can end")
+        XCTAssertLessThan(directory.frame.minY, branch.frame.minY, "Copy Working Directory, then Copy Branch Name (C7)")
+        XCTAssertLessThan(end.frame.minY, newSession.frame.minY, "End Session, then New Session in its project (C7)")
 
         end.tap()
         let cancel = app.buttons["endRun.cancel"]
