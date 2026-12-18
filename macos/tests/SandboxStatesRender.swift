@@ -121,7 +121,15 @@ struct SandboxStatesRender {
             try session("load-test", "Load-test the router", place: "E2B", branch: "router-load-test"),
             try session("fuzz", "Fuzz the request parser", place: nil),
         ]))
+        // Each with the turn it had: home's own, and the one in E2B as its sandbox wrote it before its link went down.
+        for id in ["retry", "fuzz"] {
+            for event in try conversation(id).prefix(3) { home.connection.injectForTesting(event) }
+        }
         let held = try XCTUnwrapModel(machines.holdSandbox(session: "load-test"))
+        held.connection.simulateConnectedForTesting()
+        held.connection.injectForTesting(.sessions([try inSandbox("load-test", place: #"{"at":"E2B","here":true}"#)]))
+        for event in try conversation("load-test") { held.connection.injectForTesting(event) }
+        held.connection.simulateDisconnectForTesting()
         held.connection.simulateSandboxForTesting(paused: paused, waking: waking, atCap: atCap, quietAt: quietAt, signIn: signIn)
         return machines
     }
@@ -145,8 +153,10 @@ struct SandboxStatesRender {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         AppearanceStore.shared.configure(defaults: nil, systemIsDark: true)
         UserDefaults.standard.set(true, forKey: "CC_FIXTURE_SANDBOXES")
+        // As the app's own renders do: a running title's band held mid-sweep, as the board draws it.
+        UserDefaults.standard.set("sandbox-states", forKey: "CC_RENDER_WINDOW")
         var failures: [String] = []
-        let listSize = CGSize(width: 260, height: 300)
+        let listSize = CGSize(width: 260, height: 360)
         let signIn = SandboxSignInState(agent: "claude", step: .expired, message: "The sign-in was refused (401).")
         let quiet = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 17, minute: 2))!
 
@@ -425,10 +435,13 @@ struct SandboxStatesRender {
             pairing: pairing(), root: scratch())
         try scene(moved, "load-test", "moved", in: out)
 
+        // Its conversation written in E2B, then the move home under way.
         let comingHome = #"{"at":"E2B","here":false,"moving":"home","move_id":"m-home","epoch":1}"#
         let moving = try handedOver(
-            copy: try inSandbox("load-test", place: comingHome), own: try inSandbox("load-test", place: comingHome),
+            copy: try inSandbox("load-test", place: away), own: try inSandbox("load-test", place: #"{"at":"E2B","here":true}"#),
             pairing: pairing(), root: scratch())
+        moving.models[0].connection.injectForTesting(.sessions([try inSandbox("load-test", place: comingHome)]))
+        try XCTUnwrapModel(moving.sandboxes.first).connection.injectForTesting(.sessions([try inSandbox("load-test", place: comingHome)]))
         try scene(moving, "load-test", "moving-home", in: out)
 
         // Handed home by its sandbox before home's list says home writes it: still the sandbox's, with its conversation.
