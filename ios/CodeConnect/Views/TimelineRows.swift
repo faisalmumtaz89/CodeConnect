@@ -147,6 +147,9 @@ enum TimelineSpine {
     /// A row's glyph beside `reading` words, centred on their first line by
     /// `.ccMark(beside: CC.type.reading)`.
     static let mark: CGFloat = 12
+    /// A call's row stands this far in from the list's edge, as the Mac sets its calls in from its notices: the call's
+    /// mark just past a notice's and its words 7 past theirs.
+    static let callInset: CGFloat = 14
 }
 
 extension View {
