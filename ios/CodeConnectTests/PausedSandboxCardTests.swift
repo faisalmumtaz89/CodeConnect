@@ -9,7 +9,8 @@ import XCTest
 /// it: an hour after the card began waiting ccd's quiet rule let the sandbox pause, and its link closed with nothing
 /// known of its daemon. The session's screen and the card's decision screen say the sandbox is paused, never that this
 /// iPhone is not paired, and the call the card holds has no line of its own: the card stands for it, and nothing says
-/// that it runs or that it ran.
+/// that it runs or that it ran. The decision screen names the sandbox, whose own daemon hashed the card, as what sent
+/// it.
 @MainActor
 final class PausedSandboxCardTests: XCTestCase {
     private let uid = "01K8N0AAAAAAAAAAAAAAAAAAAA"
@@ -47,6 +48,7 @@ final class PausedSandboxCardTests: XCTestCase {
         let decision = try await drawn(
             "paused-sandbox-card-decision", ScrollView { DecisionCardView(approval: card) }, model: sandbox, machines: machines)
         XCTAssertTrue(decision.contains("e2bpaused"), "the decision screen says the sandbox is paused: \(decision)")
+        XCTAssertTrue(decision.contains("matcheswhate2bsent"), "the sandbox sent the card: \(decision)")
         XCTAssertFalse(session.contains("notpaired"), "the session's screen: \(session)")
         XCTAssertFalse(session.contains("running"), "the call the card holds runs nothing: \(session)")
         XCTAssertFalse(session.contains("ranwrk"), "nor did it run: \(session)")
