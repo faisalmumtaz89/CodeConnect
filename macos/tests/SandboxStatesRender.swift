@@ -269,7 +269,7 @@ struct SandboxStatesRender {
         if differs(pausedPane, pausedPaneLinked, in: (x: 0, y: 0, width: 1520, height: 140)) {
             failures.append("a paused header reads offline")
         }
-        try handovers(in: out)
+        failures += try handovers(in: out)
         if !failures.isEmpty {
             for failure in failures { print(failure) }
             exit(EXIT_FAILURE)
@@ -378,8 +378,9 @@ struct SandboxStatesRender {
     }
 
     /// Starting in E2B (C5), and on another device at its agent's sign-in; moved there and waiting for its next message
-    /// (C9); coming home (C11); and paused, the app opened again (C10).
-    @MainActor static func handovers(in out: URL) throws {
+    /// (C9); coming home (C11); and paused, the app opened again (C10). What they draw wrong, in words.
+    @MainActor static func handovers(in out: URL) throws -> [String] {
+        var failures: [String] = []
         let starting = try started("claimed")
         try scene(try handedOver(copy: starting, own: nil, pairing: pairing(), root: scratch()), starting.sessionUID, "starting", in: out)
 
@@ -402,6 +403,21 @@ struct SandboxStatesRender {
         handed.models[0].connection.injectForTesting(.sessions([try inSandbox("load-test", place: comingHome)]))
         try XCTUnwrapModel(handed.sandboxes.first).connection.injectForTesting(
             .sessions([try inSandbox("load-test", place: #"{"at":"home","here":false}"#)]))
+        // Its row and header name home by home's mark, as when home writes it: its computer's, not the sandbox's daemon's.
+        // Drawn as soon as both are made, before a link with nothing to say has gone quiet long enough to say so.
+        let home = try handedOver(
+            copy: try inSandbox("load-test", place: #"{"at":"home","here":true}"#), own: nil, pairing: pairing(), root: scratch())
+        let lists = [handed, home].map { snapshot(StatesList(machines: $0, opened: "load-test"), size: CGSize(width: 260, height: 300), wait: 1) }
+        let panes = try [handed, home].map {
+            snapshot(
+                StatesPane(machines: $0, row: try XCTUnwrapRow($0.fleet.first { $0.id == "load-test" })),
+                size: CGSize(width: 760, height: 620), wait: 1)
+        }
+        if differs(lists[0], lists[1], in: (x: 30, y: 304, width: 370, height: 32))
+            || differs(panes[0], panes[1], in: (x: 0, y: 50, width: 1000, height: 40))
+        {
+            failures.append("a session handed home draws another mark for its computer than home's own row does")
+        }
         try scene(handed, "load-test", "handed-home", in: out)
 
         // The app opened again while the session moves home: as its sandbox last listed it, sending it, with the
@@ -462,6 +478,7 @@ struct SandboxStatesRender {
         let quietAt = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 17, minute: 2))
         paused.connection.simulateSandboxForTesting(paused: true, quietAt: quietAt)
         try scene(reopened, copy.sessionUID, "reopened", in: out)
+        return failures
     }
 
     @MainActor static func pairing() -> PairingStore {

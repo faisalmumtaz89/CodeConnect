@@ -258,7 +258,8 @@ private struct Band: View {
         let project = SessionList.projectName(row)
         return PlaceLine(
             project: project, branch: branch, computer: computer,
-            os: row.summary.sandboxProvider == nil ? model.machineOS : "sandbox", word: word, live: live,
+            os: row.summary.sandboxProvider == nil ? (machines.model(for: row.machineID) ?? model).machineOS : "sandbox",
+            word: word, live: live,
             branchID: "session.branch"
         )
         .help(
