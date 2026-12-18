@@ -1288,7 +1288,8 @@ private struct ComputerChoice: View {
         let load = load
         Group {
             if let second {
-                MenuRow(chosen: chosen) { name } second: { Text(second) } trailing: { trailing(load) }
+                // The second line under the name, past the mark.
+                MenuRow(chosen: chosen) { name } second: { Text(second).padding(.leading, Theme.size(19)) } trailing: { trailing(load) }
             } else {
                 MenuRow(chosen: chosen) { name } trailing: { trailing(load) }
             }

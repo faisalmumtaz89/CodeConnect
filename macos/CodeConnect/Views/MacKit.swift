@@ -701,8 +701,9 @@ extension View {
     }
 }
 
-/// The one menu's row: what it says on one line, and under it, where the row has one, a second line in 11.5 pt, muted;
-/// 28 pt tall, 40 with the second line, 10 pt in at its sides, 2 pt below the row above. In a menu that chooses
+/// The one menu's row: what it says on one line, and under it, where the row has one, a second line in 11.5 pt, muted
+/// (a row that leads with a mark sets it past the mark, under the name); 28 pt tall, 40 with the second line, 10 pt in at
+/// its sides, 2 pt below the row above. In a menu that chooses
 /// (`chosen` given) a check slot leads every row, checked on the chosen one; what is chosen is never filled. Where the
 /// row has one, a trailing view stands at its trailing edge, centred on its lines. The row the pointer or keys light
 /// (`panelRow`) is filled, at corners of 5.
@@ -955,7 +956,8 @@ struct PanelItem: View {
                 mark
                 name
             } second: {
-                Text(detail)
+                // Under the name, past the mark.
+                Text(detail).padding(.leading, Theme.size(22))
             } trailing: {
                 page
             }
@@ -1003,7 +1005,8 @@ struct PanelInfo: View {
             PanelGlyph(symbol, size: 9.5).foregroundStyle(Theme.text3).frame(width: Theme.size(14)).accessibilityHidden(true)
             Text(title).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
         } second: {
-            Text(detail ?? "")
+            // Under the title, past the mark.
+            Text(detail ?? "").padding(.leading, Theme.size(22))
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(id)
