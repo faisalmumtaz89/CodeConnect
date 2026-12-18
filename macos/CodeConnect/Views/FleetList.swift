@@ -686,9 +686,10 @@ struct FleetList: View {
         .padding(.bottom, Theme.size(2))
     }
 
-    /// A session's menu (boards 14 and 46): Copy Working Directory, Copy Branch Name while it is on a branch, End
-    /// Session while it is live or Remove once it has ended, Pin to Top or Unpin unless it is archived; then for its project New Session in
-    /// <project>, Archive N Ended Sessions while it has any, and Hide <project>.
+    /// A session's menu (boards 14, 46 and C7): Copy Working Directory, Copy Branch Name while it is on a branch, Pin to
+    /// Top or Unpin unless it is archived; End Session while it is live or Remove once it has ended, apart and last, as
+    /// every menu's red item stands; then for its project New Session in <project>, Archive N Ended Sessions while it has
+    /// any, and Hide <project>.
     private func rowMenu(
         _ row: FleetRow, context: MenuContext, endable: Bool, removable: Bool, perform: @escaping () -> Void
     ) -> [RowMenu.Item] {
@@ -707,16 +708,16 @@ struct FleetList: View {
                 RowMenu.Item(id: "\(id).copyBranchName", title: "Copy Branch Name", symbol: PanelSymbol.copy,
                              destructive: false) { copyToPasteboard(branch) }
             },
-            action.map { action in
-                let blocked = action == .endRun ? machines.endBlocked(row) : nil
-                return RowMenu.Item(id: "\(id).\(action.id)", title: action.title, symbol: action.symbol, destructive: true,
-                                    enabled: blocked == nil, detail: blocked, perform: perform)
-            },
             row.summary.archived ? nil : RowMenu.Item(
                 id: "\(id).pin", title: RunListWords.pin(pinned), symbol: pinned ? "pin.slash" : "pin", destructive: false
             ) {
                 layout.pinned.removeAll { $0 == row.id }
                 if !pinned { layout.pinned.insert(row.id, at: 0) }
+            },
+            action.map { action in
+                let blocked = action == .endRun ? machines.endBlocked(row) : nil
+                return RowMenu.Item(id: "\(id).\(action.id)", title: action.title, symbol: action.symbol, destructive: true,
+                                    enabled: blocked == nil, detail: blocked, perform: perform)
             },
             RowMenu.Item(id: "\(id).newSessionIn", title: RunListWords.newSession(in: name), symbol: "plus",
                          destructive: false, apart: true) { newSessionIn(row.machineID, SessionList.home(row)) },
