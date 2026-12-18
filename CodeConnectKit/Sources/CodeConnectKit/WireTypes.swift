@@ -1073,18 +1073,25 @@ public struct SessionPlace: Codable, Sendable, Hashable {
     /// The flips home's record of the session has made (minor 100): what a device names when it asks home for the
     /// session's GitHub. Nil from a daemon before it.
     public let epoch: UInt64?
+    /// The sandbox a move out goes to, named as `at` names one, from its claim until the move is over. Nil from an older
+    /// daemon.
+    public let goingTo: String?
 
     enum CodingKeys: String, CodingKey {
         case at, here, moving, epoch
         case moveID = "move_id"
+        case goingTo = "going_to"
     }
 
-    public init(at: String, here: Bool, moving: MoveDirection? = nil, moveID: String? = nil, epoch: UInt64? = nil) {
+    public init(
+        at: String, here: Bool, moving: MoveDirection? = nil, moveID: String? = nil, epoch: UInt64? = nil, goingTo: String? = nil
+    ) {
         self.at = at
         self.here = here
         self.moving = moving
         self.moveID = moveID
         self.epoch = epoch
+        self.goingTo = goingTo
     }
 
     public init(from decoder: Decoder) throws {
@@ -1094,6 +1101,7 @@ public struct SessionPlace: Codable, Sendable, Hashable {
         moving = try c.decodeIfPresent(String.self, forKey: .moving).flatMap(MoveDirection.init(rawValue:))
         moveID = try c.decodeIfPresent(String.self, forKey: .moveID)
         epoch = try c.decodeIfPresent(UInt64.self, forKey: .epoch)
+        goingTo = try c.decodeIfPresent(String.self, forKey: .goingTo)
     }
 }
 

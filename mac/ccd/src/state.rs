@@ -4431,6 +4431,7 @@ impl Daemon {
                         moving: place.direction,
                         move_id: place.move_id.clone(),
                         epoch: Some(place.epoch),
+                        going_to: place.going_to.clone(),
                     });
             // A session that has moved lists the mode its next run starts in ([`crate::moves::mode_from`]), as of the
             // event that decided it.
@@ -24178,6 +24179,58 @@ mod tests {
         let failed = listed_with_fixed_values(&again, &failed_uid, &cwd).await;
         let _ = std::fs::remove_dir_all(&parent);
         json!({"claimed": claimed, "flipped": flipped, "failed": failed})
+    }
+
+    /// **A session moving out is listed going to its sandbox from the claim on** (C9), while the device moving it makes
+    /// the sandbox and signs its agent in: home still writes it and refuses a message to it, and names where it goes, so
+    /// every device says its route and holds a reply, as for a move home. Must-fail: the listing names no sandbox until
+    /// home's record does.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_moving_out_is_listed_going_to_its_sandbox_from_the_claim_on() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = test_daemon();
+        let folder = std::env::temp_dir().join(format!(
+            "ccd-moving-out-{}-{}",
+            std::process::id(),
+            thread_tag()
+        ));
+        std::fs::create_dir_all(&folder).unwrap();
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMS1A1";
+        hosted_run(&daemon, uid, folder.to_str().unwrap());
+        let claimed = crate::moves::claim(
+            &daemon,
+            "m-out",
+            protocol::ws::MoveDirection::Out,
+            Some(uid),
+            None,
+            "E2B",
+        )
+        .await;
+        assert!(
+            matches!(
+                claimed,
+                protocol::ws::ServerMessage::MoveState {
+                    stage: protocol::ws::MoveStage::Claimed,
+                    ..
+                }
+            ),
+            "{claimed:?}"
+        );
+        let listed = daemon.sessions().await.unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
+        let place = listed
+            .iter()
+            .find(|session| session.session_uid == uid)
+            .and_then(|session| session.place.as_ref());
+        assert_eq!(
+            serde_json::to_value(place).unwrap(),
+            json!({"at": "home", "here": true, "moving": "out", "move_id": "m-out", "epoch": 0, "going_to": "E2B"})
+        );
+        assert_eq!(
+            crate::moves::refusal(&daemon, uid).as_deref(),
+            Some("This session is moving.")
+        );
     }
 
     /// **A start in a sandbox whose move is over reads ended, not starting.** Home keeps the row its start recorded once

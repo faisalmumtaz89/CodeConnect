@@ -156,10 +156,10 @@ extension Machines {
         if let flow = flows[row.id], flow.outcome == .running {
             return flow.kind == .start || flow.kind == .signInAgain ? nil : SandboxMoveWords.route(flow)
         }
-        guard let place = row.summary.place, let moving = place.moving, place.at != "home", row.summary.lifecycle != .starting,
-            let home = row.machineName
+        guard let place = row.summary.place, let moving = place.moving, let sandbox = place.goingTo ?? row.summary.sandboxProvider,
+            row.summary.lifecycle != .starting, let home = row.machineName
         else { return nil }
-        return moving == .home ? SandboxMoveWords.route(from: place.at, to: home) : SandboxMoveWords.route(from: home, to: place.at)
+        return moving == .home ? SandboxMoveWords.route(from: sandbox, to: home) : SandboxMoveWords.route(from: home, to: sandbox)
     }
 
     /// What `row` shows of where it is and what it waits on, while it is a session in a sandbox this app holds a link to:
@@ -188,14 +188,14 @@ extension Machines {
 
     /// A session a start or a move holds waits, on any device, for it to be where it is going, as the device moving it
     /// says: the daemon a reply would go to lists it moving, or as a copy another place writes now, and takes no change
-    /// to it. Where it is going is home for a move home and a copy home writes, else the sandbox its listing names; a
-    /// move out its listing names no sandbox for yet says nothing.
+    /// to it. Where it is going is home for a move home and a copy home writes, else the sandbox its listing says it goes
+    /// to or is in; a move out an older daemon names no sandbox for yet says nothing.
     private func moveWait(_ key: String) -> String? {
         guard let summary = model(forSession: key)?.summary(for: key), let place = summary.place,
             place.moving != nil || !place.here
         else { return nil }
         let home = place.moving == .home || place.moving == nil && place.at == "home"
-        let going = home ? models.first(where: { $0.lists(key) })?.machineName : summary.sandboxProvider
+        let going = home ? models.first(where: { $0.lists(key) })?.machineName : place.goingTo ?? summary.sandboxProvider
         return going.map(SandboxMoveWords.replyWait(movingTo:))
     }
 
