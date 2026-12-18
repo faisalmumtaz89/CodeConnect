@@ -2632,11 +2632,12 @@ public final class AppModel {
     }
 
     /// The run's permission mode as drawn: what its held events last said, or
-    /// the Mac's own account where that rests on a newer event — the event that
-    /// set the mode can be older than the window.
+    /// the Mac's own account where that rests on an event as new or newer — the
+    /// event that set the mode can be older than the window, and a mode a move
+    /// decides is named as of the move. The mode chip reads the same account.
     public func permissionMode(for key: String) -> String? {
         let shown = shown(for: key)
-        if let fact = shownSummary(for: key)?.permissionMode, fact.seq > shown?.permissionModeSeq ?? 0 {
+        if let fact = shownSummary(for: key)?.permissionMode, fact.seq >= shown?.permissionModeSeq ?? 0 {
             return fact.value
         }
         return shown?.permissionMode
