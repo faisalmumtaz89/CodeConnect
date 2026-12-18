@@ -477,9 +477,10 @@ final class DecisionSurfaceTextTests: XCTestCase {
         }
     }
 
-    /// The Claude card with its full input open, and the chat with the held
-    /// call's own tool row open above its approval.
-    func testTheClaudeCardAndTheHeldCallsToolRowSpeakNoControl() async throws {
+    /// The Claude card with its full input open, and the chat with the call's
+    /// own tool row open once the card is answered: while it waits, the card
+    /// stands for the call, which has no row.
+    func testTheClaudeCardAndTheCallsToolRowSpeakNoControl() async throws {
         let model = newModel()
         let wire = try resource("minor-22-wire")
         var request = try XCTUnwrap(wire["held_request"]?.objectValue)
@@ -515,6 +516,7 @@ final class DecisionSurfaceTextTests: XCTestCase {
                 opening: ["Full tool input"]
             ).spoken,
             "the Claude card", expected: ["\"command\": \"git push origin \u{FFFD}niam", "app\u{FFFD}"])
+        try inject(model, try XCTUnwrap(wire["answered_allow"]))
         // The tool row speaks one combined label, so its opened input is
         // read off the pixels: drawn as it arrives, the override made it
         // `"command": "git push origin --force main"`.
@@ -524,7 +526,7 @@ final class DecisionSurfaceTextTests: XCTestCase {
                 SessionDetailView(route: SessionRoute(key: uid))
             }, height: 1400, opening: ["Running, git push origin"])
         assertScreenIsSafe(chat.spoken, "the chat", expected: ["Running, git push origin \u{FFFD}niam"])
-        XCTAssertTrue(chat.drawn.contains("rawinput"), "the held call's row is open, its Raw input after its command: \(chat.drawn)")
+        XCTAssertTrue(chat.drawn.contains("rawinput"), "the call's row is open, its Raw input after its command: \(chat.drawn)")
         XCTAssertTrue(chat.drawn.contains("niamecrof"), chat.drawn)
         XCTAssertFalse(chat.drawn.contains("forcemain"), chat.drawn)
     }

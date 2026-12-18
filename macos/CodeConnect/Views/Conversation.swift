@@ -6,8 +6,8 @@ import SwiftUI
 /// as its line with its output under it, a decision where it was made, and the run's
 /// notices, less a "Turn complete" that something on screen already ends (`TimelineBuilder.drawn`, as the iPhone draws
 /// them), and less a `sessions_start` call, which its ask stands in for; a request still waiting on you keeps its place
-/// as one line and is read and answered at the pane's foot, and stands there alone while its sandbox is paused
-/// (`whilePaused`). A table the
+/// as one line, standing for the call it holds, and is read and answered at the pane's foot, and stands there alone
+/// while its sandbox is paused (`whilePaused`). A table the
 /// app drives (`ConversationTable`): the app measures every row, keeps the reader's place through every change in the
 /// same step, and builds only the rows near the screen. It opens at the newest row and follows new rows until the
 /// reader scrolls up away from the end or opens a row to read it (`MacColumnLayout.following`); a reader who went up
@@ -86,11 +86,10 @@ struct Conversation: View {
     }
 
     /// While its sandbox is paused or waking nothing on it can be answered: a request waiting on you stands at the pane's
-    /// foot alone, in its card, which says so ("E2B · Paused"), and the conversation draws neither the call it holds
-    /// (`TimelineBuilder.withoutHeldCalls`) nor the line pointing down at it.
+    /// foot alone, in its card, which says so ("E2B · Paused"), and the conversation draws no line pointing down at it.
     private func whilePaused(_ items: [TimelineItem]) -> [TimelineItem] {
         guard model.sandboxPaused else { return items }
-        return TimelineBuilder.withoutHeldCalls(items, paused: true).filter { item in
+        return items.filter { item in
             guard case .approval(let approval) = item.content else { return true }
             return !approval.isPending
         }

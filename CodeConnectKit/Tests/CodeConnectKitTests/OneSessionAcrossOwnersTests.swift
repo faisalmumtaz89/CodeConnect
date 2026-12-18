@@ -856,25 +856,23 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(onTheCard(), "E2B · Waking")
     }
 
-    /// **A call waiting on its card on a paused sandbox has no line** (C10): while the sandbox is paused or waking it runs
-    /// nothing, and the card that holds the call stands for it, so no line says that the call runs or that it ran. While
-    /// the sandbox runs, the call is drawn as such a call is on a computer. Must-fail: the call's line on a paused sandbox.
-    func testACallWaitingOnItsCardOnAPausedSandboxHasNoLine() async throws {
+    /// **A call waiting on its card has no line, paused or not** (C4, C10): the card that holds the call stands for it, so
+    /// no line says that the call runs or that it ran, while the sandbox runs as while it is paused or waking. A call at
+    /// work with no card is drawn, paused too: a sandbox can pause mid-call (its provider's own timeout, the cap).
+    /// Must-fail: the call's line beside its card.
+    func testACallWaitingOnItsCardHasNoLinePausedOrNot() async throws {
         let (machines, _) = machines()
         let home = machines.models[0]
         live(home, minor: Wire.sandboxStartMinor)
         home.connection.injectForTesting(listing(out, lastSeq: 0))
         let sandbox = try sandbox(of: machines)
-        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 2))
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
         sandbox.connection.injectForTesting(event(
             1, "tool_call", #"{"tool_use_id":"toolu_1","tool_name":"Bash","tool_input":{"command":"make"}}"#))
-        sandbox.connection.injectForTesting(event(
-            2, "approval_request",
-            #"{"card":{"request_id":"toolu_1","payload_hash":"h","tool_name":"Bash","tool_input":{"command":"make"},"display_text":"Bash"}}"#))
         let state = try XCTUnwrap(sandbox.statesForTesting[uid])
         await state.settleForTesting()
         func drawn() -> [String] {
-            TimelineBuilder.withoutHeldCalls(state.timeline, paused: sandbox.sandboxPaused).map { item in
+            TimelineBuilder.drawn(state.timeline).map { item in
                 switch item.content {
                 case .tool: "call"
                 case .approval: "card"
@@ -882,14 +880,24 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
                 }
             }
         }
+        let states: [(paused: Bool, waking: Bool, named: String)] = [
+            (false, false, "the sandbox runs"), (true, false, "paused"), (false, true, "waking"),
+        ]
 
-        XCTAssertEqual(drawn(), ["call", "card"], "the sandbox runs")
-        for waking in [false, true] {
-            sandbox.connection.simulateSandboxForTesting(paused: !waking, waking: waking)
-            XCTAssertEqual(drawn(), ["card"], waking ? "waking" : "paused")
+        for (paused, waking, named) in states {
+            sandbox.connection.simulateSandboxForTesting(paused: paused, waking: waking)
+            XCTAssertEqual(sandbox.sandboxPaused, paused || waking, named)
+            XCTAssertEqual(drawn(), ["call"], "no card, \(named)")
         }
-        sandbox.connection.simulateSandboxForTesting()
-        XCTAssertEqual(drawn(), ["call", "card"], "woken")
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 2))
+        sandbox.connection.injectForTesting(event(
+            2, "approval_request",
+            #"{"card":{"request_id":"toolu_1","payload_hash":"h","tool_name":"Bash","tool_input":{"command":"make"},"display_text":"Bash"}}"#))
+        await state.settleForTesting()
+        for (paused, waking, named) in states {
+            sandbox.connection.simulateSandboxForTesting(paused: paused, waking: waking)
+            XCTAssertEqual(drawn(), ["card"], "its card, \(named)")
+        }
     }
 
     /// **A copy says nothing of a mode that asks nothing** (Gemini 4): a session its sandbox has handed home, or is
