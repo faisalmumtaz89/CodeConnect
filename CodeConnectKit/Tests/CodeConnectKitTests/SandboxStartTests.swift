@@ -320,6 +320,39 @@ final class SandboxStartTests: XCTestCase {
         XCTAssertEqual(flow.outcome, .cancelled)
     }
 
+    /// **Another computer's list never gives this device's start up** (C5). With two computers paired, the other one's
+    /// list can come after home's claim and before home lists the session: the start waits at its sign-in as before, and
+    /// so it does while home's own list does not name the session yet. Only home's list, once it has named the session
+    /// and names it no longer, gives the start up. Must-fail: any list without the session cancels the start and
+    /// deletes its sandbox.
+    func testAnotherComputersListNeverGivesThisDevicesStartUp() async throws {
+        let claimed = try wire("claimed")
+        let waiting = SandboxSignInState(agent: "claude", step: .waiting, needsCode: true)
+        let answers = [
+            "claim_move": MoveState(
+                moveID: "m", stage: .claimed, sessionUID: claimed.sessionUID, root: "/Users/me/.codeconnect", cwd: "/w/local-ai"),
+            "cancel_move": MoveState(moveID: "m", stage: .cancelled),
+        ]
+        let said = Said()
+        let (flow, _, _) = flow(said, script: [waiting], answers: answers)
+        // Home's list from before the claim: another of its sessions.
+        let earlier = try JSONDecoder().decode(SessionSummary.self, from: Data(#"""
+            {"session_uid":"01K1B3XQ8ZC0DE5FGH7JKMS1A9","session_id":"01K1B3XQ8ZC0DE5FGH7JKMS1A9","cwd":"/w/other",
+             "project_label":"other","lifecycle":"live","link":"attached","last_seq":3,"created_at":"2026-12-14T10:00:00Z",
+             "updated_at":"2026-12-14T10:00:00Z","blocked_on":[],"agent":"claude"}
+            """#.utf8))
+        let starting = device(listing: earlier)
+        starting.starts = [flow]
+        flow.begin()
+        await settle(flow, until: { $0.signIn != nil })
+        starting.reconcileSandboxes()
+        try XCTUnwrap(starting.models.first).connection.injectForTesting(.sessions([earlier]))
+        starting.reconcileSandboxes()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(flow.outcome, .running, "home has not named the session yet")
+        XCTAssertFalse(said.said.contains("home cancel_move"))
+    }
+
     /// A sandbox whose daemon has not answered yet, `paused` or running, that says what a link asks of it.
     struct Unanswered: SandboxClient {
         let said: Said

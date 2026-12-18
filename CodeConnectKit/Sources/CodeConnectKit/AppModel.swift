@@ -210,6 +210,8 @@ public final class AppModel {
     @ObservationIgnored var onPeers: ((PeerDirectory) -> Void)?
     /// Called after each list of sessions this machine's daemon sends is kept.
     @ObservationIgnored var onSessions: (() -> Void)?
+    /// The sessions this daemon's list named before its latest one, and names no longer.
+    @ObservationIgnored private(set) var leftTheList: Set<String> = []
     /// Called with the sandboxes this device is to make for a `sessions_start` card it answered (minor 100).
     @ObservationIgnored var onStartedChildren: ((String, [StartedChild]) -> Void)?
     /// Called when a started session this sandbox serves finishes its turn: it is to come home.
@@ -2836,6 +2838,7 @@ public final class AppModel {
             // re-rendered every visible one to redraw exactly what was already
             // on screen. `SessionSummary` is `Hashable` on every wire field, so
             // this comparison is the whole fact.
+            leftTheList = Set(summaries.map(\.sessionKey)).subtracting(list.map(\.sessionKey))
             if summaries != list { summaries = list }
             listGeneration = connection.generation
             sessionsListed = sessionsAnswered

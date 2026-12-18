@@ -142,10 +142,11 @@ extension Machines {
     /// go of the sandbox of a session that came home.
     @MainActor
     func reconcileSandboxes() {
-        // A start of this device's whose session its home no longer lists was given up on another device, which home
-        // took: its sign-in waits on no one.
+        // A start of this device's whose session its home listed and lists no longer was given up on another device,
+        // which home took: its sign-in waits on no one. Only home ever lists the session; another computer's list, or
+        // home's before it names the session, says nothing of the start.
         for flow in starts where flow.outcome == .running {
-            if let uid = flow.session, !models.contains(where: { $0.lists(uid) }) { flow.cancel() }
+            if let uid = flow.session, models.contains(where: { $0.leftTheList.contains(uid) }) { flow.cancel() }
         }
         for uid in sandboxesToDrop() { dropSandbox(session: uid) }
         for record in sandboxesToLink() {
