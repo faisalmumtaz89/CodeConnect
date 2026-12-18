@@ -1447,13 +1447,22 @@ struct SessionDetailView: View {
                 // deciding for itself is a thing the operator chose, and a
                 // product that shouts about a deliberate setting teaches
                 // people to ignore the places it shouts.
+                //
+                // As the timeline's notices stand, and the Mac's: the info mark in the gutter, the words on the content
+                // column.
                 if let notice {
-                    Text(notice)
-                        .ccType(CC.type.footnote)
-                        .foregroundStyle(CC.text.tertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, CC.space.xxs)
-                        .accessibilityIdentifier("session-permission-notice")
+                    HStack(alignment: .firstTextBaseline, spacing: TimelineSpine.gap) {
+                        CCIcon("info", size: TimelineSpine.mark, weight: .medium, maxSize: CCColumn.markMaxSize)
+                            .foregroundStyle(CC.text.tertiary)
+                            .ccGutterMark()
+                            .ccMark(beside: CC.type.footnote)
+                        Text(notice)
+                            .ccType(CC.type.footnote)
+                            .foregroundStyle(CC.text.tertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("session-permission-notice")
+                    }
+                    .padding(.top, CC.space.xxs)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

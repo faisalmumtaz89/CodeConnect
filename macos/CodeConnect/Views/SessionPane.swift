@@ -31,22 +31,23 @@ struct SessionPane: View {
     @Environment(Setup.self) private var setup
     @Environment(\.agentsShown) private var agentsShown
     @Environment(Machines.self) private var machines
-    @Environment(\.headerClearance) private var headerClearance
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Band(row: row, model: model, changesOpen: $changesOpen)
-            // A run that decides for itself says so under its header, as the iPhone's does (`SessionState.silentNotice`).
+            // A run that decides for itself says so under its header, as the iPhone's does (`SessionState.silentNotice`):
+            // as the conversation's notices read, its mark and its words on their columns.
             if let notice = SessionState.silentNotice(permissionMode: model.permissionMode(for: row.id)) {
-                Text(notice)
-                    .font(Theme.ui(11.5))
-                    .foregroundStyle(Theme.text3)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, max(Theme.size(20), headerClearance.leading))
-                    .padding(.trailing, max(Theme.size(14), headerClearance.trailing))
-                    .padding(.vertical, Theme.size(6))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("session.permission.notice")
+                HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
+                    Image(systemName: "info.circle").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
+                        .frame(width: Theme.size(14)).accessibilityHidden(true)
+                    Text(notice).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
+                        .accessibilityIdentifier("session.permission.notice")
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, Theme.size(28))
+                .padding(.vertical, Theme.size(6))
+                .onConversationColumn()
             }
             // The conversation stays mounted under its changes, so neither loses its place when the pane crosses the
             // width that holds them side by side: there the panel stands beside it, narrower it covers it. Covered, its
