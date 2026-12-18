@@ -40,19 +40,27 @@ final class PausedSandboxCardTests: XCTestCase {
         XCTAssertFalse(decision.words.contains("notpaired"), "the decision screen: \(decision.words)")
     }
 
-    /// A question waiting on a paused sandbox: its row says where the sandbox stands with its mark, as a card's row does.
+    /// A question waiting on a paused sandbox: its row and its card say where the sandbox stands, once, with its mark,
+    /// as a card's row and decision screen do, never "Not connected".
     func testAQuestionOnAPausedSandboxSaysWhereTheSandboxStandsWithItsMark() async throws {
         let question = #"{"questions":[{"header":"Port","multiSelect":false,"options":["#
             + #"{"description":"The router","label":"8080"},{"description":"The proxy","label":"9090"}],"#
             + #""question":"Which port should the load test hit?"}]}"#
-        let (machines, sandbox, _) = try await paused(asking: "AskUserQuestion", question)
+        let (machines, sandbox, card) = try await paused(asking: "AskUserQuestion", question)
 
         let session = try await drawn(
             "paused-sandbox-question-session", NavigationStack { SessionDetailView(route: SessionRoute(key: uid)) },
             model: sandbox, machines: machines)
+        let decision = try await drawn(
+            "paused-sandbox-question-card",
+            QuestionCardView(approval: card, questions: try XCTUnwrap(QuestionCard(card: card.card))),
+            model: sandbox, machines: machines)
         XCTAssertTrue(session.words.contains("whichportshouldtheloadtesthit"), "its row: \(session.words)")
         XCTAssertEqual(
             session.marks(before: "E2B", with: "Paused"), [true, true], "the bar's place, and the question's, with its mark")
+        XCTAssertTrue(decision.words.contains("whichportshouldtheloadtesthit"), "its card: \(decision.words)")
+        XCTAssertFalse(decision.words.contains("notconnected"), "the sandbox is paused: \(decision.words)")
+        XCTAssertEqual(decision.marks(before: "E2B", with: "Paused"), [true], "its card's place, once, with its mark")
     }
 
     /// The sandbox's model and its session's card, an hour after the card, asking to use `tool` on `input`, began waiting
@@ -126,10 +134,12 @@ final class PausedSandboxCardTests: XCTestCase {
         let lines: [VNRecognizedTextObservation]
 
         /// For each line reading `words` and `with`, whether anything is drawn in the 20 points before `words`, on their
-        /// rows.
+        /// rows. Vision can read a mark set close before the words into their word, and its E as the Cyrillic "Е" it
+        /// looks like ("•Е2B"): that word's box starts at the mark, which is then the glyph read before the words.
         func marks(before words: String, with: String) -> [Bool] {
+            let spellings = [words, words.replacingOccurrences(of: "E", with: "\u{0415}")]
             let read = lines.compactMap { $0.topCandidates(1).first }
-                .filter { $0.string.contains(words) && $0.string.contains(with) }
+                .filter { line in line.string.contains(with) && spellings.contains { line.string.contains($0) } }
             let (width, height) = (pixels.width, pixels.height)
             var rgba = [UInt8](repeating: 0, count: width * height * 4)
             let drawn = rgba.withUnsafeMutableBytes { buffer -> Bool in
@@ -143,9 +153,10 @@ final class PausedSandboxCardTests: XCTestCase {
             guard drawn else { return [] }
             let point = Double(width) / 402
             return read.map { line in
-                guard let range = line.string.range(of: words), let found = try? line.boundingBox(for: range) else {
-                    return false
-                }
+                guard let range = spellings.lazy.compactMap({ line.string.range(of: $0) }).first,
+                    let found = try? line.boundingBox(for: range)
+                else { return false }
+                if let before = line.string[..<range.lowerBound].last, !before.isWhitespace { return true }
                 let box = found.boundingBox
                 let left = Int(box.minX * Double(width))
                 for y in Int((1 - box.maxY) * Double(height))..<Int((1 - box.minY) * Double(height)) {

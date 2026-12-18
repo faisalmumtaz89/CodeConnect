@@ -39,6 +39,13 @@ struct QuestionBlock: View {
             agent: agent)
     }
 
+    /// Where its paused or waking sandbox stands ("E2B · Paused"), when that is why the card cannot be answered: said
+    /// once, with the place's mark, as a card's read-only line says it (`DecisionBlock`), never "Not connected".
+    private var pausedPlace: String? {
+        guard model.sandboxPaused, case .unreachable(let place) = status else { return nil }
+        return place
+    }
+
     /// Picks may change only while the card can be answered and no answer is on its way.
     private var editable: Bool { status.isAnswerable && !inFlight }
 
@@ -109,12 +116,15 @@ struct QuestionBlock: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let summary = status.summary(of: questions) {
-                    Text(summary.displaySafe).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("\(id).summary")
+                    HStack(spacing: Theme.size(4)) {
+                        if pausedPlace != nil { ComputerMark(os: "sandbox", size: 9).foregroundStyle(Theme.text2) }
+                        Text(summary.displaySafe).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("\(id).summary")
+                    }
                 }
             }
-            if let banner = status.banner(on: .current, agent: agent) {
+            if pausedPlace == nil, let banner = status.banner(on: .current, agent: agent) {
                 BannerLine(title: banner.title, message: banner.message, tone: banner.tone)
                     .accessibilityIdentifier("\(id).banner")
             } else if let attempt, !attempt.isTerminal {

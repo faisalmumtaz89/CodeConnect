@@ -70,6 +70,13 @@ struct QuestionCardView: View {
             agent: sessionAgent)
     }
 
+    /// Where its paused or waking sandbox stands ("E2B · Paused"), when that is why the card cannot be answered: said
+    /// once, with the place's mark, as the card's row says it, never "Not connected".
+    private var pausedPlace: String? {
+        guard model.sandboxPaused, case .unreachable(let place) = status else { return nil }
+        return place
+    }
+
     private var count: Int { questions.questions.count }
     private var isReview: Bool { count > 1 && step == count }
 
@@ -111,7 +118,9 @@ struct QuestionCardView: View {
                     // Why a card cannot be answered is the first thing it says,
                     // in the document beside the questions it is about — not
                     // pinned over them.
-                    if let banner = status.banner(on: .current, agent: sessionAgent) {
+                    if let pausedPlace {
+                        QuestionRow.standing(pausedPlace, marked: true)
+                    } else if let banner = status.banner(on: .current, agent: sessionAgent) {
                         CCBanner(
                             banner.title, message: banner.message, tone: banner.tone.ccTone,
                             icon: banner.icon)
