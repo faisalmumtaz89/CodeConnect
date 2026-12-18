@@ -326,11 +326,16 @@ struct SandboxStatesRender {
         while !finished { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)) }
     }
 
-    /// Home's listing of a session begun in E2B, `moment` of `fixtures/wire/sandbox-start-wire.json`, as ccd emits it.
+    /// Home's listing of a session begun in E2B, `moment` of `fixtures/wire/sandbox-start-wire.json`, as ccd emits it,
+    /// begun 42 seconds ago.
     static func started(_ moment: String) throws -> SessionSummary {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../fixtures/wire/sandbox-start-wire.json")
         let wire = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
-        return try JSONDecoder().decode(SessionSummary.self, from: JSONSerialization.data(withJSONObject: wire?[moment] ?? [:]))
+        var listed = wire?[moment] as? [String: Any] ?? [:]
+        let begun = Date(timeIntervalSinceNow: -42).formatted(.iso8601)
+        listed["created_at"] = begun
+        listed["updated_at"] = begun
+        return try JSONDecoder().decode(SessionSummary.self, from: JSONSerialization.data(withJSONObject: listed))
     }
 
     /// The session `id` as its sandbox lists it, live at `place`, titled, on Sonnet 5.5.

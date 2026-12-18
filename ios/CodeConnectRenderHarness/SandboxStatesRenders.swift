@@ -26,11 +26,17 @@ extension RenderCatalog {
             RenderScenario(
                 name: "sandbox-state-paused-reopened",
                 purpose: "A paused session opened with its sandbox's link down and its conversation from the cache: as last seen",
-                arguments: standing("paused") + ["-CC_FIXTURE_LINK", "offline", "-CC_FIXTURE_CACHED", "300"]
+                // A session that paused 5 quiet minutes after its turn, at 5:02 PM, with nothing waiting on the person:
+                // `timeline`'s first conversation, its turn ending at 4:57 PM.
+                arguments: ["-CC_FIXTURE", "timeline", "-CC_FIXTURE_NOW", "2026-12-15T16:58:08+03:00",
+                            "-CC_SANDBOX_STANDING", "paused", "-CC_SANDBOX_STANDING_SESSION", "fx-6",
+                            "-CC_DEEPLINK", "codeconnect://session/fx-6", "-CC_FIXTURE_LINK", "offline", "-CC_FIXTURE_CACHED", "300"]
             ) { app, driver in
                 try driver.requireExists(driver.text(containing: "Paused after 5 quiet minutes", in: app), "when it paused")
+                try driver.requireExists(driver.text(containing: "Hi! What can I help you with?", in: app), "its conversation")
                 XCTAssertFalse(app.buttons["Try again"].exists, "no banner of the link's")
                 XCTAssertFalse(driver.text(containing: "From the cache", in: app).exists, "no banner of the cache's")
+                XCTAssertFalse(driver.text(containing: "Can’t reach", in: app).exists, "nothing says a computer is out of reach")
             },
             RenderScenario(
                 name: "sandbox-state-cap", purpose: "A session at E2B's monthly cap: Move home, and Raise Cap dimmed on the iPhone",
@@ -54,10 +60,26 @@ extension RenderCatalog {
             RenderScenario(
                 name: "sandbox-state-start-sign-in",
                 purpose: "A session another device is starting in E2B, at its agent's sign-in: the step here, Claude's link and a code box",
-                arguments: standing("start-sign-in")
+                // Home lists the start with nothing recorded yet: `timeline`'s first session, which holds no card.
+                arguments: ["-CC_FIXTURE", "timeline", "-CC_SANDBOX_STANDING", "start-sign-in", "-CC_SANDBOX_STANDING_SESSION", "fx-1",
+                            "-CC_DEEPLINK", "codeconnect://session/fx-1"]
             ) { app, driver in
                 try driver.requireExists(driver.text(containing: "Signing in to Claude", in: app), "the step")
-                try driver.requireExists(app.descendants(matching: .any)["sandbox-start-code"].firstMatch, "the code field")
+                let field = try driver.requireExists(app.descendants(matching: .any)["sandbox-start-code"].firstMatch, "the code field")
+                try driver.requireExists(driver.text(containing: "Moving to E2B", in: app), "the reply waits for the start")
+                XCTAssertFalse(driver.text(containing: "Nothing recorded", in: app).exists, "no empty state beside the step")
+                XCTAssertFalse(driver.text(containing: "Working", in: app).exists, "not Working while it waits on the person")
+                // Nothing warns before anything is typed: the box's placeholder says what it wants.
+                let said = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Paste the code"))
+                XCTAssertFalse(
+                    said.allElementsBoundByIndex.contains { $0.frame.minY > field.frame.maxY }, "no warning under Sign In")
+                // Cancel and Sign In stand as Deny and Allow do: one height, one line, the width shared.
+                let cancel = app.buttons["sandbox-start-cancel"], signIn = app.buttons["sandbox-start-sign-in"]
+                try driver.requireExists(signIn, "Sign In")
+                XCTAssertEqual(cancel.frame.minY, signIn.frame.minY, "Cancel and Sign In on one line")
+                XCTAssertEqual(cancel.frame.height, signIn.frame.height, "Cancel and Sign In one height")
+                XCTAssertEqual(cancel.frame.width, signIn.frame.width, accuracy: 1, "Cancel and Sign In share the width")
+                XCTAssertFalse(signIn.isEnabled, "Sign In waits for a code")
             },
             RenderScenario(
                 name: "sandbox-state-end-card", purpose: "The End card of a session in a sandbox: its work comes home first",

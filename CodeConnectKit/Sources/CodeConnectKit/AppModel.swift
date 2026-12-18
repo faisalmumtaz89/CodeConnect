@@ -1262,6 +1262,11 @@ public final class AppModel {
             // **`-CC_FIXTURE_LINK refused-version` / `refused-pairing`** puts the link where the computer refused it,
             // for a different version or for its pairing, with the fleet still on screen: no fixture reached a refusal,
             // which only a live pairing produces, so the word each refusal says could not be rendered.
+            // `-CC_SANDBOX_STANDING paused|waking`: the link stands for the paused sandbox's of the session that standing
+            // names (`Machines.fixtureStanding`), so its reply box says a reply wakes it, as there.
+            if let state = UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING"), state == "paused" || state == "waking" {
+                connection.simulateSandboxForTesting(paused: true, waking: state == "waking")
+            }
             switch UserDefaults.standard.string(forKey: "CC_FIXTURE_LINK") {
             case "stale": return
             // `-CC_FIXTURE_LINK offline`: the computer stopped answering, its runs still listed as it last said them.
