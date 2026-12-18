@@ -656,9 +656,10 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
     }
 
     /// **A paused sandbox's session reads as this device last saw it when the app opens again** (C10): its title, its own
-    /// status, its conversation, the reply that wakes it, and End and Move, while its sandbox lists nothing and its home
-    /// lists only its copy (`flipped` in `sandbox-start-wire.json`, as ccd emits it). Must-fail: 0.19.71 draws home's copy
-    /// after the relaunch: untitled, ended, nothing recorded, no reply box, and Remove in End's and Move's place.
+    /// status, its conversation, the reply that wakes it, End and Move, and a menu that says how long it ran, while its
+    /// sandbox lists nothing and its home lists only its copy (`flipped` in `sandbox-start-wire.json`, as ccd emits it).
+    /// Must-fail: 0.19.71 draws home's copy after the relaunch: untitled, ended, nothing recorded, no reply box, and
+    /// Remove in End's and Move's place.
     func testAPausedSandboxSessionReadsAsLastSeenWhenTheAppOpensAgain() async throws {
         defer { KeptReplies().forget(sessionKey: "01K1B3XQ8ZC0DE5FGH7JKMS1A0") }
         let copy = try sandboxStart("flipped")
@@ -713,8 +714,11 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertNotNil(
             SessionSandbox.of(
                 row.summary, home: "Studio", homeMinor: Wire.sandboxStartMinor, homeOffline: false, startedOpen: false,
-                record: nil, vcpuMS: 0, chosen: nil),
+                record: nil, paused: true, vcpuMS: 0, chosen: nil),
             "Move")
+        XCTAssertEqual(
+            again.sandboxBlock(for: row, providers: SandboxProviders(store: SandboxProvidersTests.Memory().store))?.ran,
+            "Ran 0m · 0 vCPU-hours so far", "its menu says it ran, not that it runs")
         XCTAssertFalse(row.summary.isRemovable, "no Remove")
 
         live(homeAgain, minor: Wire.sandboxStartMinor)

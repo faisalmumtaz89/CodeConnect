@@ -19,16 +19,16 @@ public struct SessionSandbox: Equatable, Sendable {
 
     /// Where the session runs and its size, "E2B · 2 vCPU · 4 GB"; nil on a computer.
     public let size: String?
-    /// How long the sandbox has run and its vCPU-hours so far; nil on a computer.
+    /// How long the sandbox has run and its vCPU-hours so far, in the past while it is paused; nil on a computer.
     public let ran: String?
     public let move: Move
 
     /// The block of `row`, which `home` computer is the home of, at `homeMinor` and `homeOffline`. `record` is the
-    /// sandbox the session is in and `vcpuMS` its use this month; `chosen` is the provider a move out uses. Nil for a
-    /// session that is not live, and for one on a computer when no provider is added.
+    /// sandbox the session is in, `paused` whether it is paused, and `vcpuMS` its use this month; `chosen` is the
+    /// provider a move out uses. Nil for a session that is not live, and for one on a computer when no provider is added.
     public static func of(
         _ summary: SessionSummary, home: String, homeMinor: UInt32, homeOffline: Bool, startedOpen: Bool,
-        record: SandboxRecord?, vcpuMS: UInt64, chosen: SandboxProvider?
+        record: SandboxRecord?, paused: Bool, vcpuMS: UInt64, chosen: SandboxProvider?
     ) -> SessionSandbox? {
         guard summary.lifecycle == .live, !summary.archived else { return nil }
         let reason = unavailable(summary, home: home, homeMinor: homeMinor, homeOffline: homeOffline, startedOpen: startedOpen)
@@ -36,7 +36,7 @@ public struct SessionSandbox: Equatable, Sendable {
             let size = record?.size ?? SandboxSize()
             return SessionSandbox(
                 size: SandboxSessionWords.size(provider, size),
-                ran: SandboxSessionWords.ran(vcpuMS: vcpuMS, cpus: size.cpus),
+                ran: SandboxSessionWords.ran(vcpuMS: vcpuMS, cpus: size.cpus, paused: paused),
                 move: Move(title: SandboxSessionWords.moveTo(home), unavailable: homeOffline ? SandboxSessionWords.offline(home) : nil))
         }
         guard let chosen else { return nil }
@@ -82,9 +82,9 @@ public enum SandboxSessionWords {
         return hours < 0.05 ? "0" : String(format: "%.1f", hours)
     }
 
-    /// "Running 38m · 1.3 vCPU-hours so far".
-    public static func ran(vcpuMS: UInt64, cpus: Int) -> String {
-        "Running \(ranTime(vcpuMS: vcpuMS, cpus: cpus)) · \(vcpuHours(vcpuMS)) vCPU-hours so far"
+    /// "Running 38m · 1.3 vCPU-hours so far"; "Ran 38m · …" while the sandbox is paused, as the Move card's "It ran 45m".
+    public static func ran(vcpuMS: UInt64, cpus: Int, paused: Bool) -> String {
+        "\(paused ? "Ran" : "Running") \(ranTime(vcpuMS: vcpuMS, cpus: cpus)) · \(vcpuHours(vcpuMS)) vCPU-hours so far"
     }
 }
 
@@ -106,6 +106,7 @@ extension Machines {
         return SessionSandbox.of(
             row.summary, home: home?.machineName ?? "your computer", homeMinor: home?.connection.profile.protocolMinor ?? 0,
             homeOffline: home?.linkHealth.level == .offline, startedOpen: startedOpen, record: record,
+            paused: standing(session: row.id)?.paused == true,
             vcpuMS: record.map { SandboxBudget.current(for: $0.provider).vcpuMS(of: $0) } ?? 0,
             chosen: providers.rows.first { $0.isDefault && $0.added }?.provider)
     }
