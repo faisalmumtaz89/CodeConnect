@@ -4,8 +4,9 @@ extension RenderCatalog {
     /// A session in a sandbox that is paused, at its provider's cap or has its agent's sign-in refused, and its End card. A
     /// pass of these alone is `testRendersSandboxStatesAtLarge`.
     static let sandboxStates: [RenderScenario] = {
+        // Each session titled, as one in a sandbox always is: it began with a message.
         func standing(_ state: String, deepLink: Bool = true) -> [String] {
-            ["-CC_FIXTURE", "deck", "-CC_FIXTURE_IN_SANDBOX", "first", "-CC_SANDBOX_STANDING", state,
+            ["-CC_FIXTURE", "deck", "-CC_FIXTURE_TITLES", "YES", "-CC_FIXTURE_IN_SANDBOX", "first", "-CC_SANDBOX_STANDING", state,
              "-CC_SANDBOX_STANDING_SESSION", "fx-1"] + (deepLink ? ["-CC_DEEPLINK", "codeconnect://session/fx-1"] : [])
         }
         return [

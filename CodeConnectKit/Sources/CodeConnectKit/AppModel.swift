@@ -1155,6 +1155,7 @@ public final class AppModel {
             if let flag = arguments.firstIndex(of: "-CC_FIXTURE_FAILED"), flag + 1 < arguments.count {
                 frames = Fixtures.withFailedTurn(frames, failed: arguments[flag + 1])
             }
+            frames = Fixtures.standingInSandbox(frames)
             if fixtureAccountBook != nil { Task { await loadAccounts() } }
             // **`-CC_FIXTURE_LATE_EVENTS <n>` is events arriving while the
             // reader is on screen.** The stream's last `n` frames are held back
