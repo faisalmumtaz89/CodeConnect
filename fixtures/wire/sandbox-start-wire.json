@@ -1,0 +1,75 @@
+{
+  "claimed": {
+    "agent": "claude",
+    "blocked_on": [],
+    "codex_link": "none",
+    "created_at": "2026-12-17T10:00:00Z",
+    "cwd": "/work/app",
+    "last_seq": 0,
+    "lifecycle": "starting",
+    "link": "attached",
+    "place": {
+      "at": "E2B",
+      "epoch": 0,
+      "here": true,
+      "move_id": "m-start",
+      "moving": "out"
+    },
+    "project_label": "app",
+    "rewind": {
+      "available": false
+    },
+    "session_id": "01K1B3XQ8ZC0DE5FGH7JKMS1A0",
+    "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMS1A0",
+    "title": "Load-test the router at 200 concurrent requests against mock backends, and find ",
+    "updated_at": "2026-12-17T10:00:00Z"
+  },
+  "failed": {
+    "agent": "claude",
+    "blocked_on": [],
+    "codex_link": "none",
+    "created_at": "2026-12-17T10:00:00Z",
+    "cwd": "/work/app",
+    "last_seq": 0,
+    "lifecycle": "exited",
+    "link": "detached",
+    "place": {
+      "at": "home",
+      "epoch": 0,
+      "here": true
+    },
+    "project_label": "app",
+    "rewind": {
+      "available": false
+    },
+    "session_id": "01K1B3XQ8ZC0DE5FGH7JKMS1A0",
+    "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMS1A0",
+    "title": "Load-test the router at 200 concurrent requests against mock backends, and find ",
+    "updated_at": "2026-12-17T10:00:00Z"
+  },
+  "flipped": {
+    "agent": "claude",
+    "blocked_on": [],
+    "codex_link": "none",
+    "created_at": "2026-12-17T10:00:00Z",
+    "cwd": "/work/app",
+    "last_seq": 0,
+    "lifecycle": "starting",
+    "link": "attached",
+    "place": {
+      "at": "E2B",
+      "epoch": 1,
+      "here": false,
+      "move_id": "m-start",
+      "moving": "out"
+    },
+    "project_label": "app",
+    "rewind": {
+      "available": false
+    },
+    "session_id": "01K1B3XQ8ZC0DE5FGH7JKMS1A0",
+    "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMS1A0",
+    "title": "Load-test the router at 200 concurrent requests against mock backends, and find ",
+    "updated_at": "2026-12-17T10:00:00Z"
+  }
+}

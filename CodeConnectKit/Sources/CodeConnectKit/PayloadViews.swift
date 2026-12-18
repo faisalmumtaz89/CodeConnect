@@ -275,6 +275,8 @@ extension Event {
     /// The account a run was moved to, by its name (`switched_to`, minor 48): on the end ccd files for a switch, and
     /// on its `switch_failed` notice when the start there was refused.
     var switchedToLabel: String? { payload["switched_to"]?["label"]?.stringValue }
+    /// A run's end its session's move filed (`moved`): the run carries on where the move took it, at its next message.
+    var endedForMove: Bool { kind == .sessionEnd && payload["moved"]?.boolValue == true }
     /// A run's end the person asked for (End Session, Archive): the daemon says so (`ended_by`, minor 69).
     var endedByPerson: Bool { kind == .sessionEnd && payload["ended_by"]?.stringValue == "person" }
     /// The destination account ID on a switch event.

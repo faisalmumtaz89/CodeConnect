@@ -181,8 +181,14 @@ public final class AppModel {
     public let machineID: String?
     /// The one session a sandbox's daemon serves, for a sandbox's model; nil for a computer's. A sandbox is where a
     /// session runs, never a computer: its model has no machine id and writes no pairing, its cache is its session's
-    /// home's, and it deletes nothing this device keeps for the session, which only the home decides.
+    /// home's, and of what this device keeps for the session it deletes only the list it kept itself
+    /// (`forgetSandboxList`); the rest only the home decides.
     public let sandboxSession: String?
+    /// The sandbox this model's link is held to, by its provider's id; nil when held without its record. The list kept for
+    /// a cold launch says which sandbox kept it, and only this sandbox's is restored.
+    @ObservationIgnored var sandboxID: String?
+    /// Whether the home of `sandboxSession` writes the session again, for a sandbox's model.
+    @ObservationIgnored var sandboxHomeWrites: () -> Bool = { false }
     /// Where this sandbox's session reads and does its GitHub: its home. Set when the model is made; nil for a computer's.
     var sandboxGithub: SandboxGithub?
     public let pairing: PairingStore
@@ -2547,6 +2553,17 @@ public final class AppModel {
     /// This model's daemon writes the run: it lists it, and not as a copy another place writes.
     func writes(_ key: String) -> Bool { (summary(for: key) ?? shownSummary(for: key)).map { !$0.isCopy } ?? false }
 
+    /// This model's daemon is sending the run away: it lists it as a copy on its way to the run's next place, a
+    /// computer's out to a sandbox, a sandbox's home; a sandbox's also once handed home, which it lists at home, while
+    /// its home does not write it yet (`sandboxHomeWrites`). Until the other place writes it, the run is still this model's.
+    func sends(_ key: String) -> Bool { (summary(for: key) ?? shownSummary(for: key)).map(sends) ?? false }
+
+    private func sends(_ summary: SessionSummary) -> Bool {
+        guard summary.isCopy else { return false }
+        guard sandboxSession != nil else { return summary.place?.moving == .out }
+        return summary.place?.moving == .home || summary.place?.at == "home" && !sandboxHomeWrites()
+    }
+
     /// What is on screen for this run, or nil when the screen has no such run.
     public func shown(for key: String) -> SessionState.Shown? {
         shownSessions[key]?.shown
@@ -2799,8 +2816,9 @@ public final class AppModel {
         case .sessions(let list):
             let answersCatchUp = takeSessionsReply()
             // A run listed as a copy another place writes is this model's to list and never to hold: no state, no
-            // subscription, nothing a catch-up or the launch waits for.
-            let owned = list.filter { !$0.isCopy }
+            // subscription, nothing a catch-up or the launch waits for. One it is sending away it holds until the
+            // move is over.
+            let owned = list.filter { !$0.isCopy || sends($0) }
             if answersCatchUp {
                 // Its first list is progress; the fleet refresh's later ones
                 // restate what is owed and pay none of it.
@@ -3703,7 +3721,10 @@ public final class AppModel {
         // permission to destroy every real run's review marks — the cached
         // fleet is loaded even unpaired.
         if !fixturesActive { departedMarks.insert(key) }
-        enqueueCacheWork { await $0.clearEvents(key: key) }
+        enqueueCacheWork {
+            await $0.clearEvents(key: key)
+            await $0.clearFleet(sandbox: key)
+        }
     }
 
     /// Let go of a run this model no longer holds: what it keeps of the run in memory goes, its shell's replay offset
@@ -3727,11 +3748,25 @@ public final class AppModel {
         terminal.forgetScreen(session: key)
     }
 
-    /// The list as this model last had it, kept for the next cold launch. A sandbox's model keeps none: its cache is
-    /// its session's home's, whose list that is.
+    /// The list as this model last had it, kept for the next cold launch. A sandbox's model keeps its own in its
+    /// session's home's cache, beside the session's events, while the sandbox writes the session or sends it home: a
+    /// paused sandbox lists nothing until it is woken. Once home has the session back the list goes, so the session's
+    /// next sandbox starts from nothing of this one.
     private func saveFleet(_ list: [SessionSummary]) {
-        guard sandboxSession == nil else { return }
-        enqueueCacheWork { await $0.saveFleet(list) }
+        guard let session = sandboxSession else { return enqueueCacheWork { await $0.saveFleet(list) } }
+        if list.contains(where: { $0.sessionKey == session && (!$0.isCopy || sends($0)) }) {
+            let id = sandboxID
+            enqueueCacheWork { await $0.saveFleet(list, sandbox: session, sandboxID: id) }
+        } else {
+            enqueueCacheWork { await $0.clearFleet(sandbox: session) }
+        }
+    }
+
+    /// The session left this sandbox: the list kept for a cold launch goes, so the session's next sandbox starts from
+    /// nothing of this one.
+    func forgetSandboxList() {
+        guard let session = sandboxSession else { return }
+        enqueueCacheWork { await $0.clearFleet(sandbox: session) }
     }
 
     /// The fleet on screen came off the wire, so it carries no age.
@@ -3763,13 +3798,16 @@ public final class AppModel {
     private func loadCachedFleet() async {
         // A fixture run is hermetic: it *is* the cache, and reading the real one
         // over it is how half a previous live session ends up in a render. A
-        // sandbox's model has no list of its own there.
-        guard !fixturesActive, sandboxSession == nil else { return }
+        // sandbox's model holds its session as it last listed it, which is how
+        // a paused sandbox's session reads until it is woken (C10).
+        guard !fixturesActive else { return }
         await cacheSettled()
-        guard let cached = await cache.loadFleet(), !fleetSource.isLive else { return }
+        guard let cached = await cache.loadFleet(sandbox: sandboxSession), !fleetSource.isLive else { return }
+        // A list another sandbox kept, on an earlier trip of the session, is not this one's.
+        if sandboxSession != nil, cached.sandboxID != sandboxID { return }
         summaries = cached.sessions
         fleetSource = FleetSource(isLive: false, cachedAt: cached.cachedAt, restoredAt: Date())
-        let owned = cached.sessions.filter { !$0.isCopy }
+        let owned = cached.sessions.filter { !$0.isCopy || sends($0) }
         for summary in owned {
             let sessionState = state(for: summary.sessionKey)
             _ = sessionState.syncRewindState(
@@ -3786,6 +3824,9 @@ public final class AppModel {
         // Shown once each run's saved events are in: before them a run sorts by the daemon's stamp, after them by its
         // last event, and a session opened at launch keeps the place the first list gives it.
         publishList()
+        // The sandboxes its sessions are in are held from it as from a list the computer sends, so a session in one reads
+        // as last seen while the computer is asleep (C10).
+        onSessions?()
     }
 
     // MARK: - Actions

@@ -17,6 +17,8 @@ public actor EventCache {
     struct CachedFleet: Sendable {
         var sessions: [SessionSummary]
         var cachedAt: Date
+        /// The sandbox that kept it, by its provider's id; nil for a computer's list.
+        var sandboxID: String?
     }
 
     /// What the keys in this cache *mean*.
@@ -117,6 +119,7 @@ public actor EventCache {
         var keying: Keying
         var cachedAt: Date
         var sessions: [SessionSummary]
+        var sandboxID: String?
     }
 
     /// The regime the files on disk were written under.
@@ -127,15 +130,19 @@ public actor EventCache {
 
     /// Keys are uids or tmux names today, but a cache path must never be able to
     /// escape its directory on a future key scheme.
-    private func url(forSession key: String) -> URL {
+    private func url(forSession key: String, kind: String = "session") -> URL {
         let safe = key.unicodeScalars.map { scalar -> String in
             CharacterSet.alphanumerics.contains(scalar) || scalar == "-" || scalar == "_"
                 ? String(scalar) : String(format: "%%%02X", scalar.value)
         }.joined()
-        return root.appendingPathComponent("session-\(safe).json")
+        return root.appendingPathComponent("\(kind)-\(safe).json")
     }
 
-    private var fleetURL: URL { root.appendingPathComponent("fleet.json") }
+    /// The list kept for the next cold launch: the computer's own, or the one its sandbox serving the session `sandbox`
+    /// last sent, beside that session's events.
+    private func fleetURL(sandbox: String?) -> URL {
+        sandbox.map { url(forSession: $0, kind: "sandbox") } ?? root.appendingPathComponent("fleet.json")
+    }
     private var keyingURL: URL { root.appendingPathComponent("keying.json") }
 
     // MARK: - Keying
@@ -201,7 +208,7 @@ public actor EventCache {
         // The fleet list is keyed the same way and is re-sent on every connect,
         // so there is nothing to preserve and a stale one would seed the wrong
         // states before the live list lands.
-        try? FileManager.default.removeItem(at: fleetURL)
+        try? FileManager.default.removeItem(at: fleetURL(sandbox: nil))
         write(KeyingMarker(version: Self.formatVersion, keying: keying), to: keyingURL)
         declaredKeying = .some(keying)
         return dropped
@@ -220,13 +227,13 @@ public actor EventCache {
             cachedAt: envelope.cachedAt)
     }
 
-    func loadFleet() -> CachedFleet? {
-        guard let data = try? Data(contentsOf: fleetURL),
+    func loadFleet(sandbox: String? = nil) -> CachedFleet? {
+        guard let data = try? Data(contentsOf: fleetURL(sandbox: sandbox)),
             let envelope = try? JSONDecoder().decode(FleetEnvelope.self, from: data),
             envelope.version == Self.formatVersion,
             envelope.keying == effectiveKeying
         else { return nil }
-        return CachedFleet(sessions: envelope.sessions, cachedAt: envelope.cachedAt)
+        return CachedFleet(sessions: envelope.sessions, cachedAt: envelope.cachedAt, sandboxID: envelope.sandboxID)
     }
 
     // MARK: - Writes
@@ -240,16 +247,20 @@ public actor EventCache {
             to: url(forSession: key))
     }
 
-    func saveFleet(_ sessions: [SessionSummary]) {
+    func saveFleet(_ sessions: [SessionSummary], sandbox: String? = nil, sandboxID: String? = nil) {
         write(
             FleetEnvelope(
                 version: Self.formatVersion, keying: effectiveKeying, cachedAt: Date(),
-                sessions: sessions),
-            to: fleetURL)
+                sessions: sessions, sandboxID: sandboxID),
+            to: fleetURL(sandbox: sandbox))
     }
 
     func clearEvents(key: String) {
         try? FileManager.default.removeItem(at: url(forSession: key))
+    }
+
+    func clearFleet(sandbox: String) {
+        try? FileManager.default.removeItem(at: fleetURL(sandbox: sandbox))
     }
 
     func clearAll() {

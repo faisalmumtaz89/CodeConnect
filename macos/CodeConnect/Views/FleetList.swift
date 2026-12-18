@@ -596,8 +596,10 @@ struct FleetList: View {
         // The iPhone's rule for its Remove: ended (or adopted), on a computer whose ccd removes runs. Never with End
         // run: a run CodeConnect started is removable only once it has ended.
         let removable = row.summary.isRemovable && model?.daemonProfile.removesSessions == true
-        // Its computer not reached: nothing of it moves, its age as it was.
-        let offline = model?.linkHealth.level == .offline
+        let standing = machines.standing(session: row.id)
+        // Its computer not reached: nothing of it moves, its age as it was. A paused sandbox is not offline: it keeps its
+        // own status, and its standing says where it is (C10).
+        let offline = model?.linkHealth.level == .offline && standing?.paused != true
         let parent = entry.flatMap { $0.children.isEmpty ? nil : $0 }
         let more = hovered == row.id || menu.shown?.owner == "fleet.row.\(row.id).more"
             || HoverButtonStyle.forced("fleet.row.\(row.id)")
@@ -623,7 +625,7 @@ struct FleetList: View {
                 os: model?.machineOS, offline: offline,
                 chosen: selecting && choosable ? chosen.contains(row.id) : nil,
                 refusal: batchRefused[row.id], resets: model?.limitFoot(for: row.id, now: .now)?.resetsAt,
-                standing: machines.standing(session: row.id),
+                standing: standing,
                 highlight: highlight, guide: guide, greyed: entry?.greyed ?? false)
         }
         .buttonStyle(.hover(radius: Theme.size(8), choosable: !selecting || (choosable && !batchRunning), id: "fleet.row.\(row.id)"))

@@ -116,11 +116,23 @@ final class SandboxLink {
     private var currentDeadline: Date?
     private var month = ""
 
-    init(client: any SandboxClient, record: SandboxRecord, budget: @escaping () -> SandboxBudget) {
+    /// Whether this device only attaches to the sandbox's daemon, never starting or updating it: while another device
+    /// starts the session there, its daemon is that device's to start, and the link waits for it to answer.
+    let attachOnly: () -> Bool
+    /// When the sandbox was paused for being quiet, as its record or this link last knew it; nil once it is woken.
+    private(set) var quietAt: Date?
+    /// Keeps that time, or nil, on the sandbox's synced record.
+    private let keepQuietAt: (Date?) -> Void
+
+    init(client: any SandboxClient, record: SandboxRecord, budget: @escaping () -> SandboxBudget,
+         attachOnly: @escaping () -> Bool = { false }, keepQuietAt: ((Date?) -> Void)? = nil) {
         self.client = client
         self.record = record
         self.budget = budget
+        self.attachOnly = attachOnly
+        self.keepQuietAt = keepQuietAt ?? { try? SandboxRecords.keep(quietAt: $0, of: record) }
         token = record.secret
+        quietAt = record.quietAt
     }
 
     func open(wake: Bool) async throws -> URL? {
@@ -131,15 +143,33 @@ final class SandboxLink {
             throw SandboxError.gone(record.provider)
         }
         if record.provider.paused(listed.state) {
-            guard wake else { return nil }
+            // When it was paused, as the session's record says now: another device may have paused it since.
+            guard wake else {
+                if let kept = (try? SandboxRecords.load(record.sessionID)) ?? nil, kept.id == record.id { quietAt = kept.quietAt }
+                return nil
+            }
             resumed = true
         }
         let active = try await client.wake(record.id)
-        try await client.connect(active, record: record) { @Sendable [client] box in
-            _ = try await client.command("pgrep -x ccd", in: box)
+        quietAt = nil
+        keepQuietAt(nil)
+        if !attachOnly() {
+            try await client.connect(active, record: record) { @Sendable [client] box in
+                _ = try await client.command("pgrep -x ccd", in: box)
+            }
         }
         box = active
         return active.address.replacingSchemeWithWSS
+    }
+
+    /// Pause the sandbox, for being quiet or at the provider's cap, and keep when it was paused for being quiet (nil
+    /// at the cap) on its record. That time.
+    func pause(capped: Bool) async throws -> Date? {
+        try await client.pause(record.id)
+        pausing = true
+        quietAt = capped ? nil : Date()
+        keepQuietAt(quietAt)
+        return quietAt
     }
 
     func refresh(_ socket: URLSessionWebSocketTask, starting: Bool, startsTurn: Bool = false,

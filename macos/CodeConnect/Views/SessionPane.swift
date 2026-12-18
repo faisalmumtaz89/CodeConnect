@@ -218,15 +218,17 @@ private struct Band: View {
     /// the whole line, with the folder as a shell prints it, is the help.
     private var place: some View {
         let link = model.linkHealth
-        let live = link.level != .offline
+        let standing = machines.standing(session: row.id)
+        // A paused sandbox reads dim, as an offline computer does, and says it is paused, never "Offline" (C10).
+        let paused = standing?.paused == true
+        let live = link.level != .offline && !paused
         let branch = row.summary.gitBranch?.displaySafe
         // While a move is under way the line says where it goes: "lumen5090 → E2B".
         let moving = machines.flows[row.id].flatMap {
             $0.outcome == .running && $0.kind != .start && $0.kind != .signInAgain ? SandboxMoveWords.route($0) : nil
         }
-        let computer = moving ?? machines.standing(session: row.id)?.place ?? row.summary.sandboxProvider ?? row.machineName
-            ?? "Unknown computer"
-        let word = link.machineWord.map { live ? "· \($0)" : RunListWords.offline }
+        let computer = moving ?? standing?.place ?? row.summary.sandboxProvider ?? row.machineName ?? "Unknown computer"
+        let word = paused ? nil : link.machineWord.map { live ? "· \($0)" : RunListWords.offline }
         let starter = row.summary.startedBy.flatMap { machines.title(ofSession: $0.sessionUID) }
         return HStack(spacing: Theme.size(5)) {
             if let starter, let main = row.summary.startedBy?.sessionUID {

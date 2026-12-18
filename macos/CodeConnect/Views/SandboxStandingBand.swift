@@ -14,8 +14,8 @@ extension EnvironmentValues {
 
 /// What a session in a sandbox says over its reply box while it waits (C10, C13, C14): that it paused for being quiet; at
 /// the provider's monthly cap, the cap and what to do (Raise Cap, or move the session home); or, when its agent's sign-in
-/// was refused, Sign In Again, which shows the sign-in step here, on any device. The timeline above it carries the
-/// notice the sandbox filed; this is the fix.
+/// was refused, Sign In Again, which shows the sign-in step here, on any device. A session another device is starting in a
+/// sandbox shows its sign-in step here (C5). The timeline above it carries the notice the sandbox filed; this is the fix.
 struct SandboxStandingBand: View {
     let row: FleetRow
     @Environment(Machines.self) private var machines
@@ -58,6 +58,8 @@ struct SandboxStandingBand: View {
     private func fix(_ band: SandboxStanding.Band, _ standing: SandboxStanding) -> some View {
         let block = machines.sandboxBlock(for: row, providers: providers)
         let flow = machines.flows[row.id].flatMap { $0.kind == .signInAgain && $0.outcome == .running ? $0 : nil }
+        let start = machines.startSignIn(session: row.id)
+        let step: (any SandboxSignInApproval)? = flow ?? start
         return VStack(alignment: .leading, spacing: Theme.size(10)) {
             HStack(spacing: Theme.size(8)) {
                 if band == .cap {
@@ -65,16 +67,20 @@ struct SandboxStandingBand: View {
                 } else {
                     StateIcon(status: .blocked)
                 }
-                Text(band == .cap ? SandboxStateWords.capTitle(standing.provider) : SandboxStateWords.signInTitle(standing.agent))
-                    .font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
+                Text(
+                    band == .cap ? SandboxStateWords.capTitle(standing.provider)
+                        : start != nil ? SandboxStartWords.headline(.signingIn, agent: standing.agent, folder: row.label.project)
+                        : SandboxStateWords.signInTitle(standing.agent)
+                )
+                .font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
                 Spacer(minLength: Theme.size(12))
                 if band == .cap {
                     Text(SandboxStateWords.capUse(SandboxBudget.current(for: standing.provider), resets: SandboxStateWords.monthEnd()))
                         .font(Theme.ui(12)).foregroundStyle(Theme.text3).fadingLine()
                 }
             }
-            if let flow {
-                SandboxSignInView(flow: flow, width: 432).padding(.leading, Theme.size(26))
+            if let step {
+                SandboxSignInView(step: step, width: 432).padding(.leading, Theme.size(26))
             } else {
                 HStack(spacing: Theme.size(8)) {
                     Text(band == .cap ? SandboxStateWords.capLine(standing.provider) : SandboxStateWords.signInLine(standing.agent))

@@ -10,7 +10,7 @@ public struct SandboxStanding: Equatable, Sendable {
     public let home: String
     public let paused: Bool
     public let waking: Bool
-    /// When this device paused the sandbox for being quiet.
+    /// When the sandbox was paused for being quiet, by this device or, as its record says, another.
     public let quietAt: Date?
     /// The provider's monthly cap is reached, so the sandbox stays paused.
     public let capped: Bool
@@ -139,7 +139,8 @@ extension Machines {
             let agent = StartAgent(rawValue: summary.agent.rawValue)
         else { return nil }
         let link = held.connection
-        let signIn = link.sandboxSignIn.flatMap { $0.step == .signedIn ? nil : $0 }
+        // A start's sign-in that was cancelled ended the start: it stands for nothing.
+        let signIn = link.sandboxSignIn.flatMap { $0.step == .signedIn || $0.step == .cancelled && startUnderWay(key) ? nil : $0 }
         let standing = SandboxStanding(
             provider: provider, agent: agent, home: models.first { $0.lists(key) }?.machineName ?? "your computer",
             paused: link.sandboxPaused || link.sandboxWaking, waking: link.sandboxWaking, quietAt: link.sandboxQuietAt,
@@ -160,7 +161,14 @@ extension Machines {
     func sandboxWait(for key: String) -> String? {
         if let flow = flows[key], flow.outcome == .running, let wait = SandboxMoveWords.replyWait(flow) { return wait }
         guard let standing = standing(session: key), standing.blocksReply else { return nil }
-        return standing.prompt
+        return sandboxPrompt(session: key)
+    }
+
+    /// The reply box's words for the session `key`, while its sandbox has something to say of it: one another device is
+    /// starting there waits for the start, as a move does.
+    func sandboxPrompt(session key: String) -> String? {
+        guard let standing = standing(session: key) else { return nil }
+        return startsElsewhere(key) ? SandboxMoveWords.replyWait(movingTo: standing.provider.displayName) : standing.prompt
     }
 
     /// Wakes a paused session's sandbox and has its agent sign in again, shown by the flow that carries the sign-in
@@ -241,7 +249,7 @@ extension Machines {
                 client: { try await Machines.providerClient(record.provider) }, home: { try await home.connection.move($0) },
                 job: .end(record, withoutHome: cannotComeHome.contains(uid)), link: { SandboxDaemonLink(client: $0) },
                 open: { [weak self] record, _ in
-                    self?.dropSandbox(session: record.sessionID)
+                    await self?.handedHome(record.sessionID, to: home)
                     if let reason = await home.endRun(row.summary) { throw SandboxMove.Failure.refused(reason) }
                     self?.cannotComeHome.remove(uid)
                     self?.flows[uid] = nil
@@ -255,17 +263,32 @@ extension Machines {
 
 #if DEBUG
     extension Machines {
-        /// `-CC_SANDBOX_STANDING paused|waking|cap|sign-in` with `-CC_SANDBOX_STANDING_SESSION <key>`: that session standing so,
-        /// whatever links this device holds, for a render.
+        /// `-CC_SANDBOX_STANDING paused|waking|cap|sign-in|start-sign-in` with `-CC_SANDBOX_STANDING_SESSION <key>`: that
+        /// session standing so, whatever links this device holds, for a render; `start-sign-in`, starting there on another
+        /// device, at its agent's sign-in (`fixtureStartSignIn`).
         func fixtureStanding(session key: String) -> SandboxStanding? {
             let defaults = UserDefaults.standard
             guard let state = defaults.string(forKey: "CC_SANDBOX_STANDING"), defaults.string(forKey: "CC_SANDBOX_STANDING_SESSION") == key
             else { return nil }
             let quiet = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 17, minute: 2))
             let refused = SandboxSignInState(agent: "claude", step: .expired, message: "The sign-in was refused (401).")
+            let starting = SandboxSignInState(
+                agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/oauth/authorize?x=1")!, needsCode: true)
             return SandboxStanding(
-                provider: .e2b, agent: .claude, home: "lumen5090", paused: true, waking: state == "waking",
-                quietAt: state == "paused" ? quiet : nil, capped: state == "cap", signIn: state == "sign-in" ? refused : nil)
+                provider: .e2b, agent: .claude, home: "lumen5090", paused: state != "start-sign-in", waking: state == "waking",
+                quietAt: state == "paused" ? quiet : nil, capped: state == "cap",
+                signIn: state == "sign-in" ? refused : state == "start-sign-in" ? starting : nil)
+        }
+
+        /// `-CC_SANDBOX_STANDING start-sign-in`: the session's start on another device at its sign-in, as this device draws
+        /// its step, for a render; Cancel and the code go nowhere.
+        func fixtureStartSignIn(session key: String) -> SandboxStartSignIn? {
+            guard UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING") == "start-sign-in",
+                let signIn = fixtureStanding(session: key)?.signIn
+            else { return nil }
+            let link = DaemonConnection()
+            link.simulateSandboxForTesting(signIn: signIn)
+            return SandboxStartSignIn(agent: .claude, link: link) {}
         }
     }
 #endif

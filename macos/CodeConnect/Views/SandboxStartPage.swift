@@ -35,7 +35,7 @@ struct SandboxStartPage: View {
             VStack(alignment: .leading, spacing: Theme.size(8)) {
                 ForEach(flow.lines) { line in
                     step(line)
-                    if line.id == .signingIn, line.mark == .needsYou { SandboxSignInView(flow: flow, width: 420).padding(.leading, Theme.size(20)) }
+                    if line.id == .signingIn, line.mark == .needsYou { SandboxSignInView(step: flow, width: 420).padding(.leading, Theme.size(20)) }
                 }
             }
         }

@@ -61,7 +61,8 @@ extension Machines {
                 doing: .init(
                     client: { try await Machines.providerClient(record.provider) },
                     home: { try await home.connection.move($0) }, job: .moveHome(record),
-                    link: { SandboxDaemonLink(client: $0) }, open: { [weak self] record, _ in self?.dropSandbox(session: record.sessionID) }))
+                    link: { SandboxDaemonLink(client: $0) },
+                    open: { [weak self] record, _ in await self?.handedHome(record.sessionID, to: home) }))
         } else {
             guard let provider = providers.rows.first(where: { $0.isDefault && $0.added })?.provider else {
                 throw SandboxMove.Failure.refused("No sandbox provider is added.")
@@ -99,22 +100,41 @@ extension Machines {
 
     // MARK: Sessions already in a sandbox
 
-    /// The records of the sandboxes this device is to hold a link to: those of the sessions a computer lists as in a sandbox,
-    /// that this device has a record for and holds no link to, and whose move is not under way (its flow links it).
+    /// The records of the sandboxes this device is to hold a link to: those of the sessions a computer lists as a copy a
+    /// sandbox writes, or as starting in one on another device (`startsElsewhere`), that this device has a record for and
+    /// holds no link to, and whose move is not under way (its flow links it). While a start of this device's does not know
+    /// its session yet, any start home lists may be that one, and none is linked.
     func sandboxesToLink(record: (String) -> SandboxRecord? = { (try? SandboxRecords.load($0)) ?? nil }) -> [SandboxRecord] {
-        models.flatMap(\.fleet).compactMap { row in
-            guard row.summary.sandboxProvider != nil, !sandboxes.contains(where: { $0.sandboxSession == row.id }),
-                !linking.contains(row.id), flows[row.id]?.outcome != .running
+        let ownUnknown = starts.contains { $0.outcome == .running && $0.session == nil }
+        return models.flatMap(\.fleet).compactMap { row in
+            guard row.summary.sandboxProvider != nil, row.summary.isCopy || startsElsewhere(row.id) && !ownUnknown,
+                !sandboxes.contains(where: { $0.sandboxSession == row.id }), !linking.contains(row.id),
+                flows[row.id]?.outcome != .running
             else { return nil }
             return record(row.id)
         }
     }
 
-    /// The sessions whose sandbox this device holds a link to and that its daemon no longer writes: they came home.
-    func sandboxesToDrop() -> [String] {
+    /// The session `key` is starting in a sandbox: its computer still writes it, starting, on its way out to one. The
+    /// device starting it starts the sandbox's daemon; every link held to it only attaches.
+    func startUnderWay(_ key: String) -> Bool {
+        guard let summary = models.lazy.compactMap({ $0.summary(for: key) }).first else { return false }
+        return !summary.isCopy && summary.lifecycle == .starting && summary.place?.moving == .out && summary.sandboxProvider != nil
+    }
+
+    /// The session `key` is starting in a sandbox and another device starts it: no start of this device's is its.
+    func startsElsewhere(_ key: String) -> Bool { startUnderWay(key) && !starts.contains { $0.session == key } }
+
+    /// The sessions whose sandbox this device holds a link to and that its daemon no longer writes nor sends home: they
+    /// came home. And those no computer lists any more, a start given up, or whose computer writes them with no sandbox,
+    /// home again or a start that failed; and those whose record names another sandbox now, a later trip's.
+    func sandboxesToDrop(record: (String) -> SandboxRecord? = { (try? SandboxRecords.load($0)) ?? nil }) -> [String] {
         sandboxes.compactMap { model in
-            guard let uid = model.sandboxSession, model.lists(uid), !model.writes(uid) else { return nil }
-            return uid
+            guard let uid = model.sandboxSession else { return nil }
+            let cameHome = model.lists(uid) && !model.writes(uid) && !model.sends(uid)
+            let homeHasIt = models.contains { $0.writes(uid) && ($0.summary(for: uid) ?? $0.shownSummary(for: uid))?.sandboxProvider == nil }
+            let left = model.sandboxID.map { id in record(uid).map { $0.id != id } ?? false } ?? false
+            return cameHome || homeHasIt || left || !models.contains(where: { $0.lists(uid) }) ? uid : nil
         }
     }
 
@@ -122,14 +142,21 @@ extension Machines {
     /// go of the sandbox of a session that came home.
     @MainActor
     func reconcileSandboxes() {
+        // A start of this device's whose session its home no longer lists was given up on another device, which home
+        // took: its sign-in waits on no one.
+        for flow in starts where flow.outcome == .running {
+            if let uid = flow.session, !models.contains(where: { $0.lists(uid) }) { flow.cancel() }
+        }
         for uid in sandboxesToDrop() { dropSandbox(session: uid) }
         for record in sandboxesToLink() {
             let uid = record.sessionID
             linking.insert(uid)
             Task {
                 defer { linking.remove(uid) }
-                guard let client = try? await Self.providerClient(record.provider), let model = holdSandbox(session: uid) else { return }
-                model.connection.startSandbox(record, client: client, wake: false)
+                guard let client = try? await Self.providerClient(record.provider), let model = holdSandbox(session: uid, sandboxID: record.id) else { return }
+                model.connection.startSandbox(record, client: client, wake: false, attachOnly: { [weak self] in
+                    self?.startUnderWay(uid) == true
+                })
             }
         }
     }
@@ -138,7 +165,7 @@ extension Machines {
     /// held again with the new.
     func renewSandboxes(of provider: SandboxProvider) {
         for row in models.flatMap(\.fleet) where row.summary.sandboxProvider.flatMap(SandboxProvider.init(place:)) == provider {
-            dropSandbox(session: row.id)
+            dropSandbox(session: row.id, keepingItsList: true)
         }
         reconcileSandboxes()
     }
@@ -191,7 +218,7 @@ extension Machines {
             doing: .init(
                 client: { try await Machines.providerClient(record.provider) },
                 home: { try await home.connection.move($0) }, job: .moveHome(record), link: { SandboxDaemonLink(client: $0) },
-                open: { [weak self] record, _ in self?.dropSandbox(session: record.sessionID) }))
+                open: { [weak self] record, _ in await self?.handedHome(record.sessionID, to: home) }))
         flows[uid] = flow
         Task {
             try? await home.connection.childFinished(session: uid)

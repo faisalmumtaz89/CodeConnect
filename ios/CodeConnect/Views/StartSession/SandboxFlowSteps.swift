@@ -7,15 +7,14 @@ struct SandboxFlowSteps: View {
     let flow: SandboxFlow
     /// A move's rows land as its steps are reached; a start's page lists them all.
     var hidesWaiting = false
-    @State private var code = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: CC.space.lg) {
             VStack(alignment: .leading, spacing: CC.space.sm) {
                 ForEach(flow.lines.filter { !hidesWaiting || $0.mark != .waiting }) { line in
                     step(line)
-                    if line.id == .signingIn, line.mark == .needsYou || line.mark == .running, let state = flow.signIn {
-                        signIn(state).padding(.leading, TimelineSpine.content)
+                    if line.id == .signingIn, line.mark == .needsYou || line.mark == .running, flow.signIn != nil {
+                        SandboxSignInView(step: flow).padding(.leading, TimelineSpine.content)
                     }
                 }
             }
@@ -55,7 +54,23 @@ struct SandboxFlowSteps: View {
         .accessibilityIdentifier("sandbox-start-step-\(line.id.rawValue)")
     }
 
-    // MARK: Sign in
+    private var cancel: some View {
+        CCButton(SandboxStartWords.cancel, variant: .secondary) { flow.cancel() }
+            .padding(.leading, TimelineSpine.content)
+            .accessibilityIdentifier("sandbox-start-cancel")
+    }
+}
+
+/// What the person does to approve the agent at a sandbox's sign-in step (C5), wherever the step shows: a start's page, a
+/// move's rows, another device's start in its session. Claude's link and the code its page shows, with Cancel beside Sign
+/// In; Codex's page and the code entered there; a refused or run-out sign-in in the agent's words, with Try Again.
+struct SandboxSignInView: View {
+    let step: any SandboxSignInApproval
+    @State private var code = ""
+
+    var body: some View {
+        if let state = step.signIn { signIn(state) }
+    }
 
     @ViewBuilder
     private func signIn(_ state: SandboxSignInState) -> some View {
@@ -71,7 +86,7 @@ struct SandboxFlowSteps: View {
                     disableAutocorrection: true, isMono: true)
                     .accessibilityIdentifier("sandbox-start-code")
                 HStack(spacing: CC.space.sm) {
-                    CCButton(SandboxStartWords.cancel, variant: .secondary) { flow.cancel() }
+                    CCButton(SandboxStartWords.cancel, variant: .secondary) { step.cancel() }
                         .accessibilityIdentifier("sandbox-start-cancel")
                     CCButton(
                         SandboxStartWords.signIn, variant: .filled,
@@ -79,7 +94,7 @@ struct SandboxFlowSteps: View {
                     ) {
                         let sent = code.trimmingCharacters(in: .whitespaces)
                         code = ""
-                        flow.submit(code: sent)
+                        step.submit(code: sent)
                     }
                     .accessibilityIdentifier("sandbox-start-sign-in")
                 }
@@ -113,7 +128,7 @@ struct SandboxFlowSteps: View {
                         .foregroundStyle(CC.color.danger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                CCButton(SandboxStartWords.tryAgain, variant: .filled) { flow.tryAgain() }
+                CCButton(SandboxStartWords.tryAgain, variant: .filled) { step.tryAgain() }
                     .accessibilityIdentifier("sandbox-start-try-again")
             }
         case .signedIn, .cancelled:
@@ -140,12 +155,6 @@ struct SandboxFlowSteps: View {
             text[range].foregroundColor = CC.color.accent
         }
         return text
-    }
-
-    private var cancel: some View {
-        CCButton(SandboxStartWords.cancel, variant: .secondary) { flow.cancel() }
-            .padding(.leading, TimelineSpine.content)
-            .accessibilityIdentifier("sandbox-start-cancel")
     }
 }
 

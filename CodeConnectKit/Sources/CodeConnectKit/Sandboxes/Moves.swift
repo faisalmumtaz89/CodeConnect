@@ -117,8 +117,11 @@ public enum SandboxMoveWords {
         flow.kind == .signInAgain ? nil
             : flow.kind == .end
             ? "Ending the session. You can reply once it’s done."
-            : "Moving to \(flow.kind == .moveHome ? flow.home : flow.provider.displayName). You can reply once it’s there."
+            : replyWait(movingTo: flow.kind == .moveHome ? flow.home : flow.provider.displayName)
     }
+
+    /// "Moving to E2B. You can reply once it’s there."
+    public static func replyWait(movingTo place: String) -> String { "Moving to \(place). You can reply once it’s there." }
 
     /// The header's place while a move out is under way: "lumen5090 → E2B".
     @MainActor public static func route(_ flow: SandboxFlow) -> String {

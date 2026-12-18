@@ -1446,11 +1446,14 @@ pub enum MoveDirection {
 }
 
 /// A session that begins in a sandbox ([`ClientMessage::ClaimMove`] `start`, minor 94): the folder at home its code
-/// comes from, and its agent.
+/// comes from, its agent, and the first message it starts with, which titles it from the claim on as a start's prompt
+/// titles a session that starts at home. Absent from an older app, whose start has no title until it starts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxStart {
     pub cwd: String,
     pub agent: crate::agent::AgentKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
 }
 
 /// One child a `sessions_start` card starts in a sandbox ([`ServerMessage::StartedChildren`], minor 100).

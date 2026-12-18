@@ -1,6 +1,7 @@
 // Run against a Debug build of the Mac app: a session in a sandbox that is paused, at its provider's cap or has its agent's
-// sign-in refused (boards C10, C13, C14), in the list, over its reply box and as the End card (board C12), drawn offstage
-// to PNGs (2 pixels to the point) that are compared with the boards.
+// sign-in refused (boards C10, C13, C14), in the list, in its pane, over its reply box and as the End card (board C12);
+// and one starting in a sandbox, moved to one, coming home, and paused when the app opens again (C5, C9, C11, C10),
+// drawn offstage to PNGs (2 pixels to the point) that are compared with the boards.
 import AppKit
 import CoreText
 import SwiftUI
@@ -13,7 +14,7 @@ struct StatesList: View {
     let menu = RowMenu()
     @State private var layout = ListLayout()
     @State private var filter: FleetFilter?
-    @State private var opened: String? = "load-test"
+    @State var opened: String? = "load-test"
 
     var body: some View {
         HStack(spacing: 0) {
@@ -29,6 +30,26 @@ struct StatesList: View {
         .rowMenuHost(menu)
         .confirmationHost()
         .background(Theme.sidebar)
+    }
+}
+
+/// The session's pane: its header, its conversation and its reply box.
+struct StatesPane: View {
+    let machines: Machines
+    let row: FleetRow
+    let menu = RowMenu()
+    var body: some View {
+        Group {
+            if let model = machines.screenModel(forSession: row.id) {
+                SessionPane(row: row, model: model, changesOpen: .constant(false))
+            }
+        }
+        .background(Theme.window)
+        .environment(machines)
+        .environment(Setup(installer: nil, pairing: machines.pairing))
+        .environment(menu)
+        .rowMenuHost(menu)
+        .confirmationHost()
     }
 }
 
@@ -145,6 +166,17 @@ struct SandboxStatesRender {
         let refused = snapshot(StatesList(machines: try machines(paused: true, signIn: signIn)), size: listSize, wait: 1)
         try write(refused, "list-sign-in", in: out)
 
+        // A paused sandbox is not offline: its row and its header read alike whether its link is down, as it is while
+        // the sandbox is paused, or up.
+        let pausedUp = try machines(paused: true, quietAt: quiet)
+        pausedUp.sandboxes.first?.connection.simulateConnectedForTesting()
+        let pausedLinked = snapshot(StatesList(machines: pausedUp), size: listSize, wait: 1)
+        let paneSize = CGSize(width: 760, height: 520)
+        let pausedPaneMachines = try machines(paused: true, quietAt: quiet)
+        let pausedPane = snapshot(StatesPane(machines: pausedPaneMachines, row: try row(pausedPaneMachines)), size: paneSize, wait: 1)
+        try write(pausedPane, "pane-paused", in: out)
+        let pausedPaneLinked = snapshot(StatesPane(machines: pausedUp, row: try row(pausedUp)), size: paneSize, wait: 1)
+
         // Over the reply box.
         let quietMachines = try machines(paused: true, quietAt: quiet)
         let quietBand = snapshot(StatesBand(machines: quietMachines, row: try row(quietMachines)), size: CGSize(width: 696, height: 0), wait: 1)
@@ -223,6 +255,11 @@ struct SandboxStatesRender {
                 failures.append("\(name) at \(start / 2) pt, inside the column's 28 pt side")
             }
         }
+        if differs(paused, pausedLinked, in: (x: 0, y: 0, width: 1040, height: 1200)) { failures.append("a paused row reads offline") }
+        if differs(pausedPane, pausedPaneLinked, in: (x: 0, y: 0, width: 1520, height: 140)) {
+            failures.append("a paused header reads offline")
+        }
+        try handovers(in: out)
         if !failures.isEmpty {
             for failure in failures { print(failure) }
             exit(EXIT_FAILURE)
@@ -247,6 +284,183 @@ struct SandboxStatesRender {
         }
         return bitmap.pixelsWide
     }
+
+    // MARK: A session starting in a sandbox, moved to one, coming home from one, and one opened again paused
+
+    /// The run loop turned until `body` is done, for the cache's own tasks.
+    @MainActor static func done(_ body: @escaping @MainActor () async -> Void) {
+        var finished = false
+        Task { @MainActor in
+            await body()
+            finished = true
+        }
+        while !finished { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)) }
+    }
+
+    /// Home's listing of a session begun in E2B, `moment` of `fixtures/wire/sandbox-start-wire.json`, as ccd emits it.
+    static func started(_ moment: String) throws -> SessionSummary {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../fixtures/wire/sandbox-start-wire.json")
+        let wire = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+        return try JSONDecoder().decode(SessionSummary.self, from: JSONSerialization.data(withJSONObject: wire?[moment] ?? [:]))
+    }
+
+    /// The session `id` as its sandbox lists it, live at `place`, titled, on Sonnet 5.5.
+    static func inSandbox(_ id: String, place: String) throws -> SessionSummary {
+        try JSONDecoder().decode(SessionSummary.self, from: Data("""
+            {"session_uid":"\(id)","session_id":"\(id)","cwd":"/work/local-ai","project_label":"local-ai",
+             "title":"Load-test the router","lifecycle":"live","link":"attached","last_seq":4,
+             "created_at":"2026-12-15T16:30:00Z","updated_at":"2026-12-15T16:34:00Z","blocked_on":[],"agent":"claude",
+             "git_branch":"router-load-test","place":\(place),"model":{"value":"claude-sonnet-5-5","seq":1},
+             "model_label":"Sonnet 5.5"}
+            """.utf8))
+    }
+
+    /// The session `id`'s conversation in its sandbox: its start, a message, its turn's end, and the end its move filed.
+    static func conversation(_ id: String) throws -> [ServerMessage] {
+        try [
+            (1, "session_start", "sdk", #"{"model":"claude-sonnet-5-5","permissionMode":"bypassPermissions"}"#),
+            (2, "user_message", "daemon", #"{"text":"Load-test the router at 200 concurrent requests"}"#),
+            (3, "turn_complete", "sdk", "{}"),
+            (4, "session_end", "daemon", #"{"exit_code":null,"reason":"Stopped: its process ended","moved":true}"#),
+        ].map { seq, kind, source, payload in
+            .event(try JSONDecoder().decode(Event.self, from: Data("""
+                {"seq":\(seq),"session_uid":"\(id)","session_id":"\(id)","ts":"2026-12-15T16:3\(seq):00.000Z",
+                 "kind":"\(kind)","source":"\(source)","payload":\(payload)}
+                """.utf8)))
+        }
+    }
+
+    /// The home computer listing `copy`, and the sandbox it is in listing `own` with its conversation, over a cache at
+    /// `root` shared by `pairing`.
+    @MainActor static func handedOver(
+        copy: SessionSummary, own: SessionSummary?, pairing: PairingStore, root: URL
+    ) throws -> Machines {
+        let machines = Machines(
+            pairing: pairing, cache: EventCache(root: root), settings: AppSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!))
+        let home = machines.models[0]
+        pairing.noteMachine(name: "lumen5090", os: "linux", daemonID: "lumen", id: try XCTUnwrapID(home.machineID))
+        home.connection.simulateConnectedForTesting()
+        home.connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["session_uid": .bool(true)]), minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(.sessions([copy]))
+        guard let own else { return machines }
+        let held = try XCTUnwrapModel(machines.holdSandbox(session: copy.sessionUID))
+        held.connection.simulateConnectedForTesting()
+        held.connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["session_uid": .bool(true)]), minor: Wire.sandboxStartMinor)
+        held.connection.injectForTesting(.sessions([own]))
+        for event in try conversation(copy.sessionUID) { held.connection.injectForTesting(event) }
+        return machines
+    }
+
+    /// A list, its row's menu open, and the session's pane, for `machines`, named `name`.
+    @MainActor static func scene(_ machines: Machines, _ id: String, _ name: String, in out: URL) throws {
+        let defaults = UserDefaults.standard
+        try write(snapshot(StatesList(machines: machines, opened: id), size: CGSize(width: 260, height: 300), wait: 1), "list-\(name)", in: out)
+        defaults.set("fleet.row.\(id)", forKey: "CC_HOVER")
+        defaults.set(id, forKey: "CC_RUN_MENU")
+        try write(snapshot(StatesList(machines: machines, opened: id), size: CGSize(width: 520, height: 700), wait: 3), "menu-\(name)", in: out)
+        defaults.removeObject(forKey: "CC_HOVER")
+        defaults.removeObject(forKey: "CC_RUN_MENU")
+        try write(
+            snapshot(StatesPane(machines: machines, row: try XCTUnwrapRow(machines.fleet.first { $0.id == id })), size: CGSize(width: 760, height: 620), wait: 1),
+            "pane-\(name)", in: out)
+    }
+
+    /// Starting in E2B (C5), and on another device at its agent's sign-in; moved there and waiting for its next message
+    /// (C9); coming home (C11); and paused, the app opened again (C10).
+    @MainActor static func handovers(in out: URL) throws {
+        let starting = try started("claimed")
+        try scene(try handedOver(copy: starting, own: nil, pairing: pairing(), root: scratch()), starting.sessionUID, "starting", in: out)
+
+        let away = #"{"at":"E2B","here":false}"#
+        let moved = try handedOver(
+            copy: try inSandbox("load-test", place: away), own: try inSandbox("load-test", place: #"{"at":"E2B","here":true}"#),
+            pairing: pairing(), root: scratch())
+        try scene(moved, "load-test", "moved", in: out)
+
+        let comingHome = #"{"at":"E2B","here":false,"moving":"home","move_id":"m-home","epoch":1}"#
+        let moving = try handedOver(
+            copy: try inSandbox("load-test", place: comingHome), own: try inSandbox("load-test", place: comingHome),
+            pairing: pairing(), root: scratch())
+        try scene(moving, "load-test", "moving-home", in: out)
+
+        // Handed home by its sandbox before home's list says home writes it: still the sandbox's, with its conversation.
+        let handed = try handedOver(
+            copy: try inSandbox("load-test", place: away), own: try inSandbox("load-test", place: #"{"at":"E2B","here":true}"#),
+            pairing: pairing(), root: scratch())
+        handed.models[0].connection.injectForTesting(.sessions([try inSandbox("load-test", place: comingHome)]))
+        try XCTUnwrapModel(handed.sandboxes.first).connection.injectForTesting(
+            .sessions([try inSandbox("load-test", place: #"{"at":"home","here":false}"#)]))
+        try scene(handed, "load-test", "handed-home", in: out)
+
+        // The app opened again while the session moves home: as its sandbox last listed it, sending it, with the
+        // conversation it wrote before.
+        let (sendingPairing, sendingRoot) = (pairing(), scratch())
+        let sending = try handedOver(
+            copy: try inSandbox("load-test", place: away), own: try inSandbox("load-test", place: #"{"at":"E2B","here":true}"#),
+            pairing: sendingPairing, root: sendingRoot)
+        sending.models[0].connection.injectForTesting(.sessions([try inSandbox("load-test", place: comingHome)]))
+        try XCTUnwrapModel(sending.sandboxes.first).connection.injectForTesting(.sessions([try inSandbox("load-test", place: comingHome)]))
+        done {
+            for model in sending.models + sending.sandboxes {
+                model.flushCache()
+                await model.cacheSettledForTesting()
+            }
+        }
+        let reopenedMoving = Machines(
+            pairing: sendingPairing, cache: EventCache(root: sendingRoot),
+            settings: AppSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!))
+        reopenedMoving.models[0].connection.simulateConnectedForTesting()
+        reopenedMoving.models[0].connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["session_uid": .bool(true)]), minor: Wire.sandboxStartMinor)
+        done { await reopenedMoving.models[0].loadCachedFleetForTesting() }
+        let reconnected = try XCTUnwrapModel(reopenedMoving.holdSandbox(session: "load-test"))
+        reconnected.connection.simulateConnectedForTesting()
+        reconnected.connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["session_uid": .bool(true)]), minor: Wire.sandboxStartMinor)
+        try scene(reopenedMoving, "load-test", "reopened-moving-home", in: out)
+
+        // Starting in E2B on another device, at its agent's sign-in (C5): the step here, from this device's link, a code pasted.
+        let elsewhere = try handedOver(copy: starting, own: nil, pairing: pairing(), root: scratch())
+        let held = try XCTUnwrapModel(elsewhere.holdSandbox(session: starting.sessionUID))
+        held.connection.simulateConnectedForTesting()
+        held.connection.injectForTesting(.sandboxSignIn(SandboxSignInState(
+            agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/oauth/authorize?x=1")!, needsCode: true)))
+        UserDefaults.standard.set("q7N2xR8fLm4k93TwZp6Hc2#c41e9a", forKey: "CC_SANDBOX_CODE")
+        try scene(elsewhere, starting.sessionUID, "signing-in-elsewhere", in: out)
+        UserDefaults.standard.removeObject(forKey: "CC_SANDBOX_CODE")
+
+        let copy = try started("flipped")
+        let (kept, root) = (pairing(), scratch())
+        let first = try handedOver(
+            copy: copy, own: try inSandbox(copy.sessionUID, place: #"{"at":"E2B","here":true,"epoch":1}"#), pairing: kept, root: root)
+        done {
+            for model in first.models + first.sandboxes {
+                model.flushCache()
+                await model.cacheSettledForTesting()
+            }
+        }
+        let reopened = Machines(
+            pairing: kept, cache: EventCache(root: root), settings: AppSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!))
+        reopened.models[0].connection.simulateConnectedForTesting()
+        reopened.models[0].connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["session_uid": .bool(true)]), minor: Wire.sandboxStartMinor)
+        done { await reopened.models[0].loadCachedFleetForTesting() }
+        let paused = try XCTUnwrapModel(reopened.holdSandbox(session: copy.sessionUID))
+        // As its record says when a device paused it for being quiet.
+        let quietAt = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 17, minute: 2))
+        paused.connection.simulateSandboxForTesting(paused: true, quietAt: quietAt)
+        try scene(reopened, copy.sessionUID, "reopened", in: out)
+    }
+
+    @MainActor static func pairing() -> PairingStore {
+        let pairing = PairingStore(ephemeral: true)
+        pairing.save(DaemonEndpoint(host: "lumen.tail1234.ts.net", port: 8787, credential: .token("t"), useTLS: false))
+        return pairing
+    }
+
+    static func scratch() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("sandbox-states-\(UUID().uuidString)") }
 
     /// Whether the two renders differ anywhere in the box, in pixels.
     static func differs(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep, in box: (x: Int, y: Int, width: Int, height: Int)) -> Bool {

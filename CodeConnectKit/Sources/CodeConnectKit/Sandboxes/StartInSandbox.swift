@@ -16,7 +16,7 @@ extension Machines {
             provider: provider, agent: agent, folder: folder.name, home: context.machineName, message: message,
             doing: .init(
                 client: { try await provider.client(key: key, release: release, project: SandboxRecords.project(for: provider)) },
-                home: { try await home.move($0) }, job: .start(SandboxStart(cwd: folder.path, agent: agent.rawValue)),
+                home: { try await home.move($0) }, job: .start(SandboxStart(cwd: folder.path, agent: agent.rawValue, prompt: message)),
                 link: { SandboxDaemonLink(client: $0) },
                 open: { [weak self] record, client in
                     try await self?.openStarted(
@@ -32,7 +32,7 @@ extension Machines {
     func openLinked(_ record: SandboxRecord, client: any SandboxClient) async throws -> AppModel {
         let uid = record.sessionID
         for _ in 0..<150 where !models.contains(where: { $0.lists(uid) }) { try await Task.sleep(for: .milliseconds(200)) }
-        guard let held = holdSandbox(session: uid) else { throw SandboxError.timeout }
+        guard let held = holdSandbox(session: uid, sandboxID: record.id) else { throw SandboxError.timeout }
         held.connection.startSandbox(record, client: client, wake: false)
         for _ in 0..<600 where !held.connection.phase.isConnected { try await Task.sleep(for: .milliseconds(100)) }
         guard held.connection.phase.isConnected else { throw SandboxError.timeout }
@@ -48,6 +48,53 @@ extension Machines {
     ) async throws {
         let held = try await openLinked(record, client: client)
         try await held.startInSandbox(folder: folder, agent: agent, message: message, model: model, effort: effort)
+    }
+}
+
+extension Machines {
+    /// The sign-in a session starting in a sandbox waits on, as a device that does not start it shows it (C5): from this
+    /// device's link to the sandbox, while another device starts the session (`startsElsewhere`) and its sign-in is under
+    /// way. Nil otherwise: the device starting it shows the step on its start page.
+    @MainActor
+    public func startSignIn(
+        session key: String, record: @escaping (String) -> SandboxRecord? = { (try? SandboxRecords.load($0)) ?? nil }
+    ) -> SandboxStartSignIn? {
+        #if DEBUG
+            if let fixture = fixtureStartSignIn(session: key) { return fixture }
+        #endif
+        guard startsElsewhere(key), let held = sandboxes.first(where: { $0.sandboxSession == key }),
+            let state = held.connection.sandboxSignIn, ![.signedIn, .cancelled].contains(state.step),
+            let home = models.first(where: { $0.writes(key) }), let summary = home.summary(for: key),
+            let moveID = summary.place?.moveID, let agent = StartAgent(rawValue: summary.agent.rawValue)
+        else { return nil }
+        return SandboxStartSignIn(agent: agent, link: held.connection) {
+            guard let record = record(key), let client = try? await Machines.providerClient(record.provider) else { return }
+            let move = SandboxMove(provider: record.provider, client: client) { try await home.connection.move($0) }
+            try? await move.cancel(moveID: moveID, direction: .out, record: record)
+        }
+    }
+}
+
+/// A session another device is starting in a sandbox, at its agent's sign-in, as this device shows it (C5): read from
+/// this device's link to the sandbox, which only attaches to it. A code goes to the sandbox's prompt and is not kept.
+/// Cancel ends the sign-in, which the device starting the session hears and gives the start up by, and gives the start
+/// up at its home: the device home tells it is cancelled deletes the sandbox, and after the session has moved nothing
+/// is given up.
+@MainActor
+public struct SandboxStartSignIn: SandboxSignInApproval {
+    public let agent: StartAgent
+    let link: DaemonConnection
+    /// Gives the start up at its home, and deletes the sandbox when home says this Cancel is the one that did.
+    let giveUp: @MainActor () async -> Void
+
+    public var signIn: SandboxSignInState? { link.sandboxSignIn }
+    public func submit(code: String) { Task { try? await link.submitSandboxSignInCode(code) } }
+    public func tryAgain() { Task { try? await link.startSandboxSignIn(agent: agent.rawValue) } }
+    public func cancel() {
+        Task {
+            try? await link.cancelSandboxSignIn()
+            await giveUp()
+        }
     }
 }
 

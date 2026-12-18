@@ -13,11 +13,12 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
 
     // MARK: - The rig
 
-    /// The home computer paired, over a cache and settings of their own.
-    private func machines() -> (Machines, URL) {
-        let pairing = PairingStore(ephemeral: true)
-        pairing.save(studio)
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("owners-\(UUID().uuidString)")
+    /// The home computer paired, over a cache and settings of their own; or the pairing and cache of `earlier`, as the
+    /// app finds them when it opens again.
+    private func machines(after earlier: (Machines, URL)? = nil) -> (Machines, URL) {
+        let pairing = earlier?.0.pairing ?? PairingStore(ephemeral: true)
+        if earlier == nil { pairing.save(studio) }
+        let root = earlier?.1 ?? FileManager.default.temporaryDirectory.appendingPathComponent("owners-\(UUID().uuidString)")
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let machines = Machines(
             pairing: pairing, cache: EventCache(root: root),
@@ -60,31 +61,37 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
             minor: minor)
     }
 
-    /// The session as a daemon lists it, at `place` (none: it never moved), in the permission mode `mode` when one is
-    /// filed.
-    private func listing(_ place: String?, lastSeq: UInt64, mode: String? = nil, agent: String = "claude") -> ServerMessage {
+    /// The session `session` as a daemon lists it, live, at `place` (none: it never moved), with `title`, in the
+    /// permission mode `mode` when one is filed, run by `agent`.
+    private func listing(
+        _ place: String?, lastSeq: UInt64, session: String? = nil, title: String? = nil, mode: String? = nil,
+        agent: String = "claude"
+    ) -> ServerMessage {
+        let session = session ?? uid
         let placed = (place.map { #","place":\#($0)"# } ?? "")
             + (mode.map { #","permission_mode":{"value":"\#($0)","seq":1}"# } ?? "")
+        let titled = title.map { #","title":"\#($0)""# } ?? ""
         // swiftlint:disable:next force_try
         let summary = try! JSONDecoder().decode(
             SessionSummary.self,
             from: Data(
                 """
-                {"session_uid":"\(uid)","session_id":"\(uid)","cwd":"/work/app","project_label":"app",
+                {"session_uid":"\(session)","session_id":"\(session)","cwd":"/work/app","project_label":"app",
                  "lifecycle":"live","link":"attached","last_seq":\(lastSeq),"created_at":"2026-12-14T10:00:00Z",
-                 "updated_at":"2026-12-14T10:00:00Z","blocked_on":[],"agent":"\(agent)"\(placed)}
+                 "updated_at":"2026-12-14T10:00:00Z","blocked_on":[],"agent":"\(agent)"\(placed)\(titled)}
                 """.utf8))
         return .sessions([summary])
     }
 
-    /// The session's event `seq`: a message the person sent it.
-    private func message(_ seq: UInt64, _ text: String) -> ServerMessage {
+    /// The session `session`'s event `seq`: a message the person sent it.
+    private func message(_ seq: UInt64, _ text: String, session: String? = nil) -> ServerMessage {
+        let session = session ?? uid
         // swiftlint:disable:next force_try
-        .event(try! JSONDecoder().decode(
+        return .event(try! JSONDecoder().decode(
             Event.self,
             from: Data(
                 """
-                {"seq":\(seq),"session_uid":"\(uid)","session_id":"\(uid)","ts":"2026-12-14T10:00:0\(seq).000Z",
+                {"seq":\(seq),"session_uid":"\(session)","session_id":"\(session)","ts":"2026-12-14T10:00:0\(seq).000Z",
                  "kind":"user_message","source":"daemon","payload":{"text":"\(text)"}}
                 """.utf8)))
     }
@@ -510,6 +517,8 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         home.connection.injectForTesting(listing(back, lastSeq: 2))
         sandbox.connection.injectForTesting(listing(left, lastSeq: 2))
         await home.statesForTesting[uid]?.settleForTesting()
+        // Home has read its kept events of the session back.
+        await until { home.shown(for: self.uid)?.drawnThrough == 2 }
         let homeRow = rows(machines)
         sandbox.connection.injectForTesting(message(3, "late from the sandbox"))
         sandbox.flushCache()
@@ -608,8 +617,8 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(machines.sandboxesToLink(record: { _ in self.record }), [], "already held")
     }
 
-    /// **The link goes when the session comes home** (C11): the sandbox's daemon lists it as a copy once it is back, and not
-    /// before; a sandbox that still writes it is kept.
+    /// **The link goes when the session comes home** (C11): once home writes it again; a sandbox that still writes it, or
+    /// lists it handed home before home's list says home writes it, is kept.
     func testTheLinkGoesOnceTheSessionIsHome() throws {
         let (machines, _) = machines()
         let home = machines.models[0]
@@ -621,8 +630,8 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 0))
         XCTAssertEqual(machines.sandboxesToDrop(), [], "it writes the session")
         sandbox.connection.injectForTesting(listing(left, lastSeq: 0))
-        XCTAssertEqual(machines.sandboxesToDrop(), [uid])
-        machines.reconcileSandboxes()
+        XCTAssertEqual(machines.sandboxesToDrop(), [], "handed home, not yet written there")
+        home.connection.injectForTesting(listing(back, lastSeq: 0))
         XCTAssertTrue(machines.sandboxes.isEmpty)
     }
 
@@ -644,6 +653,102 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertTrue(machines.screenModel(forSession: uid) === sandbox)
         sandbox.connection.simulateSandboxForTesting(paused: true, waking: true)
         XCTAssertTrue(machines.model(forSession: uid) === sandbox)
+    }
+
+    /// **A paused sandbox's session reads as this device last saw it when the app opens again** (C10): its title, its own
+    /// status, its conversation, the reply that wakes it, and End and Move, while its sandbox lists nothing and its home
+    /// lists only its copy (`flipped` in `sandbox-start-wire.json`, as ccd emits it). Must-fail: 0.19.71 draws home's copy
+    /// after the relaunch: untitled, ended, nothing recorded, no reply box, and Remove in End's and Move's place.
+    func testAPausedSandboxSessionReadsAsLastSeenWhenTheAppOpensAgain() async throws {
+        defer { KeptReplies().forget(sessionKey: "01K1B3XQ8ZC0DE5FGH7JKMS1A0") }
+        let copy = try sandboxStart("flipped")
+        let key = copy.sessionUID
+        let launch = machines()
+        let first = launch.0
+        let home = first.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(.sessions([copy]))
+        home.flushCache()
+        await home.cacheSettledForTesting()
+        let sandbox = try XCTUnwrap(first.holdSandbox(session: key))
+        live(sandbox, minor: Wire.sandboxStartMinor)
+        let sent = written(sandbox)
+        sandbox.connection.injectForTesting(
+            listing(#"{"at":"E2B","here":true,"epoch":1}"#, lastSeq: 2, session: key, title: "Load-test the router"))
+        await until { sent.subscribed }
+        sandbox.connection.injectForTesting(message(1, "Load-test the router", session: key))
+        sandbox.connection.injectForTesting(message(2, "and find where it falls over", session: key))
+        let seen = try XCTUnwrap(first.fleet.first { $0.id == key })
+        sandbox.flushCache()
+        await sandbox.cacheSettledForTesting()
+
+        let (again, _) = machines(after: launch)
+        let homeAgain = again.models[0]
+        let wired = homeAgain.onSessions
+        var reconciled = false
+        homeAgain.onSessions = {
+            reconciled = true
+            wired?()
+        }
+        await homeAgain.loadCachedFleetForTesting()
+        XCTAssertTrue(reconciled, "its home's kept list holds the sandboxes its sessions are in, the computer asleep")
+        let record = SandboxRecord(provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: key, home: nil, secret: "s")
+        XCTAssertEqual(again.sandboxesToLink(record: { _ in record }), [record], "this one among them")
+        // Holding it takes the provider's key, which a test has no keychain for: held here as the link holds it.
+        let paused = try XCTUnwrap(again.holdSandbox(session: key))
+        paused.connection.simulateSandboxForTesting(paused: true)
+        await until { paused.shown(for: key) != nil }
+        let row = try XCTUnwrap(again.fleet.first { $0.id == key })
+        XCTAssertEqual(row.title, "Load-test the router", "its title")
+        XCTAssertEqual(row.status, seen.status, "its own status")
+        XCTAssertNotEqual(row.status, .ended)
+        XCTAssertTrue(again.screenModel(forSession: key) === paused)
+        XCTAssertEqual(paused.shown(for: key)?.drawnThrough, 2, "its conversation")
+        XCTAssertFalse(paused.shown(for: key)?.timeline.isEmpty ?? true)
+        XCTAssertNotNil(paused.drafts(for: key), "its reply box")
+        XCTAssertEqual(paused.sandboxReplyPrompt(for: key), "Reply to wake Claude on E2B")
+        XCTAssertNil(paused.sendBlockedReason(for: key, draft: "go"), "a reply wakes it")
+        XCTAssertNil(paused.standingNote(for: key, draft: ""), "and the box says nothing else")
+        XCTAssertEqual(row.summary.lifecycle, .live, "End")
+        XCTAssertNotNil(
+            SessionSandbox.of(
+                row.summary, home: "Studio", homeMinor: Wire.sandboxStartMinor, homeOffline: false, startedOpen: false,
+                record: nil, vcpuMS: 0, chosen: nil),
+            "Move")
+        XCTAssertFalse(row.summary.isRemovable, "no Remove")
+
+        live(homeAgain, minor: Wire.sandboxStartMinor)
+        homeAgain.connection.injectForTesting(listing(back, lastSeq: 2, session: key, title: "Load-test the router"))
+        homeAgain.connection.injectForTesting(.sessions([]))
+        await homeAgain.cacheSettledForTesting()
+        let kept = await EventCache(root: launch.1).machine(try XCTUnwrap(homeAgain.machineID)).loadFleet(sandbox: key)
+        XCTAssertNil(kept, "home, then gone from its home's list: its sandbox's list goes with it")
+    }
+
+    /// **A session's next trip to a sandbox starts from nothing its last one kept.** Once the first sandbox lists the
+    /// session as home's again, the list it keeps for a cold launch goes; the second sandbox's link, held as home lists the
+    /// session out again, is kept until it answers. Must-fail: the second link loads the first sandbox's last list, which
+    /// says the session is home, and is let go before it connects.
+    func testASessionsNextTripToASandboxStartsFromNothingItsLastOneKept() async throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let first = try sandbox(of: machines)
+        live(first, minor: Wire.sandboxStartMinor)
+        first.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        home.connection.injectForTesting(listing(back, lastSeq: 1))
+        first.connection.injectForTesting(listing(left, lastSeq: 1))
+        await first.cacheSettledForTesting()
+        machines.reconcileSandboxes()
+        XCTAssertTrue(machines.sandboxes.isEmpty, "home again")
+
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let second = try sandbox(of: machines)
+        await second.loadCachedFleetForTesting()
+        machines.reconcileSandboxes()
+        XCTAssertTrue(machines.sandboxes.first === second, "the second sandbox's link is kept")
+        XCTAssertFalse(second.lists(uid), "nothing of the first trip")
     }
 
     /// **A key replaced in Settings lets go of the links held with the old one.** Each link to a sandbox of that provider is
@@ -728,5 +833,280 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         home.connection.setPhaseForTesting(.idle)
         machines.cannotComeHome.insert(uid)
         XCTAssertNil(machines.endBlocked(row), "its work cannot come home: no home is needed")
+    }
+
+    // MARK: - A session that begins in a sandbox
+
+    /// Home's listing of a session a device begins in an E2B sandbox, as ccd emits it (`fixtures/wire/sandbox-start-wire.json`,
+    /// which ccd's `the_sandbox_start_fixture_is_what_this_build_emits` re-derives): `claimed` while the sandbox is made, its
+    /// agent signed in and the code sent; `flipped` once home's record names the sandbox, before the move is over.
+    private func sandboxStart(_ moment: String) throws -> SessionSummary {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../fixtures/wire/sandbox-start-wire.json")
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        let listed = try XCTUnwrap(wire[moment], "no \(moment) in sandbox-start-wire.json")
+        return try JSONDecoder().decode(SessionSummary.self, from: JSONSerialization.data(withJSONObject: listed))
+    }
+
+    /// **A session starting in a sandbox reads as a start on a computer reads, in the sandbox, whenever home lists it**: a
+    /// start on a computer is listed `starting` and reads Running on that computer, so this one reads Running in E2B from the
+    /// claim on, titled by its first message, never Ended, never on its home computer and never as a session whose link
+    /// is lost. A device that does not begin it links its sandbox all along, only attaching while home writes it (the
+    /// daemon there is the beginning device's to start). Must-fail: 0.19.71's home lists it ended at home, untitled, until
+    /// the flip and ended in E2B after it, which reads Ended on its home computer, then Ended in E2B.
+    func testASessionStartingInASandboxReadsRunningInIt() throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        for (moment, attachesOnly) in [("claimed", true), ("flipped", false)] {
+            let summary = try sandboxStart(moment)
+            let record = SandboxRecord(
+                provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: summary.sessionUID, home: "Studio", secret: "s")
+            home.connection.injectForTesting(.sessions([summary]))
+            let row = try XCTUnwrap(machines.fleet.first { $0.id == summary.sessionUID }, moment)
+            XCTAssertEqual(row.status, .running, moment)
+            XCTAssertEqual(row.summary.sandboxProvider, "E2B", moment)
+            XCTAssertTrue(row.title.hasPrefix("Load-test the router at 200 concurrent requests"), "\(moment): \(row.title)")
+            XCTAssertEqual(machines.sandboxesToLink(record: { _ in record }), [record], moment)
+            XCTAssertEqual(machines.startsElsewhere(summary.sessionUID), attachesOnly, moment)
+            XCTAssertNil(home.standingNote(for: summary.sessionUID, draft: ""), "\(moment): its link is not lost")
+        }
+    }
+
+    // MARK: - A session a move stopped
+
+    /// The session's event `seq` of `kind`, as its daemon files it.
+    private func event(_ seq: UInt64, _ kind: String, _ payload: String) -> ServerMessage {
+        // swiftlint:disable:next force_try
+        .event(try! JSONDecoder().decode(
+            Event.self,
+            from: Data(
+                """
+                {"seq":\(seq),"session_uid":"\(uid)","session_id":"\(uid)","ts":"2026-12-14T10:00:0\(seq).000Z",
+                 "kind":"\(kind)","source":"daemon","payload":\(payload)}
+                """.utf8)))
+    }
+
+    /// **A session a move stopped reads as it carries on, until its next message** (C8, C9): its sandbox lists it live,
+    /// which gives it End and Move and no Remove (ccd's `a_session_a_move_stopped_reads_live_until_its_next_message`), and
+    /// the end its move filed (`moved`) draws nothing, so it reads as its last turn left it. Must-fail: 0.19.71 draws that
+    /// end as "Session ended".
+    func testASessionAMoveStoppedReadsAsItCarriesOn() async throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 3))
+        let sandbox = try sandbox(of: machines)
+        live(sandbox, minor: Wire.sandboxStartMinor)
+        let sent = written(sandbox)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 3, title: "Load-test the router"))
+        await until { sent.subscribed }
+        sandbox.connection.injectForTesting(message(1, "Load-test the router"))
+        sandbox.connection.injectForTesting(event(2, "turn_complete", "{}"))
+        sandbox.connection.injectForTesting(
+            event(3, "session_end", #"{"exit_code":null,"reason":"Stopped: its process ended","moved":true}"#))
+        await until { sandbox.shown(for: self.uid)?.drawnThrough == 3 }
+        let row = try XCTUnwrap(machines.fleet.first { $0.id == uid })
+        let timeline = try XCTUnwrap(sandbox.shown(for: uid)).timeline
+        XCTAssertFalse(
+            timeline.contains { if case .notice(let notice) = $0.content { notice.kind == .sessionEnded } else { false } },
+            "no Session ended")
+        XCTAssertTrue([.done, .doneUnreviewed].contains(row.status), "as its last turn left it: \(row.status)")
+    }
+
+    // MARK: - A move under way
+
+    /// **A session moving home stays the sandbox's until home writes it** (C9, C11): once the sandbox has frozen it to
+    /// send it, both daemons list it as a copy, and the sandbox, which sends it, is still its model: its row keeps the
+    /// sandbox's title and its pane its conversation, and the sandbox's link is kept. Home writing it again takes it over;
+    /// the sandbox's copy then lets the link go. A computer sending a session out is its model the same way. Must-fail:
+    /// 0.19.71 has no model for it until home writes it, so its open pane closes, its row reads home's copy, and the
+    /// sandbox's link is let go.
+    func testASessionMovingIsTheModelOfTheDaemonSendingIt() async throws {
+        let comingHome = #"{"at":"E2B","here":false,"moving":"home","move_id":"m-home","epoch":1}"#
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let sandbox = try sandbox(of: machines)
+        live(sandbox, minor: Wire.sandboxStartMinor)
+        let sent = written(sandbox)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 1, title: "Load-test the router"))
+        await until { sent.subscribed }
+        sandbox.connection.injectForTesting(message(1, "Load-test the router"))
+        await until { sandbox.shown(for: self.uid)?.drawnThrough == 1 }
+
+        home.connection.injectForTesting(listing(comingHome, lastSeq: 1))
+        sandbox.connection.injectForTesting(listing(comingHome, lastSeq: 1, title: "Load-test the router"))
+        machines.reconcileSandboxes()
+        XCTAssertTrue(machines.model(forSession: uid) === sandbox, "the sandbox sends it")
+        XCTAssertTrue(machines.screenModel(forSession: uid) === sandbox)
+        XCTAssertEqual(sandbox.shown(for: uid)?.drawnThrough, 1, "its conversation")
+        XCTAssertEqual(machines.sandboxes.count, 1, "its link kept")
+        XCTAssertEqual(rows(machines).map(\.title), ["Load-test the router"])
+
+        home.connection.injectForTesting(listing(back, lastSeq: 1))
+        XCTAssertTrue(machines.model(forSession: uid) === home, "home writes it")
+        sandbox.connection.injectForTesting(listing(left, lastSeq: 1))
+        machines.reconcileSandboxes()
+        XCTAssertTrue(machines.sandboxes.isEmpty)
+
+        home.connection.injectForTesting(listing(try sandboxStartPlace("flipped"), lastSeq: 1))
+        XCTAssertTrue(machines.model(forSession: uid) === home, "home sends it out")
+    }
+
+    /// **A relaunch while a session moves home shows its conversation** (C9). The sandbox sending it home keeps it in the
+    /// list it keeps for a cold launch, and a relaunch reads it back with its events, as the live list holds it. Must-fail:
+    /// a cold launch reads only the sessions a sandbox writes, and the pane it opens has nothing recorded.
+    func testARelaunchWhileASessionMovesHomeShowsItsConversation() async throws {
+        let comingHome = #"{"at":"E2B","here":false,"moving":"home","move_id":"m-home","epoch":1}"#
+        let launch = machines()
+        let home = launch.0.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let sandbox = try sandbox(of: launch.0)
+        live(sandbox, minor: Wire.sandboxStartMinor)
+        let sent = written(sandbox)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 1, title: "Load-test the router"))
+        await until { sent.subscribed }
+        sandbox.connection.injectForTesting(message(1, "Load-test the router"))
+        await until { sandbox.shown(for: self.uid)?.drawnThrough == 1 }
+        home.connection.injectForTesting(listing(comingHome, lastSeq: 1))
+        sandbox.connection.injectForTesting(listing(comingHome, lastSeq: 1, title: "Load-test the router"))
+        for model in [home, sandbox] {
+            model.flushCache()
+            await model.cacheSettledForTesting()
+        }
+
+        let (again, _) = machines(after: launch)
+        await again.models[0].loadCachedFleetForTesting()
+        let sending = try self.sandbox(of: again)
+        await until { sending.shown(for: self.uid) != nil }
+        XCTAssertTrue(again.model(forSession: uid) === sending, "the sandbox sends it")
+        XCTAssertEqual(sending.shown(for: uid)?.drawnThrough, 1, "its conversation")
+        XCTAssertEqual(rows(again).map(\.title), ["Load-test the router"])
+    }
+
+    /// **A session that came home leaves nothing of its sandbox to its next one** (C11). The sandbox's link is let go as the
+    /// session comes home, by its move, its End or home's list, also when the sandbox, paused or deleted, never lists it as
+    /// home's; the list the link kept for a cold launch goes with it. A key replaced keeps it: the session is still there.
+    /// Must-fail: the next sandbox's link loads the last trip's list.
+    func testASessionThatCameHomeLeavesNothingOfItsSandboxToTheNextOne() async throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let first = try sandbox(of: machines)
+        live(first, minor: Wire.sandboxStartMinor)
+        first.connection.injectForTesting(listing(inSandbox, lastSeq: 1, title: "Load-test the router"))
+        await first.cacheSettledForTesting()
+        SandboxProviders.app().keyReplaced(.e2b)
+        XCTAssertTrue(machines.sandboxes.isEmpty, "let go with the old key")
+        let renewed = try sandbox(of: machines)
+        await renewed.loadCachedFleetForTesting()
+        XCTAssertTrue(renewed.lists(uid), "held again with the new key, as last seen")
+
+        home.connection.injectForTesting(listing(back, lastSeq: 1))
+        machines.reconcileSandboxes()
+        XCTAssertTrue(machines.sandboxes.isEmpty, "home again")
+        await renewed.cacheSettledForTesting()
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let second = try sandbox(of: machines)
+        await second.loadCachedFleetForTesting()
+        XCTAssertFalse(second.lists(uid), "nothing of the first trip")
+    }
+
+    /// **A sandbox's kept list is that sandbox's** (C10). A device closed while the session is in E2B opens again after
+    /// another device brought the session home and moved it to Daytona, which paused it. At launch its kept lists, home's
+    /// and E2B's, are both from the E2B trip, and the session's synced record names Daytona's sandbox: the link held to it
+    /// reads nothing of E2B's, before home answers and after. Must-fail: it reads E2B's last list, its title and its
+    /// provider, for Daytona's sandbox.
+    func testASandboxsKeptListIsOnlyThatSandboxs() async throws {
+        let launch = machines()
+        let home = launch.0.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(#"{"at":"E2B","here":false,"epoch":1}"#, lastSeq: 1))
+        let first = try XCTUnwrap(launch.0.holdSandbox(session: uid, sandboxID: "sbx-1"))
+        live(first, minor: Wire.sandboxStartMinor)
+        first.connection.injectForTesting(listing(#"{"at":"E2B","here":true,"epoch":1}"#, lastSeq: 1, title: "Load-test the router"))
+        for model in [home, first] {
+            model.flushCache()
+            await model.cacheSettledForTesting()
+        }
+
+        let (again, _) = machines(after: launch)
+        let homeAgain = again.models[0]
+        await homeAgain.loadCachedFleetForTesting()
+        let paused = try XCTUnwrap(again.holdSandbox(session: uid, sandboxID: "sbx-2"))
+        paused.connection.simulateSandboxForTesting(paused: true)
+        await paused.loadCachedFleetForTesting()
+        XCTAssertFalse(paused.lists(uid), "nothing of the E2B trip, before home answers")
+        live(homeAgain, minor: Wire.sandboxStartMinor)
+        homeAgain.connection.injectForTesting(listing(#"{"at":"Daytona","here":false,"epoch":3}"#, lastSeq: 2))
+        XCTAssertFalse(paused.lists(uid), "nor after")
+        XCTAssertEqual(again.fleet.first { $0.id == uid }?.summary.sandboxProvider, "Daytona")
+    }
+
+    /// **A link held to a sandbox the session has left for another is let go** (C11). A device heard its sandbox hand the
+    /// session home, then nothing from home until the session was in Daytona: the session's record names Daytona's
+    /// sandbox, so the E2B link goes and Daytona's is held. Must-fail: the handed-home copy keeps the dead E2B link, and no
+    /// link to Daytona is made.
+    func testALinkToASandboxTheSessionLeftForAnotherIsLetGo() throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let e2b = try XCTUnwrap(machines.holdSandbox(session: uid, sandboxID: "sbx-1"))
+        live(e2b, minor: Wire.sandboxStartMinor)
+        e2b.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        e2b.connection.injectForTesting(listing(left, lastSeq: 1))
+        home.connection.injectForTesting(listing(#"{"at":"Daytona","here":false,"epoch":3}"#, lastSeq: 1))
+        let daytona = SandboxRecord(provider: .daytona, id: "sbx-2", size: SandboxSize(), sessionID: uid, home: nil, secret: "s")
+        XCTAssertEqual(machines.sandboxesToDrop(record: { _ in daytona }), [uid])
+        machines.dropSandbox(session: uid)
+        XCTAssertEqual(machines.sandboxesToLink(record: { _ in daytona }), [daytona])
+    }
+
+    /// **A session moving home keeps its model whichever daemon answers first** (C11, L12). On a device that did not run
+    /// the move, the sandbox lists the session handed home before home's list says home writes it: the sandbox stays its
+    /// model, with its conversation and its link, until home writes it. The device that ran the move lets the sandbox's
+    /// link go only once home has listed the session again. Must-fail: no model has the session between the two lists, so
+    /// its open pane closes, and the move lets the link go before home's list says it has the session.
+    func testASessionMovingHomeKeepsItsModelWhicheverDaemonAnswersFirst() async throws {
+        let comingHome = #"{"at":"E2B","here":false,"moving":"home","move_id":"m-home","epoch":1}"#
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let sandbox = try sandbox(of: machines)
+        live(sandbox, minor: Wire.sandboxStartMinor)
+        let sent = written(sandbox)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 1, title: "Load-test the router"))
+        await until { sent.subscribed }
+        sandbox.connection.injectForTesting(message(1, "Load-test the router"))
+        await until { sandbox.shown(for: self.uid)?.drawnThrough == 1 }
+        home.connection.injectForTesting(listing(comingHome, lastSeq: 1))
+        sandbox.connection.injectForTesting(listing(comingHome, lastSeq: 1, title: "Load-test the router"))
+
+        sandbox.connection.injectForTesting(listing(left, lastSeq: 1, title: "Load-test the router"))
+        machines.reconcileSandboxes()
+        XCTAssertTrue(machines.model(forSession: uid) === sandbox, "handed home, not yet written there")
+        XCTAssertEqual(sandbox.shown(for: uid)?.drawnThrough, 1, "its conversation")
+        XCTAssertEqual(machines.sandboxes.count, 1, "its link kept")
+
+        let asked = written(home)
+        let letGo = Task { await machines.handedHome(uid, to: home) }
+        await until { asked.frames.contains { if case .sessions = $0 { true } else { false } } }
+        XCTAssertEqual(machines.sandboxes.count, 1, "kept until home lists the session again")
+        home.connection.injectForTesting(listing(back, lastSeq: 1))
+        await letGo.value
+        XCTAssertTrue(machines.model(forSession: uid) === home, "home writes it")
+        XCTAssertTrue(machines.sandboxes.isEmpty)
+    }
+
+    /// The place of the session `moment` of `sandbox-start-wire.json`, as ccd emits it.
+    private func sandboxStartPlace(_ moment: String) throws -> String {
+        let place = try XCTUnwrap(sandboxStart(moment).place)
+        return String(decoding: try JSONEncoder().encode(place), as: UTF8.self)
     }
 }

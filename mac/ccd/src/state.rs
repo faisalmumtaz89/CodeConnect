@@ -401,8 +401,9 @@ struct Inner {
     answer_locks: HashMap<ApprovalId, Arc<Mutex<()>>>,
     /// Per run: its model and permission mode as of the newest event that
     /// decided each, for the session list. Rebuilt from the log by
-    /// [`Daemon::recover`] and kept current by every ingest after it. One entry
-    /// per run that has ingested anything.
+    /// [`Daemon::recover`], by a rewind and by a move that brings the run's log
+    /// here, and kept current by every ingest after it. One entry per run that
+    /// has ingested anything.
     session_facts: HashMap<String, protocol::facts::SessionFacts>,
     /// Per run: its working tree's branch and line counts as git last read them,
     /// for the session list. Filled by [`Daemon::refresh_tree`] when a turn
@@ -4060,6 +4061,14 @@ impl Daemon {
         if for_rewind {
             payload["rewinding"] = true.into();
         }
+        // A sandbox's run whose agent ended by itself (a pause that kept only its files, an exit) carries on in its
+        // sandbox, as one its move stopped: only the person's End ends a session there.
+        if self.moves.stops(session_uid)
+            || self.sandbox.get().is_some()
+                && payload["reason"] == crate::claude_host::PROCESS_ENDED
+        {
+            payload[protocol::event::MOVED] = true.into();
+        }
         let end = PendingEvent::new(&session, EventKind::SessionEnd, payload, Source::Daemon)
             .with_source_event_id(format!("exit:{session_uid}:{}", host.pid));
         let cut = self.cut_turn(&session, &host).await?;
@@ -4326,6 +4335,17 @@ impl Daemon {
                 relaunchable.insert(row.session_uid.clone());
             }
         }
+        // A run a move stopped, and not started since: it carries on where the move took it.
+        let mut moved: HashSet<String> = HashSet::new();
+        for row in &rows {
+            let uid = row.session_uid.clone();
+            if row.lifecycle == Lifecycle::Exited
+                && places.contains_key(&uid)
+                && self.db.run(move |store| store.ended_by_move(&uid)).await?
+            {
+                moved.insert(row.session_uid.clone());
+            }
+        }
         let inner = self.inner.lock().await;
         let mut model_ids: HashMap<String, String> = HashMap::new();
         let mut model_labels: HashMap<String, String> = HashMap::new();
@@ -4420,6 +4440,30 @@ impl Daemon {
                 {
                     if let Some(value) = crate::moves::menu_mode(&session.agent, &mode) {
                         session.permission_mode = Some(protocol::event::Fact { value, seq });
+                    }
+                }
+            }
+            // A session a move stopped, or one begun in a sandbox that has not started yet while its start's move is
+            // under way or it has gone, reads as it carries on, not as ended: live until a message starts its agent
+            // again, or starting, at the sandbox it goes to. A start whose move failed stays the ended row it is.
+            if moved.contains(&session.session_uid) {
+                session.lifecycle = Lifecycle::Live;
+                session.relaunchable = false;
+                session.link = protocol::event::Link::Attached;
+                if session.agent == protocol::agent::AgentKind::Codex {
+                    session.codex_link = protocol::event::CodexLink::Subscribed;
+                }
+            } else if session.lifecycle == Lifecycle::Exited && session.last_seq == 0 {
+                if let (Some(listed), Some(place)) = (
+                    session.place.as_mut(),
+                    places
+                        .get(&session.session_uid)
+                        .filter(|place| place.move_id.is_some() || !place.here),
+                ) {
+                    session.lifecycle = Lifecycle::Starting;
+                    session.link = protocol::event::Link::Attached;
+                    if let (true, Some(going_to)) = (listed.here, place.going_to.as_ref()) {
+                        listed.at = going_to.clone();
                     }
                 }
             }
@@ -4637,7 +4681,8 @@ impl Daemon {
     }
 
     /// Rebuild in-memory `session_facts` for `session_uid` from the cut-aware SQLite log so
-    /// rewound model/mode/effort changes never linger in the fleet cache.
+    /// rewound model/mode/effort changes never linger in the fleet cache, and a log a move
+    /// brought here names the model and mode the run last had.
     pub(crate) async fn rebuild_session_facts(&self, session_uid: &str) {
         match self.db.session_facts(session_uid.to_string()).await {
             Ok(facts) => {
@@ -24031,6 +24076,205 @@ mod tests {
         assert!(!call.is_finished(), "the card is still open");
         call.abort();
         let _ = std::fs::remove_dir_all(&main);
+    }
+
+    const SANDBOX_START_WIRE: &str = include_str!("../../../fixtures/wire/sandbox-start-wire.json");
+    const REGENERATE_SANDBOX_START: &str =
+        "cargo test -p ccd --bin ccd -- --ignored regenerate_the_sandbox_start_fixture";
+
+    /// The session `uid` as this daemon lists it, with its uid, its folder `cwd` and its times written as fixed values.
+    #[cfg(unix)]
+    async fn listed_with_fixed_values(
+        daemon: &Arc<Daemon>,
+        uid: &str,
+        cwd: &str,
+    ) -> serde_json::Value {
+        let listed = daemon.sessions().await.unwrap();
+        let session = listed
+            .iter()
+            .find(|session| session.session_uid == uid)
+            .expect("home lists the session");
+        let text = serde_json::to_string(session)
+            .unwrap()
+            .replace(uid, "01K1B3XQ8ZC0DE5FGH7JKMS1A0")
+            .replace(cwd, "/work/app");
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for key in ["created_at", "updated_at"] {
+            value[key] = json!("2026-12-17T10:00:00Z");
+        }
+        value
+    }
+
+    /// What home lists for a session a device begins in an E2B sandbox, as an app reads it: once the start is claimed,
+    /// which holds while the sandbox is made, its agent signed in and the code sent; once home's record names the
+    /// sandbox, before the move is over; and once a start's move has failed.
+    #[cfg(unix)]
+    async fn sandbox_start_wire() -> serde_json::Value {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = test_daemon();
+        let parent = std::env::temp_dir().join(format!(
+            "ccd-sandbox-start-{}-{}",
+            std::process::id(),
+            thread_tag()
+        ));
+        let folder = parent.join("app");
+        std::fs::create_dir_all(&folder).unwrap();
+        let cwd = folder.to_string_lossy().into_owned();
+        let start = protocol::ws::SandboxStart {
+            cwd: cwd.clone(),
+            agent: protocol::agent::AgentKind::Claude,
+            prompt: Some(
+                "Load-test the router at 200 concurrent requests against mock backends, and find where it falls over."
+                    .into(),
+            ),
+        };
+        let claimed = crate::moves::claim(
+            &daemon,
+            "m-start",
+            protocol::ws::MoveDirection::Out,
+            None,
+            Some(&start),
+            "E2B",
+        )
+        .await;
+        let protocol::ws::ServerMessage::MoveState {
+            stage: protocol::ws::MoveStage::Claimed,
+            session_uid: Some(uid),
+            ..
+        } = claimed
+        else {
+            panic!("the start is claimed: {claimed:?}");
+        };
+        let claimed = listed_with_fixed_values(&daemon, &uid, &cwd).await;
+        // The move's own writes at home, in its order: frozen, then its record names the sandbox.
+        daemon.store.freeze_out(&uid, "m-start", None).unwrap();
+        assert_eq!(
+            daemon.store.flip_out(&uid, "m-start").unwrap(),
+            crate::store_move::Flip::Done(1)
+        );
+        let flipped = listed_with_fixed_values(&daemon, &uid, &cwd).await;
+        // Another start of the same folder whose move failed: home keeps its row.
+        let again = test_daemon();
+        let claimed_again = crate::moves::claim(
+            &again,
+            "m-start",
+            protocol::ws::MoveDirection::Out,
+            None,
+            Some(&start),
+            "E2B",
+        )
+        .await;
+        let protocol::ws::ServerMessage::MoveState {
+            session_uid: Some(failed_uid),
+            ..
+        } = claimed_again
+        else {
+            panic!("the start is claimed: {claimed_again:?}");
+        };
+        again
+            .store
+            .end_move(&failed_uid, "m-start", "failed")
+            .unwrap();
+        let failed = listed_with_fixed_values(&again, &failed_uid, &cwd).await;
+        let _ = std::fs::remove_dir_all(&parent);
+        json!({"claimed": claimed, "flipped": flipped, "failed": failed})
+    }
+
+    /// **A start in a sandbox whose move is over reads ended, not starting.** Home keeps the row its start recorded once
+    /// the move has ended failed, or once home took the session back from a sandbox that could not give it back (End on
+    /// a lost sandbox); nothing is starting any more, so it reads as the ended session it is. Must-fail: a row begun in a
+    /// sandbox with nothing in its log reads starting for ever.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_in_a_sandbox_whose_move_is_over_reads_ended() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = test_daemon();
+        let parent = std::env::temp_dir().join(format!(
+            "ccd-sandbox-over-{}-{}",
+            std::process::id(),
+            thread_tag()
+        ));
+        let folder = parent.join("app");
+        std::fs::create_dir_all(&folder).unwrap();
+        let start = protocol::ws::SandboxStart {
+            cwd: folder.to_string_lossy().into_owned(),
+            agent: protocol::agent::AgentKind::Claude,
+            prompt: Some("Load-test the router".into()),
+        };
+        let mut uids = Vec::new();
+        for move_id in ["m-failed", "m-lost"] {
+            let claimed = crate::moves::claim(
+                &daemon,
+                move_id,
+                protocol::ws::MoveDirection::Out,
+                None,
+                Some(&start),
+                "E2B",
+            )
+            .await;
+            let protocol::ws::ServerMessage::MoveState {
+                session_uid: Some(uid),
+                ..
+            } = claimed
+            else {
+                panic!("the start is claimed: {claimed:?}");
+            };
+            uids.push(uid);
+        }
+        daemon
+            .store
+            .end_move(&uids[0], "m-failed", "failed")
+            .unwrap();
+        assert!(matches!(
+            daemon.store.flip_out(&uids[1], "m-lost").unwrap(),
+            crate::store_move::Flip::Done(_)
+        ));
+        assert!(daemon.store.lose_place(&uids[1]).unwrap());
+        let listed = daemon.sessions().await.unwrap();
+        let _ = std::fs::remove_dir_all(&parent);
+        let read: Vec<Lifecycle> = uids
+            .iter()
+            .map(|uid| {
+                listed
+                    .iter()
+                    .find(|session| &session.session_uid == uid)
+                    .expect("home keeps the row")
+                    .lifecycle
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [Lifecycle::Exited; 2],
+            "its move failed, its sandbox lost"
+        );
+    }
+
+    /// **The start-in-a-sandbox listing fixture is what this build emits**, for the apps' tests of the row it draws.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_sandbox_start_fixture_is_what_this_build_emits() {
+        let kept: serde_json::Value = serde_json::from_str(SANDBOX_START_WIRE).unwrap();
+        assert_eq!(
+            sandbox_start_wire().await,
+            kept,
+            "regenerate with `{REGENERATE_SANDBOX_START}`"
+        );
+    }
+
+    /// Rewrite `fixtures/wire/sandbox-start-wire.json` with what this build emits.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "generator, not a gate"]
+    async fn regenerate_the_sandbox_start_fixture() {
+        let wire = serde_json::to_string_pretty(&sandbox_start_wire().await).unwrap();
+        std::fs::write(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/wire/sandbox-start-wire.json"
+            ),
+            wire + "\n",
+        )
+        .unwrap();
     }
 
     /// How a turn's end reads, as each agent files it.

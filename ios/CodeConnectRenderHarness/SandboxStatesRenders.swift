@@ -24,6 +24,15 @@ extension RenderCatalog {
                 try driver.requireExists(driver.text(containing: "Paused after 5 quiet minutes", in: app), "when it paused")
             },
             RenderScenario(
+                name: "sandbox-state-paused-reopened",
+                purpose: "A paused session opened with its sandbox's link down and its conversation from the cache: as last seen",
+                arguments: standing("paused") + ["-CC_FIXTURE_LINK", "offline", "-CC_FIXTURE_CACHED", "300"]
+            ) { app, driver in
+                try driver.requireExists(driver.text(containing: "Paused after 5 quiet minutes", in: app), "when it paused")
+                XCTAssertFalse(app.buttons["Try again"].exists, "no banner of the link's")
+                XCTAssertFalse(driver.text(containing: "From the cache", in: app).exists, "no banner of the cache's")
+            },
+            RenderScenario(
                 name: "sandbox-state-cap", purpose: "A session at E2B's monthly cap: Move home, and Raise Cap dimmed on the iPhone",
                 arguments: standing("cap")
             ) { app, driver in
@@ -40,6 +49,14 @@ extension RenderCatalog {
                 name: "sandbox-state-sign-in-again", purpose: "Sign In Again under way in the session: Claude's link and a code box",
                 arguments: standing("sign-in") + ["-CC_SANDBOX_MOVE", "again", "-CC_SANDBOX_MOVE_SESSION", "fx-1"]
             ) { app, driver in
+                try driver.requireExists(app.descendants(matching: .any)["sandbox-start-code"].firstMatch, "the code field")
+            },
+            RenderScenario(
+                name: "sandbox-state-start-sign-in",
+                purpose: "A session another device is starting in E2B, at its agent's sign-in: the step here, Claude's link and a code box",
+                arguments: standing("start-sign-in")
+            ) { app, driver in
+                try driver.requireExists(driver.text(containing: "Signing in to Claude", in: app), "the step")
                 try driver.requireExists(app.descendants(matching: .any)["sandbox-start-code"].firstMatch, "the code field")
             },
             RenderScenario(

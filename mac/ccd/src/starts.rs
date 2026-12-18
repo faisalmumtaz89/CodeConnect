@@ -695,6 +695,7 @@ async fn begin_child(
     let start = protocol::ws::SandboxStart {
         cwd: worktree.to_string(),
         agent: session.agent.clone(),
+        prompt: None,
     };
     let claimed = crate::moves::claim(
         daemon,

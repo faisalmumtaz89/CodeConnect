@@ -3,7 +3,8 @@ import SwiftUI
 
 /// What a session in a sandbox says over its reply box while it waits (C10, C13, C14), as the Mac's band does: that it paused
 /// for being quiet; at the provider's monthly cap, the cap and what to do (the cap is raised on a Mac, or the session moves
-/// home); or, when its agent's sign-in was refused, Sign In Again, which shows the sign-in step here, on any device.
+/// home); or, when its agent's sign-in was refused, Sign In Again, which shows the sign-in step here, on any device. A
+/// session another device is starting in a sandbox shows its sign-in step here (C5).
 struct SandboxStandingBand: View {
     let row: FleetRow
     @Environment(Machines.self) private var machines
@@ -37,6 +38,7 @@ struct SandboxStandingBand: View {
     private func fix(_ band: SandboxStanding.Band, _ standing: SandboxStanding) -> some View {
         let block = machines.sandboxBlock(for: row, providers: providers)
         let flow = machines.flows[row.id].flatMap { $0.kind == .signInAgain && $0.outcome == .running ? $0 : nil }
+        let start = machines.startSignIn(session: row.id)
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if band == .cap {
                 UsageRing(percent: 100, red: true)
@@ -47,8 +49,12 @@ struct SandboxStandingBand: View {
                 }
                 .frame(width: 14, height: 14)
             }
-            Text(band == .cap ? SandboxStateWords.capTitle(standing.provider) : SandboxStateWords.signInTitle(standing.agent))
-                .ccType(CC.type.footnote).fontWeight(.semibold).foregroundStyle(CC.text.primary)
+            Text(
+                band == .cap ? SandboxStateWords.capTitle(standing.provider)
+                    : start != nil ? SandboxStartWords.headline(.signingIn, agent: standing.agent, folder: row.label.project)
+                    : SandboxStateWords.signInTitle(standing.agent)
+            )
+            .ccType(CC.type.footnote).fontWeight(.semibold).foregroundStyle(CC.text.primary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         if band == .cap {
@@ -57,6 +63,14 @@ struct SandboxStandingBand: View {
         }
         if let flow {
             SandboxFlowSteps(flow: flow, hidesWaiting: true)
+        } else if let start {
+            SandboxSignInView(step: start).padding(.leading, 22)
+            // Cancel stands beside Sign In while Claude waits for its code, and on its own otherwise.
+            if start.signIn?.step != .waiting || start.signIn?.needsCode != true {
+                CCButton(SandboxStartWords.cancel, variant: .secondary) { start.cancel() }
+                    .padding(.leading, 22)
+                    .accessibilityIdentifier("sandbox-start-cancel")
+            }
         } else {
             Text(band == .cap ? SandboxStateWords.capLine(standing.provider) : SandboxStateWords.signInLine(standing.agent))
                 .ccType(CC.type.footnote).foregroundStyle(CC.text.secondary).padding(.leading, 22)

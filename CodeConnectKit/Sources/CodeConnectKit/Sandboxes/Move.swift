@@ -70,7 +70,8 @@ public struct SandboxMove: Sendable {
     /// `made` runs once the sandbox exists and its record is kept, before anything is installed in it or signed in
     /// (minor 100): a session an agent started answers its call there, never waiting for the person.
     /// `signIn` runs once the sandbox's daemon is up, before the move: it signs the agent in (minor 96) and throws
-    /// when the person cancels or it fails, which gives up the move and deletes the sandbox, the session left at home.
+    /// when the person cancels or it fails, which gives up the move and deletes the sandbox, the session left at home;
+    /// a Cancel on another device that home took first deleted the sandbox already.
     public func out(session: String?, start: SandboxStart? = nil, place: String, size: SandboxSize, homeName: String?,
                     moveID: String = SandboxMove.newID(),
                     made: @Sendable () async -> Void = {},
@@ -101,9 +102,13 @@ public struct SandboxMove: Sendable {
             try await signIn(box, record)
         } catch {
             // A Cancel can be the task's own cancelling, which fails every await in it: the give-up is a task of its own.
+            // One home no longer knows was given up by another device's Cancel, which deletes the sandbox: only one the
+            // provider still has goes here.
             await Task {
-                _ = try? await home(.cancelMove(moveID: moveID))
-                await discard(record, box: box)
+                let said = try? await home(.cancelMove(moveID: moveID))
+                var gone = false
+                if said?.stage == .unknown { gone = await !stillThere(record) }
+                if !gone { await discard(record, box: box) }
             }.value
             throw error
         }
@@ -155,6 +160,17 @@ public struct SandboxMove: Sendable {
             throw SandboxError.gone(provider)
         }
         return row
+    }
+
+    /// Whether the provider still has the sandbox `record` names: false only when it says it no longer has it.
+    func stillThere(_ record: SandboxRecord) async -> Bool {
+        do {
+            _ = try await existing(record)
+            return true
+        } catch {
+            if case SandboxError.gone = error { return false }
+            return true
+        }
     }
 
     /// `error`, or `gone` when the provider says 404.

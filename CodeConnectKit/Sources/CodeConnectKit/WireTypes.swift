@@ -1061,7 +1061,8 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
 
 /// Where a run that has moved runs (`SessionSummary.place`, minor 94).
 public struct SessionPlace: Codable, Sendable, Hashable {
-    /// Where it runs: "home", or the sandbox provider's name ("E2B", "Daytona", "Vercel").
+    /// Where it runs: "home", or the sandbox provider's name ("E2B", "Daytona", "Vercel"); for a session beginning in a
+    /// sandbox, the sandbox it goes to.
     public let at: String
     /// The daemon that lists it writes it. False on a copy another place writes now.
     public let here: Bool
@@ -3187,14 +3188,17 @@ public enum MoveDirection: String, Codable, Sendable {
     case out, home
 }
 
-/// A session that begins in a sandbox (minor 94): its folder at home, and its agent.
+/// A session that begins in a sandbox (minor 94): its folder at home, its agent, and the first message it starts with,
+/// which titles it at home from the claim on.
 public struct SandboxStart: Codable, Equatable, Sendable {
     public let cwd: String
     public let agent: String
+    public let prompt: String?
 
-    public init(cwd: String, agent: String) {
+    public init(cwd: String, agent: String, prompt: String? = nil) {
         self.cwd = cwd
         self.agent = agent
+        self.prompt = prompt
     }
 }
 

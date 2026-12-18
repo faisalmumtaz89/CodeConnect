@@ -125,7 +125,7 @@ public final class Machines {
             self.begin(children, of: requestID, from: model)
         }
         model.sandboxWait = { [weak self] in self?.sandboxWait(for: $0) }
-        model.sandboxPrompt = { [weak self] in self?.standing(session: $0)?.prompt }
+        model.sandboxPrompt = { [weak self] in self?.sandboxPrompt(session: $0) }
         return model
     }
 
@@ -201,8 +201,9 @@ public final class Machines {
                 owned.machineName = row.machineName
                 row = owned
             }
-            // A sign-in the person has yet to approve in the sandbox waits on them, as any request does.
-            if flows[row.id]?.needsYou == true { row.status = .blocked }
+            // A sign-in the person has yet to approve in the sandbox waits on them, as any request does: a move's, or the
+            // start's of a session this device begins there (C5).
+            if (flows[row.id] ?? starts.first { $0.session == row.id })?.needsYou == true { row.status = .blocked }
             return withStanding(row)
         }
     }
@@ -250,11 +251,13 @@ public final class Machines {
         }
     }
 
-    /// The model of the daemon that writes this session now: its computer's, or the sandbox's it runs in; a paused or
-    /// waking sandbox's link lists nothing, and is the model of its session all the same. Nil when none this app holds
-    /// does: a session its computer lists as a copy, in a sandbox this app holds no link to, is acted on nowhere.
+    /// The model of the daemon that writes this session now: its computer's, or the sandbox's it runs in; while it
+    /// moves and the place it goes to does not write it yet, the one sending it; a paused or waking sandbox's link lists
+    /// nothing, and is the model of its session all the same. Nil when none this app holds does: a session its computer
+    /// lists as a copy, in a sandbox this app holds no link to, is acted on nowhere.
     public func model(forSession key: String) -> AppModel? {
         (models + sandboxes).first { $0.writes(key) }
+            ?? (models + sandboxes).first { $0.sends(key) }
             ?? sandboxes.first { $0.sandboxSession == key && ($0.connection.sandboxPaused || $0.connection.sandboxWaking) }
     }
 
@@ -332,10 +335,10 @@ public final class Machines {
     // MARK: - Sandboxes
 
     /// The model of the sandbox daemon that serves `session`, which a computer lists: made once, and held until
-    /// `dropSandbox`. It pairs with nothing and is no computer, and its cache is its session's home's. Nil when no
-    /// computer lists the session.
+    /// `dropSandbox`, for the sandbox `sandboxID` names (the session's record's). It pairs with nothing and is no computer,
+    /// and its cache is its session's home's. Nil when no computer lists the session.
     @discardableResult
-    public func holdSandbox(session: String) -> AppModel? {
+    public func holdSandbox(session: String, sandboxID: String? = nil) -> AppModel? {
         if let held = sandboxes.first(where: { $0.sandboxSession == session }) { return held }
         guard let home = models.first(where: { $0.lists(session) }) else { return nil }
         let model = AppModel(
@@ -356,7 +359,9 @@ public final class Machines {
             home: { [weak home] in (home?.machineName ?? "your computer", home?.linkHealth.level == .offline) })
         model.onChildFinished = { [weak self] in self?.childFinished($0) }
         model.sandboxWait = { [weak self] in self?.sandboxWait(for: $0) }
-        model.sandboxPrompt = { [weak self] in self?.standing(session: $0)?.prompt }
+        model.sandboxPrompt = { [weak self] in self?.sandboxPrompt(session: $0) }
+        model.sandboxID = sandboxID
+        model.sandboxHomeWrites = { [weak home] in home?.writes(session) == true }
         model.start()
         sandboxes.append(model)
         return model
@@ -367,11 +372,22 @@ public final class Machines {
         fleet.filter { $0.machineID == machineID && $0.summary.sandboxProvider != nil }.count
     }
 
-    /// Let the sandbox's model for `session` go: its link closes, and nothing this device keeps for the session goes
-    /// with it.
-    public func dropSandbox(session: String) {
+    /// The session `session` came home from its sandbox by this device's move or End: `home` is asked for its list, and
+    /// the sandbox's link is let go once home writes the session (or after five seconds without), so the session has a
+    /// model throughout (L12).
+    func handedHome(_ session: String, to home: AppModel) async {
+        home.refreshFleet()
+        for _ in 0..<50 where !home.writes(session) { try? await Task.sleep(for: .milliseconds(100)) }
+        dropSandbox(session: session)
+    }
+
+    /// Let the sandbox's model for `session` go: its link closes. The session left that sandbox, so the list the link
+    /// kept for a cold launch goes too, unless `keepingItsList` (the same sandbox is held again); the session's events stay.
+    public func dropSandbox(session: String, keepingItsList: Bool = false) {
         guard let index = sandboxes.firstIndex(where: { $0.sandboxSession == session }) else { return }
-        sandboxes.remove(at: index).leave()
+        let model = sandboxes.remove(at: index)
+        if !keepingItsList { model.forgetSandboxList() }
+        model.leave()
     }
 
     // MARK: - Pairing

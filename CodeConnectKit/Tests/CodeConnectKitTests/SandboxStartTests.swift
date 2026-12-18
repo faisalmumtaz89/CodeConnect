@@ -169,6 +169,251 @@ final class SandboxStartTests: XCTestCase {
         XCTAssertFalse(said.said.contains("open UID1"))
     }
 
+    /// **A start waiting on its sign-in needs the person on its session's row too** (C5): the start knows its session once
+    /// its sandbox is recorded, and the row home lists for it (`claimed` in `sandbox-start-wire.json`, as ccd emits it)
+    /// waits on the person until the sign-in is approved. Must-fail: a start's flow is no session's until it opens, so its
+    /// row reads Running while the sign-in waits.
+    func testAStartWaitingOnItsSignInNeedsThePersonOnItsRow() async throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../fixtures/wire/sandbox-start-wire.json")
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        let claimed = try JSONDecoder().decode(
+            SessionSummary.self, from: JSONSerialization.data(withJSONObject: try XCTUnwrap(wire["claimed"])))
+        let said = Said()
+        let answers = [
+            "claim_move": MoveState(
+                moveID: "m", stage: .claimed, sessionUID: claimed.sessionUID, root: "/Users/me/.codeconnect", cwd: "/w/local-ai"),
+            "cancel_move": MoveState(moveID: "m", stage: .cancelled),
+        ]
+        let (flow, _, _) = flow(said, script: [SandboxSignInState(agent: "claude", step: .waiting, needsCode: true)], answers: answers)
+        let model = AppModel()
+        model.connection.simulateConnectedForTesting()
+        model.connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["session_uid": .bool(true)]), minor: Wire.sandboxStartMinor)
+        model.connection.injectForTesting(.sessions([claimed]))
+        let machines = Machines(holding: model)
+        machines.starts.append(flow)
+        XCTAssertEqual(machines.fleet.first { $0.id == claimed.sessionUID }?.status, .running, "before its sign-in")
+        flow.begin()
+        await settle(flow, until: { $0.signIn != nil })
+        XCTAssertEqual(flow.session, claimed.sessionUID)
+        XCTAssertEqual(machines.fleet.first { $0.id == claimed.sessionUID }?.status, .blocked, "its sign-in waits on the person")
+        flow.cancel()
+        await settle(flow)
+    }
+
+    // MARK: The start on every device
+
+    /// Home's listing of the session a device begins in E2B, `moment` of `fixtures/wire/sandbox-start-wire.json`, as ccd
+    /// emits it.
+    private func wire(_ moment: String) throws -> SessionSummary {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../fixtures/wire/sandbox-start-wire.json")
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        return try JSONDecoder().decode(SessionSummary.self, from: JSONSerialization.data(withJSONObject: try XCTUnwrap(wire[moment])))
+    }
+
+    /// A device whose computer, the session's home, lists `summary`.
+    private func device(listing summary: SessionSummary) -> Machines {
+        let model = AppModel()
+        model.connection.simulateConnectedForTesting()
+        model.connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["session_uid": .bool(true)]), minor: Wire.sandboxStartMinor)
+        model.connection.injectForTesting(.sessions([summary]))
+        return Machines(holding: model)
+    }
+
+    @MainActor final class Frames {
+        var frames: [ClientMessage] = []
+        func has(_ type: String) -> Bool {
+            frames.contains {
+                (try? JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any])?["type"] as? String == type
+            }
+        }
+    }
+
+    /// **Every device sees the start's one pending sign-in, and only the device starting it provisions** (PB-9, C5). Two
+    /// devices, home listing the start (`claimed`, as ccd emits it), each way round: the one starting it draws the step on
+    /// its start page and holds no second link; the other links to the sandbox only to attach, waits on the person on its
+    /// row, and draws the same step from what the sandbox says, its code going to the sandbox's prompt and its Cancel
+    /// ending the sign-in there. Must-fail: 0.19.71 links no start, so the other device's row reads Running with no step.
+    func testEveryDeviceSeesTheStartsSignInAndOnlyItsStarterProvisions() async throws {
+        let claimed = try wire("claimed")
+        let key = claimed.sessionUID
+        let record = SandboxRecord(provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: key, home: "Studio", secret: "s")
+        let waiting = SandboxSignInState(
+            agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/oauth/authorize?x=1")!, needsCode: true)
+        let answers = [
+            "claim_move": MoveState(moveID: "m", stage: .claimed, sessionUID: key, root: "/Users/me/.codeconnect", cwd: "/w/local-ai"),
+            "cancel_move": MoveState(moveID: "m", stage: .cancelled),
+        ]
+        let devices = [device(listing: claimed), device(listing: claimed)]
+        for (starting, watching) in [(devices[0], devices[1]), (devices[1], devices[0])] {
+            let (flow, _, _) = flow(Said(), script: [waiting], answers: answers)
+            starting.starts = [flow]
+            XCTAssertEqual(starting.sandboxesToLink(record: { _ in record }), [], "its own start may be any start")
+            flow.begin()
+            await settle(flow, until: { $0.signIn != nil })
+            XCTAssertEqual(starting.sandboxesToLink(record: { _ in record }), [], "the device starting it holds no second link")
+            XCTAssertNil(starting.startSignIn(session: key, record: { _ in record }), "its start page shows the step")
+            XCTAssertEqual(starting.fleet.first { $0.id == key }?.status, .blocked)
+
+            XCTAssertEqual(watching.sandboxesToLink(record: { _ in record }), [record], "another device attaches to it")
+            let held = try XCTUnwrap(watching.holdSandbox(session: key))
+            let sent = Frames()
+            held.connection.simulateConnectedForTesting()
+            held.connection.sendStub = { sent.frames.append($0) }
+            held.connection.injectForTesting(.sandboxSignIn(waiting))
+            XCTAssertEqual(watching.fleet.first { $0.id == key }?.status, .blocked, "it waits on the person there too")
+            XCTAssertEqual(watching.sandboxPrompt(session: key), "Moving to E2B. You can reply once it’s there.", "its reply box")
+            XCTAssertEqual(watching.sandboxWait(for: key), "Moving to E2B. You can reply once it’s there.", "a reply waits")
+            held.connection.simulateDisconnectForTesting()
+            XCTAssertNil(watching.startSignIn(session: key, record: { _ in record }), "its link dropped, it says nothing")
+            held.connection.simulateConnectedForTesting()
+            held.connection.injectForTesting(.sandboxSignIn(waiting))
+            let step = try XCTUnwrap(watching.startSignIn(session: key, record: { _ in record }), "the sandbox tells it again")
+            XCTAssertEqual(step.signIn, waiting)
+            step.submit(code: "q7N2xR8fLm4k93TwZp6Hc2#c41e9a")
+            step.cancel()
+            for _ in 0..<200 where !(sent.has("sandbox_sign_in_code") && sent.has("cancel_sandbox_sign_in")) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(sent.has("sandbox_sign_in_code"), "the code goes to the sandbox's prompt")
+            XCTAssertTrue(sent.has("cancel_sandbox_sign_in"), "Cancel ends the sign-in there")
+            held.connection.injectForTesting(.sandboxSignIn(SandboxSignInState(agent: "claude", step: .cancelled)))
+            XCTAssertNil(watching.standing(session: key), "a cancelled start's sign-in stands for nothing")
+            XCTAssertNotEqual(watching.fleet.first { $0.id == key }?.status, .blocked)
+
+            flow.cancel()
+            await settle(flow)
+            starting.starts = []
+            watching.dropSandbox(session: key)
+        }
+
+        // A start whose move failed: home writes its ended row with no sandbox, and the link to the sandbox goes.
+        let watching = devices[1]
+        _ = try XCTUnwrap(watching.holdSandbox(session: key))
+        let failed = try wire("failed")
+        try XCTUnwrap(watching.models.first).connection.injectForTesting(.sessions([failed]))
+        XCTAssertEqual(watching.sandboxesToDrop(), [failed.sessionUID])
+    }
+
+    /// **A start given up on another device stops here** (C5). When home no longer lists the session this device is
+    /// starting, another device's Cancel took it: the start's flow gives up, even with a sign-in that failed, which the
+    /// sandbox no longer says anything about, or a link that missed it. Must-fail: the flow waits at its sign-in for ever.
+    func testAStartGivenUpOnAnotherDeviceStopsHere() async throws {
+        let claimed = try wire("claimed")
+        let failed = SandboxSignInState(agent: "claude", step: .failed, message: "That code wasn’t accepted.")
+        let answers = [
+            "claim_move": MoveState(
+                moveID: "m", stage: .claimed, sessionUID: claimed.sessionUID, root: "/Users/me/.codeconnect", cwd: "/w/local-ai"),
+            "cancel_move": MoveState(moveID: "m", stage: .unknown),
+        ]
+        let (flow, _, _) = flow(Said(), script: [failed], answers: answers)
+        let starting = device(listing: claimed)
+        starting.starts = [flow]
+        flow.begin()
+        await settle(flow, until: { $0.signIn != nil })
+        try XCTUnwrap(starting.models.first).connection.injectForTesting(.sessions([]))
+        starting.reconcileSandboxes()
+        await settle(flow)
+        XCTAssertEqual(flow.outcome, .cancelled)
+    }
+
+    /// A sandbox whose daemon has not answered yet, `paused` or running, that says what a link asks of it.
+    struct Unanswered: SandboxClient {
+        let said: Said
+        var paused = false
+        let release = SandboxRelease(version: "0.19.70", image: "image", installer: Data(), versions: Data())
+        func checkKey() async throws {}
+        func make(sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox { fatalError() }
+        func wake(_ id: String) async throws -> ActiveSandbox {
+            said.add("wake")
+            return ActiveSandbox(id: id, address: URL(string: "https://8787-sbx-1.example")!, headers: [:],
+                                 commandURL: URL(string: "https://command.example")!, commandHeaders: [:], timerSeconds: 3600)
+        }
+        func pause(_ id: String) async throws {}
+        func setTimer(_ box: ActiveSandbox) async throws {}
+        func command(_ script: String, in box: ActiveSandbox) async throws -> String {
+            said.add("command")
+            if script.hasPrefix("ccd --version") { return "ccd 0.19.70" }
+            throw SandboxError.timeout
+        }
+        func startCCD(in box: ActiveSandbox, sessionID: String, secret: String, root: String?) async throws { said.add("start ccd") }
+        func list() async throws -> [SandboxListing] { [SandboxListing(id: "sbx-1", name: "cc-UID1", state: paused ? "paused" : "running")] }
+        func delete(_ id: String) async throws {}
+    }
+
+    /// **A link that only attaches never starts, updates or wakes the sandbox's daemon** (one owner of the sandbox: the
+    /// device starting the session). It finds the sandbox and dials it, and a daemon not answering yet is dialled again
+    /// later; a paused sandbox it leaves paused. A link of the device that may start the daemon does. Must-fail: a link that
+    /// attaches as any other link starts the daemon a second time, beside the device starting it.
+    func testALinkThatOnlyAttachesNeverStartsUpdatesOrWakesTheDaemon() async throws {
+        let record = SandboxRecord(provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: "UID1", home: "Studio", secret: "s")
+        for attachOnly in [true, false] {
+            let said = Said()
+            let link = SandboxLink(
+                client: Unanswered(said: said), record: record, budget: { SandboxBudget(used: 0) }, attachOnly: { attachOnly })
+            let address = try? await link.open(wake: false)
+            if attachOnly {
+                XCTAssertEqual(said.said, ["wake"], "it only finds the running sandbox's address")
+                XCTAssertNotNil(address, "and dials it")
+            } else {
+                XCTAssertTrue(said.said.contains("start ccd"), "\(said.said)")
+            }
+        }
+        let said = Said()
+        let paused = SandboxLink(
+            client: Unanswered(said: said, paused: true), record: record, budget: { SandboxBudget(used: 0) }, attachOnly: { true })
+        let opened = try await paused.open(wake: false)
+        XCTAssertNil(opened)
+        XCTAssertEqual(said.said, [], "a paused sandbox stays paused")
+    }
+
+    /// **A Cancel on another device gives the start up once** (C5). The device starting it, its sign-in cancelled, gives
+    /// the start up at home and deletes the sandbox, unless home no longer knows the move and the provider no longer has
+    /// the sandbox: another device's Cancel took it and deleted it. A sandbox still there goes, whoever gave the move up.
+    /// The other device deletes only when home tells it its Cancel gave the start up: never once the session has moved.
+    /// Must-fail: the device starting it deletes the sandbox again after the other device's Cancel deleted it.
+    func testACancelOnAnotherDeviceDeletesTheSandboxOnce() async throws {
+        let claimed = MoveState(moveID: "m", stage: .claimed, sessionUID: "UID1", root: "/Users/me/.codeconnect", cwd: "/w/local-ai")
+        let there = [SandboxListing(id: "sbx-1", name: "cc-UID1", state: "running")]
+        for (answer, rows, deletes) in [
+            (MoveState(moveID: "m", stage: .cancelled), there, true), (MoveState(moveID: "m", stage: .unknown), [], false),
+            (MoveState(moveID: "m", stage: .unknown), there, true),
+        ] {
+            let log = SandboxEndTests.Log()
+            var provider = SandboxEndTests.Provider(log: log)
+            provider.rows = rows
+            let move = SandboxMove(
+                provider: .e2b, client: provider, records: .init(save: { _ in }, remove: { log.add("record removed \($0)") }),
+                budget: SandboxBudget(used: 0)
+            ) { message in
+                let type = (try JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as? [String: Any])?["type"] as? String
+                return type == "claim_move" ? claimed : type == "cancel_move" ? answer : MoveState(moveID: "m", stage: .unknown)
+            }
+            _ = try? await move.out(
+                session: nil, start: SandboxStart(cwd: "/w/local-ai", agent: "claude"), place: "E2B", size: SandboxSize(),
+                homeName: "Studio", signIn: { _, _ in throw CancellationError() })
+            XCTAssertEqual(log.steps.contains("record removed UID1"), deletes, "home said \(answer.stage), \(rows.count) listed")
+        }
+
+        let record = SandboxRecord(provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: "UID1", home: "Studio", secret: "s")
+        let tooLate = MoveState(moveID: "m", stage: .claimed, sessionUID: "UID1", reason: "Too late to cancel")
+        for (answer, deletes) in [
+            (MoveState(moveID: "m", stage: .cancelled), true), (MoveState(moveID: "m", stage: .unknown), false), (tooLate, false),
+        ] {
+            let log = SandboxMoveTests.Log()
+            let removed = Said()
+            let move = SandboxMove(
+                provider: .e2b, client: SandboxMoveTests.Provider(log: log),
+                records: .init(save: { _ in }, remove: { _ in removed.add("record removed") })
+            ) { _ in answer }
+            try? await move.cancel(moveID: "m", direction: .out, record: record)
+            XCTAssertEqual(removed.said.contains("record removed"), deletes, "home said \(answer.stage)")
+        }
+    }
+
     /// **A refusal at home is the failure, in home's words, and nothing is made.**
     func testAHomeThatRefusesFailsTheStartInItsWords() async {
         let said = Said()
