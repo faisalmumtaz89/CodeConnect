@@ -123,8 +123,9 @@ pub fn bounded(enrichment: serde_json::Value) -> Option<serde_json::Value> {
 /// The payload key of a [`EventKind::SessionEnd`] that is a switch of account.
 pub const SWITCHED_TO: &str = "switched_to";
 
-/// The payload key, `true`, of a [`EventKind::SessionEnd`] its session's move filed: the move stopped the run to send
-/// it, and the run carries on where the move lands it, at its next message. An older daemon's ends carry none.
+/// The payload key, `true`, of a [`EventKind::SessionEnd`] its session's move filed, or a sandbox's run whose agent
+/// ended by itself: the move stopped the run to send it, or the sandbox kept only its files, and the run carries on
+/// where it is, at its next message. An older daemon's ends carry none.
 pub const MOVED: &str = "moved";
 
 /// The payload key of a [`EventKind::SessionEnd`] that says who ended the run: [`ENDED_BY_PERSON`] on the end of a run

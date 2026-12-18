@@ -733,8 +733,8 @@ impl Store {
         )?)
     }
 
-    /// Whether the run `uid`'s last end is the one its move filed ([`protocol::event::MOVED`]): its agent stopped to move,
-    /// and has not run since.
+    /// Whether the run `uid`'s last end is one it carries on from ([`protocol::event::MOVED`]): its agent stopped to
+    /// move, or ended by itself in a sandbox, and has not run since.
     pub(crate) fn ended_by_move(&self, uid: &str) -> Result<bool> {
         Ok(self
             .read()

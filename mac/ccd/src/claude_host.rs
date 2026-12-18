@@ -20647,6 +20647,68 @@ mod tests {
         }
     }
 
+    /// **A sandbox's run whose agent ended by itself carries on, as one a move stopped.** A sandbox that kept only its
+    /// files across a pause (Daytona, Vercel), or whose agent exited, finds its host gone. The session lives in its
+    /// sandbox until the person ends it, so it reads live until its next message, with End and Move, not Remove, and
+    /// End ends it. At home such a run reads ended, as before.
+    #[tokio::test]
+    async fn a_sandbox_run_whose_agent_ended_by_itself_carries_on() {
+        let _env = crate::ProcessEnvRead::take();
+        for sandboxed in [true, false] {
+            let rig = relaunch_rig();
+            let mut played = live_run_on(&rig, &rig.root.join("stub-host")).await;
+            let uid = played.uid.clone();
+            if sandboxed {
+                let sandbox = crate::sandbox::Sandbox {
+                    session_uid: uid.clone(),
+                    secret: "secret".into(),
+                };
+                assert!(rig.daemon.sandbox.set(sandbox).is_ok());
+            }
+            sdk(&mut played.write, 3, init_in(&rig.root)).await;
+            assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+            let db = rusqlite::Connection::open(rig.root.join("events.db")).unwrap();
+            db.execute(
+                "UPDATE run_hosts SET boot_sec = 1, boot_usec = 0 WHERE session_uid = ?1",
+                [&uid],
+            )
+            .unwrap();
+            // Where a move left it: the place its activation, or its move home, records.
+            db.execute(
+                "INSERT INTO session_place(session_uid, here, at, epoch, arrived_seq, frozen_seq, last_move, last_stage)
+                 VALUES (?1, 1, ?2, 1, 0, 0, 'm-moved', 'active')",
+                rusqlite::params![uid, if sandboxed { "E2B" } else { "home" }],
+            )
+            .unwrap();
+            let old = pid_in(&played.dir, "stub.pid");
+            stop(&played.dir);
+            gone(old).await;
+            drop(played.lines);
+            end_if_host_gone(&rig.daemon, &uid).await;
+            let read = || async {
+                let listed = rig.daemon.sessions().await.unwrap();
+                let session = listed
+                    .into_iter()
+                    .find(|session| session.session_uid == uid)
+                    .expect("the run is listed");
+                (session.lifecycle, session.relaunchable)
+            };
+            let expected = if sandboxed {
+                (Lifecycle::Live, false)
+            } else {
+                (Lifecycle::Exited, true)
+            };
+            assert_eq!(read().await, expected, "sandboxed {sandboxed}");
+            if sandboxed {
+                assert_eq!(
+                    rig.daemon.stop_run(&uid).await,
+                    protocol::ws::StopRunResult::AlreadyEnded
+                );
+                assert_eq!(read().await, (Lifecycle::Exited, false), "ended by End");
+            }
+        }
+    }
+
     /// **Decision 210 G3: the runs a message does not relaunch, each with nothing spawned.**
     /// A run End run ended refuses it as before; a run whose old host still has its group
     /// refuses it as still ending and stays `exited`; a relaunch whose host cannot be spawned

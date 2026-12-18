@@ -4059,7 +4059,12 @@ impl Daemon {
         if for_rewind {
             payload["rewinding"] = true.into();
         }
-        if self.moves.stops(session_uid) {
+        // A sandbox's run whose agent ended by itself (a pause that kept only its files, an exit) carries on in its
+        // sandbox, as one its move stopped: only the person's End ends a session there.
+        if self.moves.stops(session_uid)
+            || self.sandbox.get().is_some()
+                && payload["reason"] == crate::claude_host::PROCESS_ENDED
+        {
             payload[protocol::event::MOVED] = true.into();
         }
         let end = PendingEvent::new(&session, EventKind::SessionEnd, payload, Source::Daemon)
