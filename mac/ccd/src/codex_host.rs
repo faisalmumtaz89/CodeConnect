@@ -699,6 +699,12 @@ pub(crate) enum LinkCommand {
         setting: crate::claude_host::Setting,
         reply: tokio::sync::oneshot::Sender<SettingResult>,
     },
+    /// The thread set to `mode`, as home keeps a mode, before a rewind's edited turn: its outcome told on `reply`
+    /// ([`mode_params`]).
+    Mode {
+        mode: Value,
+        reply: tokio::sync::oneshot::Sender<SettingResult>,
+    },
     /// Live prompt rewind preflight, revert, or post-crash recovery on this Codex thread (minor 77).
     Rewind(CodexRewindCmd),
 }
@@ -1097,6 +1103,15 @@ async fn link(
                             .await;
                         }
                     }
+                    let _ = reply.send(told);
+                }
+                LinkCommand::Mode { mode, reply } => {
+                    let current = adapter.settings().cloned();
+                    let params = mode_params(&mode, current.as_ref());
+                    let told = update_settings(
+                        &client, &thread, &mut adapter, current, running.is_some(), params,
+                    )
+                    .await;
                     let _ = reply.send(told);
                 }
                 LinkCommand::Rewind(cmd) => {
@@ -2229,17 +2244,23 @@ async fn handle_codex_rewind(
     }
 }
 
+/// A test's link to the app-server at `sock_path` for the run `uid`'s `thread`, the thread's settings those Codex
+/// `answered` its resume with, when given.
 #[cfg(test)]
 pub(crate) async fn attach_test_link(
     daemon: Arc<Daemon>,
     uid: String,
     thread: String,
     sock_path: &Path,
+    answered: Option<&Value>,
 ) -> tokio::task::JoinHandle<()> {
     let client = crate::codex_client::connect(sock_path)
         .await
         .expect("connect to test mock codex socket");
-    let adapter = CodexAdapter::new(SessionKey::new(&uid, &uid));
+    let mut adapter = CodexAdapter::new(SessionKey::new(&uid, &uid));
+    if let Some(answer) = answered {
+        adapter.settings_answered(&thread, answer);
+    }
     let daemon_for_wait = Arc::clone(&daemon);
     let uid_for_wait = uid.clone();
     let handle = tokio::spawn(link(
@@ -3485,6 +3506,23 @@ pub(crate) fn preset(mode: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// The `thread/settings/update` fields that set the thread to `mode`, as home keeps a mode: its approval policy and
+/// sandbox, and its collaboration mode as [`update_params`] sets one, with the model and the effort of the thread's
+/// settings as Codex last named them (`current`). `None` when no settings were named.
+fn mode_params(mode: &Value, current: Option<&Value>) -> Option<Value> {
+    let collaboration = crate::claude_host::Setting::Mode {
+        mode: mode["collaboration_mode"]
+            .as_str()
+            .unwrap_or("default")
+            .to_string(),
+        confirmed: true,
+    };
+    let mut params = update_params(&collaboration, current)?;
+    params["approvalPolicy"] = mode["approval_policy"].clone();
+    params["sandboxPolicy"] = json!({ "type": mode["sandbox"] });
+    Some(params)
+}
+
 /// How long the link waits for Codex to answer a settings change.
 const SETTING_WAIT: Duration = Duration::from_secs(10);
 
@@ -3504,7 +3542,21 @@ async fn change_settings(
     running: bool,
     setting: &crate::claude_host::Setting,
 ) -> SettingResult {
-    let Some(mut params) = update_params(setting, current.as_ref()) else {
+    let params = update_params(setting, current.as_ref());
+    update_settings(client, thread, adapter, current, running, params).await
+}
+
+/// One `thread/settings/update` of `params` on `thread`, as [`change_settings`] sends an app's change; refused with
+/// nothing sent without them.
+async fn update_settings(
+    client: &Client,
+    thread: &str,
+    adapter: &mut CodexAdapter,
+    current: Option<Value>,
+    running: bool,
+    params: Option<Value>,
+) -> SettingResult {
+    let Some(mut params) = params else {
         return SettingResult::Refused {
             reason: "Codex hasn't said what this session's settings are yet, so nothing was \
                      changed."

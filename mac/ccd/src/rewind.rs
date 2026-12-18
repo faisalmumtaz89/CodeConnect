@@ -30,7 +30,7 @@ use protocol::agent::AgentKind;
 use protocol::event::{notice, EventKind, Lifecycle, PendingEvent, SessionKey, Source};
 use protocol::proc_identity::{boot_identity, liveness, Liveness};
 use protocol::rewind::{is_seq_cut, RewindCut, RewindFiles, RewindResult};
-use protocol::ws::{ComposeResult, SendTextResult, StopRunResult};
+use protocol::ws::{ComposeResult, SendTextResult, SettingResult, StopRunResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
@@ -593,6 +593,12 @@ impl Daemon {
     ) -> bool {
         let prompt_req_id = format!("rewind-prompt:{op_id}");
         if *agent == AgentKind::Codex {
+            if !self.codex_mode_set(uid).await {
+                crate::log_error!(
+                    "{uid}: Codex was not set to the session's mode, so the rewind's edited message was not sent"
+                );
+                return false;
+            }
             let hash = protocol::hash::compose_hash(uid, &edited_prompt);
             let res = self
                 .compose(uid, &prompt_req_id, edited_prompt, &hash, 0, &[])
@@ -619,6 +625,21 @@ impl Daemon {
                 SendTextResult::Sent { .. } | SendTextResult::Duplicate { .. }
             )
         }
+    }
+
+    /// The live Codex run `uid`'s thread set to the mode the session goes on in ([`crate::moves::mode_from`]) before
+    /// a rewind's edited turn: a revert leaves the thread's settings as they were, the mode the rewind's cut took away
+    /// included. Whether Codex took it; a run with no mode filed has none to set.
+    async fn codex_mode_set(&self, uid: &str) -> bool {
+        let Some((mode, _)) = crate::moves::mode_from(self, uid, &AgentKind::Codex).await else {
+            return true;
+        };
+        let Some(commands) = self.codex_link_commands(uid).await else {
+            return false;
+        };
+        let (reply, told) = oneshot::channel();
+        commands.send(LinkCommand::Mode { mode, reply }).is_ok()
+            && matches!(told.await, Ok(SettingResult::Applied { .. }))
     }
 
     pub async fn preview_rewind(
@@ -2287,6 +2308,7 @@ mod tests {
             duplicate_cursor: false,
             reverted_before: Vec::new(),
             started_prompts: Vec::new(),
+            asked: Vec::new(),
         }))
     }
 
@@ -2353,6 +2375,8 @@ mod tests {
         duplicate_cursor: bool,
         reverted_before: Vec<String>,
         started_prompts: Vec<String>,
+        /// Every request, by method with its params, as asked.
+        asked: Vec<(String, Value)>,
     }
 
     async fn spawn_mock_codex_server(
@@ -2382,8 +2406,10 @@ mod tests {
                 };
                 let method = frame["method"].as_str().unwrap_or_default();
                 let params = &frame["params"];
+                let mut report = None;
                 let reply = {
                     let mut st = state.lock().unwrap();
+                    st.asked.push((method.to_string(), params.clone()));
                     match method {
                         "thread/read" => json!({
                             "id": id,
@@ -2459,6 +2485,24 @@ mod tests {
                                 "result": { "turn": { "id": new_turn } }
                             })
                         }
+                        // Taken, and then reported as Codex reports a change of the thread's settings.
+                        "thread/settings/update" => {
+                            let collaboration = &params["collaborationMode"];
+                            report = Some(json!({
+                                "method": "thread/settings/updated",
+                                "params": {
+                                    "threadId": st.thread_id,
+                                    "threadSettings": {
+                                        "model": collaboration["settings"]["model"],
+                                        "effort": collaboration["settings"]["reasoning_effort"],
+                                        "approvalPolicy": params["approvalPolicy"],
+                                        "sandboxPolicy": params["sandboxPolicy"],
+                                        "collaborationMode": { "mode": collaboration["mode"] },
+                                    }
+                                }
+                            }));
+                            json!({ "id": id, "result": {} })
+                        }
                         _ => json!({
                             "id": id,
                             "error": { "code": -32601, "message": format!("unknown method {method}") }
@@ -2467,6 +2511,11 @@ mod tests {
                 };
                 if ws.send(Message::Text(reply.to_string())).await.is_err() {
                     break;
+                }
+                if let Some(report) = report {
+                    if ws.send(Message::Text(report.to_string())).await.is_err() {
+                        break;
+                    }
                 }
             }
         })
@@ -2608,6 +2657,7 @@ mod tests {
             uid.to_string(),
             thread,
             &sock,
+            None,
         )
         .await;
         daemon
@@ -2758,6 +2808,149 @@ mod tests {
             .find(|s| s.session_uid == uid)
             .unwrap();
         assert_eq!(summary.rewind_epoch, 1);
+    }
+
+    /// **A live Codex rewind sets the thread to the mode the person chose at home before the edited turn (L15 class).**
+    /// Codex in Full Access, a turn, then Default chosen at home and a second turn; a rewind to the first turn's prompt
+    /// asks Codex, after its revert and before the edited turn, for Default's approval policy, sandbox and
+    /// collaboration mode, and the run is then listed, and would resume, in Default. Must-fail: a rewind that leaves the
+    /// live thread's settings as they are asks nothing, and its cut leaves Full Access the run's newest mode, listed and
+    /// resumed.
+    #[tokio::test]
+    async fn a_live_codex_rewind_sets_the_thread_to_the_mode_chosen_at_home_before_the_edited_turn()
+    {
+        let tmp = TestDir::new("mode");
+        let mock = codex_mock("thr-mode", &["turn-2", "turn-1"]);
+        let daemon = test_daemon("rewind-codex-mode");
+        let uid = "01CODEXREWINDMODE000000001";
+        let key = SessionKey::new(uid, uid);
+        let row = make_session_row(
+            uid,
+            tmp.path(),
+            AgentKind::Codex,
+            Lifecycle::Live,
+            None,
+            Some("thr-mode"),
+        );
+        daemon.store.begin_run(&row, uid, None, None).unwrap();
+        let settings = |approval: &str, sandbox: &str| {
+            PendingEvent::new(
+                &key,
+                EventKind::Other(protocol::facts::CODEX_SETTINGS.into()),
+                json!({"model": "gpt-5.5", "effort": "medium", "approval_policy": approval,
+                    "sandbox": sandbox, "collaboration_mode": "default", "model_provider": "openai"}),
+                Source::Codex,
+            )
+        };
+        let mut prompts = Vec::new();
+        for (text, turn, (approval, sandbox)) in [
+            ("turn 1", "turn-1", ("never", "dangerFullAccess")),
+            ("turn 2", "turn-2", ("on-request", "workspaceWrite")),
+        ] {
+            daemon.ingest(settings(approval, sandbox)).await.unwrap();
+            let prompt = daemon
+                .ingest(
+                    PendingEvent::new(
+                        &key,
+                        EventKind::UserMessage,
+                        json!({"text": text}),
+                        Source::Daemon,
+                    )
+                    .with_turn_id(Some(turn.into())),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            prompts.push(prompt.seq);
+            daemon
+                .ingest(
+                    PendingEvent::new(&key, EventKind::TurnComplete, json!({}), Source::Codex)
+                        .with_turn_id(Some(turn.into())),
+                )
+                .await
+                .unwrap();
+        }
+        let sock = tmp.path().join("mode.sock");
+        let _srv = spawn_mock_codex_server(sock.clone(), Arc::clone(&mock)).await;
+        let answered = json!({"model": "gpt-5.5", "reasoningEffort": "medium", "approvalPolicy": "on-request",
+            "sandbox": {"type": "workspaceWrite"}, "collaborationMode": {"mode": "default"}});
+        let _link = crate::codex_host::attach_test_link(
+            Arc::clone(&daemon),
+            uid.to_string(),
+            "thr-mode".into(),
+            &sock,
+            Some(&answered),
+        )
+        .await;
+        daemon
+            .codex_history_mode(uid, &json!({"historyMode":"paginated"}))
+            .await;
+
+        let applied = daemon
+            .execute_rewind(uid, "req-mode", prompts[0], 0, "better turn 1".into(), None)
+            .await;
+        assert!(
+            matches!(
+                applied,
+                RewindResult::Applied {
+                    edited_prompt_sent: true,
+                    ..
+                }
+            ),
+            "{applied:?}"
+        );
+        let asked = mock.lock().unwrap().asked.clone();
+        let reverted = asked
+            .iter()
+            .position(|(method, _)| method == "thread/revert")
+            .expect("the thread was reverted");
+        let after: Vec<String> = asked[reverted + 1..]
+            .iter()
+            .map(|(method, params)| match method.as_str() {
+                "thread/settings/update" => format!(
+                    "{method} {}/{}/{}",
+                    params["approvalPolicy"].as_str().unwrap_or("none"),
+                    params["sandboxPolicy"]["type"].as_str().unwrap_or("none"),
+                    params["collaborationMode"]["mode"]
+                        .as_str()
+                        .unwrap_or("none")
+                ),
+                _ => method.clone(),
+            })
+            .collect();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let listed = loop {
+            let listed = daemon
+                .sessions()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|s| s.session_uid == uid)
+                .unwrap()
+                .permission_mode
+                .map(|fact| fact.value);
+            if listed.as_deref() == Some("auto") || Instant::now() >= deadline {
+                break listed;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let newest = daemon.store.newest_codex_settings(uid).unwrap();
+        let resumed = crate::moves::codex_settings(&daemon, uid, newest)
+            .await
+            .map(|settings| format!("{}/{}", settings["approval_policy"], settings["sandbox"]));
+        assert_eq!(
+            (after, listed, resumed),
+            (
+                vec![
+                    "thread/settings/update on-request/workspaceWrite/default".to_string(),
+                    "turn/start".to_string()
+                ],
+                Some("auto".to_string()),
+                Some(r#""on-request"/"workspaceWrite""#.to_string())
+            ),
+            "the edited turn, the list and the next resume all in the mode chosen at home"
+        );
+        assert_eq!(mock.lock().unwrap().started_prompts, vec!["better turn 1"]);
     }
 
     /// **A rewind a restart completes still sends the edited message, once.** ccd stopped after the provider
@@ -3215,6 +3408,7 @@ mod tests {
             uid_d.to_string(),
             "thr-d".into(),
             &sock_d,
+            None,
         )
         .await;
 
@@ -3296,6 +3490,7 @@ mod tests {
             uid.to_string(),
             "thr-u".into(),
             &sock,
+            None,
         )
         .await;
 
