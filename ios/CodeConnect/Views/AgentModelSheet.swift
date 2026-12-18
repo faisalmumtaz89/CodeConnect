@@ -164,7 +164,7 @@ struct AgentModelSheet: View {
                     Image(systemName: "square.grid.2x2").font(.system(size: 12, weight: .medium)).accessibilityHidden(true)
                 }
                 Text(agent?.shortName ?? "All").ccType(CC.type.footnote).fontWeight(.medium)
-                Text("\(shown)").ccType(CC.type.monoSmall).foregroundStyle(CC.text.tertiary)
+                Text("\(shown)").ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary)
             }
             .foregroundStyle(isOn ? CC.text.primary : CC.text.secondary)
             .padding(.horizontal, CC.space.sm)
