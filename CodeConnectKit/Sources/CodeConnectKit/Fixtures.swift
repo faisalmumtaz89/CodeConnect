@@ -1115,6 +1115,13 @@ enum Fixtures {
                     hosted += #""place":{"at":"E2B","here":true,"moving":"out","move_id":"m-start","epoch":0},"#
                         + #""title":"Load-test the router at 200 concurrent requests","#
                 }
+                // Any other standing: the session it is drawn for, there, lists the mode a sandbox runs it in, as ccd
+                // lists it from the move on, so its screen says it asks nothing.
+                if let standing = UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING"), standing != "start-sign-in",
+                    UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING_SESSION") == id
+                {
+                    hosted += #""permission_mode":{"value":"bypassPermissions","seq":1},"#
+                }
                 // `-CC_FIXTURE_TITLES YES`: each run carries a title (minor 63), the first line of its first message,
                 // as ccd sends one, so the list and the run's header draw it.
                 if site, index == 7 {
