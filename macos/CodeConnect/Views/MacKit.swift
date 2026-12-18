@@ -672,7 +672,8 @@ struct MenuHeader: View {
     var agent: AgentKind? = nil
 
     var body: some View {
-        HStack(spacing: Theme.size(6)) {
+        // A mark in the rows' check column, the name on their names.
+        HStack(spacing: Theme.size(8)) {
             if let agent { AgentIcon(agent, size: Theme.size(12)) }
             Text(text).font(Theme.ui(11, .medium))
         }
