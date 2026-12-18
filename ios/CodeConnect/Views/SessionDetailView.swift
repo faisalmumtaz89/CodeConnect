@@ -2203,16 +2203,22 @@ private struct TailPill: View {
 /// lines of text ticking, rather than the whole timeline behind it.
 private struct SessionBanner: View {
     @Environment(AppModel.self) private var model
+    @Environment(Machines.self) private var machines
     let key: String
     let onSettings: () -> Void
 
     var body: some View {
         // The sample fleet says so on every screen it reaches, not only on the
         // one it was entered from: a reader who pushed into a session is the
-        // reader furthest from the sentence that explains it.
+        // reader furthest from the sentence that explains it. A session whose
+        // sandbox is paused or waking reads as last seen (C10): its band says
+        // where the sandbox stands, so its link's state and its cache's age are
+        // not the session's.
         let candidates: [CCBannerItem?] =
             model.sampleFleetActive
             ? [.sampleFleet(onLeave: { model.stopSampleFleet() })]
+            : machines.standing(session: key)?.paused == true
+            ? []
             : [
                 model.linkHealth.ccBannerItem(
                     onRetry: { model.connection.retryNow() },

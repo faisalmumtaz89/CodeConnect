@@ -24,6 +24,15 @@ extension RenderCatalog {
                 try driver.requireExists(driver.text(containing: "Paused after 5 quiet minutes", in: app), "when it paused")
             },
             RenderScenario(
+                name: "sandbox-state-paused-reopened",
+                purpose: "A paused session opened with its sandbox's link down and its conversation from the cache: as last seen",
+                arguments: standing("paused") + ["-CC_FIXTURE_LINK", "offline", "-CC_FIXTURE_CACHED", "300"]
+            ) { app, driver in
+                try driver.requireExists(driver.text(containing: "Paused after 5 quiet minutes", in: app), "when it paused")
+                XCTAssertFalse(app.buttons["Try again"].exists, "no banner of the link's")
+                XCTAssertFalse(driver.text(containing: "From the cache", in: app).exists, "no banner of the cache's")
+            },
+            RenderScenario(
                 name: "sandbox-state-cap", purpose: "A session at E2B's monthly cap: Move home, and Raise Cap dimmed on the iPhone",
                 arguments: standing("cap")
             ) { app, driver in
