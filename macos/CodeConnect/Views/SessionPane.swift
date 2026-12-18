@@ -227,8 +227,9 @@ private struct Band: View {
         let branch = row.summary.gitBranch?.displaySafe
         // While a move is under way the line says where it goes: "lumen5090 → E2B".
         let route = machines.route(row)
-        let computer = route?.words ?? standing?.place ?? row.summary.sandboxProvider ?? row.machineName ?? "Unknown computer"
-        let word = paused ? nil : link.machineWord.map { live ? "· \($0)" : RunListWords.offline }
+        let computer = route?.words ?? row.summary.sandboxProvider ?? row.machineName ?? "Unknown computer"
+        // After the place, its sandbox's state, else its link's word ("Offline", "Pair again").
+        let word = standing?.state ?? link.machineWord
         let starter = row.summary.startedBy.flatMap { machines.title(ofSession: $0.sessionUID) }
         return HStack(spacing: Theme.size(5)) {
             if let starter, let main = row.summary.startedBy?.sessionUID {
@@ -266,15 +267,16 @@ private struct Band: View {
         )
         .help(
             [starter.map(StartAskWords.startedByHeader), project, FleetGroup.shellPath(row.summary.shownCwd), branch,
-             computer].compactMap { $0 }
+             computer, word].compactMap { $0 }
                 .joined(separator: " · "))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("session.place")
     }
 }
 
-/// Where a session is, read as one line, as its header writes it: project › branch · computer, its link's word after
-/// the computer in the header. The computer gives way last, so a long project or branch is what shortens.
+/// Where a session is, read as one line, as its header writes it: project › branch · computer, then in the header · its
+/// state ("Paused", "Offline"): every · on the line one alike. The computer gives way last, so a long project or branch is
+/// what shortens.
 struct PlaceLine: View {
     let project: String
     let branch: String?
@@ -282,7 +284,7 @@ struct PlaceLine: View {
     let os: String?
     /// The header's while the session moves: its way in the computer's place, each place with its mark (C9).
     var route: SandboxRoute? = nil
-    /// The header's: its link's word after the computer, and whether the link is up.
+    /// The header's: the place's state or its link's word, after a · of its own, and whether the link is up.
     var word: String? = nil
     var live = true
     /// The header's identifier for its branch, which is its alone.
@@ -307,10 +309,13 @@ struct PlaceLine: View {
                     ComputerMark(os: os, size: 9)
                     Text(computer).fadingLine()
                 }
-                if let word { Text(word).foregroundStyle(Theme.text3).fixedSize() }
             }
             .foregroundStyle(live ? Theme.text2 : Theme.text3)
             .layoutPriority(1)
+            if let word {
+                Text(verbatim: "·").accessibilityHidden(true)
+                Text(word).fixedSize().layoutPriority(1)
+            }
         }
         .font(Theme.ui(11.5))
         .foregroundStyle(Theme.text3)

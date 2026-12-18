@@ -17,10 +17,12 @@ public struct SandboxStanding: Equatable, Sendable {
     /// The agent's sign-in, while it is refused or being made again; nil once it is signed in.
     public let signIn: SandboxSignInState?
 
-    /// "E2B · Paused" or "E2B · Waking": what a row and a header say of the place; nil while it runs.
-    public var place: String? {
-        waking ? SandboxStateWords.place(provider, "Waking") : paused ? SandboxStateWords.place(provider, "Paused") : nil
-    }
+    /// "Paused" or "Waking": what a row and a header say of the sandbox after its name, past the place line's own ·; nil
+    /// while it runs.
+    public var state: String? { waking ? "Waking" : paused ? "Paused" : nil }
+
+    /// "E2B · Paused" or "E2B · Waking": the place with its state in words, as a card says why it waits; nil while it runs.
+    public var place: String? { state.map { SandboxStateWords.place(provider, $0) } }
 
     /// What the terminal's bar says in place of "Offline": "Paused", "Waking", "Paused at the cap"; nil while it runs.
     public var terminalState: String? {

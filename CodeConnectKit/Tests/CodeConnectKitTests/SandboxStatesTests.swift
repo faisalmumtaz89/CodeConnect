@@ -18,6 +18,9 @@ final class SandboxStatesTests: XCTestCase {
     // MARK: Words
 
     func testTheWordsOfThePausedCapAndSignInStates() {
+        XCTAssertEqual(standing().state, "Paused")
+        XCTAssertEqual(standing(waking: true).state, "Waking")
+        XCTAssertEqual(standing(paused: false).state, nil)
         XCTAssertEqual(standing().place, "E2B · Paused")
         XCTAssertEqual(standing(waking: true).place, "E2B · Waking")
         XCTAssertEqual(standing(paused: false).place, nil)

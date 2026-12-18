@@ -307,6 +307,19 @@ struct SandboxStatesRender {
                 failures.append("\(name)'s · stands \(gaps.before) px after the words before it, \(gaps.after) px before its place")
             }
         }
+        // Every · on a place line is the line's one separator, drawn alike: a paused sandbox's row and header, where its
+        // state follows its place (A1).
+        for (name, render, rows) in [("a paused sandbox's row", paused, 308..<336), ("a paused sandbox's header", pausedPane, 56..<82)] {
+            let found = dots(render, rows: rows, columns: 36..<1400)
+            guard found.count == 2 else {
+                failures.append("\(name) draws \(found.count) ·, not one before its place and one before its state")
+                continue
+            }
+            let (first, second) = (found[0], found[1])
+            if abs(first.before - second.before) > 2 || abs(first.after - second.after) > 2 || abs(first.ink - second.ink) > 0.02 {
+                failures.append("\(name) draws its two · unlike: \(first) and \(second)")
+            }
+        }
         if differs(paused, pausedLinked, in: (x: 0, y: 0, width: 1040, height: 1200)) { failures.append("a paused row reads offline") }
         if differs(pausedPane, pausedPaneLinked, in: (x: 0, y: 0, width: 1520, height: 140)) {
             failures.append("a paused header reads offline")
@@ -325,9 +338,14 @@ struct SandboxStatesRender {
     }
 
     /// The ink either side of the first · on a line of a render (its pixel `rows`, read across `columns`, which start on its
-    /// ground), in pixels: from the ink before it, and to the ink after it. The · is a run of ink at most 6 pixels wide
-    /// and tall, after some other ink.
+    /// ground), in pixels: from the ink before it, and to the ink after it.
     static func dotGaps(_ b: NSBitmapImageRep, rows: Range<Int>, columns: Range<Int>) -> (before: Int, after: Int)? {
+        dots(b, rows: rows, columns: columns).first.map { ($0.before, $0.after) }
+    }
+
+    /// Each · on a line of a render, as `dotGaps` reads one, with its brightest ink. A · is a run of ink at most 6 pixels
+    /// wide and tall, about as wide as tall (a hyphen is not), between other ink.
+    static func dots(_ b: NSBitmapImageRep, rows: Range<Int>, columns: Range<Int>) -> [(before: Int, after: Int, ink: CGFloat)] {
         let ground = b.colorAt(x: columns.lowerBound, y: rows.lowerBound)
         var runs: [(x: Range<Int>, y: ClosedRange<Int>)] = []
         for x in columns where x < b.pixelsWide {
@@ -339,10 +357,15 @@ struct SandboxStatesRender {
                 runs.append((x..<x + 1, top...bottom))
             }
         }
-        guard let dot = runs.indices.dropFirst().first(where: { runs[$0].x.count <= 6 && runs[$0].y.count <= 6 }),
-            dot + 1 < runs.count
-        else { return nil }
-        return (runs[dot].x.lowerBound - runs[dot - 1].x.upperBound, runs[dot + 1].x.lowerBound - runs[dot].x.upperBound)
+        return runs.indices.dropFirst().dropLast().filter {
+            runs[$0].x.count <= 6 && runs[$0].y.count <= 6 && abs(runs[$0].x.count - runs[$0].y.count) <= 2
+        }.map { dot in
+            let ink = runs[dot].x.flatMap { x in runs[dot].y.compactMap { b.colorAt(x: x, y: $0)?.usingColorSpace(.deviceRGB) } }
+                .map { max($0.redComponent, $0.greenComponent, $0.blueComponent) }.max() ?? 0
+            return (
+                runs[dot].x.lowerBound - runs[dot - 1].x.upperBound, runs[dot + 1].x.lowerBound - runs[dot].x.upperBound, ink
+            )
+        }
     }
 
     /// The first column of pixels from the left with anything drawn on the ground (the window colour, read in the

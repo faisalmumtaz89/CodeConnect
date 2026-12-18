@@ -46,6 +46,8 @@ extension HomeRow {
         /// Its computer's everyday name, or nil where the line drops it (the list narrowed to it).
         let computer: String?
         let os: String?
+        /// Its sandbox's state after the place, "Paused" or "Waking", or nil while it runs.
+        var state: String? = nil
         let approval: ApprovalItem?
         var asksQuestion: Bool {
             approval.map { DecisionCard.questionCard(card: $0.card, agent: mark.summary.agent) != nil } ?? false
@@ -225,7 +227,7 @@ private struct HomeRowFace: View, Equatable {
         let dot = Text(verbatim: " · ").foregroundStyle(CC.text.disabled)
         let place = content.computer.map { name in
             (ComputerKindMark.symbol(content.os).map { Text(Image(systemName: $0)) + Text(verbatim: " ") }
-                ?? Text(verbatim: "")) + Text(name) + (labelsOffline ? Text(verbatim: " \(RunListWords.offline)") : Text(verbatim: ""))
+                ?? Text(verbatim: "")) + Text(name) + (placeState.map { dot + Text(verbatim: $0) } ?? Text(verbatim: ""))
         }
         if let line = content.displayedLine {
             // Keep a shell option's leading hyphens with its name when the activity wraps.
@@ -255,16 +257,24 @@ private struct HomeRowFace: View, Equatable {
 
     @ViewBuilder private var computer: some View {
         if let name = content.computer {
-            HStack(spacing: 5) {
-                ComputerKindMark(os: content.os, size: 12)
-                Text(name).ccType(CC.type.reading)
-                if labelsOffline { Text(RunListWords.offline).ccType(CC.type.reading) }
+            HStack(spacing: 7) {
+                HStack(spacing: 5) {
+                    ComputerKindMark(os: content.os, size: 12)
+                    Text(name).ccType(CC.type.reading)
+                }
+                if let placeState {
+                    separator
+                    Text(placeState).ccType(CC.type.reading)
+                }
             }
             .foregroundStyle(CC.text.tertiary)
             .lineLimit(1)
             .fixedSize()
         }
     }
+
+    /// What follows the place past a · as the project's: its sandbox's state, or "Offline" for a computer not reached.
+    private var placeState: String? { content.state ?? (labelsOffline ? RunListWords.offline : nil) }
 
     private var separator: some View {
         Text(verbatim: "·").ccType(CC.type.reading).foregroundStyle(CC.text.disabled)
@@ -285,7 +295,8 @@ private struct HomeRowFace: View, Equatable {
             ? HomeLine.limitReached : content.mark.status == .idle ? "Your turn" : content.mark.statusWord
         let ago = ageAt.timeIntervalSince(content.since)
         return [
-            row.title, state, content.displayedLine ?? content.project, content.computer.map { "on \($0)" },
+            row.title, state, content.displayedLine ?? content.project,
+            content.computer.map { "on " + ([$0] + [content.state].compactMap { $0 }).joined(separator: " · ") },
             content.subSessions.map { RunListWords.subSessionCount($0.count) },
             offline ? "Offline" : nil,
             needsYou ? "waiting \(Format.spokenDuration(ago))" : "last activity \(Format.spokenAge(ago))",

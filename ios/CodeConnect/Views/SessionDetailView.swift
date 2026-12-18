@@ -1229,7 +1229,8 @@ struct SessionDetailView: View {
         // move is under way, where it goes: "lumen5090 → E2B".
         let home = row.flatMap { machines.model(for: $0.machineID) } ?? model
         let route = row.flatMap(machines.route)
-        let computer = route?.words ?? machines.standing(session: key)?.place ?? summary?.sandboxProvider ?? home.machineName
+        let computer = route?.words ?? summary?.sandboxProvider ?? home.machineName
+        let state = machines.standing(session: key)?.state
         let os = summary?.sandboxProvider != nil ? "sandbox" : home.machineOS
         return VStack(alignment: .leading, spacing: 1) {
             Text(verbatim: summary?.title ?? label.project)
@@ -1237,8 +1238,8 @@ struct SessionDetailView: View {
                 .foregroundStyle(CC.text.primary)
                 .ccFade()
             ViewThatFits(in: .horizontal) {
-                barPlace(branch: branch, computer: computer, os: os, route: route).fixedSize()
-                barPlace(branch: nil, computer: computer, os: os, route: route)
+                barPlace(branch: branch, computer: computer, os: os, route: route, state: state).fixedSize()
+                barPlace(branch: nil, computer: computer, os: os, route: route, state: state)
             }
             .ccType(CC.type.footnote)
             .foregroundStyle(CC.text.secondary)
@@ -1250,13 +1251,15 @@ struct SessionDetailView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            [summary?.title ?? project, project, branch.map { "branch \($0)" }, computer.map { "on \($0)" }]
+            [summary?.title ?? project, project, branch.map { "branch \($0)" },
+             computer.map { "on " + ([$0] + [state].compactMap { $0 }).joined(separator: " · ") }]
                 .compactMap { $0 }.joined(separator: ", "))
         .accessibilityIdentifier("session-title")
     }
 
-    /// While the session moves, its `route` stands in the computer's place, each place with its mark (C9).
-    private func barPlace(branch: String?, computer: String?, os: String?, route: SandboxRoute?) -> some View {
+    /// While the session moves, its `route` stands in the computer's place, each place with its mark (C9); a paused
+    /// sandbox's `state` follows its place past a · of its own, as the place follows the project.
+    private func barPlace(branch: String?, computer: String?, os: String?, route: SandboxRoute?, state: String?) -> some View {
         HStack(spacing: 4) {
             Text(verbatim: project).ccFade()
             if let branch {
@@ -1274,6 +1277,10 @@ struct SessionDetailView: View {
                 } else {
                     barMark(os)
                     Text(verbatim: computer).ccFade()
+                }
+                if let state {
+                    Text(verbatim: "·").foregroundStyle(CC.text.tertiary)
+                    Text(verbatim: state)
                 }
             }
         }
