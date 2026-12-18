@@ -60,7 +60,7 @@ struct TimelineRow: View {
                 text: text, isInterrupted: isInterrupted,
                 onCollapse: { onCollapse?(item.id) }, onExpand: onExpand)
         case .tool(let tool):
-            CallLine(tool: tool, id: item.id)
+            CallLine(tool: tool, id: item.id, paused: model.sandboxPaused)
         case .approval(let approval):
             if let questions = DecisionCard.questionCard(card: approval.card, agent: agent) {
                 QuestionRow(

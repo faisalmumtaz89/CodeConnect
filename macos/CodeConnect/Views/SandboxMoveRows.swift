@@ -3,7 +3,8 @@ import SwiftUI
 
 /// A session's move between a computer and a sandbox, as rows in its own pane (C9, C11): where it is going and when the
 /// person asked, the steps ticking off, the agent's sign-in there waiting on the person, and Cancel until home has the
-/// code. Once the session is there the rows fold into one line; a move that failed says so in the step's words.
+/// code. Once the session is there the rows fold into one line; a move that failed says so in the step's words. Each line
+/// stands as the timeline's notices do: its mark at the column's side, its words where theirs are.
 struct SandboxMoveRows: View {
     let flow: SandboxFlow
     /// The notice of a failed move was read.
@@ -47,7 +48,8 @@ struct SandboxMoveRows: View {
             ForEach(flow.lines.filter { $0.mark != .waiting }) { step in
                 row(step)
                 if step.id == .signingIn, step.mark == .needsYou {
-                    SandboxSignInView(step: flow, width: 432).padding(.leading, Theme.size(26)).padding(.top, Theme.size(5))
+                    // Under the step's words, past its 13 pt mark and the row's 8 pt gap.
+                    SandboxSignInView(step: flow, width: 432).padding(.leading, Theme.size(21)).padding(.top, Theme.size(5))
                 }
             }
             if flow.canCancel, !flow.needsYou || flow.signIn?.needsCode != true {
@@ -69,7 +71,6 @@ struct SandboxMoveRows: View {
                 Text(took).font(Theme.code(11)).foregroundStyle(Theme.text3)
             }
         }
-        .padding(.leading, Theme.size(5))
         .padding(.trailing, Theme.size(25))
         .frame(height: Theme.size(24))
         .accessibilityElement(children: .combine)
@@ -81,7 +82,6 @@ struct SandboxMoveRows: View {
             mark.frame(width: Theme.size(13), height: Theme.size(13))
             Text(text).font(Theme.ui(12.5)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.leading, Theme.size(5))
         .accessibilityIdentifier("session.move.\(id)")
     }
 

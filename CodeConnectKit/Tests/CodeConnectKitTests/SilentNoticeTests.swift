@@ -7,7 +7,7 @@ import XCTest
 /// `protocol::acp::FULL_ACCESS`).
 @MainActor
 final class SilentNoticeTests: XCTestCase {
-    private let words = "Full Access - this session decides for itself and will not ask you"
+    private let words = "Full Access · this session decides for itself and will not ask you"
 
     func testEveryAgentsFullAccessGetsTheNotice() {
         XCTAssertEqual(SessionState.silentNotice(permissionMode: "bypassPermissions"), words, "Claude Code")

@@ -1100,7 +1100,28 @@ enum Fixtures {
             let agent = codex ? "\"agent\":\"codex\"," : ""
             var hosted = ""
             var lifecycle = "live"
+            var git = gitFacts(index)
+            var lastSeq = 10
             #if DEBUG
+                // `-CC_SANDBOX_STANDING start-sign-in`: the session that standing names is listed as home lists one
+                // another device is starting in E2B (`fixtures/wire/sandbox-start-wire.json`'s `claimed`): starting,
+                // on its way out, titled by its first message, with nothing recorded and nothing changed yet.
+                if UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING") == "start-sign-in",
+                    UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING_SESSION") == id
+                {
+                    lifecycle = "starting"
+                    git = ""
+                    lastSeq = 0
+                    hosted += #""place":{"at":"E2B","here":true,"moving":"out","move_id":"m-start","epoch":0},"#
+                        + #""title":"Load-test the router at 200 concurrent requests","#
+                }
+                // Any other standing: the session it is drawn for, there, lists the mode a sandbox runs it in, as ccd
+                // lists it from the move on, so its screen says it asks nothing.
+                if let standing = UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING"), standing != "start-sign-in",
+                    UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING_SESSION") == id
+                {
+                    hosted += #""permission_mode":{"value":"bypassPermissions","seq":1},"#
+                }
                 // `-CC_FIXTURE_TITLES YES`: each run carries a title (minor 63), the first line of its first message,
                 // as ccd sends one, so the list and the run's header draw it.
                 if site, index == 7 {
@@ -1125,10 +1146,10 @@ enum Fixtures {
                 }
             #endif
             return """
-                {"session_id":"\(id)",\(agent)\(hosted)\(gitFacts(index))\
+                {"session_id":"\(id)",\(agent)\(hosted)\(git)\
                 "cwd":"\(cwd(index))","project_label":"\(projectLabel(index))",\
                 "lifecycle":"\(lifecycle)","link":"attached",\
-                "last_seq":10,"created_at":"\(stamp)","updated_at":"\(stamp)",\
+                "last_seq":\(lastSeq),"created_at":"\(stamp)","updated_at":"\(stamp)",\
                 "blocked_on":[\(blocked.joined(separator: ","))]}
                 """
         }

@@ -83,19 +83,19 @@ struct SandboxSignInView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 CCField(
                     label: nil, text: $code, placeholder: SandboxStartWords.codePlaceholder, autocapitalization: .never,
-                    disableAutocorrection: true, isMono: true)
+                    disableAutocorrection: true)
                     .accessibilityIdentifier("sandbox-start-code")
-                HStack(spacing: CC.space.sm) {
-                    CCButton(SandboxStartWords.cancel, variant: .secondary) { step.cancel() }
+                // The pair as every two-button ask on the iPhone has it (Deny and Allow): side by side, one height, the
+                // one that acts filled. Sign In is off while the box is empty, which its placeholder already says.
+                CCAdaptiveStack(horizontalSpacing: CC.space.sm, verticalSpacing: CC.space.sm) {
+                    CCButton(SandboxStartWords.cancel, variant: .secondary, size: .md, fullWidth: true) { step.cancel() }
                         .accessibilityIdentifier("sandbox-start-cancel")
-                    CCButton(
-                        SandboxStartWords.signIn, variant: .filled,
-                        disabledReason: code.trimmingCharacters(in: .whitespaces).isEmpty ? .init(SandboxStartWords.codePlaceholder) : nil
-                    ) {
+                    CCButton(SandboxStartWords.signIn, variant: .primary, size: .md, fullWidth: true) {
                         let sent = code.trimmingCharacters(in: .whitespaces)
                         code = ""
                         step.submit(code: sent)
                     }
+                    .disabled(code.trimmingCharacters(in: .whitespaces).isEmpty)
                     .accessibilityIdentifier("sandbox-start-sign-in")
                 }
             }
@@ -136,12 +136,13 @@ struct SandboxSignInView: View {
         }
     }
 
+    /// A page named as a link, as the Mac and the key sheet name one: in the boards' link colour, with ↗.
     private func linked(_ before: String, _ url: URL?, _ link: String, _ after: String) -> AttributedString {
         var text = AttributedString(before)
-        var run = AttributedString(link)
+        var run = AttributedString(link + " ↗")
         if let url {
             run.link = url
-            run.foregroundColor = CC.color.accent
+            run.foregroundColor = ToolCallTokens.link.color(isDark: true)
         }
         text.append(run)
         text.append(AttributedString(after))
@@ -149,10 +150,10 @@ struct SandboxSignInView: View {
     }
 
     private func codex(_ link: URL, host: String, code: String) -> AttributedString {
-        var text = AttributedString(SandboxStartWords.codexOpen(host, code: code))
-        if let range = text.range(of: host) {
+        var text = AttributedString(SandboxStartWords.codexOpen(host + " ↗", code: code))
+        if let range = text.range(of: host + " ↗") {
             text[range].link = link
-            text[range].foregroundColor = CC.color.accent
+            text[range].foregroundColor = ToolCallTokens.link.color(isDark: true)
         }
         return text
     }
@@ -160,7 +161,8 @@ struct SandboxSignInView: View {
 
 /// A session's move between a computer and a sandbox, as the steps above its reply box (C9, C11): where it is going and
 /// when the person asked, the steps ticking off, and the agent's sign-in there waiting on the person. Once the session is
-/// there the steps fold into one line; a move that failed says so in the step's words.
+/// there the steps fold into one line; a move that failed says so in the step's words. Each line stands as the timeline's
+/// notices do, its mark in the gutter and its words on the content column, where the steps' words are.
 struct SandboxMoveSteps: View {
     let flow: SandboxFlow
     /// The notice of a failed move was read.
@@ -172,16 +174,14 @@ struct SandboxMoveSteps: View {
             case .cancelled:
                 EmptyView()
             case .failed(let words):
-                Text(SandboxMoveWords.failed(flow, words))
-                    .ccType(CC.type.footnote)
-                    .foregroundStyle(CC.color.danger)
-                    .fixedSize(horizontal: false, vertical: true)
+                line("warning", CC.color.danger, SandboxMoveWords.failed(flow, words), CC.color.danger)
                 CCButton("OK", variant: .secondary, action: dismiss)
+                    .padding(.leading, TimelineSpine.content)
                     .accessibilityIdentifier("session-move-ok")
             case .opened:
-                Text(SandboxMoveWords.folded(flow)).ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary)
+                line("check-circle", CC.text.tertiary, SandboxMoveWords.folded(flow), CC.text.tertiary)
             case .running:
-                Text(SandboxMoveWords.header(flow)).ccType(CC.type.footnote).foregroundStyle(CC.text.secondary)
+                line("info", CC.text.tertiary, SandboxMoveWords.header(flow), CC.text.secondary)
                 SandboxFlowSteps(flow: flow, hidesWaiting: true)
             }
         }
@@ -190,5 +190,15 @@ struct SandboxMoveSteps: View {
         .padding(.top, CC.space.sm)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("session-move")
+    }
+
+    private func line(_ mark: String, _ markColor: Color, _ words: String, _ color: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: TimelineSpine.gap) {
+            CCIcon(mark, size: TimelineSpine.mark, weight: .medium, maxSize: CCColumn.markMaxSize)
+                .foregroundStyle(markColor)
+                .ccGutterMark()
+                .ccMark(beside: CC.type.footnote)
+            Text(words).ccType(CC.type.footnote).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

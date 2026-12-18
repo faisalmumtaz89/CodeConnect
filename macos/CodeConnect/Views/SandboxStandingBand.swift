@@ -80,7 +80,8 @@ struct SandboxStandingBand: View {
                 }
             }
             if let step {
-                SandboxSignInView(step: step, width: 432).padding(.leading, Theme.size(26))
+                // Under the title's words, past its 13 pt mark and the row's 8 pt gap.
+                SandboxSignInView(step: step, width: 432).padding(.leading, Theme.size(21))
             } else {
                 HStack(spacing: Theme.size(8)) {
                     Text(band == .cap ? SandboxStateWords.capLine(standing.provider) : SandboxStateWords.signInLine(standing.agent))

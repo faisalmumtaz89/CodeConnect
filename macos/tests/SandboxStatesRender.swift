@@ -90,10 +90,10 @@ struct SandboxStatesRender {
     }
 
     /// The home computer, paired and live, listing a session in E2B whose sandbox this device holds a link to, standing as
-    /// `standing` says.
+    /// `standing` says; with `asks`, its turn there asked at that time to run a command and waits on the card.
     @MainActor static func machines(
         paused: Bool = false, waking: Bool = false, atCap: Bool = false, quietAt: Date? = nil, signIn: SandboxSignInState? = nil,
-        homeOffline: Bool = false
+        homeOffline: Bool = false, asks: Date? = nil
     ) throws -> Machines {
         let pairing = PairingStore(ephemeral: true)
         pairing.save(DaemonEndpoint(host: "lumen.tail1234.ts.net", port: 8787, credential: .token("t"), useTLS: false))
@@ -127,8 +127,12 @@ struct SandboxStatesRender {
         }
         let held = try XCTUnwrapModel(machines.holdSandbox(session: "load-test"))
         held.connection.simulateConnectedForTesting()
-        held.connection.injectForTesting(.sessions([try inSandbox("load-test", place: #"{"at":"E2B","here":true}"#)]))
-        for event in try conversation("load-test") { held.connection.injectForTesting(event) }
+        held.connection.injectForTesting(.sessions([
+            try inSandbox("load-test", place: #"{"at":"E2B","here":true}"#, mode: asks == nil ? "bypassPermissions" : "default")
+        ]))
+        for event in try asks.map({ try asking("load-test", at: $0) }) ?? conversation("load-test") {
+            held.connection.injectForTesting(event)
+        }
         held.connection.simulateDisconnectForTesting()
         held.connection.simulateSandboxForTesting(paused: paused, waking: waking, atCap: atCap, quietAt: quietAt, signIn: signIn)
         return machines
@@ -186,6 +190,14 @@ struct SandboxStatesRender {
         let pausedPane = snapshot(StatesPane(machines: pausedPaneMachines, row: try row(pausedPaneMachines)), size: paneSize, wait: 1)
         try write(pausedPane, "pane-paused", in: out)
         let pausedPaneLinked = snapshot(StatesPane(machines: pausedUp, row: try row(pausedUp)), size: paneSize, wait: 1)
+        // A card that waited an hour, after which ccd's quiet rule let the sandbox pause, four minutes ago: its link closed,
+        // nothing known of its daemon, as a pause leaves it.
+        let pausedAt = Date.now.addingTimeInterval(-4 * 60)
+        let carded = try machines(paused: true, quietAt: pausedAt, asks: pausedAt.addingTimeInterval(-65 * 60))
+        try XCTUnwrapModel(carded.sandboxes.first).connection.setPhaseForTesting(.idle)
+        try write(
+            snapshot(StatesPane(machines: carded, row: try row(carded)), size: CGSize(width: 760, height: 620), wait: 1),
+            "pane-paused-card", in: out)
 
         // Over the reply box.
         let quietMachines = try machines(paused: true, quietAt: quiet)
@@ -255,6 +267,12 @@ struct SandboxStatesRender {
         if !differs(quietBand, none, in: box) { failures.append("a quiet pause is not said") }
         if !differs(capBand, awayBand, in: box) { failures.append("home away does not dim the way home") }
         if !differs(signBand, againBand, in: box) { failures.append("Sign In Again does not show the sign-in step") }
+        // The sign-in step stands under the title's words, not past them.
+        if let (title, step) = wordColumns(againBand) {
+            if abs(title - step) > 1 { failures.append("the sign-in step starts at \(step / 2) pt, its title's words at \(title / 2) pt") }
+        } else {
+            failures.append("the Sign In Again band draws no title with a line under it")
+        }
         if !differs(end, endLost, in: (x: 0, y: 0, width: 960, height: 800)) { failures.append("the lost work is not a row of the card") }
         // The pane's foot reads inside the column's 28 pt sides, where the timeline above it starts (C9, C10).
         for (name, render) in [("the quiet pause", quietBand), ("the End's steps", ending), ("the failed End", endFailed)] {
@@ -340,6 +358,29 @@ struct SandboxStatesRender {
         return bitmap.pixelsWide
     }
 
+    /// Where the words start, in pixels, on the first two lines under a band's hairline: the title's, past its mark, and
+    /// the line under it. Nil when the band draws fewer lines.
+    static func wordColumns(_ bitmap: NSBitmapImageRep) -> (title: Int, next: Int)? {
+        let ground = bitmap.colorAt(x: 0, y: 20)
+        func ink(_ x: Int, _ y: Int) -> Bool {
+            guard let color = bitmap.colorAt(x: x, y: y), color.alphaComponent > 0 else { return false }
+            return color != ground
+        }
+        // Lines of ink that start past 20 pt, top to bottom: not the hairline, which starts at the band's 4 pt edge.
+        var lines: [Range<Int>] = []
+        var top: Int?
+        for y in 0..<bitmap.pixelsHigh {
+            let inked = (0..<bitmap.pixelsWide).first { ink($0, y) }.map { $0 >= 40 } ?? false
+            if inked, top == nil { top = y }
+            if !inked, let start = top { lines.append(start..<y); top = nil }
+        }
+        guard lines.count >= 2 else { return nil }
+        let columns = (40..<bitmap.pixelsWide).filter { x in lines[0].contains { ink(x, $0) } }
+        guard let gap = zip(columns, columns.dropFirst()).first(where: { $1 - $0 > 6 }) else { return nil }
+        guard let next = (40..<bitmap.pixelsWide).first(where: { x in lines[1].contains { ink(x, $0) } }) else { return nil }
+        return (gap.1, next)
+    }
+
     // MARK: A session starting in a sandbox, moved to one, coming home from one, and one opened again paused
 
     /// The run loop turned until `body` is done, for the cache's own tasks.
@@ -352,21 +393,27 @@ struct SandboxStatesRender {
         while !finished { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)) }
     }
 
-    /// Home's listing of a session begun in E2B, `moment` of `fixtures/wire/sandbox-start-wire.json`, as ccd emits it.
+    /// Home's listing of a session begun in E2B, `moment` of `fixtures/wire/sandbox-start-wire.json`, as ccd emits it,
+    /// begun 42 seconds ago.
     static func started(_ moment: String) throws -> SessionSummary {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../fixtures/wire/sandbox-start-wire.json")
         let wire = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
-        return try JSONDecoder().decode(SessionSummary.self, from: JSONSerialization.data(withJSONObject: wire?[moment] ?? [:]))
+        var listed = wire?[moment] as? [String: Any] ?? [:]
+        let begun = Date(timeIntervalSinceNow: -42).formatted(.iso8601)
+        listed["created_at"] = begun
+        listed["updated_at"] = begun
+        return try JSONDecoder().decode(SessionSummary.self, from: JSONSerialization.data(withJSONObject: listed))
     }
 
-    /// The session `id` as its sandbox lists it, live at `place`, titled, on Sonnet 5.5.
-    static func inSandbox(_ id: String, place: String) throws -> SessionSummary {
+    /// The session `id` as its sandbox lists it, live at `place`, titled, on Sonnet 5.5, in the mode a sandbox runs it in
+    /// unless the person chose another (`mode`).
+    static func inSandbox(_ id: String, place: String, mode: String = "bypassPermissions") throws -> SessionSummary {
         try JSONDecoder().decode(SessionSummary.self, from: Data("""
             {"session_uid":"\(id)","session_id":"\(id)","cwd":"/work/local-ai","project_label":"local-ai",
              "title":"Load-test the router","lifecycle":"live","link":"attached","last_seq":4,
              "created_at":"2026-12-15T16:30:00Z","updated_at":"2026-12-15T16:34:00Z","blocked_on":[],"agent":"claude",
              "git_branch":"router-load-test","place":\(place),"model":{"value":"claude-sonnet-5-5","seq":1},
-             "model_label":"Sonnet 5.5"}
+             "model_label":"Sonnet 5.5","permission_mode":{"value":"\(mode)","seq":1}}
             """.utf8))
     }
 
@@ -380,6 +427,26 @@ struct SandboxStatesRender {
         ].map { seq, kind, source, payload in
             .event(try JSONDecoder().decode(Event.self, from: Data("""
                 {"seq":\(seq),"session_uid":"\(id)","session_id":"\(id)","ts":"2026-12-15T16:3\(seq):00.000Z",
+                 "kind":"\(kind)","source":"\(source)","payload":\(payload)}
+                """.utf8)))
+        }
+    }
+
+    /// The session `id`'s turn in its sandbox that asks, at `time`, to run a load test, in Claude's default mode, which
+    /// asks before a command: its start and the message two minutes before, the call and its card.
+    static func asking(_ id: String, at time: Date) throws -> [ServerMessage] {
+        let input = #"{"command":"wrk -t8 -c200 -d30s localhost:8080"}"#
+        let shown = "Bash\\n" + input.replacingOccurrences(of: "\"", with: "\\\"")
+        return try [
+            (1, "session_start", "sdk", #"{"model":"claude-sonnet-5-5","permissionMode":"default"}"#, -120.0),
+            (2, "user_message", "daemon", #"{"text":"Load-test the router at 200 concurrent requests"}"#, -120),
+            (3, "tool_call", "hook", #"{"tool_use_id":"toolu_1","tool_name":"Bash","tool_input":\#(input)}"#, 0),
+            (4, "approval_request", "hook",
+             #"{"card":{"request_id":"toolu_1","tool_name":"Bash","tool_input":\#(input),"display_text":"\#(shown)","#
+                + #""payload_hash":"205297043eb54b44028bba436dec15040f3e6948de3b938df166a0513115b857"}}"#, 0),
+        ].map { seq, kind, source, payload, offset in
+            .event(try JSONDecoder().decode(Event.self, from: Data("""
+                {"seq":\(seq),"session_uid":"\(id)","session_id":"\(id)","ts":"\(time.addingTimeInterval(offset).formatted(.iso8601))",
                  "kind":"\(kind)","source":"\(source)","payload":\(payload)}
                 """.utf8)))
         }
@@ -408,8 +475,10 @@ struct SandboxStatesRender {
         return machines
     }
 
-    /// A list, its row's menu open, and the session's pane, for `machines`, named `name`.
-    @MainActor static func scene(_ machines: Machines, _ id: String, _ name: String, in out: URL) throws {
+    /// A list, its row's menu open, and the session's pane, for `machines`, named `name`; the pane's render.
+    @MainActor @discardableResult static func scene(
+        _ machines: Machines, _ id: String, _ name: String, in out: URL
+    ) throws -> NSBitmapImageRep {
         let defaults = UserDefaults.standard
         try write(snapshot(StatesList(machines: machines, opened: id), size: CGSize(width: 260, height: 300), wait: 1), "list-\(name)", in: out)
         defaults.set("fleet.row.\(id)", forKey: "CC_HOVER")
@@ -417,17 +486,24 @@ struct SandboxStatesRender {
         try write(snapshot(StatesList(machines: machines, opened: id), size: CGSize(width: 520, height: 700), wait: 3), "menu-\(name)", in: out)
         defaults.removeObject(forKey: "CC_HOVER")
         defaults.removeObject(forKey: "CC_RUN_MENU")
-        try write(
-            snapshot(StatesPane(machines: machines, row: try XCTUnwrapRow(machines.fleet.first { $0.id == id })), size: CGSize(width: 760, height: 620), wait: 1),
-            "pane-\(name)", in: out)
+        let pane = snapshot(
+            StatesPane(machines: machines, row: try XCTUnwrapRow(machines.fleet.first { $0.id == id })), size: CGSize(width: 760, height: 620),
+            wait: 1)
+        try write(pane, "pane-\(name)", in: out)
+        return pane
     }
 
     /// Starting in E2B (C5), and on another device at its agent's sign-in; moved there and waiting for its next message
-    /// (C9); coming home (C11); and paused, the app opened again (C10). What they draw wrong, in words.
+    /// (C9); coming home (C11); and paused, the app opened again (C10). What the starts' panes draw wrong, in words.
     @MainActor static func handovers(in out: URL) throws -> [String] {
         var failures: [String] = []
+        // A start's reply box names no model home has not listed: the chip is the agent's mark alone (its glyph ends at
+        // 93 pt), nothing beside it up to the send button.
+        let chipWords = (x: 196, y: 1120, width: 1104, height: 70)
         let starting = try started("claimed")
-        try scene(try handedOver(copy: starting, own: nil, pairing: pairing(), root: scratch()), starting.sessionUID, "starting", in: out)
+        let startingPane = try scene(
+            try handedOver(copy: starting, own: nil, pairing: pairing(), root: scratch()), starting.sessionUID, "starting", in: out)
+        if inked(startingPane, in: chipWords) { failures.append("the chip of a start names a model") }
 
         let away = #"{"at":"E2B","here":false}"#
         let moved = try handedOver(
@@ -502,8 +578,9 @@ struct SandboxStatesRender {
         held.connection.injectForTesting(.sandboxSignIn(SandboxSignInState(
             agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/oauth/authorize?x=1")!, needsCode: true)))
         UserDefaults.standard.set("q7N2xR8fLm4k93TwZp6Hc2#c41e9a", forKey: "CC_SANDBOX_CODE")
-        try scene(elsewhere, starting.sessionUID, "signing-in-elsewhere", in: out)
+        let elsewherePane = try scene(elsewhere, starting.sessionUID, "signing-in-elsewhere", in: out)
         UserDefaults.standard.removeObject(forKey: "CC_SANDBOX_CODE")
+        if inked(elsewherePane, in: chipWords) { failures.append("the chip of a start at its sign-in names a model") }
 
         let copy = try started("flipped")
         let (kept, root) = (pairing(), scratch())
@@ -536,6 +613,18 @@ struct SandboxStatesRender {
     }
 
     static func scratch() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("sandbox-states-\(UUID().uuidString)") }
+
+    /// Whether anything bright is drawn in the box, in pixels: words or a glyph, not the dark ground a box or a chip
+    /// stands on.
+    static func inked(_ bitmap: NSBitmapImageRep, in box: (x: Int, y: Int, width: Int, height: Int)) -> Bool {
+        for x in box.x..<min(box.x + box.width, bitmap.pixelsWide) {
+            for y in box.y..<min(box.y + box.height, bitmap.pixelsHigh) {
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                if max(color.redComponent, color.greenComponent, color.blueComponent) > 0.25 { return true }
+            }
+        }
+        return false
+    }
 
     /// Whether the two renders differ anywhere in the box, in pixels.
     static func differs(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep, in box: (x: Int, y: Int, width: Int, height: Int)) -> Bool {

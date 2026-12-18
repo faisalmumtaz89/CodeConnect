@@ -80,7 +80,8 @@ struct SandboxMoveRender {
         try write(stashCard, "move-home-card-stash", in: out)
 
         let asked = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 16, minute: 31))!
-        let took: [SandboxFlow.Step: TimeInterval] = [.making: 1.6, .configuring: 2.4]
+        // Each step done with the time it took, the sign-in's the person's own.
+        let took: [SandboxFlow.Step: TimeInterval] = [.making: 1.6, .configuring: 2.4, .signingIn: 38]
         let column = CGSize(width: Theme.conversationColumn, height: 0)
         let waiting = SandboxSignInState(
             agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/oauth/authorize?x=1")!, needsCode: true)
@@ -124,6 +125,17 @@ struct SandboxMoveRender {
                 failures.append("\(name) at \(start / 2) pt, inside the column's 28 pt side")
             }
         }
+        // Every line's words start where the header's do, as the timeline's notices' do: a step, the folded line and the
+        // failed one alike.
+        if let header = wordStarts(sending).first {
+            for (name, starts) in [("a step", wordStarts(sending)), ("the folded line", wordStarts(folded)), ("the failed line", Array(wordStarts(failed).prefix(1)))] {
+                for start in starts where abs(start - header) > 2 {
+                    failures.append("\(name)'s words at \(start / 2) pt, the header's at \(header / 2) pt")
+                }
+            }
+        } else {
+            failures.append("the move's header draws no words past its mark")
+        }
         if !failures.isEmpty {
             for failure in failures { print(failure) }
             exit(EXIT_FAILURE)
@@ -142,6 +154,27 @@ struct SandboxMoveRender {
             }
         }
         return bitmap.pixelsWide
+    }
+
+    /// Where the words start on each line of ink, top to bottom, in pixels: past the line's mark, the first ink after a gap
+    /// wider than a space. A line with no such gap is left out.
+    static func wordStarts(_ bitmap: NSBitmapImageRep) -> [Int] {
+        let ground = bitmap.colorAt(x: 0, y: 20)
+        func ink(_ x: Int, _ y: Int) -> Bool {
+            guard let color = bitmap.colorAt(x: x, y: y), color.alphaComponent > 0 else { return false }
+            return color != ground
+        }
+        var lines: [Range<Int>] = []
+        var top: Int?
+        for y in 0..<bitmap.pixelsHigh {
+            let inked = (0..<bitmap.pixelsWide).contains { ink($0, y) }
+            if inked, top == nil { top = y }
+            if !inked, let start = top { lines.append(start..<y); top = nil }
+        }
+        return lines.compactMap { line in
+            let columns = (0..<bitmap.pixelsWide).filter { x in line.contains { ink(x, $0) } }
+            return zip(columns, columns.dropFirst()).first { $1 - $0 > 12 }.map(\.1)
+        }
     }
 
     /// Whether the two renders differ anywhere in the box, in pixels.

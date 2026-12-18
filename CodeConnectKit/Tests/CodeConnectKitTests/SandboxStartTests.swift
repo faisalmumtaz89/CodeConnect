@@ -256,6 +256,7 @@ final class SandboxStartTests: XCTestCase {
             await settle(flow, until: { $0.signIn != nil })
             XCTAssertEqual(starting.sandboxesToLink(record: { _ in record }), [], "the device starting it holds no second link")
             XCTAssertNil(starting.startSignIn(session: key, record: { _ in record }), "its start page shows the step")
+            XCTAssertEqual(starting.sandboxWait(for: key), "Moving to E2B. You can reply once it’s there.", "its reply waits too")
             XCTAssertEqual(starting.fleet.first { $0.id == key }?.status, .blocked)
 
             XCTAssertEqual(watching.sandboxesToLink(record: { _ in record }), [record], "another device attaches to it")
@@ -296,6 +297,29 @@ final class SandboxStartTests: XCTestCase {
         let failed = try wire("failed")
         try XCTUnwrap(watching.models.first).connection.injectForTesting(.sessions([failed]))
         XCTAssertEqual(watching.sandboxesToDrop(), [failed.sessionUID])
+    }
+
+    /// **A start waits in its reply box from its first step, and is not Working while its sign-in waits on the person**
+    /// (C5, C9): home lists the start (`claimed`, as ccd emits it); a device that holds no link to its sandbox yet says
+    /// the session is moving there, as a move does, and draws Working; once the sign-in waits on the person, Working
+    /// gives way to the step, as the row says. Must-fail: cbc8f4fa takes a reply until the sign-in, and spins Working
+    /// beside the step.
+    func testAStartWaitsInItsReplyBoxAndIsNotWorkingWhileItsSignInWaits() throws {
+        let claimed = try wire("claimed")
+        let key = claimed.sessionUID
+        let machines = device(listing: claimed)
+        let home = try XCTUnwrap(machines.models.first)
+        XCTAssertEqual(machines.sandboxWait(for: key), "Moving to E2B. You can reply once it’s there.", "a reply waits")
+        XCTAssertEqual(machines.sandboxPrompt(session: key), "Moving to E2B. You can reply once it’s there.", "its reply box")
+        XCTAssertNotNil(machines.workingLine(session: key, in: home), "the start is under way")
+
+        let held = try XCTUnwrap(machines.holdSandbox(session: key))
+        held.connection.simulateConnectedForTesting()
+        held.connection.injectForTesting(.sandboxSignIn(SandboxSignInState(
+            agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/oauth/authorize?x=1")!, needsCode: true)))
+        XCTAssertEqual(machines.fleet.first { $0.id == key }?.status, .blocked, "its row waits on the person")
+        XCTAssertNil(machines.workingLine(session: key, in: home), "so its conversation is not Working")
+        XCTAssertEqual(machines.sandboxWait(for: key), "Moving to E2B. You can reply once it’s there.", "a reply still waits")
     }
 
     /// **A start given up on another device stops here** (C5). When home no longer lists the session this device is
@@ -492,8 +516,10 @@ final class SandboxStartTests: XCTestCase {
         XCTAssertEqual(SandboxStartWords.headline(.making, agent: .claude, folder: "local-ai"), "Making the sandbox")
         XCTAssertEqual(SandboxStartWords.headline(.configuring, agent: .codex, folder: "local-ai"), "Configuring Codex")
         XCTAssertEqual(SandboxStartWords.headline(.sending, agent: .claude, folder: "local-ai"), "Sending local-ai")
+        XCTAssertEqual(SandboxStartWords.claudeBefore + SandboxStartWords.claudeLink + SandboxStartWords.claudeAfter,
+                       "Open claude.ai to sign in, then paste the code it shows here.")
         XCTAssertEqual(SandboxStartWords.codexOpen("auth.openai.com/codex/device", code: "AB12-CD34"),
-                       "Open auth.openai.com/codex/device and enter AB12-CD34")
+                       "Open auth.openai.com/codex/device and enter AB12-CD34.")
         XCTAssertEqual(SandboxStartWords.timeLeft(899), "15 minutes left")
         XCTAssertEqual(SandboxStartWords.timeLeft(30), "1 minute left")
         XCTAssertEqual(StartAskWords.keyMissing(.e2b, on: .iPhone), "E2B’s key isn’t on this iPhone")

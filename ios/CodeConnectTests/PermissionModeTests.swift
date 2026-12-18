@@ -61,7 +61,7 @@ final class PermissionModeTests: XCTestCase {
     func testTheNoticeNamesTheModeAsTheMenusDo() {
         XCTAssertEqual(
             SessionState.silentNotice(permissionMode: "bypassPermissions"),
-            "Full Access - this session decides for itself and will not ask you")
+            "Full Access · this session decides for itself and will not ask you")
     }
 
     /// The half that matters more. A notice on a session that *can* still ask

@@ -420,7 +420,7 @@ public enum SandboxStartWords {
     /// Claude's page: the link, then the code it shows pasted into CodeConnect.
     public static let claudeLink = "claude.ai"
     public static let claudeBefore = "Open "
-    public static let claudeAfter = " to sign in, then paste the code it shows here"
+    public static let claudeAfter = " to sign in, then paste the code it shows here."
     public static let signIn = "Sign In"
     public static let cancel = "Cancel"
     public static let tryAgain = "Try Again"
@@ -435,7 +435,7 @@ public enum SandboxStartWords {
     public static let codexSettingsURL = "https://chatgpt.com/#settings/Security"
 
     /// Codex: the page and the code to enter there, then the time left.
-    public static func codexOpen(_ host: String, code: String) -> String { "Open \(host) and enter \(code)" }
+    public static func codexOpen(_ host: String, code: String) -> String { "Open \(host) and enter \(code)." }
 
     public static func timeLeft(_ seconds: Int) -> String {
         let minutes = max(1, (seconds + 59) / 60)

@@ -44,7 +44,7 @@ struct SandboxSignInView: View {
                 Text(SandboxStartWords.claudeAfter)
             }
             .font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
-            TextField("", text: $code)
+            TextField("", text: $code, prompt: Text(SandboxStartWords.codePlaceholder).foregroundStyle(Theme.text3))
                 .textFieldStyle(.plain)
                 .font(Theme.ui(12.5))
                 .foregroundStyle(Theme.text)

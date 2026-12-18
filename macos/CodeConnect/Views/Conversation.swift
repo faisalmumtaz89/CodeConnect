@@ -30,6 +30,7 @@ struct Conversation: View {
         let shown = model.shown(for: key)
         let store = AppearanceStore.shared
         let rows = conversationItems(shown)
+        let working = machines.workingLine(session: key, in: model)
         ConversationTable(
             model: model, key: key,
             items: TimelineBuilder.withoutAnsweredMessageCards(
@@ -37,17 +38,17 @@ struct Conversation: View {
                     TimelineBuilder.withoutMailRows(TimelineBuilder.drawn(rows, keepingMail: true))),
                 agent: model.shownSummary(for: key)?.agent),
             drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap,
-            working: model.shownSummary(for: key).flatMap {
-                WorkingLine.of(
-                    summary: $0, shown: shown, stopping: model.codexStop(for: key) == .inFlight,
-                    connected: model.connection.phase.isConnected)
-            },
+            working: working,
             tail: tail, latest: latest, machines: machines, folder: folder,
             openSession: openSession, rowMenu: rowMenu, edit: edit,
             metricsVersion: store.metricsVersion, agentsShown: agentsShown,
             isDark: store.activeIsDark, increasedContrast: store.effectiveIncreasedContrast)
             .overlay {
-                if rows.isEmpty { NothingRecorded(model: model, key: key) }
+                // Said only of a conversation with nothing else on it: not beside Working, nor beside the band over
+                // the reply box that its sandbox waits on.
+                if rows.isEmpty, working == nil, machines.standing(session: key)?.band == nil {
+                    NothingRecorded(model: model, key: key)
+                }
             }
             .onChange(of: model.isReadyToPage(key)) { _, ready in
                 if ready { tail.wake() }
@@ -216,7 +217,7 @@ struct ConversationRow: View {
         case .agentMessage(let text, let isInterrupted):
             Prose(text: text, isInterrupted: isInterrupted)
         case .tool(let tool):
-            CallLine(tool: tool, id: item.id)
+            CallLine(tool: tool, id: item.id, paused: model.sandboxPaused)
         case .approval(let approval):
             RequestBlock(approval: approval, model: model)
         case .notice(let notice):

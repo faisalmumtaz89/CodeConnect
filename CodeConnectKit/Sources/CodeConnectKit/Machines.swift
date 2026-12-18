@@ -360,6 +360,7 @@ public final class Machines {
         model.onChildFinished = { [weak self] in self?.childFinished($0) }
         model.sandboxWait = { [weak self] in self?.sandboxWait(for: $0) }
         model.sandboxPrompt = { [weak self] in self?.sandboxPrompt(session: $0) }
+        model.sandboxPlace = { [weak self] in self?.standing(session: $0)?.place }
         model.sandboxID = sandboxID
         model.sandboxHomeWrites = { [weak home] in home?.writes(session) == true }
         model.start()

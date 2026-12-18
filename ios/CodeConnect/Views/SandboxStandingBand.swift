@@ -18,8 +18,18 @@ struct SandboxStandingBand: View {
                 if let band = standing.band {
                     fix(band, standing)
                 } else if let at = standing.quietAt, standing.paused, !standing.waking {
-                    Text(SandboxStateWords.pausedQuiet(at: at)).ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary)
-                        .accessibilityIdentifier("session-standing-paused")
+                    // As the Mac says it, with the info mark, and as the timeline's notices stand: the mark in the
+                    // gutter, the words on the content column.
+                    HStack(alignment: .firstTextBaseline, spacing: TimelineSpine.gap) {
+                        CCIcon("info", size: TimelineSpine.mark, weight: .medium, maxSize: CCColumn.markMaxSize)
+                            .foregroundStyle(CC.text.tertiary)
+                            .ccGutterMark()
+                            .ccMark(beside: CC.type.footnote)
+                        Text(SandboxStateWords.pausedQuiet(at: at)).ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("session-standing-paused")
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

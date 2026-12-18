@@ -1,0 +1,121 @@
+import SwiftUI
+import Vision
+import XCTest
+
+@testable import CodeConnect
+@testable import CodeConnectKit
+
+/// A card left waiting on a session whose sandbox then paused (C10), drawn from the sandbox's own model as the app holds
+/// it: an hour after the card began waiting ccd's quiet rule let the sandbox pause, and its link closed with nothing
+/// known of its daemon. The session's screen and the card's decision screen say the sandbox is paused, never that this
+/// iPhone is not paired, and the call the card holds reads that it ran, never that it runs.
+@MainActor
+final class PausedSandboxCardTests: XCTestCase {
+    private let uid = "01K8N0AAAAAAAAAAAAAAAAAAAA"
+
+    func testACardOnAPausedSandboxSaysTheSandboxIsPaused() async throws {
+        let pairing = PairingStore(ephemeral: true)
+        pairing.save(DaemonEndpoint(host: "lumen.tail1234.ts.net", port: 8787, credential: .token("t"), useTLS: false))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("paused-card-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let machines = Machines(
+            pairing: pairing, cache: EventCache(root: root),
+            settings: AppSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!))
+        addTeardownBlock { @MainActor in for model in machines.models + machines.sandboxes { model.leave() } }
+        let home = machines.models[0]
+        pairing.noteMachine(name: "lumen5090", os: "linux", daemonID: "lumen", id: try XCTUnwrap(home.machineID))
+        home.connection.simulateConnectedForTesting()
+        home.connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["session_uid": .bool(true)]),
+            minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(.sessions([try listing(#"{"at":"E2B","here":false}"#)]))
+        let sandbox = try XCTUnwrap(machines.holdSandbox(session: uid))
+        sandbox.connection.injectForTesting(.sessions([try listing(#"{"at":"E2B","here":true}"#)]))
+        let pausedAt = Date.now.addingTimeInterval(-4 * 60)
+        for message in try asking(at: pausedAt.addingTimeInterval(-65 * 60)) { sandbox.connection.injectForTesting(message) }
+        sandbox.connection.simulateSandboxForTesting(paused: true, quietAt: pausedAt)
+        for _ in 0..<50 where sandbox.shown(for: uid)?.pendingApprovals.isEmpty != false {
+            for state in sandbox.statesForTesting.values { await state.settleForTesting() }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let card = try XCTUnwrap(sandbox.shown(for: uid)?.pendingApprovals.first)
+
+        let session = try await drawn(
+            "paused-sandbox-card-session", NavigationStack { SessionDetailView(route: SessionRoute(key: uid)) },
+            model: sandbox, machines: machines)
+        let decision = try await drawn(
+            "paused-sandbox-card-decision", ScrollView { DecisionCardView(approval: card) }, model: sandbox, machines: machines)
+        XCTAssertTrue(decision.contains("e2bpaused"), "the decision screen says the sandbox is paused: \(decision)")
+        XCTAssertFalse(session.contains("notpaired"), "the session's screen: \(session)")
+        XCTAssertFalse(session.contains("running"), "the call the card holds runs nothing: \(session)")
+        XCTAssertTrue(session.contains("ranwrk"), "it reads in the past, as the session's menu does: \(session)")
+        XCTAssertFalse(decision.contains("notpaired"), "the decision screen: \(decision)")
+    }
+
+    /// The session as a daemon lists it at `place`, titled, on Sonnet 5.5, in Claude's default mode, which asks before a
+    /// command.
+    private func listing(_ place: String) throws -> SessionSummary {
+        try JSONDecoder().decode(SessionSummary.self, from: Data("""
+            {"session_uid":"\(uid)","session_id":"\(uid)","cwd":"/work/local-ai","project_label":"local-ai",
+             "title":"Load-test the router","lifecycle":"live","link":"attached","last_seq":4,
+             "created_at":"2026-12-15T16:30:00Z","updated_at":"2026-12-15T16:34:00Z","blocked_on":[],"agent":"claude",
+             "git_branch":"router-load-test","place":\(place),"model":{"value":"claude-sonnet-5-5","seq":1},
+             "model_label":"Sonnet 5.5","permission_mode":{"value":"default","seq":1}}
+            """.utf8))
+    }
+
+    /// The turn that asks, at `time`, to run a load test: its start and the message two minutes before, the call and its
+    /// card.
+    private func asking(at time: Date) throws -> [ServerMessage] {
+        let input = #"{"command":"wrk -t8 -c200 -d30s localhost:8080"}"#
+        let shown = "Bash\\n" + input.replacingOccurrences(of: "\"", with: "\\\"")
+        return try [
+            (1, "session_start", "sdk", #"{"model":"claude-sonnet-5-5","permissionMode":"default"}"#, -120.0),
+            (2, "user_message", "daemon", #"{"text":"Load-test the router at 200 concurrent requests"}"#, -120),
+            (3, "tool_call", "hook", #"{"tool_use_id":"toolu_1","tool_name":"Bash","tool_input":\#(input)}"#, 0),
+            (4, "approval_request", "hook",
+             #"{"card":{"request_id":"toolu_1","tool_name":"Bash","tool_input":\#(input),"display_text":"\#(shown)","#
+                + #""payload_hash":"205297043eb54b44028bba436dec15040f3e6948de3b938df166a0513115b857"}}"#, 0),
+        ].map { seq, kind, source, payload, offset in
+            .event(try JSONDecoder().decode(Event.self, from: Data("""
+                {"seq":\(seq),"session_uid":"\(uid)","session_id":"\(uid)","ts":"\(time.addingTimeInterval(offset).formatted(.iso8601))",
+                 "kind":"\(kind)","source":"\(source)","payload":\(payload)}
+                """.utf8)))
+        }
+    }
+
+    /// `root` over `model` and `machines` in a window the size of the iPhone's screen, kept as `name`'s picture; the
+    /// text read off its pixels, letters and digits only, lowercased.
+    private func drawn(_ name: String, _ root: some View, model: AppModel, machines: Machines) async throws -> String {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let controller = UIHostingController(rootView: root.environment(model).environment(machines))
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+        }
+        for _ in 0..<8 {
+            controller.view.layoutIfNeeded()
+            CATransaction.flush()
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let shot = XCTAttachment(image: image)
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        if let pixels = image.cgImage { try VNImageRequestHandler(cgImage: pixels).perform([request]) }
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            .joined(separator: " ").lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+}

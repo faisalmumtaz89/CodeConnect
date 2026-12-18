@@ -329,7 +329,7 @@ public final class SessionState {
     /// Claude Code's no-asking mode is `bypassPermissions`; Codex's settings and an ACP run's host report `full-access`.
     public static func silentNotice(permissionMode: String?) -> String? {
         permissionMode == "bypassPermissions" || permissionMode == "full-access"
-            ? "Full Access - this session decides for itself and will not ask you"
+            ? "Full Access · this session decides for itself and will not ask you"
             : nil
     }
 

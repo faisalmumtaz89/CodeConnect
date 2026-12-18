@@ -824,6 +824,75 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertNil(machines.standing(session: uid), "signed in again, it carries on")
     }
 
+    /// **A card on a paused sandbox says the sandbox is paused** (C10): a card that waits past the quiet time lets the
+    /// sandbox pause, and its link is then closed with nothing known of the daemon, not unpaired; what stops an answer,
+    /// under the dock's buttons or on the card, reads as the session's row does, and while the sandbox wakes, so.
+    /// Must-fail: the closed link's own sentence, "Not paired with a computer.", for a session whose computer is paired.
+    func testACardOnAPausedSandboxSaysTheSandboxIsPaused() async throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 0))
+        let sandbox = try sandbox(of: machines)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        sandbox.connection.injectForTesting(event(
+            1, "approval_request",
+            #"{"card":{"request_id":"toolu_1","payload_hash":"h","tool_name":"Bash","tool_input":{"command":"make"},"display_text":"Bash"}}"#))
+        let state = try XCTUnwrap(sandbox.statesForTesting[uid])
+        await state.settleForTesting()
+        let card = try XCTUnwrap(state.pendingApprovals.first)
+        func onTheCard() -> String {
+            DecisionCard.claudeUnanswerableReason(
+                isQuestion: false, hookOnlyApprovals: sandbox.daemonProfile.capabilities?.hookOnlyApprovals,
+                linkReason: sandbox.actionsBlockedReason, computer: sandbox.machineName)
+        }
+
+        sandbox.connection.simulateSandboxForTesting(paused: true)
+        XCTAssertEqual(sandbox.answerBlockedReason(for: card, inFlight: false), "E2B · Paused")
+        XCTAssertEqual(onTheCard(), "E2B · Paused")
+        sandbox.connection.simulateSandboxForTesting(paused: true, waking: true)
+        sandbox.connection.setPhaseForTesting(.connecting)
+        XCTAssertEqual(sandbox.answerBlockedReason(for: card, inFlight: false), "E2B · Waking")
+        XCTAssertEqual(onTheCard(), "E2B · Waking")
+    }
+
+    /// **A call held on a paused sandbox runs nothing** (C10): while the sandbox is paused or waking, the call its card
+    /// holds reads in the past, as the session's menu says the sandbox ran: "Ran", with its kind's mark and nothing at its
+    /// edge, no spinner and no clock. While the sandbox runs it reads as such a call does on a computer: "Running", its
+    /// clock counting from the call. Must-fail: "Running" and a counting clock on a paused sandbox.
+    func testACallHeldOnAPausedSandboxRunsNothing() async throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 0))
+        let sandbox = try sandbox(of: machines)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 2))
+        sandbox.connection.injectForTesting(event(
+            1, "tool_call", #"{"tool_use_id":"toolu_1","tool_name":"Bash","tool_input":{"command":"make"}}"#))
+        sandbox.connection.injectForTesting(event(
+            2, "approval_request",
+            #"{"card":{"request_id":"toolu_1","payload_hash":"h","tool_name":"Bash","tool_input":{"command":"make"},"display_text":"Bash"}}"#))
+        let state = try XCTUnwrap(sandbox.statesForTesting[uid])
+        await state.settleForTesting()
+        let call = try XCTUnwrap(state.timeline.lazy.compactMap { item -> ToolItem? in
+            if case .tool(let tool) = item.content { return tool }
+            return nil
+        }.first)
+        func line() -> ToolLine { ToolLine(call, paused: sandbox.sandboxPaused) }
+
+        XCTAssertNotNil(call.startedAt)
+        XCTAssertEqual(line().verb, "Running", "the sandbox runs")
+        XCTAssertEqual(line().state, .running(since: call.startedAt), "its clock counts")
+        for waking in [false, true] {
+            sandbox.connection.simulateSandboxForTesting(paused: !waking, waking: waking)
+            XCTAssertEqual(line().verb, "Ran", waking ? "waking" : "paused")
+            XCTAssertEqual(line().state, .done, "no spinner and no clock, \(waking ? "waking" : "paused")")
+            XCTAssertNil(line().edge, "nothing at its edge, \(waking ? "waking" : "paused")")
+        }
+        sandbox.connection.simulateSandboxForTesting()
+        XCTAssertEqual(line().verb, "Running", "woken")
+    }
+
     /// **Ending a session in a sandbox waits for its home, which the work comes home to, unless the work cannot come
     /// home.** Must-fail: an End that never reads home's link leaves its menu item live while home is away.
     func testEndingASandboxSessionNeedsItsHomeUnlessTheWorkCannotComeHome() throws {
@@ -873,7 +942,11 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
             XCTAssertTrue(row.title.hasPrefix("Load-test the router at 200 concurrent requests"), "\(moment): \(row.title)")
             XCTAssertEqual(machines.sandboxesToLink(record: { _ in record }), [record], moment)
             XCTAssertEqual(machines.startsElsewhere(summary.sessionUID), attachesOnly, moment)
-            XCTAssertNil(home.standingNote(for: summary.sessionUID, draft: ""), "\(moment): its link is not lost")
+            // Never a lost link; while it starts a reply waits for it, as for a move: home refuses a change to a session
+            // whose move is under way ("This session is moving."), and to its copy once the sandbox has it.
+            XCTAssertEqual(
+                home.standingNote(for: summary.sessionUID, draft: "")?.text, "Moving to E2B. You can reply once it’s there.",
+                "\(moment): its link is not lost")
         }
     }
 
@@ -957,6 +1030,35 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
 
         home.connection.injectForTesting(listing(try sandboxStartPlace("flipped"), lastSeq: 1))
         XCTAssertTrue(machines.model(forSession: uid) === home, "home sends it out")
+    }
+
+    /// **A reply waits while the session moves home, on a device not moving it** (C11). Once the sandbox froze it for the
+    /// move, the daemon a reply goes to takes no change to it ("This session is moving."), nor once it handed it home
+    /// ("it changes only there"), so its reply box says why, by home's name, as on the device moving it; a reply goes
+    /// again once home writes it. Home's claim alone, the sandbox still writing it, takes a reply there: a claim a move
+    /// never carried on locks nothing. Must-fail: the box takes a reply the sandbox refuses.
+    func testAReplyWaitsWhileTheSessionMovesHomeOnADeviceNotMovingIt() throws {
+        let comingHome = #"{"at":"E2B","here":false,"moving":"home","move_id":"m-home","epoch":1}"#
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 1))
+        let sandbox = try sandbox(of: machines)
+        live(sandbox, minor: Wire.sandboxStartMinor)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        XCTAssertNil(machines.sandboxWait(for: uid), "in E2B, a reply goes")
+        home.connection.injectForTesting(listing(comingHome, lastSeq: 1))
+        XCTAssertNil(machines.sandboxWait(for: uid), "home's claim alone: the sandbox still writes it and takes a reply")
+
+        sandbox.connection.injectForTesting(listing(comingHome, lastSeq: 1))
+        let wait = "Moving to \(try XCTUnwrap(home.machineName)). You can reply once it’s there."
+        XCTAssertEqual(machines.sandboxWait(for: uid), wait, "a reply waits")
+        XCTAssertEqual(machines.sandboxPrompt(session: uid), wait, "and its reply box says why")
+        sandbox.connection.injectForTesting(listing(left, lastSeq: 1))
+        XCTAssertEqual(machines.sandboxWait(for: uid), wait, "handed home, not yet written there")
+
+        home.connection.injectForTesting(listing(back, lastSeq: 1))
+        XCTAssertNil(machines.sandboxWait(for: uid), "home writes it: a reply goes")
     }
 
     /// **A relaunch while a session moves home shows its conversation** (C9). The sandbox sending it home keeps it in the
