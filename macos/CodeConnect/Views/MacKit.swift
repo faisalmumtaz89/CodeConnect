@@ -628,7 +628,7 @@ struct ComputerMark: View {
             if os == "sandbox" {
                 Image(systemName: "cloud").resizable().scaledToFit().padding(.vertical, Theme.size(size * 0.1))
             } else {
-                Image(os == "linux" ? "settings-server" : "settings-computers").resizable().scaledToFit()
+                Image(os == "linux" ? .settingsServer : .settingsComputers).resizable().scaledToFit()
             }
         }
         .frame(width: Theme.size(size), height: Theme.size(size))

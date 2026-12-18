@@ -255,6 +255,16 @@ struct SandboxStatesRender {
                 failures.append("\(name) at \(start / 2) pt, inside the column's 28 pt side")
             }
         }
+        // A computer's header shows its mark, as its row does: a Mac's screen, a Linux server's racks.
+        func header(_ os: String) -> NSBitmapImageRep {
+            snapshot(
+                PlaceLine(project: "local-ai", branch: "main", computer: "lumen5090", os: os)
+                    .padding(.leading, 20).frame(width: 400, height: 24, alignment: .leading).background(Theme.window),
+                size: CGSize(width: 400, height: 24), wait: 0.3)
+        }
+        if !differs(header("linux"), header("macos"), in: (x: 0, y: 0, width: 800, height: 48)) {
+            failures.append("a computer's header draws no mark")
+        }
         if differs(paused, pausedLinked, in: (x: 0, y: 0, width: 1040, height: 1200)) { failures.append("a paused row reads offline") }
         if differs(pausedPane, pausedPaneLinked, in: (x: 0, y: 0, width: 1520, height: 140)) {
             failures.append("a paused header reads offline")
