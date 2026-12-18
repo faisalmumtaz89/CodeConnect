@@ -8,7 +8,7 @@ import SwiftUI
 /// efforts; with a sandbox chosen, neither, since the sandbox's agent picks its own default. The menu is searched for
 /// "Opus" (`-CC_PICKER_QUERY`), which home's Default matches by its description and a sandbox's Default does not.
 /// With a sandbox chosen the form says nothing of home's agents that can't start (the fixture's Grok Build and Qwen
-/// Code are signed out at home).
+/// Code are signed out at home). In a window 700 pt tall the menu stands inside the pane, its card's top 8 pt in.
 @main
 struct StartSandboxModel {
     @MainActor static func main() {
@@ -16,7 +16,7 @@ struct StartSandboxModel {
             FileHandle.standardError.write(Data("FAIL: \(failure)\n".utf8))
             exit(1)
         }
-        print("PASS: with a sandbox chosen, Start's Default carries none of home's model: no description, search or efforts; nor does the form speak of home's agents")
+        print("PASS: with a sandbox chosen, Start's Default carries none of home's model: no description, search or efforts; nor does the form speak of home's agents; the menu stands inside the pane")
     }
 
     @MainActor static func check() -> String? {
@@ -72,6 +72,13 @@ struct StartSandboxModel {
             return words.joined(separator: " | ")
         }
 
+        /// Where the menu's card starts in the form's space: the field is centred in its 32 pt box, the card's inset
+        /// inside the card, and the form's space starts inside the window's card.
+        func cardTop(_ shown: [String: NSObject]) -> CGFloat? {
+            guard let field = shown["picker.search"] as? NSAccessibilityProtocol else { return nil }
+            return 700 - field.accessibilityFrame().midY - Theme.size(16) - MenuMetrics.inset - Theme.mainCardInset
+        }
+
         let atHome = menu(after: 3)
         guard let found = atHome["start.model.claude.default"], words(found).contains("Opus 5.5") else {
             return "at home, searching Opus does not find Default by home's description"
@@ -90,6 +97,8 @@ struct StartSandboxModel {
         }
         if inSandbox["effort.level.xhigh"] != nil { return "with E2B chosen, Default still offers home's efforts" }
         guard inSandbox["start.model.claude.opus"] != nil else { return "with E2B chosen, searching Opus finds no Opus" }
+        guard let top = cardTop(inSandbox) else { return "the model menu has no search field" }
+        if top < PanelPlace.margin - 0.5 { return "the model menu's card starts \(top) pt into the pane, not \(PanelPlace.margin)" }
         return nil
     }
 }

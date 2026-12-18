@@ -70,10 +70,11 @@ struct ModelButton: View {
             choices: context.modelChoices(inSandbox: inSandbox), chosen: { $0 == pick },
             id: { "start.model.\($0.agent.rawValue).\($0.isDefault ? "default" : $0.model ?? "default")" },
             width: placed.width,
-            // Its top 8 pt inside the pane (before the button is measured, its tallest), the effort footer's height under
-            // the field and the list.
+            // Its top 8 pt inside the pane (before the button is measured, its tallest), the card's inset round it and the
+            // effort footer's height under the field and the list.
             most: chip.minY > 0
-                ? min(Theme.size(360), chip.minY - Theme.panelGap - PanelPlace.margin - footerHeight) : Theme.size(360),
+                ? min(Theme.size(360), chip.minY - Theme.panelGap - PanelPlace.margin - 2 * MenuMetrics.inset - footerHeight)
+                : Theme.size(360),
             choose: { choice in
                 choose(choice)
                 open = false
