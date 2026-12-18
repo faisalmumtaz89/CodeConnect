@@ -118,7 +118,8 @@ struct QuestionBlock: View {
                 if let summary = status.summary(of: questions) {
                     HStack(spacing: Theme.size(4)) {
                         if pausedPlace != nil { ComputerMark(os: "sandbox", size: 9).foregroundStyle(Theme.text2) }
-                        Text(summary.displaySafe).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
+                        Text(summary.displaySafe).font(Theme.ui(pausedPlace != nil ? 12 : 12.5))
+                            .foregroundStyle(pausedPlace != nil ? Theme.text2 : Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("\(id).summary")
                     }
