@@ -227,7 +227,7 @@ private struct HomeRowFace: View, Equatable {
         let dot = Text(verbatim: " · ").foregroundStyle(CC.text.disabled)
         let place = content.computer.map { name in
             (ComputerKindMark.symbol(content.os).map { Text(Image(systemName: $0)) + Text(verbatim: " ") }
-                ?? Text(verbatim: "")) + Text(name) + (placeState.map { dot + Text(verbatim: $0) } ?? Text(verbatim: ""))
+                ?? Text(verbatim: "")) + placeWords.reduce(Text(name)) { $0 + dot + Text(verbatim: $1) }
         }
         if let line = content.displayedLine {
             // Keep a shell option's leading hyphens with its name when the activity wraps.
@@ -262,9 +262,9 @@ private struct HomeRowFace: View, Equatable {
                     ComputerKindMark(os: content.os, size: 12)
                     Text(name).ccType(CC.type.reading)
                 }
-                if let placeState {
+                ForEach(placeWords, id: \.self) { word in
                     separator
-                    Text(placeState).ccType(CC.type.reading)
+                    Text(word).ccType(CC.type.reading)
                 }
             }
             .foregroundStyle(CC.text.tertiary)
@@ -273,8 +273,9 @@ private struct HomeRowFace: View, Equatable {
         }
     }
 
-    /// What follows the place past a · as the project's: its sandbox's state, or "Offline" for a computer not reached.
-    private var placeState: String? { content.state ?? (labelsOffline ? RunListWords.offline : nil) }
+    /// What follows the place, each past a · as the project's: its sandbox's state, and "Offline" for a computer not
+    /// reached.
+    private var placeWords: [String] { [content.state, labelsOffline ? RunListWords.offline : nil].compactMap { $0 } }
 
     private var separator: some View {
         Text(verbatim: "·").ccType(CC.type.reading).foregroundStyle(CC.text.disabled)
