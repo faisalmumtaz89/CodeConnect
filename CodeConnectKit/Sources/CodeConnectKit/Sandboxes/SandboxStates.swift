@@ -166,21 +166,23 @@ extension Machines {
         return standing.prompt
     }
 
-    /// The reply box's words for the session `key`, while it is starting in a sandbox or moving home, or its sandbox has
-    /// something to say of it.
+    /// The reply box's words for the session `key`, while a start or a move holds it, or its sandbox has something to say
+    /// of it.
     func sandboxPrompt(session key: String) -> String? {
         moveWait(key) ?? standing(session: key)?.prompt
     }
 
-    /// A session starting in a sandbox or moving home waits, on any device, for it to be there, as the device moving it
-    /// says: its home takes no change to a session a move holds.
+    /// A session a start or a move holds waits, on any device, for it to be where it is going, as the device moving it
+    /// says: the daemon a reply would go to lists it moving, or as a copy another place writes now, and takes no change
+    /// to it. Where it is going is home for a move home and a copy home writes, else the sandbox its listing names; a
+    /// move out its listing names no sandbox for yet says nothing.
     private func moveWait(_ key: String) -> String? {
-        guard let home = models.first(where: { $0.summary(for: key) != nil }), let summary = home.summary(for: key) else {
-            return nil
-        }
-        if startUnderWay(key) { return summary.sandboxProvider.map(SandboxMoveWords.replyWait(movingTo:)) }
-        guard summary.place?.moving == .home else { return nil }
-        return home.machineName.map(SandboxMoveWords.replyWait(movingTo:))
+        guard let summary = model(forSession: key)?.summary(for: key), let place = summary.place,
+            place.moving != nil || !place.here
+        else { return nil }
+        let home = place.moving == .home || place.moving == nil && place.at == "home"
+        let going = home ? models.first(where: { $0.lists(key) })?.machineName : summary.sandboxProvider
+        return going.map(SandboxMoveWords.replyWait(movingTo:))
     }
 
     /// "Working" at the foot of the conversation of `key` in `model` while it works (`WorkingLine`): not while its

@@ -870,10 +870,10 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
             XCTAssertEqual(machines.sandboxesToLink(record: { _ in record }), [record], moment)
             XCTAssertEqual(machines.startsElsewhere(summary.sessionUID), attachesOnly, moment)
             // Never a lost link; while it starts a reply waits for it, as for a move: home refuses a change to a session
-            // whose move is under way ("This session is moving.").
+            // whose move is under way ("This session is moving."), and to its copy once the sandbox has it.
             XCTAssertEqual(
-                home.standingNote(for: summary.sessionUID, draft: "")?.text,
-                moment == "claimed" ? "Moving to E2B. You can reply once it’s there." : nil, "\(moment): its link is not lost")
+                home.standingNote(for: summary.sessionUID, draft: "")?.text, "Moving to E2B. You can reply once it’s there.",
+                "\(moment): its link is not lost")
         }
     }
 
@@ -959,10 +959,11 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertTrue(machines.model(forSession: uid) === home, "home sends it out")
     }
 
-    /// **A reply waits while the session moves home, on a device not moving it** (C11). From home's claim to its flip home
-    /// takes no change to the session ("This session is moving."), so its reply box says why, by home's name, as on the
-    /// device moving it, also once the sandbox handed it home; a reply goes again once home writes it. Must-fail: the box
-    /// takes a reply home refuses.
+    /// **A reply waits while the session moves home, on a device not moving it** (C11). Once the sandbox froze it for the
+    /// move, the daemon a reply goes to takes no change to it ("This session is moving."), nor once it handed it home
+    /// ("it changes only there"), so its reply box says why, by home's name, as on the device moving it; a reply goes
+    /// again once home writes it. Home's claim alone, the sandbox still writing it, takes a reply there: a claim a move
+    /// never carried on locks nothing. Must-fail: the box takes a reply the sandbox refuses.
     func testAReplyWaitsWhileTheSessionMovesHomeOnADeviceNotMovingIt() throws {
         let comingHome = #"{"at":"E2B","here":false,"moving":"home","move_id":"m-home","epoch":1}"#
         let (machines, _) = machines()
@@ -973,8 +974,9 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         live(sandbox, minor: Wire.sandboxStartMinor)
         sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
         XCTAssertNil(machines.sandboxWait(for: uid), "in E2B, a reply goes")
-
         home.connection.injectForTesting(listing(comingHome, lastSeq: 1))
+        XCTAssertNil(machines.sandboxWait(for: uid), "home's claim alone: the sandbox still writes it and takes a reply")
+
         sandbox.connection.injectForTesting(listing(comingHome, lastSeq: 1))
         let wait = "Moving to \(try XCTUnwrap(home.machineName)). You can reply once it’s there."
         XCTAssertEqual(machines.sandboxWait(for: uid), wait, "a reply waits")
