@@ -80,6 +80,29 @@ final class AgentModelSheetUITests: XCTestCase {
         XCTAssertFalse(element(app, "agent-model-permission").exists, "E2B chosen: a start in a sandbox works without asking")
     }
 
+    /// The place step marks its rows and its choice as the Mac's place menu does: the computer with its mark, and with
+    /// a sandbox chosen both the computer, the session's home, and the sandbox, its place.
+    func testThePlaceStepChecksTheHomeAndTheSandboxChosen() {
+        let app = sheet(sandboxes: true)
+        tap(app.buttons["agent-model-row-claude-default"])
+        tap(app.buttons["start-place-main"])
+        tap(app.buttons["start-summary-Place"])
+        let home = app.buttons["start-destination-home"]
+        XCTAssertTrue(home.waitForExistence(timeout: 10), "the place step")
+        let chosenAtHome = home.isSelected
+        tap(app.buttons["start-destination-e2b"])
+        tap(app.buttons["start-summary-Place"])
+        let sandbox = app.buttons["start-destination-e2b"]
+        XCTAssertTrue(sandbox.waitForExistence(timeout: 10), "the place step again, E2B chosen")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "start-place-step-e2b"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertTrue(chosenAtHome, "at home, the computer is chosen")
+        XCTAssertTrue(sandbox.isSelected, "E2B, the session's place")
+        XCTAssertTrue(app.buttons["start-destination-home"].isSelected, "and the computer, its home")
+    }
+
     func testTheEffortLevelsStandDefaultFirstThenFromTheWeakestToTheStrongest() {
         let app = sheet()
         tap(app.buttons["agent-model-effort"])

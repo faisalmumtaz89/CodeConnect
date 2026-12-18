@@ -4,9 +4,12 @@ import SwiftUI
 // MARK: - Where it runs
 
 /// The step that chooses where a session runs: its home computer, or one of the sandboxes the person added. A sandbox
-/// is a destination, never a computer: the computer chosen on the first step stays the session's home (SR9).
+/// is a destination, never a computer: the computer chosen on the first step stays the session's home (SR9). As the Mac's
+/// place menu marks them, the computer carries its mark and its check as the home, and a sandbox chosen its check too.
 struct StartDestinationList: View {
     let home: String
+    /// The home computer's system, which its mark draws; one that hasn't said draws as a Mac, as on the Mac.
+    let homeOS: String?
     let offer: StartSandboxes
     /// The provider chosen; nil is the home computer.
     let chosen: SandboxProvider?
@@ -17,9 +20,12 @@ struct StartDestinationList: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 Button { choose(nil) } label: {
-                    row(title: home, detail: nil, tag: nil, mark: false, selected: chosen == nil, disabled: false)
+                    row(
+                        title: home, detail: nil, tag: nil, mark: homeOS ?? "macos",
+                        selected: true, disabled: false)
                 }
                 .buttonStyle(StartRowStyle())
+                .accessibilityAddTraits(.isSelected)
                 .accessibilityIdentifier("start-destination-home")
                 CCHairline().padding(.leading, CC.space.md)
                 CCSectionHeader(StartSandboxWords.group)
@@ -29,11 +35,12 @@ struct StartDestinationList: View {
                     Button { choose(sandbox.provider) } label: {
                         row(
                             title: sandbox.name, detail: sandbox.unavailable ?? sandbox.size,
-                            tag: sandbox.isDefault ? SandboxWords.defaultTag : nil, mark: true,
+                            tag: sandbox.isDefault ? SandboxWords.defaultTag : nil, mark: "sandbox",
                             selected: chosen == sandbox.provider, disabled: sandbox.unavailable != nil)
                     }
                     .buttonStyle(StartRowStyle())
                     .disabled(sandbox.unavailable != nil)
+                    .accessibilityAddTraits(chosen == sandbox.provider ? .isSelected : [])
                     .accessibilityIdentifier("start-destination-\(sandbox.provider.rawValue)")
                     CCHairline().padding(.leading, CC.space.md)
                 }
@@ -54,15 +61,13 @@ struct StartDestinationList: View {
         .accessibilityIdentifier("start-list")
     }
 
-    /// A destination's row; a sandbox (`mark`) leads with the cloud, as wherever the app names one.
-    private func row(title: String, detail: String?, tag: String?, mark: Bool, selected: Bool, disabled: Bool)
+    /// A destination's row, led by its place's mark (`mark`, the kind `ComputerKindMark` draws): the computer's, or the
+    /// cloud of a sandbox, as the list's rows draw them.
+    private func row(title: String, detail: String?, tag: String?, mark: String, selected: Bool, disabled: Bool)
         -> some View
     {
         HStack(alignment: .center, spacing: CC.space.sm) {
-            if mark {
-                Image(systemName: "cloud").font(.system(size: 16)).foregroundStyle(CC.text.secondary)
-                    .frame(width: 22, height: 22).accessibilityHidden(true)
-            }
+            ComputerKindMark(os: mark, size: 16).foregroundStyle(CC.text.secondary).frame(width: 22, height: 22)
             VStack(alignment: .leading, spacing: CC.space.xxs) {
                 HStack(alignment: .firstTextBaseline, spacing: CC.space.xs) {
                     Text(verbatim: title)
