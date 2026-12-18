@@ -702,6 +702,7 @@ extension SandboxStartTests {
         let there = sandbox.first { $0.agent == .claude && $0.isDefault }
         XCTAssertEqual(there?.model, "default")
         XCTAssertNil(there?.detail)
+        XCTAssertEqual(there?.rowDetail, "Claude Code’s own choice", "its row says so on the Mac and the iPhone alike")
         XCTAssertEqual(there?.efforts, [])
         XCTAssertEqual(context.defaultChoice(for: nil, inSandbox: true), there)
         XCTAssertEqual(sandbox.filter { !$0.isDefault }, context.modelChoices.filter { !$0.isDefault })

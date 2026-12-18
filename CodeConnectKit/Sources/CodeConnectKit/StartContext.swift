@@ -284,6 +284,9 @@ public struct StartModelChoice: Hashable, Sendable {
     public let label: String
     /// The agent's own description of the model, as sent; none for a Default that names no model.
     public let detail: String?
+    /// What a model menu's row says beside the label, on the Mac and the iPhone alike: `detail`, or for a Default that
+    /// names no model, that the agent chooses it.
+    public var rowDetail: String? { detail ?? (isDefault ? "\(agent.displayName)’s own choice" : nil) }
     /// The efforts a start may name for it, in the agent's own order; none for a model the agent lists none for.
     public var efforts: [String] = []
     /// The effort it starts at when a start names none, as the agent names it; nil when it names none.
@@ -300,7 +303,7 @@ public struct StartModelChoice: Hashable, Sendable {
     public var defaultEffortLabel: String { EffortScale.defaultLabel(level: defaultEffort, listed: efforts) }
 
     /// The model's name where a line names it (the button, the note, a start's summary), by
-    /// `RunSettings.modelName`; the menu's row shows `label` and `detail` as sent.
+    /// `RunSettings.modelName`; the menu's row shows `label` and `rowDetail`.
     public var name: String { RunSettings.modelName(label: label, detail: detail) }
 }
 

@@ -209,7 +209,7 @@ struct AgentModelSheet: View {
     }
 
     private func subtitle(_ choice: StartModelChoice) -> String {
-        choice.detail ?? (choice.isDefault ? "\(choice.agent.displayName)’s own choice" : choice.model ?? "")
+        choice.rowDetail ?? choice.model ?? ""
     }
 
     private func row(_ choice: StartModelChoice, last: Bool) -> some View {

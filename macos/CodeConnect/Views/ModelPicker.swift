@@ -105,12 +105,12 @@ struct ModelButton: View {
 /// The Start pane's model menu (31) as the Start ask draws it: a section an agent, each that offers its models or hasn't
 /// answered yet, its models one row each, the panel's rows from 0 in the menu's order (`rows`), as a start in a sandbox
 /// offers them when `inSandbox` (`StartContext.models`). `chosen` is the checked row; `detail` what stands beside a
-/// row's label, the model's own description unless the caller says.
+/// row's label, the row's own words (`StartModelChoice.rowDetail`) unless the caller says.
 struct StartModelSections: View {
     let context: StartContext
     var inSandbox = false
     let chosen: (StartModelChoice) -> Bool
-    var detail: (StartModelChoice) -> String? = { $0.detail }
+    var detail: (StartModelChoice) -> String? = { $0.rowDetail }
     var detailSize: CGFloat = 11.5
     var isStartAsk = false
     let id: (StartModelChoice) -> String
