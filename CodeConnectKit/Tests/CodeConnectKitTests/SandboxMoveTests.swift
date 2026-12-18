@@ -271,4 +271,30 @@ final class SandboxMoveTests: XCTestCase {
         let later = try JSONDecoder().decode(MoveState.self, from: Data(#"{"move_id":"m","stage":"teleported"}"#.utf8))
         XCTAssertEqual(later.stage, .unknown, "a stage this build does not know")
     }
+
+    /// **Every device's header says where a moving session goes, as its listing says it (C9)**, not only the device
+    /// whose move it is: on its way home "E2B → lumen5090", on its way out "lumen5090 → E2B". A start is no move, and a
+    /// session not moving has no route. Must-fail: the rule read from this device's own move alone says none of them.
+    @MainActor
+    func testEveryDeviceSaysTheRouteOfAMoveItsListingNames() throws {
+        func route(_ place: String, lifecycle: String = "live") throws -> String? {
+            let summary = try JSONDecoder().decode(SessionSummary.self, from: Data("""
+                {"session_uid":"s","session_id":"s","cwd":"/w/local-ai","project_label":"local-ai","lifecycle":"\(lifecycle)",
+                 "link":"attached","last_seq":1,"created_at":"2026-12-15T16:30:00Z","updated_at":"2026-12-15T16:30:00Z",
+                 "blocked_on":[],"agent":"claude","place":\(place)}
+                """.utf8))
+            let model = AppModel()
+            model.connection.simulateConnectedForTesting()
+            model.connection.simulateCapabilitiesForTesting(
+                Capabilities(canApproveReliably: true, sendText: true, extra: ["session_uid": .bool(true)]),
+                minor: Wire.sandboxStartMinor, machineName: "lumen5090")
+            model.connection.injectForTesting(.sessions([summary]))
+            let machines = Machines(holding: model)
+            return machines.route(try XCTUnwrap(machines.fleet.first { $0.id == "s" }))
+        }
+        XCTAssertEqual(try route(#"{"at":"E2B","here":false,"moving":"home","move_id":"m"}"#), "E2B → lumen5090")
+        XCTAssertEqual(try route(#"{"at":"E2B","here":false,"moving":"out","move_id":"m"}"#), "lumen5090 → E2B")
+        XCTAssertNil(try route(#"{"at":"E2B","here":false,"moving":"out","move_id":"m"}"#, lifecycle: "starting"), "a start")
+        XCTAssertNil(try route(#"{"at":"E2B","here":false}"#), "not moving")
+    }
 }

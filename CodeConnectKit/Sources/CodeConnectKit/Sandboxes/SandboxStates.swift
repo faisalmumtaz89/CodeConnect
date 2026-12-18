@@ -148,6 +148,20 @@ extension Machines {
         return standing.paused || standing.signIn != nil ? standing : nil
     }
 
+    /// The header's place while `row` moves (C9): "lumen5090 → E2B" on its way out, "E2B → lumen5090" on its way home.
+    /// This device's own move says it while it runs; else the session's listing does, so every device says the same. A
+    /// start and a sign-in again are not moves. Nil while it is not moving.
+    @MainActor
+    public func route(_ row: FleetRow) -> String? {
+        if let flow = flows[row.id], flow.outcome == .running {
+            return flow.kind == .start || flow.kind == .signInAgain ? nil : SandboxMoveWords.route(flow)
+        }
+        guard let place = row.summary.place, let moving = place.moving, place.at != "home", row.summary.lifecycle != .starting,
+            let home = row.machineName
+        else { return nil }
+        return moving == .home ? SandboxMoveWords.route(from: place.at, to: home) : SandboxMoveWords.route(from: home, to: place.at)
+    }
+
     /// What `row` shows of where it is and what it waits on, while it is a session in a sandbox this app holds a link to:
     /// a sign-in to approve needs the person, a cap stops it.
     func withStanding(_ row: FleetRow) -> FleetRow {

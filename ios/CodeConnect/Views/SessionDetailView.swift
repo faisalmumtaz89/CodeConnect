@@ -1224,9 +1224,11 @@ struct SessionDetailView: View {
     /// then the folder and computer fade. A long press copies the whole path.
     private var barTitle: some View {
         let branch = summary?.gitBranch?.displaySafe
-        // The computer as its row names it, whichever daemon draws the session now (a sandbox handing it home).
-        let home = machines.fleet.first { $0.id == key }.flatMap { machines.model(for: $0.machineID) } ?? model
-        let computer = machines.standing(session: key)?.place ?? summary?.sandboxProvider ?? home.machineName
+        let row = machines.fleet.first { $0.id == key }
+        // The computer as its row names it, whichever daemon draws the session now (a sandbox handing it home); while a
+        // move is under way, where it goes: "lumen5090 → E2B".
+        let home = row.flatMap { machines.model(for: $0.machineID) } ?? model
+        let computer = row.flatMap(machines.route) ?? machines.standing(session: key)?.place ?? summary?.sandboxProvider ?? home.machineName
         let os = summary?.sandboxProvider != nil ? "sandbox" : home.machineOS
         return VStack(alignment: .leading, spacing: 1) {
             Text(verbatim: summary?.title ?? label.project)

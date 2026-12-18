@@ -125,8 +125,12 @@ public enum SandboxMoveWords {
 
     /// The header's place while a move out is under way: "lumen5090 → E2B".
     @MainActor public static func route(_ flow: SandboxFlow) -> String {
-        flow.kind == .moveHome || flow.kind == .end ? "\(flow.provider.displayName) → \(flow.home)" : "\(flow.home) → \(flow.provider.displayName)"
+        let provider = flow.provider.displayName
+        return flow.kind == .moveHome || flow.kind == .end ? route(from: provider, to: flow.home) : route(from: flow.home, to: provider)
     }
+
+    /// "lumen5090 → E2B".
+    public static func route(from: String, to: String) -> String { "\(from) → \(to)" }
 
     public static func time(_ date: Date) -> String { date.formatted(date: .omitted, time: .shortened) }
 
