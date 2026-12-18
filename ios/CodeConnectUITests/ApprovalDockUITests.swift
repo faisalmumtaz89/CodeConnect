@@ -83,4 +83,24 @@ final class ApprovalDockUITests: XCTestCase {
             said(app, "Allowed for this session, confirmed by").waitForExistence(timeout: 10),
             "the push went to the computer as a session grant")
     }
+
+    /// While the computer is out of reach the dock's answers wait and say why once, as the decision card does: under
+    /// Allow, since what stops Deny stops Allow; beside Review, under Deny. Must-fail: cbc8f4fa says it under Deny and
+    /// under Allow.
+    func testAnOfflineComputerIsSaidOnceInTheDock() {
+        for (session, approvals, beside) in [("fx-1", [String](), "Allow"), ("fx-2", ["-CC_FIXTURE_APPROVALS", "TWO"], "Review")] {
+            let app = XCUIApplication()
+            app.launchArguments = [
+                "-CC_FIXTURE", "deck", "-CC_FIXTURE_LINK", "offline", "-CC_DEEPLINK", "codeconnect://session/\(session)",
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryM",
+            ] + approvals
+            app.launch()
+            let dock = app.descendants(matching: .any)["approval-dock"]
+            XCTAssertTrue(dock.buttons[beside].waitForExistence(timeout: 30), "the dock holds \(session)'s request")
+            XCTAssertFalse(dock.buttons["Deny"].isEnabled, "Deny waits for the computer")
+            let why = dock.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Can’t reach"))
+            XCTAssertEqual(why.count, 1, "beside \(beside), the reason is said once")
+            app.terminate()
+        }
+    }
 }

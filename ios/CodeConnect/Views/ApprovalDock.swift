@@ -234,14 +234,19 @@ private struct ApprovalAnswers: View {
                 ) { answer(.optionId("acceptForSession")) }
                 .accessibilityIdentifier("approval-dock-allow-for-session")
             }
-            CCAdaptiveStack(horizontalSpacing: CC.space.sm, verticalSpacing: CC.space.sm) {
+            let offersAllow = ApprovalDockRule.offersAllow(
+                card: approval.card, agent: agent, call: call, wholeCallShown: wholeCallShown)
+            // Top-aligned, so a reason under one button moves neither.
+            CCAdaptiveStack(horizontalSpacing: CC.space.sm, verticalSpacing: CC.space.sm, verticalAlignment: .top) {
+                // What stops Deny stops Allow too, and Allow says it, as the decision card has it: two copies side by
+                // side read as two problems. Beside Review, Deny is the one that says it.
                 CCButton(
                     CardWords.deny, variant: .secondary, size: .md, fullWidth: true,
-                    disabledReason: CCDisabledReason(blocked)
+                    disabledReason: offersAllow ? nil : CCDisabledReason(blocked)
                 ) { answer(.deny) }
-                if ApprovalDockRule.offersAllow(
-                    card: approval.card, agent: agent, call: call, wholeCallShown: wholeCallShown)
-                {
+                .disabled(blocked != nil)
+                .accessibilityHint(blocked ?? "")
+                if offersAllow {
                     CCButton(
                         CardWords.allow, variant: .primary, size: .md, fullWidth: true,
                         disabledReason: CCDisabledReason(blocked)
