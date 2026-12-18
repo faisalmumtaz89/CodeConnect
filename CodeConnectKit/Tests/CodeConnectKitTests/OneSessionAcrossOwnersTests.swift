@@ -1061,6 +1061,23 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertNil(machines.sandboxWait(for: uid), "home writes it: a reply goes")
     }
 
+    /// **A session moving out reads as moving on a device not moving it** (C9), from home's claim on, while the device
+    /// moving it makes the sandbox and signs its agent in: home lists where it goes, so its header says the route and its
+    /// reply box waits, as for a move home, while home refuses a reply ("This session is moving."). Must-fail: the header
+    /// names home alone and the box takes a reply home refuses.
+    func testASessionMovingOutReadsAsMovingOnADeviceNotMovingIt() throws {
+        let claimed = #"{"at":"home","here":true,"moving":"out","move_id":"m-out","epoch":0,"going_to":"E2B"}"#
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(claimed, lastSeq: 1))
+        let name = try XCTUnwrap(home.machineName)
+        XCTAssertEqual(machines.route(try XCTUnwrap(rows(machines).first)), "\(name) → E2B", "its header")
+        let wait = "Moving to E2B. You can reply once it’s there."
+        XCTAssertEqual(machines.sandboxWait(for: uid), wait, "a reply waits")
+        XCTAssertEqual(machines.sandboxPrompt(session: uid), wait, "and its reply box says why")
+    }
+
     /// **A relaunch while a session moves home shows its conversation** (C9). The sandbox sending it home keeps it in the
     /// list it keeps for a cold launch, and a relaunch reads it back with its events, as the live list holds it. Must-fail:
     /// a cold launch reads only the sessions a sandbox writes, and the pane it opens has nothing recorded.

@@ -11,6 +11,7 @@
     "place": {
       "at": "E2B",
       "epoch": 0,
+      "going_to": "E2B",
       "here": true,
       "move_id": "m-start",
       "moving": "out"
@@ -59,6 +60,7 @@
     "place": {
       "at": "E2B",
       "epoch": 1,
+      "going_to": "E2B",
       "here": false,
       "move_id": "m-start",
       "moving": "out"

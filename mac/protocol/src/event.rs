@@ -724,6 +724,10 @@ pub struct SessionPlace {
     /// from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epoch: Option<u64>,
+    /// The sandbox a move out goes to, named as [`Self::at`] names one, from its claim until the move is over: every
+    /// device says the move's route and holds a reply by it. Absent from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub going_to: Option<String>,
 }
 
 fn is_zero_u64(v: &u64) -> bool {
@@ -907,6 +911,7 @@ mod tests {
             moving: None,
             move_id: None,
             epoch,
+            going_to: None,
         };
         let sent = serde_json::to_value(place(Some(3))).unwrap();
         assert_eq!(sent["epoch"], 3);

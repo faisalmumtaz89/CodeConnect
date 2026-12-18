@@ -1112,7 +1112,7 @@ enum Fixtures {
                     lifecycle = "starting"
                     git = ""
                     lastSeq = 0
-                    hosted += #""place":{"at":"E2B","here":true,"moving":"out","move_id":"m-start","epoch":0},"#
+                    hosted += #""place":{"at":"E2B","here":true,"moving":"out","move_id":"m-start","epoch":0,"going_to":"E2B"},"#
                         + #""title":"Load-test the router at 200 concurrent requests","#
                 }
                 // Any other standing: the session it is drawn for, there, lists the mode a sandbox runs it in, as ccd
