@@ -109,6 +109,11 @@ fn snapshot(dir: &Path, insensitive: bool) -> Result<Snapshot> {
         &["diff", "--name-only", "--no-renames", "-z", "--cached"],
     )?;
     let new = git(dir, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    // A folder git lists whole holds a checkout of its own nested here (a worktree): it is no part of this one.
+    let (nested, new): (Vec<&str>, Vec<&str>) = new
+        .split_terminator('\0')
+        .partition(|path| path.ends_with('/'));
+    let new: String = new.iter().map(|path| format!("{path}\0")).collect();
     let scratch = tempfile::tempdir()?;
     // One attribute lookup even for a checkout with thousands of new paths.
     let paths = scratch.path().join("paths");
@@ -135,7 +140,13 @@ fn snapshot(dir: &Path, insensitive: bool) -> Result<Snapshot> {
         )
     };
     run(&["read-tree", &index])?;
-    run(&["add", "-A", "--", "."])?;
+    let nested: Vec<String> = nested
+        .iter()
+        .map(|path| format!(":(exclude,literal,top){path}"))
+        .collect();
+    let mut add = vec!["add", "-A", "--", "."];
+    add.extend(nested.iter().map(String::as_str));
+    run(&add)?;
     let work = run(&["write-tree"])?;
     for tree in [&index, &work] {
         let mut seen = HashMap::new();
@@ -429,6 +440,10 @@ const ABSENT: &str = "0000000000000000000000000000000000000000";
 fn plan(b: &Baseline, m: &Manifest) -> Result<Plan> {
     let s = &m.snapshot;
     let current = branches(&b.common)?;
+    let home: Vec<_> = current
+        .keys()
+        .filter_map(|name| name.strip_prefix("refs/heads/").map(str::to_owned))
+        .collect();
     // A suffix must not take the name of a later incoming branch.
     let mut taken: Vec<_> = current
         .keys()
@@ -447,6 +462,7 @@ fn plan(b: &Baseline, m: &Manifest) -> Result<Plan> {
     };
     let mut updates = BTreeMap::new();
     let mut branch = s.branch.clone();
+    let mut path = b.home.clone();
     for (name, tip) in &m.refs {
         let Some(short) = name.strip_prefix("refs/heads/") else {
             continue;
@@ -462,12 +478,32 @@ fn plan(b: &Baseline, m: &Manifest) -> Result<Plan> {
             });
         let separate = diverged || (changed && (primary || short == b.snapshot.branch));
         if separate {
-            let free = crate::starts::available_branch(short.to_owned(), &taken);
+            // A name home has no branch of comes back as it is; one it has takes the next free name.
+            let mut free = if crate::starts::branch_taken(short, &home) {
+                crate::starts::available_branch(short.to_owned(), &taken)
+            } else {
+                short.to_owned()
+            };
+            if primary {
+                // The work comes back in a new worktree where Start makes one, named for its branch as Start's are:
+                // a name whose folder is there already is taken too.
+                let main = super::parse_worktrees(&git(
+                    &b.common,
+                    &["worktree", "list", "--porcelain", "-z"],
+                )?)
+                .into_iter()
+                .next()
+                .context("Git listed no checkout of the home repository")?
+                .path;
+                while crate::start_session::worktree_folder(&main, &free).exists() {
+                    taken.push(free);
+                    free = crate::starts::available_branch(short.to_owned(), &taken);
+                }
+                path = crate::start_session::worktree_folder(&main, &free);
+                branch = free.clone();
+            }
             taken.push(free.clone());
             updates.insert(format!("refs/heads/{free}"), (ABSENT.into(), tip.clone()));
-            if primary {
-                branch = free;
-            }
         } else if old != Some(tip) {
             updates.insert(
                 name.clone(),
@@ -476,7 +512,7 @@ fn plan(b: &Baseline, m: &Manifest) -> Result<Plan> {
         }
     }
     let conflict = branch != s.branch;
-    if exists && !conflict {
+    if exists && path == b.home {
         // Ignored files are outside the baseline. A path added away must
         // not replace one of them or a directory containing one of them.
         let added = git(
@@ -517,14 +553,6 @@ fn plan(b: &Baseline, m: &Manifest) -> Result<Plan> {
             }
         }
     }
-    let path = if conflict {
-        b.home
-            .parent()
-            .context("No worktree parent")?
-            .join(format!("cc-{}", crate::secret::device_id()?))
-    } else {
-        b.home.clone()
-    };
     Ok(Plan {
         landing: Landing {
             path,
@@ -559,7 +587,7 @@ fn update_branches(repo: &Path, plan: &Plan, undo: bool) -> Result<()> {
     Ok(())
 }
 
-fn apply(b: &Baseline, plan: &Plan, s: &Snapshot) -> Result<()> {
+fn apply(b: &Baseline, plan: &Plan, s: &Snapshot, made: &Path) -> Result<()> {
     let dir = &plan.landing.path;
     let created = !dir.exists();
     let name = format!("refs/heads/{}", plan.landing.branch);
@@ -576,10 +604,13 @@ fn apply(b: &Baseline, plan: &Plan, s: &Snapshot) -> Result<()> {
                 &s.head,
             ],
         )?;
+        fs::write(made, "")?;
     }
     if created || dir != &b.home {
         let result = git(dir, &["symbolic-ref", "HEAD", &name]).and_then(|_| checkout(dir, s));
         if created && result.is_err() {
+            // No longer this landing's before it goes: a cut in between leaves a worktree a later attempt passes by.
+            fs::remove_file(made)?;
             git(&b.common, &["worktree", "remove", "--force", path(dir)?])?;
         }
         return result;
@@ -616,6 +647,14 @@ impl Baseline {
     }
 }
 
+/// Whether `dir` is the worktree this landing made (`made` is written once git has made it): still a checkout of its
+/// own, where in any other folder git would work in the checkout around it.
+fn made_here(dir: &Path, made: &Path) -> bool {
+    made.exists()
+        && git(dir, &["rev-parse", "--show-toplevel"])
+            .is_ok_and(|top| dir.canonicalize().is_ok_and(|dir| dir == Path::new(&top)))
+}
+
 pub(crate) fn land(b: &Baseline, src: &Path) -> Result<Landing> {
     ensure!(
         b.common.join("objects").is_dir(),
@@ -626,18 +665,38 @@ pub(crate) fn land(b: &Baseline, src: &Path) -> Result<Landing> {
     stage(temp.path(), src, &m, Some(&b.common))?;
     unpack(&b.common, src)?;
     // Keep the chosen destination next to the verified download. Replaying the
-    // same operation after a cut must never allocate another worktree.
+    // same operation after a cut must never allocate another worktree, unless
+    // its path holds one this landing did not make: then what the plan moved
+    // goes back and the work takes the next free name.
     let journal = src.join("landing");
-    let target: Plan = if journal.exists() {
-        serde_json::from_slice(&fs::read(&journal)?)?
+    let made = src.join("made");
+    let kept: Option<Plan> = if journal.exists() {
+        Some(serde_json::from_slice(&fs::read(&journal)?)?)
     } else {
-        let target = plan(b, &m)?;
-        fs::write(src.join("pending"), serde_json::to_vec(&target)?)?;
-        fs::rename(src.join("pending"), journal)?;
-        target
+        None
+    };
+    let kept = match kept {
+        Some(kept)
+            if kept.landing.path != b.home
+                && kept.landing.path.exists()
+                && !made_here(&kept.landing.path, &made) =>
+        {
+            update_branches(&b.common, &kept, true)?;
+            None
+        }
+        kept => kept,
+    };
+    let target = match kept {
+        Some(target) => target,
+        None => {
+            let target = plan(b, &m)?;
+            fs::write(src.join("pending"), serde_json::to_vec(&target)?)?;
+            fs::rename(src.join("pending"), journal)?;
+            target
+        }
     };
     update_branches(&b.common, &target, false)?;
-    if let Err(error) = apply(b, &target, &m.snapshot) {
+    if let Err(error) = apply(b, &target, &m.snapshot, &made) {
         update_branches(&b.common, &target, true).context("Could not restore home branches")?;
         return Err(error);
     }

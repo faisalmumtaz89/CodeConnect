@@ -767,6 +767,7 @@ where
         .await
         .context("putting the agent's record in place")??;
         run_folder(daemon, uid)?;
+        let came_back = (landing.path != baseline.home).then(|| landing.branch.clone());
         let m = move_id.to_string();
         match daemon
             .db
@@ -776,7 +777,26 @@ where
             Flip::Done(epoch) => {
                 crate::log_info!(
                     "{uid}: its move {move_id}: home's record names home, epoch {epoch}"
-                )
+                );
+                // The folder the work landed in, its repository and branch, is read before the move is said to be over.
+                daemon.read_tree(uid).await;
+                if let Some(branch) = came_back {
+                    let notice = protocol::event::PendingEvent::new(
+                        &protocol::event::SessionKey::new(&row.session_uid, &row.session_id),
+                        protocol::event::EventKind::Notification,
+                        serde_json::json!({
+                            "notification_type": protocol::event::notice::CAME_BACK,
+                            "branch": branch,
+                        }),
+                        protocol::event::Source::Daemon,
+                    )
+                    .with_source_event_id(format!("came_back:{move_id}"));
+                    if let Err(err) = daemon.ingest(notice).await {
+                        crate::log_error!(
+                            "{uid}: could not file the branch its work came back on: {err:#}"
+                        );
+                    }
+                }
             }
             Flip::Refused(why) => {
                 let _ = link
@@ -1792,6 +1812,8 @@ async fn freeze(daemon: &Arc<Daemon>, move_id: &str, interrupt: bool) -> ServerM
                 stop_agent(&daemon, &uid).await?;
             }
             until_quiet(&daemon, &uid).await;
+            // A title being written for it goes home with it.
+            daemon.title_written(&uid).await;
             stop_agent(&daemon, &uid).await?;
             daemon
                 .terminals

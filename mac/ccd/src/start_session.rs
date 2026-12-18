@@ -1899,7 +1899,7 @@ fn free_worktree_name(
 
 /// Where a worktree named `name` goes: Claude Code's own layout, with each `/`
 /// written `+` as Claude writes it.
-fn worktree_folder(main: &str, name: &str) -> PathBuf {
+pub(crate) fn worktree_folder(main: &str, name: &str) -> PathBuf {
     Path::new(main)
         .join(".claude")
         .join("worktrees")

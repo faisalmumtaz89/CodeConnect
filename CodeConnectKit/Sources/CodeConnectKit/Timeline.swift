@@ -1398,6 +1398,13 @@ public enum TimelineBuilder {
         case EngineNotice.archived:
             return NoticeItem(
                 kind: .other, symbol: "check-circle", title: FleetWords.archived, detail: nil, severity: .info)
+        // Home's note that the run's work came back on a branch of its own, as home's copy changed while it was away.
+        // One without its branch is drawn as any other notice.
+        case EngineNotice.cameBack where event.payload["branch"]?.stringValue != nil:
+            return NoticeItem(
+                kind: .other, symbol: "check-circle",
+                title: SandboxMoveWords.cameBack(on: event.payload["branch"]?.stringValue ?? ""), detail: nil,
+                severity: .info)
         // A sandbox's daemon stopped its agent at the cap, or found its sign-in refused: what is kept, and when.
         case EngineNotice.sandboxCap where sandbox != nil:
             return NoticeItem(

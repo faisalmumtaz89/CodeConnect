@@ -59,6 +59,8 @@ public enum SandboxMoveWords {
     public static func broughtBack(_ agent: StartAgent) -> String { "Brought back the code and \(agent.shortName)’s conversation" }
     public static func signsOut(_ agent: StartAgent) -> String { "Signing \(agent.shortName) out and deleting the sandbox" }
     public static func signedOut(_ agent: StartAgent) -> String { "Signed \(agent.shortName) out and deleted the sandbox" }
+    /// Home's copy changed while the session was away: its work came back on `branch` in a new worktree (C11).
+    public static func cameBack(on branch: String) -> String { "The work came back on \(branch) in a new worktree" }
 
     /// The first row, over the steps: where it is going and when the person asked.
     @MainActor public static func header(_ flow: SandboxFlow) -> String {

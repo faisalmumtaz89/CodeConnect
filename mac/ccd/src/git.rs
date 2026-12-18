@@ -5501,7 +5501,7 @@ mod transfer_tests {
         let back = tmp.path().join("back");
         pack_return(&away, &b.tip, &back)?;
         let l = land(&b, &back)?;
-        assert_eq!(l.branch, "topic-2");
+        assert_eq!(l.branch, "topic");
         assert!(l.stash);
         assert_eq!(
             git(&home, &["rev-parse", "refs/stash"]),
@@ -5654,6 +5654,260 @@ mod transfer_tests {
             assert!(land(b, back).is_err());
             assert_eq!(status(), before);
             assert_eq!(git(home, &["ls-files", "-s", "-z"]), index);
+            Ok(())
+        })
+    }
+
+    /// **Work that comes back to a changed home lands in a new worktree where Start makes one, under a name that is
+    /// neither a branch nor a folder there** (C11): with `feature-2` a folder already, it comes back on `feature-3` in
+    /// `.claude/worktrees/feature-3` of the main checkout, and the main checkout and the folder in the way are left as
+    /// they were. Must-fail: a landing that takes that name runs git in the folder in the way, which is the main
+    /// checkout's, and moves the main checkout onto `feature-2`.
+    #[test]
+    fn transfer_to_a_changed_home_lands_in_a_new_worktree() -> anyhow::Result<()> {
+        review_case(&[], |home, away, b, back| {
+            git(home, &["commit", "--allow-empty", "-m", "home work"]);
+            let worktrees = home.canonicalize()?.join(".claude/worktrees");
+            fs::create_dir_all(worktrees.join("feature-2"))?;
+            pack_return(away, &b.tip, back)?;
+            let landed = land(b, back)?;
+            assert_eq!(
+                git(home, &["symbolic-ref", "HEAD"]),
+                b"refs/heads/feature\n"
+            );
+            assert_eq!(
+                (landed.branch.as_str(), landed.path.as_path()),
+                ("feature-3", worktrees.join("feature-3").as_path())
+            );
+            assert_eq!(
+                git(&landed.path, &["symbolic-ref", "HEAD"]),
+                b"refs/heads/feature-3\n"
+            );
+            assert_eq!(
+                fs::read(landed.path.join("both"))?,
+                fs::read(away.join("both"))?
+            );
+            assert_eq!(fs::read_dir(worktrees.join("feature-2"))?.count(), 0);
+            Ok(())
+        })
+    }
+
+    /// **A branch made in the sandbox keeps its name when home has no branch of it** (C11): home's copy changed, so the
+    /// work comes back in a new worktree, on `fix-login` as it was made there, in `.claude/worktrees/fix-login`, and
+    /// the main checkout stays on its branch. Must-fail: it comes back on `fix-login-2` while home has no `fix-login`.
+    #[test]
+    fn transfer_keeps_a_new_branchs_name_when_home_has_none() -> anyhow::Result<()> {
+        review_case(&[], |home, away, b, back| {
+            git(away, &["switch", "-c", "fix-login"]);
+            git(away, &["commit", "-am", "away work"]);
+            git(home, &["commit", "--allow-empty", "-m", "home work"]);
+            pack_return(away, &b.tip, back)?;
+            let landed = land(b, back)?;
+            assert_eq!(
+                (
+                    landed.branch.as_str(),
+                    landed.renamed_from.as_deref(),
+                    landed.path.as_path()
+                ),
+                (
+                    "fix-login",
+                    None,
+                    home.canonicalize()?
+                        .join(".claude/worktrees/fix-login")
+                        .as_path()
+                )
+            );
+            assert_eq!(
+                git(home, &["symbolic-ref", "HEAD"]),
+                b"refs/heads/feature\n"
+            );
+            Ok(())
+        })
+    }
+
+    /// **Work coming back takes a branch name git can make** (C11): with `feature-2/wip` at home, `feature-2` cannot be
+    /// made, so the work comes back on `feature-3`. Must-fail: a name with a branch under it is taken, the branch
+    /// update is refused, and the work never lands.
+    #[test]
+    fn transfer_skips_a_name_with_a_branch_under_it() -> anyhow::Result<()> {
+        review_case(&["branch", "feature-2/wip"], |home, away, b, back| {
+            git(home, &["commit", "--allow-empty", "-m", "home work"]);
+            pack_return(away, &b.tip, back)?;
+            let landed = land(b, back)?;
+            assert_eq!(landed.branch, "feature-3");
+            assert_eq!(
+                git(&landed.path, &["symbolic-ref", "HEAD"]),
+                b"refs/heads/feature-3\n"
+            );
+            Ok(())
+        })
+    }
+
+    /// **The worktrees in a checkout's `.claude/worktrees` are not part of it** (C11), as its changes reads leave them
+    /// out: with one there, the checkout moves to a sandbox, whose copy matches it, and one made there while the work is
+    /// away does not count as a change at home, so the work comes back in place. Must-fail: a snapshot that takes them
+    /// in as nested repositories, which the sandbox's copy cannot match, refuses the move.
+    #[test]
+    fn transfer_leaves_out_the_checkouts_own_worktrees() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().join("home");
+        let away = tmp.path().join("away");
+        let out = tmp.path().join("out");
+        let back = tmp.path().join("back");
+        fixture(&home);
+        let worktree = |name: &str| {
+            let path = home.join(".claude/worktrees").join(name);
+            git(
+                &home,
+                &["worktree", "add", "-b", name, path.to_str().unwrap()],
+            );
+        };
+        worktree("before");
+        let baseline = send(&home, &away, &out)?;
+        install(&away, &out)?;
+        worktree("while-away");
+        fs::write(away.join("both"), "new")?;
+        pack_return(&away, &baseline.tip, &back)?;
+        let landed = land(&baseline, &back)?;
+        assert_eq!(
+            (landed.branch.as_str(), landed.path.as_path()),
+            ("feature", home.as_path())
+        );
+        assert_eq!(fs::read(home.join("both"))?, b"new");
+        for name in ["before", "while-away"] {
+            assert!(home
+                .join(".claude/worktrees")
+                .join(name)
+                .join("both")
+                .is_file());
+        }
+        Ok(())
+    }
+
+    /// **Only a checkout nested in a checkout is left out of it** (C11): a note and an edit to a tracked file kept in
+    /// `.claude/worktrees` go to the sandbox and come back like any other work, while the worktree there stays out.
+    /// Must-fail: leaving out all of `.claude/worktrees` drops the note and the edit.
+    #[test]
+    fn transfer_carries_files_kept_beside_nested_worktrees() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().join("home");
+        let away = tmp.path().join("away");
+        let out = tmp.path().join("out");
+        let back = tmp.path().join("back");
+        fixture(&home);
+        let worktrees = home.join(".claude/worktrees");
+        fs::create_dir_all(&worktrees)?;
+        fs::write(worktrees.join("tracked.txt"), "kept")?;
+        git(&home, &["add", ".claude/worktrees/tracked.txt"]);
+        git(
+            &home,
+            &[
+                "commit",
+                "-m",
+                "tracked",
+                "--",
+                ".claude/worktrees/tracked.txt",
+            ],
+        );
+        fs::write(worktrees.join("tracked.txt"), "edited")?;
+        fs::write(worktrees.join("notes.txt"), "note")?;
+        git(
+            &home,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "side",
+                worktrees.join("side").to_str().unwrap(),
+            ],
+        );
+        let baseline = send(&home, &away, &out)?;
+        install(&away, &out)?;
+        let carried = away.join(".claude/worktrees");
+        let read = |file: &str| fs::read_to_string(carried.join(file)).unwrap_or_default();
+        assert_eq!(
+            (read("notes.txt"), read("tracked.txt")),
+            ("note".into(), "edited".into())
+        );
+        assert!(!carried.join("side").exists());
+        fs::write(carried.join("notes.txt"), "note, changed away")?;
+        pack_return(&away, &baseline.tip, &back)?;
+        let landed = land(&baseline, &back)?;
+        assert_eq!(landed.path, home);
+        assert_eq!(
+            fs::read(worktrees.join("notes.txt"))?,
+            b"note, changed away"
+        );
+        assert!(worktrees.join("side/both").is_file());
+        Ok(())
+    }
+
+    /// **A return carried on lands only in a worktree it made** (C11): its first attempt fails after choosing
+    /// `.claude/worktrees/feature-2`, someone's own worktree is made there with an edit, and the next attempt comes
+    /// back on `feature-3`, leaving that worktree's branch and edit as they were. Must-fail: the carried-on return
+    /// takes the other worktree over, moves it onto `feature-2` and replaces its files.
+    #[test]
+    fn transfer_carried_on_passes_by_a_worktree_it_did_not_make() -> anyhow::Result<()> {
+        review_case(&[], |home, away, b, back| {
+            git(home, &["commit", "--allow-empty", "-m", "home work"]);
+            pack_return(away, &b.tip, back)?;
+            let lock = home.join(".git/refs/heads/feature-2.lock");
+            fs::write(&lock, "")?;
+            assert!(land(b, back).is_err());
+            fs::remove_file(&lock)?;
+            let theirs = home.canonicalize()?.join(".claude/worktrees/feature-2");
+            git(
+                home,
+                &["worktree", "add", "-b", "theirs", theirs.to_str().unwrap()],
+            );
+            fs::write(theirs.join("both"), "their edit")?;
+            let landed = land(b, back)?;
+            assert_eq!(
+                (
+                    git(&theirs, &["symbolic-ref", "HEAD"]),
+                    fs::read(theirs.join("both"))?
+                ),
+                (b"refs/heads/theirs\n".to_vec(), b"their edit".to_vec())
+            );
+            assert_eq!(
+                (landed.branch.as_str(), landed.path.as_path()),
+                (
+                    "feature-3",
+                    home.canonicalize()?
+                        .join(".claude/worktrees/feature-3")
+                        .as_path()
+                )
+            );
+            Ok(())
+        })
+    }
+
+    /// **A landing carried on after a cut works only in a worktree of its own** (C11): a folder that is not one, left at
+    /// its worktree's path, is passed by for `feature-3`, and the main checkout and that folder are left as they were.
+    /// Must-fail: git run in that folder works in the main checkout around it, which moves onto `feature-2` and takes
+    /// the sandbox's files.
+    #[test]
+    fn transfer_carried_on_passes_by_a_folder_in_its_worktrees_place() -> anyhow::Result<()> {
+        review_case(&[], |home, away, b, back| {
+            git(home, &["commit", "--allow-empty", "-m", "home work"]);
+            pack_return(away, &b.tip, back)?;
+            let first = land(b, back)?.path;
+            git(
+                home,
+                &["worktree", "remove", "--force", first.to_str().unwrap()],
+            );
+            git(home, &["branch", "-D", "feature-2"]);
+            fs::create_dir_all(&first)?;
+            let status = || {
+                git(
+                    home,
+                    &["status", "--porcelain=v2", "-z", "--branch", "-uno"],
+                )
+            };
+            let before = status();
+            assert_eq!(land(b, back)?.branch, "feature-3");
+            assert_eq!(status(), before);
+            assert_eq!(fs::read_dir(&first)?.count(), 0);
             Ok(())
         })
     }
