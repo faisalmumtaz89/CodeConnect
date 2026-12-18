@@ -187,8 +187,11 @@ public struct StartContext {
     /// its order and words, with Default first: Claude Code's own `default`
     /// entry, or, for an agent that lists none (Codex), a Default that names no
     /// model. A signed-out agent offers nothing but why. With no models listed,
-    /// because the agent couldn't be asked, Default alone.
-    public func models(_ agent: StartAgent) -> StartModels {
+    /// because the agent couldn't be asked, Default alone. For a start in a
+    /// sandbox (`inSandbox`), whose agent picks its own default by its own
+    /// settings and account, Default names no model of this computer's: no
+    /// description and no efforts, as Codex's Default.
+    public func models(_ agent: StartAgent, inSandbox: Bool = false) -> StartModels {
         guard starter.projects != nil else { return .checking }
         if let reason = missingReason(agent) { return .missing(reason) }
         let status = starter.agents.first { $0.agent == agent }
@@ -196,9 +199,11 @@ public struct StartContext {
             return .signedOut(said(agent) ?? "\(agent.displayName) on \(machineName) isn’t signed in.")
         }
         let offered = (status?.models ?? []).map {
-            StartModelChoice(
+            let choice = StartModelChoice(
                 agent: agent, model: $0.value, label: MenuModel.shownLabel(value: $0.value, label: $0.label),
                 detail: $0.detail, efforts: $0.efforts, defaultEffort: $0.defaultEffort)
+            return inSandbox && choice.isDefault
+                ? StartModelChoice(agent: agent, model: choice.model, label: choice.label, detail: nil) : choice
         }
         if offered.contains(where: \.isDefault) { return .choices(offered) }
         return .choices([StartModelChoice(agent: agent, model: nil, label: "Default", detail: nil)] + offered)
@@ -214,9 +219,12 @@ public struct StartContext {
     }
 
     /// Every entry that can be chosen here, agent by agent.
-    public var modelChoices: [StartModelChoice] {
+    public var modelChoices: [StartModelChoice] { modelChoices(inSandbox: false) }
+
+    /// Every agent's models here, in the menu's order, for a start in a sandbox when `inSandbox` (`models`).
+    public func modelChoices(inSandbox: Bool) -> [StartModelChoice] {
         startAgents.flatMap { agent -> [StartModelChoice] in
-            switch models(agent) {
+            switch models(agent, inSandbox: inSandbox) {
             case .choices(let choices): return choices
             case .checking, .missing, .signedOut: return []
             }
@@ -225,8 +233,8 @@ public struct StartContext {
 
     /// The entry a start opens on: the Default of the agent last used in the
     /// folder, else of the first agent that can start.
-    public func defaultChoice(for folder: StartProject?) -> StartModelChoice? {
-        let defaults = modelChoices.filter(\.isDefault)
+    public func defaultChoice(for folder: StartProject?, inSandbox: Bool = false) -> StartModelChoice? {
+        let defaults = modelChoices(inSandbox: inSandbox).filter(\.isDefault)
         return defaults.first { $0.agent == folder?.lastAgent } ?? defaults.first
     }
 

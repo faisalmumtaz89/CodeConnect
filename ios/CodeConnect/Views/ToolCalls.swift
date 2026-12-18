@@ -152,9 +152,9 @@ private struct RunningWords: View {
     }
 }
 
-/// A running call's time so far, "0:04": the one view of its line that reads the clock, once a second while it is on
+/// A running call's time so far, "0:04": the one view of its line that draws the clock, once a second while it is on
 /// screen, on a schedule every timer shares, so a tick redraws these digits and nothing else. VoiceOver is told the
-/// time when the line is read, not each second.
+/// time when the line is read, not each second (`SpokenLabel`).
 private struct LineTimer: View {
     let since: Date
     let font: Font
@@ -179,6 +179,36 @@ private struct LineTimer: View {
         .onAppear { onScreen = true }
         .onDisappear { onScreen = false }
         .accessibilityHidden(true)
+    }
+}
+
+/// What VoiceOver reads for a line (`ToolLine.spoken`), as of the moment it is read: a running line's label follows the
+/// clock once a second, on a timeline of its own that sets the label and draws nothing; any other line's is made once.
+private struct SpokenLabel: ViewModifier {
+    let line: ToolLine
+
+    func body(content: Content) -> some View {
+        TimelineView(EverySecond(running: timed)) { context in
+            content.accessibilityLabel(line.spoken(now: context.date))
+        }
+    }
+
+    /// It runs, since a known time.
+    private var timed: Bool {
+        if case .running(_?) = line.state { true } else { false }
+    }
+
+    /// Now, then once a second while the line runs with a time to tell.
+    private struct EverySecond: TimelineSchedule {
+        let running: Bool
+
+        func entries(from start: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
+            var next: Date? = start
+            return AnyIterator {
+                defer { next = running ? next?.addingTimeInterval(1) : nil }
+                return next
+            }
+        }
     }
 }
 
@@ -427,15 +457,15 @@ struct CallLine: View {
             if opens {
                 Button(action: opening.toggle) { CallFace(line: line) }
                     .buttonStyle(PressedLine())
-                    .accessibilityLabel(line.spoken(now: .now))
                     .accessibilityValue(SessionWords.disclosure(open: opening.isOpen))
                     .accessibilityIdentifier("session.tool.\(id)")
+                    .modifier(SpokenLabel(line: line))
                 if opening.isOpen { CallDetail(line: line, detail: held.detail(of: tool), id: id) }
             } else {
                 CallFace(line: line)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(line.spoken(now: .now))
                     .accessibilityIdentifier("session.tool.\(id)")
+                    .modifier(SpokenLabel(line: line))
             }
         }
         .opacity(shown ? 1 : 0)

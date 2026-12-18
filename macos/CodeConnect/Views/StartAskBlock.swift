@@ -159,7 +159,9 @@ struct StartAskBlock: View {
         let row = ask.rows[index]
         let briefField = "\(index).brief"
         let chips = session.map {
-            StartAsk.chips(row, session: $0, offered: context.modelChoices, raised: raised.rows[index])
+            StartAsk.chips(
+                row, session: $0, offered: context.modelChoices(inSandbox: StartAsk.provider(of: row) != nil),
+                raised: raised.rows[index])
         }
         let modes = row.agent == session?.agent ? session?.menus?.modes ?? [] : []
         return VStack(alignment: .leading, spacing: 0) {
@@ -313,7 +315,8 @@ struct StartAskBlock: View {
         let row = ask.rows[index]
         let asRaised = raised.rows[index]
         let sections = StartModelSections(
-            context: context, chosen: { StartAsk.chosen($0, row: row, raised: asRaised, session: session) },
+            context: context, inSandbox: StartAsk.provider(of: row) != nil,
+            chosen: { StartAsk.chosen($0, row: row, raised: asRaised, session: session) },
             detail: { StartAsk.sessions($0, session: session) ? StartAskWords.thisSessionsModel : $0.detail },
             isStartAsk: true,
             id: { "\(id).row.\(index).model.\($0.agent.rawValue).\($0.model ?? "default")" }

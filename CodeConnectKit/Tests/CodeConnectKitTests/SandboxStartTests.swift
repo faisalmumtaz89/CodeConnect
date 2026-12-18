@@ -407,6 +407,31 @@ extension SandboxStartTests {
     }
 
     /// **The cards and rows say what the boards say** (C8, C9, C11), with the stashes left in a sandbox named only when there are.
+    /// A start in a sandbox: its agent picks its own default, so Default there carries none of this computer's model:
+    /// no description, no efforts, and a search for that model does not find it. A model named is as listed, and at
+    /// home Default is home's own.
+    func testASandboxStartsDefaultCarriesNoneOfHomesModel() {
+        let service = Keychain.service
+        Keychain.service = nil
+        defer { Keychain.service = service }
+        let model = AppModel()
+        model.starter.receive(projects: [], agents: PickerFixture.agents)
+        let context = StartContext(model: model)
+        let home = context.modelChoices.first { $0.agent == .claude && $0.isDefault }
+        XCTAssertEqual(home?.detail, "Opus 5.5 · Best for everyday, complex tasks")
+        XCTAssertFalse(home?.efforts.isEmpty ?? true)
+        let sandbox = context.modelChoices(inSandbox: true)
+        let there = sandbox.first { $0.agent == .claude && $0.isDefault }
+        XCTAssertEqual(there?.model, "default")
+        XCTAssertNil(there?.detail)
+        XCTAssertEqual(there?.efforts, [])
+        XCTAssertEqual(context.defaultChoice(for: nil, inSandbox: true), there)
+        XCTAssertEqual(sandbox.filter { !$0.isDefault }, context.modelChoices.filter { !$0.isDefault })
+        let found = ModelFilter.groups(sandbox, query: "Opus 5.5").flatMap(\.choices)
+        XCTAssertFalse(found.contains { $0.isDefault }, "searching Opus 5.5 finds \(found.map(\.label))")
+        XCTAssertTrue(found.contains { $0.model == "opus" })
+    }
+
     func testTheMoveWords() {
         let out = SandboxMoveWords.moveOutAsk(
             title: "Fuzz the request parser", provider: "E2B", home: "lumen5090", agent: .claude, working: false, device: .mac)
@@ -421,15 +446,16 @@ extension SandboxStartTests {
         XCTAssertEqual(working.items.first?.words, "Codex finishes its turn first")
         XCTAssertTrue(working.items.last?.words.hasSuffix("this iPhone closed") == true)
 
-        func home(_ stashes: Int) -> AskWords {
+        func home(_ stashes: Int, mode: String? = "Ask before edits") -> AskWords {
             SandboxMoveWords.moveHomeAsk(
-                title: "Load-test the router", home: "lumen5090", agent: .claude, working: false,
+                title: "Load-test the router", home: "lumen5090", agent: .claude, mode: mode, working: false,
                 ran: SandboxMoveWords.ranInAll(vcpuMS: 5_400_000, cpus: 2), stashes: stashes)
         }
         XCTAssertEqual(home(0).title, "Move “Load-test the router” to lumen5090?")
         XCTAssertEqual(home(0).items.map(\.words), [
-            "Brings back all the code and Claude’s conversation", "Claude carries on there in its mode from home",
+            "Brings back all the code and Claude’s conversation", "Claude carries on there in Ask before edits",
             "Signs Claude out and deletes the sandbox"])
+        XCTAssertEqual(home(0, mode: nil).items[1].words, "Claude carries on there in its mode from home")
         XCTAssertEqual(home(0).note, "It ran 45m, 1.5 vCPU-hours in all. Files git ignores that were made there, like results/, are deleted with it.")
         XCTAssertEqual(home(1).note, "It ran 45m, 1.5 vCPU-hours in all. Files git ignores that were made there, like results/, and 1 stash made there, are deleted with it.")
         XCTAssertTrue(home(3).note.contains("and 3 stashes made there,"))

@@ -271,6 +271,22 @@ final class StartAskTests: XCTestCase {
         XCTAssertFalse(StartAsk.chips(back, session: main).modelChanged)
     }
 
+    /// A row on this session's agent's Default offers that Default's efforts as the session lists them; placed in a
+    /// sandbox, whose agent picks its own default, it offers none.
+    func testARowInASandboxOnDefaultOffersNoEffortsOfHomes() throws {
+        let main = try session()
+        let home = StartAsk.Row(
+            title: "Load-test", agent: .claude, model: "default", effort: nil, mode: nil, brief: "b", branch: "cc/load")
+        XCTAssertEqual(StartAsk.efforts(home, session: main)?.efforts.map(\.value), ["low", "medium", "high"])
+        let sandbox = StartAsk.Row(
+            title: "Load-test", agent: .claude, model: "default", effort: nil, mode: nil, brief: "b", branch: "cc/load",
+            place: "e2b")
+        XCTAssertNil(StartAsk.efforts(sandbox, session: main))
+        var opus = sandbox
+        opus.model = "opus"
+        XCTAssertEqual(StartAsk.efforts(opus, session: main)?.efforts.map(\.value), ["low", "medium", "high"], "a model named")
+    }
+
     /// A model of another agent starts that agent in its plain mode, white and named as its menus name it, at its
     /// default effort, with no Effort offered; back on this session's agent, the row's mode and effort are as raised.
     func testAnotherAgentsModelStartsItInItsPlainMode() throws {

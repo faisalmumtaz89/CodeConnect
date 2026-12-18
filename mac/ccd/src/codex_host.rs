@@ -2414,7 +2414,9 @@ async fn file(daemon: &Arc<Daemon>, uid: &str, events: Vec<PendingEvent>) -> Vec
 
 /// `events` but the person's messages among `items` that a phone's message already filed
 /// (its `say:` row, named by the item's `clientId`): Codex's own record of those words is not
-/// filed a second time. A message whose row was never filed keeps Codex's.
+/// filed a second time. A message whose row was never filed keeps Codex's, with the person's
+/// words: in a sandbox, a start's first message without the GT8 line Codex was sent after them
+/// ([`crate::moves::persons_words`]).
 async fn unfiled(
     daemon: &Daemon,
     uid: &str,
@@ -2445,6 +2447,14 @@ async fn unfiled(
                     .item_id
                     .as_deref()
                     .is_some_and(|id| said.contains(&id))
+        })
+        .map(|mut event| {
+            if event.kind == EventKind::UserMessage {
+                if let Some(text) = event.payload["text"].as_str() {
+                    event.payload["text"] = crate::moves::persons_words(daemon, text).into();
+                }
+            }
+            event
         })
         .collect()
 }
@@ -7838,6 +7848,91 @@ mod tests {
         let _ = again.await;
         drop(ws);
         end_run(&rig, &uid).await;
+    }
+
+    /// A Codex start in a sandbox: Codex is sent the person's words with GT8's line after them, as the start handler
+    /// makes them, and its record of the message is filed as the person's row with their words alone, after the
+    /// session's start as at home.
+    #[tokio::test]
+    async fn a_sandbox_codex_starts_row_keeps_the_persons_words_and_codex_gets_the_line() {
+        let rig = rig();
+        let uid = protocol::uid::new().unwrap();
+        let sandbox = crate::sandbox::Sandbox {
+            session_uid: uid.clone(),
+            secret: "s3cret".into(),
+        };
+        assert!(rig.daemon.sandbox.set(sandbox).is_ok());
+        let begun = crate::store_move::Package {
+            registrations: Vec::new(),
+            session_uid: uid.clone(),
+            at: "E2B".into(),
+            session: None,
+            rows: Default::default(),
+            after_seq: 0,
+            events: Vec::new(),
+            files: Vec::new(),
+        };
+        rig.daemon.store.activate("m-begin", 1, &begun).unwrap();
+        let sent = format!("fix the tests\n\n{}", crate::moves::NO_GITHUB);
+        let (thread, turn) = ("thr-sandbox", "turn-1");
+        let codex = stand_in(&rig, "exec sleep 30");
+        let mut script = whole_start();
+        script.truncate(3);
+        script[2].1 = json!({"result": {"thread": {"id": thread}, "model": "gpt-test"}});
+        let started = Run {
+            prompt: &sent,
+            ..run(&rig, "req-sandbox", &codex)
+        };
+        let (result, (mut ws, first)) = tokio::join!(start(&rig.daemon, started), async {
+            let (_, mut ws) = play_app_server(&rig, script).await;
+            // Codex announces the thread as soon as it has started it, before it is sent the first message.
+            tell(
+                &mut ws,
+                &json!({"method": "thread/started", "params": {"thread": {"id": thread, "cwd": "/work/proj",
+                    "path": "/tmp/cch.x/rollout-thr-sandbox.jsonl", "cliVersion": "0.170.0"}}}),
+            )
+            .await;
+            let first = asked(&mut ws, "turn/start").await;
+            answer(&mut ws, &first, json!({"turn": {"id": turn}})).await;
+            (ws, first)
+        });
+        assert_eq!(started_uid(&result), uid);
+        assert_eq!(
+            first["params"]["input"][0]["text"],
+            json!(sent),
+            "Codex is sent the line"
+        );
+        row_once(&rig, &uid, Lifecycle::Live).await;
+        link_attached(&rig.daemon, &uid).await;
+        let start_uuid = first["params"]["clientUserMessageId"].as_str().unwrap();
+        tell(&mut ws, &turn_started(thread, turn)).await;
+        let reply = json!({"type": "agentMessage", "id": "am-1", "text": "On it."});
+        for item in [message_item("um-1", start_uuid, &sent), reply] {
+            for frame in recorded(thread, turn, &item) {
+                tell(&mut ws, &frame).await;
+            }
+        }
+        filed_until(&rig.daemon, &uid, ":item:am-1").await;
+        assert_eq!(words(&rig.daemon, &uid, "fix the tests").await.len(), 1);
+        assert_eq!(
+            words(&rig.daemon, &uid, &sent).await,
+            Vec::<serde_json::Value>::new()
+        );
+        let opening: Vec<EventKind> = rig
+            .daemon
+            .db
+            .events_after(uid.clone(), 0, 10_000)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|event| event.kind)
+            .filter(|kind| matches!(kind, EventKind::SessionStart | EventKind::UserMessage))
+            .collect();
+        assert_eq!(
+            opening,
+            [EventKind::SessionStart, EventKind::UserMessage],
+            "the session starts, then the person's first message"
+        );
     }
 
     /// **X5-1 G1: a phone's message to an idle engine run starts a turn, and its words are

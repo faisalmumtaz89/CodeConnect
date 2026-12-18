@@ -8,6 +8,8 @@ import SwiftUI
 struct ModelButton: View {
     let context: StartContext
     let pick: StartModelChoice?
+    /// The start goes to a sandbox, whose agent picks its own default: the menu is the sandbox's (`StartContext.models`).
+    let inSandbox: Bool
     /// The effort chosen for the model held; nil starts at the agent's own default.
     let effort: String?
     @Binding var open: Bool
@@ -65,7 +67,7 @@ struct ModelButton: View {
     /// The picker, as tall as what fits above the composer, up to 360 pt.
     private var menu: some View {
         ModelPickerCard(
-            choices: context.modelChoices, chosen: { $0 == pick },
+            choices: context.modelChoices(inSandbox: inSandbox), chosen: { $0 == pick },
             id: { "start.model.\($0.agent.rawValue).\($0.isDefault ? "default" : $0.model ?? "default")" },
             width: placed.width,
             // Its top 8 pt inside the pane (before the button is measured, its tallest), the effort footer's height under
@@ -100,10 +102,12 @@ struct ModelButton: View {
 }
 
 /// The Start pane's model menu (31) as the Start ask draws it: a section an agent, each that offers its models or hasn't
-/// answered yet, its models one row each, the panel's rows from 0 in the menu's order (`rows`). `chosen` is the checked
-/// row; `detail` what stands beside a row's label, the model's own description unless the caller says.
+/// answered yet, its models one row each, the panel's rows from 0 in the menu's order (`rows`), as a start in a sandbox
+/// offers them when `inSandbox` (`StartContext.models`). `chosen` is the checked row; `detail` what stands beside a
+/// row's label, the model's own description unless the caller says.
 struct StartModelSections: View {
     let context: StartContext
+    var inSandbox = false
     let chosen: (StartModelChoice) -> Bool
     var detail: (StartModelChoice) -> String? = { $0.detail }
     var detailSize: CGFloat = 11.5
@@ -114,7 +118,7 @@ struct StartModelSections: View {
     /// The rows a choice can be, in the menu's order: each agent's that has its models.
     var rows: [StartModelChoice] {
         context.startAgents.flatMap { agent -> [StartModelChoice] in
-            guard case .choices(let choices) = context.models(agent) else { return [] }
+            guard case .choices(let choices) = context.models(agent, inSandbox: inSandbox) else { return [] }
             return choices.filter { !isStartAsk || $0.model != nil || choices.count == 1 || chosen($0) }
         }
     }

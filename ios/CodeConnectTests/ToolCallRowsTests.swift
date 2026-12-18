@@ -508,9 +508,9 @@ final class ToolCallRowsTests: XCTestCase {
 
     // MARK: The clock
 
-    /// A running call's label is made when the row is drawn, so a label that does not change while the digits do is a
-    /// row nothing redrew for the tick.
-    func testATickRedrawsOnlyTheTimerOfTheRunningLine() throws {
+    /// A running call's digits keep time, and so does what VoiceOver reads for it: read after the 2.3 s wait, the line
+    /// started 4 s before it is shown names at least 6 seconds so far.
+    func testATickMovesTheTimerAndTheTimeVoiceOverReads() throws {
         let running = tool("Bash", "swift build", .command, .running, started: Date().addingTimeInterval(-4))
         var first = ""
         var later = ""
@@ -522,7 +522,8 @@ final class ToolCallRowsTests: XCTestCase {
                 later = self.pixels(of: window).map(\.text).joined(separator: " ")
             })
         let label = try XCTUnwrap(shown.stops.first).label
-        XCTAssertEqual(label, "Running, swift build, 4 seconds so far", "the row was drawn once")
+        let seconds = label.firstMatch(of: #/^Running, swift build, (\d+) seconds so far$/#).flatMap { Int($0.1) }
+        XCTAssertGreaterThanOrEqual(seconds ?? 0, 6, "VoiceOver reads the time it is read at: \(label)")
         func timer(_ text: String) -> String? {
             let squeezed = text.replacingOccurrences(of: " ", with: "")
             return squeezed.range(of: #"\d:\d\d"#, options: .regularExpression).map { String(squeezed[$0]) }

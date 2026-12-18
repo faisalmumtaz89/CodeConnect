@@ -40,6 +40,21 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     private(set) var card: Card?
     /// When a check last answered (nothing newer, or an update), for Settings' line: a check that failed is not one.
     private(set) var lastChecked: Date?
+    /// The version that check found newer than this copy; nil when it found nothing newer. Settings says Up to date only
+    /// without one, or once this copy is it.
+    private(set) var newer: String?
+
+    /// Settings' line under the version: "Up to date. Checked just now; …" once Sparkle has checked; "Checked just now;
+    /// …" while what that check found newer downloads, or after its download failed; before any check, only that it
+    /// checks.
+    static func checkedLine(_ updates: Updates?, at now: Date) -> String {
+        let daily = "CodeConnect also checks once a day on its own."
+        guard let updates, let checked = updates.lastChecked else { return "CodeConnect checks once a day on its own." }
+        let ago = now.timeIntervalSince(checked) < 60
+            ? "just now" : RelativeDateTimeFormatter().localizedString(for: checked, relativeTo: now)
+        let upToDate = updates.newer.map { $0 == current } ?? true
+        return "\(upToDate ? "Up to date. Checked" : "Checked") \(ago); \(daily)"
+    }
 
     /// The release page a version's What's New ↗ opens, in the browser.
     static func releasePage(_ version: String) -> URL {
@@ -67,6 +82,8 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     private static let lastLaunchedKey = "updates.lastLaunched"
     /// When a check last answered, kept across launches.
     private static let lastCheckedKey = "updates.lastChecked"
+    /// What it found newer, kept across launches.
+    private static let newerKey = "updates.newer"
 
     /// The updater for this launch: a Release app's, and a Debug app's only when `-CC_UPDATE_FEED` names its feed, so no
     /// test launch, render or rig otherwise asks codeconnect.sh. A Debug launch with `-CC_UPDATE_CARD` shows that card,
@@ -88,6 +105,7 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         // An updater that cannot start shows nothing this launch, as a check that fails does.
         try? updater.start()
         updates.lastChecked = UserDefaults.standard.object(forKey: lastCheckedKey) as? Date
+        updates.newer = UserDefaults.standard.string(forKey: newerKey)
         return updates
     }
 
@@ -217,7 +235,24 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         card = .ready(version)
     }
 
+    /// Sparkle's check answered, finding `newer` or nothing newer: when, and what, for Settings' line, kept across
+    /// launches.
+    private func noteChecked(_ updater: SPUUpdater, newer: String?) {
+        guard let checked = updater.lastUpdateCheckDate else { return }
+        lastChecked = checked
+        self.newer = newer
+        UserDefaults.standard.set(checked, forKey: Self.lastCheckedKey)
+        UserDefaults.standard.set(newer, forKey: Self.newerKey)
+    }
+
     // MARK: SPUUpdaterDelegate
+
+    /// A check found an update: it answered, though its cycle may never finish in this copy (a download to install on
+    /// quit holds the cycle open until the install, which ends the app).
+    nonisolated func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        let version = item.displayVersionString
+        MainActor.assumeIsolated { noteChecked(updater, newer: version) }
+    }
 
     /// A background download is ready: Restart takes Sparkle's immediate install. Quitting installs it either way.
     nonisolated func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
@@ -238,10 +273,8 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
             let answered = (error as NSError?).map {
                 $0.domain == SUSparkleErrorDomain && $0.code == Int(SUError.noUpdateError.rawValue)
             } ?? true
-            if answered, let checked = updater.lastUpdateCheckDate {
-                lastChecked = checked
-                UserDefaults.standard.set(checked, forKey: Self.lastCheckedKey)
-            }
+            // A cycle that ends with no error after finding an update keeps what it found.
+            if answered { noteChecked(updater, newer: error == nil ? newer : nil) }
             if let error { failed(error as NSError) }
             // A check that ended without an answer (an error unsaid) takes Checking away.
             if card == .checking { card = nil }

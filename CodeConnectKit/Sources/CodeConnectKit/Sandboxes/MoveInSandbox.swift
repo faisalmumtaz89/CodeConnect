@@ -18,15 +18,18 @@ extension Machines {
         #if DEBUG
             if let words = fixtureMoveAsk(for: row) { return words }
         #endif
-        guard let agent = StartAgent(rawValue: row.summary.agent.rawValue), let home = model(for: row.machineID)?.machineName
+        guard let agent = StartAgent(rawValue: row.summary.agent.rawValue), let homeModel = model(for: row.machineID),
+            let home = homeModel.machineName
         else { return nil }
         let working = row.status == .running
         if row.summary.sandboxProvider != nil {
             let record = (try? SandboxRecords.load(row.id)) ?? nil
             var stashes: Int?
             if let record { stashes = await self.stashes(in: record, folder: row.summary.cwd) }
+            let modes = StartContext(model: homeModel).modes(agent) + (row.summary.menus?.modes ?? [])
             return SandboxMoveWords.moveHomeAsk(
-                title: row.title, home: home, agent: agent, working: working,
+                title: row.title, home: home, agent: agent,
+                mode: SandboxMoveWords.homeMode(homeModel.summary(for: row.id), modes: modes), working: working,
                 ran: record.map {
                     SandboxMoveWords.ranInAll(vcpuMS: SandboxBudget.current(for: $0.provider).vcpuMS(of: $0), cpus: $0.size.cpus)
                 }, stashes: stashes)
@@ -209,7 +212,7 @@ extension Array {
             return kind == "out"
                 ? SandboxMoveWords.moveOutAsk(title: row.title, provider: "E2B", home: "lumen5090", agent: .claude, working: false)
                 : SandboxMoveWords.moveHomeAsk(
-                    title: row.title, home: "lumen5090", agent: .claude, working: false,
+                    title: row.title, home: "lumen5090", agent: .claude, mode: "Ask before edits", working: false,
                     ran: SandboxMoveWords.ranInAll(vcpuMS: 5_400_000, cpus: 2), stashes: kind == "stash" ? 1 : 0)
         }
 

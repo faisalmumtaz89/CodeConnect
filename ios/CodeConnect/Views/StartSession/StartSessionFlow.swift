@@ -505,7 +505,7 @@ struct StartStepsSheet: View {
             let current = modelInForce
             let checking = context.startAgents.contains { context.models($0) == .checking }
             AgentModelSheet(
-                choices: context.modelChoices, chosen: current, effort: effortSetting(for: current),
+                choices: context.modelChoices(inSandbox: sandbox != nil), chosen: current, effort: effortSetting(for: current),
                 addable: context.startAgents.filter(canAddAccountTo), addAccount: signIn,
                 emptyWords: checking ? context.checkingModels : context.noAgent, choose: chooseModel,
                 permission: permissionSetting(for: current)
@@ -526,9 +526,9 @@ struct StartStepsSheet: View {
         }
     }
 
-    /// The model chosen, else the Default of the agent last used in the folder.
+    /// The model chosen, else the Default of the agent last used in the folder, as the place chosen offers them.
     private var modelInForce: StartModelChoice? {
-        agent.flatMap(pick) ?? context.defaultChoice(for: project)
+        agent.flatMap(pick) ?? context.defaultChoice(for: project, inSandbox: sandbox != nil)
     }
 
     /// An agent signed out here, which this computer can add an account for.
@@ -827,9 +827,10 @@ struct StartStepsSheet: View {
             .compactMap { $0 }).joined(separator: " · ")
     }
 
-    /// The models this agent offers here, in its order and words.
+    /// The models this agent offers here, in its order and words, for a start in the sandbox chosen when there is one
+    /// (`StartContext.models`).
     private func models(_ agent: StartAgent) -> [StartModelChoice] {
-        if case .choices(let choices) = context.models(agent) { return choices }
+        if case .choices(let choices) = context.models(agent, inSandbox: sandbox != nil) { return choices }
         return []
     }
 

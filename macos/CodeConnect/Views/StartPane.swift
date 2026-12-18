@@ -19,7 +19,7 @@ struct StartPane: View {
     @State private var height: CGFloat = 0
     /// Where the form, or the page standing in its place, is in the panel: the ground stays calm around it.
     @State private var standing: CGRect = .zero
-    /// The form's chosen computer takes files.
+    /// The place the form chose takes files.
     @State private var takesFiles = false
     /// Where the form's box stands in the panel: dropped files' plate stands above it.
     @State private var box: CGRect = .zero

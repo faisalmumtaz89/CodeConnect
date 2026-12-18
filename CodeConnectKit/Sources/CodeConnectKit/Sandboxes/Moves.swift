@@ -19,21 +19,35 @@ public enum SandboxMoveWords {
             cancel: "Cancel", confirm: "Move")
     }
 
-    /// The Move card of a session in a sandbox (C11): what bringing it `home` does, what the sandbox used (`ran`, its
-    /// time and vCPU-hours) and, when one is left in it, the stashes that go with it (`stashes`, nil when it could not be
+    /// The Move card of a session in a sandbox (C11): what bringing it `home` does, the mode it carries on in there
+    /// (`mode`, as its menus name it; nil when the card can't name it, `homeMode`), what the sandbox used (`ran`, its time
+    /// and vCPU-hours) and, when one is left in it, the stashes that go with it (`stashes`, nil when it could not be
     /// asked).
     public static func moveHomeAsk(
-        title: String, home: String, agent: StartAgent, working: Bool, ran: String?, stashes: Int?
+        title: String, home: String, agent: StartAgent, mode: String?, working: Bool, ran: String?, stashes: Int?
     ) -> AskWords {
         AskWords(
             title: "Move “\(title)” to \(home)?",
             items: (working ? [.init(mark: "clock", words: "\(agent.shortName) finishes its turn first")] : []) + [
                 .init(mark: "arrow.right", words: "Brings back all the code and \(agent.shortName)’s conversation"),
-                .init(mark: "terminal", words: "\(agent.shortName) carries on there in its mode from home"),
+                .init(mark: "terminal", words: "\(agent.shortName) carries on there in \(mode ?? "its mode from home")"),
                 .init(mark: "trash", words: "Signs \(agent.shortName) out and deletes the sandbox"),
             ],
             note: [ran.map { "It ran \($0)." }, lost(stashes)].compactMap { $0 }.joined(separator: " "),
             cancel: "Cancel", confirm: "Move")
+    }
+
+    /// The mode a session in a sandbox carries on in at home, as `modes` name it (home's own, or the sandbox's: one
+    /// agent's modes are named alike everywhere), read from home's own listing of it (`listed`), never the sandbox's:
+    /// the mode home filed for it, or new sessions' mode for one home lists with none, as one begun in a sandbox. Nil
+    /// with no listing, for a mode no list names, and for a mode that asks nothing listed for a session that has been
+    /// home from a sandbox before (its epoch past 1), which may be the sandbox's own, brought home with its log.
+    static func homeMode(_ listed: SessionSummary?, modes: [MenuMode]) -> String? {
+        guard let listed, let plain = StartAsk.plainMode(listed.agent) else { return nil }
+        guard let value = listed.permissionMode?.value else { return plain.label }
+        let mode = modes.first { $0.value == value }
+        if mode?.confirm == true, (listed.place?.epoch ?? 2) > 1 { return nil }
+        return mode?.label ?? (value == plain.value ? plain.label : nil)
     }
 
     /// "Files git ignores that were made there, like results/, are deleted with it", with the stashes left in the sandbox

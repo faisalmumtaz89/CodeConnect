@@ -1404,7 +1404,7 @@ async fn link(
                     let row = person_row(
                         &uid,
                         &start_uuid,
-                        &start_prompt,
+                        &crate::moves::persons_words(&daemon, &start_prompt),
                         relaunched.as_deref(),
                         command.as_deref(),
                     );
@@ -7861,6 +7861,57 @@ mod tests {
         .await;
         assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq }));
         (uuid, text)
+    }
+
+    /// A start in a sandbox: its agent is sent the person's words with GT8's line after them, as the start handler
+    /// makes them, and the person's row keeps their words alone.
+    #[tokio::test]
+    async fn a_sandbox_starts_row_keeps_the_persons_words_and_its_agent_gets_the_line() {
+        let rig = rig();
+        let uid = protocol::uid::new().unwrap();
+        let sandbox = crate::sandbox::Sandbox {
+            session_uid: uid.clone(),
+            secret: "s3cret".into(),
+        };
+        assert!(rig.daemon.sandbox.set(sandbox).is_ok());
+        let begun = crate::store_move::Package {
+            registrations: Vec::new(),
+            session_uid: uid.clone(),
+            at: "E2B".into(),
+            session: None,
+            rows: Default::default(),
+            after_seq: 0,
+            events: Vec::new(),
+            files: Vec::new(),
+        };
+        rig.daemon.store.activate("m-begin", 1, &begun).unwrap();
+        let sent = format!("fix the tests\n\n{}", crate::moves::NO_GITHUB);
+        let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
+        let cwd = rig.root.to_str().unwrap().to_string();
+        let daemon = Arc::clone(&rig.daemon);
+        let started = Run {
+            prompt: &sent,
+            ..run(&rig, "req-sandbox", &cwd, &host)
+        };
+        let (result, played) = tokio::join!(start(&daemon, started), async {
+            let mut played = play_to_start(&rig).await;
+            let uuid = played.start_uuid();
+            say(
+                &mut played.write,
+                serde_json::json!({"type": "outcome", "seq": 2, "uuid": uuid,
+                               "status": "done", "initialize": initialize_answer()}),
+            )
+            .await;
+            assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 2 }));
+            played
+        });
+        assert_eq!(started_uid(&result), uid);
+        assert!(
+            matches!(&played.start, ToHost::Start { prompt, .. } if *prompt == sent),
+            "its agent is sent the line: {:?}",
+            played.start
+        );
+        assert_eq!(words(&rig, &uid), ["fix the tests"]);
     }
 
     /// **B5 G1 and G9: a second message, and the first.** The start's prompt is filed as

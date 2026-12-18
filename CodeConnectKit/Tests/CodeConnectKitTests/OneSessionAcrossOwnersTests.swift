@@ -60,9 +60,11 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
             minor: minor)
     }
 
-    /// The session as a daemon lists it, at `place` (none: it never moved).
-    private func listing(_ place: String?, lastSeq: UInt64) -> ServerMessage {
-        let placed = place.map { #","place":\#($0)"# } ?? ""
+    /// The session as a daemon lists it, at `place` (none: it never moved), in the permission mode `mode` when one is
+    /// filed.
+    private func listing(_ place: String?, lastSeq: UInt64, mode: String? = nil, agent: String = "claude") -> ServerMessage {
+        let placed = (place.map { #","place":\#($0)"# } ?? "")
+            + (mode.map { #","permission_mode":{"value":"\#($0)","seq":1}"# } ?? "")
         // swiftlint:disable:next force_try
         let summary = try! JSONDecoder().decode(
             SessionSummary.self,
@@ -70,7 +72,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
                 """
                 {"session_uid":"\(uid)","session_id":"\(uid)","cwd":"/work/app","project_label":"app",
                  "lifecycle":"live","link":"attached","last_seq":\(lastSeq),"created_at":"2026-12-14T10:00:00Z",
-                 "updated_at":"2026-12-14T10:00:00Z","blocked_on":[],"agent":"claude"\(placed)}
+                 "updated_at":"2026-12-14T10:00:00Z","blocked_on":[],"agent":"\(agent)"\(placed)}
                 """.utf8))
         return .sessions([summary])
     }
@@ -165,6 +167,46 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         sandbox.connection.injectForTesting(listing(left, lastSeq: 2))
         XCTAssertEqual(rows(machines).map(\.machineID), [homeID], "after the return")
         XCTAssertEqual(rows(machines).first?.summary.lastSeq, 3, "home's own row")
+    }
+
+    /// The Move card of the session in the sandbox names the mode it carries on in at home (board C11), as home's
+    /// modes name it, from home's own listing of it, never the sandbox's row: new sessions' mode for one begun in a
+    /// sandbox, which home lists with none, or the mode home filed when it left, whichever of Claude Code's and Codex's.
+    /// A mode that asks nothing, listed for a session that has been home from a sandbox before, may be the sandbox's
+    /// own brought home with its log: that one stays unnamed.
+    func testTheMoveCardNamesTheModeTheSessionCarriesOnInAtHome() async throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: 94)
+        home.starter.receive(projects: [], agents: PickerFixture.agents)
+        let firstTrip = #"{"at":"E2B","here":false,"epoch":1}"#
+        let afterATripHome = #"{"at":"E2B","here":false,"epoch":3}"#
+        home.connection.injectForTesting(listing(firstTrip, lastSeq: 1))
+        let sandbox = try sandbox(of: machines)
+        live(sandbox, minor: 94)
+        let providers = SandboxProviders(store: SandboxProvidersTests.Memory().store)
+        let cases: [(agent: String, place: String, mode: String?, words: String)] = [
+            ("claude", firstTrip, nil, "Claude carries on there in Ask before edits"),
+            ("claude", firstTrip, "default", "Claude carries on there in Ask before edits"),
+            ("claude", firstTrip, "acceptEdits", "Claude carries on there in Accept edits"),
+            ("claude", afterATripHome, "plan", "Claude carries on there in Plan"),
+            ("claude", firstTrip, "bypassPermissions", "Claude carries on there in Full Access"),
+            ("claude", afterATripHome, "bypassPermissions", "Claude carries on there in its mode from home"),
+            ("codex", firstTrip, nil, "Codex carries on there in Default"),
+            ("codex", firstTrip, "read-only", "Codex carries on there in Read Only"),
+            ("codex", firstTrip, "full-access", "Codex carries on there in Full Access"),
+        ]
+        for (agent, place, mode, words) in cases {
+            home.connection.injectForTesting(listing(place, lastSeq: 1, mode: mode, agent: agent))
+            let there = agent == "codex" ? "full-access" : "bypassPermissions"
+            sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 2, mode: there, agent: agent))
+            let row = try XCTUnwrap(rows(machines).first)
+            XCTAssertEqual(row.summary.permissionMode?.value, there, "the sandbox’s own row")
+            let ask = await machines.moveAsk(for: row, providers: providers)
+            XCTAssertEqual(
+                try XCTUnwrap(ask).items.first { $0.mark == "terminal" }?.words, words,
+                "\(agent) listed by home in \(mode ?? "no mode") at \(place)")
+        }
     }
 
     // MARK: - T2: actions reach the owner
