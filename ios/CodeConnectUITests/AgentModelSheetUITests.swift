@@ -90,6 +90,7 @@ final class AgentModelSheetUITests: XCTestCase {
         let home = app.buttons["start-destination-home"]
         XCTAssertTrue(home.waitForExistence(timeout: 10), "the place step")
         let chosenAtHome = home.isSelected
+        XCTAssertFalse(app.buttons["start-destination-e2b"].isSelected, "at home, no sandbox is chosen")
         tap(app.buttons["start-destination-e2b"])
         tap(app.buttons["start-summary-Place"])
         let sandbox = app.buttons["start-destination-e2b"]
