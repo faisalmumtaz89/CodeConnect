@@ -3465,18 +3465,23 @@ fn update_params(setting: &crate::claude_host::Setting, current: Option<&Value>)
             let mut params = json!({
                 "collaborationMode": collaboration(into, &current["model"], &current["effort"]),
             });
-            let preset = match mode.as_str() {
-                "auto" => Some(("on-request", "workspaceWrite")),
-                "read-only" => Some(("on-request", "readOnly")),
-                "full-access" => Some(("never", "dangerFullAccess")),
-                _ => None,
-            };
-            if let Some((approval, sandbox)) = preset {
+            if let Some((approval, sandbox)) = preset(mode) {
                 params["approvalPolicy"] = approval.into();
                 params["sandboxPolicy"] = json!({ "type": sandbox });
             }
             Some(params)
         }
+    }
+}
+
+/// The approval policy and sandbox of the Codex preset `mode` ([`MODES`]); none for Plan, which keeps the run's own
+/// (decision 174).
+pub(crate) fn preset(mode: &str) -> Option<(&'static str, &'static str)> {
+    match mode {
+        "auto" => Some(("on-request", "workspaceWrite")),
+        "read-only" => Some(("on-request", "readOnly")),
+        "full-access" => Some(("never", "dangerFullAccess")),
+        _ => None,
     }
 }
 

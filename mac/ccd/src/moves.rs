@@ -20,7 +20,7 @@
 //! puts the agent's record and the attached files in place, and adds the sandbox's events with their numbers in the
 //! same write that names home again ([`crate::store_move::Store::flip_home`]); the sandbox's copy is then released
 //! ([`release`]), and the device deletes the sandbox. The agent starts again at home, on home's own sign-in, in the
-//! mode home filed for the session before it left, else Ask before edits or Codex's Default, never the sandbox's.
+//! mode the person chose for the session at home, else Ask before edits or Codex's Default, never the sandbox's.
 //!
 //! **A step that fails leaves the session where it was**, in words. A move cut short (a lost answer, home's daemon
 //! restarted) is carried on by the device's next [`run`] with the same move id, from what each side holds: home asks
@@ -505,11 +505,11 @@ where
         daemon
             .terminals
             .end(uid, protocol::ws::terminal_closed::MOVED);
-        let mode = mode_at_home(daemon, uid, &row.agent, place.arrived_seq).await;
+        let mode = mode_at_home(daemon, uid, &row.agent).await;
         let (u, m) = (uid.to_string(), move_id.to_string());
         daemon
             .db
-            .run(move |store| store.freeze_out(&u, &m, mode.as_deref()))
+            .run(move |store| store.freeze_out(&u, &m, Some(&mode)))
             .await?;
         tell(MoveStage::Sending).await;
         let mut open = Link::open(target).await?;
@@ -1366,43 +1366,17 @@ async fn stop_agent(daemon: &Arc<Daemon>, uid: &str) -> Result<()> {
     }
 }
 
-/// The mode the session `uid` goes back to at home, as a move out finds it: the newest mode filed at home since its
-/// log's event `since`, the last it came home with (0 for a session that never left), that a rewind has not taken
-/// away, as [`kept_at_home`] reads it, with `seq`, the event it was filed at; `None` when none was, and home keeps the
-/// mode it kept before.
-async fn mode_at_home(daemon: &Daemon, uid: &str, agent: &AgentKind, since: u64) -> Option<String> {
-    let (mut mode, seq) = match agent {
-        AgentKind::Codex => {
-            let u = uid.to_string();
-            let (settings, seq) = daemon
-                .db
-                .run(move |store| store.codex_settings_filed(&u))
-                .await
-                .ok()
-                .flatten()?;
-            (
-                serde_json::json!({
-                    "approval_policy": settings["approval_policy"],
-                    "sandbox": settings["sandbox"],
-                    "collaboration_mode": settings["collaboration_mode"],
-                }),
-                seq,
-            )
-        }
-        _ => {
-            let facts = daemon.db.session_facts(uid.to_string()).await.ok()?;
-            let fact = facts.permission_mode?;
-            (serde_json::json!({"mode": fact.value}), fact.seq)
-        }
-    };
-    if seq <= since {
-        return None;
-    }
-    mode["seq"] = seq.into();
-    Some(mode.to_string())
+/// The mode the session `uid` goes back to at home, as a move out keeps it: the mode it goes on in at home now
+/// ([`mode_from`]), else the agent's mode that asks, as JSON.
+async fn mode_at_home(daemon: &Daemon, uid: &str, agent: &AgentKind) -> String {
+    mode_from(daemon, uid, agent)
+        .await
+        .map_or_else(|| ask_mode(agent), |(mode, _)| mode)
+        .to_string()
 }
 
-/// The mode home kept for the session at `place` ([`mode_at_home`]), as JSON: null when it kept none.
+/// The mode home kept for the session at `place` ([`mode_at_home`], [`chosen_at_home`]), as JSON: null when it kept
+/// none.
 fn kept_at_home(place: &Place) -> serde_json::Value {
     place
         .home_mode
@@ -1411,130 +1385,123 @@ fn kept_at_home(place: &Place) -> serde_json::Value {
         .unwrap_or_default()
 }
 
-/// Where the mode of a run's next start comes from ([`mode_from`]).
-pub(crate) enum ModeFrom {
-    /// The newest mode filed for the session.
-    Filed,
-    /// The mode its place decides, as home keeps a mode ([`mode_at_home`]).
-    Placed(serde_json::Value),
-}
-
-/// Where the mode the next run of the session `uid` starts in at this daemon comes from, by its `place` (none: it
-/// never moved) and `filed`, the seq of the newest mode filed for it that is still in its log before its event
-/// `before` (a rewind's cut, under way or made, is not):
-/// - the newest mode filed where the session never moved, and wherever it is, a mode filed there since it came;
-/// - else, in a sandbox, the mode that asks nothing;
-/// - else, at home back from a sandbox, the mode home kept at its move out ([`mode_at_home`]) when it was kept from a
-///   mode filed at home that is still in its log before `before`, else the agent's mode that asks.
+/// The mode a run of the session `uid` starts, or starts again, in at this daemon, as home keeps a mode (Claude Code's
+/// mode, or Codex's approval policy, sandbox and collaboration mode), with the event it holds as of; none for a session
+/// that never left home and has no mode filed:
+/// - in a sandbox, the newest mode filed there, else the mode that asks nothing;
+/// - at home, for a session that never left, the newest mode filed;
+/// - at home, back from a sandbox, the mode the person chose at home: the one home keeps for it ([`mode_at_home`],
+///   [`chosen_at_home`]), unless a mode was filed after both its return and that keeping, by a run home started in it
+///   or by the person; the agent's mode that asks when home keeps none this build kept, since a mode an earlier build
+///   kept or filed there may be one no one chose.
 ///
-/// So a run at home starts in a mode that asks nothing only where the person chose it at home.
+/// A mode filed counts whether or not a rewind cut it: a rewind takes turns away, never the mode chosen after them. A
+/// read that fails decides the agent's mode that asks. So a run at home starts in a mode that asks nothing only where
+/// the person chose it at home.
 pub(crate) async fn mode_from(
     daemon: &Daemon,
     uid: &str,
-    place: Option<&Place>,
     agent: &AgentKind,
-    filed: Option<u64>,
-    before: u64,
-) -> ModeFrom {
+) -> Option<(serde_json::Value, u64)> {
+    let u = uid.to_string();
+    let read = daemon
+        .db
+        .run(move |store| Ok((store.place(&u)?, store.newest_mode_filed(&u)?)))
+        .await;
+    let (place, filed) = match read {
+        Ok(read) => read,
+        Err(err) => {
+            crate::log_error!(
+                "{uid}: its place or its modes could not be read, so it starts in the mode that asks: {err:#}"
+            );
+            return Some((ask_mode(agent), 0));
+        }
+    };
+    let filed = filed.map(|event| {
+        let mode = match agent {
+            AgentKind::Codex => serde_json::json!({
+                "approval_policy": event.payload["approval_policy"],
+                "sandbox": event.payload["sandbox"],
+                "collaboration_mode": event.payload["collaboration_mode"],
+            }),
+            _ => serde_json::json!({
+                "mode": protocol::facts::permission_mode_fact(&event).map(|fact| fact.value),
+            }),
+        };
+        (mode, event.seq)
+    });
     let sandbox = daemon.sandbox.get().is_some();
     let Some(place) = place.filter(|place| sandbox || (place.here && place.epoch > 0)) else {
-        return ModeFrom::Filed;
+        return filed;
     };
-    if filed.is_some_and(|seq| seq > place.arrived_seq) {
-        return ModeFrom::Filed;
-    }
+    let since = place.arrived_seq;
     if sandbox {
-        return ModeFrom::Placed(free_mode(agent));
+        return Some(
+            filed
+                .filter(|(_, seq)| *seq > since)
+                .unwrap_or_else(|| (free_mode(agent), since)),
+        );
     }
-    let mut kept = kept_at_home(place);
-    let Some(seq) = kept["seq"].as_u64().filter(|seq| *seq < before) else {
-        return ModeFrom::Placed(ask_mode(agent));
+    let mut kept = kept_at_home(&place);
+    let Some(kept_at) = kept["seq"].as_u64() else {
+        return Some((ask_mode(agent), since));
     };
-    let u = uid.to_string();
-    if !matches!(
-        daemon
-            .db
-            .run(move |store| store.filed_in_log(&u, seq))
-            .await,
-        Ok(true)
-    ) {
-        return ModeFrom::Placed(ask_mode(agent));
+    let since = since.max(kept_at);
+    if let Some(filed) = filed.filter(|(_, seq)| *seq > since) {
+        return Some(filed);
     }
     if let Some(kept) = kept.as_object_mut() {
         kept.remove("seq");
     }
-    ModeFrom::Placed(kept)
+    Some((kept, since))
 }
 
-/// The permission mode a Claude Code run of the session `uid` starts, or starts again, in at this daemon: `filed`, the
-/// newest mode filed for it that is still in its log before its event `before`, or the mode its place decides
-/// ([`mode_from`]). A place that cannot be read decides Ask before edits.
-pub(crate) async fn claude_mode(
-    daemon: &Daemon,
-    uid: &str,
-    filed: Option<&protocol::event::Fact>,
-    before: u64,
-) -> Option<String> {
-    let from = match daemon.store.place(uid) {
-        Ok(place) => {
-            let filed_at = filed.map(|fact| fact.seq);
-            mode_from(
-                daemon,
-                uid,
-                place.as_ref(),
-                &AgentKind::Claude,
-                filed_at,
-                before,
-            )
-            .await
+/// The person's choice of `chosen`, a mode of the run `uid`'s agent's menu, which its agent took or may have taken: at
+/// home, for a session back from a sandbox, the mode home keeps for it from then on ([`mode_from`]), as of its log's
+/// newest event; a Codex run's Plan with the approval policy and sandbox it goes on in.
+pub(crate) async fn chosen_at_home(daemon: &Daemon, uid: &str, agent: &AgentKind, chosen: &str) {
+    if daemon.sandbox.get().is_some() {
+        return;
+    }
+    let mode = match agent {
+        AgentKind::Codex => {
+            let Some((mut mode, _)) = mode_from(daemon, uid, agent).await else {
+                return;
+            };
+            if let Some((approval, sandbox)) = crate::codex_host::preset(chosen) {
+                mode["approval_policy"] = approval.into();
+                mode["sandbox"] = sandbox.into();
+            }
+            mode["collaboration_mode"] = if chosen == "plan" { "plan" } else { "default" }.into();
+            mode
         }
-        Err(err) => {
-            crate::log_error!(
-                "{uid}: its place could not be read, so it starts in Ask before edits: {err:#}"
-            );
-            ModeFrom::Placed(ask_mode(&AgentKind::Claude))
-        }
+        _ => serde_json::json!({"mode": chosen}),
     };
-    match from {
-        ModeFrom::Filed => filed.map(|fact| fact.value.clone()),
-        ModeFrom::Placed(mode) => mode["mode"].as_str().map(str::to_string),
+    let (u, kept) = (uid.to_string(), mode.to_string());
+    if let Err(err) = daemon
+        .db
+        .run(move |store| store.keep_home_mode(&u, &kept))
+        .await
+    {
+        crate::log_error!("{uid}: the mode chosen for it at home could not be kept: {err:#}");
     }
 }
 
+/// The permission mode a Claude Code run of the session `uid` starts, or starts again, in at this daemon
+/// ([`mode_from`]).
+pub(crate) async fn claude_mode(daemon: &Daemon, uid: &str) -> Option<String> {
+    let (mode, _) = mode_from(daemon, uid, &AgentKind::Claude).await?;
+    mode["mode"].as_str().map(str::to_string)
+}
+
 /// What a Codex run of the session `uid` resumes, or starts a thread, with at this daemon: `kept`, the newest settings
-/// filed for it, with the approval policy, sandbox and collaboration mode its place decides ([`mode_from`]) in their
-/// place. A place or settings that cannot be read decide Codex's preset Default.
+/// filed for it, with the approval policy, sandbox and collaboration mode it starts in ([`mode_from`]) in their place.
 pub(crate) async fn codex_settings(
     daemon: &Daemon,
     uid: &str,
     kept: Option<serde_json::Value>,
 ) -> Option<serde_json::Value> {
-    let u = uid.to_string();
-    let read = daemon
-        .db
-        .run(move |store| Ok((store.place(&u)?, store.codex_settings_filed(&u)?)))
-        .await;
-    let from = match read {
-        Ok((place, filed)) => {
-            let filed_at = filed.map(|(_, seq)| seq);
-            mode_from(
-                daemon,
-                uid,
-                place.as_ref(),
-                &AgentKind::Codex,
-                filed_at,
-                u64::MAX,
-            )
-            .await
-        }
-        Err(err) => {
-            crate::log_error!(
-                "{uid}: its place or settings could not be read, so it resumes in Default: {err:#}"
-            );
-            ModeFrom::Placed(ask_mode(&AgentKind::Codex))
-        }
-    };
-    let ModeFrom::Placed(mode) = from else {
+    let Some((mode, _)) = mode_from(daemon, uid, &AgentKind::Codex).await else {
         return kept;
     };
     let mut settings = kept.unwrap_or_else(|| serde_json::json!({}));

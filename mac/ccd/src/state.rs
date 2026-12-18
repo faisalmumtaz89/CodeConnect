@@ -4408,26 +4408,14 @@ impl Daemon {
                         move_id: place.move_id.clone(),
                         epoch: Some(place.epoch),
                     });
-            // A run starts in the mode its place decides from each move on, until a mode is filed where the session now
-            // is ([`crate::moves::mode_from`]): the list names that mode, as of the session's arrival.
-            if let Some(place) = places.get(&session.session_uid) {
-                let filed = session.permission_mode.as_ref().map(|fact| fact.seq);
+            // A session that has moved lists the mode its next run starts in ([`crate::moves::mode_from`]), as of the
+            // event that decided it.
+            if places.contains_key(&session.session_uid) {
                 let uid = session.session_uid.clone();
-                let from = crate::moves::mode_from(
-                    self,
-                    &uid,
-                    Some(place),
-                    &session.agent,
-                    filed,
-                    u64::MAX,
-                )
-                .await;
-                if let crate::moves::ModeFrom::Placed(mode) = from {
+                if let Some((mode, seq)) = crate::moves::mode_from(self, &uid, &session.agent).await
+                {
                     if let Some(value) = crate::moves::menu_mode(&session.agent, &mode) {
-                        session.permission_mode = Some(protocol::event::Fact {
-                            value,
-                            seq: place.arrived_seq,
-                        });
+                        session.permission_mode = Some(protocol::event::Fact { value, seq });
                     }
                 }
             }
@@ -4694,14 +4682,27 @@ impl Daemon {
             .read_owned()
             .await;
         let _moving = self.move_gate(&row.session_uid).await.lock_owned().await;
-        if row.agent == protocol::agent::AgentKind::Codex {
+        let chosen = match &setting {
+            crate::claude_host::Setting::Mode { mode, .. } => Some(mode.clone()),
+            crate::claude_host::Setting::Model { .. } => None,
+        };
+        let told = if row.agent == protocol::agent::AgentKind::Codex {
             let commands = match self.inner.lock().await.host_links.get(&row.session_uid) {
                 Some(HostLink::Codex(_, commands)) => Some(commands.clone()),
                 _ => None,
             };
-            return crate::codex_host::set_setting(self, &row.session_uid, setting, commands).await;
+            crate::codex_host::set_setting(self, &row.session_uid, setting, commands).await
+        } else {
+            crate::claude_host::set_setting(self, &row.session_uid, setting).await
+        };
+        // A mode the person chose, taken or perhaps taken, is the mode a session back from a sandbox goes on in at home
+        // (minor 94).
+        if let Some(chosen) =
+            chosen.filter(|_| !matches!(told, protocol::ws::SettingResult::Refused { .. }))
+        {
+            crate::moves::chosen_at_home(self, &row.session_uid, &row.agent, &chosen).await;
         }
-        crate::claude_host::set_setting(self, &row.session_uid, setting).await
+        told
     }
 
     /// [`ClientFrame::StopHostedRuns`](protocol::ipc::ClientFrame::StopHostedRuns), for
