@@ -4423,8 +4423,9 @@ impl Daemon {
                         move_id: place.move_id.clone(),
                         epoch: Some(place.epoch),
                     });
-            // A session a move stopped, or one begun in a sandbox that has not started yet, reads as it carries on, not
-            // as ended: live until a message starts its agent again, or starting, at the sandbox it goes to.
+            // A session a move stopped, or one begun in a sandbox that has not started yet while its start's move is
+            // under way or it has gone, reads as it carries on, not as ended: live until a message starts its agent
+            // again, or starting, at the sandbox it goes to. A start whose move failed stays the ended row it is.
             if moved.contains(&session.session_uid) {
                 session.lifecycle = Lifecycle::Live;
                 session.relaunchable = false;
@@ -4433,9 +4434,12 @@ impl Daemon {
                     session.codex_link = protocol::event::CodexLink::Subscribed;
                 }
             } else if session.lifecycle == Lifecycle::Exited && session.last_seq == 0 {
-                if let (Some(listed), Some(place)) =
-                    (session.place.as_mut(), places.get(&session.session_uid))
-                {
+                if let (Some(listed), Some(place)) = (
+                    session.place.as_mut(),
+                    places
+                        .get(&session.session_uid)
+                        .filter(|place| place.move_id.is_some() || !place.here),
+                ) {
                     session.lifecycle = Lifecycle::Starting;
                     session.link = protocol::event::Link::Attached;
                     if let (true, Some(going_to)) = (listed.here, place.going_to.as_ref()) {
@@ -23916,8 +23920,8 @@ mod tests {
     }
 
     /// What home lists for a session a device begins in an E2B sandbox, as an app reads it: once the start is claimed,
-    /// which holds while the sandbox is made, its agent signed in and the code sent; and once home's record names the
-    /// sandbox, before the move is over.
+    /// which holds while the sandbox is made, its agent signed in and the code sent; once home's record names the
+    /// sandbox, before the move is over; and once a start's move has failed.
     #[cfg(unix)]
     async fn sandbox_start_wire() -> serde_json::Value {
         let _env = crate::ProcessEnvRead::take();
@@ -23963,8 +23967,77 @@ mod tests {
             crate::store_move::Flip::Done(1)
         );
         let flipped = listed_with_fixed_values(&daemon, &uid, &cwd).await;
+        // Another start of the same folder whose move failed: home keeps its row.
+        let again = test_daemon();
+        let claimed_again = crate::moves::claim(
+            &again,
+            "m-start",
+            protocol::ws::MoveDirection::Out,
+            None,
+            Some(&start),
+            "E2B",
+        )
+        .await;
+        let protocol::ws::ServerMessage::MoveState {
+            session_uid: Some(failed_uid),
+            ..
+        } = claimed_again
+        else {
+            panic!("the start is claimed: {claimed_again:?}");
+        };
+        again
+            .store
+            .end_move(&failed_uid, "m-start", "failed")
+            .unwrap();
+        let failed = listed_with_fixed_values(&again, &failed_uid, &cwd).await;
         let _ = std::fs::remove_dir_all(&parent);
-        json!({"claimed": claimed, "flipped": flipped})
+        json!({"claimed": claimed, "flipped": flipped, "failed": failed})
+    }
+
+    /// **A start in a sandbox whose move failed reads ended, not starting.** Home keeps the row its start recorded once the
+    /// move has ended failed; nothing is starting any more, so it reads as the ended session it is. Must-fail: a row
+    /// begun in a sandbox with nothing in its log reads starting for ever.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_in_a_sandbox_whose_move_failed_reads_ended() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = test_daemon();
+        let parent = std::env::temp_dir().join(format!(
+            "ccd-sandbox-failed-{}-{}",
+            std::process::id(),
+            thread_tag()
+        ));
+        let folder = parent.join("app");
+        std::fs::create_dir_all(&folder).unwrap();
+        let start = protocol::ws::SandboxStart {
+            cwd: folder.to_string_lossy().into_owned(),
+            agent: protocol::agent::AgentKind::Claude,
+            prompt: Some("Load-test the router".into()),
+        };
+        let claimed = crate::moves::claim(
+            &daemon,
+            "m-failed",
+            protocol::ws::MoveDirection::Out,
+            None,
+            Some(&start),
+            "E2B",
+        )
+        .await;
+        let protocol::ws::ServerMessage::MoveState {
+            session_uid: Some(uid),
+            ..
+        } = claimed
+        else {
+            panic!("the start is claimed: {claimed:?}");
+        };
+        daemon.store.end_move(&uid, "m-failed", "failed").unwrap();
+        let listed = daemon.sessions().await.unwrap();
+        let _ = std::fs::remove_dir_all(&parent);
+        let session = listed
+            .iter()
+            .find(|session| session.session_uid == uid)
+            .expect("home keeps the row");
+        assert_eq!(session.lifecycle, Lifecycle::Exited);
     }
 
     /// **The start-in-a-sandbox listing fixture is what this build emits**, for the apps' tests of the row it draws.
