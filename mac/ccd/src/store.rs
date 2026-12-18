@@ -3401,6 +3401,34 @@ impl Store {
         Ok(Some(filed))
     }
 
+    /// [`Store::newest_codex_settings`], with the event it was filed at: the settings Codex last named for the run
+    /// `session_uid`'s thread that a rewind has not taken away.
+    pub fn codex_settings_filed(
+        &self,
+        session_uid: &str,
+    ) -> Result<Option<(serde_json::Value, u64)>> {
+        let conn = self.read();
+        newest_decided(
+            &conn,
+            session_uid,
+            "kind = ?2",
+            &[protocol::facts::CODEX_SETTINGS],
+            |event| Some((event.payload.clone(), event.seq)),
+        )
+    }
+
+    /// Whether the session `session_uid`'s event `seq` is in its log, not taken away by a rewind's cut.
+    pub fn filed_in_log(&self, session_uid: &str, seq: u64) -> Result<bool> {
+        Ok(self.read().query_row(
+            "SELECT EXISTS(SELECT 1 FROM events e WHERE e.session_uid = ?1 AND e.seq = ?2
+                AND NOT EXISTS (SELECT 1 FROM session_rewind_cuts c
+                                 WHERE c.session_uid = e.session_uid
+                                   AND e.seq BETWEEN c.from_seq AND c.through_seq))",
+            params![session_uid, seq as i64],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The newest `codex_settings` fact of the run `session_uid` as it was filed: the settings
     /// Codex last named for its thread ([`protocol::facts::CODEX_SETTINGS`]), `None` before any.
     pub fn newest_codex_settings(&self, session_uid: &str) -> Result<Option<serde_json::Value>> {

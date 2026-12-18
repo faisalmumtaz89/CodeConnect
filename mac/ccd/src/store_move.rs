@@ -534,15 +534,6 @@ impl Store {
         Ok(ids)
     }
 
-    /// Whether the session `uid` filed Codex's settings after its event `seq`.
-    pub(crate) fn settings_filed_after(&self, uid: &str, seq: u64) -> Result<bool> {
-        Ok(self.read().query_row(
-            "SELECT EXISTS(SELECT 1 FROM events WHERE session_uid = ?1 AND seq > ?2 AND kind = ?3)",
-            params![uid, seq as i64, protocol::facts::CODEX_SETTINGS],
-            |row| row.get(0),
-        )?)
-    }
-
     /// Home: the session `uid`, its agent stopped for the move out `move_id`, freezes at its log's last event, which
     /// the flip checks, with `mode`, the mode it goes back to. The point it froze at.
     pub(crate) fn freeze_out(&self, uid: &str, move_id: &str, mode: Option<&str>) -> Result<u64> {

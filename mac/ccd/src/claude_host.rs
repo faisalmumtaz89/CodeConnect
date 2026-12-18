@@ -3129,14 +3129,16 @@ async fn relaunch(
     // whatever it is; Claude's when the apps offer it) and its effort.
     let (mode, effort) = match daemon.db.session_facts(uid.to_string()).await {
         Ok(facts) => {
-            // Where the session is decides it first: a sandbox's asks nothing, and one back from a sandbox goes on in
-            // home's mode, never the sandbox's (minor 94).
-            let placed = crate::moves::claude_mode(daemon, uid, facts.permission_mode.as_ref());
+            // Where the session is decides it first: a sandbox's asks nothing until the person chooses a mode there,
+            // and one back from a sandbox goes on in home's mode, never the sandbox's (minor 94).
+            let placed =
+                crate::moves::claude_mode(daemon, uid, facts.permission_mode.as_ref(), u64::MAX)
+                    .await;
             let mode = facts.permission_mode.map(|fact| fact.value);
             (
                 match &kept.agent {
                     AgentKind::Acp(_) => mode,
-                    _ => relaunch_mode(placed.or(mode)),
+                    _ => relaunch_mode(placed),
                 },
                 facts.ended_with.map(|fact| fact.value),
             )
@@ -3321,8 +3323,8 @@ pub(crate) enum RelaunchRewindError {
 /// Unlike [`relaunch`], this uses [`crate::store::Store::hosted_rewind_info`] and
 /// [`crate::store::Store::begin_rewind_relaunch`] so sessions stopped explicitly by rewind (`SessionEnd` reason
 /// `"Stopped"`) or freshly rewound without a prior `claude_session_id` are admitted cleanly. Preserves the run's
-/// existing `claude_session_id` until the new host emits its own init (or the cut commits), inherits the latest
-/// model/mode/effort via `session_facts_before` (its mode where its place decides none, [`crate::moves::claude_mode`]),
+/// existing `claude_session_id` until the new host emits its own init (or the cut commits), inherits the latest model
+/// and effort via `session_facts_before` and the mode before the rewind's prompt ([`crate::moves::claude_mode`]),
 /// restores `run_hosts.start` on definitive post-swap failures, and calls `undo_relaunch` only if `bring_up` fails with
 /// no live spawned host process.
 pub(crate) async fn relaunch_for_rewind(
@@ -3453,10 +3455,29 @@ pub(crate) async fn relaunch_for_rewind(
     } else {
         kept.trust
     };
-    // Where the session is decides it first, as for a relaunch (minor 94).
-    let placed = crate::moves::claude_mode(daemon, uid, facts.permission_mode.as_ref());
+    // The mode is the one before the rewind's prompt, from where the rewind under way cuts, and where the session is
+    // decides it first, as for a relaunch (minor 94).
+    let before = daemon
+        .db
+        .list_inflight_rewind_ops()
+        .await
+        .map_err(|err| {
+            RelaunchRewindError::Definitive(format!("could not read the rewind under way: {err:#}"))
+        })?
+        .into_iter()
+        .find(|op| op.session_uid == uid)
+        .map_or(u64::MAX, |op| op.cut_from_seq);
+    let before_cut = daemon
+        .db
+        .session_facts_before(uid.to_string(), before)
+        .await
+        .map_err(|err| {
+            RelaunchRewindError::Definitive(format!(
+                "could not read the mode before the rewind's prompt: {err:#}"
+            ))
+        })?;
     let mode = rewind_mode(
-        placed.or(facts.permission_mode.map(|fact| fact.value)),
+        crate::moves::claude_mode(daemon, uid, before_cut.permission_mode.as_ref(), before).await,
         kept.permission_mode.clone(),
     );
     let effort = facts.effort.or(facts.ended_with).map(|fact| fact.value);

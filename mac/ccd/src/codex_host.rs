@@ -2599,8 +2599,9 @@ async fn resume(
 
 /// The run's thread resumed on `client`, connected and initialized: a fresh skills scan, then
 /// `thread/resume` with the run's thread config and the approval policy and sandbox `kept`
-/// names (its newest `codex_settings` fact, [`keep_settings`]), the preset Default's without
-/// one, its answer filed and the run put back in Plan when `kept` was in Plan ([`resumed`]).
+/// names (its newest `codex_settings` fact, with where the session is deciding them first,
+/// [`crate::moves::codex_settings`], [`keep_settings`]), the preset Default's without one, its answer filed and the run
+/// put back in Plan when `kept` was in Plan ([`resumed`]).
 /// The adapter told what was filed, the turn the answer reports running owed its follow-up, and
 /// the run's standing cards. A run that has had no message has a thread with no rollout, which
 /// Codex cannot resume: it is given a new thread instead ([`new_thread`]), `run` naming it.
@@ -2621,12 +2622,14 @@ async fn resume_thread(
         )
         .await
         .map_err(|err| format!("Codex did not list the folder's skills: {err}"))?;
+    // Where the session is decides its approval policy, sandbox and collaboration mode first (minor 94): the resume,
+    // a new thread in its place, Plan set again and a switch's check of the answer all take them.
+    let kept = crate::moves::codex_settings(daemon, uid, kept).await;
     // `model` given, the thread is resumed on it; otherwise Codex keeps the thread's own.
     let mut params = thread_params(&run.cwd, model.as_deref());
     if let Some(kept) = &kept {
         keep_settings(&mut params, kept);
     }
-    crate::moves::codex_mode(daemon, uid, &mut params).await;
     params["threadId"] = json!(run.thread);
     // A run started by another session starts none, resumed too, and neither does one in a sandbox.
     let starts = daemon.sandbox.get().is_none()
