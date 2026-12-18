@@ -245,6 +245,12 @@ struct SandboxStatesRender {
         if !differs(quietBand, none, in: box) { failures.append("a quiet pause is not said") }
         if !differs(capBand, awayBand, in: box) { failures.append("home away does not dim the way home") }
         if !differs(signBand, againBand, in: box) { failures.append("Sign In Again does not show the sign-in step") }
+        // The sign-in step stands under the title's words, not past them.
+        if let (title, step) = wordColumns(againBand) {
+            if abs(title - step) > 1 { failures.append("the sign-in step starts at \(step / 2) pt, its title's words at \(title / 2) pt") }
+        } else {
+            failures.append("the Sign In Again band draws no title with a line under it")
+        }
         if !differs(end, endLost, in: (x: 0, y: 0, width: 960, height: 800)) { failures.append("the lost work is not a row of the card") }
         // The pane's foot reads inside the column's 28 pt sides, where the timeline above it starts (C9, C10).
         for (name, render) in [("the quiet pause", quietBand), ("the End's steps", ending), ("the failed End", endFailed)] {
@@ -283,6 +289,29 @@ struct SandboxStatesRender {
             }
         }
         return bitmap.pixelsWide
+    }
+
+    /// Where the words start, in pixels, on the first two lines under a band's hairline: the title's, past its mark, and
+    /// the line under it. Nil when the band draws fewer lines.
+    static func wordColumns(_ bitmap: NSBitmapImageRep) -> (title: Int, next: Int)? {
+        let ground = bitmap.colorAt(x: 0, y: 20)
+        func ink(_ x: Int, _ y: Int) -> Bool {
+            guard let color = bitmap.colorAt(x: x, y: y), color.alphaComponent > 0 else { return false }
+            return color != ground
+        }
+        // Lines of ink that start past 20 pt, top to bottom: not the hairline, which starts at the band's 4 pt edge.
+        var lines: [Range<Int>] = []
+        var top: Int?
+        for y in 0..<bitmap.pixelsHigh {
+            let inked = (0..<bitmap.pixelsWide).first { ink($0, y) }.map { $0 >= 40 } ?? false
+            if inked, top == nil { top = y }
+            if !inked, let start = top { lines.append(start..<y); top = nil }
+        }
+        guard lines.count >= 2 else { return nil }
+        let columns = (40..<bitmap.pixelsWide).filter { x in lines[0].contains { ink(x, $0) } }
+        guard let gap = zip(columns, columns.dropFirst()).first(where: { $1 - $0 > 6 }) else { return nil }
+        guard let next = (40..<bitmap.pixelsWide).first(where: { x in lines[1].contains { ink(x, $0) } }) else { return nil }
+        return (gap.1, next)
     }
 
     // MARK: A session starting in a sandbox, moved to one, coming home from one, and one opened again paused

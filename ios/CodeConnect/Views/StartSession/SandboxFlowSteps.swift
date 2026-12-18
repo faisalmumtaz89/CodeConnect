@@ -83,19 +83,19 @@ struct SandboxSignInView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 CCField(
                     label: nil, text: $code, placeholder: SandboxStartWords.codePlaceholder, autocapitalization: .never,
-                    disableAutocorrection: true, isMono: true)
+                    disableAutocorrection: true)
                     .accessibilityIdentifier("sandbox-start-code")
-                HStack(spacing: CC.space.sm) {
-                    CCButton(SandboxStartWords.cancel, variant: .secondary) { step.cancel() }
+                // The pair as every two-button ask on the iPhone has it (Deny and Allow): side by side, one height, the
+                // one that acts filled. Sign In is off while the box is empty, which its placeholder already says.
+                CCAdaptiveStack(horizontalSpacing: CC.space.sm, verticalSpacing: CC.space.sm) {
+                    CCButton(SandboxStartWords.cancel, variant: .secondary, size: .md, fullWidth: true) { step.cancel() }
                         .accessibilityIdentifier("sandbox-start-cancel")
-                    CCButton(
-                        SandboxStartWords.signIn, variant: .filled,
-                        disabledReason: code.trimmingCharacters(in: .whitespaces).isEmpty ? .init(SandboxStartWords.codePlaceholder) : nil
-                    ) {
+                    CCButton(SandboxStartWords.signIn, variant: .primary, size: .md, fullWidth: true) {
                         let sent = code.trimmingCharacters(in: .whitespaces)
                         code = ""
                         step.submit(code: sent)
                     }
+                    .disabled(code.trimmingCharacters(in: .whitespaces).isEmpty)
                     .accessibilityIdentifier("sandbox-start-sign-in")
                 }
             }
@@ -136,12 +136,13 @@ struct SandboxSignInView: View {
         }
     }
 
+    /// A page named as a link, as the Mac and the key sheet name one: in the boards' link colour, with ↗.
     private func linked(_ before: String, _ url: URL?, _ link: String, _ after: String) -> AttributedString {
         var text = AttributedString(before)
-        var run = AttributedString(link)
+        var run = AttributedString(link + " ↗")
         if let url {
             run.link = url
-            run.foregroundColor = CC.color.accent
+            run.foregroundColor = ToolCallTokens.link.color(isDark: true)
         }
         text.append(run)
         text.append(AttributedString(after))
@@ -149,10 +150,10 @@ struct SandboxSignInView: View {
     }
 
     private func codex(_ link: URL, host: String, code: String) -> AttributedString {
-        var text = AttributedString(SandboxStartWords.codexOpen(host, code: code))
-        if let range = text.range(of: host) {
+        var text = AttributedString(SandboxStartWords.codexOpen(host + " ↗", code: code))
+        if let range = text.range(of: host + " ↗") {
             text[range].link = link
-            text[range].foregroundColor = CC.color.accent
+            text[range].foregroundColor = ToolCallTokens.link.color(isDark: true)
         }
         return text
     }
