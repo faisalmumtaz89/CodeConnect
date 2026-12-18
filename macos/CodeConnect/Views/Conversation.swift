@@ -217,7 +217,7 @@ struct ConversationRow: View {
         case .agentMessage(let text, let isInterrupted):
             Prose(text: text, isInterrupted: isInterrupted)
         case .tool(let tool):
-            CallLine(tool: tool, id: item.id)
+            CallLine(tool: tool, id: item.id, paused: model.sandboxPaused)
         case .approval(let approval):
             RequestBlock(approval: approval, model: model)
         case .notice(let notice):

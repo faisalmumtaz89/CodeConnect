@@ -2335,6 +2335,10 @@ public final class AppModel {
         return linkHealth.disabledReason
     }
 
+    /// The sandbox this model serves is paused or waking, as its session's row says ("E2B · Paused"): it runs nothing,
+    /// so a call at work in its conversation reads as settled (`ToolLine`). False for a computer's model.
+    public var sandboxPaused: Bool { sandboxSession.flatMap { sandboxPlace?($0) } != nil }
+
     /// Which daemon build this is, and therefore which of the newer surfaces
     /// are real here.
     public var daemonProfile: DaemonProfile { connection.profile }

@@ -155,11 +155,15 @@ public struct ToolLine: Sendable, Hashable {
         }
     }
 
-    public init(_ tool: ToolItem) {
+    /// `paused`: the session's sandbox is paused or waking (`AppModel.sandboxPaused`), so it runs nothing. A call still at
+    /// work there reads in the past, as the session's menu says the sandbox ran ("Ran"): its kind's mark and nothing at
+    /// its edge, no spinner and no clock.
+    public init(_ tool: ToolItem, paused: Bool = false) {
         kind = Self.kind(of: tool)
         target = Self.target(of: tool, kind: kind)
+        let held = paused && tool.status == .running
         switch tool.status {
-        case .running: state = .running(since: tool.startedAt)
+        case .running: state = held ? .done : .running(since: tool.startedAt)
         case .succeeded: state = .done
         case .failed: state = .failed
         case .interrupted: state = .stopped
@@ -171,8 +175,8 @@ public struct ToolLine: Sendable, Hashable {
         case .done, .failed, .stopped: ms = measured
         case .running, .denied, .noResult: ms = nil
         }
-        measure = state == .done ? Self.measure(of: tool, kind: kind, ms: ms) : nil
-        approved = state == .done && tool.approval?.verdict == .allowed
+        measure = state == .done && !held ? Self.measure(of: tool, kind: kind, ms: ms) : nil
+        approved = state == .done && !held && tool.approval?.verdict == .allowed
     }
 
     /// How long a new call's line takes to fade in, in seconds.
