@@ -1207,13 +1207,19 @@ struct DecisionCardView: View {
         !isAccessibilitySize && isActionable && !isAnswerable
     }
 
-    /// The sentence itself, drawn the same way in either home.
+    /// The sentence itself, drawn the same way in either home. Where it is its paused or waking sandbox's place
+    /// ("E2B · Paused"), the place's mark stands before it, as the session's bar draws it.
     private var unanswerableNote: some View {
-        Text(unanswerableReason)
-            .ccType(CC.type.footnote)
-            .foregroundStyle(CC.text.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 4) {
+            if model.sandboxPaused, unanswerableReason == model.actionsBlockedReason {
+                ComputerKindMark(os: "sandbox")
+            }
+            Text(unanswerableReason)
+                .ccType(CC.type.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(CC.text.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Whether `actionBar` draws a bar: the read-only note's, or an

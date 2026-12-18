@@ -424,7 +424,8 @@ struct DecisionBlock: View {
         }
     }
 
-    /// Why this Mac offers nothing to answer with, in Kit's words.
+    /// Why this Mac offers nothing to answer with, in Kit's words. Where the words are its paused or waking sandbox's
+    /// place ("E2B · Paused"), the place's mark stands before them, as the header's place line draws it.
     private var readOnly: some View {
         let words: String
         switch summary?.agent {
@@ -444,8 +445,13 @@ struct DecisionBlock: View {
                 hookOnlyApprovals: model.daemonProfile.capabilities?.hookOnlyApprovals,
                 linkReason: model.actionsBlockedReason, computer: model.machineName)
         }
-        return Text(words).font(Theme.ui(12)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("\(id).readOnly")
+        return HStack(spacing: Theme.size(4)) {
+            if model.sandboxPaused, words == model.actionsBlockedReason {
+                ComputerMark(os: "sandbox", size: 9).foregroundStyle(Theme.text2)
+            }
+            Text(words).font(Theme.ui(12)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("\(id).readOnly")
+        }
     }
 
     // MARK: A Codex card's edit

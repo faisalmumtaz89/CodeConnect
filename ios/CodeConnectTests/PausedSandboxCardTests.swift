@@ -10,7 +10,7 @@ import XCTest
 /// known of its daemon. The session's screen and the card's decision screen say the sandbox is paused, never that this
 /// iPhone is not paired, and the call the card holds has no line of its own: the card stands for it, and nothing says
 /// that it runs or that it ran. The decision screen names the sandbox, whose own daemon hashed the card, as what sent
-/// it.
+/// it, and draws the sandbox's place with its mark, as the session's bar does.
 @MainActor
 final class PausedSandboxCardTests: XCTestCase {
     private let uid = "01K8N0AAAAAAAAAAAAAAAAAAAA"
@@ -47,13 +47,16 @@ final class PausedSandboxCardTests: XCTestCase {
             model: sandbox, machines: machines)
         let decision = try await drawn(
             "paused-sandbox-card-decision", ScrollView { DecisionCardView(approval: card) }, model: sandbox, machines: machines)
-        XCTAssertTrue(decision.contains("e2bpaused"), "the decision screen says the sandbox is paused: \(decision)")
-        XCTAssertTrue(decision.contains("matcheswhate2bsent"), "the sandbox sent the card: \(decision)")
-        XCTAssertFalse(session.contains("notpaired"), "the session's screen: \(session)")
-        XCTAssertFalse(session.contains("running"), "the call the card holds runs nothing: \(session)")
-        XCTAssertFalse(session.contains("ranwrk"), "nor did it run: \(session)")
-        XCTAssertTrue(session.contains("claudeaskstousebashwrk"), "its card stands for it: \(session)")
-        XCTAssertFalse(decision.contains("notpaired"), "the decision screen: \(decision)")
+        XCTAssertTrue(
+            decision.words.contains("e2bpaused"), "the decision screen says the sandbox is paused: \(decision.words)")
+        XCTAssertTrue(
+            decision.marked(before: "E2B", with: "Paused"), "its place's mark before it, as the session's bar draws it")
+        XCTAssertTrue(decision.words.contains("matcheswhate2bsent"), "the sandbox sent the card: \(decision.words)")
+        XCTAssertFalse(session.words.contains("notpaired"), "the session's screen: \(session.words)")
+        XCTAssertFalse(session.words.contains("running"), "the call the card holds runs nothing: \(session.words)")
+        XCTAssertFalse(session.words.contains("ranwrk"), "nor did it run: \(session.words)")
+        XCTAssertTrue(session.words.contains("claudeaskstousebashwrk"), "its card stands for it: \(session.words)")
+        XCTAssertFalse(decision.words.contains("notpaired"), "the decision screen: \(decision.words)")
     }
 
     /// The session as a daemon lists it at `place`, titled, on Sonnet 5.5, in Claude's default mode, which asks before a
@@ -88,9 +91,45 @@ final class PausedSandboxCardTests: XCTestCase {
         }
     }
 
-    /// `root` over `model` and `machines` in a window the size of the iPhone's screen, kept as `name`'s picture; the
-    /// text read off its pixels, letters and digits only, lowercased.
-    private func drawn(_ name: String, _ root: some View, model: AppModel, machines: Machines) async throws -> String {
+    /// What a screen drew: the text read off its pixels, letters and digits only, lowercased, and the lines read there.
+    private struct Drawn {
+        let words: String
+        let pixels: CGImage
+        let lines: [VNRecognizedTextObservation]
+
+        /// Whether anything is drawn in the 20 points before `words`, on their rows, in the line also reading `with`.
+        func marked(before words: String, with: String) -> Bool {
+            let read = lines.lazy.compactMap { $0.topCandidates(1).first }
+            guard let line = read.first(where: { $0.string.contains(words) && $0.string.contains(with) }),
+                let range = line.string.range(of: words), let found = try? line.boundingBox(for: range)
+            else { return false }
+            let (width, height) = (pixels.width, pixels.height)
+            var rgba = [UInt8](repeating: 0, count: width * height * 4)
+            let drawn = rgba.withUnsafeMutableBytes { buffer -> Bool in
+                guard let context = CGContext(
+                    data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                else { return false }
+                context.draw(pixels, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return true
+            }
+            guard drawn else { return false }
+            let point = Double(width) / 402
+            let box = found.boundingBox
+            let left = Int(box.minX * Double(width))
+            for y in Int((1 - box.maxY) * Double(height))..<Int((1 - box.minY) * Double(height)) {
+                for x in max(0, left - Int(20 * point))..<max(0, left - Int(2 * point)) {
+                    let at = (y * width + x) * 4
+                    if max(rgba[at], rgba[at + 1], rgba[at + 2]) > 100 { return true }
+                }
+            }
+            return false
+        }
+    }
+
+    /// `root` over `model` and `machines` in a window the size of the iPhone's screen, kept as `name`'s picture, and
+    /// what it drew.
+    private func drawn(_ name: String, _ root: some View, model: AppModel, machines: Machines) async throws -> Drawn {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let controller = UIHostingController(rootView: root.environment(model).environment(machines))
         let previous = scene.windows.first { $0.isKeyWindow }
@@ -115,11 +154,14 @@ final class PausedSandboxCardTests: XCTestCase {
         shot.name = name
         shot.lifetime = .keepAlways
         add(shot)
+        let pixels = try XCTUnwrap(image.cgImage)
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
-        if let pixels = image.cgImage { try VNImageRequestHandler(cgImage: pixels).perform([request]) }
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        try VNImageRequestHandler(cgImage: pixels).perform([request])
+        let lines = request.results ?? []
+        let words = lines.compactMap { $0.topCandidates(1).first?.string }
             .joined(separator: " ").lowercased().filter { $0.isLetter || $0.isNumber }
+        return Drawn(words: words, pixels: pixels, lines: lines)
     }
 }
