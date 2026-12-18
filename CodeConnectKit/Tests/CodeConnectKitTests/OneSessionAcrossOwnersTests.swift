@@ -892,6 +892,28 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(drawn(), ["call", "card"], "woken")
     }
 
+    /// **A copy says nothing of a mode that asks nothing** (Gemini 4): a session its sandbox has handed home, or is
+    /// moving home, runs nowhere until home writes it, and home then runs it in the mode it keeps for it (ccd's
+    /// `mode_from`), not in the sandbox's Full Access. Where its sandbox writes it, it says so. Must-fail: the Full
+    /// Access notice for a copy.
+    func testACopySaysNothingOfAModeThatAsksNothing() throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 0))
+        let sandbox = try sandbox(of: machines)
+        let notice = SessionState.silentNotice(permissionMode: "bypassPermissions")
+
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 0, mode: "bypassPermissions"))
+        XCTAssertNotNil(notice)
+        XCTAssertEqual(sandbox.silentNotice(for: uid), notice, "its sandbox writes it")
+        let movingHome = #"{"at":"E2B","here":false,"moving":"home","move_id":"m-home","epoch":1}"#
+        for (place, named) in [(movingHome, "moving home"), (left, "handed home")] {
+            sandbox.connection.injectForTesting(listing(place, lastSeq: 0, mode: "bypassPermissions"))
+            XCTAssertNil(sandbox.silentNotice(for: uid), named)
+        }
+    }
+
     /// **Ending a session in a sandbox waits for its home, which the work comes home to, unless the work cannot come
     /// home.** Must-fail: an End that never reads home's link leaves its menu item live while home is away.
     func testEndingASandboxSessionNeedsItsHomeUnlessTheWorkCannotComeHome() throws {

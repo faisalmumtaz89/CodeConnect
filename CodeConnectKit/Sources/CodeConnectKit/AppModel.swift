@@ -2679,6 +2679,14 @@ public final class AppModel {
         return shown?.permissionMode
     }
 
+    /// What the run says of a mode that asks nothing (`SessionState.silentNotice`), in the mode drawn; nothing for a
+    /// copy, which runs nowhere while it moves or another place writes it: a session handed home runs there in the mode
+    /// home keeps for it (ccd's `mode_from`), not in its sandbox's.
+    public func silentNotice(for key: String) -> String? {
+        guard (summary(for: key) ?? shownSummary(for: key))?.isCopy != true else { return nil }
+        return SessionState.silentNotice(permissionMode: permissionMode(for: key))
+    }
+
     /// The run's model, likewise. A tie is one event read twice, and the Mac's reading of it stands: the Mac
     /// resolved it against the run's start's models (claude's `sonnet (claude-sonnet-5-5)` is the model id
     /// `claude-sonnet-5-5`), which an ended run no longer sends.

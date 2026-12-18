@@ -1423,7 +1423,7 @@ struct SessionDetailView: View {
     /// Codex turn's Stop.
     @ViewBuilder
     private var sessionNotices: some View {
-        let notice = SessionState.silentNotice(permissionMode: model.permissionMode(for: key))
+        let notice = model.silentNotice(for: key)
         let resumeCommand = summary?.resumeCommand
         if notice != nil || resumeCommand != nil || model.stopUnavailable(for: key) == nil {
             VStack(alignment: .leading, spacing: 0) {
