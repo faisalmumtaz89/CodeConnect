@@ -1561,7 +1561,7 @@ struct FleetLine: View {
                 } else {
                     ProjectThenComputer {
                         Fading { Text(project) }
-                        separator.padding(.leading, Theme.size(6)).padding(.trailing, Theme.size(4))
+                        separator.padding(.horizontal, Theme.size(6))
                         computer(dot: false)
                     }
                     .layoutPriority(1)

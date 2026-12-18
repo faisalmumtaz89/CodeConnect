@@ -1235,8 +1235,7 @@ struct SessionDetailView: View {
                 .ccFade()
             ViewThatFits(in: .horizontal) {
                 barPlace(branch: branch, computer: computer, os: os).fixedSize()
-                barPlace(branch: nil, computer: computer, os: os).fixedSize()
-                barPlace(branch: nil, computer: computer, os: os, compact: true)
+                barPlace(branch: nil, computer: computer, os: os)
             }
             .ccType(CC.type.footnote)
             .foregroundStyle(CC.text.secondary)
@@ -1253,15 +1252,15 @@ struct SessionDetailView: View {
         .accessibilityIdentifier("session-title")
     }
 
-    private func barPlace(branch: String?, computer: String?, os: String?, compact: Bool = false) -> some View {
-        HStack(spacing: compact ? 2 : 4) {
+    private func barPlace(branch: String?, computer: String?, os: String?) -> some View {
+        HStack(spacing: 4) {
             Text(verbatim: project).ccFade()
             if let branch {
                 Text(verbatim: "›").foregroundStyle(CC.text.tertiary)
                 Text(verbatim: branch).font(.system(size: 11.5, design: .monospaced))
             }
             if let computer {
-                if !compact { Text(verbatim: "·").foregroundStyle(CC.text.tertiary) }
+                Text(verbatim: "·").foregroundStyle(CC.text.tertiary)
                 Image(systemName: os == "sandbox" ? "cloud" : os == "linux" ? "server.rack" : "desktopcomputer")
                     .font(.system(size: 10)).accessibilityHidden(true)
                 Text(verbatim: computer).ccFade()

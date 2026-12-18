@@ -293,7 +293,7 @@ struct PlaceLine: View {
             }
             Text(verbatim: "·").accessibilityHidden(true)
             HStack(spacing: Theme.size(4)) {
-                ComputerMark(os: os, size: 9).frame(width: Theme.size(11))
+                ComputerMark(os: os, size: 9)
                 Text(computer).fadingLine()
                 if let word { Text(word).foregroundStyle(Theme.text3).fixedSize() }
             }

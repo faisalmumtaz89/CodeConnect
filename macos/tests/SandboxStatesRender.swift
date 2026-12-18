@@ -265,6 +265,20 @@ struct SandboxStatesRender {
         if !differs(header("linux"), header("macos"), in: (x: 0, y: 0, width: 800, height: 48)) {
             failures.append("a computer's header draws no mark")
         }
+        // The · before a session's place stands as far from the words before it as from the place's mark after it, in its
+        // row and its header, within the 2 pixels the marks' own drawings leave.
+        for (name, render, rows) in [
+            ("a computer's row", paused, 308..<336), ("a sandbox's row", paused, 404..<432),
+            ("a computer's header", header("linux"), 0..<48), ("a sandbox's header", header("sandbox"), 0..<48),
+        ] {
+            guard let gaps = dotGaps(render, rows: rows, columns: 36..<700) else {
+                failures.append("\(name) has no ·")
+                continue
+            }
+            if abs(gaps.before - gaps.after) > 2 {
+                failures.append("\(name)'s · stands \(gaps.before) px after the words before it, \(gaps.after) px before its place")
+            }
+        }
         if differs(paused, pausedLinked, in: (x: 0, y: 0, width: 1040, height: 1200)) { failures.append("a paused row reads offline") }
         if differs(pausedPane, pausedPaneLinked, in: (x: 0, y: 0, width: 1520, height: 140)) {
             failures.append("a paused header reads offline")
@@ -280,6 +294,27 @@ struct SandboxStatesRender {
     static func XCTUnwrapRow(_ row: FleetRow?) throws -> FleetRow {
         guard let row else { throw CocoaError(.fileReadUnknown) }
         return row
+    }
+
+    /// The ink either side of the first · on a line of a render (its pixel `rows`, read across `columns`, which start on its
+    /// ground), in pixels: from the ink before it, and to the ink after it. The · is a run of ink at most 6 pixels wide
+    /// and tall, after some other ink.
+    static func dotGaps(_ b: NSBitmapImageRep, rows: Range<Int>, columns: Range<Int>) -> (before: Int, after: Int)? {
+        let ground = b.colorAt(x: columns.lowerBound, y: rows.lowerBound)
+        var runs: [(x: Range<Int>, y: ClosedRange<Int>)] = []
+        for x in columns where x < b.pixelsWide {
+            let ink = rows.filter { b.colorAt(x: x, y: $0) != ground }
+            guard let top = ink.first, let bottom = ink.last else { continue }
+            if let last = runs.last, last.x.upperBound == x {
+                runs[runs.count - 1] = (last.x.lowerBound..<x + 1, min(last.y.lowerBound, top)...max(last.y.upperBound, bottom))
+            } else {
+                runs.append((x..<x + 1, top...bottom))
+            }
+        }
+        guard let dot = runs.indices.dropFirst().first(where: { runs[$0].x.count <= 6 && runs[$0].y.count <= 6 }),
+            dot + 1 < runs.count
+        else { return nil }
+        return (runs[dot].x.lowerBound - runs[dot - 1].x.upperBound, runs[dot + 1].x.lowerBound - runs[dot].x.upperBound)
     }
 
     /// The first column of pixels from the left with anything drawn on the ground (the window colour, read in the
