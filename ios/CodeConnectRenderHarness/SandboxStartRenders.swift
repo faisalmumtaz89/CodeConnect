@@ -133,6 +133,18 @@ extension RenderCatalog {
                         "-CC_SANDBOX_MOVE_SESSION", "fx-1"]
         ) { app, driver in
             try driver.requireExists(driver.text(containing: "Sending the code", in: app), "the step under way")
+            // The header stands as the timeline's notices do: its mark in the gutter, its words on the content column,
+            // 52 pt from the screen's edge (`TimelineSpine`), where the steps' words are.
+            let header = try driver.requireExists(driver.text(containing: "Moving to E2B", in: app), "the header")
+            XCTAssertEqual(header.frame.minX, 52, accuracy: 1, "the header's words on the steps' column")
+        },
+        RenderScenario(
+            name: "sandbox-move-folded", purpose: "A move once the session is there: its steps folded into one line",
+            arguments: ["-CC_FIXTURE", "deck", "-CC_DEEPLINK", "codeconnect://session/fx-1", "-CC_SANDBOX_MOVE", "folded",
+                        "-CC_SANDBOX_MOVE_SESSION", "fx-1"]
+        ) { app, driver in
+            let folded = try driver.requireExists(driver.text(containing: "Moved to E2B", in: app), "the folded line")
+            XCTAssertEqual(folded.frame.minX, 52, accuracy: 1, "its words on the steps' column, its mark in the gutter")
         },
         RenderScenario(
             name: "sandbox-move-home", purpose: "A session coming home: one step, then the sandbox is gone",
@@ -146,7 +158,8 @@ extension RenderCatalog {
             arguments: ["-CC_FIXTURE", "deck", "-CC_DEEPLINK", "codeconnect://session/fx-1", "-CC_SANDBOX_MOVE", "failed",
                         "-CC_SANDBOX_MOVE_SESSION", "fx-1"]
         ) { app, driver in
-            try driver.requireExists(driver.text(containing: "nothing was lost", in: app), "the notice")
+            let notice = try driver.requireExists(driver.text(containing: "nothing was lost", in: app), "the notice")
+            XCTAssertEqual(notice.frame.minX, 52, accuracy: 1, "its words on the steps' column, its mark in the gutter")
         },
     ]
 }
