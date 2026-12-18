@@ -102,10 +102,13 @@ public struct SandboxMove: Sendable {
             try await signIn(box, record)
         } catch {
             // A Cancel can be the task's own cancelling, which fails every await in it: the give-up is a task of its own.
-            // One home no longer knows was given up by another device's Cancel, which deleted the sandbox.
+            // One home no longer knows was given up by another device's Cancel, which deletes the sandbox: only one the
+            // provider still has goes here.
             await Task {
                 let said = try? await home(.cancelMove(moveID: moveID))
-                if said?.stage != .unknown { await discard(record, box: box) }
+                var gone = false
+                if said?.stage == .unknown { gone = await !stillThere(record) }
+                if !gone { await discard(record, box: box) }
             }.value
             throw error
         }
@@ -157,6 +160,17 @@ public struct SandboxMove: Sendable {
             throw SandboxError.gone(provider)
         }
         return row
+    }
+
+    /// Whether the provider still has the sandbox `record` names: false only when it says it no longer has it.
+    func stillThere(_ record: SandboxRecord) async -> Bool {
+        do {
+            _ = try await existing(record)
+            return true
+        } catch {
+            if case SandboxError.gone = error { return false }
+            return true
+        }
     }
 
     /// `error`, or `gone` when the provider says 404.

@@ -251,6 +251,7 @@ final class SandboxStartTests: XCTestCase {
         for (starting, watching) in [(devices[0], devices[1]), (devices[1], devices[0])] {
             let (flow, _, _) = flow(Said(), script: [waiting], answers: answers)
             starting.starts = [flow]
+            XCTAssertEqual(starting.sandboxesToLink(record: { _ in record }), [], "its own start may be any start")
             flow.begin()
             await settle(flow, until: { $0.signIn != nil })
             XCTAssertEqual(starting.sandboxesToLink(record: { _ in record }), [], "the device starting it holds no second link")
@@ -279,12 +280,44 @@ final class SandboxStartTests: XCTestCase {
             }
             XCTAssertTrue(sent.has("sandbox_sign_in_code"), "the code goes to the sandbox's prompt")
             XCTAssertTrue(sent.has("cancel_sandbox_sign_in"), "Cancel ends the sign-in there")
+            held.connection.injectForTesting(.sandboxSignIn(SandboxSignInState(agent: "claude", step: .cancelled)))
+            XCTAssertNil(watching.standing(session: key), "a cancelled start's sign-in stands for nothing")
+            XCTAssertNotEqual(watching.fleet.first { $0.id == key }?.status, .blocked)
 
             flow.cancel()
             await settle(flow)
             starting.starts = []
             watching.dropSandbox(session: key)
         }
+
+        // A start whose move failed: home writes its ended row with no sandbox, and the link to the sandbox goes.
+        let watching = devices[1]
+        _ = try XCTUnwrap(watching.holdSandbox(session: key))
+        let failed = try wire("failed")
+        try XCTUnwrap(watching.models.first).connection.injectForTesting(.sessions([failed]))
+        XCTAssertEqual(watching.sandboxesToDrop(), [failed.sessionUID])
+    }
+
+    /// **A start given up on another device stops here** (C5). When home no longer lists the session this device is
+    /// starting, another device's Cancel took it: the start's flow gives up, even with a sign-in that failed, which the
+    /// sandbox no longer says anything about, or a link that missed it. Must-fail: the flow waits at its sign-in for ever.
+    func testAStartGivenUpOnAnotherDeviceStopsHere() async throws {
+        let claimed = try wire("claimed")
+        let failed = SandboxSignInState(agent: "claude", step: .failed, message: "That code wasn’t accepted.")
+        let answers = [
+            "claim_move": MoveState(
+                moveID: "m", stage: .claimed, sessionUID: claimed.sessionUID, root: "/Users/me/.codeconnect", cwd: "/w/local-ai"),
+            "cancel_move": MoveState(moveID: "m", stage: .unknown),
+        ]
+        let (flow, _, _) = flow(Said(), script: [failed], answers: answers)
+        let starting = device(listing: claimed)
+        starting.starts = [flow]
+        flow.begin()
+        await settle(flow, until: { $0.signIn != nil })
+        try XCTUnwrap(starting.models.first).connection.injectForTesting(.sessions([]))
+        starting.reconcileSandboxes()
+        await settle(flow)
+        XCTAssertEqual(flow.outcome, .cancelled)
     }
 
     /// A sandbox whose daemon has not answered yet, `paused` or running, that says what a link asks of it.
@@ -337,24 +370,32 @@ final class SandboxStartTests: XCTestCase {
         XCTAssertEqual(said.said, [], "a paused sandbox stays paused")
     }
 
-    /// **A Cancel on another device gives the start up once** (C5). The device starting it hears its sign-in cancelled and
-    /// gives the start up at home: told first, home gives it up and this device deletes the sandbox; told after the other
-    /// device, home no longer knows the move and this device deletes nothing, the other having deleted it. The other
-    /// device deletes only when home tells it its Cancel gave the start up: never once the session has moved. Must-fail:
-    /// the device starting it deletes the sandbox again after the other device's Cancel deleted it.
+    /// **A Cancel on another device gives the start up once** (C5). The device starting it, its sign-in cancelled, gives
+    /// the start up at home and deletes the sandbox, unless home no longer knows the move and the provider no longer has
+    /// the sandbox: another device's Cancel took it and deleted it. A sandbox still there goes, whoever gave the move up.
+    /// The other device deletes only when home tells it its Cancel gave the start up: never once the session has moved.
+    /// Must-fail: the device starting it deletes the sandbox again after the other device's Cancel deleted it.
     func testACancelOnAnotherDeviceDeletesTheSandboxOnce() async throws {
-        let waiting = SandboxSignInState(agent: "claude", step: .waiting, needsCode: true)
         let claimed = MoveState(moveID: "m", stage: .claimed, sessionUID: "UID1", root: "/Users/me/.codeconnect", cwd: "/w/local-ai")
-        for (answer, deletes) in [(MoveState(moveID: "m", stage: .unknown), false), (MoveState(moveID: "m", stage: .cancelled), true)] {
-            let said = Said()
-            let (flow, _, link) = flow(said, script: [waiting], answers: ["claim_move": claimed, "cancel_move": answer])
-            flow.begin()
-            await settle(flow, until: { $0.signIn != nil })
-            link.state = SandboxSignInState(agent: "claude", step: .cancelled)
-            await settle(flow)
-            XCTAssertEqual(flow.outcome, .cancelled)
-            XCTAssertTrue(said.said.contains("home cancel_move"))
-            XCTAssertEqual(said.said.contains("record removed"), deletes, "home said \(answer.stage)")
+        let there = [SandboxListing(id: "sbx-1", name: "cc-UID1", state: "running")]
+        for (answer, rows, deletes) in [
+            (MoveState(moveID: "m", stage: .cancelled), there, true), (MoveState(moveID: "m", stage: .unknown), [], false),
+            (MoveState(moveID: "m", stage: .unknown), there, true),
+        ] {
+            let log = SandboxEndTests.Log()
+            var provider = SandboxEndTests.Provider(log: log)
+            provider.rows = rows
+            let move = SandboxMove(
+                provider: .e2b, client: provider, records: .init(save: { _ in }, remove: { log.add("record removed \($0)") }),
+                budget: SandboxBudget(used: 0)
+            ) { message in
+                let type = (try JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as? [String: Any])?["type"] as? String
+                return type == "claim_move" ? claimed : type == "cancel_move" ? answer : MoveState(moveID: "m", stage: .unknown)
+            }
+            _ = try? await move.out(
+                session: nil, start: SandboxStart(cwd: "/w/local-ai", agent: "claude"), place: "E2B", size: SandboxSize(),
+                homeName: "Studio", signIn: { _, _ in throw CancellationError() })
+            XCTAssertEqual(log.steps.contains("record removed UID1"), deletes, "home said \(answer.stage), \(rows.count) listed")
         }
 
         let record = SandboxRecord(provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: "UID1", home: "Studio", secret: "s")

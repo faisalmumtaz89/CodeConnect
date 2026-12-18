@@ -139,7 +139,8 @@ extension Machines {
             let agent = StartAgent(rawValue: summary.agent.rawValue)
         else { return nil }
         let link = held.connection
-        let signIn = link.sandboxSignIn.flatMap { $0.step == .signedIn ? nil : $0 }
+        // A start's sign-in that was cancelled ended the start: it stands for nothing.
+        let signIn = link.sandboxSignIn.flatMap { $0.step == .signedIn || $0.step == .cancelled && startUnderWay(key) ? nil : $0 }
         let standing = SandboxStanding(
             provider: provider, agent: agent, home: models.first { $0.lists(key) }?.machineName ?? "your computer",
             paused: link.sandboxPaused || link.sandboxWaking, waking: link.sandboxWaking, quietAt: link.sandboxQuietAt,
