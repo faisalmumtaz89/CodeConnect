@@ -638,7 +638,17 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
 
         let (again, _) = machines(after: launch)
         let homeAgain = again.models[0]
+        let wired = homeAgain.onSessions
+        var reconciled = false
+        homeAgain.onSessions = {
+            reconciled = true
+            wired?()
+        }
         await homeAgain.loadCachedFleetForTesting()
+        XCTAssertTrue(reconciled, "its home's kept list holds the sandboxes its sessions are in, the computer asleep")
+        let record = SandboxRecord(provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: key, home: nil, secret: "s")
+        XCTAssertEqual(again.sandboxesToLink(record: { _ in record }), [record], "this one among them")
+        // Holding it takes the provider's key, which a test has no keychain for: held here as the link holds it.
         let paused = try XCTUnwrap(again.holdSandbox(session: key))
         paused.connection.simulateSandboxForTesting(paused: true)
         await until { paused.shown(for: key) != nil }

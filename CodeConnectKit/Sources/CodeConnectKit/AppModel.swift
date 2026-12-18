@@ -3804,6 +3804,9 @@ public final class AppModel {
         // Shown once each run's saved events are in: before them a run sorts by the daemon's stamp, after them by its
         // last event, and a session opened at launch keeps the place the first list gives it.
         publishList()
+        // The sandboxes its sessions are in are held from it as from a list the computer sends, so a session in one reads
+        // as last seen while the computer is asleep (C10).
+        onSessions?()
     }
 
     // MARK: - Actions
