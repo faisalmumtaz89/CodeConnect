@@ -361,6 +361,7 @@ public final class Machines {
         model.sandboxWait = { [weak self] in self?.sandboxWait(for: $0) }
         model.sandboxPrompt = { [weak self] in self?.sandboxPrompt(session: $0) }
         model.sandboxTrip = home.summary(for: session)?.place?.epoch
+        model.sandboxHomeWrites = { [weak home] in home?.writes(session) == true }
         model.start()
         sandboxes.append(model)
         return model
@@ -369,6 +370,15 @@ public final class Machines {
     /// How many sessions whose home is the computer `machineID` run in sandboxes now.
     public func sessionsInSandboxes(of machineID: String?) -> Int {
         fleet.filter { $0.machineID == machineID && $0.summary.sandboxProvider != nil }.count
+    }
+
+    /// The session `session` came home from its sandbox by this device's move or End: `home` is asked for its list, and
+    /// the sandbox's link is let go once home writes the session (or after five seconds without), so the session has a
+    /// model throughout (L12).
+    func handedHome(_ session: String, to home: AppModel) async {
+        home.refreshFleet()
+        for _ in 0..<50 where !home.writes(session) { try? await Task.sleep(for: .milliseconds(100)) }
+        dropSandbox(session: session)
     }
 
     /// Let the sandbox's model for `session` go: its link closes. The session left that sandbox, so the list the link

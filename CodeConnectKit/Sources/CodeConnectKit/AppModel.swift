@@ -187,6 +187,8 @@ public final class AppModel {
     /// The trip this sandbox serves `sandboxSession` on: the move's epoch its home lists the session at when the link is
     /// held. The list it kept for a cold launch is restored only for that trip.
     @ObservationIgnored var sandboxTrip: UInt64?
+    /// Whether the home of `sandboxSession` writes the session again, for a sandbox's model.
+    @ObservationIgnored var sandboxHomeWrites: () -> Bool = { false }
     /// Where this sandbox's session reads and does its GitHub: its home. Set when the model is made; nil for a computer's.
     var sandboxGithub: SandboxGithub?
     public let pairing: PairingStore
@@ -2552,11 +2554,14 @@ public final class AppModel {
     func writes(_ key: String) -> Bool { (summary(for: key) ?? shownSummary(for: key)).map { !$0.isCopy } ?? false }
 
     /// This model's daemon is sending the run away: it lists it as a copy on its way to the run's next place, a
-    /// computer's out to a sandbox, a sandbox's home. Until the other place writes it, the run is still this model's.
+    /// computer's out to a sandbox, a sandbox's home; a sandbox's also once handed home, which it lists at home, while
+    /// its home does not write it yet (`sandboxHomeWrites`). Until the other place writes it, the run is still this model's.
     func sends(_ key: String) -> Bool { (summary(for: key) ?? shownSummary(for: key)).map(sends) ?? false }
 
     private func sends(_ summary: SessionSummary) -> Bool {
-        summary.isCopy && summary.place?.moving == (sandboxSession == nil ? .out : .home)
+        guard summary.isCopy else { return false }
+        guard sandboxSession != nil else { return summary.place?.moving == .out }
+        return summary.place?.moving == .home || summary.place?.at == "home" && !sandboxHomeWrites()
     }
 
     /// What is on screen for this run, or nil when the screen has no such run.

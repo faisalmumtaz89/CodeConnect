@@ -249,7 +249,7 @@ extension Machines {
                 client: { try await Machines.providerClient(record.provider) }, home: { try await home.connection.move($0) },
                 job: .end(record, withoutHome: cannotComeHome.contains(uid)), link: { SandboxDaemonLink(client: $0) },
                 open: { [weak self] record, _ in
-                    self?.dropSandbox(session: record.sessionID)
+                    await self?.handedHome(record.sessionID, to: home)
                     if let reason = await home.endRun(row.summary) { throw SandboxMove.Failure.refused(reason) }
                     self?.cannotComeHome.remove(uid)
                     self?.flows[uid] = nil

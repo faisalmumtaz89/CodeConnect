@@ -58,7 +58,8 @@ extension Machines {
                 doing: .init(
                     client: { try await Machines.providerClient(record.provider) },
                     home: { try await home.connection.move($0) }, job: .moveHome(record),
-                    link: { SandboxDaemonLink(client: $0) }, open: { [weak self] record, _ in self?.dropSandbox(session: record.sessionID) }))
+                    link: { SandboxDaemonLink(client: $0) },
+                    open: { [weak self] record, _ in await self?.handedHome(record.sessionID, to: home) }))
         } else {
             guard let provider = providers.rows.first(where: { $0.isDefault && $0.added })?.provider else {
                 throw SandboxMove.Failure.refused("No sandbox provider is added.")
@@ -213,7 +214,7 @@ extension Machines {
             doing: .init(
                 client: { try await Machines.providerClient(record.provider) },
                 home: { try await home.connection.move($0) }, job: .moveHome(record), link: { SandboxDaemonLink(client: $0) },
-                open: { [weak self] record, _ in self?.dropSandbox(session: record.sessionID) }))
+                open: { [weak self] record, _ in await self?.handedHome(record.sessionID, to: home) }))
         flows[uid] = flow
         Task {
             try? await home.connection.childFinished(session: uid)

@@ -364,6 +364,15 @@ struct SandboxStatesRender {
             pairing: pairing(), root: scratch())
         try scene(moving, "load-test", "moving-home", in: out)
 
+        // Handed home by its sandbox before home's list says home writes it: still the sandbox's, with its conversation.
+        let handed = try handedOver(
+            copy: try inSandbox("load-test", place: away), own: try inSandbox("load-test", place: #"{"at":"E2B","here":true}"#),
+            pairing: pairing(), root: scratch())
+        handed.models[0].connection.injectForTesting(.sessions([try inSandbox("load-test", place: comingHome)]))
+        try XCTUnwrapModel(handed.sandboxes.first).connection.injectForTesting(
+            .sessions([try inSandbox("load-test", place: #"{"at":"home","here":false}"#)]))
+        try scene(handed, "load-test", "handed-home", in: out)
+
         // The app opened again while the session moves home: as its sandbox last listed it, sending it, with the
         // conversation it wrote before.
         let (sendingPairing, sendingRoot) = (pairing(), scratch())
