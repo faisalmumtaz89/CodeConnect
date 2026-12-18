@@ -169,8 +169,8 @@ extension Machines {
 
     /// The header's place while `row` moves (C9): "lumen5090 → E2B" on its way out, "E2B → lumen5090" on its way home.
     /// This device's own move says it while it runs; else the session's listing does, as for its reply box's wait
-    /// (`listedMove`), so every device says the same and the header says the route whenever the box waits on the move. A
-    /// start and a sign-in again are not moves. Nil while it is not moving.
+    /// (`listedMove`), so every device says the same and the header says the route while the box waits on the move and a
+    /// listing names its sandbox. A start and a sign-in again are not moves. Nil while it is not moving.
     @MainActor
     public func route(_ row: FleetRow) -> SandboxRoute? {
         if let flow = flows[row.id], flow.outcome == .running {
@@ -180,7 +180,7 @@ extension Machines {
                 homeward: flow.kind == .moveHome || flow.kind == .end)
         }
         guard row.summary.lifecycle != .starting else { return nil }
-        return listedMove(row.id)
+        return listedMove(row.id)?.route
     }
 
     /// What `row` shows of where it is and what it waits on, while it is a session in a sandbox this app holds a link to:
@@ -210,22 +210,24 @@ extension Machines {
     /// A session a start or a move holds waits, on any device, for it to be where it is going (`listedMove`), as the
     /// device moving it says.
     private func moveWait(_ key: String) -> String? {
-        listedMove(key).map { SandboxMoveWords.replyWait(movingTo: $0.to) }
+        listedMove(key).map { SandboxMoveWords.replyWait(movingTo: $0.goingTo) }
     }
 
-    /// Where a start or a move takes the session `key`, and from where: the daemon a reply would go to lists it moving, or
+    /// Where a start or a move takes the session `key`, and its route: the daemon a reply would go to lists it moving, or
     /// as a copy another place writes now, and takes no change to it. It goes home on a move home and as a copy home
-    /// writes, else to the sandbox. The sandbox is the one home's listing names, from the claim until the move is over,
-    /// as the sandbox's own listing no longer does once it has handed the session home; a move out an older daemon names
-    /// no sandbox for yet is none.
-    private func listedMove(_ key: String) -> SandboxRoute? {
+    /// writes, else to the sandbox. The sandbox is the one home's listing names, from the claim until home has the
+    /// session back, as the sandbox's own listing no longer does once it has handed the session home; once home has
+    /// flipped it home and holds the move until the sandbox lets it go, no listing names the sandbox, and there is no
+    /// route. A move out an older daemon names no sandbox for yet is none.
+    private func listedMove(_ key: String) -> (goingTo: String, route: SandboxRoute?)? {
         guard let place = model(forSession: key)?.summary(for: key)?.place, place.moving != nil || !place.here,
-            let home = models.first(where: { $0.lists(key) }), let listed = home.summary(for: key),
-            let sandbox = listed.place?.goingTo ?? listed.sandboxProvider
+            let home = models.first(where: { $0.lists(key) }), let listed = home.summary(for: key)
         else { return nil }
-        return SandboxRoute(
-            home: home.machineName ?? "your computer", os: home.machineOS, sandbox: sandbox,
-            homeward: place.moving == .home || place.moving == nil && place.at == "home")
+        let name = home.machineName ?? "your computer"
+        let homeward = place.moving == .home || place.moving == nil && place.at == "home"
+        let sandbox = listed.place?.goingTo ?? listed.sandboxProvider
+        guard let goingTo = homeward ? name : sandbox else { return nil }
+        return (goingTo, sandbox.map { SandboxRoute(home: name, os: home.machineOS, sandbox: $0, homeward: homeward) })
     }
 
     /// "Working" at the foot of the conversation of `key` in `model` while it works (`WorkingLine`): not while its

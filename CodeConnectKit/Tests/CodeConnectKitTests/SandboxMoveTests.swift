@@ -274,7 +274,7 @@ final class SandboxMoveTests: XCTestCase {
 
     /// **Every device's header says where a moving session goes, as its listing says it (C9)**, not only the device
     /// whose move it is: on its way out "lumen5090 → E2B" (on its way home, with the sandbox sending it:
-    /// `OneSessionAcrossOwnersTests.testTheHeaderSaysTheRouteWheneverTheReplyWaitsOnAMove`). A start is no move, and a
+    /// `OneSessionAcrossOwnersTests.testTheHeaderAndTheReplyBoxReadAMoveHomeFromOneListing`). A start is no move, and a
     /// session not moving has no route. Must-fail: the rule read from this device's own move alone says none of them.
     @MainActor
     func testEveryDeviceSaysTheRouteOfAMoveItsListingNames() throws {

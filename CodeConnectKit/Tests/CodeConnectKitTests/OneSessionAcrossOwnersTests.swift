@@ -1078,11 +1078,13 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(machines.sandboxPrompt(session: uid), wait, "and its reply box says why")
     }
 
-    /// **The header says the route whenever the reply box waits on a move, on a device not moving it** (C9, C11): both
-    /// read where the session goes from one listing, the one of the daemon a reply would go to, so they never disagree.
+    /// **The header and the reply box read a move home from one listing, on a device not moving it** (C9, C11): the one of
+    /// the daemon a reply would go to, so the header says the route while the box waits, until home has the session back.
+    /// Once home has flipped it home and holds the move until the sandbox lets it go, no listing names the sandbox: the
+    /// box still waits, as home refuses a reply ("This session is moving."), and the header names home, where it is.
     /// Must-fail: the sandbox has handed the session home, home does not write it yet, and the box waits for home while
-    /// the header names home alone.
-    func testTheHeaderSaysTheRouteWheneverTheReplyWaitsOnAMove() throws {
+    /// the header names home alone; and, flipped home, the box takes a reply home refuses.
+    func testTheHeaderAndTheReplyBoxReadAMoveHomeFromOneListing() throws {
         let comingHome = #"{"at":"E2B","here":false,"moving":"home","move_id":"m-home","epoch":1}"#
         let (machines, _) = machines()
         let home = machines.models[0]
@@ -1101,6 +1103,9 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(said(), homeward, "the sandbox sending it home")
         sandbox.connection.injectForTesting(listing(left, lastSeq: 1))
         XCTAssertEqual(said(), homeward, "handed home, not yet written there")
+        let flipped = #"{"at":"home","here":true,"moving":"home","move_id":"m-home","epoch":2}"#
+        home.connection.injectForTesting(listing(flipped, lastSeq: 1))
+        XCTAssertEqual(said(), [nil, homeward[1]], "flipped home, its move not over yet")
         home.connection.injectForTesting(listing(back, lastSeq: 1))
         XCTAssertEqual(said(), [nil, nil], "home writes it")
     }
