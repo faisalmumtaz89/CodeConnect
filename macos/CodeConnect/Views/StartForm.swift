@@ -1054,7 +1054,7 @@ struct ComputerButton: View {
         } label: {
             HStack(spacing: Theme.size(5)) {
                 if let destination {
-                    ProviderMark(provider: destination, side: 14)
+                    ComputerMark(os: "sandbox", size: 12)
                     Text(destination.listName).font(InputBoxChip.font).fadingLine()
                 } else {
                     chosen.os == "linux" ? StartGlyph.server : StartGlyph.monitor
@@ -1140,11 +1140,11 @@ struct ComputerButton: View {
         let id = "start.sandbox.\(row.provider.rawValue)"
         return Button(action: pick) {
             MenuRow(chosen: row.provider == destination) {
-                ProviderMark(provider: row.provider, side: 14)
+                ComputerMark(os: "sandbox").foregroundStyle(Theme.text2)
                 Text(row.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
             } second: {
                 // Under the name, past the mark.
-                Text(row.unavailable ?? row.size).padding(.leading, Theme.size(22))
+                Text(row.unavailable ?? row.size).padding(.leading, Theme.size(19))
             } trailing: {
                 if row.isDefault { Text(SandboxWords.defaultTag).font(Theme.ui(11.5)).foregroundStyle(Theme.text3) }
             }

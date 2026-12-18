@@ -345,16 +345,14 @@ private struct SheetFieldFace: ViewModifier {
     }
 }
 
-/// The provider's round mark: its letters in a circle, as Settings and Start's menu draw it.
+/// The provider's round mark in Settings: its letters in a circle.
 struct ProviderMark: View {
     let provider: SandboxProvider
-    var side: CGFloat = 18
 
     var body: some View {
-        let scale = side / 18
-        Text(provider.mark).font(Theme.ui((provider.mark.count > 1 ? 7.6 : 9.2) * scale, .semibold)).tracking(Theme.size(-0.2))
+        Text(provider.mark).font(Theme.ui(provider.mark.count > 1 ? 7.6 : 9.2, .semibold)).tracking(Theme.size(-0.2))
             .foregroundStyle(Theme.text2)
-            .frame(width: Theme.size(side), height: Theme.size(side))
+            .frame(width: Theme.size(18), height: Theme.size(18))
             .background(Theme.tagFill, in: Circle())
             .accessibilityHidden(true)
     }

@@ -17,7 +17,7 @@ struct StartDestinationList: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 Button { choose(nil) } label: {
-                    row(title: home, detail: nil, tag: nil, mark: nil, selected: chosen == nil, disabled: false)
+                    row(title: home, detail: nil, tag: nil, mark: false, selected: chosen == nil, disabled: false)
                 }
                 .buttonStyle(StartRowStyle())
                 .accessibilityIdentifier("start-destination-home")
@@ -29,7 +29,7 @@ struct StartDestinationList: View {
                     Button { choose(sandbox.provider) } label: {
                         row(
                             title: sandbox.name, detail: sandbox.unavailable ?? sandbox.size,
-                            tag: sandbox.isDefault ? SandboxWords.defaultTag : nil, mark: sandbox.provider,
+                            tag: sandbox.isDefault ? SandboxWords.defaultTag : nil, mark: true,
                             selected: chosen == sandbox.provider, disabled: sandbox.unavailable != nil)
                     }
                     .buttonStyle(StartRowStyle())
@@ -54,11 +54,15 @@ struct StartDestinationList: View {
         .accessibilityIdentifier("start-list")
     }
 
-    private func row(title: String, detail: String?, tag: String?, mark: SandboxProvider?, selected: Bool, disabled: Bool)
+    /// A destination's row; a sandbox (`mark`) leads with the cloud, as wherever the app names one.
+    private func row(title: String, detail: String?, tag: String?, mark: Bool, selected: Bool, disabled: Bool)
         -> some View
     {
         HStack(alignment: .center, spacing: CC.space.sm) {
-            if let mark { SandboxMark(provider: mark) }
+            if mark {
+                Image(systemName: "cloud").font(.system(size: 16)).foregroundStyle(CC.text.secondary)
+                    .frame(width: 22, height: 22).accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: CC.space.xxs) {
                 HStack(alignment: .firstTextBaseline, spacing: CC.space.xs) {
                     Text(verbatim: title)
