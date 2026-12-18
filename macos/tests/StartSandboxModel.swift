@@ -7,6 +7,8 @@ import SwiftUI
 /// Start's model menu says what Default runs only where the computer said it: at home, home's own description and
 /// efforts; with a sandbox chosen, neither, since the sandbox's agent picks its own default. The menu is searched for
 /// "Opus" (`-CC_PICKER_QUERY`), which home's Default matches by its description and a sandbox's Default does not.
+/// With a sandbox chosen the form says nothing of home's agents that can't start (the fixture's Grok Build and Qwen
+/// Code are signed out at home).
 @main
 struct StartSandboxModel {
     @MainActor static func main() {
@@ -14,7 +16,7 @@ struct StartSandboxModel {
             FileHandle.standardError.write(Data("FAIL: \(failure)\n".utf8))
             exit(1)
         }
-        print("PASS: with a sandbox chosen, Start's Default carries none of home's model: no description, search or efforts")
+        print("PASS: with a sandbox chosen, Start's Default carries none of home's model: no description, search or efforts; nor does the form speak of home's agents")
     }
 
     @MainActor static func check() -> String? {
@@ -75,8 +77,14 @@ struct StartSandboxModel {
             return "at home, searching Opus does not find Default by home's description"
         }
         guard atHome["effort.level.xhigh"] != nil else { return "at home, Default does not offer home's efforts" }
+        guard let notice = atHome["agent.notice.sentence"] else {
+            return "at home, the form says nothing of home's agents that can't start"
+        }
         draft.sandbox = .e2b
         let inSandbox = menu(after: 0.5)
+        if inSandbox["agent.notice.sentence"] != nil {
+            return "with E2B chosen, the form still says why home's agents can't start: \(words(notice))"
+        }
         if let found = inSandbox["start.model.claude.default"] {
             return "with E2B chosen, searching Opus still finds Default: \(words(found))"
         }

@@ -390,11 +390,14 @@ struct StartForm: View {
                 .zIndex(1)
             }
             if let context {
-                if let computer, let book = computer.accountBook {
-                    let empty = context.startAgents.filter { context.missingReason($0) == nil && book.accounts(for: $0).isEmpty }
-                    AgentNotice(context: context, withoutAccount: empty)
-                } else {
-                    AgentNotice(context: context, withoutAccount: [])
+                // Why an agent of the computer's can't start on it; a start in a sandbox signs its agent in there.
+                if destination == nil {
+                    if let computer, let book = computer.accountBook {
+                        let empty = context.startAgents.filter { context.missingReason($0) == nil && book.accounts(for: $0).isEmpty }
+                        AgentNotice(context: context, withoutAccount: empty)
+                    } else {
+                        AgentNotice(context: context, withoutAccount: [])
+                    }
                 }
                 composer(context)
                     .alignmentGuide(.startBox) { $0[VerticalAlignment.center] }
