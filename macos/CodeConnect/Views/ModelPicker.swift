@@ -70,10 +70,11 @@ struct ModelButton: View {
             choices: context.modelChoices(inSandbox: inSandbox), chosen: { $0 == pick },
             id: { "start.model.\($0.agent.rawValue).\($0.isDefault ? "default" : $0.model ?? "default")" },
             width: placed.width,
-            // Its top 8 pt inside the pane (before the button is measured, its tallest), the effort footer's height under
-            // the field and the list.
+            // Its top 8 pt inside the pane (before the button is measured, its tallest), the card's inset round it and the
+            // effort footer's height under the field and the list.
             most: chip.minY > 0
-                ? min(Theme.size(360), chip.minY - Theme.panelGap - PanelPlace.margin - footerHeight) : Theme.size(360),
+                ? min(Theme.size(360), chip.minY - Theme.panelGap - PanelPlace.margin - 2 * MenuMetrics.inset - footerHeight)
+                : Theme.size(360),
             choose: { choice in
                 choose(choice)
                 open = false
@@ -104,12 +105,12 @@ struct ModelButton: View {
 /// The Start pane's model menu (31) as the Start ask draws it: a section an agent, each that offers its models or hasn't
 /// answered yet, its models one row each, the panel's rows from 0 in the menu's order (`rows`), as a start in a sandbox
 /// offers them when `inSandbox` (`StartContext.models`). `chosen` is the checked row; `detail` what stands beside a
-/// row's label, the model's own description unless the caller says.
+/// row's label, the row's own words (`StartModelChoice.rowDetail`) unless the caller says.
 struct StartModelSections: View {
     let context: StartContext
     var inSandbox = false
     let chosen: (StartModelChoice) -> Bool
-    var detail: (StartModelChoice) -> String? = { $0.detail }
+    var detail: (StartModelChoice) -> String? = { $0.rowDetail }
     var detailSize: CGFloat = 11.5
     var isStartAsk = false
     let id: (StartModelChoice) -> String

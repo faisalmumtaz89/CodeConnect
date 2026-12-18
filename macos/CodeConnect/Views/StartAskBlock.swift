@@ -317,7 +317,7 @@ struct StartAskBlock: View {
         let sections = StartModelSections(
             context: context, inSandbox: StartAsk.provider(of: row) != nil,
             chosen: { StartAsk.chosen($0, row: row, raised: asRaised, session: session) },
-            detail: { StartAsk.sessions($0, session: session) ? StartAskWords.thisSessionsModel : $0.detail },
+            detail: { StartAsk.sessions($0, session: session) ? StartAskWords.thisSessionsModel : $0.rowDetail },
             isStartAsk: true,
             id: { "\(id).row.\(index).model.\($0.agent.rawValue).\($0.model ?? "default")" }
         ) { choice in

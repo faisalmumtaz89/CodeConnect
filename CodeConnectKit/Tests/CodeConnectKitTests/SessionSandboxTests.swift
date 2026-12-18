@@ -26,11 +26,11 @@ final class SessionSandboxTests: XCTestCase {
 
     private func block(
         _ summary: SessionSummary, minor: UInt32 = Wire.sandboxStartMinor, offline: Bool = false, startedOpen: Bool = false,
-        vcpuMS: UInt64 = 0, chosen: SandboxProvider? = .e2b
+        paused: Bool = false, vcpuMS: UInt64 = 0, chosen: SandboxProvider? = .e2b
     ) -> SessionSandbox? {
         SessionSandbox.of(
             summary, home: "lumen5090", homeMinor: minor, homeOffline: offline, startedOpen: startedOpen, record: nil,
-            vcpuMS: vcpuMS, chosen: chosen)
+            paused: paused, vcpuMS: vcpuMS, chosen: chosen)
     }
 
     /// **A session names its provider only while it runs in one.**
@@ -40,15 +40,16 @@ final class SessionSandboxTests: XCTestCase {
         XCTAssertEqual(try summary(place: "E2B").sandboxProvider, "E2B")
     }
 
-    /// **In a sandbox the block says where it runs, for how long, and the way home.**
+    /// **In a sandbox the block says where it runs, for how long, and the way home**; paused, how long it ran.
     func testASandboxSessionSaysWhereItRunsAndOffersTheWayHome() throws {
         let sandbox = try XCTUnwrap(block(try summary(place: "E2B"), vcpuMS: 4_560_000))
         XCTAssertEqual(sandbox.size, "E2B · 2 vCPU · 4 GB")
         XCTAssertEqual(sandbox.ran, "Running 38m · 1.3 vCPU-hours so far")
         XCTAssertEqual(sandbox.move, .init(title: "Move to lumen5090", unavailable: nil))
-        XCTAssertEqual(SandboxSessionWords.ran(vcpuMS: 7_200_000, cpus: 2), "Running 1h · 2.0 vCPU-hours so far")
-        XCTAssertEqual(SandboxSessionWords.ran(vcpuMS: 8_280_000, cpus: 2), "Running 1h 9m · 2.3 vCPU-hours so far")
-        XCTAssertEqual(SandboxSessionWords.ran(vcpuMS: 0, cpus: 2), "Running 0m · 0 vCPU-hours so far")
+        XCTAssertEqual(block(try summary(place: "E2B"), paused: true, vcpuMS: 4_560_000)?.ran, "Ran 38m · 1.3 vCPU-hours so far")
+        XCTAssertEqual(SandboxSessionWords.ran(vcpuMS: 7_200_000, cpus: 2, paused: false), "Running 1h · 2.0 vCPU-hours so far")
+        XCTAssertEqual(SandboxSessionWords.ran(vcpuMS: 8_280_000, cpus: 2, paused: false), "Running 1h 9m · 2.3 vCPU-hours so far")
+        XCTAssertEqual(SandboxSessionWords.ran(vcpuMS: 0, cpus: 2, paused: false), "Running 0m · 0 vCPU-hours so far")
     }
 
     /// **On a computer the block is one item, the Default provider, and is dimmed with its reason** (home's age first).

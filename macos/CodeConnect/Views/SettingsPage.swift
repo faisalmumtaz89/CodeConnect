@@ -49,9 +49,10 @@ struct SettingsList: View {
         VStack(alignment: .leading, spacing: 0) {
             Color.clear.frame(height: Theme.titleRowHeight)
             Button(action: close) {
-                HStack(spacing: Theme.size(7)) {
+                // The chevron in the sections' icon column and the name on their names (`row`).
+                HStack(spacing: Theme.size(10)) {
                     Image(systemName: "chevron.left").font(.system(size: Theme.size(10.5), weight: .medium)).foregroundStyle(Theme.text2)
-                        .frame(width: Theme.size(13))
+                        .frame(width: Theme.size(15))
                     Text("Settings").font(Theme.ui(13, .medium)).foregroundStyle(Theme.text)
                 }
                 .padding(.horizontal, Theme.size(6))

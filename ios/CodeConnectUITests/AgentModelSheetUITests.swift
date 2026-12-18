@@ -63,6 +63,7 @@ final class AgentModelSheetUITests: XCTestCase {
         let app = sheet(sandboxes: true)
         let atHome = app.buttons["agent-model-row-claude-default"]
         XCTAssertTrue(atHome.waitForExistence(timeout: 15) && atHome.label.contains("Opus 5.5"), "at home: \(atHome.label)")
+        XCTAssertTrue(element(app, "agent-model-permission").exists, "at home, the Permission row")
         tap(atHome)
         tap(app.buttons["start-place-main"])
         tap(app.buttons["start-summary-Place"])
@@ -76,6 +77,7 @@ final class AgentModelSheetUITests: XCTestCase {
         add(shot)
         XCTAssertFalse(inSandbox.label.contains("Opus 5.5"), "E2B chosen: \(inSandbox.label)")
         XCTAssertTrue(inSandbox.label.contains("Claude Code’s own choice"), inSandbox.label)
+        XCTAssertFalse(element(app, "agent-model-permission").exists, "E2B chosen: a start in a sandbox works without asking")
     }
 
     func testTheEffortLevelsStandDefaultFirstThenFromTheWeakestToTheStrongest() {

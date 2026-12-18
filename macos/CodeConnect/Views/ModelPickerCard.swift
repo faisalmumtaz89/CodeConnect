@@ -251,7 +251,7 @@ struct ModelPickerCard<Footer: View>: View {
         return Button(action: act) {
             MenuRow(chosen: marked) {
                 Text(choice.label).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine().layoutPriority(1)
-                if let detail = choice.detail { ModelDetail(text: detail, size: 12) }
+                if let detail = choice.rowDetail { ModelDetail(text: detail, size: 12) }
             }
         }
         .buttonStyle(.panelRow)
