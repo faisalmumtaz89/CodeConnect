@@ -5,8 +5,8 @@ import Sparkle
 
 /// Settings says when Sparkle last checked (`Updates.lastChecked`). A daily check that finds an update and downloads it to
 /// install on quit is one, though Sparkle never finishes that check's cycle; a check that failed is not one. Settings
-/// says Up to date only when the last check found nothing newer: not while what it found downloads, nor once that
-/// download failed.
+/// says Up to date only when the last check found nothing newer: while what it found downloads, or once that download
+/// failed, it names the version found.
 @main
 struct UpdateChecked {
     @MainActor static func main() {
@@ -14,7 +14,7 @@ struct UpdateChecked {
             FileHandle.standardError.write(Data("FAIL: \(failure)\n".utf8))
             exit(1)
         }
-        print("PASS: a check that found an update is the last check, a failed check is not, and Up to date means nothing newer")
+        print("PASS: a check that found an update is the last check, a failed check is not, and Up to date means nothing newer, else Settings names what was found")
     }
 
     @MainActor static func check() -> String? {
@@ -43,12 +43,12 @@ struct UpdateChecked {
         // A check finds 0.19.71; it downloads, its download fails and says nothing, and the next check finds nothing newer.
         let now = found.addingTimeInterval(120)
         sparkle.updater?(updater, didFindValidUpdate: item)
-        if Updates.checkedLine(updates, at: now).contains("Up to date") {
+        if Updates.checkedLine(updates, at: now) != "Checked 2 minutes ago and found 0.19.71; CodeConnect also checks once a day on its own." {
             return "while 0.19.71 downloads Settings says \(Updates.checkedLine(updates, at: now))"
         }
         let unfetched = NSError(domain: SUSparkleErrorDomain, code: Int(SUError.downloadError.rawValue))
         sparkle.updater?(updater, didFinishUpdateCycleFor: .updatesInBackground, error: unfetched)
-        if updates.card != nil || Updates.checkedLine(updates, at: now).contains("Up to date") {
+        if updates.card != nil || !Updates.checkedLine(updates, at: now).hasPrefix("Checked 2 minutes ago and found 0.19.71;") {
             return "once 0.19.71's download failed Settings says \(Updates.checkedLine(updates, at: now))"
         }
         let none = NSError(domain: SUSparkleErrorDomain, code: Int(SUError.noUpdateError.rawValue))
