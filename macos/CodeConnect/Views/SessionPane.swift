@@ -224,10 +224,7 @@ private struct Band: View {
         let live = link.level != .offline && !paused
         let branch = row.summary.gitBranch?.displaySafe
         // While a move is under way the line says where it goes: "lumen5090 → E2B".
-        let moving = machines.flows[row.id].flatMap {
-            $0.outcome == .running && $0.kind != .start && $0.kind != .signInAgain ? SandboxMoveWords.route($0) : nil
-        }
-        let computer = moving ?? standing?.place ?? row.summary.sandboxProvider ?? row.machineName ?? "Unknown computer"
+        let computer = machines.route(row) ?? standing?.place ?? row.summary.sandboxProvider ?? row.machineName ?? "Unknown computer"
         let word = paused ? nil : link.machineWord.map { live ? "· \($0)" : RunListWords.offline }
         let starter = row.summary.startedBy.flatMap { machines.title(ofSession: $0.sessionUID) }
         return HStack(spacing: Theme.size(5)) {
@@ -258,7 +255,8 @@ private struct Band: View {
         let project = SessionList.projectName(row)
         return PlaceLine(
             project: project, branch: branch, computer: computer,
-            os: row.summary.sandboxProvider == nil ? model.machineOS : "sandbox", word: word, live: live,
+            os: row.summary.sandboxProvider == nil ? (machines.model(for: row.machineID) ?? model).machineOS : "sandbox",
+            word: word, live: live,
             branchID: "session.branch"
         )
         .help(
@@ -292,7 +290,7 @@ struct PlaceLine: View {
             }
             Text(verbatim: "·").accessibilityHidden(true)
             HStack(spacing: Theme.size(4)) {
-                ComputerMark(os: os, size: 9).frame(width: Theme.size(11))
+                ComputerMark(os: os, size: 9)
                 Text(computer).fadingLine()
                 if let word { Text(word).foregroundStyle(Theme.text3).fixedSize() }
             }

@@ -121,7 +121,15 @@ struct SandboxStatesRender {
             try session("load-test", "Load-test the router", place: "E2B", branch: "router-load-test"),
             try session("fuzz", "Fuzz the request parser", place: nil),
         ]))
+        // Each with the turn it had: home's own, and the one in E2B as its sandbox wrote it before its link went down.
+        for id in ["retry", "fuzz"] {
+            for event in try conversation(id).prefix(3) { home.connection.injectForTesting(event) }
+        }
         let held = try XCTUnwrapModel(machines.holdSandbox(session: "load-test"))
+        held.connection.simulateConnectedForTesting()
+        held.connection.injectForTesting(.sessions([try inSandbox("load-test", place: #"{"at":"E2B","here":true}"#)]))
+        for event in try conversation("load-test") { held.connection.injectForTesting(event) }
+        held.connection.simulateDisconnectForTesting()
         held.connection.simulateSandboxForTesting(paused: paused, waking: waking, atCap: atCap, quietAt: quietAt, signIn: signIn)
         return machines
     }
@@ -145,8 +153,10 @@ struct SandboxStatesRender {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         AppearanceStore.shared.configure(defaults: nil, systemIsDark: true)
         UserDefaults.standard.set(true, forKey: "CC_FIXTURE_SANDBOXES")
+        // As the app's own renders do: a running title's band held mid-sweep, as the board draws it.
+        UserDefaults.standard.set("sandbox-states", forKey: "CC_RENDER_WINDOW")
         var failures: [String] = []
-        let listSize = CGSize(width: 260, height: 300)
+        let listSize = CGSize(width: 260, height: 360)
         let signIn = SandboxSignInState(agent: "claude", step: .expired, message: "The sign-in was refused (401).")
         let quiet = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 17, minute: 2))!
 
@@ -255,11 +265,35 @@ struct SandboxStatesRender {
                 failures.append("\(name) at \(start / 2) pt, inside the column's 28 pt side")
             }
         }
+        // A computer's header shows its mark, as its row does: a Mac's screen, a Linux server's racks.
+        func header(_ os: String) -> NSBitmapImageRep {
+            snapshot(
+                PlaceLine(project: "local-ai", branch: "main", computer: "lumen5090", os: os)
+                    .padding(.leading, 20).frame(width: 400, height: 24, alignment: .leading).background(Theme.window),
+                size: CGSize(width: 400, height: 24), wait: 0.3)
+        }
+        if !differs(header("linux"), header("macos"), in: (x: 0, y: 0, width: 800, height: 48)) {
+            failures.append("a computer's header draws no mark")
+        }
+        // The · before a session's place stands as far from the words before it as from the place's mark after it, in its
+        // row and its header, within the 2 pixels the marks' own drawings leave.
+        for (name, render, rows) in [
+            ("a computer's row", paused, 308..<336), ("a sandbox's row", paused, 404..<432),
+            ("a computer's header", header("linux"), 0..<48), ("a sandbox's header", header("sandbox"), 0..<48),
+        ] {
+            guard let gaps = dotGaps(render, rows: rows, columns: 36..<700) else {
+                failures.append("\(name) has no ·")
+                continue
+            }
+            if abs(gaps.before - gaps.after) > 2 {
+                failures.append("\(name)'s · stands \(gaps.before) px after the words before it, \(gaps.after) px before its place")
+            }
+        }
         if differs(paused, pausedLinked, in: (x: 0, y: 0, width: 1040, height: 1200)) { failures.append("a paused row reads offline") }
         if differs(pausedPane, pausedPaneLinked, in: (x: 0, y: 0, width: 1520, height: 140)) {
             failures.append("a paused header reads offline")
         }
-        try handovers(in: out)
+        failures += try handovers(in: out)
         if !failures.isEmpty {
             for failure in failures { print(failure) }
             exit(EXIT_FAILURE)
@@ -270,6 +304,27 @@ struct SandboxStatesRender {
     static func XCTUnwrapRow(_ row: FleetRow?) throws -> FleetRow {
         guard let row else { throw CocoaError(.fileReadUnknown) }
         return row
+    }
+
+    /// The ink either side of the first · on a line of a render (its pixel `rows`, read across `columns`, which start on its
+    /// ground), in pixels: from the ink before it, and to the ink after it. The · is a run of ink at most 6 pixels wide
+    /// and tall, after some other ink.
+    static func dotGaps(_ b: NSBitmapImageRep, rows: Range<Int>, columns: Range<Int>) -> (before: Int, after: Int)? {
+        let ground = b.colorAt(x: columns.lowerBound, y: rows.lowerBound)
+        var runs: [(x: Range<Int>, y: ClosedRange<Int>)] = []
+        for x in columns where x < b.pixelsWide {
+            let ink = rows.filter { b.colorAt(x: x, y: $0) != ground }
+            guard let top = ink.first, let bottom = ink.last else { continue }
+            if let last = runs.last, last.x.upperBound == x {
+                runs[runs.count - 1] = (last.x.lowerBound..<x + 1, min(last.y.lowerBound, top)...max(last.y.upperBound, bottom))
+            } else {
+                runs.append((x..<x + 1, top...bottom))
+            }
+        }
+        guard let dot = runs.indices.dropFirst().first(where: { runs[$0].x.count <= 6 && runs[$0].y.count <= 6 }),
+            dot + 1 < runs.count
+        else { return nil }
+        return (runs[dot].x.lowerBound - runs[dot - 1].x.upperBound, runs[dot + 1].x.lowerBound - runs[dot].x.upperBound)
     }
 
     /// The first column of pixels from the left with anything drawn on the ground (the window colour, read in the
@@ -368,8 +423,9 @@ struct SandboxStatesRender {
     }
 
     /// Starting in E2B (C5), and on another device at its agent's sign-in; moved there and waiting for its next message
-    /// (C9); coming home (C11); and paused, the app opened again (C10).
-    @MainActor static func handovers(in out: URL) throws {
+    /// (C9); coming home (C11); and paused, the app opened again (C10). What they draw wrong, in words.
+    @MainActor static func handovers(in out: URL) throws -> [String] {
+        var failures: [String] = []
         let starting = try started("claimed")
         try scene(try handedOver(copy: starting, own: nil, pairing: pairing(), root: scratch()), starting.sessionUID, "starting", in: out)
 
@@ -379,10 +435,13 @@ struct SandboxStatesRender {
             pairing: pairing(), root: scratch())
         try scene(moved, "load-test", "moved", in: out)
 
+        // Its conversation written in E2B, then the move home under way.
         let comingHome = #"{"at":"E2B","here":false,"moving":"home","move_id":"m-home","epoch":1}"#
         let moving = try handedOver(
-            copy: try inSandbox("load-test", place: comingHome), own: try inSandbox("load-test", place: comingHome),
+            copy: try inSandbox("load-test", place: away), own: try inSandbox("load-test", place: #"{"at":"E2B","here":true}"#),
             pairing: pairing(), root: scratch())
+        moving.models[0].connection.injectForTesting(.sessions([try inSandbox("load-test", place: comingHome)]))
+        try XCTUnwrapModel(moving.sandboxes.first).connection.injectForTesting(.sessions([try inSandbox("load-test", place: comingHome)]))
         try scene(moving, "load-test", "moving-home", in: out)
 
         // Handed home by its sandbox before home's list says home writes it: still the sandbox's, with its conversation.
@@ -392,6 +451,21 @@ struct SandboxStatesRender {
         handed.models[0].connection.injectForTesting(.sessions([try inSandbox("load-test", place: comingHome)]))
         try XCTUnwrapModel(handed.sandboxes.first).connection.injectForTesting(
             .sessions([try inSandbox("load-test", place: #"{"at":"home","here":false}"#)]))
+        // Its row and header name home by home's mark, as when home writes it: its computer's, not the sandbox's daemon's.
+        // Drawn as soon as both are made, before a link with nothing to say has gone quiet long enough to say so.
+        let home = try handedOver(
+            copy: try inSandbox("load-test", place: #"{"at":"home","here":true}"#), own: nil, pairing: pairing(), root: scratch())
+        let lists = [handed, home].map { snapshot(StatesList(machines: $0, opened: "load-test"), size: CGSize(width: 260, height: 300), wait: 1) }
+        let panes = try [handed, home].map {
+            snapshot(
+                StatesPane(machines: $0, row: try XCTUnwrapRow($0.fleet.first { $0.id == "load-test" })),
+                size: CGSize(width: 760, height: 620), wait: 1)
+        }
+        if differs(lists[0], lists[1], in: (x: 30, y: 304, width: 370, height: 32))
+            || differs(panes[0], panes[1], in: (x: 0, y: 50, width: 1000, height: 40))
+        {
+            failures.append("a session handed home draws another mark for its computer than home's own row does")
+        }
         try scene(handed, "load-test", "handed-home", in: out)
 
         // The app opened again while the session moves home: as its sandbox last listed it, sending it, with the
@@ -452,6 +526,7 @@ struct SandboxStatesRender {
         let quietAt = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 17, minute: 2))
         paused.connection.simulateSandboxForTesting(paused: true, quietAt: quietAt)
         try scene(reopened, copy.sessionUID, "reopened", in: out)
+        return failures
     }
 
     @MainActor static func pairing() -> PairingStore {

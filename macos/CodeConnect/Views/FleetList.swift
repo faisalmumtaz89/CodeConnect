@@ -622,7 +622,7 @@ struct FleetList: View {
                 computerFirst: computerFirst, selected: selected,
                 bright: entry?.needsYou ?? SessionList.needsYou(row), mark: entry?.markOf ?? row,
                 subSessions: parent.flatMap { $0.open ? nil : $0.children.count }, roomForMore: more && !selecting,
-                os: model?.machineOS, offline: offline,
+                os: machines.model(for: row.machineID)?.machineOS, offline: offline,
                 chosen: selecting && choosable ? chosen.contains(row.id) : nil,
                 refusal: batchRefused[row.id], resets: model?.limitFoot(for: row.id, now: .now)?.resetsAt,
                 standing: standing,
@@ -1563,7 +1563,7 @@ struct FleetLine: View {
                 } else {
                     ProjectThenComputer {
                         Fading { Text(project) }
-                        separator.padding(.leading, Theme.size(6)).padding(.trailing, Theme.size(4))
+                        separator.padding(.horizontal, Theme.size(6))
                         computer(dot: false)
                     }
                     .layoutPriority(1)

@@ -1729,6 +1729,23 @@ enum Fixtures {
             }
         }
 
+        /// `-CC_SANDBOX_STANDING_SESSION <key>`: the session a sandbox's standing is drawn for is listed in E2B, where a
+        /// session with that standing runs, so its row and its header name that sandbox; one the fixture places already
+        /// keeps its place.
+        static func standingInSandbox(_ frames: [ServerMessage]) -> [ServerMessage] {
+            guard let key = UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING_SESSION") else { return frames }
+            return frames.map { frame in
+                guard case .sessions(let runs) = frame else { return frame }
+                return .sessions(runs.map { run in
+                    guard run.sessionKey == key, run.place == nil,
+                        var object = (try? JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(run)))?.objectValue
+                    else { return run }
+                    object["place"] = .object(["at": .string("E2B"), "here": .bool(true)])
+                    return (try? JSONDecoder().decode(SessionSummary.self, from: JSONEncoder().encode(JSONValue.object(object)))) ?? run
+                })
+            }
+        }
+
         /// `-CC_FIXTURE_FAILED <failed>`: the run `-CC_OPEN` names ends a last turn that failed (run state 04): after
         /// its events, a `turn_complete` carrying `<failed>` as ccd files it (`{"status":529,"message":"…"}`), its
         /// listing's `last_seq` raised to match.
