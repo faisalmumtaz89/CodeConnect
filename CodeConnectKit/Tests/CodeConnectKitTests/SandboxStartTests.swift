@@ -492,8 +492,10 @@ final class SandboxStartTests: XCTestCase {
         XCTAssertEqual(SandboxStartWords.headline(.making, agent: .claude, folder: "local-ai"), "Making the sandbox")
         XCTAssertEqual(SandboxStartWords.headline(.configuring, agent: .codex, folder: "local-ai"), "Configuring Codex")
         XCTAssertEqual(SandboxStartWords.headline(.sending, agent: .claude, folder: "local-ai"), "Sending local-ai")
+        XCTAssertEqual(SandboxStartWords.claudeBefore + SandboxStartWords.claudeLink + SandboxStartWords.claudeAfter,
+                       "Open claude.ai to sign in, then paste the code it shows here.")
         XCTAssertEqual(SandboxStartWords.codexOpen("auth.openai.com/codex/device", code: "AB12-CD34"),
-                       "Open auth.openai.com/codex/device and enter AB12-CD34")
+                       "Open auth.openai.com/codex/device and enter AB12-CD34.")
         XCTAssertEqual(SandboxStartWords.timeLeft(899), "15 minutes left")
         XCTAssertEqual(SandboxStartWords.timeLeft(30), "1 minute left")
         XCTAssertEqual(StartAskWords.keyMissing(.e2b, on: .iPhone), "E2B’s key isn’t on this iPhone")
