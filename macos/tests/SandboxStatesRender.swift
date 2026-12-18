@@ -348,14 +348,14 @@ struct SandboxStatesRender {
         return try JSONDecoder().decode(SessionSummary.self, from: JSONSerialization.data(withJSONObject: listed))
     }
 
-    /// The session `id` as its sandbox lists it, live at `place`, titled, on Sonnet 5.5.
+    /// The session `id` as its sandbox lists it, live at `place`, titled, on Sonnet 5.5, in the mode a sandbox runs it in.
     static func inSandbox(_ id: String, place: String) throws -> SessionSummary {
         try JSONDecoder().decode(SessionSummary.self, from: Data("""
             {"session_uid":"\(id)","session_id":"\(id)","cwd":"/work/local-ai","project_label":"local-ai",
              "title":"Load-test the router","lifecycle":"live","link":"attached","last_seq":4,
              "created_at":"2026-12-15T16:30:00Z","updated_at":"2026-12-15T16:34:00Z","blocked_on":[],"agent":"claude",
              "git_branch":"router-load-test","place":\(place),"model":{"value":"claude-sonnet-5-5","seq":1},
-             "model_label":"Sonnet 5.5"}
+             "model_label":"Sonnet 5.5","permission_mode":{"value":"bypassPermissions","seq":1}}
             """.utf8))
     }
 
