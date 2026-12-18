@@ -4139,9 +4139,13 @@ public final class AppModel {
         if let setting = state.outcomeSetting, factSeq(summary, setting) > state.outcomeBaselineSeq {
             outcome = nil
         }
+        // A Codex run plans as its newest settings report says, unless the list names its mode as of a later event: a
+        // mode a move decides, the report then another place's.
+        let shown = shown(for: key)
+        let reportedBefore = summary.permissionMode.map { $0.seq > (shown?.codexCollaborationSeq ?? 0) } == true
         return RunSettings.of(
             summary: summary, confirmed: confirmedModel(for: key)?.name, inFlight: state.inFlight, lastOutcome: outcome,
-            collaboration: shown(for: key)?.codexCollaboration)
+            collaboration: reportedBefore ? nil : shown?.codexCollaboration)
     }
 
     /// A message this device sends to the run ends its settings notice: a change that applies from the

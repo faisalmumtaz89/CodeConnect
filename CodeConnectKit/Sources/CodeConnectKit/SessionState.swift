@@ -461,6 +461,8 @@ public final class SessionState {
         var permissionMode: String?
         var permissionModeSeq: UInt64 = 0
         public var codexCollaboration: String?
+        /// The event `codexCollaboration` was reported at; 0 for none.
+        var codexCollaborationSeq: UInt64 = 0
         var confirmedModel: ConfirmedModel?
         var confirmedModelSeq: UInt64 = 0
         public var hasLiveData = false
@@ -529,7 +531,7 @@ public final class SessionState {
             windowStart: windowStart, headTruncated: headTruncated,
             loadingPage: pageRequest != nil,
             permissionMode: permissionMode, permissionModeSeq: permissionModeSeq,
-            codexCollaboration: codexCollaboration,
+            codexCollaboration: codexCollaboration, codexCollaborationSeq: codexCollaborationSeq,
             confirmedModel: lastConfirmedModel, confirmedModelSeq: lastConfirmedModelSeq,
             hasLiveData: hasLiveData, loadedFromCacheAt: loadedFromCacheAt,
             cacheRestoredAt: cacheRestoredAt,
