@@ -11982,6 +11982,87 @@ mod tests {
         );
     }
 
+    /// **Sessions a session starts at home start in its mode at home, never in a sandbox's (L15 class).** Home's Ask
+    /// before edits (Claude) or Default (Codex), a stay whose run reports Bypass or Full Access, and back home a rewind
+    /// to a prompt of the stay: the sessions it asks to start on this computer are listed, and started, in home's mode.
+    /// Must-fail: the asking run's newest mode the rewind left, the sandbox's, starts them in Bypass or Full Access.
+    #[tokio::test]
+    async fn sessions_a_session_starts_at_home_start_in_its_mode_at_home() {
+        let _env = crate::ProcessEnvRead::take();
+        let mut asked = Vec::new();
+        for agent in ["claude", "codex"] {
+            let root = mode_root("s");
+            let (home, mut device) = mode_home(&root, &root.join("no-host")).await;
+            let folder = moving_folder(&root);
+            let uid = if agent == "claude" {
+                ended_claude_session(&home.store, &folder)
+            } else {
+                ended_codex_session(&home.store, &folder)
+            };
+            files_mode(&home.store, &uid, agent, false);
+            let sandbox = sandbox_for(&uid).await;
+            move_by(&mut device, &sandbox, &uid, "m-out", true, false).await;
+            files_mode(&sandbox.store, &uid, agent, true);
+            let prompt = prompted(&sandbox.store, &uid);
+            move_by(&mut device, &sandbox, &uid, "m-home", false, false).await;
+            files_mode(&home.store, &uid, agent, false);
+            rewound_through(&home.store, &uid, prompt);
+            let call = {
+                let (daemon, uid) = (Arc::clone(&home.daemon), uid.clone());
+                tokio::spawn(async move {
+                    crate::starts::start_sessions(
+                        &daemon,
+                        &uid,
+                        vec![protocol::ipc::SessionToStart {
+                            title: "Devices pane".into(),
+                            brief: "Build the devices pane.".into(),
+                            ..Default::default()
+                        }],
+                        std::future::pending(),
+                    )
+                    .await
+                })
+            };
+            let waited = tokio::time::Instant::now() + Duration::from_secs(20);
+            let card = loop {
+                let card = home
+                    .store
+                    .events_after(&uid, 0, 1000)
+                    .unwrap()
+                    .into_iter()
+                    .map(|event| event.payload["card"].clone())
+                    .find(|card| card["tool_name"] == crate::starts::TOOL);
+                if let Some(card) = card {
+                    break card;
+                }
+                assert!(
+                    !call.is_finished() && tokio::time::Instant::now() < waited,
+                    "no ask was made: {:?}",
+                    call.await
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            asked.push((
+                agent,
+                card["tool_input"]["sessions"][0]["mode"]
+                    .as_str()
+                    .unwrap_or("none")
+                    .to_string(),
+            ));
+            crate::starts::close(&home.daemon, &uid, crate::starts::TURN_ENDED).await;
+            let _ = tokio::time::timeout(Duration::from_secs(10), call).await;
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        assert_eq!(
+            asked,
+            [
+                ("claude", "default".to_string()),
+                ("codex", "auto".to_string())
+            ],
+            "sessions a session starts at home start in its mode at home"
+        );
+    }
+
     /// **A session whose work cannot come home is taken back as it froze, and the sandbox's copy stays refused.**
     /// `lose_move` makes home's record name home again under a new epoch, and the listing says so; asked again, or of
     /// a session at home, it answers home. Must-fail: a record not changed leaves the session "in E2B now" for ever.
