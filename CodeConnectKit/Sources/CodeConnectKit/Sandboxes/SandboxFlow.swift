@@ -15,6 +15,18 @@ public protocol SandboxSignInLink: AnyObject {
     func close()
 }
 
+/// The agent's sign-in in a sandbox as the person approves it (C5), on any device: where it stands, the code they bring
+/// back, Try Again and Cancel. The flow of the device starting or moving the session is one; another device's link to
+/// the sandbox of a session being started is the other (`SandboxStartSignIn`).
+@MainActor
+public protocol SandboxSignInApproval {
+    var agent: StartAgent { get }
+    var signIn: SandboxSignInState? { get }
+    func submit(code: String)
+    func tryAgain()
+    func cancel()
+}
+
 /// The sign-in link over a daemon connection to the sandbox.
 @MainActor
 public final class SandboxDaemonLink: SandboxSignInLink {
@@ -47,7 +59,7 @@ public final class SandboxDaemonLink: SandboxSignInLink {
 /// Cancel before home sends gives it up and deletes the half-made sandbox. Coming home is one step the person waits
 /// for, then the sandbox is gone.
 @MainActor @Observable
-public final class SandboxFlow {
+public final class SandboxFlow: SandboxSignInApproval {
     /// What the flow does: a new session begun in a sandbox, an existing one moved out, one an agent started, one
     /// brought home, one ended there, an agent signed in again.
     public enum Kind: Equatable, Sendable { case start, moveOut, child, moveHome, end, signInAgain }

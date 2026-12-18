@@ -795,14 +795,14 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
     /// **A session starting in a sandbox reads as a start on a computer reads, in the sandbox, whenever home lists it**: a
     /// start on a computer is listed `starting` and reads Running on that computer, so this one reads Running in E2B from the
     /// claim on, titled by its first message, never Ended, never on its home computer and never as a session whose link
-    /// is lost. While home writes it no device links its sandbox, whose daemon the device that begins it starts; once it is
-    /// a copy each device does. Must-fail: 0.19.71's home lists it ended at home, untitled, until the flip and ended in E2B
-    /// after it, which reads Ended on its home computer, then Ended in E2B.
+    /// is lost. A device that does not begin it links its sandbox all along, only attaching while home writes it (the
+    /// daemon there is the beginning device's to start). Must-fail: 0.19.71's home lists it ended at home, untitled, until
+    /// the flip and ended in E2B after it, which reads Ended on its home computer, then Ended in E2B.
     func testASessionStartingInASandboxReadsRunningInIt() throws {
         let (machines, _) = machines()
         let home = machines.models[0]
         live(home, minor: Wire.sandboxStartMinor)
-        for (moment, links) in [("claimed", false), ("flipped", true)] {
+        for (moment, attachesOnly) in [("claimed", true), ("flipped", false)] {
             let summary = try sandboxStart(moment)
             let record = SandboxRecord(
                 provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: summary.sessionUID, home: "Studio", secret: "s")
@@ -811,7 +811,8 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
             XCTAssertEqual(row.status, .running, moment)
             XCTAssertEqual(row.summary.sandboxProvider, "E2B", moment)
             XCTAssertTrue(row.title.hasPrefix("Load-test the router at 200 concurrent requests"), "\(moment): \(row.title)")
-            XCTAssertEqual(machines.sandboxesToLink(record: { _ in record }), links ? [record] : [], moment)
+            XCTAssertEqual(machines.sandboxesToLink(record: { _ in record }), [record], moment)
+            XCTAssertEqual(machines.startsElsewhere(summary.sessionUID), attachesOnly, moment)
             XCTAssertNil(home.standingNote(for: summary.sessionUID, draft: ""), "\(moment): its link is not lost")
         }
     }

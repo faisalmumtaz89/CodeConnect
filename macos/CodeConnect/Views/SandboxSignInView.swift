@@ -1,11 +1,11 @@
 import CodeConnectKit
 import SwiftUI
 
-/// What approves the agent in a sandbox, wherever its flow shows (the start page, a move's rows): Claude's link and the
-/// code its page shows, or Codex's page and the code entered there. A refused or run-out sign-in says so in the agent's
-/// words and offers Try Again. Cancel is always here, and Esc is Cancel.
+/// What approves the agent in a sandbox, wherever its step shows (the start page, a move's rows, another device's start
+/// in its session): Claude's link and the code its page shows, or Codex's page and the code entered there. A refused or
+/// run-out sign-in says so in the agent's words and offers Try Again. Cancel is always here, and Esc is Cancel.
 struct SandboxSignInView: View {
-    let flow: SandboxFlow
+    let step: any SandboxSignInApproval
     var width: CGFloat = 440
     /// The code Claude's page showed, held only while it is typed or pasted.
     #if DEBUG
@@ -17,12 +17,12 @@ struct SandboxSignInView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.size(8)) {
-            if let state = flow.signIn {
+            if let state = step.signIn {
                 switch state.step {
                 case .failed, .expired:
                     Text(state.message ?? "").font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
                         .fixedSize(horizontal: false, vertical: true)
-                    buttons { ActionButton(title: SandboxStartWords.tryAgain, key: nil, prominent: true, id: "start.sandbox.tryAgain", action: flow.tryAgain) }
+                    buttons { ActionButton(title: SandboxStartWords.tryAgain, key: nil, prominent: true, id: "start.sandbox.tryAgain", action: step.tryAgain) }
                 default:
                     if state.needsCode { claude(state) } else if let user = state.userCode { codex(state, code: user) }
                 }
@@ -87,7 +87,7 @@ struct SandboxSignInView: View {
     private func buttons<Extra: View>(@ViewBuilder _ extra: () -> Extra) -> some View {
         HStack(spacing: Theme.size(8)) {
             Spacer()
-            ActionButton(title: SandboxStartWords.cancel, key: "Esc", prominent: false, id: "start.sandbox.cancel", action: flow.cancel)
+            ActionButton(title: SandboxStartWords.cancel, key: "Esc", prominent: false, id: "start.sandbox.cancel", action: step.cancel)
                 .keyboardShortcut(.cancelAction)
             extra()
         }
@@ -96,7 +96,7 @@ struct SandboxSignInView: View {
 
     private func submit() {
         guard !code.isEmpty else { return }
-        flow.submit(code: code)
+        step.submit(code: code)
         code = ""
     }
 }

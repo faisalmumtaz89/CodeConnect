@@ -116,10 +116,16 @@ final class SandboxLink {
     private var currentDeadline: Date?
     private var month = ""
 
-    init(client: any SandboxClient, record: SandboxRecord, budget: @escaping () -> SandboxBudget) {
+    /// Whether this device only attaches to the sandbox's daemon, never starting or updating it: while another device
+    /// starts the session there, its daemon is that device's to start, and the link waits for it to answer.
+    let attachOnly: () -> Bool
+
+    init(client: any SandboxClient, record: SandboxRecord, budget: @escaping () -> SandboxBudget,
+         attachOnly: @escaping () -> Bool = { false }) {
         self.client = client
         self.record = record
         self.budget = budget
+        self.attachOnly = attachOnly
         token = record.secret
     }
 
@@ -135,8 +141,10 @@ final class SandboxLink {
             resumed = true
         }
         let active = try await client.wake(record.id)
-        try await client.connect(active, record: record) { @Sendable [client] box in
-            _ = try await client.command("pgrep -x ccd", in: box)
+        if !attachOnly() {
+            try await client.connect(active, record: record) { @Sendable [client] box in
+                _ = try await client.command("pgrep -x ccd", in: box)
+            }
         }
         box = active
         return active.address.replacingSchemeWithWSS

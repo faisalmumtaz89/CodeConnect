@@ -398,14 +398,16 @@ public final class DaemonConnection {
     /// request id: the latest `started_children` frame of each. Held in memory only, and dropped with the connection.
     public private(set) var startedChildren: [String: [StartedChild]] = [:]
 
-    /// A fresh start, or Try Again on a paused session, may wake it. A redial cannot.
+    /// A fresh start, or Try Again on a paused session, may wake it. A redial cannot. `attachOnly` says when this device
+    /// only attaches to the sandbox's daemon (`SandboxLink.attachOnly`).
     public func startSandbox(_ record: SandboxRecord, client: any SandboxClient,
-                             wake: Bool, budget: (() -> SandboxBudget)? = nil) {
+                             wake: Bool, budget: (() -> SandboxBudget)? = nil, attachOnly: @escaping () -> Bool = { false }) {
         stop()
         endpoint = nil
         dialIsForPairing = false
         usingTLS = true
-        let link = SandboxLink(client: client, record: record, budget: budget ?? { .current(for: record.provider) })
+        let link = SandboxLink(
+            client: client, record: record, budget: budget ?? { .current(for: record.provider) }, attachOnly: attachOnly)
         sandbox = link
         superviseSandbox(link, wake: wake)
     }

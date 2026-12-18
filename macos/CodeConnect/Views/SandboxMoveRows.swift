@@ -46,7 +46,7 @@ struct SandboxMoveRows: View {
             ForEach(flow.lines.filter { $0.mark != .waiting }) { step in
                 row(step)
                 if step.id == .signingIn, step.mark == .needsYou {
-                    SandboxSignInView(flow: flow, width: 432).padding(.leading, Theme.size(26)).padding(.top, Theme.size(5))
+                    SandboxSignInView(step: flow, width: 432).padding(.leading, Theme.size(26)).padding(.top, Theme.size(5))
                 }
             }
             if flow.canCancel, !flow.needsYou || flow.signIn?.needsCode != true {

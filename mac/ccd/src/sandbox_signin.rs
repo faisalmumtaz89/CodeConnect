@@ -814,6 +814,31 @@ mod tests {
         assert!(done.link.is_none() && done.message.is_none());
     }
 
+    /// **Two devices answering the one sign-in at once give its prompt one code** (PB-9: every device sees the pending
+    /// sign-in and any can answer it). Both codes arrive while Claude waits for one: the first goes to its prompt and the
+    /// sign-in finishes on it; the other reaches no prompt.
+    #[tokio::test]
+    async fn two_devices_answering_at_once_give_the_prompt_one_code() {
+        let rig = rig("claude");
+        start(&rig.daemon, AgentKind::Claude, false);
+        until(&rig.daemon, SignInStep::Waiting).await;
+        rig.daemon
+            .sign_in
+            .submit(Redacted::from("good#from-the-mac"));
+        rig.daemon
+            .sign_in
+            .submit(Redacted::from("good#from-the-iphone"));
+        let done = until(&rig.daemon, SignInStep::SignedIn).await;
+        assert_eq!(done.email.as_deref(), Some("approved@example.test"));
+        assert!(
+            !rig.dir.join("more").exists()
+                || std::fs::read_to_string(rig.dir.join("more"))
+                    .unwrap()
+                    .is_empty(),
+            "the second code reaches no prompt"
+        );
+    }
+
     /// **Sign In Again restarts the agent only when the account approved is another (G6, SI4).** A Claude run is
     /// live in the sandbox, signed in as `old@`; a sign-in that ends as `approved@` stops it, one that ends as the
     /// account it was signed in as does not. Must-fail: a restart on every sign-in stops the run of the same account;

@@ -97,24 +97,35 @@ extension Machines {
     // MARK: Sessions already in a sandbox
 
     /// The records of the sandboxes this device is to hold a link to: those of the sessions a computer lists as a copy a
-    /// sandbox writes, that this device has a record for and holds no link to, and whose move is not under way (its flow
-    /// links it). A session still beginning in a sandbox is written by its computer, and its sandbox's daemon is started
-    /// by the device that begins it.
+    /// sandbox writes, or as starting in one on another device (`startsElsewhere`), that this device has a record for and
+    /// holds no link to, and whose move is not under way (its flow links it).
     func sandboxesToLink(record: (String) -> SandboxRecord? = { (try? SandboxRecords.load($0)) ?? nil }) -> [SandboxRecord] {
         models.flatMap(\.fleet).compactMap { row in
-            guard row.summary.sandboxProvider != nil, row.summary.isCopy, !sandboxes.contains(where: { $0.sandboxSession == row.id }),
-                !linking.contains(row.id), flows[row.id]?.outcome != .running
+            guard row.summary.sandboxProvider != nil, row.summary.isCopy || startsElsewhere(row.id),
+                !sandboxes.contains(where: { $0.sandboxSession == row.id }), !linking.contains(row.id),
+                flows[row.id]?.outcome != .running
             else { return nil }
             return record(row.id)
         }
     }
 
+    /// The session `key` is starting in a sandbox and another device starts it: its computer still writes it, starting,
+    /// on its way out, and no start of this device's is its. That device starts the sandbox's daemon; this one only
+    /// attaches to it.
+    func startsElsewhere(_ key: String) -> Bool {
+        guard let summary = models.lazy.compactMap({ $0.summary(for: key) }).first,
+            !summary.isCopy, summary.lifecycle == .starting, summary.place?.moving == .out, summary.sandboxProvider != nil
+        else { return false }
+        return !starts.contains { $0.session == key }
+    }
+
     /// The sessions whose sandbox this device holds a link to and that its daemon no longer writes nor sends home: they
-    /// came home.
+    /// came home. And those no computer lists any more: a start given up.
     func sandboxesToDrop() -> [String] {
         sandboxes.compactMap { model in
-            guard let uid = model.sandboxSession, model.lists(uid), !model.writes(uid), !model.sends(uid) else { return nil }
-            return uid
+            guard let uid = model.sandboxSession else { return nil }
+            let cameHome = model.lists(uid) && !model.writes(uid) && !model.sends(uid)
+            return cameHome || !models.contains(where: { $0.lists(uid) }) ? uid : nil
         }
     }
 
@@ -129,7 +140,7 @@ extension Machines {
             Task {
                 defer { linking.remove(uid) }
                 guard let client = try? await Self.providerClient(record.provider), let model = holdSandbox(session: uid) else { return }
-                model.connection.startSandbox(record, client: client, wake: false)
+                model.connection.startSandbox(record, client: client, wake: false) { [weak self] in self?.startsElsewhere(uid) == true }
             }
         }
     }

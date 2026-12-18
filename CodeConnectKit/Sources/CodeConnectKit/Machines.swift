@@ -125,7 +125,7 @@ public final class Machines {
             self.begin(children, of: requestID, from: model)
         }
         model.sandboxWait = { [weak self] in self?.sandboxWait(for: $0) }
-        model.sandboxPrompt = { [weak self] in self?.standing(session: $0)?.prompt }
+        model.sandboxPrompt = { [weak self] in self?.sandboxPrompt(session: $0) }
         return model
     }
 
@@ -359,7 +359,7 @@ public final class Machines {
             home: { [weak home] in (home?.machineName ?? "your computer", home?.linkHealth.level == .offline) })
         model.onChildFinished = { [weak self] in self?.childFinished($0) }
         model.sandboxWait = { [weak self] in self?.sandboxWait(for: $0) }
-        model.sandboxPrompt = { [weak self] in self?.standing(session: $0)?.prompt }
+        model.sandboxPrompt = { [weak self] in self?.sandboxPrompt(session: $0) }
         model.start()
         sandboxes.append(model)
         return model
