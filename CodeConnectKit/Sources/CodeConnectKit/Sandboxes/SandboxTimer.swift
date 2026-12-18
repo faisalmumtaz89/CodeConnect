@@ -143,7 +143,11 @@ final class SandboxLink {
             throw SandboxError.gone(record.provider)
         }
         if record.provider.paused(listed.state) {
-            guard wake else { return nil }
+            // When it was paused, as the session's record says now: another device may have paused it since.
+            guard wake else {
+                if let kept = (try? SandboxRecords.load(record.sessionID)) ?? nil, kept.id == record.id { quietAt = kept.quietAt }
+                return nil
+            }
             resumed = true
         }
         let active = try await client.wake(record.id)

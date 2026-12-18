@@ -67,6 +67,8 @@ public struct SandboxGithub {
         }
         if !wake, record.provider.paused(listed.state) { return nil }
         let box = try await client.wake(record.id)
+        // Woken: the time it was last paused for being quiet is over.
+        try? SandboxRecords.keep(quietAt: nil, of: record)
         return SandboxReach(address: box.address, headers: box.headers, secret: record.secret)
     }
 }
