@@ -44,14 +44,13 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     /// without one, or once this copy is it.
     private(set) var newer: String?
 
-    /// Settings' line under the version: "Up to date. Checked just now; …" once Sparkle has checked; "Checked just now and
-    /// found 0.19.72; …" while what that check found newer downloads, or after its download failed; before any check,
-    /// only that it checks.
+    /// Settings' line under the version: "Up to date. Checked 2m ago; …" once Sparkle has checked, when as the app's
+    /// sentences say it ("just now" within a minute); "Checked 2m ago and found 0.19.72; …" while what that check found
+    /// newer downloads, or after its download failed; before any check, only that it checks.
     static func checkedLine(_ updates: Updates?, at now: Date) -> String {
         let daily = "CodeConnect also checks once a day on its own."
         guard let updates, let checked = updates.lastChecked else { return "CodeConnect checks once a day on its own." }
-        let ago = now.timeIntervalSince(checked) < 60
-            ? "just now" : RelativeDateTimeFormatter().localizedString(for: checked, relativeTo: now)
+        let ago = now.timeIntervalSince(checked) < 60 ? "just now" : Format.ago(since: checked, now: now)
         guard let newer = updates.newer, newer != current else { return "Up to date. Checked \(ago); \(daily)" }
         return "Checked \(ago) and found \(newer); \(daily)"
     }

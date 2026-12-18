@@ -6,7 +6,7 @@ import Sparkle
 /// Settings says when Sparkle last checked (`Updates.lastChecked`). A daily check that finds an update and downloads it to
 /// install on quit is one, though Sparkle never finishes that check's cycle; a check that failed is not one. Settings
 /// says Up to date only when the last check found nothing newer: while what it found downloads, or once that download
-/// failed, it names the version found.
+/// failed, it names the version found. It says when as the app's sentences do ("2m ago").
 @main
 struct UpdateChecked {
     @MainActor static func main() {
@@ -43,17 +43,17 @@ struct UpdateChecked {
         // A check finds 0.19.71; it downloads, its download fails and says nothing, and the next check finds nothing newer.
         let now = found.addingTimeInterval(120)
         sparkle.updater?(updater, didFindValidUpdate: item)
-        if Updates.checkedLine(updates, at: now) != "Checked 2 minutes ago and found 0.19.71; CodeConnect also checks once a day on its own." {
+        if Updates.checkedLine(updates, at: now) != "Checked 2m ago and found 0.19.71; CodeConnect also checks once a day on its own." {
             return "while 0.19.71 downloads Settings says \(Updates.checkedLine(updates, at: now))"
         }
         let unfetched = NSError(domain: SUSparkleErrorDomain, code: Int(SUError.downloadError.rawValue))
         sparkle.updater?(updater, didFinishUpdateCycleFor: .updatesInBackground, error: unfetched)
-        if updates.card != nil || !Updates.checkedLine(updates, at: now).hasPrefix("Checked 2 minutes ago and found 0.19.71;") {
+        if updates.card != nil || !Updates.checkedLine(updates, at: now).hasPrefix("Checked 2m ago and found 0.19.71;") {
             return "once 0.19.71's download failed Settings says \(Updates.checkedLine(updates, at: now))"
         }
         let none = NSError(domain: SUSparkleErrorDomain, code: Int(SUError.noUpdateError.rawValue))
         sparkle.updater?(updater, didFinishUpdateCycleFor: .updatesInBackground, error: none)
-        if !Updates.checkedLine(updates, at: now).hasPrefix("Up to date. Checked") {
+        if !Updates.checkedLine(updates, at: now).hasPrefix("Up to date. Checked 2m ago;") {
             return "after a check that found nothing newer Settings says \(Updates.checkedLine(updates, at: now))"
         }
 
