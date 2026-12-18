@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import Vision
 import XCTest
@@ -9,13 +10,54 @@ import XCTest
 /// it: an hour after the card began waiting ccd's quiet rule let the sandbox pause, and its link closed with nothing
 /// known of its daemon. The session's screen and the card's decision screen say the sandbox is paused, never that this
 /// iPhone is not paired, and the call the card holds has no line of its own: the card stands for it, and nothing says
-/// that it runs or that it ran. The decision screen names the sandbox, whose own daemon hashed the card, as what sent
-/// it, and draws the sandbox's place with its mark, as the session's bar does.
+/// that it runs or that it ran. The card's row says where the sandbox stands, with its mark, and offers View, as a
+/// question's row does, never Review. The decision screen names the sandbox, whose own daemon hashed the card, as what
+/// sent it, and draws the sandbox's place with its mark, as the session's bar does.
 @MainActor
 final class PausedSandboxCardTests: XCTestCase {
     private let uid = "01K8N0AAAAAAAAAAAAAAAAAAAA"
 
     func testACardOnAPausedSandboxSaysTheSandboxIsPaused() async throws {
+        let (machines, sandbox, card) = try await paused(asking: "Bash", #"{"command":"wrk -t8 -c200 -d30s localhost:8080"}"#)
+
+        let session = try await drawn(
+            "paused-sandbox-card-session", NavigationStack { SessionDetailView(route: SessionRoute(key: uid)) },
+            model: sandbox, machines: machines)
+        let decision = try await drawn(
+            "paused-sandbox-card-decision", ScrollView { DecisionCardView(approval: card) }, model: sandbox, machines: machines)
+        XCTAssertTrue(
+            decision.words.contains("e2bpaused"), "the decision screen says the sandbox is paused: \(decision.words)")
+        XCTAssertEqual(
+            decision.marks(before: "E2B", with: "Paused"), [true], "its place's mark before it, as the session's bar draws it")
+        XCTAssertTrue(decision.words.contains("matcheswhate2bsent"), "the sandbox sent the card: \(decision.words)")
+        XCTAssertFalse(session.words.contains("notpaired"), "the session's screen: \(session.words)")
+        XCTAssertFalse(session.words.contains("running"), "the call the card holds runs nothing: \(session.words)")
+        XCTAssertFalse(session.words.contains("ranwrk"), "nor did it run: \(session.words)")
+        XCTAssertTrue(session.words.contains("claudeaskstousebashwrk"), "its card stands for it: \(session.words)")
+        XCTAssertEqual(
+            session.marks(before: "E2B", with: "Paused"), [true, true], "the bar's place, and the card's, with its mark")
+        XCTAssertFalse(session.words.contains("review"), "the card's row offers View, not Review: \(session.words)")
+        XCTAssertFalse(decision.words.contains("notpaired"), "the decision screen: \(decision.words)")
+    }
+
+    /// A question waiting on a paused sandbox: its row says where the sandbox stands with its mark, as a card's row does.
+    func testAQuestionOnAPausedSandboxSaysWhereTheSandboxStandsWithItsMark() async throws {
+        let question = #"{"questions":[{"header":"Port","multiSelect":false,"options":["#
+            + #"{"description":"The router","label":"8080"},{"description":"The proxy","label":"9090"}],"#
+            + #""question":"Which port should the load test hit?"}]}"#
+        let (machines, sandbox, _) = try await paused(asking: "AskUserQuestion", question)
+
+        let session = try await drawn(
+            "paused-sandbox-question-session", NavigationStack { SessionDetailView(route: SessionRoute(key: uid)) },
+            model: sandbox, machines: machines)
+        XCTAssertTrue(session.words.contains("whichportshouldtheloadtesthit"), "its row: \(session.words)")
+        XCTAssertEqual(
+            session.marks(before: "E2B", with: "Paused"), [true, true], "the bar's place, and the question's, with its mark")
+    }
+
+    /// The sandbox's model and its session's card, an hour after the card, asking to use `tool` on `input`, began waiting
+    /// and four minutes after ccd's quiet rule let the sandbox pause, its link closed with nothing known of its daemon.
+    private func paused(asking tool: String, _ input: String) async throws -> (Machines, AppModel, ApprovalItem) {
         let pairing = PairingStore(ephemeral: true)
         pairing.save(DaemonEndpoint(host: "lumen.tail1234.ts.net", port: 8787, credential: .token("t"), useTLS: false))
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("paused-card-\(UUID().uuidString)")
@@ -34,29 +76,15 @@ final class PausedSandboxCardTests: XCTestCase {
         let sandbox = try XCTUnwrap(machines.holdSandbox(session: uid))
         sandbox.connection.injectForTesting(.sessions([try listing(#"{"at":"E2B","here":true}"#)]))
         let pausedAt = Date.now.addingTimeInterval(-4 * 60)
-        for message in try asking(at: pausedAt.addingTimeInterval(-65 * 60)) { sandbox.connection.injectForTesting(message) }
+        for message in try asking(tool, input, at: pausedAt.addingTimeInterval(-65 * 60)) {
+            sandbox.connection.injectForTesting(message)
+        }
         sandbox.connection.simulateSandboxForTesting(paused: true, quietAt: pausedAt)
         for _ in 0..<50 where sandbox.shown(for: uid)?.pendingApprovals.isEmpty != false {
             for state in sandbox.statesForTesting.values { await state.settleForTesting() }
             try await Task.sleep(for: .milliseconds(100))
         }
-        let card = try XCTUnwrap(sandbox.shown(for: uid)?.pendingApprovals.first)
-
-        let session = try await drawn(
-            "paused-sandbox-card-session", NavigationStack { SessionDetailView(route: SessionRoute(key: uid)) },
-            model: sandbox, machines: machines)
-        let decision = try await drawn(
-            "paused-sandbox-card-decision", ScrollView { DecisionCardView(approval: card) }, model: sandbox, machines: machines)
-        XCTAssertTrue(
-            decision.words.contains("e2bpaused"), "the decision screen says the sandbox is paused: \(decision.words)")
-        XCTAssertTrue(
-            decision.marked(before: "E2B", with: "Paused"), "its place's mark before it, as the session's bar draws it")
-        XCTAssertTrue(decision.words.contains("matcheswhate2bsent"), "the sandbox sent the card: \(decision.words)")
-        XCTAssertFalse(session.words.contains("notpaired"), "the session's screen: \(session.words)")
-        XCTAssertFalse(session.words.contains("running"), "the call the card holds runs nothing: \(session.words)")
-        XCTAssertFalse(session.words.contains("ranwrk"), "nor did it run: \(session.words)")
-        XCTAssertTrue(session.words.contains("claudeaskstousebashwrk"), "its card stands for it: \(session.words)")
-        XCTAssertFalse(decision.words.contains("notpaired"), "the decision screen: \(decision.words)")
+        return (machines, sandbox, try XCTUnwrap(sandbox.shown(for: uid)?.pendingApprovals.first))
     }
 
     /// The session as a daemon lists it at `place`, titled, on Sonnet 5.5, in Claude's default mode, which asks before a
@@ -71,18 +99,18 @@ final class PausedSandboxCardTests: XCTestCase {
             """.utf8))
     }
 
-    /// The turn that asks, at `time`, to run a load test: its start and the message two minutes before, the call and its
-    /// card.
-    private func asking(at time: Date) throws -> [ServerMessage] {
-        let input = #"{"command":"wrk -t8 -c200 -d30s localhost:8080"}"#
-        let shown = "Bash\\n" + input.replacingOccurrences(of: "\"", with: "\\\"")
+    /// The turn that asks, at `time`, to use `tool` on `input` (canonical JSON) for a load test: its start and the
+    /// message two minutes before, the call and its card, which ccd hashed.
+    private func asking(_ tool: String, _ input: String, at time: Date) throws -> [ServerMessage] {
+        let hash = SHA256.hash(data: Data("\(tool)\n\(input)".utf8)).map { String(format: "%02x", $0) }.joined()
+        let shown = "\(tool)\\n" + input.replacingOccurrences(of: "\"", with: "\\\"")
         return try [
             (1, "session_start", "sdk", #"{"model":"claude-sonnet-5-5","permissionMode":"default"}"#, -120.0),
             (2, "user_message", "daemon", #"{"text":"Load-test the router at 200 concurrent requests"}"#, -120),
-            (3, "tool_call", "hook", #"{"tool_use_id":"toolu_1","tool_name":"Bash","tool_input":\#(input)}"#, 0),
+            (3, "tool_call", "hook", #"{"tool_use_id":"toolu_1","tool_name":"\#(tool)","tool_input":\#(input)}"#, 0),
             (4, "approval_request", "hook",
-             #"{"card":{"request_id":"toolu_1","tool_name":"Bash","tool_input":\#(input),"display_text":"\#(shown)","#
-                + #""payload_hash":"205297043eb54b44028bba436dec15040f3e6948de3b938df166a0513115b857"}}"#, 0),
+             #"{"card":{"request_id":"toolu_1","tool_name":"\#(tool)","tool_input":\#(input),"display_text":"\#(shown)","#
+                + #""payload_hash":"\#(hash)"}}"#, 0),
         ].map { seq, kind, source, payload, offset in
             .event(try JSONDecoder().decode(Event.self, from: Data("""
                 {"seq":\(seq),"session_uid":"\(uid)","session_id":"\(uid)","ts":"\(time.addingTimeInterval(offset).formatted(.iso8601))",
@@ -97,12 +125,11 @@ final class PausedSandboxCardTests: XCTestCase {
         let pixels: CGImage
         let lines: [VNRecognizedTextObservation]
 
-        /// Whether anything is drawn in the 20 points before `words`, on their rows, in the line also reading `with`.
-        func marked(before words: String, with: String) -> Bool {
-            let read = lines.lazy.compactMap { $0.topCandidates(1).first }
-            guard let line = read.first(where: { $0.string.contains(words) && $0.string.contains(with) }),
-                let range = line.string.range(of: words), let found = try? line.boundingBox(for: range)
-            else { return false }
+        /// For each line reading `words` and `with`, whether anything is drawn in the 20 points before `words`, on their
+        /// rows.
+        func marks(before words: String, with: String) -> [Bool] {
+            let read = lines.compactMap { $0.topCandidates(1).first }
+                .filter { $0.string.contains(words) && $0.string.contains(with) }
             let (width, height) = (pixels.width, pixels.height)
             var rgba = [UInt8](repeating: 0, count: width * height * 4)
             let drawn = rgba.withUnsafeMutableBytes { buffer -> Bool in
@@ -113,17 +140,22 @@ final class PausedSandboxCardTests: XCTestCase {
                 context.draw(pixels, in: CGRect(x: 0, y: 0, width: width, height: height))
                 return true
             }
-            guard drawn else { return false }
+            guard drawn else { return [] }
             let point = Double(width) / 402
-            let box = found.boundingBox
-            let left = Int(box.minX * Double(width))
-            for y in Int((1 - box.maxY) * Double(height))..<Int((1 - box.minY) * Double(height)) {
-                for x in max(0, left - Int(20 * point))..<max(0, left - Int(2 * point)) {
-                    let at = (y * width + x) * 4
-                    if max(rgba[at], rgba[at + 1], rgba[at + 2]) > 100 { return true }
+            return read.map { line in
+                guard let range = line.string.range(of: words), let found = try? line.boundingBox(for: range) else {
+                    return false
                 }
+                let box = found.boundingBox
+                let left = Int(box.minX * Double(width))
+                for y in Int((1 - box.maxY) * Double(height))..<Int((1 - box.minY) * Double(height)) {
+                    for x in max(0, left - Int(20 * point))..<max(0, left - Int(2 * point)) {
+                        let at = (y * width + x) * 4
+                        if max(rgba[at], rgba[at + 1], rgba[at + 2]) > 100 { return true }
+                    }
+                }
+                return false
             }
-            return false
         }
     }
 

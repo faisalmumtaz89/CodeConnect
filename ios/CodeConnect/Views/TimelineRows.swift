@@ -62,17 +62,18 @@ struct TimelineRow: View {
         case .tool(let tool):
             CallLine(tool: tool, id: item.id)
         case .approval(let approval):
+            let pausedPlace = model.sandboxPaused ? model.actionsBlockedReason : nil
             if let questions = DecisionCard.questionCard(card: approval.card, agent: agent) {
                 QuestionRow(
                     approval: approval, questions: questions,
                     risk: approval.assessment(profile: profile).effective,
                     answersQuestions: profile.knownAnswersQuestions, linkReason: linkReason,
-                    agent: agent, resolvesCodexCards: profile.resolvesCodexCards
+                    agent: agent, resolvesCodexCards: profile.resolvesCodexCards, pausedPlace: pausedPlace
                 ) { onOpenApproval(approval) }
             } else {
                 ApprovalRow(
                     approval: approval, risk: approval.shownRisk(profile: profile) ?? .low, agent: agent,
-                    answering: answering(approval)
+                    answering: answering(approval), pausedPlace: pausedPlace
                 ) { onOpenApproval(approval) }
             }
         case .notice(let notice):
@@ -526,6 +527,8 @@ struct ApprovalRow: View {
     let risk: RiskClass
     var agent: AgentKind? = nil
     var answering: Answering? = nil
+    /// Where its paused or waking sandbox stands ("E2B · Paused"): nothing there answers the card. Nil elsewhere.
+    var pausedPlace: String? = nil
     let onOpen: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -908,7 +911,8 @@ extension ApprovalRow {
 
     /// The board's plain card for a waiting approval: what the agent asks to use, the call whole, and Allow for This
     /// Session over Deny and Allow, or Review where they do not answer it. Allow and the grant wait for the call to
-    /// have been on screen (`ApprovalDockRule`).
+    /// have been on screen (`ApprovalDockRule`). On a paused or waking sandbox, which answers nothing, it ends as a
+    /// question's row does there: where the sandbox stands, and View.
     private var waitingCard: some View {
         let ink = Ink(isDark: colorScheme == .dark)
         let call = approval.card.primaryText(verification: approval.card.verification, agent: agent)
@@ -927,38 +931,46 @@ extension ApprovalRow {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
-            VStack(alignment: .leading, spacing: 8) {
-                if let answering, ApprovalDockRule.offersAllowForSession(
-                    grantOffered: answering.allowForSession, card: approval.card, agent: agent, call: call,
-                    wholeCallShown: true)
-                {
-                    SessionGrantCaption(card: approval.card, color: ink.t3)
-                    AnswerButton(CardWords.allowForSession, ink: ink, inverted: false, blocked: answering.blockedReason != nil) {
-                        answering.send(.optionId("acceptForSession"))
-                    }
+            if let pausedPlace {
+                CCAdaptiveStack(horizontalSpacing: CC.space.sm, verticalSpacing: CC.space.xs) {
+                    QuestionRow.standing(pausedPlace, marked: true)
+                    CCAdaptiveSpacer(minLength: CC.space.xs)
+                    CCButton("View", variant: .ghost, size: .sm, action: onOpen)
                 }
-                CCAdaptiveStack(horizontalSpacing: 8, verticalSpacing: 8) {
-                    if let answering {
-                        AnswerButton(CardWords.deny, ink: ink, inverted: false, blocked: answering.blockedReason != nil) {
-                            answering.send(.deny)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let answering, ApprovalDockRule.offersAllowForSession(
+                        grantOffered: answering.allowForSession, card: approval.card, agent: agent, call: call,
+                        wholeCallShown: true)
+                    {
+                        SessionGrantCaption(card: approval.card, color: ink.t3)
+                        AnswerButton(CardWords.allowForSession, ink: ink, inverted: false, blocked: answering.blockedReason != nil) {
+                            answering.send(.optionId("acceptForSession"))
                         }
-                        if ApprovalDockRule.offersAllow(
-                            card: approval.card, agent: agent, call: call, wholeCallShown: true)
-                        {
-                            AnswerButton(CardWords.allow, ink: ink, inverted: true, blocked: answering.blockedReason != nil) {
-                                answering.send(.allow)
+                    }
+                    CCAdaptiveStack(horizontalSpacing: 8, verticalSpacing: 8) {
+                        if let answering {
+                            AnswerButton(CardWords.deny, ink: ink, inverted: false, blocked: answering.blockedReason != nil) {
+                                answering.send(.deny)
+                            }
+                            if ApprovalDockRule.offersAllow(
+                                card: approval.card, agent: agent, call: call, wholeCallShown: true)
+                            {
+                                AnswerButton(CardWords.allow, ink: ink, inverted: true, blocked: answering.blockedReason != nil) {
+                                    answering.send(.allow)
+                                }
+                            } else {
+                                AnswerButton("Review", ink: ink, inverted: true, blocked: false, action: onOpen)
                             }
                         } else {
                             AnswerButton("Review", ink: ink, inverted: true, blocked: false, action: onOpen)
                         }
-                    } else {
-                        AnswerButton("Review", ink: ink, inverted: true, blocked: false, action: onOpen)
                     }
                 }
-            }
-            if let note = answering?.failure ?? answering?.blockedReason {
-                Text(note).font(CC.type.footnote.font(ofSize: callSize)).foregroundStyle(ink.t3)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let note = answering?.failure ?? answering?.blockedReason {
+                    Text(note).font(CC.type.footnote.font(ofSize: callSize)).foregroundStyle(ink.t3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .padding(.horizontal, 14)
@@ -1048,6 +1060,9 @@ struct QuestionRow: View {
     /// question's recorded answer is read under a different rule than a Claude one.
     let agent: AgentKind?
     let resolvesCodexCards: Bool
+    /// Where its paused or waking sandbox stands ("E2B · Paused"), which its line says with the place's mark. Nil
+    /// elsewhere.
+    var pausedPlace: String? = nil
     let onOpen: () -> Void
 
     /// See `ApprovalRow.lastTick`: the same clock, for the same two ages.
@@ -1131,11 +1146,7 @@ struct QuestionRow: View {
     private var footer: some View {
         CCAdaptiveStack(horizontalSpacing: CC.space.sm, verticalSpacing: CC.space.xs) {
             if let summary = status.summary(of: questions) {
-                Text(summary)
-                    .ccType(CC.type.reading)
-                    .foregroundStyle(CC.text.secondary)
-                    .ccFade(lines: 2)
-                    .fixedSize(horizontal: false, vertical: true)
+                Self.standing(summary, marked: summary == pausedPlace)
                 CCAdaptiveSpacer(minLength: CC.space.xs)
                 if let outcome = approval.outcome {
                     HStack(alignment: .firstTextBaseline, spacing: CC.space.xxs) {
@@ -1153,6 +1164,19 @@ struct QuestionRow: View {
                 CCButton("Answer", variant: .primary, size: .sm, action: onOpen)
             }
         }
+    }
+
+    /// The row's line on where the card stands; `marked`: the line is its paused or waking sandbox's place, whose mark
+    /// stands before it, as the session's bar draws it.
+    static func standing(_ words: String, marked: Bool) -> some View {
+        HStack(spacing: 4) {
+            if marked { ComputerKindMark(os: "sandbox") }
+            Text(words)
+                .ccType(CC.type.reading)
+                .ccFade(lines: 2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(CC.text.secondary)
     }
 
     private var accessibilityLabel: String {
