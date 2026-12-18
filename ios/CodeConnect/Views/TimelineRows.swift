@@ -200,8 +200,9 @@ struct UserMessageRow: View {
                         .foregroundStyle(CC.color.warning)
                 }
                 Spacer(minLength: CC.space.xs)
+                // A clock time is words, set as the paused line sets its time: the text font, not code type.
                 Text(date, format: .dateTime.hour().minute())
-                    .ccType(CC.type.monoSmall)
+                    .ccType(CC.type.footnote)
                     .foregroundStyle(CC.text.tertiary)
             }
             // **`YOU` is a text run, so it starts where text starts**: on the
@@ -1229,7 +1230,7 @@ struct NoticeRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 Text(date, format: .dateTime.hour().minute())
-                    .ccType(CC.type.monoSmall)
+                    .ccType(CC.type.footnote)
                     .foregroundStyle(CC.text.tertiary)
             }
         }
