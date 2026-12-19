@@ -3,6 +3,10 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.73, with the iPhone app 1.1.59
+
+- A reply or comment to Codex wakes a paused sandbox and goes through once it reconnects. If the sandbox lost an attached file when it paused, your reply stays in the box until you retry the upload or remove the file.
+
 ## CodeConnect 0.19.72, with the iPhone app 1.1.58
 
 - On the Mac and the iPhone, a session back home from a sandbox goes on in the mode you last chose for it at home, or Ask before edits (Codex: Default) when there is none, never in the sandbox's Full Access, also after a rewind and in the sessions it starts; right after a move its mode reads the mode it runs in, Full Access in the sandbox and home's mode at home.
