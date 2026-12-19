@@ -241,7 +241,7 @@ struct StartStepsSheet: View {
         case .newWorktree: newWorktreeStep
         case .destination:
             StartDestinationList(
-                home: context.machineName, offer: offer, chosen: sandbox,
+                home: context.machineName, homeOS: context.machineOS, offer: offer, chosen: sandbox,
                 choose: { sandbox = $0; revisit(.start) }, openSettings: { showsIntegrations = true })
         case .start: startStep
         case .trust: trustStep

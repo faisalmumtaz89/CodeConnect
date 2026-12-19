@@ -1102,10 +1102,12 @@ struct ComputerButton: View {
                 add()
             }
             Button(action: adding) {
-                MenuRow {
+                // In the check slot's row, its mark in the places' 11 pt column and its words on their names, as the list's
+                // own Add Computer stands.
+                MenuRow(chosen: false) {
                     // As the list's own Add Computer draws it.
                     Image(systemName: "plus").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text2)
-                        .frame(width: Theme.size(12)).accessibilityHidden(true)
+                        .frame(width: Theme.size(11)).accessibilityHidden(true)
                     Text(AddKind.computer.title).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
                 }
             }
@@ -1163,9 +1165,9 @@ struct ComputerButton: View {
             openSandboxSettings()
         }
         return Button(action: opening) {
-            MenuRow {
-                // Settings' own mark, as the list's foot and Settings › General draw it.
-                Image("nut").resizable().scaledToFit().frame(width: Theme.size(12), height: Theme.size(12))
+            MenuRow(chosen: false) {
+                // The mark of the Settings page it opens, Integrations, as Settings' own list draws it.
+                SettingsSection.integrations.icon.resizable().scaledToFit().frame(width: Theme.size(11), height: Theme.size(11))
                     .foregroundStyle(Theme.text2).accessibilityHidden(true)
                 Text(title).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
             }

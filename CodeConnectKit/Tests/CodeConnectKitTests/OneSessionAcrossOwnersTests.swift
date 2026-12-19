@@ -718,7 +718,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
             "Move")
         XCTAssertEqual(
             again.sandboxBlock(for: row, providers: SandboxProviders(store: SandboxProvidersTests.Memory().store))?.ran,
-            "Ran 0m · 0 vCPU-hours so far", "its menu says it ran, not that it runs")
+            "Ran 0m · 0 vCPU-hours", "its menu says what it ran, not that it runs")
         XCTAssertFalse(row.summary.isRemovable, "no Remove")
 
         live(homeAgain, minor: Wire.sandboxStartMinor)

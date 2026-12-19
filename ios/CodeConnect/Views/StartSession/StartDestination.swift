@@ -4,22 +4,31 @@ import SwiftUI
 // MARK: - Where it runs
 
 /// The step that chooses where a session runs: its home computer, or one of the sandboxes the person added. A sandbox
-/// is a destination, never a computer: the computer chosen on the first step stays the session's home (SR9).
+/// is a destination, never a computer: the computer chosen on the first step stays the session's home (SR9). As the Mac's
+/// place menu marks them, every row leads with its mark (Sandbox Settings with its Integrations page's), the computer is
+/// checked as the home, and a sandbox chosen as the place.
 struct StartDestinationList: View {
     let home: String
+    /// The home computer's system, which its mark draws; one that hasn't said draws as a Mac, as on the Mac.
+    let homeOS: String?
     let offer: StartSandboxes
     /// The provider chosen; nil is the home computer.
     let chosen: SandboxProvider?
     let choose: (SandboxProvider?) -> Void
     let openSettings: () -> Void
+    /// The side of a row's mark, at the text size in use, as `ComputerKindMark` scales its own.
+    @ScaledMetric(relativeTo: .footnote) private var markSide: CGFloat = 16
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 Button { choose(nil) } label: {
-                    row(title: home, detail: nil, tag: nil, mark: false, selected: chosen == nil, disabled: false)
+                    row(title: home, detail: nil, tag: nil, selected: true, disabled: false) {
+                        ComputerKindMark(os: homeOS ?? "macos", size: 16)
+                    }
                 }
                 .buttonStyle(StartRowStyle())
+                .accessibilityAddTraits(.isSelected)
                 .accessibilityIdentifier("start-destination-home")
                 CCHairline().padding(.leading, CC.space.md)
                 CCSectionHeader(StartSandboxWords.group)
@@ -29,11 +38,13 @@ struct StartDestinationList: View {
                     Button { choose(sandbox.provider) } label: {
                         row(
                             title: sandbox.name, detail: sandbox.unavailable ?? sandbox.size,
-                            tag: sandbox.isDefault ? SandboxWords.defaultTag : nil, mark: true,
-                            selected: chosen == sandbox.provider, disabled: sandbox.unavailable != nil)
+                            tag: sandbox.isDefault ? SandboxWords.defaultTag : nil,
+                            selected: chosen == sandbox.provider, disabled: sandbox.unavailable != nil
+                        ) { ComputerKindMark(os: "sandbox", size: 16) }
                     }
                     .buttonStyle(StartRowStyle())
                     .disabled(sandbox.unavailable != nil)
+                    .accessibilityAddTraits(chosen == sandbox.provider ? .isSelected : [])
                     .accessibilityIdentifier("start-destination-\(sandbox.provider.rawValue)")
                     CCHairline().padding(.leading, CC.space.md)
                 }
@@ -45,7 +56,14 @@ struct StartDestinationList: View {
                     .padding(.vertical, CC.space.sm)
                     .accessibilityIdentifier("start-destination-line")
                 Button(action: openSettings) {
-                    StartStepRow(title: offer.rows.isEmpty ? StartSandboxWords.setUp : StartSandboxWords.settings)
+                    // The mark of the Settings page it opens, Integrations, as the Mac's place menu marks it.
+                    row(
+                        title: offer.rows.isEmpty ? StartSandboxWords.setUp : StartSandboxWords.settings, detail: nil,
+                        tag: nil, selected: false, disabled: false, opens: true
+                    ) {
+                        Image(systemName: "puzzlepiece.extension").resizable().scaledToFit()
+                            .frame(width: markSide, height: markSide)
+                    }
                 }
                 .buttonStyle(StartRowStyle())
                 .accessibilityIdentifier("start-destination-settings")
@@ -54,15 +72,14 @@ struct StartDestinationList: View {
         .accessibilityIdentifier("start-list")
     }
 
-    /// A destination's row; a sandbox (`mark`) leads with the cloud, as wherever the app names one.
-    private func row(title: String, detail: String?, tag: String?, mark: Bool, selected: Bool, disabled: Bool)
-        -> some View
-    {
+    /// A row of the step, led by its `mark` (a place's, as the list's rows draw it), its words on one column whatever
+    /// the text size; checked when `selected`, with a chevron when it `opens` another page.
+    private func row<Mark: View>(
+        title: String, detail: String?, tag: String?, selected: Bool, disabled: Bool, opens: Bool = false,
+        @ViewBuilder mark: () -> Mark
+    ) -> some View {
         HStack(alignment: .center, spacing: CC.space.sm) {
-            if mark {
-                Image(systemName: "cloud").font(.system(size: 16)).foregroundStyle(CC.text.secondary)
-                    .frame(width: 22, height: 22).accessibilityHidden(true)
-            }
+            mark().foregroundStyle(CC.text.secondary).accessibilityHidden(true).frame(minWidth: 22, minHeight: 22)
             VStack(alignment: .leading, spacing: CC.space.xxs) {
                 HStack(alignment: .firstTextBaseline, spacing: CC.space.xs) {
                     Text(verbatim: title)
@@ -80,6 +97,7 @@ struct StartDestinationList: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if selected { CCIcon("check", size: 16, weight: .semibold).foregroundStyle(CC.text.primary) }
+            if opens { CCIcon("caret-right", size: 16).foregroundStyle(CC.text.tertiary) }
         }
         .padding(.horizontal, CC.space.md)
         .padding(.vertical, CC.space.sm)
