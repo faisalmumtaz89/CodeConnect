@@ -114,7 +114,7 @@ extension Machines {
         #endif
         return SessionSandbox.of(
             row.summary, home: home?.machineName ?? "your computer", homeMinor: home?.connection.profile.protocolMinor ?? 0,
-            homeOffline: home?.linkHealth.level == .offline, startedOpen: startedOpen, record: record,
+            homeOffline: home?.linkOffline == true, startedOpen: startedOpen, record: record,
             paused: standing(session: row.id)?.paused == true,
             vcpuMS: rendered ?? record.map { SandboxBudget.current(for: $0.provider).vcpuMS(of: $0) } ?? 0,
             chosen: providers.rows.first { $0.isDefault && $0.added }?.provider)

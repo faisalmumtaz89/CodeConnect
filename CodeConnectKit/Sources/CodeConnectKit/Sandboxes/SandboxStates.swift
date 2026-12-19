@@ -270,7 +270,7 @@ extension Machines {
     /// once the work cannot come home at all, which needs no home.
     public func endBlocked(_ row: FleetRow) -> String? {
         guard row.summary.sandboxProvider != nil, !cannotComeHome.contains(row.id),
-            let home = model(for: row.machineID), home.linkHealth.level == .offline
+            let home = model(for: row.machineID), home.linkOffline
         else { return nil }
         return SandboxSessionWords.offline(home.machineName ?? "your computer")
     }

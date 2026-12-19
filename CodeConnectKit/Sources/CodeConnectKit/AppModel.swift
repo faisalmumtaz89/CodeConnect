@@ -2288,6 +2288,19 @@ public final class AppModel {
             computer: machineName)
     }
 
+    /// Whether `linkHealth` is `.offline`, read from the connection's dial without its last contact or the clock:
+    /// neither ever makes a link offline, and a view that read them would be rebuilt as they move, the clock each
+    /// second. An open long-press menu rebuilt under a tap drops the tap.
+    public var linkOffline: Bool {
+        #if DEBUG
+            if let forced = forcedLinkHealth { return forced.level == .offline }
+        #endif
+        return LinkHealth.evaluate(
+            phase: connection.phase, lastContactAt: nil, dialFailure: connection.dialFailure,
+            isRedial: connection.isRedial
+        ).level == .offline
+    }
+
     #if DEBUG
         /// `-CC_LINK_STATE unreachable|tailnet|host|blocked|version|pair|stale|connecting`: every computer's link as
         /// that state, built as the live one is (`LinkHealth.evaluate`, with the refusal's own sentence), for a render.
@@ -5100,7 +5113,7 @@ public final class AppModel {
     public var pushesToPullRequests: Bool { githubHome != nil }
 
     public func canReadArchive(for row: FleetRow) -> Bool {
-        archivesRuns && linkHealth.level != .offline && !row.summary.archived && row.summary.inWorktree
+        archivesRuns && !linkOffline && !row.summary.archived && row.summary.inWorktree
     }
 
     public func archiveTarget(for row: FleetRow, git: RunGit) -> ArchiveEnded.Going? {

@@ -51,7 +51,7 @@ struct HomeOfflineCard: View {
     }
 
     /// Whether the card stands: no computer can be reached.
-    @MainActor static func shows(_ model: AppModel) -> Bool { !model.sampleFleetActive && model.linkHealth.level == .offline }
+    @MainActor static func shows(_ model: AppModel) -> Bool { !model.sampleFleetActive && model.linkOffline }
 }
 
 /// The home with no session yet: what to do, and one quiet line naming the computers that are ready, so the first
