@@ -5,13 +5,14 @@ import SwiftUI
 /// shown by a start's page and, as a move's rows, in the session itself. Cancel stays until home has the code.
 struct SandboxFlowSteps: View {
     let flow: SandboxFlow
-    /// A move's rows land as its steps are reached; a start's page lists them all.
-    var hidesWaiting = false
+    /// A move's rows land as its steps are reached and tick off with the plain check (C9); a start's page lists them all
+    /// (C5).
+    var asRows = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: CC.space.lg) {
             VStack(alignment: .leading, spacing: CC.space.sm) {
-                ForEach(flow.lines.filter { !hidesWaiting || $0.mark != .waiting }) { line in
+                ForEach(flow.lines.filter { !asRows || $0.mark != .waiting }) { line in
                     step(line)
                     if line.id == .signingIn, line.mark == .needsYou || line.mark == .running, flow.signIn != nil {
                         SandboxSignInView(step: flow).padding(.leading, TimelineSpine.content)
@@ -30,6 +31,8 @@ struct SandboxFlowSteps: View {
         HStack(alignment: .firstTextBaseline, spacing: TimelineSpine.gap) {
             Group {
                 switch line.mark {
+                case .done where asRows:
+                    CCIcon("check", size: Self.markSize, maxSize: Self.markSize).foregroundStyle(CC.text.tertiary)
                 case .done:
                     CCIcon("check-circle-fill", size: Self.markSize, maxSize: Self.markSize).foregroundStyle(CC.color.success)
                 case .running:
@@ -182,7 +185,7 @@ struct SandboxMoveSteps: View {
                 line("check-circle", CC.text.tertiary, SandboxMoveWords.folded(flow), CC.text.tertiary)
             case .running:
                 line("info", CC.text.tertiary, SandboxMoveWords.header(flow), CC.text.secondary)
-                SandboxFlowSteps(flow: flow, hidesWaiting: true)
+                SandboxFlowSteps(flow: flow, asRows: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

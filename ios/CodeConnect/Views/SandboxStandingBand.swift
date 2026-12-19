@@ -72,7 +72,7 @@ struct SandboxStandingBand: View {
                 .ccType(CC.type.footnote).foregroundStyle(CC.text.secondary).padding(.leading, 22)
         }
         if let flow {
-            SandboxFlowSteps(flow: flow, hidesWaiting: true)
+            SandboxFlowSteps(flow: flow, asRows: true)
         } else if let start {
             SandboxSignInView(step: start).padding(.leading, 22)
             // Cancel stands beside Sign In while Claude waits for its code, and on its own otherwise.
