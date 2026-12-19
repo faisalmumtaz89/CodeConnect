@@ -19,6 +19,7 @@ User-facing changes, newest first. Mac releases are cut per
 - On the Mac and the iPhone, a paused sandbox's menu says what it ran ("Ran 38m · 1.3 vCPU-hours") instead of "Running 0m · 0 vCPU-hours so far", and a card waiting on it says "E2B · Paused" instead of "Not paired with a computer."
 - On the Mac, after an update installs, Settings › General says when the check that found it was made, not a check days older, and while an update it found downloads, or after its download failed, it reads "Checked 2m ago and found <version>" instead of "Up to date".
 - On the Mac and the iPhone, VoiceOver reads a running command's time as it is now, not as it was when the line was first drawn; on the Mac the folded "Moved to E2B" line stands in the conversation's column.
+- On the iPhone, End Session in a session's long-press menu asks first on every tap; a tap could be lost while the menu refreshed itself each second.
 
 ## CodeConnect 0.19.71, with the iPhone app 1.1.57
 
