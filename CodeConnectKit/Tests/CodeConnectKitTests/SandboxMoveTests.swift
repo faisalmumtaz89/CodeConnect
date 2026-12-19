@@ -274,8 +274,10 @@ final class SandboxMoveTests: XCTestCase {
 
     /// **Every device's header says where a moving session goes, as its listing says it (C9)**, not only the device
     /// whose move it is: on its way out "lumen5090 → E2B" (on its way home, with the sandbox sending it:
-    /// `OneSessionAcrossOwnersTests.testTheHeaderAndTheReplyBoxReadAMoveHomeFromOneListing`). A start is no move, and a
-    /// session not moving has no route. Must-fail: the rule read from this device's own move alone says none of them.
+    /// `OneSessionAcrossOwnersTests.testTheHeaderAndTheReplyBoxReadAMoveHomeFromOneListing`). A start in a sandbox is
+    /// the move out ccd lists it as (`claimed` in `fixtures/wire/sandbox-start-wire.json`), so it says the route its
+    /// reply box waits on; a session not moving has no route. Must-fail: the rule read from this device's own move
+    /// alone says none of them.
     @MainActor
     func testEveryDeviceSaysTheRouteOfAMoveItsListingNames() throws {
         func route(_ place: String, lifecycle: String = "live") throws -> String? {
@@ -294,7 +296,9 @@ final class SandboxMoveTests: XCTestCase {
             return machines.route(try XCTUnwrap(machines.fleet.first { $0.id == "s" }))?.words
         }
         XCTAssertEqual(try route(#"{"at":"E2B","here":false,"moving":"out","move_id":"m"}"#), "lumen5090 → E2B")
-        XCTAssertNil(try route(#"{"at":"E2B","here":false,"moving":"out","move_id":"m"}"#, lifecycle: "starting"), "a start")
+        XCTAssertEqual(
+            try route(#"{"at":"E2B","epoch":0,"going_to":"E2B","here":true,"move_id":"m-start","moving":"out"}"#, lifecycle: "starting"),
+            "lumen5090 → E2B", "a start, as ccd lists it")
         XCTAssertNil(try route(#"{"at":"E2B","here":false}"#), "not moving")
     }
 }
