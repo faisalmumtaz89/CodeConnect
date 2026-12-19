@@ -6,7 +6,8 @@ import SwiftUI
 /// as its line with its output under it, a decision where it was made, and the run's
 /// notices, less a "Turn complete" that something on screen already ends (`TimelineBuilder.drawn`, as the iPhone draws
 /// them), and less a `sessions_start` call, which its ask stands in for; a request still waiting on you keeps its place
-/// as one line and is read and answered at the pane's foot. A table the
+/// as one line, standing for the call it holds, and is read and answered at the pane's foot, and stands there alone
+/// while its sandbox is paused (`whilePaused`). A table the
 /// app drives (`ConversationTable`): the app measures every row, keeps the reader's place through every change in the
 /// same step, and builds only the rows near the screen. It opens at the newest row and follows new rows until the
 /// reader scrolls up away from the end or opens a row to read it (`MacColumnLayout.following`); a reader who went up
@@ -33,10 +34,10 @@ struct Conversation: View {
         let working = machines.workingLine(session: key, in: model)
         ConversationTable(
             model: model, key: key,
-            items: TimelineBuilder.withoutAnsweredMessageCards(
+            items: whilePaused(TimelineBuilder.withoutAnsweredMessageCards(
                 TimelineBuilder.withoutStartCalls(
                     TimelineBuilder.withoutMailRows(TimelineBuilder.drawn(rows, keepingMail: true))),
-                agent: model.shownSummary(for: key)?.agent),
+                agent: model.shownSummary(for: key)?.agent)),
             drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap,
             working: working,
             tail: tail, latest: latest, machines: machines, folder: folder,
@@ -82,6 +83,16 @@ struct Conversation: View {
             items[items.count - 1] = TimelineItem(id: last.id, seq: last.seq, date: last.date, content: .notice(notice))
         }
         return items
+    }
+
+    /// While its sandbox is paused or waking nothing on it can be answered: a request waiting on you stands at the pane's
+    /// foot alone, in its card, which says so ("E2B · Paused"), and the conversation draws no line pointing down at it.
+    private func whilePaused(_ items: [TimelineItem]) -> [TimelineItem] {
+        guard model.sandboxPaused else { return items }
+        return items.filter { item in
+            guard case .approval(let approval) = item.content else { return true }
+            return !approval.isPending
+        }
     }
 
     /// The session's folder when it runs on this Mac, its computer's daemon being this Mac's (`Setup.localMachineID`):
@@ -217,7 +228,7 @@ struct ConversationRow: View {
         case .agentMessage(let text, let isInterrupted):
             Prose(text: text, isInterrupted: isInterrupted)
         case .tool(let tool):
-            CallLine(tool: tool, id: item.id, paused: model.sandboxPaused)
+            CallLine(tool: tool, id: item.id)
         case .approval(let approval):
             RequestBlock(approval: approval, model: model)
         case .notice(let notice):

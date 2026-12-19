@@ -435,17 +435,14 @@ private extension CallTarget {
 struct CallLine: View {
     let tool: ToolItem
     let id: String
-    /// The session's sandbox is paused or waking, so a call at work runs nothing (`ToolLine`).
-    let paused: Bool
     @Environment(\.callOpening) private var opening
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var held = HeldDetail()
     @State private var shown: Bool
 
-    init(tool: ToolItem, id: String, paused: Bool = false) {
+    init(tool: ToolItem, id: String) {
         self.tool = tool
         self.id = id
-        self.paused = paused
         _shown = State(initialValue: !ToolLine(tool).isArriving(now: .now))
     }
 
@@ -455,7 +452,7 @@ struct CallLine: View {
     }
 
     var body: some View {
-        let line = ToolLine(tool, paused: paused)
+        let line = ToolLine(tool)
         VStack(alignment: .leading, spacing: CC.space.xs) {
             if opens {
                 Button(action: opening.toggle) { CallFace(line: line) }
@@ -510,7 +507,7 @@ struct GroupLine: View {
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     sentence(ink, sizes).fixedSize(horizontal: false, vertical: true)
-                    if group.isLive, let latest = group.tools.last, let name = ToolLine(latest).named {
+                    if group.isLive, let latest = group.tools.last.map(ToolLine.init), let name = latest.named {
                         RunningWords(
                             text: name.oneLine, base: ink.t2, bright: ink.t1, font: sizes.monoFont,
                             stillFont: sizes.monoFont)

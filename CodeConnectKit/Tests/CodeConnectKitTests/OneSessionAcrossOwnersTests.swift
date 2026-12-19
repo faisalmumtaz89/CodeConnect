@@ -856,41 +856,70 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(onTheCard(), "E2B · Waking")
     }
 
-    /// **A call held on a paused sandbox runs nothing** (C10): while the sandbox is paused or waking, the call its card
-    /// holds reads in the past, as the session's menu says the sandbox ran: "Ran", with its kind's mark and nothing at its
-    /// edge, no spinner and no clock. While the sandbox runs it reads as such a call does on a computer: "Running", its
-    /// clock counting from the call. Must-fail: "Running" and a counting clock on a paused sandbox.
-    func testACallHeldOnAPausedSandboxRunsNothing() async throws {
+    /// **A call waiting on its card has no line, paused or not** (C4, C10): the card that holds the call stands for it, so
+    /// no line says that the call runs or that it ran, while the sandbox runs as while it is paused or waking. A call at
+    /// work with no card is drawn, paused too: a sandbox can pause mid-call (its provider's own timeout, the cap).
+    /// Must-fail: the call's line beside its card.
+    func testACallWaitingOnItsCardHasNoLinePausedOrNot() async throws {
         let (machines, _) = machines()
         let home = machines.models[0]
         live(home, minor: Wire.sandboxStartMinor)
         home.connection.injectForTesting(listing(out, lastSeq: 0))
         let sandbox = try sandbox(of: machines)
-        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 2))
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
         sandbox.connection.injectForTesting(event(
             1, "tool_call", #"{"tool_use_id":"toolu_1","tool_name":"Bash","tool_input":{"command":"make"}}"#))
+        let state = try XCTUnwrap(sandbox.statesForTesting[uid])
+        await state.settleForTesting()
+        func drawn() -> [String] {
+            TimelineBuilder.drawn(state.timeline).map { item in
+                switch item.content {
+                case .tool: "call"
+                case .approval: "card"
+                default: "other"
+                }
+            }
+        }
+        let states: [(paused: Bool, waking: Bool, named: String)] = [
+            (false, false, "the sandbox runs"), (true, false, "paused"), (false, true, "waking"),
+        ]
+
+        for (paused, waking, named) in states {
+            sandbox.connection.simulateSandboxForTesting(paused: paused, waking: waking)
+            XCTAssertEqual(sandbox.sandboxPaused, paused || waking, named)
+            XCTAssertEqual(drawn(), ["call"], "no card, \(named)")
+        }
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 2))
         sandbox.connection.injectForTesting(event(
             2, "approval_request",
             #"{"card":{"request_id":"toolu_1","payload_hash":"h","tool_name":"Bash","tool_input":{"command":"make"},"display_text":"Bash"}}"#))
-        let state = try XCTUnwrap(sandbox.statesForTesting[uid])
         await state.settleForTesting()
-        let call = try XCTUnwrap(state.timeline.lazy.compactMap { item -> ToolItem? in
-            if case .tool(let tool) = item.content { return tool }
-            return nil
-        }.first)
-        func line() -> ToolLine { ToolLine(call, paused: sandbox.sandboxPaused) }
-
-        XCTAssertNotNil(call.startedAt)
-        XCTAssertEqual(line().verb, "Running", "the sandbox runs")
-        XCTAssertEqual(line().state, .running(since: call.startedAt), "its clock counts")
-        for waking in [false, true] {
-            sandbox.connection.simulateSandboxForTesting(paused: !waking, waking: waking)
-            XCTAssertEqual(line().verb, "Ran", waking ? "waking" : "paused")
-            XCTAssertEqual(line().state, .done, "no spinner and no clock, \(waking ? "waking" : "paused")")
-            XCTAssertNil(line().edge, "nothing at its edge, \(waking ? "waking" : "paused")")
+        for (paused, waking, named) in states {
+            sandbox.connection.simulateSandboxForTesting(paused: paused, waking: waking)
+            XCTAssertEqual(drawn(), ["card"], "its card, \(named)")
         }
-        sandbox.connection.simulateSandboxForTesting()
-        XCTAssertEqual(line().verb, "Running", "woken")
+    }
+
+    /// **A copy says nothing of a mode that asks nothing** (Gemini 4): a session its sandbox has handed home, or is
+    /// moving home, runs nowhere until home writes it, and home then runs it in the mode it keeps for it (ccd's
+    /// `mode_from`), not in the sandbox's Full Access. Where its sandbox writes it, it says so. Must-fail: the Full
+    /// Access notice for a copy.
+    func testACopySaysNothingOfAModeThatAsksNothing() throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 0))
+        let sandbox = try sandbox(of: machines)
+        let notice = SessionState.silentNotice(permissionMode: "bypassPermissions")
+
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 0, mode: "bypassPermissions"))
+        XCTAssertNotNil(notice)
+        XCTAssertEqual(sandbox.silentNotice(for: uid), notice, "its sandbox writes it")
+        let movingHome = #"{"at":"E2B","here":false,"moving":"home","move_id":"m-home","epoch":1}"#
+        for (place, named) in [(movingHome, "moving home"), (left, "handed home")] {
+            sandbox.connection.injectForTesting(listing(place, lastSeq: 0, mode: "bypassPermissions"))
+            XCTAssertNil(sandbox.silentNotice(for: uid), named)
+        }
     }
 
     /// **Ending a session in a sandbox waits for its home, which the work comes home to, unless the work cannot come

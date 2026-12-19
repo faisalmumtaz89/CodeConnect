@@ -991,7 +991,10 @@ struct DecisionCardView: View {
                 // Deliberately its own element rather than combined with the
                 // glyph: this sentence is the one a reader — and the approval
                 // test — goes looking for by name.
-                Text(model.sampleFleetActive ? "Matches the sample data." : verification.summary)
+                Text(
+                    model.sampleFleetActive
+                        ? "Matches the sample data."
+                        : verification.summary(sandbox: model.shownSummary(for: approval.sessionKey)?.sandboxProvider))
                     .ccType(CC.type.footnote)
                     .foregroundStyle(CC.color.success)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1204,13 +1207,20 @@ struct DecisionCardView: View {
         !isAccessibilitySize && isActionable && !isAnswerable
     }
 
-    /// The sentence itself, drawn the same way in either home.
+    /// The sentence itself, drawn the same way in either home. Where it is its paused or waking sandbox's place
+    /// ("E2B · Paused"), the place's mark stands before it, as the session's bar draws it, at the large scale the
+    /// navigation bar gives its symbols.
     private var unanswerableNote: some View {
-        Text(unanswerableReason)
-            .ccType(CC.type.footnote)
-            .foregroundStyle(CC.text.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 4) {
+            if model.sandboxPaused, unanswerableReason == model.actionsBlockedReason {
+                Image(systemName: "cloud").font(.system(size: 10)).imageScale(.large).accessibilityHidden(true)
+            }
+            Text(unanswerableReason)
+                .ccType(CC.type.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(CC.text.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Whether `actionBar` draws a bar: the read-only note's, or an

@@ -431,7 +431,23 @@ final class ApprovalLineTests: XCTestCase {
             case .window: "window"
             }
         }
-        XCTAssertEqual(kinds, ["run", "card", "run"], "the call joins the run before it, its pending card ends it, as today")
+        XCTAssertEqual(kinds, ["run", "card", "run"], "its pending card stands for the call and ends the run before it")
+    }
+
+    /// A call waiting on its card has not run, on a computer as in a sandbox, paused or not: the card alone stands for
+    /// it (tool calls, decision 9), so no line of the call is drawn and the run before the card does not count it. The
+    /// timeline keeps the call, at work, for what reads the run.
+    func testACallWaitingOnItsCardIsDrawnAsItsCardAlone() throws {
+        let built = try items(read(1, "r1") + read(3, "r2") + [call(5, "t3", at: 5), card("t3", seq: 6, at: 6)])
+        XCTAssertEqual(calls(built).last?.status, .running, "the timeline keeps the call, at work")
+        let drawn = folded(built).map { row -> String in
+            switch row {
+            case .run(let run): "run: \(run.words)"
+            case .item(let item, _): if case .approval = item.content { "card" } else { "line" }
+            case .window: "window"
+            }
+        }
+        XCTAssertEqual(drawn, ["run: Read 2 files", "card"], "no line of the call, and its run says nothing of it")
     }
 
     // MARK: Verdict

@@ -19,10 +19,13 @@ extension ApprovalCard {
         public var hashMatchesDisplayText: Bool
         public var renderMatchesDisplayText: Bool
 
-        public var summary: String {
-            hashMatchesDisplayText
-                ? "Matches what \(HostDevice.current.computer("your computer")) sent."
-                : "This card’s text doesn’t match what \(HostDevice.current.computer("your computer")) sent."
+        /// The check's words, naming what sent the card: `sandbox`, the sandbox the session runs in, whose own daemon
+        /// raised and hashed it; else the computer.
+        public func summary(sandbox: String?) -> String {
+            let sender = sandbox ?? HostDevice.current.computer("your computer")
+            return hashMatchesDisplayText
+                ? "Matches what \(sender) sent."
+                : "This card’s text doesn’t match what \(sender) sent."
         }
     }
 

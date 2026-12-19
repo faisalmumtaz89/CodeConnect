@@ -252,13 +252,16 @@ final class ApprovalTextControlsTests: XCTestCase {
     }
 
     /// The card vouches for the bytes the daemon hashed, never for the
-    /// characters on screen, which draw some of them as U+FFFD.
+    /// characters on screen, which draw some of them as U+FFFD; and names what
+    /// sent it: the computer, or the sandbox whose own daemon hashed it.
     func testTheVerificationLineClaimsTheHashNotTheScreen() {
         for rendered in [true, false] {
+            let verification = ApprovalCard.Verification(
+                hashMatchesDisplayText: true, renderMatchesDisplayText: rendered)
             XCTAssertEqual(
-                ApprovalCard.Verification(hashMatchesDisplayText: true, renderMatchesDisplayText: rendered)
-                    .summary,
-                "Matches what your computer sent.", "render matches: \(rendered)")
+                verification.summary(sandbox: nil), "Matches what your computer sent.", "render matches: \(rendered)")
+            XCTAssertEqual(
+                verification.summary(sandbox: "E2B"), "Matches what E2B sent.", "render matches: \(rendered)")
         }
     }
 }

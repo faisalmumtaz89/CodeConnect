@@ -31,6 +31,10 @@ public struct ToolItem: Sendable, Hashable {
     /// The answered approval its line carries ("Ran … · Allowed"); nil for a call with none, or whose approval is not
     /// joined to it (`ApprovalJoin`). A call with one is drawn on its own line and ends a run (`ConversationRows.runs`).
     public var approval: ToolApproval?
+    /// Its card still waits on the person (`ApprovalJoin`): the call has not run, and the card alone stands for it
+    /// (tool calls, decision 9), so `TimelineBuilder.drawn` leaves the call out. The timeline keeps it, for what reads
+    /// the run.
+    public var waitsOnItsCard = false
 
     /// The call or its result was cut short by the computer.
     public var isCutShort: Bool { isTruncated || isOutputTruncated }
@@ -409,8 +413,9 @@ public enum TimelineBuilder {
                 return nil
             }
             if case .notice(let notice) = item.content, notice.comingHome != nil { return nil }
-            // An answered card its call's line carries draws no row of its own.
+            // An answered card its call's line carries draws no row of its own, nor a call its waiting card stands for.
             if case .approval(let card) = item.content, card.onItsCall { return nil }
+            if case .tool(let tool) = item.content, tool.waitsOnItsCard { return nil }
             // An ask that started its sessions draws nothing: the started notice and its block stand there (50).
             if case .approval(let ask) = item.content, ask.card.toolName == StartAsk.toolName, let outcome = ask.outcome,
                 case .start = outcome.decision, outcome.detail == nil
@@ -523,6 +528,8 @@ public enum TimelineBuilder {
         /// new start, the link says nothing about anything still running.
         var runEnded = false
         let opening = openingEvent(in: events)?.seq
+        /// The model Codex's settings named last: a Codex start names none of its own, and its settings come first.
+        var codexModel: String?
         /// The run was moved to another account and has not started again yet: the start that follows is that
         /// restart, which says nothing to the reader.
         var switched = false
@@ -850,7 +857,9 @@ public enum TimelineBuilder {
                     switched = false
                     break
                 }
-                if event.seq != opening, let start = startItem(event) { items.append(start) }
+                if event.seq != opening, let start = startItem(event, model: event.modelName ?? codexModel) {
+                    items.append(start)
+                }
 
             case .linkState:
                 guard !runEnded, let fact = event.linkStateFact else { break }
@@ -880,11 +889,31 @@ public enum TimelineBuilder {
                                     ?? event.payload.prettyJSONString,
                                 severity: .failure))))
 
+            case .other("codex_settings"):
+                codexModel = event.payload["model"]?.stringValue
+
             case .resync, .usage, .reasoning, .other:
                 // resync is a banner, not a row; usage/reasoning are noise
                 break
             }
 
+        }
+
+        // A session opens with its start, then the person's first message, for every agent, however ccd filed the
+        // two (a hosted Claude start's message before Claude's start); only while its first event is loaded and its
+        // start is one of the rows, so a restart or a later page is never put above a message.
+        if opening == nil, events.contains(where: { $0.seq == 1 }),
+            let first = items.firstIndex(where: { item in
+                switch item.content {
+                case .userMessage: true
+                case .notice(let notice): notice.kind == .sessionStart
+                default: false
+                }
+            }),
+            case .userMessage = items[first].content, items.indices.contains(first + 1),
+            case .notice(let start) = items[first + 1].content, start.title == SessionWords.sessionStarted
+        {
+            items.swapAt(first, first + 1)
         }
 
         // A started session opens with who started it, then its brief, marked as theirs (52), however ccd filed the two;
@@ -919,7 +948,8 @@ public enum TimelineBuilder {
         return items
     }
 
-    /// Each answered card that belongs to a call (`ApprovalJoin`) is marked as on it, and its call carries the approval.
+    /// Each answered card that belongs to a call (`ApprovalJoin`) is marked as on it, and its call carries the approval;
+    /// the call of a card still waiting is marked as waiting on it.
     private static func joinApprovals(
         in items: inout [TimelineItem], cards: [ApprovalJoin.Card], calls: [ApprovalJoin.Call],
         codexAnsweredAt: [String: Date]
@@ -929,14 +959,19 @@ public enum TimelineBuilder {
         let places = Dictionary(items.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         for (cardID, callID) in joined {
             guard let cardItem = places[cardID], let callItem = places[callID],
-                case .approval(var card) = items[cardItem].content, !card.isPending,
+                case .approval(var card) = items[cardItem].content,
                 case .tool(var tool) = items[callItem].content
             else { continue }
-            card.onItsCall = true
-            tool.approval = ToolApproval(
-                verdict: ToolApproval.verdict(outcome: card.outcome, resolution: card.codexResolution),
-                requestedAt: card.requestedAt,
-                answeredAt: card.outcome.flatMap { ISO8601.parse($0.resolvedAt) } ?? codexAnsweredAt[card.card.requestID])
+            if card.isPending {
+                tool.waitsOnItsCard = true
+            } else {
+                card.onItsCall = true
+                tool.approval = ToolApproval(
+                    verdict: ToolApproval.verdict(outcome: card.outcome, resolution: card.codexResolution),
+                    requestedAt: card.requestedAt,
+                    answeredAt: card.outcome.flatMap { ISO8601.parse($0.resolvedAt) }
+                        ?? codexAnsweredAt[card.card.requestID])
+            }
             for (index, content) in [(cardItem, TimelineItem.Content.approval(card)), (callItem, .tool(tool))] {
                 let item = items[index]
                 items[index] = TimelineItem(id: item.id, seq: item.seq, date: item.date, content: content, notSent: item.notSent)
@@ -966,13 +1001,14 @@ public enum TimelineBuilder {
     }
 
     static func opening(in events: [Event]) -> TimelineItem? {
-        openingEvent(in: events).flatMap(startItem)
+        openingEvent(in: events).flatMap { startItem($0, model: $0.modelName) }
     }
 
-    private static func startItem(_ event: Event) -> TimelineItem? {
+    /// The start's row, naming `model`, the model the agent started on.
+    private static func startItem(_ event: Event, model: String?) -> TimelineItem? {
         guard let title = startTitle(source: event.payload["source"]?.stringValue, origin: event.source) else { return nil }
         return event.item(.notice(NoticeItem(
-            kind: .sessionStart, symbol: "play-circle", title: title, detail: event.modelName, severity: .info)))
+            kind: .sessionStart, symbol: "play-circle", title: title, detail: model, severity: .info)))
     }
 
     private static func startTitle(source: String?, origin: EventSource) -> String? {

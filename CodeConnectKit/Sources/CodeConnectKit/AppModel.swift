@@ -2336,7 +2336,7 @@ public final class AppModel {
     }
 
     /// The sandbox this model serves is paused or waking, as its session's row says ("E2B · Paused"): it runs nothing,
-    /// so a call at work in its conversation reads as settled (`ToolLine`). False for a computer's model.
+    /// and nothing on it can be answered (`actionsBlockedReason`). False for a computer's model.
     public var sandboxPaused: Bool { sandboxSession.flatMap { sandboxPlace?($0) } != nil }
 
     /// Which daemon build this is, and therefore which of the newer surfaces
@@ -2677,6 +2677,14 @@ public final class AppModel {
             return fact.value
         }
         return shown?.permissionMode
+    }
+
+    /// What the run says of a mode that asks nothing (`SessionState.silentNotice`), in the mode drawn; nothing for a
+    /// copy, which runs nowhere while it moves or another place writes it: a session handed home runs there in the mode
+    /// home keeps for it (ccd's `mode_from`), not in its sandbox's.
+    public func silentNotice(for key: String) -> String? {
+        guard (summary(for: key) ?? shownSummary(for: key))?.isCopy != true else { return nil }
+        return SessionState.silentNotice(permissionMode: permissionMode(for: key))
     }
 
     /// The run's model, likewise. A tie is one event read twice, and the Mac's reading of it stands: the Mac

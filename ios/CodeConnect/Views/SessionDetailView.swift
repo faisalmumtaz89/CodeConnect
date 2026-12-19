@@ -1444,7 +1444,7 @@ struct SessionDetailView: View {
     /// Codex turn's Stop.
     @ViewBuilder
     private var sessionNotices: some View {
-        let notice = SessionState.silentNotice(permissionMode: model.permissionMode(for: key))
+        let notice = model.silentNotice(for: key)
         let resumeCommand = summary?.resumeCommand
         if notice != nil || resumeCommand != nil || model.stopUnavailable(for: key) == nil {
             VStack(alignment: .leading, spacing: 0) {
@@ -1924,6 +1924,8 @@ private struct SessionTimeline: View {
                                     .modifier(GroupGuide(applies: inOpenRun.contains(place)))
                                 }
                             }
+                            // A call stands in from the notices, its words past theirs, as on the Mac.
+                            .padding(.leading, Self.isCall(row) ? TimelineSpine.callInset : 0)
                             // The message being edited and every row after it, as the owner's board dims them.
                             .opacity(rewindFrom.map { from in rowSeqs.count == rows.count && rowSeqs[index] >= from } == true ? 0.45 : 1)
 
@@ -2099,15 +2101,6 @@ private struct SessionTimeline: View {
     /// `sessionEnded`.
     private func topSpacing(at index: Int, in rows: [ConversationRows.Row]) -> CGFloat {
         guard index > 0 else { return CC.space.xs }
-        // A folded run, and the row that widens its list, space as the calls they stand for.
-        func isCall(_ row: ConversationRows.Row) -> Bool {
-            switch row {
-            case .run, .window: return true
-            case .item(let item, _):
-                if case .tool = item.content { return true }
-                return false
-            }
-        }
         if case .item(let item, _) = rows[index], case .userMessage = item.content { return CC.space.lg }
         if case .item(let item, _) = rows[index - 1], case .notice(let notice) = item.content {
             switch notice.kind {
@@ -2117,8 +2110,18 @@ private struct SessionTimeline: View {
         }
         // Consecutive tool calls sit flush, so a run of them reads as one block
         // of lines; each row keeps its own tap height.
-        if isCall(rows[index]), isCall(rows[index - 1]) { return 0 }
+        if Self.isCall(rows[index]), Self.isCall(rows[index - 1]) { return 0 }
         return CC.space.xs
+    }
+
+    /// A call's row; a folded run, and the row that widens its list, stand as the calls they stand for.
+    private static func isCall(_ row: ConversationRows.Row) -> Bool {
+        switch row {
+        case .run, .window: return true
+        case .item(let item, _):
+            if case .tool = item.content { return true }
+            return false
+        }
     }
 
     /// Opening a run is choosing to read history, so the follow lets go first, as a call's own opening does.
