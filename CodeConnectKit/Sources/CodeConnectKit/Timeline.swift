@@ -1008,7 +1008,7 @@ public enum TimelineBuilder {
     private static func startItem(_ event: Event, model: String?) -> TimelineItem? {
         guard let title = startTitle(source: event.payload["source"]?.stringValue, origin: event.source) else { return nil }
         return event.item(.notice(NoticeItem(
-            kind: .sessionStart, symbol: "play-circle", title: title, detail: model, severity: .info)))
+            kind: .sessionStart, symbol: "info", title: title, detail: model, severity: .info)))
     }
 
     private static func startTitle(source: String?, origin: EventSource) -> String? {
@@ -1391,7 +1391,7 @@ public enum TimelineBuilder {
             // A hosted run's compaction, which ccd files from claude's own boundary: the row a terminal run's
             // compaction draws, without the model its start carries. Drawn by its type, it read "Compacted" over it.
             return NoticeItem(
-                kind: .sessionStart, symbol: "play-circle", title: "Conversation compacted", detail: nil,
+                kind: .sessionStart, symbol: "info", title: "Conversation compacted", detail: nil,
                 severity: .info)
         case EngineNotice.modelSet:
             // ccd's record of an effort an app set on a hosted run, which claude echoes nothing for, in the effort

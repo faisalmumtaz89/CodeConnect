@@ -741,11 +741,11 @@ struct CCProgressRing: View {
             .trim(from: 0, to: 0.75)
             .stroke(style, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
             .frame(width: size, height: size)
-            .rotationEffect(.degrees(spinning ? 360 : 0))
-            .animation(
-                reduceMotion ? nil : .linear(duration: 0.9).repeatForever(autoreverses: false),
-                value: spinning
-            )
+            // Only the turn repeats. A move its row makes in layout is not carried into the repeat, so the ring stays
+            // where the row puts it, beside its words.
+            .animation(reduceMotion ? nil : .linear(duration: 0.9).repeatForever(autoreverses: false)) {
+                $0.rotationEffect(.degrees(spinning ? 360 : 0))
+            }
             // Under Reduce Motion the ring sits still at reduced weight: a
             // static mark that still reads as "not finished".
             .opacity(reduceMotion ? 0.55 : 1)

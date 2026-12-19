@@ -16,7 +16,7 @@ final class SessionStartLineTests: XCTestCase {
     }
 
     private func start(_ model: String?) -> NoticeItem {
-        NoticeItem(kind: .sessionStart, symbol: "play-circle", title: "Session started", detail: model, severity: .info)
+        NoticeItem(kind: .sessionStart, symbol: "info", title: "Session started", detail: model, severity: .info)
     }
 
     func testAStartNamesItsAgentAndModelAsTheComposerDoes() throws {
@@ -77,5 +77,19 @@ final class SessionStartLineTests: XCTestCase {
         XCTAssertEqual(
             drawn(codex, try summary(agent: "codex", model: "gpt-6-luna", label: "GPT-6-Luna")),
             ["Session started · Codex · GPT-6-Luna", "you:Load-test the router"])
+    }
+
+    /// A session's start is marked as every notice is, with the info mark, on the Mac and the iPhone alike (board 51),
+    /// never with its agent's mark.
+    func testAStartIsMarkedAsEveryNotice() throws {
+        let rows = TimelineBuilder.build([
+            try event(1, "user_message", "daemon", #"{"text":"Load-test the router"}"#),
+            try event(2, "session_start", "sdk", #"{"model":"claude-opus-5-5","permissionMode":"default","source":"startup"}"#),
+        ])
+        let starts = rows.compactMap { row -> NoticeItem? in
+            guard case .notice(let notice) = row.content, notice.kind == .sessionStart else { return nil }
+            return notice
+        }
+        XCTAssertEqual(starts.map(\.symbol), ["info"])
     }
 }

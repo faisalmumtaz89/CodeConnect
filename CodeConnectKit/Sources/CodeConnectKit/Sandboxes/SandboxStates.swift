@@ -170,16 +170,16 @@ extension Machines {
     /// The header's place while `row` moves (C9): "lumen5090 → E2B" on its way out, "E2B → lumen5090" on its way home.
     /// This device's own move says it while it runs; else the session's listing does, as for its reply box's wait
     /// (`listedMove`), so every device says the same and the header says the route while the box waits on the move and a
-    /// listing names its sandbox. A start and a sign-in again are not moves. Nil while it is not moving.
+    /// listing names its sandbox. A start is the move out ccd lists it as; a sign-in again is no move. Nil while it is not
+    /// moving.
     @MainActor
     public func route(_ row: FleetRow) -> SandboxRoute? {
         if let flow = flows[row.id], flow.outcome == .running {
-            guard flow.kind != .start, flow.kind != .signInAgain else { return nil }
+            guard flow.kind != .signInAgain else { return nil }
             return SandboxRoute(
                 home: flow.home, os: model(for: row.machineID)?.machineOS, sandbox: flow.provider.displayName,
                 homeward: flow.kind == .moveHome || flow.kind == .end)
         }
-        guard row.summary.lifecycle != .starting else { return nil }
         return listedMove(row.id)?.route
     }
 

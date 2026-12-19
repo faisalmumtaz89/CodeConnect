@@ -89,7 +89,7 @@ struct TimelineRow: View {
             } else if let other = notice.continuation {
                 ContinuationRow(title: notice.title, sessionUID: other)
             } else if notice.kind == .sessionStart, let summary {
-                NoticeRow(notice: Self.startLine(notice, summary: summary), date: item.date, agent: summary.agent)
+                NoticeRow(notice: Self.startLine(notice, summary: summary), date: item.date)
             } else {
                 NoticeRow(notice: notice, date: item.date)
             }
@@ -1194,10 +1194,6 @@ struct QuestionRow: View {
 struct NoticeRow: View {
     let notice: NoticeItem
     let date: Date
-    /// A session's start: its row takes the agent's mark.
-    var agent: AgentKind? = nil
-    /// The agent's mark grows with the reading text, as `CCIcon` does, to the gutter's largest (`CCColumn.markMaxSize`).
-    @ScaledMetric(relativeTo: .body) var agentMarkSize = TimelineSpine.mark
 
     var body: some View {
         if notice.kind == .turnComplete, notice.severity != .failure {
@@ -1216,18 +1212,10 @@ struct NoticeRow: View {
 
     private var marked: some View {
         HStack(alignment: .firstTextBaseline, spacing: TimelineSpine.gap) {
-            Group {
-                if let agent {
-                    let size = min(agentMarkSize, CCColumn.markMaxSize)
-                    // `CCIcon`'s column width, so a start row's words start where every notice's do.
-                    AgentIcon(agent, size: size).frame(width: size * 1.35)
-                } else {
-                    CCIcon(notice.symbol, size: TimelineSpine.mark, weight: .medium, maxSize: CCColumn.markMaxSize)
-                }
-            }
-            .foregroundStyle(tone == .neutral ? CC.text.tertiary : tone.color)
-            .ccGutterMark()
-            .ccMark(beside: CC.type.reading)
+            CCIcon(notice.symbol, size: TimelineSpine.mark, weight: .medium, maxSize: CCColumn.markMaxSize)
+                .foregroundStyle(tone == .neutral ? CC.text.tertiary : tone.color)
+                .ccGutterMark()
+                .ccMark(beside: CC.type.reading)
 
             // The time goes under the words at accessibility sizes. Beside
             // them at AX5 it took a third of the row, and a computer's name
