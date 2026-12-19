@@ -1220,8 +1220,8 @@ struct SessionDetailView: View {
 
     // MARK: Bar
 
-    /// The session title and its location. When space is tight the branch gives way first,
-    /// then the folder and computer fade. A long press copies the whole path.
+    /// The session title and its location. When space is tight the branch gives way first, then the computer's mark, so
+    /// that its name stays whole, then the folder and computer fade. A long press copies the whole path.
     private var barTitle: some View {
         let branch = summary?.gitBranch?.displaySafe
         let row = machines.fleet.first { $0.id == key }
@@ -1239,7 +1239,8 @@ struct SessionDetailView: View {
                 .ccFade()
             ViewThatFits(in: .horizontal) {
                 barPlace(branch: branch, computer: computer, os: os, route: route, state: state).fixedSize()
-                barPlace(branch: nil, computer: computer, os: os, route: route, state: state)
+                barPlace(branch: nil, computer: computer, os: os, route: route, state: state).fixedSize()
+                barPlace(branch: nil, computer: computer, os: os, route: route, state: state, marked: false)
             }
             .ccType(CC.type.footnote)
             .foregroundStyle(CC.text.secondary)
@@ -1257,9 +1258,12 @@ struct SessionDetailView: View {
         .accessibilityIdentifier("session-title")
     }
 
-    /// While the session moves, its `route` stands in the computer's place, each place with its mark (C9); a paused
-    /// sandbox's `state` follows its place past a · of its own, as the place follows the project.
-    private func barPlace(branch: String?, computer: String?, os: String?, route: SandboxRoute?, state: String?) -> some View {
+    /// While the session moves, its `route` stands in the computer's place, each place with its mark (C9); else the
+    /// computer, with its mark while `marked`. A paused sandbox's `state` follows its place past a · of its own, as the
+    /// place follows the project.
+    private func barPlace(
+        branch: String?, computer: String?, os: String?, route: SandboxRoute?, state: String?, marked: Bool = true
+    ) -> some View {
         HStack(spacing: 4) {
             Text(verbatim: project).ccFade()
             if let branch {
@@ -1275,7 +1279,7 @@ struct SessionDetailView: View {
                     barMark(route.toOS)
                     Text(verbatim: route.to).ccFade()
                 } else {
-                    barMark(os)
+                    if marked { barMark(os) }
                     Text(verbatim: computer).ccFade()
                 }
                 if let state {
