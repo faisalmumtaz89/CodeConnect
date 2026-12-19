@@ -1167,10 +1167,12 @@ struct QuestionRow: View {
     }
 
     /// The row's line on where the card stands; `marked`: the line is its paused or waking sandbox's place, whose mark
-    /// stands before it, as the session's bar draws it.
+    /// stands before it, as the session's bar draws it, at the large scale the navigation bar gives its symbols.
     static func standing(_ words: String, marked: Bool) -> some View {
         HStack(spacing: 4) {
-            if marked { ComputerKindMark(os: "sandbox") }
+            if marked {
+                Image(systemName: "cloud").font(.system(size: 10)).imageScale(.large).accessibilityHidden(true)
+            }
             Text(words)
                 .ccType(CC.type.reading)
                 .ccFade(lines: 2)

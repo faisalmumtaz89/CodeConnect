@@ -25,17 +25,18 @@ final class PausedSandboxCardTests: XCTestCase {
             model: sandbox, machines: machines)
         let decision = try await drawn(
             "paused-sandbox-card-decision", ScrollView { DecisionCardView(approval: card) }, model: sandbox, machines: machines)
+        let marks = session.marks(before: "E2B", with: "Paused")
+        let mark = try XCTUnwrap(marks.first ?? nil, "the bar's place, with its mark")
         XCTAssertTrue(
             decision.words.contains("e2bpaused"), "the decision screen says the sandbox is paused: \(decision.words)")
         XCTAssertEqual(
-            decision.marks(before: "E2B", with: "Paused"), [true], "its place's mark before it, as the session's bar draws it")
+            decision.marks(before: "E2B", with: "Paused"), [mark], "its place's mark before it, as the session's bar draws it")
         XCTAssertTrue(decision.words.contains("matcheswhate2bsent"), "the sandbox sent the card: \(decision.words)")
         XCTAssertFalse(session.words.contains("notpaired"), "the session's screen: \(session.words)")
         XCTAssertFalse(session.words.contains("running"), "the call the card holds runs nothing: \(session.words)")
         XCTAssertFalse(session.words.contains("ranwrk"), "nor did it run: \(session.words)")
         XCTAssertTrue(session.words.contains("claudeaskstousebashwrk"), "its card stands for it: \(session.words)")
-        XCTAssertEqual(
-            session.marks(before: "E2B", with: "Paused"), [true, true], "the bar's place, and the card's, with its mark")
+        XCTAssertEqual(marks, [mark, mark], "the bar's place, and the card's, with its mark, as the bar draws it")
         XCTAssertFalse(session.words.contains("review"), "the card's row offers View, not Review: \(session.words)")
         XCTAssertFalse(decision.words.contains("notpaired"), "the decision screen: \(decision.words)")
     }
@@ -55,12 +56,14 @@ final class PausedSandboxCardTests: XCTestCase {
             "paused-sandbox-question-card",
             QuestionCardView(approval: card, questions: try XCTUnwrap(QuestionCard(card: card.card))),
             model: sandbox, machines: machines)
+        let marks = session.marks(before: "E2B", with: "Paused")
+        let mark = try XCTUnwrap(marks.first ?? nil, "the bar's place, with its mark")
         XCTAssertTrue(session.words.contains("whichportshouldtheloadtesthit"), "its row: \(session.words)")
-        XCTAssertEqual(
-            session.marks(before: "E2B", with: "Paused"), [true, true], "the bar's place, and the question's, with its mark")
+        XCTAssertEqual(marks, [mark, mark], "the bar's place, and the question's, with its mark, as the bar draws it")
         XCTAssertTrue(decision.words.contains("whichportshouldtheloadtesthit"), "its card: \(decision.words)")
         XCTAssertFalse(decision.words.contains("notconnected"), "the sandbox is paused: \(decision.words)")
-        XCTAssertEqual(decision.marks(before: "E2B", with: "Paused"), [true], "its card's place, once, with its mark")
+        XCTAssertEqual(
+            decision.marks(before: "E2B", with: "Paused"), [mark], "its card's place, once, with its mark, as the bar draws it")
     }
 
     /// The sandbox's model and its session's card, an hour after the card, asking to use `tool` on `input`, began waiting
@@ -133,10 +136,11 @@ final class PausedSandboxCardTests: XCTestCase {
         let pixels: CGImage
         let lines: [VNRecognizedTextObservation]
 
-        /// For each line reading `words` and `with`, whether anything is drawn in the 20 points before `words`, on their
-        /// rows. Vision can read a mark set close before the words into their word, and its E as the Cyrillic "Е" it
-        /// looks like ("•Е2B"): that word's box starts at the mark, which is then the glyph read before the words.
-        func marks(before words: String, with: String) -> [Bool] {
+        /// For each line reading `words` and `with`, the size in pixels of the mark drawn before `words`, on their rows, or
+        /// nil where none is: the run of inked columns nearest the words in the 20 points before them. Vision can read a
+        /// mark set close before the words into their word, and its E as the Cyrillic "Е" it looks like ("•Е2B"): that
+        /// word's box starts at the mark, whose run is then the first after the box's start.
+        func marks(before words: String, with: String) -> [CGSize?] {
             let spellings = [words, words.replacingOccurrences(of: "E", with: "\u{0415}")]
             let read = lines.compactMap { $0.topCandidates(1).first }
                 .filter { line in line.string.contains(with) && spellings.contains { line.string.contains($0) } }
@@ -155,17 +159,25 @@ final class PausedSandboxCardTests: XCTestCase {
             return read.map { line in
                 guard let range = spellings.lazy.compactMap({ line.string.range(of: $0) }).first,
                     let found = try? line.boundingBox(for: range)
-                else { return false }
-                if let before = line.string[..<range.lowerBound].last, !before.isWhitespace { return true }
+                else { return nil }
                 let box = found.boundingBox
                 let left = Int(box.minX * Double(width))
-                for y in Int((1 - box.maxY) * Double(height))..<Int((1 - box.minY) * Double(height)) {
-                    for x in max(0, left - Int(20 * point))..<max(0, left - Int(2 * point)) {
-                        let at = (y * width + x) * 4
-                        if max(rgba[at], rgba[at + 1], rgba[at + 2]) > 100 { return true }
-                    }
+                let rows = Int((1 - box.maxY) * Double(height))..<Int((1 - box.minY) * Double(height))
+                func inked(_ x: Int, _ y: Int) -> Bool {
+                    let at = (y * width + x) * 4
+                    return max(rgba[at], rgba[at + 1], rgba[at + 2]) > 100
                 }
-                return false
+                func column(_ x: Int) -> Bool { (0..<width).contains(x) && rows.contains { inked(x, $0) } }
+                let readIn = line.string[..<range.lowerBound].last.map { !$0.isWhitespace } ?? false
+                let step = readIn ? 1 : -1
+                let start = readIn ? left : left - Int(2 * point)
+                guard var near = stride(from: start, to: start + step * Int(18 * point), by: step).first(where: column)
+                else { return nil }
+                var far = near
+                while column(far + step) { far += step }
+                (near, far) = (min(near, far), max(near, far))
+                let marked = rows.filter { y in (near...far).contains { inked($0, y) } }
+                return CGSize(width: far - near + 1, height: (marked.last ?? 0) - (marked.first ?? 0) + 1)
             }
         }
     }

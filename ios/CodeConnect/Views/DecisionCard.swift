@@ -1208,11 +1208,12 @@ struct DecisionCardView: View {
     }
 
     /// The sentence itself, drawn the same way in either home. Where it is its paused or waking sandbox's place
-    /// ("E2B · Paused"), the place's mark stands before it, as the session's bar draws it.
+    /// ("E2B · Paused"), the place's mark stands before it, as the session's bar draws it, at the large scale the
+    /// navigation bar gives its symbols.
     private var unanswerableNote: some View {
         HStack(spacing: 4) {
             if model.sandboxPaused, unanswerableReason == model.actionsBlockedReason {
-                ComputerKindMark(os: "sandbox")
+                Image(systemName: "cloud").font(.system(size: 10)).imageScale(.large).accessibilityHidden(true)
             }
             Text(unanswerableReason)
                 .ccType(CC.type.footnote)
