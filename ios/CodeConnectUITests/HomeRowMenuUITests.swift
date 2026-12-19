@@ -25,9 +25,11 @@ final class HomeRowMenuUITests: XCTestCase {
 
     func testALongPressOffersTheSessionsActionsAndEndAsksFirst() {
         let app = XCUIApplication()
-        // A computer that ends sessions (`stop_run`), as one whose sessions the app started does.
+        // A computer that ends sessions (`stop_run`), as one whose sessions the app started does; its sessions titled by
+        // their first messages, as ccd lists them.
         app.launchArguments = [
-            "-CC_FIXTURE", "hostedSettings", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+            "-CC_FIXTURE", "deck", "-CC_FIXTURE_ARCHIVE", "live", "-CC_FIXTURE_TITLES", "YES",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
         ]
         app.launch()
         let row = app.descendants(matching: .any)

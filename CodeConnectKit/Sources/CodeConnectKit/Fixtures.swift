@@ -415,7 +415,8 @@ enum Fixtures {
                 ackJSON = ackJSON.replacingOccurrences(
                     of: #""browse_folders":true"#, with: #""browse_folders":true,"changes":true,"git_actions":["archive"]"#)
             }
-            if variant == .single, UserDefaults.standard.string(forKey: "CC_FIXTURE_ARCHIVE") == "live" {
+            // `live`, under `single` or `deck`: the computer also ends live sessions (`stop_run`).
+            if variant == .single || variant == .deck, UserDefaults.standard.string(forKey: "CC_FIXTURE_ARCHIVE") == "live" {
                 ackJSON = ackJSON.replacingOccurrences(of: #""browse_folders":true"#, with: #""browse_folders":true,"stop_run":true"#)
             }
             // `-CC_FIXTURE_REWIND YES|rewound|ended`: the computer rewinds (minor 77) and `fx-7` can be rewound; `rewound`
