@@ -799,10 +799,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         return (model, said, reply)
     }
 
-    /// The box offers a reply while paused. It leaves once, after the sandbox advertises Codex compose.
-    func testPausedCodexReplyFromComposerWakesSandbox() async throws {
-        let (model, said, reply) = try await pausedCodexReply()
-        defer { model.connection.stop() }
+    private func reconnectCodex(_ model: AppModel, said: SandboxWakeOnReplyTests.Said) {
         model.connection.sendStub = { [weak model] message in
             guard case .compose(let session, let request, let text, _, _) = message else { return }
             said.add("send " + text)
@@ -814,6 +811,50 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
             Capabilities(canApproveReliably: true, sendText: true, extra: ["codex_compose": .bool(true)]),
             minor: Wire.sandboxStartMinor)
         model.connection.simulateConnectedForTesting()
+    }
+
+    /// An upload lost when the sandbox pauses holds back the whole reply, before it can wake the sandbox.
+    func testPausedCodexReplyKeepsTextAndFileWhenTheLinkLostTheUpload() async throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 0, agent: "codex"))
+        let model = try sandbox(of: machines)
+        defer { model.connection.stop() }
+        live(model, minor: Wire.sandboxStartMinor)
+        model.connection.injectForTesting(listing(inSandbox, lastSeq: 0, agent: "codex", codexLink: "subscribed"))
+        let drafts = try XCTUnwrap(model.drafts(for: uid))
+        drafts.reply = "Read the log"
+        let uploaded = uploads(model)
+        model.attach(data: Data("trace".utf8), name: "trace.log", to: uid)
+        await until { drafts.files.first?.state == .arrived }
+        XCTAssertEqual(drafts.files.first?.state, .arrived)
+        model.connection.simulateDisconnectForTesting()
+        let said = SandboxWakeOnReplyTests.Said()
+        model.connection.startSandbox(
+            record, client: SandboxWakeOnReplyTests.Provider(said: said), wake: false, budget: { SandboxBudget(used: 0) })
+        await until { model.connection.sandboxPaused }
+        XCTAssertTrue(model.connection.sandboxPaused)
+        let reason = try XCTUnwrap(model.filesBlockedReason(for: uid))
+        XCTAssertEqual(reason, "Retry or remove the file that didn’t arrive.")
+        let key = uid
+        let reply = Task { await model.composeToCodex(sessionKey: key, text: drafts.reply, files: true) }
+        await until { !said.lines.isEmpty || model.outcomeNote(for: key, lastSend: nil) != nil }
+        if !said.lines.isEmpty { reconnectCodex(model, said: said) }
+        let result = await reply.value
+        XCTAssertNil(result)
+        XCTAssertEqual(said.lines, [])
+        XCTAssertEqual(model.connection.sentAttachments, [])
+        XCTAssertEqual(model.outcomeNote(for: uid, lastSend: nil)?.text, reason)
+        XCTAssertEqual(drafts.reply, "Read the log")
+        XCTAssertEqual(drafts.files.map(\.id), uploaded.ids)
+    }
+
+    /// The box offers a reply while paused. It leaves once, after the sandbox advertises Codex compose.
+    func testPausedCodexReplyFromComposerWakesSandbox() async throws {
+        let (model, said, reply) = try await pausedCodexReply()
+        defer { model.connection.stop() }
+        reconnectCodex(model, said: said)
         let result = await reply.value
         XCTAssertEqual(result, .started(turnID: "t"))
         XCTAssertEqual(said.lines, ["wake", "send go"])

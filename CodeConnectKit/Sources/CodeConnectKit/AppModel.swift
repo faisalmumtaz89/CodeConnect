@@ -4103,8 +4103,12 @@ public final class AppModel {
     /// `files`: the run's tray goes with it, every file once all have arrived (the reply box's send); no other caller
     /// carries files.
     public func composeToCodex(sessionKey key: String, text: String, files withFiles: Bool = false) async -> ComposeResult? {
-        let files = withFiles ? arrivedFileIDs(key) : []
         let controls = codexControls(for: key)
+        if withFiles, let reason = filesBlockedReason(for: key) {
+            controls.composeNotSent(reason)
+            return nil
+        }
+        let files = withFiles ? self.files(for: key).map(\.id) : []
         if let reason = await wakeForCodexMessage(key) {
             controls.composeNotSent(reason)
             return nil
