@@ -96,8 +96,8 @@ public enum RunListWords {
     /// The head menu's first row, every computer's runs.
     public static let allTitle = "All computers"
 
-    /// A computer not reached, in words (D1).
-    public static let offline = "· Offline"
+    /// A computer not reached, in words (D1), after its name past the place line's own ·.
+    public static let offline = "Offline"
 
     /// An offline computer's line: when it was last reached (D4), else how many runs wait for it, else nothing.
     public static func offlineLine(lastSeen: Date?, waiting: Int, now: Date, calendar: Calendar = .current) -> String? {

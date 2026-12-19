@@ -82,7 +82,7 @@ final class RunListTests: XCTestCase {
         XCTAssertEqual(RunListWords.runs(0), "0 sessions")
         XCTAssertEqual(RunListWords.noneOn("lumen5090"), "None on lumen5090")
         XCTAssertEqual(RunListWords.allTitle, "All computers")
-        XCTAssertEqual(RunListWords.offline, "· Offline")
+        XCTAssertEqual(RunListWords.offline, "Offline")
     }
 
     /// D2 and D4: a time on the same day reads as its clock time, an earlier or later day as the day; an offline

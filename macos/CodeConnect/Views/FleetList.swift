@@ -1609,15 +1609,16 @@ struct FleetLine: View {
         }
     }
 
-    /// The computer's mark and everyday name, or a sandbox session's cloud and provider (board C7), then "· Offline"
-    /// when it is not reached, which never fades with a long name.
+    /// The computer's mark and everyday name, or a sandbox session's cloud and provider (board C7), then its state past a
+    /// · as the project's (a paused sandbox's "Paused", "Offline" when it is not reached), which never fades with a long
+    /// name.
     private func computer(dot: Bool) -> some View {
-        HStack(spacing: Theme.size(4)) {
+        HStack(spacing: 0) {
             Fading {
                 HStack(spacing: Theme.size(4)) {
                     if let provider = row.summary.sandboxProvider {
                         ComputerMark(os: "sandbox", size: 10).opacity(standing?.paused == true ? 0.5 : 1)
-                        Text(standing?.place ?? provider)
+                        Text(provider)
                     } else {
                         Image(os == "linux" ? .sidebarServer : .sidebarMac)
                             .resizable().frame(width: Theme.size(10), height: Theme.size(10))
@@ -1626,7 +1627,10 @@ struct FleetLine: View {
                     }
                 }
             }
-            if offline { Text(RunListWords.offline).fixedSize() }
+            if let state = standing?.state ?? (offline ? RunListWords.offline : nil) {
+                separator.padding(.horizontal, Theme.size(6))
+                Text(state).fixedSize()
+            }
         }
         .layoutPriority(2)
     }

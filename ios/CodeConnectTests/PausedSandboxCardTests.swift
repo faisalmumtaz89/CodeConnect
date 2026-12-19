@@ -64,14 +64,14 @@ final class PausedSandboxCardTests: XCTestCase {
             """.utf8))
     }
 
-    /// The turn that asks, at `time`, to run a load test: its start and the message two minutes before, the call and its
-    /// card.
+    /// The turn that asks, at `time`, to run a load test, as ccd files it: the message two minutes before and Claude's
+    /// start on it, the call and its card.
     private func asking(at time: Date) throws -> [ServerMessage] {
         let input = #"{"command":"wrk -t8 -c200 -d30s localhost:8080"}"#
         let shown = "Bash\\n" + input.replacingOccurrences(of: "\"", with: "\\\"")
         return try [
-            (1, "session_start", "sdk", #"{"model":"claude-sonnet-5-5","permissionMode":"default"}"#, -120.0),
-            (2, "user_message", "daemon", #"{"text":"Load-test the router at 200 concurrent requests"}"#, -120),
+            (1, "user_message", "daemon", #"{"text":"Load-test the router at 200 concurrent requests"}"#, -120.0),
+            (2, "session_start", "sdk", #"{"model":"claude-sonnet-5-5","permissionMode":"default","source":"startup"}"#, -120),
             (3, "tool_call", "hook", #"{"tool_use_id":"toolu_1","tool_name":"Bash","tool_input":\#(input)}"#, 0),
             (4, "approval_request", "hook",
              #"{"card":{"request_id":"toolu_1","tool_name":"Bash","tool_input":\#(input),"display_text":"\#(shown)","#

@@ -112,7 +112,7 @@ struct SandboxStatesRender {
             let placed = place.map { #","place":{"at":"\#($0)","here":false}"# } ?? ""
             return try JSONDecoder().decode(SessionSummary.self, from: Data("""
                 {"session_uid":"\(id)","session_id":"\(id)","cwd":"/work/local-ai","project_label":"local-ai","title":"\(title)",
-                 "lifecycle":"live","link":"attached","last_seq":3,"created_at":"2026-12-14T10:00:00Z",
+                 "lifecycle":"live","link":"attached","last_seq":4,"created_at":"2026-12-14T10:00:00Z",
                  "updated_at":"2026-12-14T10:00:00Z","blocked_on":[],"agent":"claude","git_branch":"\(branch)"\(placed)}
                 """.utf8))
         }
@@ -123,7 +123,7 @@ struct SandboxStatesRender {
         ]))
         // Each with the turn it had: home's own, and the one in E2B as its sandbox wrote it before its link went down.
         for id in ["retry", "fuzz"] {
-            for event in try conversation(id).prefix(3) { home.connection.injectForTesting(event) }
+            for event in try conversation(id).prefix(4) { home.connection.injectForTesting(event) }
         }
         let held = try XCTUnwrapModel(machines.holdSandbox(session: "load-test"))
         held.connection.simulateConnectedForTesting()
@@ -307,6 +307,19 @@ struct SandboxStatesRender {
                 failures.append("\(name)'s · stands \(gaps.before) px after the words before it, \(gaps.after) px before its place")
             }
         }
+        // Every · on a place line is the line's one separator, drawn alike: a paused sandbox's row and header, where its
+        // state follows its place (A1).
+        for (name, render, rows) in [("a paused sandbox's row", paused, 308..<336), ("a paused sandbox's header", pausedPane, 56..<82)] {
+            let found = dots(render, rows: rows, columns: 36..<1400)
+            guard found.count == 2 else {
+                failures.append("\(name) draws \(found.count) ·, not one before its place and one before its state")
+                continue
+            }
+            let (first, second) = (found[0], found[1])
+            if abs(first.before - second.before) > 2 || abs(first.after - second.after) > 2 || abs(first.ink - second.ink) > 0.02 {
+                failures.append("\(name) draws its two · unlike: \(first) and \(second)")
+            }
+        }
         if differs(paused, pausedLinked, in: (x: 0, y: 0, width: 1040, height: 1200)) { failures.append("a paused row reads offline") }
         if differs(pausedPane, pausedPaneLinked, in: (x: 0, y: 0, width: 1520, height: 140)) {
             failures.append("a paused header reads offline")
@@ -325,9 +338,14 @@ struct SandboxStatesRender {
     }
 
     /// The ink either side of the first · on a line of a render (its pixel `rows`, read across `columns`, which start on its
-    /// ground), in pixels: from the ink before it, and to the ink after it. The · is a run of ink at most 6 pixels wide
-    /// and tall, after some other ink.
+    /// ground), in pixels: from the ink before it, and to the ink after it.
     static func dotGaps(_ b: NSBitmapImageRep, rows: Range<Int>, columns: Range<Int>) -> (before: Int, after: Int)? {
+        dots(b, rows: rows, columns: columns).first.map { ($0.before, $0.after) }
+    }
+
+    /// Each · on a line of a render, as `dotGaps` reads one, with its brightest ink. A · is a run of ink at most 6 pixels
+    /// wide and tall, about as wide as tall (a hyphen is not), between other ink.
+    static func dots(_ b: NSBitmapImageRep, rows: Range<Int>, columns: Range<Int>) -> [(before: Int, after: Int, ink: CGFloat)] {
         let ground = b.colorAt(x: columns.lowerBound, y: rows.lowerBound)
         var runs: [(x: Range<Int>, y: ClosedRange<Int>)] = []
         for x in columns where x < b.pixelsWide {
@@ -339,10 +357,15 @@ struct SandboxStatesRender {
                 runs.append((x..<x + 1, top...bottom))
             }
         }
-        guard let dot = runs.indices.dropFirst().first(where: { runs[$0].x.count <= 6 && runs[$0].y.count <= 6 }),
-            dot + 1 < runs.count
-        else { return nil }
-        return (runs[dot].x.lowerBound - runs[dot - 1].x.upperBound, runs[dot + 1].x.lowerBound - runs[dot].x.upperBound)
+        return runs.indices.dropFirst().dropLast().filter {
+            runs[$0].x.count <= 6 && runs[$0].y.count <= 6 && abs(runs[$0].x.count - runs[$0].y.count) <= 2
+        }.map { dot in
+            let ink = runs[dot].x.flatMap { x in runs[dot].y.compactMap { b.colorAt(x: x, y: $0)?.usingColorSpace(.deviceRGB) } }
+                .map { max($0.redComponent, $0.greenComponent, $0.blueComponent) }.max() ?? 0
+            return (
+                runs[dot].x.lowerBound - runs[dot - 1].x.upperBound, runs[dot + 1].x.lowerBound - runs[dot].x.upperBound, ink
+            )
+        }
     }
 
     /// The first column of pixels from the left with anything drawn on the ground (the window colour, read in the
@@ -410,20 +433,23 @@ struct SandboxStatesRender {
     static func inSandbox(_ id: String, place: String, mode: String = "bypassPermissions") throws -> SessionSummary {
         try JSONDecoder().decode(SessionSummary.self, from: Data("""
             {"session_uid":"\(id)","session_id":"\(id)","cwd":"/work/local-ai","project_label":"local-ai",
-             "title":"Load-test the router","lifecycle":"live","link":"attached","last_seq":4,
+             "title":"Load-test the router","lifecycle":"live","link":"attached","last_seq":5,
              "created_at":"2026-12-15T16:30:00Z","updated_at":"2026-12-15T16:34:00Z","blocked_on":[],"agent":"claude",
              "git_branch":"router-load-test","place":\(place),"model":{"value":"claude-sonnet-5-5","seq":1},
              "model_label":"Sonnet 5.5","permission_mode":{"value":"\(mode)","seq":1}}
             """.utf8))
     }
 
-    /// The session `id`'s conversation in its sandbox: its start, a message, its turn's end, and the end its move filed.
+    /// The session `id`'s conversation in its sandbox, as ccd files a turn: the message, Claude's start on it (a launch),
+    /// its answer, the turn's end, and the end its move filed.
     static func conversation(_ id: String) throws -> [ServerMessage] {
         try [
-            (1, "session_start", "sdk", #"{"model":"claude-sonnet-5-5","permissionMode":"bypassPermissions"}"#),
-            (2, "user_message", "daemon", #"{"text":"Load-test the router at 200 concurrent requests"}"#),
-            (3, "turn_complete", "sdk", "{}"),
-            (4, "session_end", "daemon", #"{"exit_code":null,"reason":"Stopped: its process ended","moved":true}"#),
+            (1, "user_message", "daemon", #"{"text":"Load-test the router at 200 concurrent requests"}"#),
+            (2, "session_start", "sdk", #"{"model":"claude-sonnet-5-5","permissionMode":"bypassPermissions","source":"startup"}"#),
+            (3, "agent_message", "sdk",
+             #"{"message":{"content":[{"type":"text","text":"The router held 200 concurrent requests for 30 seconds with no errors: p50 42 ms, p99 188 ms."}],"model":"claude-sonnet-5-5"}}"#),
+            (4, "turn_complete", "sdk", "{}"),
+            (5, "session_end", "daemon", #"{"exit_code":null,"reason":"Stopped: its process ended","moved":true}"#),
         ].map { seq, kind, source, payload in
             .event(try JSONDecoder().decode(Event.self, from: Data("""
                 {"seq":\(seq),"session_uid":"\(id)","session_id":"\(id)","ts":"2026-12-15T16:3\(seq):00.000Z",
@@ -433,13 +459,13 @@ struct SandboxStatesRender {
     }
 
     /// The session `id`'s turn in its sandbox that asks, at `time`, to run a load test, in Claude's default mode, which
-    /// asks before a command: its start and the message two minutes before, the call and its card.
+    /// asks before a command: the message two minutes before and Claude's start on it, the call and its card.
     static func asking(_ id: String, at time: Date) throws -> [ServerMessage] {
         let input = #"{"command":"wrk -t8 -c200 -d30s localhost:8080"}"#
         let shown = "Bash\\n" + input.replacingOccurrences(of: "\"", with: "\\\"")
         return try [
-            (1, "session_start", "sdk", #"{"model":"claude-sonnet-5-5","permissionMode":"default"}"#, -120.0),
-            (2, "user_message", "daemon", #"{"text":"Load-test the router at 200 concurrent requests"}"#, -120),
+            (1, "user_message", "daemon", #"{"text":"Load-test the router at 200 concurrent requests"}"#, -120.0),
+            (2, "session_start", "sdk", #"{"model":"claude-sonnet-5-5","permissionMode":"default","source":"startup"}"#, -120),
             (3, "tool_call", "hook", #"{"tool_use_id":"toolu_1","tool_name":"Bash","tool_input":\#(input)}"#, 0),
             (4, "approval_request", "hook",
              #"{"card":{"request_id":"toolu_1","tool_name":"Bash","tool_input":\#(input),"display_text":"\#(shown)","#
@@ -518,7 +544,15 @@ struct SandboxStatesRender {
             pairing: pairing(), root: scratch())
         moving.models[0].connection.injectForTesting(.sessions([try inSandbox("load-test", place: comingHome)]))
         try XCTUnwrapModel(moving.sandboxes.first).connection.injectForTesting(.sessions([try inSandbox("load-test", place: comingHome)]))
-        try scene(moving, "load-test", "moving-home", in: out)
+        let movingPane = try scene(moving, "load-test", "moving-home", in: out)
+        // A route draws each place's mark, as a row does (C9): where the session goes too, home by its computer's.
+        moving.pairing.noteMachine(name: "lumen5090", os: "macos", daemonID: "lumen", id: try XCTUnwrapID(moving.models[0].machineID))
+        let toAMac = snapshot(
+            StatesPane(machines: moving, row: try XCTUnwrapRow(moving.fleet.first { $0.id == "load-test" })),
+            size: CGSize(width: 760, height: 620), wait: 1)
+        if !differs(movingPane, toAMac, in: (x: 0, y: 50, width: 1000, height: 40)) {
+            failures.append("a route home draws no mark for the computer it goes to")
+        }
 
         // Handed home by its sandbox before home's list says home writes it: still the sandbox's, with its conversation.
         let handed = try handedOver(
@@ -527,19 +561,13 @@ struct SandboxStatesRender {
         handed.models[0].connection.injectForTesting(.sessions([try inSandbox("load-test", place: comingHome)]))
         try XCTUnwrapModel(handed.sandboxes.first).connection.injectForTesting(
             .sessions([try inSandbox("load-test", place: #"{"at":"home","here":false}"#)]))
-        // Its row and header name home by home's mark, as when home writes it: its computer's, not the sandbox's daemon's.
-        // Drawn as soon as both are made, before a link with nothing to say has gone quiet long enough to say so.
+        // Its row names home by home's mark, as when home writes it: its computer's, not the sandbox's daemon's; its header
+        // says the route home, whose marks the moving home's check reads. Drawn as soon as both are made, before a link
+        // with nothing to say has gone quiet long enough to say so.
         let home = try handedOver(
             copy: try inSandbox("load-test", place: #"{"at":"home","here":true}"#), own: nil, pairing: pairing(), root: scratch())
         let lists = [handed, home].map { snapshot(StatesList(machines: $0, opened: "load-test"), size: CGSize(width: 260, height: 300), wait: 1) }
-        let panes = try [handed, home].map {
-            snapshot(
-                StatesPane(machines: $0, row: try XCTUnwrapRow($0.fleet.first { $0.id == "load-test" })),
-                size: CGSize(width: 760, height: 620), wait: 1)
-        }
-        if differs(lists[0], lists[1], in: (x: 30, y: 304, width: 370, height: 32))
-            || differs(panes[0], panes[1], in: (x: 0, y: 50, width: 1000, height: 40))
-        {
+        if differs(lists[0], lists[1], in: (x: 30, y: 304, width: 370, height: 32)) {
             failures.append("a session handed home draws another mark for its computer than home's own row does")
         }
         try scene(handed, "load-test", "handed-home", in: out)

@@ -564,7 +564,7 @@ struct FleetView: View {
     /// The place a row's second line names: its computer, unless the list is narrowed to it, or the sandbox it runs in,
     /// which the narrowing to its home does not say.
     private func placeName(_ row: FleetRow, narrowed: Bool) -> String? {
-        if let provider = row.summary.sandboxProvider { return machines.standing(session: row.id)?.place ?? provider }
+        if let provider = row.summary.sandboxProvider { return provider }
         return narrowed ? nil : SessionList.everydayName(row.machineName ?? "")
     }
 
@@ -580,6 +580,7 @@ struct FleetView: View {
             project: SessionList.projectName(row),
             computer: placeName(row, narrowed: narrowed),
             os: row.summary.sandboxProvider == nil ? computer(of: row).machineOS : "sandbox",
+            state: machines.standing(session: row.id)?.state,
             approval: ask,
             subSessions: entry.children.isEmpty ? nil : HomeRow.SubSessions(count: entry.children.count, open: entry.open))
     }
@@ -593,6 +594,7 @@ struct FleetView: View {
             project: SessionList.projectName(row),
             computer: placeName(row, narrowed: narrowed),
             os: row.summary.sandboxProvider == nil ? computer(of: row).machineOS : "sandbox",
+            state: machines.standing(session: row.id)?.state,
             approval: ask,
             highlight: words)
     }

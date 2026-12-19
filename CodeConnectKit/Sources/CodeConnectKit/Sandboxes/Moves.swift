@@ -123,12 +123,6 @@ public enum SandboxMoveWords {
     /// "Moving to E2B. You can reply once it’s there."
     public static func replyWait(movingTo place: String) -> String { "Moving to \(place). You can reply once it’s there." }
 
-    /// The header's place while a move out is under way: "lumen5090 → E2B".
-    @MainActor public static func route(_ flow: SandboxFlow) -> String {
-        let provider = flow.provider.displayName
-        return flow.kind == .moveHome || flow.kind == .end ? route(from: provider, to: flow.home) : route(from: flow.home, to: provider)
-    }
-
     /// "lumen5090 → E2B".
     public static func route(from: String, to: String) -> String { "\(from) → \(to)" }
 
