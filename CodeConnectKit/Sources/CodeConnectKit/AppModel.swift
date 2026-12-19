@@ -4086,6 +4086,18 @@ public final class AppModel {
         codexControls(for: key).stop(forRunningTurn: shown(for: key)?.runningTurn)
     }
 
+    /// A paused sandbox has no hello. Both Codex message paths need it back before checking compose support.
+    private func wakeForCodexMessage(_ key: String) async -> String? {
+        guard sandboxSession == key, connection.sandboxPaused || connection.sandboxWaking else { return nil }
+        if let wait = sandboxWait?(key) { return wait }
+        do {
+            try await connection.wakeSandboxIfPaused()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     /// **Say something to this Codex session.**
     @discardableResult
     /// `files`: the run's tray goes with it, every file once all have arrived (the reply box's send); no other caller
@@ -4093,6 +4105,10 @@ public final class AppModel {
     public func composeToCodex(sessionKey key: String, text: String, files withFiles: Bool = false) async -> ComposeResult? {
         let files = withFiles ? arrivedFileIDs(key) : []
         let controls = codexControls(for: key)
+        if let reason = await wakeForCodexMessage(key) {
+            controls.composeNotSent(reason)
+            return nil
+        }
         guard let summary = summary(for: key) else {
             controls.composeNotSent("This session is not in the fleet.")
             return nil
@@ -4166,6 +4182,7 @@ public final class AppModel {
     /// hash of the words, so a re-send of the same words is recognised by the daemon and replayed, never
     /// typed twice. A refusal comes back in the app's own words, never ccd's raw sentence.
     private func composeComment(text: String, to key: String, card: String? = nil) async -> ComposeAttempt {
+        if let reason = await wakeForCodexMessage(key) { return .refused(reason) }
         guard let summary = summary(for: key) else { return .failed("This session is not in the fleet.") }
         states[key]?.rebuildNow()
         if let blocked = composeBlocked(for: key) { return .refused(blocked) }

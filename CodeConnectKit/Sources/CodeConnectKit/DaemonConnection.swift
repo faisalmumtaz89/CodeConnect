@@ -417,7 +417,7 @@ public final class DaemonConnection {
 
     /// A reply to a paused sandbox wakes it and goes once it is back (minor 97): it is held here, not dropped and not
     /// sent to a connection that is not there, and it leaves once, after the sandbox has answered its hello.
-    private func wakeSandboxIfPaused() async throws {
+    func wakeSandboxIfPaused() async throws {
         guard sandbox != nil, !phase.isConnected else { return }
         let deadline = ContinuousClock.now + Self.wakeWait
         var woken = false

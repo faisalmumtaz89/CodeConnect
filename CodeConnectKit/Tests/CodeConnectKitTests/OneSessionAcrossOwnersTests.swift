@@ -65,7 +65,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
     /// permission mode `mode` when one is filed, run by `agent`.
     private func listing(
         _ place: String?, lastSeq: UInt64, session: String? = nil, title: String? = nil, mode: String? = nil,
-        agent: String = "claude"
+        agent: String = "claude", codexLink: String = "none"
     ) -> ServerMessage {
         let session = session ?? uid
         let placed = (place.map { #","place":\#($0)"# } ?? "")
@@ -78,7 +78,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
                 """
                 {"session_uid":"\(session)","session_id":"\(session)","cwd":"/work/app","project_label":"app",
                  "lifecycle":"live","link":"attached","last_seq":\(lastSeq),"created_at":"2026-12-14T10:00:00Z",
-                 "updated_at":"2026-12-14T10:00:00Z","blocked_on":[],"agent":"\(agent)"\(placed)\(titled)}
+                 "updated_at":"2026-12-14T10:00:00Z","blocked_on":[],"codex_link":"\(codexLink)","agent":"\(agent)"\(placed)\(titled)}
                 """.utf8))
         return .sessions([summary])
     }
@@ -767,6 +767,71 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(machines.sandboxes.count, 1, "another provider's key")
         SandboxProviders.app().keyReplaced(.e2b)
         XCTAssertTrue(machines.sandboxes.isEmpty)
+    }
+
+    private func pausedCodexReply() async throws -> (AppModel, SandboxWakeOnReplyTests.Said, Task<ComposeResult?, Never>) {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 0, agent: "codex"))
+        let sandbox = try sandbox(of: machines)
+        sandbox.connection.injectForTesting(listing(inSandbox, lastSeq: 0, agent: "codex", codexLink: "subscribed"))
+        let said = SandboxWakeOnReplyTests.Said()
+        sandbox.connection.startSandbox(
+            record, client: SandboxWakeOnReplyTests.Provider(said: said), wake: false, budget: { SandboxBudget(used: 0) })
+        await until { sandbox.connection.sandboxPaused }
+        XCTAssertTrue(sandbox.connection.sandboxPaused)
+        let model = try XCTUnwrap(machines.model(forSession: uid))
+        XCTAssertTrue(model === sandbox)
+        let drafts = try XCTUnwrap(model.drafts(for: uid))
+        drafts.reply = "go"
+        XCTAssertEqual(model.summary(for: uid)?.codexLink, .subscribed)
+        XCTAssertFalse(model.daemonProfile.isConnected)
+        XCTAssertEqual(model.sandboxReplyPrompt(for: uid), "Reply to wake Codex on E2B")
+        XCTAssertNil(model.sendBlockedReason(for: uid, draft: drafts.reply))
+        XCTAssertEqual(model.submission(of: drafts.reply, to: uid), .codex)
+        let key = uid
+        let reply = Task { await model.composeToCodex(sessionKey: key, text: drafts.reply, files: true) }
+        await until { !said.lines.isEmpty || model.outcomeNote(for: key, lastSend: nil) != nil }
+        XCTAssertEqual(said.lines, ["wake"], model.outcomeNote(for: uid, lastSend: nil)?.text ?? "No note")
+        XCTAssertEqual(machines.standing(session: uid)?.place, "E2B · Waking")
+        XCTAssertTrue(model.connection.sentAttachments.isEmpty)
+        return (model, said, reply)
+    }
+
+    /// The box offers a reply while paused. It leaves once, after the sandbox advertises Codex compose.
+    func testPausedCodexReplyFromComposerWakesSandbox() async throws {
+        let (model, said, reply) = try await pausedCodexReply()
+        defer { model.connection.stop() }
+        model.connection.sendStub = { [weak model] message in
+            guard case .compose(let session, let request, let text, _, _) = message else { return }
+            said.add("send " + text)
+            model?.connection.injectForTesting(
+                .composeResult(sessionID: session, requestID: request, result: .started(turnID: "t")))
+        }
+        model.connection.simulateSandboxForTesting()
+        model.connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["codex_compose": .bool(true)]),
+            minor: Wire.sandboxStartMinor)
+        model.connection.simulateConnectedForTesting()
+        let result = await reply.value
+        XCTAssertEqual(result, .started(turnID: "t"))
+        XCTAssertEqual(said.lines, ["wake", "send go"])
+    }
+
+    /// When the link returns to paused instead of answering its hello, the reply stays in the box.
+    func testPausedCodexReplyStaysInTheBoxWhenTheSandboxRemainsPaused() async throws {
+        let (model, said, reply) = try await pausedCodexReply()
+        defer { model.connection.stop() }
+        let sent = written(model)
+        model.connection.simulateSandboxForTesting(paused: true)
+        let result = await reply.value
+        XCTAssertNil(result)
+        XCTAssertEqual(model.outcomeNote(for: uid, lastSend: nil)?.text, ConnectionError.notConnected.localizedDescription)
+        XCTAssertEqual(model.drafts(for: uid)?.reply, "go")
+        XCTAssertEqual(said.lines, ["wake"])
+        XCTAssertTrue(sent.frames.isEmpty)
+        XCTAssertTrue(model.connection.sentAttachments.isEmpty)
     }
 
     /// **Pulling to refresh and coming to the foreground leave a paused sandbox paused.** Only a reply, or Try Again on the
