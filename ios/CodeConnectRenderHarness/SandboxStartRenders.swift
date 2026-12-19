@@ -129,8 +129,8 @@ extension RenderCatalog {
         },
         RenderScenario(
             name: "sandbox-move-sending", purpose: "A move once the agent is signed in: the steps done, the code on its way",
-            arguments: ["-CC_FIXTURE", "deck", "-CC_DEEPLINK", "codeconnect://session/fx-1", "-CC_SANDBOX_MOVE", "sending",
-                        "-CC_SANDBOX_MOVE_SESSION", "fx-1"]
+            arguments: ["-CC_FIXTURE", "timeline", "-CC_DEEPLINK", "codeconnect://session/fx-6", "-CC_SANDBOX_MOVE", "sending",
+                        "-CC_SANDBOX_MOVE_SESSION", "fx-6"]
         ) { app, driver in
             try driver.requireExists(driver.text(containing: "Sending the code", in: app), "the step under way")
             // The header stands as the timeline's notices do: its mark in the gutter, its words on the content column,
@@ -148,8 +148,8 @@ extension RenderCatalog {
         },
         RenderScenario(
             name: "sandbox-move-home", purpose: "A session coming home: one step, then the sandbox is gone",
-            arguments: ["-CC_FIXTURE", "deck", "-CC_DEEPLINK", "codeconnect://session/fx-1", "-CC_SANDBOX_MOVE", "home",
-                        "-CC_SANDBOX_MOVE_SESSION", "fx-1"]
+            arguments: ["-CC_FIXTURE", "timeline", "-CC_DEEPLINK", "codeconnect://session/fx-6", "-CC_SANDBOX_MOVE", "home",
+                        "-CC_SANDBOX_MOVE_SESSION", "fx-6"]
         ) { app, driver in
             try driver.requireExists(driver.text(containing: "Bringing back the code", in: app), "the step under way")
         },
