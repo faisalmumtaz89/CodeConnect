@@ -164,7 +164,7 @@ final class HostedRunRowsTests: XCTestCase {
         XCTAssertEqual(
             row,
             NoticeItem(
-                kind: .sessionStart, symbol: "play-circle", title: "Conversation compacted", detail: nil,
+                kind: .sessionStart, symbol: "info", title: "Conversation compacted", detail: nil,
                 severity: .info))
     }
 
