@@ -24387,6 +24387,110 @@ mod tests {
         );
     }
 
+    /// **A Cancel never cuts a move under way: home refuses it, and the move goes on.** A start whose device has handed
+    /// home its sandbox is sending; a Cancel from another device's End is refused in home's words, the claim stays the
+    /// move's, and the move is still running to answer its device. Must-fail: the Cancel aborts the move's task first,
+    /// so the start's device never hears how its move ended.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cancel_while_a_start_is_sending_is_refused_and_the_move_goes_on() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = test_daemon();
+        let parent = std::env::temp_dir().join(format!(
+            "ccd-sandbox-sending-{}-{}",
+            std::process::id(),
+            thread_tag()
+        ));
+        let folder = parent.join("app");
+        std::fs::create_dir_all(&folder).unwrap();
+        let start = protocol::ws::SandboxStart {
+            cwd: folder.to_string_lossy().into_owned(),
+            agent: protocol::agent::AgentKind::Claude,
+            prompt: Some("Load-test the router".into()),
+        };
+        crate::moves::claim(
+            &daemon,
+            "m-sending",
+            protocol::ws::MoveDirection::Out,
+            None,
+            Some(&start),
+            "E2B",
+        )
+        .await;
+        // A sandbox that takes the connection and never answers: the move stays at its sending step.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", silent.local_addr().unwrap());
+        let held = tokio::spawn(async move {
+            let mut kept = Vec::new();
+            while let Ok((socket, _)) = silent.accept().await {
+                kept.push(socket);
+            }
+        });
+        let (replies, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let run = protocol::ws::ClientMessage::RunMove {
+            timer: None,
+            move_id: "m-sending".into(),
+            address,
+            headers: Default::default(),
+            secret: "s".into(),
+            interrupt: false,
+        };
+        crate::moves::handle(&daemon, &run, &replies).await;
+        loop {
+            match heard.recv().await {
+                Some(protocol::ws::ServerMessage::MoveState {
+                    stage: protocol::ws::MoveStage::Sending,
+                    ..
+                }) => break,
+                Some(_) => continue,
+                None => panic!("the move ended before it sent"),
+            }
+        }
+        let said = crate::moves::cancel(&daemon, "m-sending").await;
+        let listed = daemon.sessions().await.unwrap();
+        let place = listed
+            .iter()
+            .find(|session| {
+                session
+                    .place
+                    .as_ref()
+                    .and_then(|place| place.move_id.as_deref())
+                    == Some("m-sending")
+            })
+            .map(|session| session.lifecycle);
+        let running = crate::moves::handle(
+            &daemon,
+            &protocol::ws::ClientMessage::GetMove {
+                move_id: "m-sending".into(),
+            },
+            &replies,
+        )
+        .await;
+        held.abort();
+        let _ = std::fs::remove_dir_all(&parent);
+        let stage = |message: &protocol::ws::ServerMessage| match message {
+            protocol::ws::ServerMessage::MoveState { stage, reason, .. } => {
+                (*stage, reason.clone())
+            }
+            other => panic!("not a move's state: {other:?}"),
+        };
+        assert_eq!(
+            (
+                stage(&said),
+                place,
+                running.as_ref().map(|said| stage(said).0)
+            ),
+            (
+                (
+                    protocol::ws::MoveStage::Sending,
+                    Some("This session is moving.".to_string())
+                ),
+                Some(Lifecycle::Starting),
+                Some(protocol::ws::MoveStage::Sending)
+            )
+        );
+    }
+
     /// **The start-in-a-sandbox listing fixture is what this build emits**, for the apps' tests of the row it draws.
     #[cfg(unix)]
     #[tokio::test]

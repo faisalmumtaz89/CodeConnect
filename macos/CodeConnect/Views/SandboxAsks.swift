@@ -7,6 +7,8 @@ import SwiftUI
 private struct SandboxAsk {
     let row: FleetRow
     let words: AskWords
+    /// End's card of a start another device began, which only ever gives the start up.
+    var start = false
 }
 
 extension View {
@@ -73,15 +75,16 @@ private struct EndsSandboxSession: ViewModifier {
                 guard let row = request else { return }
                 request = nil
                 Task {
+                    let start = machines.canEndStart(row)
                     if let words = await machines.endAsk(for: row) {
-                        asking = SandboxAsk(row: row, words: words)
+                        asking = SandboxAsk(row: row, words: words, start: start)
                     } else {
                         note = "This \(HostDevice.current.name) holds no key to the sandbox the session is in."
                     }
                 }
             }
             .confirmation($asking) { ask in
-                Confirmation(ask.words, cancelID: "endRun.cancel", confirmID: "endRun.confirm") { end(ask.row) }
+                Confirmation(ask.words, cancelID: "endRun.cancel", confirmID: "endRun.confirm") { end(ask) }
             }
             .confirmation($note) { note in
                 Confirmation(
@@ -89,13 +92,9 @@ private struct EndsSandboxSession: ViewModifier {
             }
     }
 
-    private func end(_ row: FleetRow) {
-        guard !machines.canEndStart(row) else {
-            Task {
-                do { try await machines.endStart(row) } catch { note = error.localizedDescription }
-            }
-            return
+    private func end(_ ask: SandboxAsk) {
+        Task {
+            do { try await machines.end(ask.row, start: ask.start) } catch { note = error.localizedDescription }
         }
-        do { try machines.end(row) } catch { note = error.localizedDescription }
     }
 }

@@ -1327,8 +1327,21 @@ pub(crate) async fn cancel(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage
     let Ok(Some((uid, place))) = daemon.store.place_of_move(move_id) else {
         return state(move_id, MoveStage::Unknown, None);
     };
-    if let Some((_, task)) = daemon.moves.running.lock().await.remove(move_id) {
-        task.abort();
+    // Only a move that waits for its agent's turn is stopped; one that sends or takes the session is never cut.
+    {
+        let mut running = daemon.moves.running.lock().await;
+        if let Some((stage, _)) = running
+            .get(move_id)
+            .filter(|(stage, _)| *stage != MoveStage::Waiting)
+        {
+            return with_reason(
+                state(move_id, *stage, Some(&uid)),
+                "This session is moving.",
+            );
+        }
+        if let Some((_, task)) = running.remove(move_id) {
+            task.abort();
+        }
     }
     let _gate = daemon.move_gate(&uid).await.lock_owned().await;
     // One write that a flip already made wins: then the move finishes when it is run again.

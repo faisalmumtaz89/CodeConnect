@@ -288,9 +288,10 @@ extension Machines {
     }
 
     /// Whether End on `row` gives up a start another device began, whose claim home still holds: no sign-in of it is
-    /// under way on this device, whose Cancel stands beside it, and no start of this device's that may be it yet.
+    /// under way on this device, whose Cancel stands beside it, no flow of this device's makes it (a child an agent
+    /// started), and no start of this device's that may be it yet.
     public func canEndStart(_ row: FleetRow) -> Bool {
-        startsElsewhere(row.id) && startSignIn(session: row.id) == nil
+        startsElsewhere(row.id) && startSignIn(session: row.id) == nil && flows[row.id]?.outcome != .running
             && !starts.contains { $0.outcome == .running && $0.session == nil }
     }
 
@@ -353,15 +354,14 @@ extension Machines {
         return flow
     }
 
-    /// End `row`, a start another device began (`canEndStart`): its home gives the start up, which removes the session,
-    /// and the sandbox is signed out and deleted when this device holds its record and the provider answers, as a Cancel
-    /// on its sign-in does. Throws, in home's words, when home did not give it up.
+    /// End `row`, a start another device began (`canEndStart`), as its card was opened on it: its home gives that start's
+    /// move up, which removes the session, and the sandbox is signed out and deleted when this device holds its record and
+    /// the provider answers, as a Cancel on its sign-in does. Throws, in home's words, when home did not give it up.
     @MainActor
     public func endStart(
         _ row: FleetRow, record: (String) -> SandboxRecord? = { (try? SandboxRecords.load($0)) ?? nil }
     ) async throws {
-        guard let home = models.first(where: { $0.writes(row.id) }), let moveID = home.summary(for: row.id)?.place?.moveID
-        else { return }
+        guard let home = model(for: row.machineID), let moveID = row.summary.place?.moveID else { return }
         let ask: SandboxMove.Home = { try await home.connection.move($0) }
         if let record = record(row.id), let client = try? await Self.providerClient(record.provider) {
             try await SandboxMove(provider: record.provider, client: client, home: ask)
@@ -371,6 +371,16 @@ extension Machines {
             guard said.stage == .cancelled else { throw SandboxMove.Failure.refused(said.reason ?? FleetWords.refusedPlainly) }
         }
         home.refreshFleet()
+    }
+
+    /// End `row` as the card asked: a start's card (`start`, `canEndStart` when it opened) only ever gives the start up, a
+    /// refusal changing nothing; any other brings the session home and ends it (`end(_:)`).
+    @MainActor
+    public func end(
+        _ row: FleetRow, start: Bool, record: (String) -> SandboxRecord? = { (try? SandboxRecords.load($0)) ?? nil }
+    ) async throws {
+        if start { return try await endStart(row, record: record) }
+        try end(row)
     }
 }
 

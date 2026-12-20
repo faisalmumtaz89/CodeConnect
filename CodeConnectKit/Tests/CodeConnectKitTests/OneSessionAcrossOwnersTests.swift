@@ -1118,6 +1118,57 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(cancelled, ["m-start"])
     }
 
+    /// **End never gives up a start this device is making**: a child an agent started, whose sandbox this device makes, is
+    /// this device's own flow, not another device's start. Must-fail (review 1): only `starts` was counted, so its row
+    /// offered End, which would cancel this device's own claim.
+    func testEndIsNotOfferedOnAChildThisDeviceIsStarting() throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        let claimed = try sandboxStart("claimed")
+        home.connection.injectForTesting(.sessions([claimed]))
+        let child = StartedChild(
+            index: 0, moveID: "m-start", sessionUID: claimed.sessionUID, cwd: "/work/app", agent: "claude", place: "E2B")
+        machines.flows[claimed.sessionUID] = .fixture(step: .making, job: .child(child, requestID: "r", say: { _ in }))
+        let row = try XCTUnwrap(machines.fleet.first { $0.id == claimed.sessionUID })
+        XCTAssertFalse(machines.canEndStart(row))
+    }
+
+    /// **A start's card gives up the start it was opened on, whatever the row says once End is confirmed**: the session
+    /// moved on while the card was open, home refuses the start's cancel in its words, and nothing else is asked, never
+    /// the End that brings a session home and ends it. Must-fail (review 2): confirming chose again, and went to that End.
+    func testTheStartsCardOnlyGivesUpTheStart() async throws {
+        let service = SyncedKeychain.service
+        SyncedKeychain.service = "com.codeconnect.synced.test-\(UUID().uuidString)"
+        addTeardownBlock { SyncedKeychain.service = service }
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        let written = Written()
+        home.connection.sendStub = { [weak home] message in
+            written.frames.append(message)
+            if case .cancelMove(let moveID) = message {
+                home?.connection.injectForTesting(
+                    .moveState(MoveState(moveID: moveID, stage: .sending, reason: "This session is moving.")))
+            }
+        }
+        let claimed = try sandboxStart("claimed")
+        home.connection.injectForTesting(.sessions([claimed]))
+        let row = try XCTUnwrap(machines.fleet.first { $0.id == claimed.sessionUID })
+        let start = machines.canEndStart(row)
+        XCTAssertTrue(start, "the card opens on the start")
+        home.connection.injectForTesting(.sessions([try sandboxStart("flipped")]))
+        do {
+            try await machines.end(row, start: start, record: { _ in nil })
+            XCTFail("home did not give the start up, and something was ended")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "This session is moving.")
+        }
+        let cancelled = written.frames.compactMap { if case .cancelMove(let moveID) = $0 { moveID } else { nil } }
+        XCTAssertEqual(cancelled, ["m-start"])
+        XCTAssertNil(machines.flows[claimed.sessionUID], "no End was begun")
+    }
+
     // MARK: - A session a move stopped
 
     /// The session's event `seq` of `kind`, as its daemon files it.
