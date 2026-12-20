@@ -7,9 +7,9 @@ final class ToolCallTokensTests: XCTestCase {
     private typealias Spec = (dark: (UInt32, Double), light: (UInt32, Double))
 
     private let spec: [String: Spec] = [
-        "macText1": ((0xD8D8DC, 1), (0x1D1D1F, 1)),
-        "macText2": ((0x9C9CA3, 1), (0x55555C, 1)),
-        "macText3": ((0x83838A, 1), (0x6E6E75, 1)),
+        "macText1": ((0xEDEDED, 1), (0x1D1D1F, 1)),
+        "macText2": ((0xB4B4BA, 1), (0x55555C, 1)),
+        "macText3": ((0xA0A0A6, 1), (0x6E6E75, 1)),
         "iphoneText1": ((0xEDEDF0, 1), (0x111111, 1)),
         "iphoneText2": ((0xA1A1A6, 1), (0x4F4F55, 1)),
         "iphoneText3": ((0x7C7C82, 1), (0x6C6C72, 1)),

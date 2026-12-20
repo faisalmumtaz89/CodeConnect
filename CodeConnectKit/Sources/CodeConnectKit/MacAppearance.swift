@@ -733,11 +733,11 @@ extension ThemePalette {
     /// The app's original dark look.
     public static let defaultDark = ThemePalette(
         window: ThemeColor(0x111113), sidebar: ThemeColor(0x09090A),
-        text: ThemeColor(0xD8D8DC), accent: ThemeColor(0xEDEDED),
+        text: ThemeColor(0xEDEDED), accent: ThemeColor(0xEDEDED),
         code: ThemeColor(0x0E0E10), amber: ThemeColor(Hex.warning),
         green: ThemeColor(Hex.success), red: ThemeColor(Hex.danger),
         raised: ThemeColor(0x1C1C1F), sheet: ThemeColor(0x19191C),
-        text2: ThemeColor(0x9C9CA3), text3: ThemeColor(0x83838A),
+        text2: ThemeColor(0xB4B4BA), text3: ThemeColor(0xA0A0A6),
         terminal: ThemeColor(0x0B0B0D), terminalText: ThemeColor(0xB4B4BA),
         onAccent: ThemeColor(0x000000), pane: ThemeColor(0x151517),
         link: ThemeColor(0xEDEDED), diffAddBg: ThemeColor(Hex.successMuted),

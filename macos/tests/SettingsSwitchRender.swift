@@ -30,10 +30,10 @@ import SwiftUI
         AppearanceStore.shared.configure(defaults: nil, systemIsDark: true)
         let off = pixels(false, .dark)
         let on = pixels(true, .dark)
-        // Off: white at 14% over the window (#111113) with a #D8D8DC knob at the left; on: #EDEDED with a #111113 knob at the right.
+        // Off: white at 14% over the window (#111113) with a #EDEDED knob at the left; on: #EDEDED with a #111113 knob at the right.
         let white14 = [17 + (255 - 17) * 14 / 100, 17 + (255 - 17) * 14 / 100, 19 + (255 - 19) * 14 / 100]
         var results: [(String, [Int], [Int])] = [
-            ("off track", off.track, white14), ("off knob", off.knob, [0xD8, 0xD8, 0xDC]),
+            ("off track", off.track, white14), ("off knob", off.knob, [0xED, 0xED, 0xED]),
             ("on track", on.track, [0xED, 0xED, 0xED]), ("on knob", on.knob, [0x11, 0x11, 0x13]),
         ]
         NSApp.appearance = NSAppearance(named: .aqua)

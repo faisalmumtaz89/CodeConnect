@@ -28,9 +28,9 @@ final class MacAppearanceTests: XCTestCase {
         XCTAssertEqual(p.sheetColor.hex, 0x19191C)
         XCTAssertEqual(p.codeColor.hex, 0x0E0E10)
         XCTAssertEqual(p.terminalColor.hex, 0x0B0B0D)
-        XCTAssertEqual(p.textColor.hex, 0xD8D8DC)
-        XCTAssertEqual(p.text2Color.hex, 0x9C9CA3)
-        XCTAssertEqual(p.text3Color.hex, 0x83838A)
+        XCTAssertEqual(p.textColor.hex, 0xEDEDED)
+        XCTAssertEqual(p.text2Color.hex, 0xB4B4BA)
+        XCTAssertEqual(p.text3Color.hex, 0xA0A0A6)
         XCTAssertEqual(p.terminalTextColor.hex, 0xB4B4BA)
         XCTAssertEqual(p.accentColor.hex, 0xEDEDED)
         XCTAssertEqual(p.onAccentColor.hex, 0x000000)
@@ -49,7 +49,7 @@ final class MacAppearanceTests: XCTestCase {
         XCTAssertEqual(p.diffRemoveTextColor.hex, 0xEBA3A7)
         XCTAssertEqual(p.diffAddBgColor.hex, 0x091610)
         XCTAssertEqual(p.diffRemoveBgColor.hex, 0x1B0C0D)
-        XCTAssertEqual(p.numericStops.last?.hex, 0xD8D8DC)
+        XCTAssertEqual(p.numericStops.last?.hex, 0xEDEDED)
     }
 
     func testSavedDefaultReadingStepFollowsDefaultWithoutResettingCodeSize() throws {

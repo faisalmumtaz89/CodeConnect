@@ -40,9 +40,9 @@ public struct ToolCallToken: Equatable, Sendable {
 }
 
 public enum ToolCallTokens {
-    public static let macText1 = ToolCallToken(0xD8D8DC, 0x1D1D1F)
-    public static let macText2 = ToolCallToken(0x9C9CA3, 0x55555C)
-    public static let macText3 = ToolCallToken(0x83838A, 0x6E6E75)
+    public static let macText1 = ToolCallToken(0xEDEDED, 0x1D1D1F)
+    public static let macText2 = ToolCallToken(0xB4B4BA, 0x55555C)
+    public static let macText3 = ToolCallToken(0xA0A0A6, 0x6E6E75)
 
     /// On black in dark and white in light.
     public static let iphoneText1 = ToolCallToken(0xEDEDF0, 0x111111)
