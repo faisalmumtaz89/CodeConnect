@@ -83,6 +83,75 @@ final class ChangedFilesTests: XCTestCase {
         XCTAssertNotNil(ChangedFile.blocks(parsed).first?.diff)
     }
 
+    func testAPathContainingTheGitHeaderSeparatorJoinsItsOwnBlock() throws {
+        let path = "Plan b/Étape b/run.sh"
+        for (status, body) in [
+            ("modified", "old mode 100644\nnew mode 100755"),
+            ("modified", "Binary files a/\(path) and b/\(path) differ"),
+            ("added", "new file mode 100644"),
+            ("deleted", "deleted file mode 100644"),
+            ("modified", "--- a/\(path)\t\n+++ b/\(path)\t\n@@ -1 +1 @@\n-old\n+new"),
+        ] {
+            let raw = try diff(files: #"[{"path":"\#(path)","status":"\#(status)"}]"#)
+            let parsed = UnifiedDiff.parse("diff --git a/\(path) b/\(path)\n" + body)
+            let block = ChangedFile.rows(raw, parsed).first?.diff
+            XCTAssertEqual(block?.id, path, body)
+            XCTAssertEqual(status == "deleted" ? block?.oldPath : block?.newPath, path, body)
+        }
+    }
+
+    func testTextHeadersKeepTheWholePathBeforeTheTab() throws {
+        let path = "\u{0301}Plan b/text "
+        let raw = try diff(files: #"[{"path":"\#(path)","status":"modified"}]"#)
+        let parsed = UnifiedDiff.parse("""
+            diff --git a/\(path) b/\(path)
+            --- a/\(path)\t
+            +++ b/\(path)\t
+            @@ -1 +1 @@
+            -old
+            +new
+            """)
+        let block = try XCTUnwrap(ChangedFile.rows(raw, parsed).first?.diff)
+        XCTAssertEqual(block.id, path)
+        XCTAssertEqual(block.oldPath, path)
+        XCTAssertEqual(block.newPath, path)
+    }
+
+    func testRenameAndCopyHeadersNameBothPathsWithoutGitPrefixes() throws {
+        let old = "a/Plan b/source"
+        let new = "b/Destination b/file"
+        for (header, status) in [("rename", "renamed"), ("copy", "copied")] {
+            let raw = try diff(files: #"[{"path":"\#(new)","old_path":"\#(old)","status":"\#(status)"}]"#)
+            let parsed = UnifiedDiff.parse("""
+                diff --git a/\(old) b/\(new)
+                similarity index 100%
+                \(header) from \(old)
+                \(header) to \(new)
+                """)
+            let block = try XCTUnwrap(ChangedFile.rows(raw, parsed).first?.diff, header)
+            XCTAssertEqual(block.id, new)
+            XCTAssertEqual(block.oldPath, old)
+            XCTAssertEqual(block.newPath, new)
+        }
+    }
+
+    func testACutRenameDoesNotJoinTheFileWithTheShorterName() throws {
+        let raw = try diff(files: """
+            [{"path":"z b/Changed.swift","status":"renamed","old_path":"Plan b/old"},
+             {"path":"z b/Changed","status":"untracked"}]
+            """)
+        let parsed = UnifiedDiff.parse("""
+            diff --git a/Plan b/old b/z b/Changed.swift
+            similarity index 100%
+            rename from Plan b/old
+            rename to z b/Changed
+            Diff truncated by CodeConnect
+            """)
+        let rows = ChangedFile.rows(raw, parsed)
+        XCTAssertEqual(rows.first { $0.path == "z b/Changed.swift" }?.diff?.id, "z b/Changed.swift")
+        XCTAssertNil(try XCTUnwrap(rows.first { $0.path == "z b/Changed" }).diff)
+    }
+
     func testAnOlderComputersRowsAreTheFilesItsDiffHolds() throws {
         let rows = ChangedFile.rows(try diff(files: nil), UnifiedDiff.parse(unified))
 
