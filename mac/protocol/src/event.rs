@@ -699,7 +699,8 @@ pub struct SessionSummary {
     pub rewind: crate::rewind::SessionRewindState,
     /// Where a session that has moved is (minor 94): absent for one that never left this daemon, and from an older
     /// daemon. A session whose agent a move stopped ([`MOVED`]) is listed `live` until a message starts its agent
-    /// again, and one begun in a sandbox `starting` until its agent first runs, at the sandbox it goes to.
+    /// again, and one begun in a sandbox `starting` while its start's move is under way, at the sandbox it goes to,
+    /// then `live` once it has moved there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<SessionPlace>,
 }

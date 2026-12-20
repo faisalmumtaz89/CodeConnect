@@ -4444,22 +4444,25 @@ impl Daemon {
                     }
                 }
             }
-            // A session a move stopped, or one begun in a sandbox that has not started yet while its start's move is
-            // under way or it has gone, reads as it carries on, not as ended: live until a message starts its agent
-            // again, or starting, at the sandbox it goes to. A start whose move failed stays the ended row it is.
-            if moved.contains(&session.session_uid) {
+            // A session a move stopped, or one begun in a sandbox whose start has moved there, reads as it carries on,
+            // not as ended: live until a message starts its agent again, so End takes it back once its sandbox is gone.
+            // One begun in a sandbox whose start's move is under way reads starting, at the sandbox it goes to. A start
+            // whose move failed stays the ended row it is.
+            let begun = session.lifecycle == Lifecycle::Exited && session.last_seq == 0;
+            let place = places.get(&session.session_uid);
+            if moved.contains(&session.session_uid)
+                || begun && place.is_some_and(|place| !place.here && place.move_id.is_none())
+            {
                 session.lifecycle = Lifecycle::Live;
                 session.relaunchable = false;
                 session.link = protocol::event::Link::Attached;
                 if session.agent == protocol::agent::AgentKind::Codex {
                     session.codex_link = protocol::event::CodexLink::Subscribed;
                 }
-            } else if session.lifecycle == Lifecycle::Exited && session.last_seq == 0 {
+            } else if begun {
                 if let (Some(listed), Some(place)) = (
                     session.place.as_mut(),
-                    places
-                        .get(&session.session_uid)
-                        .filter(|place| place.move_id.is_some() || !place.here),
+                    place.filter(|place| place.move_id.is_some()),
                 ) {
                     session.lifecycle = Lifecycle::Starting;
                     session.link = protocol::event::Link::Attached;
@@ -24299,6 +24302,88 @@ mod tests {
             read,
             [Lifecycle::Exited; 2],
             "its move failed, its sandbox lost"
+        );
+    }
+
+    /// **A start that has moved to its sandbox reads live at home, so End can take it back once the sandbox is gone.**
+    /// Its move ended `moved` and the sandbox writes it from then on, as a session a move stopped; when its provider no
+    /// longer has the sandbox, End takes it home, the work only the sandbox held lost, and then it can be removed.
+    /// Must-fail: home lists it starting for ever, which no app offers End, Move or Remove on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_that_moved_to_its_sandbox_reads_live_so_end_can_take_it_back() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = test_daemon();
+        let parent = std::env::temp_dir().join(format!(
+            "ccd-sandbox-moved-{}-{}",
+            std::process::id(),
+            thread_tag()
+        ));
+        let folder = parent.join("app");
+        std::fs::create_dir_all(&folder).unwrap();
+        let start = protocol::ws::SandboxStart {
+            cwd: folder.to_string_lossy().into_owned(),
+            agent: protocol::agent::AgentKind::Claude,
+            prompt: Some("Load-test the router".into()),
+        };
+        let claimed = crate::moves::claim(
+            &daemon,
+            "m-moved",
+            protocol::ws::MoveDirection::Out,
+            None,
+            Some(&start),
+            "E2B",
+        )
+        .await;
+        let protocol::ws::ServerMessage::MoveState {
+            session_uid: Some(uid),
+            ..
+        } = claimed
+        else {
+            panic!("the start is claimed: {claimed:?}");
+        };
+        assert!(matches!(
+            daemon.store.flip_out(&uid, "m-moved").unwrap(),
+            crate::store_move::Flip::Done(_)
+        ));
+        daemon.store.end_move(&uid, "m-moved", "moved").unwrap();
+        let lifecycle = |listed: Vec<protocol::event::SessionSummary>| {
+            listed
+                .into_iter()
+                .find(|session| session.session_uid == uid)
+                .map(|session| session.lifecycle)
+        };
+        let listed = lifecycle(daemon.sessions().await.unwrap());
+        let (replies, _heard) = tokio::sync::mpsc::unbounded_channel();
+        let ended = crate::moves::handle(
+            &daemon,
+            &protocol::ws::ClientMessage::LoseMove {
+                move_id: "m-end".into(),
+                session_id: uid.clone(),
+            },
+            &replies,
+        )
+        .await;
+        let after = lifecycle(daemon.sessions().await.unwrap());
+        let removed = daemon.delete_exited_session(&uid).await.unwrap();
+        let _ = std::fs::remove_dir_all(&parent);
+        assert!(
+            matches!(
+                ended,
+                Some(protocol::ws::ServerMessage::MoveState {
+                    stage: protocol::ws::MoveStage::Home,
+                    ..
+                })
+            ),
+            "{ended:?}"
+        );
+        assert_eq!(
+            (listed, after, removed),
+            (
+                Some(Lifecycle::Live),
+                Some(Lifecycle::Exited),
+                protocol::ws::DeleteSessionResult::Deleted { events: 0 }
+            )
         );
     }
 
