@@ -3,6 +3,10 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.74, with the iPhone app 1.1.60
+
+- On the Mac and the iPhone, a sandbox session that read "Moving" forever, because the device starting it went away or the provider later removed the sandbox, now offers End. A start that never reached its sandbox then leaves the list, since nothing ran there; one that did ends after its card warns that work only in the sandbox is lost, and can then be removed.
+
 ## CodeConnect 0.19.73, with the iPhone app 1.1.59
 
 - A reply or comment to Codex wakes a paused sandbox and goes through once it reconnects. If the sandbox lost an attached file when it paused, your reply stays in the box until you retry the upload or remove the file.
