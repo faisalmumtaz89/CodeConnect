@@ -841,7 +841,7 @@ struct FleetView: View {
         Section {
             if let target = archiveTarget(row) {
                 Button("Archive", role: .destructive) { archive(row, target: target) }
-            } else if row.summary.sandboxProvider != nil, row.summary.lifecycle == .live {
+            } else if row.summary.sandboxProvider != nil, row.summary.lifecycle == .live || machines.canEndStart(row) {
                 let blocked = machines.endBlocked(row)
                 Button(RunListWords.endSession, role: .destructive) { endingInSandbox = row }
                     .disabled(blocked != nil)

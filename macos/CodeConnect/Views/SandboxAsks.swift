@@ -90,6 +90,12 @@ private struct EndsSandboxSession: ViewModifier {
     }
 
     private func end(_ row: FleetRow) {
+        guard !machines.canEndStart(row) else {
+            Task {
+                do { try await machines.endStart(row) } catch { note = error.localizedDescription }
+            }
+            return
+        }
         do { try machines.end(row) } catch { note = error.localizedDescription }
     }
 }

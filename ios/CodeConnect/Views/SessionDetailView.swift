@@ -1358,8 +1358,8 @@ struct SessionDetailView: View {
                 }
             }
             // Ending a run cannot be undone, so it is last, and asks first.
-            if let summary, summary.sandboxProvider != nil, summary.lifecycle == .live,
-                let row = machines.fleet.first(where: { $0.id == key })
+            if let summary, summary.sandboxProvider != nil, let row = machines.fleet.first(where: { $0.id == key }),
+                summary.lifecycle == .live || machines.canEndStart(row)
             {
                 // A session in a sandbox brings its work home first (C12).
                 let blocked = machines.endBlocked(row)

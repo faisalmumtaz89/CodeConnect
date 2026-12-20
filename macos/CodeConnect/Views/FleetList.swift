@@ -592,7 +592,8 @@ struct FleetList: View {
     ) -> some View {
         let selected = opened == row.id
         let model = machines.model(forSession: row.id)
-        let endable = row.summary.sandboxProvider != nil ? row.summary.lifecycle == .live : model?.canEndRun(row.summary) == true
+        let endable = row.summary.sandboxProvider != nil
+            ? row.summary.lifecycle == .live || machines.canEndStart(row) : model?.canEndRun(row.summary) == true
         // The iPhone's rule for its Remove: ended (or adopted), on a computer whose ccd removes runs. Never with End
         // run: a run CodeConnect started is removable only once it has ended.
         let removable = row.summary.isRemovable && model?.daemonProfile.removesSessions == true

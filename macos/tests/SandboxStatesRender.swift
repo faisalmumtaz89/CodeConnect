@@ -240,14 +240,15 @@ struct SandboxStatesRender {
         let running = try machines()
         let none = snapshot(StatesBand(machines: running, row: try row(running)), size: CGSize(width: 696, height: 40), wait: 1)
 
-        // The End card.
+        // The End card, and a start's that another device began.
         func card(_ lost: Bool, stashes: Int = 0) -> some View {
+            ask(SandboxMoveWords.endAsk(
+                title: "Load-test the router", home: "lumen5090", agent: .claude,
+                ran: SandboxMoveWords.ranInAll(vcpuMS: 5_400_000, cpus: 2), stashes: stashes, workLost: lost))
+        }
+        func ask(_ words: AskWords) -> some View {
             ConfirmationCard(
-                confirmation: Confirmation(
-                    SandboxMoveWords.endAsk(
-                        title: "Load-test the router", home: "lumen5090", agent: .claude,
-                        ran: SandboxMoveWords.ranInAll(vcpuMS: 5_400_000, cpus: 2), stashes: stashes, workLost: lost),
-                    cancelID: "endRun.cancel", confirmID: "endRun.confirm") {},
+                confirmation: Confirmation(words, cancelID: "endRun.cancel", confirmID: "endRun.confirm") {},
                 typed: .constant(""), answer: { _ in }
             )
             .padding(40)
@@ -257,6 +258,10 @@ struct SandboxStatesRender {
         try write(end, "end-card", in: out)
         let endLost = snapshot(card(true, stashes: 1), size: CGSize(width: 480, height: 0), wait: 0.5)
         try write(endLost, "end-card-work-lost", in: out)
+        let endStart = snapshot(
+            ask(SandboxMoveWords.endStartAsk(title: "Load-test the router", agent: .claude, place: "E2B")),
+            size: CGSize(width: 480, height: 0), wait: 0.5)
+        try write(endStart, "end-card-start", in: out)
 
         // Each state reads differently, and a session that is running draws nothing over its reply box.
         let box = (x: 0, y: 0, width: 1400, height: 400)
@@ -274,6 +279,7 @@ struct SandboxStatesRender {
             failures.append("the Sign In Again band draws no title with a line under it")
         }
         if !differs(end, endLost, in: (x: 0, y: 0, width: 960, height: 800)) { failures.append("the lost work is not a row of the card") }
+        if !differs(end, endStart, in: (x: 0, y: 0, width: 960, height: 800)) { failures.append("a start's End card reads as a session's") }
         // The pane's foot reads inside the column's 28 pt sides, where the timeline above it starts (C9, C10).
         for (name, render) in [("the quiet pause", quietBand), ("the End's steps", ending), ("the failed End", endFailed)] {
             let start = inkStart(render)

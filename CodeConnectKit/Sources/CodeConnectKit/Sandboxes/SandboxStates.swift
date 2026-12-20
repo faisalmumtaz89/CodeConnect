@@ -142,6 +142,18 @@ extension SandboxMoveWords {
             note: [ran.map { "It ran \($0)." }, lost(stashes)].compactMap { $0 }.joined(separator: " "),
             cancel: "Cancel", confirm: "End Session")
     }
+
+    /// The End card of a start another device began that has not reached its sandbox (`Machines.canEndStart`): the
+    /// start is given up and the session goes, and nothing ran there.
+    public static func endStartAsk(title: String, agent: StartAgent, place: String) -> AskWords {
+        AskWords(
+            title: "End “\(title)”?",
+            items: [
+                .init(mark: "stop", words: "\(agent.shortName) won’t start in \(place)"),
+                .init(mark: "trash", words: "The session leaves the list"),
+            ],
+            note: "Nothing ran there, so nothing is lost.", cancel: "Cancel", confirm: "End Session")
+    }
 }
 
 extension Machines {
@@ -275,18 +287,30 @@ extension Machines {
         return SandboxSessionWords.offline(home.machineName ?? "your computer")
     }
 
+    /// Whether End on `row` gives up a start another device began, whose claim home still holds: no sign-in of it is
+    /// under way on this device, whose Cancel stands beside it, and no start of this device's that may be it yet.
+    public func canEndStart(_ row: FleetRow) -> Bool {
+        startsElsewhere(row.id) && startSignIn(session: row.id) == nil
+            && !starts.contains { $0.outcome == .running && $0.session == nil }
+    }
+
     /// The End card of `row`, a session in a sandbox (C12), from what this device holds: the sandbox's use and the stashes
     /// left in it; with one more row when its work cannot come home, because the provider no longer has the sandbox or
-    /// home said it has no folder for the session. Nil for a session whose sandbox this device holds no key to.
+    /// home said it has no folder for the session. A start another device began (`canEndStart`) has the card that gives
+    /// it up. Nil for a session whose sandbox this device holds no key to.
     @MainActor
     public func endAsk(for row: FleetRow) async -> AskWords? {
         #if DEBUG
             if let kind = UserDefaults.standard.string(forKey: "CC_END_ASK") {
+                if kind == "start" { return SandboxMoveWords.endStartAsk(title: row.title, agent: .claude, place: "E2B") }
                 return SandboxMoveWords.endAsk(
                     title: row.title, home: "lumen5090", agent: .claude, ran: SandboxMoveWords.ranInAll(vcpuMS: 5_400_000, cpus: 2),
                     stashes: kind == "stash" ? 1 : 0, workLost: kind == "lost")
             }
         #endif
+        if canEndStart(row), let agent = StartAgent(rawValue: row.summary.agent.rawValue), let place = row.summary.sandboxProvider {
+            return SandboxMoveWords.endStartAsk(title: row.title, agent: agent, place: place)
+        }
         guard let agent = StartAgent(rawValue: row.summary.agent.rawValue), let home = model(for: row.machineID)?.machineName,
             let record = (try? SandboxRecords.load(row.id)) ?? nil
         else { return nil }
@@ -327,6 +351,26 @@ extension Machines {
         flows[uid] = flow
         flow.begin()
         return flow
+    }
+
+    /// End `row`, a start another device began (`canEndStart`): its home gives the start up, which removes the session,
+    /// and the sandbox is signed out and deleted when this device holds its record and the provider answers, as a Cancel
+    /// on its sign-in does. Throws, in home's words, when home did not give it up.
+    @MainActor
+    public func endStart(
+        _ row: FleetRow, record: (String) -> SandboxRecord? = { (try? SandboxRecords.load($0)) ?? nil }
+    ) async throws {
+        guard let home = models.first(where: { $0.writes(row.id) }), let moveID = home.summary(for: row.id)?.place?.moveID
+        else { return }
+        let ask: SandboxMove.Home = { try await home.connection.move($0) }
+        if let record = record(row.id), let client = try? await Self.providerClient(record.provider) {
+            try await SandboxMove(provider: record.provider, client: client, home: ask)
+                .cancel(moveID: moveID, direction: .out, record: record)
+        } else {
+            let said = try await ask(.cancelMove(moveID: moveID))
+            guard said.stage == .cancelled else { throw SandboxMove.Failure.refused(said.reason ?? FleetWords.refusedPlainly) }
+        }
+        home.refreshFleet()
     }
 }
 

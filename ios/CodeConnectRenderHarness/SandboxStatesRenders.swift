@@ -101,6 +101,13 @@ extension RenderCatalog {
                 try driver.requireExists(app.buttons["endRun.confirm"], "End Session")
             },
             RenderScenario(
+                name: "sandbox-state-end-card-start", purpose: "The End card of a start another device began: nothing ran there",
+                arguments: ["-CC_FIXTURE", "deck", "-CC_END_ASK", "start"]
+            ) { app, driver in
+                try driver.requireExists(app.buttons["endRun.confirm"], "End Session")
+                try driver.requireExists(driver.text(containing: "Nothing ran there", in: app), "the start's note")
+            },
+            RenderScenario(
                 name: "sandbox-state-ending", purpose: "A session being ended: the work comes home, then the sandbox is deleted",
                 arguments: ["-CC_FIXTURE", "deck", "-CC_DEEPLINK", "codeconnect://session/fx-1", "-CC_SANDBOX_MOVE", "end",
                             "-CC_SANDBOX_MOVE_SESSION", "fx-1"]

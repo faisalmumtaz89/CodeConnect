@@ -1085,6 +1085,39 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         }
     }
 
+    /// **End gives up a start another device began, while home still holds its claim**: its card says the start goes and
+    /// nothing ran there, and End asks home to cancel the start's move, also when this device holds no record of its
+    /// sandbox. Once home's record names the sandbox the start is no longer given up here. Must-fail: a start whose device
+    /// went away offers no End, and reads "Moving to E2B" for ever.
+    func testEndGivesUpAStartAnotherDeviceBegan() async throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        let written = Written()
+        home.connection.sendStub = { [weak home] message in
+            written.frames.append(message)
+            if case .cancelMove(let moveID) = message {
+                home?.connection.injectForTesting(.moveState(MoveState(moveID: moveID, stage: .cancelled)))
+            }
+        }
+        let flipped = try sandboxStart("flipped")
+        home.connection.injectForTesting(.sessions([flipped]))
+        XCTAssertFalse(machines.canEndStart(try XCTUnwrap(machines.fleet.first { $0.id == flipped.sessionUID })), "flipped")
+        let claimed = try sandboxStart("claimed")
+        home.connection.injectForTesting(.sessions([claimed]))
+        let row = try XCTUnwrap(machines.fleet.first { $0.id == claimed.sessionUID })
+        guard machines.canEndStart(row) else { return XCTFail("no End on a start another device began") }
+        let asked = await machines.endAsk(for: row)
+        let ask = try XCTUnwrap(asked)
+        XCTAssertEqual(ask.title, "End “\(row.title)”?")
+        XCTAssertEqual(ask.items.map(\.words), ["Claude won’t start in E2B", "The session leaves the list"])
+        XCTAssertEqual(ask.note, "Nothing ran there, so nothing is lost.")
+        XCTAssertEqual([ask.cancel, ask.confirm], ["Cancel", "End Session"])
+        try await machines.endStart(row, record: { _ in nil })
+        let cancelled = written.frames.compactMap { if case .cancelMove(let moveID) = $0 { moveID } else { nil } }
+        XCTAssertEqual(cancelled, ["m-start"])
+    }
+
     // MARK: - A session a move stopped
 
     /// The session's event `seq` of `kind`, as its daemon files it.
