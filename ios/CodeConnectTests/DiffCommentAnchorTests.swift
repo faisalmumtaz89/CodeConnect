@@ -35,6 +35,33 @@ final class DiffCommentAnchorTests: XCTestCase {
         XCTAssertTrue(ChangesWords.comment("why?", file: file, hunk: hunk(lines)).hasPrefix("In `a/b.swift`: why?\n\n"))
     }
 
+    func testRenameActionsUseTheDestinationWhileTheLabelShowsBothPaths() throws {
+        let diff = UnifiedDiff.parse(
+            """
+            diff --git a/old name b/new name
+            similarity index 85%
+            rename from old name
+            rename to new name
+            --- a/old name
+            +++ b/new name
+            @@ -1 +1,2 @@
+             first
+            +second
+            """)
+        let file = try XCTUnwrap(diff.files.first)
+        let hunk = try XCTUnwrap(file.hunks.first)
+        XCTAssertEqual(file.displayPath, "old name → new name")
+        XCTAssertEqual(file.actionPath, "new name")
+        XCTAssertEqual(ChangesWords.commentPlace(file: file, hunk: hunk), "new name · lines 1–2")
+        XCTAssertEqual(ChangesWords.commentAnchor(file: file, hunk: hunk), "In `new name` lines 1–2")
+    }
+
+    func testDeletedFileActionsUseTheOldPath() {
+        let deleted = UnifiedDiff.FileDiff(id: "id", oldPath: "old name", status: .deleted, hunks: [], notes: [])
+        XCTAssertEqual(deleted.actionPath, "old name")
+        XCTAssertEqual(ChangesWords.commentAnchor(file: deleted, hunk: hunk([])), "In `old name`")
+    }
+
     func testTheCommentFieldShowsItsPlaceAsPathAndLines() {
         let several = [
             UnifiedDiff.Line(id: 0, kind: .context, text: "a", oldNumber: 12, newNumber: 12),
