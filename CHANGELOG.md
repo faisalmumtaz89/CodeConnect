@@ -3,6 +3,10 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.77
+
+- In a sandbox session that paused, Retry on a file that didn't arrive now wakes the sandbox and sends the file again, and Send says what the file needs instead of doing nothing. Raising the E2B monthly cap now lets a session paused at the cap carry on, without restarting the app.
+
 ## CodeConnect 0.19.76
 
 - In dark mode with the Default theme, the Mac app's session list is easier to read: session names stand out bright above their grey second lines, and the "N more", "Show fewer" and sub-session controls and their arrows are larger and brighter, where the arrows were nearly invisible. Settings' section list and the computer chooser follow the same brighter names.
