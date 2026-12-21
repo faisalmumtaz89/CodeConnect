@@ -1,5 +1,5 @@
 // Run against a Debug build of the Mac app: a session in a sandbox that is paused, at its provider's cap or has its agent's
-// sign-in refused (boards C10, C13, C14), in the list, in its pane, over its reply box and as the End card (board C12);
+// sign-in refused (boards C10, C13, C14), in the list, in its pane, over its reply box, in its Changes and Terminal, and as the Remove card;
 // and one starting in a sandbox, moved to one, coming home, and paused when the app opens again (C5, C9, C11, C10),
 // drawn offstage to PNGs (2 pixels to the point) that are compared with the boards.
 import AppKit
@@ -37,11 +37,12 @@ struct StatesList: View {
 struct StatesPane: View {
     let machines: Machines
     let row: FleetRow
+    var changesOpen = false
     let menu = RowMenu()
     var body: some View {
         Group {
             if let model = machines.screenModel(forSession: row.id) {
-                SessionPane(row: row, model: model, changesOpen: .constant(false))
+                SessionPane(row: row, model: model, changesOpen: .constant(changesOpen))
             }
         }
         .background(Theme.window)
@@ -58,7 +59,7 @@ struct StatesBand: View {
     let machines: Machines
     let row: FleetRow
     var body: some View {
-        SandboxStandingBand(row: row)
+        SandboxStandingBand(row: row, panelOpen: false)
             .frame(width: 696)
             .padding(.vertical, 20)
             .background(Theme.window)
@@ -223,45 +224,39 @@ struct SandboxStatesRender {
         try write(againBand, "band-sign-in-again", in: out)
         UserDefaults.standard.removeObject(forKey: "CC_SANDBOX_CODE")
 
-        // An End under way and one that failed.
-        func rows(_ flow: SandboxFlow) -> some View {
-            SandboxMoveRows(flow: flow, dismiss: {}).frame(width: 696, alignment: .leading).padding(.top, 20).background(Theme.window)
-        }
-        let asked = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 16, minute: 31))!
-        let ending = snapshot(
-            rows(.fixture(step: .sending, job: .end(record, withoutHome: false), asked: asked)), size: CGSize(width: 696, height: 0), wait: 0.5)
-        try write(ending, "end-rows", in: out)
-        let endFailed = snapshot(
-            rows(.fixture(
-                step: .sending, outcome: .failed("lumen5090 has no folder for this session."),
-                job: .end(record, withoutHome: false), asked: asked)),
-            size: CGSize(width: 696, height: 0), wait: 0.5)
-        try write(endFailed, "end-rows-failed", in: out)
         let running = try machines()
         let none = snapshot(StatesBand(machines: running, row: try row(running)), size: CGSize(width: 696, height: 40), wait: 1)
 
-        // The End card, and a start's that another device began.
-        func card(_ lost: Bool, stashes: Int = 0) -> some View {
-            ask(SandboxMoveWords.endAsk(
-                title: "Load-test the router", home: "lumen5090", agent: .claude,
-                ran: SandboxMoveWords.ranInAll(vcpuMS: 5_400_000, cpus: 2), stashes: stashes, workLost: lost))
-        }
+        // Waking, and at the cap with Resume off; the panels hold the one Resume while they are open.
+        let wakingMachines = try machines(paused: true, waking: true, quietAt: quiet)
+        let wakingBand = snapshot(StatesBand(machines: wakingMachines, row: try row(wakingMachines)), size: CGSize(width: 696, height: 0), wait: 1)
+        try write(wakingBand, "band-waking", in: out)
+        let panelSize = CGSize(width: 1100, height: 620)
+        let changes = snapshot(
+            StatesPane(machines: pausedPaneMachines, row: try row(pausedPaneMachines), changesOpen: true), size: panelSize, wait: 1)
+        try write(changes, "pane-paused-changes", in: out)
+        let session = try row(pausedPaneMachines).summary.sessionUID
+        Shells.shared.toggle(session)
+        let terminal = snapshot(
+            StatesPane(machines: pausedPaneMachines, row: try row(pausedPaneMachines), changesOpen: true), size: panelSize, wait: 1)
+        try write(terminal, "pane-paused-terminal", in: out)
+        Shells.shared.toggle(session)
+
+        // The Remove card, and a start's that another device began.
         func ask(_ words: AskWords) -> some View {
             ConfirmationCard(
-                confirmation: Confirmation(words, cancelID: "endRun.cancel", confirmID: "endRun.confirm") {},
+                confirmation: Confirmation(words, cancelID: "remove.cancel", confirmID: "remove.confirm") {},
                 typed: .constant(""), answer: { _ in }
             )
             .padding(40)
             .background(Theme.window)
         }
-        let end = snapshot(card(false), size: CGSize(width: 480, height: 0), wait: 0.5)
-        try write(end, "end-card", in: out)
-        let endLost = snapshot(card(true, stashes: 1), size: CGSize(width: 480, height: 0), wait: 0.5)
-        try write(endLost, "end-card-work-lost", in: out)
-        let endStart = snapshot(
-            ask(SandboxMoveWords.endStartAsk(title: "Load-test the router", agent: .claude, place: "E2B")),
+        let remove = snapshot(ask(runs.removeAsk(for: try row(runs)).words), size: CGSize(width: 480, height: 0), wait: 0.5)
+        try write(remove, "remove-card", in: out)
+        let removeStart = snapshot(
+            ask(SandboxMoveWords.removeStartAsk(title: "Load-test the router", agent: "Claude", place: "E2B")),
             size: CGSize(width: 480, height: 0), wait: 0.5)
-        try write(endStart, "end-card-start", in: out)
+        try write(removeStart, "remove-card-start", in: out)
 
         // Each state reads differently, and a session that is running draws nothing over its reply box.
         let box = (x: 0, y: 0, width: 1400, height: 400)
@@ -278,15 +273,15 @@ struct SandboxStatesRender {
         } else {
             failures.append("the Sign In Again band draws no title with a line under it")
         }
-        if !differs(end, endLost, in: (x: 0, y: 0, width: 960, height: 800)) { failures.append("the lost work is not a row of the card") }
-        if !differs(end, endStart, in: (x: 0, y: 0, width: 960, height: 800)) { failures.append("a start's End card reads as a session's") }
-        // The pane's foot reads inside the column's 28 pt sides, where the timeline above it starts (C9, C10).
-        for (name, render) in [("the quiet pause", quietBand), ("the End's steps", ending), ("the failed End", endFailed)] {
-            let start = inkStart(render)
-            if start == render.pixelsWide {
-                failures.append("\(name) draws nothing")
-            } else if start / 2 < 28 {
-                failures.append("\(name) at \(start / 2) pt, inside the column's 28 pt side")
+        if !differs(quietBand, wakingBand, in: box) { failures.append("a waking sandbox reads as a paused one") }
+        if !differs(changes, terminal, in: (x: 1000, y: 0, width: 1200, height: 1240)) { failures.append("the terminal does not say it is paused") }
+        if !differs(remove, removeStart, in: (x: 0, y: 0, width: 960, height: 800)) { failures.append("a start's Remove card reads as a session's") }
+        // What resuming costs stands under the pause's words, past its mark.
+        for (name, render) in [("the quiet pause", quietBand), ("the waking band", wakingBand)] {
+            if let (title, cost) = wordColumns(render) {
+                if abs(title - cost) > 1 { failures.append("\(name)'s cost starts at \(cost / 2) pt, its words at \(title / 2) pt") }
+            } else {
+                failures.append("\(name) draws no words with its cost under them")
             }
         }
         // A computer's header shows its mark, as its row does: a Mac's screen, a Linux server's racks.
@@ -372,19 +367,6 @@ struct SandboxStatesRender {
                 runs[dot].x.lowerBound - runs[dot - 1].x.upperBound, runs[dot + 1].x.lowerBound - runs[dot].x.upperBound, ink
             )
         }
-    }
-
-    /// The first column of pixels from the left with anything drawn on the ground (the window colour, read in the
-    /// render's top padding): where its ink starts. A pixel nothing painted is not ink.
-    static func inkStart(_ bitmap: NSBitmapImageRep) -> Int {
-        let ground = bitmap.colorAt(x: 0, y: 20)
-        for x in 0..<bitmap.pixelsWide {
-            for y in 0..<bitmap.pixelsHigh {
-                guard let color = bitmap.colorAt(x: x, y: y), color.alphaComponent > 0, color != ground else { continue }
-                return x
-            }
-        }
-        return bitmap.pixelsWide
     }
 
     /// Where the words start, in pixels, on the first two lines under a band's hairline: the title's, past its mark, and

@@ -21,8 +21,9 @@ struct SessionRoute: Hashable {
 
 /// What the removal question says, and what confirming it does.
 ///
-/// Removal deletes CodeConnect's own record only; the agent's transcript on the
-/// Mac is untouched, so the question says so.
+/// Removal deletes CodeConnect's own record only, and the sandbox of a
+/// session that is in one; the agent's transcript on the Mac is untouched, so
+/// the question says so.
 private struct PendingRemoval {
     let title: String
     let message: String
@@ -30,10 +31,9 @@ private struct PendingRemoval {
     var confirm: (title: String, id: String)? = ("Remove", "remove.confirm")
     let remove: () -> Void
 
-    @MainActor
-    init(row: SessionSummary, model: AppModel, remove: @escaping () -> Void) {
-        title = FleetWords.removeTitle(model.runLabel(for: row.sessionKey).project)
-        message = FleetWords.removeKeeps(row.agent.displayName)
+    init(_ ask: AskWords, remove: @escaping () -> Void) {
+        title = ask.title
+        message = ask.message
         self.remove = remove
     }
 
@@ -45,9 +45,17 @@ private struct PendingRemoval {
         remove = run
     }
 
+    /// Why a session was not removed.
+    init(notRemoved why: String) {
+        title = FleetWords.removeFailedTitle
+        message = why
+        confirm = nil
+        remove = {}
+    }
+
     /// Why a run stays, where Archive was asked of one that cannot go.
     init(stays reason: String) {
-        title = FleetWords.archiveEndedNone
+        title = FleetWords.nothingToArchive
         message = reason
         confirm = nil
         remove = {}
@@ -95,12 +103,8 @@ struct FleetView: View {
     /// A removal waiting on its confirmation. One question for the screen,
     /// asked the same way whichever route raised it.
     @State private var pendingRemoval: PendingRemoval?
-    /// A session whose End Session waits on its confirmation, and what its computer said when ending it failed.
-    @State private var ending: FleetRow?
-    @State private var endNote: String?
     /// The session the Move item asks about, with the card's words, and what went wrong when it could not begin.
     @State private var moving: FleetRow?
-    @State private var endingInSandbox: FleetRow?
     /// When this screen first appeared, so the loading state can tick an honest
     /// elapsed counter instead of a spinner with no scale.
     @State private var appearedAt = Date()
@@ -379,29 +383,11 @@ struct FleetView: View {
                 if let model = machines.screenModel(forSession: route.key) {
                     DiffSheet(key: route.key)
                         .environment(model)
+                        .environment(machines)
                 }
             }
-            .ccConfirmation($ending) { row in
-                let ask = computer(of: row).endAsk(key: row.id, title: row.title)
-                return CCConfirmation(
-                    title: ask.title, message: ask.message,
-                    answers: [
-                        .init(title: ask.cancel, kind: .cancel, id: "endRun.cancel"),
-                        .init(title: ask.confirm, kind: .destructive, id: "endRun.confirm") {
-                            guard let owner = owner(of: row) else { return }
-                            Task { endNote = await owner.endRun(row.summary) }
-                        },
-                    ])
-            }
-            // Moving a session between a computer and a sandbox, and ending one in a sandbox, ask once (C8, C11, C12); the
-            // steps then show in the session.
+            // Moving a session between a computer and a sandbox asks once (C8, C11); the steps then show in the session.
             .movesSession($moving, providers: providers) { path = [SessionRoute(key: $0.id)] }
-            .endsSandboxSession($endingInSandbox)
-            .ccConfirmation($endNote) { note in
-                CCConfirmation(
-                    title: FleetWords.endFailedTitle, message: note,
-                    answers: [.init(title: "OK", kind: .ok, id: "endRun.ok")])
-            }
             // An alert, not a confirmation dialog: on iOS 26 a dialog pops out of
             // whatever it is attached to, and this one is attached to the screen.
             .ccConfirmation($pendingRemoval) { removal in
@@ -433,12 +419,12 @@ struct FleetView: View {
                 }
             #endif
             #if DEBUG
-                // `-CC_MOVE_ASK out|home|stash` or `-CC_END_ASK plain|stash|lost`: the Move or End card of the list's first
-                // session (`Machines.moveAsk`, `Machines.endAsk` give a fixture's words), once the fleet has one.
+                // `-CC_MOVE_ASK out|home|stash` or `-CC_REMOVE_ASK YES`: the Move or Remove card of the list's first session
+                // (`Machines.moveAsk` gives a fixture's words), once the fleet has one.
                 .onChange(of: screen.rows.first?.id, initial: true) { _, key in
-                    guard key != nil, moving == nil, endingInSandbox == nil, let row = screen.rows.first else { return }
+                    guard key != nil, moving == nil, pendingRemoval == nil, let row = screen.rows.first else { return }
                     if UserDefaults.standard.string(forKey: "CC_MOVE_ASK") != nil { moving = row }
-                    if UserDefaults.standard.string(forKey: "CC_END_ASK") != nil { endingInSandbox = row }
+                    if UserDefaults.standard.bool(forKey: "CC_REMOVE_ASK") { askRemove(row) }
                 }
             #endif
             #if DEBUG
@@ -556,7 +542,10 @@ struct FleetView: View {
             childCells: Dictionary(uniqueKeysWithValues: children),
             removable: Set(
                 (entries.map(\.row) + entries.filter(\.open).flatMap(\.children) + (found ?? []))
-                    .filter { $0.status == .ended && canRemove($0) }.map(\.id)),
+                    .filter {
+                        SessionList.bucket($0) == .done && $0.summary.sandboxProvider == nil && machines.canRemove($0)
+                            && machines.removeBlocked($0) == nil
+                    }.map(\.id)),
             hasLiveFleet: machines.hasLiveFleet,
             choices: FleetFilterChoices(machines: machines, fleet: every))
     }
@@ -616,11 +605,6 @@ struct FleetView: View {
         guard let owner = owner(of: row) else { return nil }
         let pending = owner.shown(for: row.id)?.pendingApprovals ?? []
         return DeckOrdering.sort(pending, profile: owner.daemonProfile).first
-    }
-
-    /// Whether its computer will remove this session: the one rule the swipe and VoiceOver both ask.
-    private func canRemove(_ row: FleetRow) -> Bool {
-        row.summary.isRemovable && owner(of: row)?.daemonProfile.removesSessions == true
     }
 
     // MARK: Content
@@ -759,23 +743,7 @@ struct FleetView: View {
     /// Allow and Deny, and the menu's actions, are also named actions for VoiceOver.
     private func rowView(_ cell: HomeRow.Content, removable: Bool) -> some View {
         let row = cell.row
-        let summary = row.summary
         let owner = owner(of: row)
-        let remove: () async -> String? = { await self.owner(of: row)?.removeSession(summary).refusal }
-        let confirm: (@escaping () -> Void) -> Void = { removal in
-            guard let owner = self.owner(of: row) else { return }
-            pendingRemoval = PendingRemoval(row: summary, model: owner, remove: removal)
-        }
-        // No button shows a refusal here, so it is spoken.
-        let removeAsking = {
-            confirm {
-                Task {
-                    if let refusal = await remove() {
-                        UIAccessibility.post(notification: .announcement, argument: refusal)
-                    }
-                }
-            }
-        }
         let swipeID = cell.approval.map { "\(cell.placementID)#\($0.id)" } ?? cell.placementID
         return HomeSwipeRow(
             rowID: swipeID, coordinator: swipeCloses,
@@ -786,7 +754,7 @@ struct FleetView: View {
                 path.append(SessionRoute(key: cell.row.id))
             }
                 .contextMenu {
-                    if !offline { actions(row, removable: removable, remove: removeAsking) }
+                    if !offline { actions(row) }
                 } preview: {
                     HomeRow(content: cell, action: {})
                         .environment(machines)
@@ -812,7 +780,7 @@ struct FleetView: View {
                             }
                         }
                     }
-                    if !offline { actions(row, removable: removable, remove: removeAsking) }
+                    if !offline { actions(row) }
                 }
         }
         // A new front request gets a closed swipe and its own answer buttons.
@@ -823,11 +791,10 @@ struct FleetView: View {
     }
 
     /// A session's own actions, the same from its long press and from VoiceOver, in board C7's order as the Mac's menu:
-    /// copy its working directory and its branch's name, then End Session in red, which asks first (a finished one offers
-    /// Archive instead where `archivable`, else Remove where its computer will remove it), then a new session in its
-    /// project.
+    /// copy its working directory and its branch's name, then in red Archive, where it can be archived, and Remove, which each
+    /// ask first, then a new session in its project.
     @ViewBuilder
-    private func actions(_ row: FleetRow, removable: Bool, remove: @escaping () -> Void) -> some View {
+    private func actions(_ row: FleetRow) -> some View {
         if let block = machines.sandboxBlock(for: row, providers: providers) {
             sandboxActions(row, block)
             Divider()
@@ -841,15 +808,12 @@ struct FleetView: View {
         Section {
             if let target = archiveTarget(row) {
                 Button("Archive", role: .destructive) { archive(row, target: target) }
-            } else if row.summary.sandboxProvider != nil, row.summary.lifecycle == .live || machines.canEndStart(row) {
-                let blocked = machines.endBlocked(row)
-                Button(RunListWords.endSession, role: .destructive) { endingInSandbox = row }
+            }
+            if machines.canRemove(row) {
+                let blocked = machines.removeBlocked(row)
+                Button("Remove from CodeConnect", role: .destructive) { askRemove(row) }
                     .disabled(blocked != nil)
                 if let blocked { Text(blocked) }
-            } else if owner(of: row)?.canEndRun(row.summary) == true {
-                Button(RunListWords.endSession, role: .destructive) { ending = row }
-            } else if removable {
-                Button("Remove from CodeConnect", role: .destructive, action: remove)
             }
         }
         Section {
@@ -857,7 +821,7 @@ struct FleetView: View {
         }
     }
 
-    /// A live session's sandbox block (board C7): in a sandbox, where it runs and the way home; on a computer, the way to
+    /// A session's sandbox block (board C7): in a sandbox, where it runs and the way home; on a computer, the way to
     /// the Default provider, dimmed with its reason.
     @ViewBuilder
     private func sandboxActions(_ row: FleetRow, _ block: SessionSandbox) -> some View {
@@ -885,14 +849,24 @@ struct FleetView: View {
         if opened.contains(parent) { opened.remove(parent) } else { opened.insert(parent) }
     }
 
-    private func archiveTarget(_ row: FleetRow) -> ArchiveEnded.Going? {
+    /// Asks about removing the session, then says only why it was not removed.
+    private func askRemove(_ row: FleetRow) {
+        let ask = machines.removeAsk(for: row)
+        pendingRemoval = PendingRemoval(ask.words) {
+            Task {
+                if let why = await machines.remove(ask) { pendingRemoval = PendingRemoval(notRemoved: why) }
+            }
+        }
+    }
+
+    private func archiveTarget(_ row: FleetRow) -> SessionArchive.Target? {
         guard let owner = owner(of: row), let git = owner.runGit(for: row.id)?.git,
             ChangesWords.commitWait(git, status: row.status) == nil, owner.gitActionState(for: row.id) != .working
         else { return nil }
         return owner.archiveTarget(for: row, git: git)
     }
 
-    private func archive(_ row: FleetRow, target: ArchiveEnded.Going) {
+    private func archive(_ row: FleetRow, target: SessionArchive.Target) {
         askArchive(row, target: target) {
             Task {
                 if let why = await owner(of: row)?.archive(
@@ -904,7 +878,7 @@ struct FleetView: View {
         }
     }
 
-    private func askArchive(_ row: FleetRow, target: ArchiveEnded.Going, then archive: @escaping () -> Void) {
+    private func askArchive(_ row: FleetRow, target: SessionArchive.Target, then archive: @escaping () -> Void) {
         guard let owner = owner(of: row) else { return }
         Task {
             guard let git = await owner.readRunGit(key: row.id) else {
@@ -912,8 +886,11 @@ struct FleetView: View {
                 return
             }
             guard archiveTarget(row) == target else {
-                pendingRemoval = PendingRemoval(stays: ArchiveEnded([row], gits: [row.id: git]).staying.first
-                    ?? ChangesWords.actionRefused(code: "head_moved", detail: nil, step: .archive))
+                if case .stays(let why) = SessionArchive(row, git: git) {
+                    pendingRemoval = PendingRemoval(stays: why)
+                } else {
+                    pendingRemoval = PendingRemoval(stays: ChangesWords.actionRefused(code: "head_moved", detail: nil, step: .archive))
+                }
                 return
             }
             pendingRemoval = PendingRemoval(archive: await owner.archiveAsk(for: row, branch: target.branch), run: archive)
@@ -927,7 +904,6 @@ struct FleetView: View {
         _ cell: HomeRow.Content, removable: Bool, lineCut: Bool
     ) -> [CCSwipeAction] {
         let row = cell.mark
-        let summary = row.summary
         guard let owner = owner(of: row), !HomeOfflineCard.shows(owner), row.status != .failed else { return [] }
         if row.status == .blocked {
             guard !cell.asksQuestion, let item = cell.approval, StartAsk.verified(item.card) == nil else { return [] }
@@ -974,10 +950,8 @@ struct FleetView: View {
             CCSwipeAction(
                 title: "Remove", working: "Removing", spoken: "Remove from CodeConnect", fill: CC.color.danger,
                 label: CC.color.onAccent, width: 112,
-                action: { await owner.removeSession(summary).refusal },
-                confirm: { removal in
-                    pendingRemoval = PendingRemoval(row: summary, model: owner, remove: removal)
-                })
+                action: { await owner.removeSession(row.summary).refusal },
+                confirm: { removal in pendingRemoval = PendingRemoval(machines.removeAsk(for: row).words, remove: removal) })
         ]
     }
 

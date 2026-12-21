@@ -9,7 +9,8 @@ extension SessionSummary {
 }
 
 /// What a session's sandbox block says and offers (board C7), in the words both apps say it in: in a sandbox, where it
-/// runs and the way home; on a computer, the way to the Default provider. Live sessions only.
+/// runs and the way home; on a computer, the way to the Default provider. Sessions that go on only: live, or
+/// relaunched by their next message.
 public struct SessionSandbox: Equatable, Sendable {
     public struct Move: Equatable, Sendable {
         public let title: String
@@ -25,12 +26,12 @@ public struct SessionSandbox: Equatable, Sendable {
 
     /// The block of `row`, which `home` computer is the home of, at `homeMinor` and `homeOffline`. `record` is the
     /// sandbox the session is in, `paused` whether it is paused, and `vcpuMS` its use this month; `chosen` is the
-    /// provider a move out uses. Nil for a session that is not live, and for one on a computer when no provider is added.
+    /// provider a move out uses. Nil for a session that cannot go on, and for one on a computer when no provider is added.
     public static func of(
         _ summary: SessionSummary, home: String, homeMinor: UInt32, homeOffline: Bool, startedOpen: Bool,
         record: SandboxRecord?, paused: Bool, vcpuMS: UInt64, chosen: SandboxProvider?
     ) -> SessionSandbox? {
-        guard summary.lifecycle == .live, !summary.archived else { return nil }
+        guard summary.lifecycle == .live || summary.relaunchesOnMessage, !summary.archived else { return nil }
         let reason = unavailable(summary, home: home, homeMinor: homeMinor, homeOffline: homeOffline, startedOpen: startedOpen)
         if let provider = summary.sandboxProvider {
             let size = record?.size ?? SandboxSize()
@@ -107,7 +108,7 @@ extension Machines {
         }
         #if DEBUG
             // `-CC_FIXTURE_SANDBOXES YES`: a render holds no record, the synced keychain being the person's, so a session in
-            // a sandbox reads the use the renders' End card names (`CC_END_ASK`): 45m on 2 vCPUs.
+            // a sandbox reads 45m on 2 vCPUs.
             let rendered: UInt64? = record == nil && UserDefaults.standard.bool(forKey: "CC_FIXTURE_SANDBOXES") ? 5_400_000 : nil
         #else
             let rendered: UInt64? = nil

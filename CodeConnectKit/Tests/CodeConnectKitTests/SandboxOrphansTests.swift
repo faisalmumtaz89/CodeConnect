@@ -11,7 +11,7 @@ final class SandboxOrphansTests: XCTestCase {
         host: "studio.tail1234.ts.net", port: 8787, credential: .token("studio-token"), useTLS: false)
 
     /// The app over one paired computer, with a stand-in provider that holds the session's sandbox.
-    private func rig() -> (Machines, AppModel, SandboxEndTests.Log) {
+    private func rig() -> (Machines, AppModel, SandboxRemoveTests.Log) {
         let pairing = PairingStore(ephemeral: true)
         pairing.save(studio)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("orphans-\(UUID().uuidString)")
@@ -19,8 +19,8 @@ final class SandboxOrphansTests: XCTestCase {
         let machines = Machines(
             pairing: pairing, cache: EventCache(root: root),
             settings: AppSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!))
-        let log = SandboxEndTests.Log()
-        let provider = SandboxEndTests.Provider(log: log, rows: [SandboxListing(id: "sbx-1", name: "cc-\(uid)", state: "paused")])
+        let log = SandboxRemoveTests.Log()
+        let provider = SandboxRemoveTests.Provider(log: log, rows: [SandboxListing(id: "sbx-1", name: "cc-\(uid)", state: "paused")])
         machines.sweepClients = { [(.e2b, provider)] }
         let home = machines.models[0]
         addTeardownBlock { home.leave() }
@@ -69,7 +69,7 @@ final class SandboxOrphansTests: XCTestCase {
         home.connection.injectForTesting(.sessions([summary]))
     }
 
-    private func deletes(_ log: SandboxEndTests.Log) -> [String] { log.steps.filter { $0.hasPrefix("delete") } }
+    private func deletes(_ log: SandboxRemoveTests.Log) -> [String] { log.steps.filter { $0.hasPrefix("delete") } }
 
     /// Waits until `done`, at most two seconds.
     private func until(_ done: () -> Bool) async {

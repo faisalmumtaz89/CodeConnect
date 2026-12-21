@@ -425,10 +425,8 @@ final class TimelineTurnTests: XCTestCase {
         XCTAssertEqual(shape(items), ["notice:Link detached", "notice:Link attached"])
     }
 
-    /// A run that ends normally, in the events ccd records for it: the supervisor
-    /// lets go of its link, reconnects to report the end, and lets go again. That
-    /// is the ending, which its own row says; no link row stands beside it.
-    func testANormalEndReadsAsTheEndAndNotAsALinkFault() {
+    /// A supervisor going away with its run leaves nothing to say: neither the end nor the link's own comings and goings.
+    func testANormalEndSaysNothingAndIsNotALinkFault() {
         let items = TimelineBuilder.build([
             event(1, "link_state", #"{"link":"attached","reason":"supervisor registered"}"#, source: "daemon"),
             user(2),
@@ -437,11 +435,7 @@ final class TimelineTurnTests: XCTestCase {
             event(5, "session_end", #"{"exit_code":null}"#, source: "daemon"),
             event(6, "link_state", #"{"link":"detached","reason":"supervisor disconnected"}"#, source: "daemon"),
         ])
-        XCTAssertFalse(shape(items).contains { $0.hasPrefix("notice:Link") }, "\(shape(items))")
-        guard case .notice(let last)? = items.last?.content else {
-            return XCTFail("the end is the last thing said: \(shape(items))")
-        }
-        XCTAssertEqual(last.kind, .sessionEnded)
+        XCTAssertFalse(shape(items).contains { $0.hasPrefix("notice:") }, "\(shape(items))")
     }
 
     /// A link that dropped while the run went on is still news, and so is a new

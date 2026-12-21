@@ -5,8 +5,9 @@ import SwiftUI
 
 /// The run's shell at the foot of its panel: a 28pt bar naming the computer and the folder, and, open, the shell
 /// itself below it in 300pt. A click on the bar opens and folds it; folded, or with the panel closed, the shell runs
-/// on, and opened again it goes on from where the screen left off. Shown for a run that has not ended, on a computer
-/// that serves shells; on a computer that is offline, it says so and offers to try again.
+/// on, and opened again it goes on from where the screen left off. Shown for a run that takes a message, on a computer
+/// that serves shells; on a computer that is offline, it says so and offers to try again, and in a sandbox that is paused,
+/// to resume it.
 struct TerminalFoot: View {
     let row: FleetRow
     let model: AppModel
@@ -23,7 +24,7 @@ struct TerminalFoot: View {
                 Bar(row: row, model: model, open: open, offline: offline, standing: standing) { shells.toggle(row.summary.sessionUID) }
                 if open {
                     if offline {
-                        Offline(words: standing?.terminal ?? "\(computer) is offline", canRetry: standing?.capped != true) {
+                        Offline(row: row, words: standing?.terminal ?? "\(computer) is offline", standing: standing) {
                             model.connection.retryNow()
                         }
                     } else {
@@ -57,16 +58,15 @@ struct TerminalFoot: View {
         }
     }
 
-    /// A run that has ended has no shell; a run an account switch moved has not ended. A computer known not to serve
+    /// A run no message can bring back has no shell, unless an account switch moved it. A computer known not to serve
     /// shells shows none; one not heard from yet still shows the bar, so being offline is said.
     static func shown(row: FleetRow, model: AppModel) -> Bool {
-        let ended =
-            (row.summary.lifecycle == .exited || row.summary.lifecycle == .failed)
-            && row.summary.switching != .moved
-        return !ended && model.connection.capabilities?.servesRunTerminal != false
+        (!row.summary.takesNoReply || row.summary.switching == .moved)
+            && model.connection.capabilities?.servesRunTerminal != false
     }
 
-    private var offline: Bool { model.linkHealth.level == .offline }
+    /// The computer is offline, or the session's sandbox is paused, whose link is down while it is.
+    private var offline: Bool { model.linkHealth.level == .offline || standing?.paused == true }
 
     /// A session in a sandbox that is paused or being woken says so where "offline" would stand.
     private var standing: SandboxStanding? { machines.standing(session: row.id) }
@@ -135,21 +135,28 @@ private struct Bar: View {
     }
 }
 
-/// An offline computer's shell: what happened, and a way to try again.
+/// An offline computer's shell: what happened, and a way to try again; a paused sandbox's, and Resume.
 private struct Offline: View {
+    let row: FleetRow
     /// What the card says: "<computer> is offline", or a sandbox's "E2B · Paused".
     let words: String
-    /// A sandbox at its cap stays paused, so there is nothing to try again.
-    let canRetry: Bool
+    let standing: SandboxStanding?
     let retry: () -> Void
 
     var body: some View {
         VStack(spacing: Theme.size(8)) {
             Text(words).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
-            Text("The shell opens again when it’s back.").font(Theme.ui(12)).foregroundStyle(Theme.text3)
-            ActionButton(title: "Try Again", key: nil, prominent: false, id: "terminal.retry", action: retry)
-                .disabled(!canRetry)
-                .padding(.top, Theme.size(4))
+            if let standing, standing.offersResume {
+                Text(SandboxStateWords.resumeForShell).font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                ResumeButton(session: row.id, standing: standing).padding(.top, Theme.size(4))
+                if let cost = standing.resumeCost {
+                    Text(cost).font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                }
+            } else {
+                Text("The shell opens again when it’s back.").font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                ActionButton(title: "Try Again", key: nil, prominent: false, id: "terminal.retry", action: retry)
+                    .padding(.top, Theme.size(4))
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.terminal)

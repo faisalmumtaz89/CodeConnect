@@ -69,8 +69,8 @@ final class ArchiveTests: XCTestCase {
         let ask = FleetWords.archiveAsk("fix the tests", agent: "Codex")
         XCTAssertEqual(ask.title, "Archive “fix the tests”?")
         XCTAssertEqual(
-            ask.items.map(\.words), ["Removes the worktree", "Deletes the local branch", "Ends the Codex session"])
-        XCTAssertEqual(ask.items.map(\.mark), ["folder", "arrow.triangle.branch", "terminal"])
+            ask.items.map(\.words), ["Removes the worktree", "Deletes the local branch", "Codex stops"])
+        XCTAssertEqual(ask.items.map(\.mark), ["folder", "arrow.triangle.branch", "stop"])
         XCTAssertEqual(ask.note, "Files git ignores in it, like .env, are deleted too.")
         XCTAssertEqual(ask.confirm, "Archive")
         XCTAssertEqual(FleetWords.archiveAsk("Review", agent: "Codex", mergedPR: 412).note,

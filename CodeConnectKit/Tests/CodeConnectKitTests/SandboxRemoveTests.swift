@@ -1,9 +1,9 @@
 import XCTest
 @testable import CodeConnectKit
 
-/// Ending a session in a sandbox, and the sandboxes no session needs (minor 97), against a stand-in provider and a
-/// stand-in home.
-final class SandboxEndTests: XCTestCase {
+/// Removing a session that is in a sandbox, and the sandboxes no session needs (minor 97), against a stand-in provider and
+/// a stand-in home.
+final class SandboxRemoveTests: XCTestCase {
     final class Log: @unchecked Sendable {
         private let lock = NSLock()
         private var _steps: [String] = []
@@ -73,16 +73,75 @@ final class SandboxEndTests: XCTestCase {
         }
     }
 
-    /// **End is a return and then an end, in that order, and it stops the turn at once.** Home is claimed, the sandbox
-    /// woken, the move run with `interrupt`; only after home has written are the agents signed out and the sandbox
-    /// deleted, and its record dropped. Must-fail: a move that does not carry `interrupt` waits for the turn.
-    func testEndStopsTheTurnThenBringsTheWorkHomeThenDeletes() async throws {
+    private let atHome = MoveState(moveID: "m", stage: .home)
+
+    /// **Remove deletes the sandbox before its home takes the session back, and forgets the record last.** An awake sandbox
+    /// is signed out first. Must-fail: a home told first keeps no session of a sandbox that could not be deleted.
+    func testRemoveSignsOutDeletesThenTellsHomeThenForgetsTheRecord() async throws {
         let log = Log()
-        let ended = try await move(log, Provider(log: log), ["claim_move": claimed, "run_move": back])
-            .end(record, moveID: "m")
-        XCTAssertEqual(ended, .home)
-        XCTAssertEqual(log.steps, ["home claim_move", "wake sbx-1", "home run_move interrupt", "sign out", "delete sbx-1"])
+        try await move(log, Provider(log: log), ["lose_move": atHome]).remove(record, moveID: "m")
+        XCTAssertEqual(log.steps, ["wake sbx-1", "sign out", "delete sbx-1", "home lose_move"])
         XCTAssertFalse(log.records.contains("UID1"))
+    }
+
+    /// **A paused sandbox is never woken to be deleted.** Must-fail: signing out wakes it, which bills its provider's time.
+    func testRemovingAPausedSandboxNeverWakesIt() async throws {
+        let log = Log()
+        var provider = Provider(log: log)
+        provider.rows = [SandboxListing(id: "sbx-1", name: "cc-UID1", state: "paused")]
+        try await move(log, provider, ["lose_move": atHome]).remove(record, moveID: "m")
+        XCTAssertEqual(log.steps, ["delete sbx-1", "home lose_move"])
+        XCTAssertFalse(log.records.contains("UID1"))
+    }
+
+    /// **A sandbox the provider no longer has, or answers 404 for, is deleted already.** Must-fail: the 404 read as a
+    /// failure leaves a session nobody can remove.
+    func testASandboxAlreadyGoneIsRemoved() async throws {
+        let unlisted = Log()
+        var provider = Provider(log: unlisted)
+        provider.rows = []
+        try await move(unlisted, provider, ["lose_move": atHome]).remove(record, moveID: "m")
+        XCTAssertEqual(unlisted.steps, ["home lose_move"])
+        XCTAssertFalse(unlisted.records.contains("UID1"))
+
+        let gone = Log()
+        provider = Provider(log: gone)
+        provider.deleteFailure = SandboxError.refused(404, "not found")
+        try await move(gone, provider, ["lose_move": atHome]).remove(record, moveID: "m")
+        XCTAssertEqual(gone.steps.last, "home lose_move")
+        XCTAssertFalse(gone.records.contains("UID1"))
+    }
+
+    /// **A sandbox that could not be deleted keeps its session and its record**, whether the provider could not list it or
+    /// refused the delete.
+    func testAnOutageKeepsTheSessionAndTheRecord() async {
+        for listed in [false, true] {
+            let log = Log()
+            var provider = Provider(log: log)
+            let failure = SandboxError.refused(503, "unavailable")
+            if listed { provider.deleteFailure = failure } else { provider.listFailure = failure }
+            do {
+                try await move(log, provider, ["lose_move": atHome]).remove(record, moveID: "m")
+                XCTFail("an outage removed the session")
+            } catch {
+                XCTAssertEqual((error as? SandboxError)?.isNotFound, false)
+            }
+            XCTAssertFalse(log.steps.contains("home lose_move"), "\(log.steps)")
+            XCTAssertTrue(log.records.contains("UID1"))
+        }
+    }
+
+    /// **A home that did not take the session back is said in its words, and the record stays**, so Remove is asked again.
+    func testAHomeThatRefusesKeepsTheRecord() async {
+        let log = Log()
+        let refused = MoveState(moveID: "m", stage: .sending, reason: "This session is moving.")
+        do {
+            try await move(log, Provider(log: log), ["lose_move": refused]).remove(record, moveID: "m")
+            XCTFail("a refused home removed the session")
+        } catch {
+            XCTAssertEqual(error as? SandboxMove.Failure, .refused("This session is moving."))
+        }
+        XCTAssertTrue(log.records.contains("UID1"))
     }
 
     /// **A return of a sandbox that was paused stops its turn too, and one that was running does not wait or stop
@@ -97,110 +156,6 @@ final class SandboxEndTests: XCTestCase {
         let running = Log()
         try await move(running, Provider(log: running), ["claim_move": claimed, "run_move": back]).home(record, moveID: "m")
         XCTAssertTrue(running.steps.contains("home run_move"), "\(running.steps)")
-    }
-
-    /// **A sandbox the provider no longer has is not ended until the person has been told the work is lost.** The End
-    /// throws in the provider's words, claims and deletes nothing; End without home, after the card with the lost row,
-    /// takes the session back as it froze it and drops the record. Must-fail: an End that loses the work on its own
-    /// ends a session whose card promised to bring everything back.
-    func testASandboxDeletedInTheConsoleIsEndedOnlyOnceTheLostWorkRowWasShown() async throws {
-        let log = Log()
-        var provider = Provider(log: log)
-        provider.rows = []
-        let m = move(log, provider, ["lose_move": MoveState(moveID: "m", stage: .home)])
-        do {
-            _ = try await m.end(record, moveID: "m")
-            XCTFail("the work was given up without a word")
-        } catch {
-            XCTAssertEqual((error as? SandboxError)?.localizedDescription, "E2B no longer has this sandbox.")
-        }
-        XCTAssertEqual(log.steps, [])
-        let ended = try await m.end(record, withoutHome: true, moveID: "m")
-        XCTAssertEqual(ended, .lostWork("Work only in the sandbox is lost."))
-        XCTAssertEqual(log.steps, ["home lose_move", "delete sbx-1"])
-        XCTAssertFalse(log.records.contains("UID1"))
-    }
-
-    /// **A 404 from the wake is the same.** The claim already made at home is given up, and the end waits for the
-    /// person's word. Must-fail: leaving the claim leaves the session "already moving" for ever.
-    func testAWakeThatIs404GivesUpTheClaimAndAsksBeforeLosingTheWork() async throws {
-        let log = Log()
-        var provider = Provider(log: log)
-        provider.wakeFailure = SandboxError.refused(404, "not found")
-        do {
-            _ = try await move(log, provider, [
-                "claim_move": claimed, "cancel_move": MoveState(moveID: "m", stage: .cancelled),
-                "lose_move": MoveState(moveID: "m", stage: .home),
-            ]).end(record, moveID: "m")
-            XCTFail("the work was given up without a word")
-        } catch {
-            XCTAssertEqual((error as? SandboxError)?.localizedDescription, "E2B no longer has this sandbox.")
-        }
-        XCTAssertEqual(log.steps, ["home claim_move", "wake sbx-1", "home cancel_move"])
-    }
-
-    /// **A provider that is down means wait: nothing is claimed, lost or deleted.** The control for the two above.
-    func testAnOutageEndsNothing() async {
-        for failure in [SandboxError.refused(503, "unavailable"), SandboxError.refused(502, "bad gateway")] {
-            let log = Log()
-            var provider = Provider(log: log)
-            provider.listFailure = failure
-            do {
-                _ = try await move(log, provider, [:]).end(record, moveID: "m")
-                XCTFail("an outage ended the session")
-            } catch {
-                XCTAssertEqual((error as? SandboxError)?.isNotFound, false)
-            }
-            XCTAssertEqual(log.steps, [], "an outage touched something")
-            XCTAssertTrue(log.records.contains("UID1"))
-        }
-        let log = Log()
-        var provider = Provider(log: log)
-        provider.wakeFailure = SandboxError.refused(503, "unavailable")
-        do {
-            _ = try await move(log, provider, ["claim_move": claimed, "cancel_move": MoveState(moveID: "m", stage: .cancelled)])
-                .end(record, moveID: "m")
-            XCTFail("an outage on the wake ended the session")
-        } catch {}
-        XCTAssertFalse(log.steps.contains("delete sbx-1"))
-        XCTAssertFalse(log.steps.contains("home lose_move"))
-        XCTAssertEqual(log.steps.last, "home cancel_move", "the claim is given up")
-    }
-
-    /// **Work that cannot come home is ended on the person's word.** A move home that failed in words ("lumen5090 has no
-    /// folder for this session.") ends nothing; End without home takes the session back at home, signs the agents out
-    /// and deletes the sandbox.
-    func testEndWithoutHomeAfterAFailureNamedByCause() async throws {
-        let log = Log()
-        let failed = MoveState(moveID: "m", stage: .failed, reason: "lumen5090 has no folder for this session.")
-        let m = move(log, Provider(log: log), ["claim_move": claimed, "run_move": failed,
-                                              "lose_move": MoveState(moveID: "m", stage: .home)])
-        do {
-            _ = try await m.end(record, moveID: "m")
-            XCTFail("a failed return ended the session")
-        } catch {
-            XCTAssertEqual(error as? SandboxMove.Failure, .refused("lumen5090 has no folder for this session."))
-        }
-        XCTAssertFalse(log.steps.contains("delete sbx-1"))
-        let ended = try await m.end(record, withoutHome: true, moveID: "m")
-        XCTAssertEqual(ended, .lostWork("Work only in the sandbox is lost."))
-        XCTAssertEqual(Array(log.steps.suffix(4)), ["home lose_move", "wake sbx-1", "sign out", "delete sbx-1"])
-        XCTAssertFalse(log.records.contains("UID1"))
-    }
-
-    /// **A delete the provider answers 404 for is deleted already; any other failure leaves the record.**
-    func testAFailedDeleteKeepsTheRecord() async throws {
-        let gone = Log()
-        var provider = Provider(log: gone)
-        provider.deleteFailure = SandboxError.refused(404, "not found")
-        _ = try await move(gone, provider, ["claim_move": claimed, "run_move": back]).end(record, moveID: "m")
-        XCTAssertFalse(gone.records.contains("UID1"))
-
-        let down = Log()
-        provider = Provider(log: down)
-        provider.deleteFailure = SandboxError.refused(503, "unavailable")
-        _ = try await move(down, provider, ["claim_move": claimed, "run_move": back]).end(record, moveID: "m")
-        XCTAssertTrue(down.records.contains("UID1"), "the sandbox is still there, and its record says so")
     }
 
     // MARK: Cleanup
@@ -266,15 +221,15 @@ final class SandboxEndTests: XCTestCase {
     }
 
     /// **A record that names another sandbox than the one the provider lists under the session's name is out of date, not
-    /// gone.** End ends nothing and tells home nothing. Must-fail: reading a missing id as gone takes back a session whose
-    /// work is in the current sandbox.
-    func testEndWithAnOutOfDateRecordEndsNothing() async {
+    /// gone.** Remove deletes nothing and tells home nothing. Must-fail: reading a missing id as gone takes back a session
+    /// whose work is in the current sandbox.
+    func testRemoveWithAnOutOfDateRecordRemovesNothing() async {
         let log = Log()
         var provider = Provider(log: log)
         provider.rows = [SandboxListing(id: "sbx-2", name: "cc-UID1", state: "running")]
         do {
-            _ = try await move(log, provider, ["lose_move": MoveState(moveID: "m", stage: .home)]).end(record, moveID: "m")
-            XCTFail("a stale record ended the session")
+            try await move(log, provider, ["lose_move": atHome]).remove(record, moveID: "m")
+            XCTFail("a stale record removed the session")
         } catch {
             XCTAssertEqual(error as? SandboxMove.Failure, .refused("This device's record of the sandbox is out of date."))
         }
@@ -284,20 +239,14 @@ final class SandboxEndTests: XCTestCase {
 
     /// **A record of another project is not this client's sandbox.** Must-fail: an empty listing of the wrong project
     /// reads as gone.
-    func testEndWithAnotherProjectsRecordEndsNothing() async {
+    func testRemoveWithAnotherProjectsRecordRemovesNothing() async {
         let log = Log()
         var provider = Provider(log: log)
         provider.rows = []
         provider.project = SandboxProject(team: "team_A", project: "prj_B")
         let other = SandboxRecord(provider: .vercel, id: "sbx-1", project: SandboxProject(team: "team_A", project: "prj_A"),
                                   size: SandboxSize(), sessionID: "UID1", home: nil, secret: "s")
-        let m = SandboxMove(provider: .vercel, client: provider, records: .init(save: { _ in }, remove: { log.drop($0) })) { message in
-            if case .loseMove = message { log.add("lose_move") }
-            return MoveState(moveID: "m", stage: .home)
-        }
-        for without in [false, true] {
-            _ = try? await m.end(other, withoutHome: without, moveID: "m")
-        }
+        try? await move(log, provider, ["lose_move": atHome]).remove(other, moveID: "m")
         XCTAssertEqual(log.steps, [])
         XCTAssertTrue(log.records.contains("UID1"))
     }

@@ -329,29 +329,18 @@ final class ProviderHandoffFlowTests: XCTestCase {
         XCTAssertEqual(lines.map(\.1), ["u2", "u0"])
     }
 
-    /// The conversation moved on by itself: the person did not end the old session, so it never says "You ended this
-    /// session"; a session the person ends after continuing from another one still says so.
-    func testASessionTheConversationMovedOutOfDoesNotSayThePersonEndedIt() throws {
-        let person = #"{"exit_code":null,"reason":"Stopped","ended_by":"person"}"#
-        func lines(_ events: [Event]) -> [String] {
-            TimelineBuilder.build(events).compactMap { item -> String? in
-                if case .notice(let notice) = item.content { notice.title } else { nil }
-            }
-        }
+    /// The conversation moved on by itself: its handoff is the one line drawn, and the old session's end draws none.
+    func testASessionTheConversationMovedOutOfDrawsOnlyItsHandoff() throws {
         let to = try event(
             1, kind: "notification",
             payload:
                 #"{"message":"Continued in Codex","notification_type":"provider_handoff","direction":"to","session_uid":"u2","agent":"codex"}"#
         )
-        let from = try event(
-            1, kind: "notification",
-            payload:
-                #"{"message":"Continued from Claude Code","notification_type":"provider_handoff","direction":"from","session_uid":"u0","agent":"claude"}"#
-        )
-        let end = try event(2, kind: "session_end", payload: person)
-        XCTAssertEqual(lines([to, end]), ["Continued in Codex", "Session ended"])
-        XCTAssertEqual(lines([from, end]), ["Continued from Claude Code", "You ended this session"])
-        XCTAssertEqual(lines([end]), ["You ended this session"])
+        let end = try event(2, kind: "session_end", payload: #"{"exit_code":null,"reason":"Stopped","ended_by":"person"}"#)
+        let lines = TimelineBuilder.build([to, end]).compactMap { item -> String? in
+            if case .notice(let notice) = item.content { notice.title } else { nil }
+        }
+        XCTAssertEqual(lines, ["Continued in Codex"])
     }
 
     func testANoticeThatNamesNoSessionIsDrawnAsAnyOtherNotice() throws {

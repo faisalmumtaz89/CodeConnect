@@ -6,11 +6,10 @@ import XCTest
 /// Removing a session is the phone's first destructive verb, so the rules that
 /// keep it safe are pinned here.
 ///
-/// The daemon refuses a live run in SQL whatever the phone believes
-/// (`store.rs: WHERE session_uid = ? AND lifecycle = 'exited'`). These cover the
-/// phone's half: that it does not *offer* what would be refused, that it decodes
-/// each answer correctly, and that a removal cleans up locally rather than
-/// leaving a row that reappears on the next refresh.
+/// The daemon stops a live run before it deletes it, and says so when it could not.
+/// These cover the phone's half: that it decodes each answer correctly, and that a
+/// removal cleans up locally rather than leaving a row that reappears on the next
+/// refresh.
 @MainActor
 final class SessionRemovalTests: XCTestCase {
 
@@ -165,18 +164,6 @@ final class SessionRemovalTests: XCTestCase {
         return model
     }
 
-    /// The gate is `lifecycle`, not the derived Ended status: the status rule can
-    /// read Ended without the run being proven exited, and asking the daemon to
-    /// destroy something still alive is a request that should never leave.
-    func testALiveRunIsNeverEvenAskedAbout() async {
-        let model = connectedModel()
-        let result = await model.removeSession(summary(lifecycle: "live"))
-        XCTAssertNil(result)
-        XCTAssertEqual(
-            model.connection.deleteRequests, [],
-            "a live run must not produce a request at all — and this daemon would have said yes")
-    }
-
     /// An ended run on a Mac that never advertised `delete_session` is also never
     /// asked about. `FleetView` hides the swipe, but this is the method that puts
     /// bytes on the wire: an older daemon answers an unknown message with an
@@ -218,36 +205,17 @@ final class SessionRemovalTests: XCTestCase {
             "a session the Mac refused to delete must still be there on the next cold open")
     }
 
-    // MARK: The removal gate, as a matrix
+    // MARK: Which sessions it takes
 
-    /// The phone's gate mirrors the daemon's rule exactly. A run needs the
-    /// proof (`exited` or `failed`), a run CodeConnect started (named by its
-    /// uid) included; an adopted row (`claude:`) is removable at
-    /// any lifecycle, because the proof cannot exist and a row waiting on an
-    /// unobtainable proof would be immortal.
-    func testTheRemovalGateMatrix() {
-        XCTAssertFalse(summary(lifecycle: "live").isRemovable)
-        XCTAssertFalse(summary(lifecycle: "unknown").isRemovable)
-        XCTAssertTrue(summary(lifecycle: "exited").isRemovable)
-        XCTAssertTrue(summary(lifecycle: "failed").isRemovable)
-        XCTAssertFalse(
-            summary(lifecycle: "live", id: "01K1B3XQ8ZC0DE5FGH7JKMNPQR").isRemovable,
-            "a live run CodeConnect started is not removable")
-        for lifecycle in ["live", "unknown", "exited"] {
-            XCTAssertTrue(
-                summary(lifecycle: lifecycle, id: "claude:conv-1").isRemovable,
-                "an adopted \(lifecycle) row must be removable")
+    /// Remove works on any session: the daemon stops a live one first, and its answer is what counts.
+    func testRemoveIsAskedOfAnySession() async {
+        for (lifecycle, id) in [("live", "01K1B3XQ8ZC0DE5FGH7JKMNPQR"), ("starting", "cc-1"), ("exited", "cc-1"), ("live", "claude:conv-1")] {
+            let model = connectedModel()
+            let target = summary(lifecycle: lifecycle, id: id)
+            let result = await model.removeSession(target)
+            XCTAssertEqual(result, .deleted(events: 3), lifecycle)
+            XCTAssertEqual(model.connection.deleteRequests, [target.sessionUID], lifecycle)
         }
-    }
-
-    /// And the gate is what `removeSession` consults: an adopted live run IS
-    /// asked about, where a hosted live run never is.
-    func testAnAdoptedLiveRunIsAskedAbout() async {
-        let model = connectedModel()
-        let target = summary(lifecycle: "live", id: "claude:conv-1")
-        let result = await model.removeSession(target)
-        XCTAssertEqual(result, .deleted(events: 3))
-        XCTAssertEqual(model.connection.deleteRequests, [target.sessionUID])
     }
 
     // MARK: The cached-banner clocks
@@ -331,14 +299,11 @@ final class SessionRemovalTests: XCTestCase {
         XCTAssertEqual(refused, [uidA: "No answer", uidB: "No answer"])
     }
 
-    /// A run chosen while ended that came back to life before its turn is kept:
-    /// an adopted run is removable at any lifecycle, so only the batch's own
-    /// check stands between it and a removal nobody chose.
-    func testABatchKeepsARunThatIsNoLongerEnded() async {
+    /// A session chosen while finished that went back to work before its turn is kept: a computer removes a working one
+    /// too, so only the batch's own check stands between it and a removal nobody chose.
+    func testABatchKeepsASessionThatIsWorkingAgain() async {
         let model = batchModel([uidA: .deleted(events: 1), uidB: .deleted(events: 1)])
-        let adoptedAndLive = summary(lifecycle: "live", uid: uidB, id: "claude:conv-2")
-        XCTAssertTrue(adoptedAndLive.isRemovable, "the premise: removable at any lifecycle")
-        model.adoptSummariesForTesting([summary(lifecycle: "exited", uid: uidA), adoptedAndLive])
+        model.adoptSummariesForTesting([summary(lifecycle: "exited", uid: uidA), summary(lifecycle: "starting", uid: uidB)])
         let refused = await model.removeSessions(keys: [uidA, uidB])
         XCTAssertEqual(model.connection.deleteRequests, [uidA], "B is not asked about")
         XCTAssertEqual(refused, [uidB: "Changed since you chose it"])
@@ -455,5 +420,22 @@ final class SessionRemovalTests: XCTestCase {
 
         ReviewMarks.forget(sessionKey: mine)
         XCTAssertEqual(ReviewMarks.reviewedSeq(for: theirs), 2)
+    }
+
+    /// The notice after a removal that did not happen says why in a whole sentence of its own, one for each answer ccd can
+    /// give, and quotes no wire word: an answer this build does not know is "refused", plainly.
+    func testAFailedRemovalSaysWhyInASentenceAndQuotesNoWireWord() {
+        XCTAssertEqual(FleetWords.removeFailedTitle, "Couldn’t remove the session")
+        XCTAssertEqual(FleetWords.removalRefused(.stillRunning), "It’s still running, so the computer keeps it.")
+        XCTAssertEqual(
+            FleetWords.removalRefused(.notExited(lifecycle: "unknown")),
+            "The computer doesn’t know whether it has stopped, so it keeps the session.")
+        XCTAssertEqual(
+            FleetWords.removalRefused(.failed(message: "the daemon could not remove that session")),
+            "The computer couldn’t remove it.")
+        XCTAssertEqual(FleetWords.removalRefused(.unknown(status: "busy")), "The computer refused.")
+        XCTAssertEqual(FleetWords.removalRefused(nil), "The computer didn’t answer.")
+        XCTAssertNil(FleetWords.removalRefused(.deleted(events: 3)))
+        XCTAssertNil(FleetWords.removalRefused(.notFound))
     }
 }

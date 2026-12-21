@@ -60,18 +60,6 @@ public struct SandboxChildren: Sendable {
         return true
     }
 
-    /// End each of the main session's `children` that is in a sandbox, in order: returned home, signed out, deleted.
-    /// A child with no sandbox record is not one of these. One that cannot end throws nothing here: the outcome is
-    /// said for each.
-    public func end(children: [String]) async -> [String: Result<SandboxMove.Ended, Error>] {
-        var ended: [String: Result<SandboxMove.Ended, Error>] = [:]
-        for child in children {
-            guard let record = try? SandboxRecords.load(child) else { continue }
-            do { ended[child] = .success(try await move.end(record)) } catch { ended[child] = .failure(error) }
-        }
-        return ended
-    }
-
     /// A row answered once.
     private final class Answered: @unchecked Sendable {
         private let lock = NSLock()

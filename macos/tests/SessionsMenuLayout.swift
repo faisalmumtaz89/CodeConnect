@@ -13,19 +13,18 @@ struct SessionsMenuLayout {
         CTFontManagerRegisterFontsForURL(font as CFURL, .process, nil)
         for scale in [1.0, 1.25] {
             AppearanceStore.shared.configure(defaults: nil, override: AppearancePreferences(interfaceScale: scale))
-            for (hidden, archive, height) in [(true, 9, 302), (false, 9, 274), (true, 0, 274), (false, 0, 235)] {
+            for (hidden, height) in [(true, 274), (false, 235)] {
                 let panel = SessionsMenuPanel(grouping: .constant(.project), sort: .constant(.latestActivity),
-                                              hidden: .constant(hidden ? ["sample": "Sample"] : [:]),
-                                              archive: archive, archiveEnded: {}, close: {})
+                                              hidden: .constant(hidden ? ["sample": "Sample"] : [:]), close: {})
                 let renderer = ImageRenderer(content: panel.fixedSize().menuCard())
                 renderer.scale = 2
                 guard let image = renderer.cgImage else { fatalError("Menu rendering failed") }
-                // Both sections keep a 1 pt divider at every scale. The actions add a second one.
-                let dividers: CGFloat = hidden || archive > 0 ? 2 : 1
+                // Both sections keep a 1 pt divider at every scale. Hidden Projects adds a second one.
+                let dividers: CGFloat = hidden ? 2 : 1
                 let scaledHeight = (CGFloat(height) - dividers) * scale + dividers
                 precondition(image.width == Int(232 * scale * 2) && image.height == Int(ceil(scaledHeight * 2)),
                              "Unexpected menu dimensions \(image.width) × \(image.height) at scale \(scale)")
-                if scale == 1, hidden, archive > 0 {
+                if scale == 1, hidden {
                     let bitmap = NSBitmapImageRep(cgImage: image)
                     for y in [145, 234] {
                         let line = bitmap.colorAt(x: 20, y: 2 * y)
@@ -37,6 +36,6 @@ struct SessionsMenuLayout {
                 }
             }
         }
-        print("Sessions menu dimensions passed for all four action combinations at 100% and 125%")
+        print("Sessions menu dimensions passed with and without Hidden Projects at 100% and 125%")
     }
 }

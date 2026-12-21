@@ -917,8 +917,6 @@ struct PanelGlyph: View {
 /// Each "…" panel act's one symbol, chosen once for both apps: the iPhone's menus draw the same act with the Phosphor
 /// icon named beside it.
 enum PanelSymbol {
-    /// iPhone: `power`.
-    static let endRun = "power"
     /// iPhone: `trash`.
     static let remove = "trash"
     /// iPhone: `arrows-in`.

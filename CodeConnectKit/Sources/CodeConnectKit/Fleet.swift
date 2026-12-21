@@ -9,11 +9,10 @@ public enum FleetStatus: Int, Sendable, Comparable, CaseIterable {
     /// A finished turn already seen: still Done, marked more quietly.
     case done = 3
     case running = 4
-    /// Asked to end (End run): still Active until it has exited.
+    /// Its agent is on its way out: still Active until it has exited.
     case stopping = 5
     /// A live run with no turn yet.
     case idle = 6
-    case ended = 7
 
     public static func < (lhs: FleetStatus, rhs: FleetStatus) -> Bool { lhs.rawValue < rhs.rawValue }
 
@@ -25,7 +24,6 @@ public enum FleetStatus: Int, Sendable, Comparable, CaseIterable {
         case .running: return "Running"
         case .stopping: return "Stopping"
         case .idle: return "Idle"
-        case .ended: return "Ended"
         }
     }
 
@@ -37,7 +35,6 @@ public enum FleetStatus: Int, Sendable, Comparable, CaseIterable {
         case .done: return "seal-check"
         case .running, .stopping: return "circle-dashed"
         case .idle: return "moon"
-        case .ended: return "power"
         }
     }
 }
@@ -339,14 +336,11 @@ public enum FleetStatusRule {
     public static func status(
         summary: SessionSummary, shown: SessionState.Shown?, reviewedSeq: UInt64
     ) -> FleetStatus {
-        // Ending, whatever it was doing: its cards close with it.
+        // On its way out, whatever it was doing: its cards close with it.
         if summary.lifecycle == .stopping { return .stopping }
         let pending = shown?.pendingApprovals.count ?? 0
         if !summary.blockedOn.isEmpty || pending > 0 { return .blocked }
-        if summary.lifecycle == .exited {
-            return endedAbnormally(shown) ? .failed : .ended
-        }
-        // Its start failed before its agent existed: the daemon says so, and it waits on the person, never "ended".
+        // Its start failed before its agent existed: the daemon says so, and it waits on the person.
         if summary.lifecycle == .failed { return .failed }
         // A prompt can start a turn and draw nothing — a scheduled prompt,
         // another session's message — so the last row alone would still say
@@ -355,14 +349,14 @@ public enum FleetStatusRule {
         guard let shown, let last = lastSubstantiveItem(in: shown.timeline) else {
             // Still starting is working, whether or not its first message is filed yet.
             if summary.lifecycle == .starting { return .running }
-            guard summary.lifecycle == .live else { return .ended }
+            guard summary.lifecycle == .live else { return .done }
             return prompt > 0 ? .running : .idle
         }
-        if isTurnBoundary(last), prompt < last.seq {
-            // Its last turn failed (run state 04): it waits on the person, seen or not, until a prompt starts another.
-            if case .notice(let notice) = last.content, notice.kind == .turnComplete, notice.severity == .failure {
-                return .failed
-            }
+        // A run whose agent's process is gone is working on nothing, whatever its last row.
+        if summary.lifecycle == .exited || isTurnBoundary(last) && prompt < last.seq {
+            // Its last turn failed (run state 04), or the run's own exit did: it waits on the person, seen or not, until a
+            // prompt starts another.
+            if isFailure(last) { return .failed }
             // **The boundary's own seq, not the tail of the stream.** `lastSeq` is
             // the highest seq of any raw event, including `usage`, `reasoning` and
             // link chatter that produce no timeline item at all. Compared against
@@ -421,36 +415,19 @@ public enum FleetStatusRule {
         }
     }
 
-    /// Whether this run's own exit says it ended badly.
+    /// Whether `item` is a turn or a run that ended badly.
     ///
     /// **Only the control plane may decide this.** `docs/ARCHITECTURE.md` splits the
     /// system in two and says of the observation plane — transcripts and pane
-    /// snapshots — "never used to decide anything". The predicate this replaces
-    /// broke that rule: it scanned the turn for any tool whose `is_error` was set
-    /// and called the *session* failed. A tool exiting non-zero is what agent work
-    /// looks like — a grep that matches nothing, a failing test, `git diff
-    /// --exit-code` — and Claude reads the output and carries on. Measured: a
-    /// `git log | head` exited 1 and a healthy session showed Failed, sorted above
-    /// genuinely running ones, and stayed there. On an *ended* session it was worse
-    /// still: there is no next user message, so the verdict was permanent.
-    ///
-    /// The honest signal is the session's own exit, which `Timeline` already
-    /// renders as `Run ended (exit N)` and marks `.failure` **iff** a code
-    /// arrived and was non-zero. So this reads a fact the daemon reported rather
-    /// than inferring one from what the agent printed.
-    ///
-    /// **Only a Claude run started from the app reaches this.** Its agent host
-    /// reports claude's own exit and the daemon files that code, so a non-zero
-    /// exit reads `Failed`. Every other `session_end` carries `exit_code: null` —
-    /// the daemon's own when a run's agent host is gone. Those runs are `Ended`,
-    /// which is what is known.
-    /// Inventing a failure from weaker evidence is the defect this replaced.
-    private static func endedAbnormally(_ shown: SessionState.Shown?) -> Bool {
-        guard let shown else { return false }
-        return shown.timeline.reversed().contains { item in
-            guard case .notice(let notice) = item.content else { return false }
-            return notice.kind == .sessionEnded && notice.severity == .failure
-        }
+    /// snapshots — "never used to decide anything". A tool exiting non-zero is what
+    /// agent work looks like — a grep that matches nothing, a failing test, `git diff
+    /// --exit-code` — and Claude reads the output and carries on, so no tool's result
+    /// is read here: only a turn's own failure, and the run's own exit, which
+    /// `Timeline` renders as `Session ended (exit N)` and marks `.failure` **iff** a
+    /// code arrived and was non-zero.
+    private static func isFailure(_ item: TimelineItem) -> Bool {
+        guard case .notice(let notice) = item.content else { return false }
+        return notice.severity == .failure && [.turnComplete, .sessionEnded].contains(notice.kind)
     }
 
     public static func capability(summary: SessionSummary, capabilities: Capabilities?) -> CapabilityBadge {
@@ -458,16 +435,14 @@ public enum FleetStatusRule {
             return .unknown(
                 reason: "Not connected. \(HostDevice.current.computer("Your computer")) hasn’t said what it can do yet.")
         }
-        // Before any link reason: an ended run has no agent host because it has
-        // ended, and nothing can answer it anywhere, the Mac included. A failed
-        // run never started, which ccd counts as ended too.
+        // Before any link reason: a run whose agent's process is gone has no agent
+        // host to answer it. A failed run never started.
         if summary.lifecycle == .exited || summary.lifecycle == .failed {
-            // A run whose agent's process died, or that End run ended, continues on
-            // the next message (decision 210): the daemon says so, so its composer
-            // opens and the "Observe only" verdict falls away. A failed start stays
-            // ended.
+            // One the next message relaunches (decision 210) takes a reply: the
+            // daemon says so, so its composer opens and the "Observe only" verdict
+            // falls away. A failed start does not.
             if summary.relaunchesOnMessage { return .control }
-            return .observe(reason: "This session has ended.")
+            return .observe(reason: "\(SessionWords.cannotResume).")
         }
         guard capabilities.canApproveReliably else {
             return .observe(

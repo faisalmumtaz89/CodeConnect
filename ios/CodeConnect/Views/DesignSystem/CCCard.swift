@@ -197,8 +197,7 @@ struct CCSectionHeader: View {
     var noteAction: (() -> Void)?
     var actionTitle: String?
     var action: (() -> Void)?
-    /// A second action, drawn before the first. The fleet's Ended band is the
-    /// one header with two: Select and Hide.
+    /// A second action, drawn before the first.
     var secondaryActionTitle: String?
     var secondaryAction: (() -> Void)?
 

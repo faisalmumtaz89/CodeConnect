@@ -124,9 +124,9 @@ public struct SandboxMove: Sendable {
 
     /// Bring the session `record` names home from its sandbox; the sandbox is deleted once home has taken it.
     ///
-    /// The turn the sandbox is in is stopped at once, not waited for, when `interrupt` says so (End) or when the
-    /// sandbox was paused: a turn a pause froze cannot go on. A sandbox the provider no longer has is `gone`.
-    public func home(_ record: SandboxRecord, moveID: String = SandboxMove.newID(), interrupt: Bool = false) async throws {
+    /// The turn the sandbox is in is stopped at once, not waited for, when the sandbox was
+    /// paused: a turn a pause froze cannot go on. A sandbox the provider no longer has is `gone`.
+    public func home(_ record: SandboxRecord, moveID: String = SandboxMove.newID()) async throws {
         let listed = try await existing(record)
         let claimed = try await home(.claimMove(moveID: moveID, direction: .home, session: record.sessionID, start: nil,
                                                 place: ""))
@@ -144,7 +144,7 @@ public struct SandboxMove: Sendable {
             throw gone(error)
         }
         try await run(moveID: moveID, direction: .home, record: record, box: box,
-                      interrupt: interrupt || provider.paused(listed.state))
+                      interrupt: provider.paused(listed.state))
     }
 
     /// The provider's listing of the sandbox `record` names; `gone` when it has none.

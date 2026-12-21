@@ -8,7 +8,7 @@ import XCTest
 /// `switched_to` (`{"account_id", "label"}`, minor 48), then the message starts it again on the new account, which files
 /// no start a page could draw (a Claude start names no source; a Codex run files none). The conversation draws nothing
 /// for any of it but the message itself;
-/// every listing in the window reads live, linked and with its menus, so neither app shows the Ended band, loses the
+/// every listing in the window reads live, linked and with its menus, so neither app says it ended, loses the
 /// reply box or goes read only.
 ///
 /// Pinned to `fixtures/accounts/switch-claude-wire.json` and `switch-codex-wire.json` (copied byte for byte): the
@@ -109,14 +109,14 @@ final class SwitchedRunTimelineTests: XCTestCase {
         XCTAssertEqual(drawn.shown.lastActivityAt, said.date, "a background task is no activity")
     }
 
-    /// Every listing in the window reads live, with what the run had drawn by then: never the Ended band, and the reply
+    /// Every listing in the window reads live, with what the run had drawn by then: never failed, and the reply
     /// box kept.
     func testEveryListingInTheSwitchReadsLive() async throws {
         for resource in ["switch-claude-wire", "switch-codex-wire"] {
             let read = try await listings(resource)
             XCTAssertFalse(read.isEmpty, "\(resource) carries no listing")
             for (summary, status) in read {
-                XCTAssertFalse(status == .ended || status == .failed, "\(resource): \(status)")
+                XCTAssertNotEqual(status, .failed, resource)
                 XCTAssertFalse(summary.takesNoReply, "\(resource): no reply box")
             }
         }
@@ -143,7 +143,7 @@ final class SwitchedRunTimelineTests: XCTestCase {
     }
 
     /// **A start on the new account that was refused** draws one warning row by the account ccd types, its sentence
-    /// beneath, never a title made from the notice's kind; the run reads ended with the reply box kept (its next
+    /// beneath, never a title made from the notice's kind; the run keeps its reply box (its next
     /// message relaunches it), and once a relaunch goes live it reads live with no failed mark.
     func testAFailedSwitchDrawsOneWarningRowAndRecoversLive() async throws {
         let all = events(try frames("switch-failed-then-recovered-claude-wire"))
@@ -157,22 +157,30 @@ final class SwitchedRunTimelineTests: XCTestCase {
                 severity: .warning))])
         let read = try await listings("switch-failed-then-recovered-claude-wire")
         let failed = try XCTUnwrap(read.first { $0.summary.lifecycle == .exited })
-        XCTAssertEqual(failed.status, .ended, "a refused start reads ended")
+        XCTAssertEqual(failed.status, .done, "a refused start is no failure of the session")
         XCTAssertFalse(failed.summary.takesNoReply, "its next message relaunches it")
         let last = try XCTUnwrap(read.last)
         XCTAssertEqual(last.summary.lifecycle, .live)
-        XCTAssertFalse(last.status == .ended || last.status == .failed, "recovered, it reads live: \(last.status)")
+        XCTAssertNotEqual(last.status, .failed, "recovered, it reads live")
     }
 
-    /// **End run on a run due to move** files the end the person asked for: "You ended this session"; the ended listing
-    /// reads ended and keeps its reply box, as its next message relaunches it.
-    func testEndRunOnADueRunReadsRunEnded() async throws {
-        let drawn = await state(events(try frames("switch-then-end-claude-wire")))
-        XCTAssertEqual(notices(drawn).map(\.title), ["You ended this session"])
+    /// **A run stopped at an older computer while due to move** reads as any quiet session: no row for its end, Done, and
+    /// its reply box, as its next message relaunches it.
+    func testARunStoppedWhileDueReadsAsAQuietSession() async throws {
+        func event(_ json: String) throws -> Event { try JSONDecoder().decode(Event.self, from: Data(json.utf8)) }
+        let filed = events(try frames("switch-then-end-claude-wire"))
+        let end = try XCTUnwrap(filed.first { $0.kind == .sessionEnd }, "the fixture carries no end")
+        // A message before the frames, so the rebuild is seen to have run.
+        let uid = end.sessionKey
+        let said = try event(
+            #"{"kind": "user_message", "payload": {"text": "go"}, "seq": 0, "session_id": "\#(uid)", "session_uid": "\#(uid)", "source": "daemon", "ts": "2026-11-25T14:00:00.000Z"}"#)
+        let drawn = await state([said] + filed)
+        XCTAssertEqual(drawn.timeline.filter { $0.seq == end.seq }, [], "its end draws nothing")
+        XCTAssertEqual(notices(drawn).map(\.title), [])
         let read = try await listings("switch-then-end-claude-wire")
         XCTAssertEqual(read.map(\.summary.lifecycle), [.exited])
-        XCTAssertEqual(read.last?.status, .ended)
-        XCTAssertFalse(read.last?.summary.takesNoReply ?? true, "ended by End run, its next message relaunches it")
+        XCTAssertEqual(read.last?.status, .done)
+        XCTAssertFalse(read.last?.summary.takesNoReply ?? true, "its next message relaunches it")
     }
 
     /// A moving run's listings, from the switch's end on, carry its menus throughout, so both apps draw its live
@@ -209,7 +217,7 @@ final class SwitchedRunTimelineTests: XCTestCase {
                 kind: .other, symbol: "arrows-clockwise", title: "Now on GPT-6 Luna: GPT-6.1-Sol isn’t in B’s plan.",
                 detail: nil, severity: .info))])
         for (summary, status) in try await listings("relaunch-plan-default-codex-wire") {
-            XCTAssertFalse(status == .ended || status == .failed, "\(status)")
+            XCTAssertNotEqual(status, .failed)
             XCTAssertFalse(summary.takesNoReply)
         }
         // On the new plan's default from the relaunch on (the listing's switching mark at the notice is not pinned: the

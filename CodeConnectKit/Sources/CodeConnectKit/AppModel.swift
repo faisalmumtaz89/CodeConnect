@@ -1856,21 +1856,16 @@ public final class AppModel {
 
     /// Ask the Mac to forget a run, and forget it here too.
     ///
-    /// **Gated on `SessionSummary.isRemovable`, which mirrors the daemon's own
-    /// rule.** A run needs `lifecycle` `exited` or `failed` — the proof, never the
-    /// derived Ended status, which can read Ended without the run being proven
-    /// ended. An adopted run (`claude:`) is removable at any lifecycle, because
-    /// no proof of its end can ever exist — and removing
-    /// one also stops observation of that conversation: the Mac drops its
-    /// further hooks until a new session start announces itself and re-adopts
-    /// it. The daemon enforces the same rule in SQL regardless; the gate here
-    /// keeps the phone from offering what would be refused.
+    /// Any run: the daemon stops a live one first, and its answer says when it
+    /// could not. Removing an adopted run (`claude:`) also stops observation of
+    /// that conversation: the Mac drops its further hooks until a new session
+    /// start announces itself and re-adopts it.
     ///
-    /// Also gated on the daemon having advertised `delete_session`. `FleetView`
-    /// checks that too, to decide whether to offer the swipe at all; it is
-    /// repeated here because this is the method that puts a request on the wire,
-    /// and an older Mac answers an unknown message with an error rather than a
-    /// result — a spinner that ends in nothing.
+    /// Gated on the daemon having advertised `delete_session`. The lists check
+    /// that too, to decide whether to offer Remove at all; it is repeated here
+    /// because this is the method that puts a request on the wire, and an older
+    /// Mac answers an unknown message with an error rather than a result — a
+    /// spinner that ends in nothing.
     ///
     /// Local clean-up happens **after** the daemon says it is gone, through the
     /// ordered cache path — see `enqueueCacheWork` for why order is not free —
@@ -1878,7 +1873,7 @@ public final class AppModel {
     /// that has actually been written.
     @discardableResult
     public func removeSession(_ summary: SessionSummary) async -> DeleteSessionResult? {
-        guard summary.isRemovable, daemonProfile.removesSessions else { return nil }
+        guard daemonProfile.removesSessions else { return nil }
         let key = summary.sessionKey
         let result = try? await connection.deleteSession(sessionUID: summary.sessionUID)
         // `notFound` counts as gone: the Mac does not have it, so neither should
@@ -1902,44 +1897,12 @@ public final class AppModel {
         return result
     }
 
-    /// Whether End run is offered on this run: a live run CodeConnect started,
-    /// Claude's or Codex's, on a computer whose ccd ends runs (it ends no other).
-    public func canEndRun(_ summary: SessionSummary) -> Bool {
-        daemonProfile.endsRuns && summary.lifecycle == .live
-    }
-
-    /// End a run CodeConnect started (`stop_run`): what to tell the person who
-    /// asked, or `nil` when the run is ending or has ended.
-    ///
-    /// No gate of its own: the connection refuses to send without `stop_run` in
-    /// its own words, and ccd answers every other case itself, a refusal written
-    /// to be shown, so a confirmation that outlived the row it was asked from
-    /// still gets an answer. ccd says nothing more when it accepts the stop, so
-    /// the fleet is asked again at once and the row reads Stopping.
-    public func endRun(_ summary: SessionSummary) async -> String? {
-        let result: StopRunResult
-        do {
-            result = try await connection.stopRun(session: summary.sessionUID, requestID: UUID().uuidString)
-        } catch {
-            return error.localizedDescription
-        }
-        switch result {
-        case .stopping, .alreadyEnded:
-            refreshFleet()
-            return nil
-        case .refused(let reason):
-            return reason
-        case .unknown:
-            return FleetWords.refusedPlainly
-        }
-    }
-
-    /// Removes each ended session in turn, and returns why each one still in
+    /// Removes each finished session in turn, and returns why each one still in
     /// the fleet was not removed, by key.
     ///
     /// Each is looked up again when its turn comes: one that left the fleet
     /// while the question was up is not asked about, and one that is no longer
-    /// an ended, removable run is kept. A refusal is that session's own answer
+    /// finished is kept. A refusal is that session's own answer
     /// and the batch carries on; no answer at all — the link is gone, or the Mac
     /// no longer says it removes sessions — means every later request would
     /// fail the same way, so the rest are not asked and share that reason.
@@ -1955,7 +1918,7 @@ public final class AppModel {
             let status = FleetStatusRule.status(
                 summary: summary, shown: states[key]?.current,
                 reviewedSeq: ReviewMarks.reviewedSeq(for: key))
-            guard status == .ended, summary.isRemovable else {
+            guard [.done, .doneUnreviewed].contains(status) else {
                 refused[key] = "Changed since you chose it"
                 continue
             }
@@ -2456,21 +2419,6 @@ public final class AppModel {
             })
     }
 
-    public func endAsk(key: String, title: String) -> AskWords {
-        let rows = fleet
-        guard let row = rows.first(where: { $0.id == key }) else { return FleetWords.endAsk(title, agent: "The agent") }
-        let agent = row.summary.agent.displayName
-        if let by = row.summary.startedBy, let main = rows.first(where: { $0.summary.sessionUID == by.sessionUID }) {
-            return StartedSessionWords.endAsk(
-                title, agent: agent, main: StartAskWords.shortTitle(main.title), reports: by.reportPending)
-        }
-        let open = rows.filter {
-            $0.summary.startedBy?.sessionUID == key && $0.summary.lifecycle != .exited && !$0.summary.archived
-        }
-        return StartedSessionWords.endMainAsk(
-            title, agent: agent, open: open.map(\.title), then: "The session moves to \(FleetStatus.ended.label)")
-    }
-
     public func archiveAsk(for row: FleetRow, branch: String) async -> AskWords {
         let children = fleet.filter { $0.summary.startedBy?.sessionUID == row.id && !$0.summary.archived }
         var gits: [String: RunGit] = [:]
@@ -2495,7 +2443,6 @@ public final class AppModel {
             if !self.launchSettled { self.settleLaunchIfCaughtUp() }
         }
         fresh.accountName = { [weak self] id in self?.accountEmail(run: key, id: id) }
-        fresh.keepsWorktree = { [weak self] in self?.summary(for: key)?.inWorktree == true }
         fresh.sandbox = { [weak self] in
             self?.summary(for: key).flatMap { summary in summary.sandboxProvider.map { ($0, summary.agent.displayName) } }
         }
@@ -3061,7 +3008,7 @@ public final class AppModel {
             }
             // Last: it may find this model is another's machine, and leave it.
             onIdentified?()
-        case .interruptResult, .stopRunResult, .composeResult, .settingResult,
+        case .interruptResult, .composeResult, .settingResult,
             .rewindResult, .handoffResult:
             // Awaited by the control that asked, correlated on the request id it
             // minted. Nothing here may act on one: a stop, a message, a setting, a rewind or a
@@ -5138,9 +5085,10 @@ public final class AppModel {
         archivesRuns && !linkOffline && !row.summary.archived && row.summary.inWorktree
     }
 
-    public func archiveTarget(for row: FleetRow, git: RunGit) -> ArchiveEnded.Going? {
+    public func archiveTarget(for row: FleetRow, git: RunGit) -> SessionArchive.Target? {
         guard canReadArchive(for: row), !(mergesPullRequests && git.pullRequest?.state == .open) else { return nil }
-        return ArchiveEnded([row], gits: [row.id: git]).going.first
+        guard case .goes(let target) = SessionArchive(row, git: git) else { return nil }
+        return target
     }
 
     /// Where the run's action from its Changes panel stands.

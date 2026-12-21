@@ -1,14 +1,11 @@
 import CodeConnectKit
 import SwiftUI
 
-/// What a session in a sandbox is asked before it moves or ends, in the window's cards: Move (C8 out of a computer, C11
-/// home from a sandbox) and End (C12), each asking once, itemised, from what this Mac holds of the session and its
-/// sandbox; the steps then show in the session's own timeline.
+/// Moving a session between a computer and a sandbox (C8 out of a computer, C11 home from a sandbox), asked once in the
+/// window's cards from what this Mac holds of the session and its sandbox; the steps then show in the session's own timeline.
 private struct SandboxAsk {
     let row: FleetRow
     let words: AskWords
-    /// End's card of a start another device began, which only ever gives the start up.
-    var start = false
 }
 
 extension View {
@@ -17,9 +14,6 @@ extension View {
     func movesSession(_ request: Binding<FleetRow?>, providers: SandboxProviders, started: @escaping (FleetRow) -> Void) -> some View {
         modifier(MovesSession(request: request, providers: providers, started: started))
     }
-
-    /// Asks about ending the session in a sandbox that `request` names, once it is set.
-    func endsSandboxSession(_ request: Binding<FleetRow?>) -> some View { modifier(EndsSandboxSession(request: request)) }
 }
 
 private struct MovesSession: ViewModifier {
@@ -59,42 +53,6 @@ private struct MovesSession: ViewModifier {
             started(row)
         } catch {
             note = error.localizedDescription
-        }
-    }
-}
-
-private struct EndsSandboxSession: ViewModifier {
-    @Environment(Machines.self) private var machines
-    @Binding var request: FleetRow?
-    @State private var asking: SandboxAsk?
-    @State private var note: String?
-
-    func body(content: Content) -> some View {
-        content
-            .onChange(of: request?.id) {
-                guard let row = request else { return }
-                request = nil
-                Task {
-                    let start = machines.canEndStart(row)
-                    if let words = await machines.endAsk(for: row) {
-                        asking = SandboxAsk(row: row, words: words, start: start)
-                    } else {
-                        note = "This \(HostDevice.current.name) holds no key to the sandbox the session is in."
-                    }
-                }
-            }
-            .confirmation($asking) { ask in
-                Confirmation(ask.words, cancelID: "endRun.cancel", confirmID: "endRun.confirm") { end(ask) }
-            }
-            .confirmation($note) { note in
-                Confirmation(
-                    title: FleetWords.endFailedTitle, message: note, answers: [.init(title: "OK", kind: .ok, id: "endRun.ok")])
-            }
-    }
-
-    private func end(_ ask: SandboxAsk) {
-        Task {
-            do { try await machines.end(ask.row, start: ask.start) } catch { note = error.localizedDescription }
         }
     }
 }

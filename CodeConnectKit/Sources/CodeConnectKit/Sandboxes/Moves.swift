@@ -51,7 +51,7 @@ public enum SandboxMoveWords {
     }
 
     /// "Files git ignores that were made there, like results/, are deleted with it", with the stashes left in the sandbox
-    /// named when there are any, or as "any stashes" when they could not be counted. Also the end of the End card.
+    /// named when there are any, or as "any stashes" when they could not be counted.
     public static func lost(_ stashes: Int?) -> String {
         let stash = switch stashes {
         case nil: ", and any stashes made there"
@@ -80,7 +80,6 @@ public enum SandboxMoveWords {
     @MainActor public static func header(_ flow: SandboxFlow) -> String {
         switch flow.kind {
         case .moveHome: "Moving to \(flow.home) · you asked at \(time(flow.asked))"
-        case .end: "Ending on \(flow.provider.displayName) · you asked at \(time(flow.asked))"
         case .signInAgain: "Signing in to \(flow.agent.shortName) · \(flow.provider.displayName)"
         case .child: "Starting in \(flow.provider.displayName)"
         case .start, .moveOut: "Moving to \(flow.provider.displayName) · you asked at \(time(flow.asked))"
@@ -91,7 +90,7 @@ public enum SandboxMoveWords {
     @MainActor public static func folded(_ flow: SandboxFlow) -> String {
         switch flow.kind {
         case .moveHome: "Moved to \(flow.home)"
-        case .end, .signInAgain: ""
+        case .signInAgain: ""
         case .child: "Started in \(flow.provider.displayName)"
         case .start, .moveOut: "Moved to \(flow.provider.displayName)"
         }
@@ -101,11 +100,6 @@ public enum SandboxMoveWords {
     @MainActor public static func failed(_ flow: SandboxFlow, _ words: String) -> String {
         switch flow.kind {
         case .moveHome: "Couldn’t move to \(flow.home) · \(words) The session is still on \(flow.provider.displayName); nothing was lost."
-        case .end:
-            // Once home has the session the sandbox is gone; before, it is kept, unless the provider no longer has it.
-            "Couldn’t end the session · \(words)"
-                + (flow.step == .opening || words.hasSuffix(" no longer has this sandbox.")
-                    ? "" : " The session is still on \(flow.provider.displayName); nothing was lost.")
         case .signInAgain: "Couldn’t sign in again · \(words)"
         case .child: "Couldn’t start in \(flow.provider.displayName) · \(words)"
         case .start, .moveOut: "Couldn’t move to \(flow.provider.displayName) · \(words) The session is still on \(flow.home); nothing was lost."
@@ -115,8 +109,6 @@ public enum SandboxMoveWords {
     /// The reply box's words while the session is between places.
     @MainActor public static func replyWait(_ flow: SandboxFlow) -> String? {
         flow.kind == .signInAgain ? nil
-            : flow.kind == .end
-            ? "Ending the session. You can reply once it’s done."
             : replyWait(movingTo: flow.kind == .moveHome ? flow.home : flow.provider.displayName)
     }
 

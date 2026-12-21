@@ -2,7 +2,7 @@ import XCTest
 @testable import CodeConnectKit
 
 /// What a session in a sandbox waits on (C10, C12, C13, C14): its words, the link's state, the timeline's notices, and
-/// ending and signing in again, against stand-in providers and homes.
+/// signing in again, against stand-in providers and homes.
 @MainActor
 final class SandboxStatesTests: XCTestCase {
     private func standing(
@@ -54,32 +54,17 @@ final class SandboxStatesTests: XCTestCase {
         XCTAssertTrue(standing(signIn: expired).blocksReply)
     }
 
-    func testTheEndCardRowsWordsAndTheLostWorkRow() {
-        let card = SandboxMoveWords.endAsk(
-            title: "Load-test the router", home: "lumen5090", agent: .claude, ran: "45m, 1.5 vCPU-hours in all", stashes: 0, workLost: false)
-        XCTAssertEqual(card.title, "End “Load-test the router”?")
-        XCTAssertEqual(
-            card.items.map(\.words),
-            ["Claude stops", "Brings back all the code and Claude’s conversation", "Signs Claude out and deletes the sandbox",
-             "The session moves to Ended on lumen5090"])
-        XCTAssertEqual(
-            card.note, "It ran 45m, 1.5 vCPU-hours in all. Files git ignores that were made there, like results/, are deleted with it.")
-        XCTAssertEqual(card.confirm, "End Session")
-        let lost = SandboxMoveWords.endAsk(
-            title: "t", home: "lumen5090", agent: .claude, ran: nil, stashes: 2, workLost: true)
-        XCTAssertEqual(lost.items.count, 5)
-        XCTAssertEqual(lost.items.last?.words, "Work only in the sandbox is lost")
-        XCTAssertEqual(lost.note, "Files git ignores that were made there, like results/, and 2 stashes made there, are deleted with it.")
-        XCTAssertEqual(SandboxMoveWords.lost(1), "Files git ignores that were made there, like results/, and 1 stash made there, are deleted with it.")
-        XCTAssertEqual(
-            SandboxMoveWords.lost(nil), "Files git ignores that were made there, like results/, and any stashes made there, are deleted with it.",
-            "a count that could not be asked is not a count of none")
-    }
-
-    func testOnlyAGoneFolderOrAGoneSandboxSayTheWorkCannotComeHome() {
-        XCTAssertTrue(SandboxStateWords.cannotComeHome("lumen5090 has no folder for this session."))
-        XCTAssertTrue(SandboxStateWords.cannotComeHome(SandboxError.gone(.e2b).localizedDescription))
-        XCTAssertFalse(SandboxStateWords.cannotComeHome("E2B did not answer in time."))
+    /// **Resume is offered on any paused sandbox but one whose agent has to sign in again; the cap turns it off and is its
+    /// only reason.** Must-fail: a cap that also states a cost says the cap twice over a button that cannot be pressed.
+    func testAPausedSandboxOffersResumeAndTheCapTurnsItOff() {
+        XCTAssertTrue(standing().offersResume)
+        XCTAssertFalse(standing(signIn: expired).offersResume)
+        XCTAssertEqual(standing().resumeTitle, "Resume")
+        XCTAssertEqual(standing().resumeCost, "Resuming uses billable E2B time again.")
+        XCTAssertEqual(standing().resumeHelp, "Resuming uses billable E2B time again.")
+        XCTAssertTrue(standing(capped: true).offersResume)
+        XCTAssertNil(standing(capped: true).resumeCost)
+        XCTAssertEqual(standing(capped: true).resumeHelp, SandboxStateWords.capTitle(.e2b))
     }
 
     // MARK: The timeline
@@ -234,7 +219,7 @@ final class SandboxStatesTests: XCTestCase {
         XCTAssertEqual(log.steps, [])
     }
 
-    // MARK: Ending and signing in again
+    // MARK: Signing in again
 
     final class Log: @unchecked Sendable {
         private let lock = NSLock()
@@ -243,14 +228,9 @@ final class SandboxStatesTests: XCTestCase {
         func add(_ line: String) { lock.withLock { _lines.append(line) } }
     }
 
-    private let claimed = MoveState(moveID: "m", stage: .claimed, sessionUID: "UID1", root: "/Users/me/.codeconnect", cwd: "/w/local-ai")
-    private let back = try! JSONDecoder().decode(
-        MoveState.self, from: Data(#"{"type":"move_state","move_id":"m","stage":"home","usage":{"month":"2026-12","vcpu_ms":0}}"#.utf8))
-
     private func flow(
         _ log: Log, job: SandboxFlow.Job, answers: [String: MoveState], script: [SandboxSignInState] = [],
-        linked: SandboxStartTests.Said = SandboxStartTests.Said(),
-        opening: @escaping @MainActor @Sendable () async throws -> Void = {}
+        linked: SandboxStartTests.Said = SandboxStartTests.Said()
     ) -> SandboxFlow {
         let link = SandboxStartTests.Link(linked, script: script)
         let doing = SandboxFlow.Doing(
@@ -264,63 +244,12 @@ final class SandboxStatesTests: XCTestCase {
             records: .init(save: { _ in }, remove: { _ in }), job: job, link: { _ in link },
             open: { _, _ in
                 log.add("open")
-                try await opening()
-            },
-            failed: { log.add("failed " + $0) })
+            })
         return SandboxFlow(provider: .e2b, agent: .claude, folder: "local-ai", home: "lumen5090", message: "", doing: doing)
     }
 
     private func settle(_ flow: SandboxFlow) async {
         for _ in 0..<200 where flow.outcome == .running { try? await Task.sleep(for: .milliseconds(25)) }
-    }
-
-    /// **End stops the turn at once, brings the work home, deletes the sandbox, and only then does the session end at
-    /// home.** The steps are a move home's rows. Must-fail: an end that does not interrupt waits for the turn.
-    func testEndStopsTheTurnAtOnceBringsTheWorkHomeAndEndsTheSessionThere() async {
-        let log = Log()
-        let flow = flow(log, job: .end(record, withoutHome: false), answers: ["claim_move": claimed, "run_move": back])
-        flow.begin()
-        await settle(flow)
-        XCTAssertEqual(flow.kind, .end)
-        XCTAssertEqual(flow.outcome, .opened(session: "UID1"))
-        XCTAssertEqual(log.lines, ["home claim_move", "home run_move interrupt", "open"])
-        XCTAssertEqual(flow.lines.map(\.text), ["Brought back the code and Claude’s conversation", "Signed Claude out and deleted the sandbox"])
-        XCTAssertFalse(flow.canCancel)
-    }
-
-    /// **A session whose folder is gone at home fails in home's words and the sandbox stays; the next End goes without
-    /// home.** Must-fail: a failure the flow keeps to itself leaves the next card without its row.
-    func testAnEndHomeRefusesIsToldItsWordsAndTheSandboxStays() async {
-        let log = Log()
-        let words = "lumen5090 has no folder for this session."
-        let refused = MoveState(moveID: "m", stage: .failed, reason: words)
-        let flow = flow(log, job: .end(record, withoutHome: false), answers: ["claim_move": claimed, "run_move": refused])
-        flow.begin()
-        await settle(flow)
-        XCTAssertEqual(flow.outcome, .failed(words))
-        XCTAssertEqual(log.lines.last, "failed \(words)")
-        XCTAssertEqual(
-            SandboxMoveWords.failed(flow, words), "Couldn’t end the session · \(words) The session is still on E2B; nothing was lost.")
-    }
-
-    /// **A provider that no longer has the sandbox does not leave the session "still" on it.** Must-fail: the notice reads
-    /// that nothing was lost under the card that next says the work only in the sandbox is lost.
-    func testAnEndTheProviderCannotHonourDoesNotSayTheSessionIsStillThere() {
-        let words = SandboxError.gone(.e2b).localizedDescription
-        let flow = flow(Log(), job: .end(record, withoutHome: false), answers: [:])
-        XCTAssertEqual(SandboxMoveWords.failed(flow, words), "Couldn’t end the session · \(words)")
-    }
-
-    /// **Once home has the session, a refused end at home does not claim the session is still in the sandbox.**
-    func testAnEndRefusedAtHomeAfterTheReturnDoesNotSayTheSessionIsStillInTheSandbox() async {
-        let log = Log()
-        let flow = flow(
-            log, job: .end(record, withoutHome: false), answers: ["claim_move": claimed, "run_move": back],
-            opening: { throw SandboxMove.Failure.refused("It is still starting.") })
-        flow.begin()
-        await settle(flow)
-        XCTAssertEqual(flow.outcome, .failed("It is still starting."))
-        XCTAssertEqual(SandboxMoveWords.failed(flow, "It is still starting."), "Couldn’t end the session · It is still starting.")
     }
 
     /// **The agent signs in again in its woken sandbox, as a new sign-in, and the session carries on after.** Must-fail: a

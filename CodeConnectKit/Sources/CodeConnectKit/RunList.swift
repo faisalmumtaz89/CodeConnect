@@ -2,10 +2,10 @@ import Foundation
 
 /// The Mac's list's counts: a computer's sessions in the head's menu. The list itself is `SessionList`.
 public enum RunList {
-    /// How many sessions `computer` has, or every computer when nil, that have not ended (one stopped at its usage
-    /// limit has not): its count in the head's menu.
+    /// How many sessions `computer` has, or every computer when nil, that can go on (one stopped at its usage limit can):
+    /// its count in the head's menu.
     public static func activeCount(_ rows: [FleetRow], on computer: String?) -> Int {
-        rows.count { (computer == nil || ($0.machineID ?? "") == computer) && ($0.status != .ended || $0.summary.atLimit) }
+        rows.count { (computer == nil || ($0.machineID ?? "") == computer) && (!$0.summary.takesNoReply || $0.summary.atLimit) }
     }
 }
 
@@ -77,7 +77,6 @@ public enum RunListWords {
     /// A session's own actions, in its menu and as VoiceOver's.
     public static let copyBranchName = "Copy Branch Name"
     public static let copyWorkingDirectory = "Copy Working Directory"
-    public static let endSession = "End Session"
     public static func hide(project: String) -> String { "Hide \(project)" }
 
     /// Search's field and its count.

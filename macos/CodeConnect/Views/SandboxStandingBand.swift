@@ -12,12 +12,14 @@ extension EnvironmentValues {
     @Entry var openSandboxSettings = OpenSandboxSettings { _ in }
 }
 
-/// What a session in a sandbox says over its reply box while it waits (C10, C13, C14): that it paused for being quiet; at
+/// What a session in a sandbox says over its reply box while it waits (C10, C13, C14): that it is paused, with Resume; at
 /// the provider's monthly cap, the cap and what to do (Raise Cap, or move the session home); or, when its agent's sign-in
 /// was refused, Sign In Again, which shows the sign-in step here, on any device. A session another device is starting in a
 /// sandbox shows its sign-in step here (C5). The timeline above it carries the notice the sandbox filed; this is the fix.
 struct SandboxStandingBand: View {
     let row: FleetRow
+    /// The changes panel is open and holds Resume, so one Resume stands at a time.
+    let panelOpen: Bool
     @Environment(Machines.self) private var machines
     @Environment(\.openSandboxSettings) private var openSettings
     @State private var providers = SandboxProviders.app()
@@ -29,8 +31,8 @@ struct SandboxStandingBand: View {
             VStack(spacing: 0) {
                 if let band = standing.band {
                     fix(band, standing)
-                } else if let at = standing.quietAt, standing.paused, !standing.waking {
-                    quiet(at)
+                } else if standing.paused {
+                    pause(standing)
                 }
             }
             .movesSession($moving, providers: providers) { _ in }
@@ -42,16 +44,34 @@ struct SandboxStandingBand: View {
         }
     }
 
-    private func quiet(_ at: Date) -> some View {
-        HStack(spacing: Theme.size(7)) {
-            Image(systemName: "info.circle").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
-                .frame(width: Theme.size(14)).accessibilityHidden(true)
-            Text(SandboxStateWords.pausedQuiet(at: at)).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
-            Spacer(minLength: 0)
+    /// The pause, then what resuming costs and Resume, which the open panel holds instead.
+    private func pause(_ standing: SandboxStanding) -> some View {
+        VStack(alignment: .leading, spacing: Theme.size(10)) {
+            HStack(spacing: Theme.size(8)) {
+                Image(systemName: "pause.circle").font(.system(size: Theme.size(13))).foregroundStyle(Theme.text3)
+                    .frame(width: Theme.size(13)).accessibilityHidden(true)
+                Text(standing.pauseLine).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
+                Spacer(minLength: 0)
+            }
+            if !panelOpen {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.size(8)) {
+                    if let cost = standing.resumeCost {
+                        Text(cost).font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, Theme.size(21))
+                    }
+                    Spacer(minLength: Theme.size(8))
+                    ResumeButton(session: row.id, standing: standing)
+                }
+            }
         }
-        .padding(.horizontal, Theme.size(28))
-        .padding(.bottom, Theme.size(14))
+        .padding(.horizontal, Theme.size(24))
+        .padding(.top, Theme.size(15))
+        .padding(.bottom, Theme.size(7))
+        .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1) }
+        .padding(.horizontal, Theme.size(4))
         .onConversationColumn()
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("session.standing.paused")
     }
 
@@ -87,6 +107,7 @@ struct SandboxStandingBand: View {
                     Text(band == .cap ? SandboxStateWords.capLine(standing.provider) : SandboxStateWords.signInLine(standing.agent))
                         .font(Theme.ui(12)).foregroundStyle(Theme.text3).fadingLine()
                     Spacer(minLength: Theme.size(8))
+                    if standing.offersResume, !panelOpen { ResumeButton(session: row.id, standing: standing) }
                     if let block {
                         ActionButton(
                             title: block.move.title, key: nil, prominent: false, usesTitleStyle: false, id: "session.standing.move"
@@ -114,5 +135,21 @@ struct SandboxStandingBand: View {
         .onConversationColumn()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("session.standing")
+    }
+}
+
+/// Wakes a paused sandbox with nothing sent: off, as "Resuming", while it wakes, and off at the provider's monthly cap.
+struct ResumeButton: View {
+    let session: String
+    let standing: SandboxStanding
+    @Environment(Machines.self) private var machines
+
+    var body: some View {
+        ActionButton(
+            title: standing.resumeTitle, key: nil, prominent: false, sizedFor: SandboxStateWords.resuming,
+            usesTitleStyle: false, id: "session.standing.resume"
+        ) { machines.resume(session: session) }
+        .disabled(standing.waking || standing.capped)
+        .help(standing.resumeHelp)
     }
 }

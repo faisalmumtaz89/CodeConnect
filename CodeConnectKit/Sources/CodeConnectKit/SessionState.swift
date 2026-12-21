@@ -509,8 +509,6 @@ public final class SessionState {
     @ObservationIgnored var codexTurns: () -> (observed: [String], retired: Set<String>) = { ([], []) }
     /// An account's name as this app's account book knows it, by its id, for a switch's rows.
     @ObservationIgnored var accountName: (String?) -> String? = { _ in nil }
-    /// The run works in a worktree of its own that stays (`SessionSummary.inWorktree`), for its end's notice.
-    @ObservationIgnored var keepsWorktree: () -> Bool = { false }
     /// The provider and the agent of a session that runs in a sandbox, for its daemon's notices.
     @ObservationIgnored var sandbox: () -> (provider: String, agent: String)? = { nil }
 
@@ -519,12 +517,12 @@ public final class SessionState {
         let turns = codexTurns()
         return Shown(
             drawnThrough: drawnThrough, lastPromptSeq: lastPromptSeq,
-            // A switch of account's end and the daemon's start of the run on the new account are no activity: the
-            // person's message that moved it is. Nor is a move's end, or a background task's start or end, a quiet fact.
+            // A run's end that did not fail and the daemon's start of its next process are no activity: the person's
+            // message that starts it is. Nor is a background task's start or end, a quiet fact.
             lastActivityAt: events.last(where: { event in
                 event.kind != .linkState && event.kind != .other("codex_settings")
                     && event.kind != .other("background_task")
-                    && !(event.kind == .sessionEnd && (event.switchedToLabel != nil || event.endedForMove))
+                    && !(event.kind == .sessionEnd && event.failedExit == nil)
                     && !(event.kind == .sessionStart && event.source == .daemon)
             })?.date,
             gap: gap,
@@ -1410,7 +1408,7 @@ public final class SessionState {
         let built = TimelineBuilder.build(
             pins.values.flatMap { [$0.event] + ($0.resolution.map { [$0] } ?? []) }
                 .sorted { $0.seq < $1.seq } + events,
-            accountName: accountName, keepsWorktree: keepsWorktree(), sandbox: sandbox())
+            accountName: accountName, sandbox: sandbox())
         let start = windowStart ?? 0
         let next = pins.isEmpty ? built : built.filter { $0.seq >= start }
         pinnedItems = pins.isEmpty ? [] : built.filter { $0.seq < start }.map(withPinnedHold)

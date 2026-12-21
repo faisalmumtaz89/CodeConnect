@@ -9,7 +9,7 @@ import Foundation
 /// device making it has recorded it. One whose session a sandbox still writes, or home does not name, is left alone
 /// too. A device that cannot read the listing, or a provider that errors, deletes nothing: the next device to connect
 /// tries again. A claim left by a device that stopped for good before it finished stays, and so does its sandbox,
-/// until the person ends the session.
+/// until the person removes the session.
 public struct SandboxCleanup: Sendable {
     /// What a session's home says of it.
     public enum Standing: Equatable, Sendable {

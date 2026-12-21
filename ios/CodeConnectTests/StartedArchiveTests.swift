@@ -2,11 +2,10 @@ import XCTest
 
 @testable import CodeConnectKit
 
-/// Ending and archiving a session that started sessions, and a session another one started (board 53, r3-rules'
-/// "Ending and archiving"): the cards' words, which started sessions stay with a main's Archive and why, and a project's
-/// Archive taking a started session before the session that started it.
-final class StartedEndArchiveTests: XCTestCase {
-    private func row(_ id: String, title: String, startedBy: String? = nil, status: FleetStatus = .ended) throws -> FleetRow {
+/// Archiving a session that started sessions (board 53, r3-rules' "Ending and archiving"): the card's words, and which
+/// started sessions stay with a main's Archive and why.
+final class StartedArchiveTests: XCTestCase {
+    private func row(_ id: String, title: String, startedBy: String? = nil, status: FleetStatus = .done) throws -> FleetRow {
         let by = startedBy.map { #","started_by":{"session_uid":"\#($0)"}"# } ?? ""
         let json = """
             {"session_uid":"\(id)","session_id":"\(id)","cwd":"/src/web/.claude/worktrees/\(id)","lifecycle":"exited",\
@@ -31,41 +30,6 @@ final class StartedEndArchiveTests: XCTestCase {
              "pushed":false,"unmerged":false,"read_at":"2026-11-28T12:00:00Z"}
             """#
         return try JSONDecoder().decode(RunGit.self, from: Data(json.utf8))
-    }
-
-    /// Board 53: ending a started session says its main gets the report (only while it has a last message the main
-    /// hasn't been sent) and merges the work, and never that it joins its project's earlier sessions (it stays under
-    /// its main).
-    func testEndingAStartedSessionSaysItsMainGetsItsReport() {
-        let ask = StartedSessionWords.endAsk(
-            "Devices pane", agent: "Claude", main: "Rebuild Settings to the new design", reports: true)
-        XCTAssertEqual(ask.title, "End “Devices pane”?")
-        XCTAssertEqual(ask.items.map(\.words), [
-            "Claude stops", "The session moves to Ended", "“Rebuild Settings to the new design” gets its report",
-        ])
-        let reported = StartedSessionWords.endAsk(
-            "Devices pane", agent: "Claude", main: "Rebuild Settings to the new design", reports: false)
-        XCTAssertEqual(reported.items.map(\.words), ["Claude stops", "The session moves to Ended"])
-        XCTAssertEqual([reported.title, reported.note, reported.confirm], [ask.title, ask.note, ask.confirm])
-        XCTAssertEqual(
-            ask.note,
-            "Its branch and worktree stay, uncommitted changes included. “Rebuild Settings to the new design” merges the work when it chooses.")
-        XCTAssertEqual([ask.cancel, ask.confirm], ["Cancel", "End Session"])
-    }
-
-    /// Ending a main whose started sessions are still open: the shipped card, with one line that they end too; with
-    /// none open, the shipped card as it is.
-    func testEndingAMainNamesTheStartedSessionsThatEndToo() {
-        let shipped = FleetWords.endAsk("Rebuild Settings", agent: "Claude", then: FleetWords.joinsEarlier)
-        let two = StartedSessionWords.endMainAsk("Rebuild Settings", agent: "Claude", open: ["Devices pane", "Folders pane"])
-        XCTAssertEqual(two.items.map(\.words), shipped.items.map(\.words) + [
-            "Its started sessions end too: “Devices pane”, “Folders pane”",
-        ])
-        XCTAssertEqual([two.title, two.note, two.confirm], [shipped.title, shipped.note, shipped.confirm])
-        XCTAssertEqual(
-            StartedSessionWords.endMainAsk("Rebuild Settings", agent: "Claude", open: ["Devices pane"]).items.last?.words,
-            "Its started session ends too: “Devices pane”")
-        XCTAssertEqual(StartedSessionWords.endMainAsk("Rebuild Settings", agent: "Claude", open: []), shipped)
     }
 
     func testParentArchiveNamesTheChildWhosePullRequestMergedAtItsCurrentHead() throws {
@@ -112,13 +76,5 @@ final class StartedEndArchiveTests: XCTestCase {
         XCTAssertEqual(
             StartedSessionWords.archiveMainAsk("Rebuild Settings", agent: "Claude", plan: none, branch: "cc/settings").items,
             shipped.items, "nothing goes with it: no line saying it does")
-    }
-
-    /// A project's Archive takes a started session before the session that started it, so the main's own Archive finds
-    /// it already gone and none is archived twice (U14).
-    func testAProjectsArchiveTakesStartedSessionsBeforeTheirMain() throws {
-        let rows = try [row("m", title: "Main"), row("a", title: "Child", startedBy: "m"), row("x", title: "Other")]
-        let plan = ArchiveEnded(rows, gits: ["m": try git(), "a": try git(), "x": try git()])
-        XCTAssertEqual(plan.going.map(\.key), ["a", "m", "x"])
     }
 }

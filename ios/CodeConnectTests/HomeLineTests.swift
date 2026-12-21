@@ -96,6 +96,6 @@ final class HomeLineTests: XCTestCase {
     }
 
     func testAFinishedSessionHasNoStateLine() {
-        for status in [FleetStatus.done, .doneUnreviewed, .ended] { XCTAssertNil(line(row(status)), "\(status)") }
+        for status in [FleetStatus.done, .doneUnreviewed] { XCTAssertNil(line(row(status)), "\(status)") }
     }
 }
