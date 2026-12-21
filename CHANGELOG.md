@@ -3,6 +3,10 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.76
+
+- In dark mode with the Default theme, the Mac app's session list is easier to read: session names stand out bright above their grey second lines, and the "N more", "Show fewer" and sub-session controls and their arrows are larger and brighter, where the arrows were nearly invisible. Settings' section list and the computer chooser follow the same brighter names.
+
 ## CodeConnect 0.19.75, with the iPhone app 1.1.61
 
 - In dark mode with the Default theme, the Mac app's text is brighter and easier to read, from session titles and conversations to the grey second lines, help text and placeholders. The lines that show what an agent read, ran or changed are brighter in every dark theme.

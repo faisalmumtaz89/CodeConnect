@@ -30,7 +30,7 @@ public struct SandboxRelease: Sendable {
 
     /// The Mac release a sandbox installs, the workspace version of `mac/Cargo.toml` (the iPhone app's own version runs on
     /// another track). The release process raises it with the workspace version; a test fails when they differ.
-    static let version = "0.19.75"
+    static let version = "0.19.76"
 
     /// The release this app is: its version, the image published for it on GitHub's registry, and the installer and
     /// versions of `ops/sandbox` bundled with it (the Kit's resources). Empty files when a build bundles none.
