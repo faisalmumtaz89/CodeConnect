@@ -3,15 +3,16 @@
     "event": {
       "kind": "session_end",
       "payload": {
+        "ended_by": "person",
         "exit_code": null,
         "reason": "Stopped"
       },
       "seq": 6,
-      "session_id": "01M89G4WF8XNPTVJRGNRVE69DY",
-      "session_uid": "01M89G4WF8XNPTVJRGNRVE69DY",
+      "session_id": "01MACZRYMDD1FGDBYC3KJWNHVV",
+      "session_uid": "01MACZRYMDD1FGDBYC3KJWNHVV",
       "source": "daemon",
-      "source_event_id": "exit:01M89G4WF8XNPTVJRGNRVE69DY:42490",
-      "ts": "2026-11-25T14:00:57.139Z"
+      "source_event_id": "exit:01MACZRYMDD1FGDBYC3KJWNHVV:4360",
+      "ts": "2026-12-21T19:03:10.567Z"
     },
     "type": "event"
   },
@@ -19,15 +20,15 @@
     "sessions": [
       {
         "account": {
-          "id": "01M89G4WF8XNPTVJRGNRVE69DT",
+          "id": "01MACZRYMDD1FGDBYC3KJWNHVS",
           "label": "A"
         },
         "agent": "claude",
         "blocked_on": [],
         "claude_session_id": "f91228c3-3636-4062-8ca0-e21f2aee18ad",
         "codex_link": "none",
-        "created_at": "2026-11-25T14:00:57.065Z",
-        "cwd": "/tmp/cch2.6WHK10G1C2",
+        "created_at": "2026-12-21T19:03:10.222Z",
+        "cwd": "/tmp/cch2.C815BP5WVP",
         "last_seq": 6,
         "lifecycle": "exited",
         "link": "attached",
@@ -39,10 +40,15 @@
           "seq": 3,
           "value": "default"
         },
-        "project_label": "cch2.6WHK10G1C2",
-        "session_id": "01M89G4WF8XNPTVJRGNRVE69DY",
-        "session_uid": "01M89G4WF8XNPTVJRGNRVE69DY",
-        "updated_at": "2026-11-25T14:00:57.140Z"
+        "project_label": "cch2.C815BP5WVP",
+        "relaunchable": true,
+        "rewind": {
+          "available": false
+        },
+        "session_id": "01MACZRYMDD1FGDBYC3KJWNHVV",
+        "session_uid": "01MACZRYMDD1FGDBYC3KJWNHVV",
+        "title": "fix the tests",
+        "updated_at": "2026-12-21T19:03:10.567Z"
       }
     ],
     "type": "sessions"

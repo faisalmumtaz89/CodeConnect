@@ -8,8 +8,8 @@
   "counts": {
     "link_state": 1,
     "permanent": 32,
-    "total": 40,
-    "transient_local": 5,
+    "total": 41,
+    "transient_local": 6,
     "wire_code": 2
   },
   "sentences": [
@@ -117,6 +117,13 @@
       "outcome": "rejected",
       "text": "CodeConnect has no connection to this session right now, so nothing was sent.",
       "verb": "both"
+    },
+    {
+      "category": "transient_local",
+      "id": "relaunch_failed",
+      "outcome": "rejected",
+      "text": "This session could not start again; nothing was sent.",
+      "verb": "compose"
     },
     {
       "category": "permanent",

@@ -1009,8 +1009,8 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     public var isCopy: Bool { place?.here == false }
 
     /// **The daemon says the next message relaunches this ended run** (decision 210): its agent's
-    /// process died without anyone stopping it, so a message brings it back and continues the
-    /// conversation — unlike a run ended by End run or a failed start, which stay ended. One
+    /// process died without anyone stopping it, or End run ended it, so a message brings it back and
+    /// continues the conversation — unlike a failed start, which stays ended. One
     /// agent-neutral read for both agents: the daemon's own `relaunchable` field (protocol minor 42)
     /// answers it. A daemon predating the field sends nothing, so the read falls back to the Codex-only
     /// `codexLink` signal — a thread bound but not yet run, on a run that has exited.

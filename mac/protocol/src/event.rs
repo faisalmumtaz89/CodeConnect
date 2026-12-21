@@ -491,11 +491,11 @@ pub enum CodexLink {
     /// is the one state in which a stop or a compose reaches the model.
     Subscribed,
     /// **A run CodeConnect started on its engine whose app-server ended without the
-    /// daemon stopping it** ("Stopped: its process ended": a crash, or a Mac restart):
-    /// a message may be sent into its thread although nothing is subscribed to it,
-    /// because nothing runs on it. Its lifecycle stays `exited`, and the person's next
-    /// message relaunches its app-server, resumes its thread and is sent there. A run
-    /// ended by End run reads [`CodexLink::None`]. A relaunch that cannot be done
+    /// daemon stopping it** ("Stopped: its process ended": a crash, or a Mac restart),
+    /// **or that End run ended** (its end's [`ENDED_BY`] `person`): a message may be sent
+    /// into its thread although nothing is subscribed to it, because nothing runs on it.
+    /// Its lifecycle stays `exited`, and the person's next message relaunches its
+    /// app-server, resumes its thread and is sent there. A relaunch that cannot be done
     /// refuses the message with nothing sent and leaves the run `exited` and offered
     /// this word again, even when the daemon's own watch found the new app-server gone
     /// first; a daemon that dies during the relaunch leaves it `failed`, read as
@@ -509,7 +509,7 @@ pub enum CodexLink {
     BoundNotStarted,
     /// **Nothing reaches this run over a Codex link right now.** Every Claude session,
     /// and every Codex run that is neither of the above: before its reconnect, after
-    /// one that failed, while it is stopping and once End run ended it. Also any
+    /// one that failed, and while it is stopping. Also any
     /// summary from a daemon predating this field. The
     /// default, so an older daemon's fleet decodes as what it is: nothing here can be
     /// stopped over a Codex link.
@@ -642,7 +642,8 @@ pub struct SessionSummary {
     pub diff_stat: Option<DiffStat>,
     /// The person's next message relaunches this ended run (minor 42): a run CodeConnect
     /// started whose agent's process ended without anyone stopping it, its end reading
-    /// "Stopped: its process ended". Never a run End run ended or a start that failed.
+    /// "Stopped: its process ended", or one End run ended (its end's [`ENDED_BY`] `person`).
+    /// Never a start that failed.
     /// Omitted when false, and from an older daemon, whose ended runs stay ended.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub relaunchable: bool,

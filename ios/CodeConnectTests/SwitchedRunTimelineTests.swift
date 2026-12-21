@@ -164,15 +164,15 @@ final class SwitchedRunTimelineTests: XCTestCase {
         XCTAssertFalse(last.status == .ended || last.status == .failed, "recovered, it reads live: \(last.status)")
     }
 
-    /// **End run on a run due to move** files an ordinary end: "Session ended"; the ended listing reads ended with no reply
-    /// box.
+    /// **End run on a run due to move** files the end the person asked for: "You ended this session"; the ended listing
+    /// reads ended and keeps its reply box, as its next message relaunches it.
     func testEndRunOnADueRunReadsRunEnded() async throws {
         let drawn = await state(events(try frames("switch-then-end-claude-wire")))
-        XCTAssertEqual(notices(drawn).map(\.title), ["Session ended"])
+        XCTAssertEqual(notices(drawn).map(\.title), ["You ended this session"])
         let read = try await listings("switch-then-end-claude-wire")
         XCTAssertEqual(read.map(\.summary.lifecycle), [.exited])
         XCTAssertEqual(read.last?.status, .ended)
-        XCTAssertTrue(read.last?.summary.takesNoReply ?? false, "ended by End run, it takes no reply")
+        XCTAssertFalse(read.last?.summary.takesNoReply ?? true, "ended by End run, its next message relaunches it")
     }
 
     /// A moving run's listings, from the switch's end on, carry its menus throughout, so both apps draw its live

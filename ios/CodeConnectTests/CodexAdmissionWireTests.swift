@@ -32,7 +32,8 @@ final class CodexAdmissionWireTests: XCTestCase {
     }
 
     /// The run's whole life: the composer takes a message while its link is subscribed, Stop is offered while a turn
-    /// runs, End run while it is live, and nothing once it is ending or has ended.
+    /// runs, End run while it is live, nothing while it is ending, and the composer again once it has ended, as its
+    /// next message relaunches it.
     func testWhatEachStepOfACodexRunOffers() async throws {
         let (model, sent) = try model()
         let steps = try fleetOverARun()
@@ -42,7 +43,7 @@ final class CodexAdmissionWireTests: XCTestCase {
             ("ccd restarted, before its reconnect", Offered(compose: false, stop: false, endRun: true)),
             ("reconnected", Offered(compose: true, stop: false, endRun: true)),
             ("End run", Offered(compose: false, stop: false, endRun: false)),
-            ("ended", Offered(compose: false, stop: false, endRun: false)),
+            ("ended", Offered(compose: true, stop: false, endRun: false)),
         ]
         XCTAssertEqual(steps.map { $0["step"] as? String }, expected.map(\.0), "the fixture's steps")
         // The first list answers a request, as every list does.

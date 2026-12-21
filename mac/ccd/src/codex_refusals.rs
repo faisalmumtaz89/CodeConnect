@@ -106,6 +106,9 @@ pub(crate) const INTERRUPT_ALREADY_SENT_UNKNOWN: &str =
 pub(crate) const ENGINE_NO_CONNECTION: &str =
     "CodeConnect has no connection to this session right now, so nothing was sent.";
 
+/// The relaunch began and could not be done: nothing was claimed or reached Codex, and why is in this computer's log.
+pub(crate) const RELAUNCH_FAILED: &str = "This session could not start again; nothing was sent.";
+
 pub(crate) fn compose_on_claude(uid: &str) -> String {
     format!(
         "{uid} is a Claude session, and this message is the Codex compose; \
@@ -448,6 +451,13 @@ pub(crate) fn catalogue() -> Vec<Refusal> {
             "rejected",
             "link_state",
             ENGINE_NO_CONNECTION.to_string(),
+        ),
+        row(
+            "relaunch_failed",
+            "compose",
+            "rejected",
+            "transient_local",
+            RELAUNCH_FAILED.to_string(),
         ),
         row(
             "interrupt_settled_unknown",

@@ -96,8 +96,9 @@ pub(crate) fn stopped_end() -> serde_json::Value {
 }
 
 /// The end's reason for a `live` run whose agent ended without ccd stopping it: its host
-/// found gone ([`end_if_host_gone`]), or a Claude run's claude exiting on its own. What the
-/// person's next message relaunches a run from ([`relaunch`], [`crate::codex_host::relaunch`]).
+/// found gone ([`end_if_host_gone`]), or a Claude run's claude exiting on its own. An end the
+/// person's next message relaunches a run from ([`relaunch`], [`crate::codex_host::relaunch`]),
+/// as End run's is ([`stopped_end`]).
 pub(crate) const PROCESS_ENDED: &str = "Stopped: its process ended";
 
 /// How the agent host begins its refusal of a start whose claude exited before its initialize
@@ -2914,8 +2915,9 @@ pub(crate) const STILL_ENDING: &str =
     "This session is still ending; nothing was sent. Try again in a moment.";
 
 /// **The person's message `text`, claimed as `request_id`, to the ended hosted Claude run
-/// `uid`, which relaunches it** (decision 210) when its claude ended without ccd stopping it
-/// ([`crate::store::Store::claude_relaunch`]); every other ended run refuses it, as before.
+/// `uid`, which relaunches it** (decision 210) when its claude ended without ccd stopping it,
+/// or the person ended it ([`crate::store::Store::claude_relaunch`]); every other ended run
+/// refuses it, as before.
 /// Never at ccd start. Before anything is launched, the warrant: the run's old host is gone,
 /// and for a run moving to another account its group has no member too (what claude left
 /// running in it, a server or a background job, runs on beside a run that is not moving),
@@ -16572,6 +16574,80 @@ mod tests {
         stop(&played.dir);
     }
 
+    /// **A run End run ended is relaunched by the person's next message, in its session and its mode.** End stops
+    /// its claude and files End run's end, and the run reads `relaunchable`. A message then spawns a new host in the
+    /// run's folder whose `start` resumes claude's session in the mode the run was in; done, the run is `live`, the
+    /// send `Sent` and the words filed.
+    #[tokio::test]
+    async fn a_message_relaunches_a_run_end_run_ended() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = relaunch_rig();
+        let mut played = live_run_on(&rig, &rig.root.join("stub-host")).await;
+        let uid = played.uid.clone();
+        sdk(&mut played.write, 3, init_in(&rig.root)).await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+        sdk(
+            &mut played.write,
+            4,
+            serde_json::json!({"type": "system", "subtype": "status", "status": null,
+                "permissionMode": "acceptEdits",
+                "uuid": "9d1f0000-0000-4000-8000-0000000002b1",
+                "session_id": "5f0c1e2a-0000-4000-8000-000000000001"}),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 4 }));
+        assert_eq!(rig.daemon.stop_run(&uid).await, StopRunResult::Stopping);
+        assert!(matches!(
+            next(&mut played.lines).await,
+            Some(ToHost::Stop { .. })
+        ));
+        say(
+            &mut played.write,
+            serde_json::json!({"type": "exited", "seq": 5, "code": 1}),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 5 }));
+        let old = pid_in(&played.dir, "stub.pid");
+        stop(&played.dir);
+        gone(old).await;
+        let Played {
+            dir, lines, write, ..
+        } = played;
+        drop((lines, write));
+        until_detached(&rig.daemon, &uid).await;
+        assert_eq!(ends(&rig, &uid), [stopped_end()]);
+        assert!(summary(&rig.daemon, &uid).await.relaunchable);
+        let session_id = capture()[2]["session_id"].as_str().unwrap().to_string();
+        let (sent, played) = tokio::join!(
+            send_as_app(&rig.daemon, &uid, "r-after-end", "carry on"),
+            async {
+                let mut played = play_relaunched(&dir, old).await;
+                let ToHost::Start { uuid, options, .. } = played.start.clone() else {
+                    panic!("not a start: {:?}", played.start);
+                };
+                assert_eq!(options.resume.as_deref(), Some(session_id.as_str()));
+                assert_eq!(options.permission_mode.as_deref(), Some("acceptEdits"));
+                say(
+                    &mut played.write,
+                    serde_json::json!({"type": "outcome", "seq": 2, "uuid": uuid,
+                                       "status": "done", "initialize": initialize_answer()}),
+                )
+                .await;
+                assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 2 }));
+                played
+            }
+        );
+        assert_eq!(
+            sent,
+            SendTextResult::Sent {
+                matched: "carry on".into()
+            }
+        );
+        assert_eq!(kept(&rig, &uid).0, "live");
+        assert_eq!(words(&rig, &uid), ["fix the tests", "carry on"]);
+        stop(&played.dir);
+    }
+
     /// **A relaunching message leaves the commit's lines for the next**: its prompt is the
     /// person's words alone, as its row is, and the message after it, to the live run, carries
     /// the line.
@@ -17664,6 +17740,101 @@ mod tests {
         stop(&relaunched.dir);
     }
 
+    /// **An Antigravity run End run ended is relaunched by the person's next message**, as a Claude run is: its new
+    /// host's `start` resumes the ACP session its lines named, in the mode the run was in.
+    #[tokio::test]
+    async fn a_message_relaunches_an_antigravity_run_end_run_ended() {
+        let _env = crate::ProcessEnvRead::take();
+        let mut rig = rig();
+        let (claude, _) = crate::start_session::test_claude(&rig.root);
+        let agy = rig.root.join("bin/agy");
+        std::fs::write(&agy, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
+        rig.daemon = daemon_with(
+            &rig.root,
+            Config {
+                claude_bin: Some(claude.display().to_string()),
+                agy_bin: Some(agy.display().to_string()),
+                agent_host_bin: Some(host.display().to_string()),
+                ..Default::default()
+            },
+        );
+        rig.daemon
+            .relaunch_from
+            .set((rig.root.clone(), Ok(rig.root.join("codeconnect"))))
+            .unwrap();
+        let (uid, mut played) = antigravity_run(&rig).await;
+        let turn = played.start_uuid();
+        say(
+            &mut played.write,
+            serde_json::json!({"type": "acp", "seq": 3, "turn": turn, "message": {"jsonrpc": "2.0",
+                "method": "session/update", "params": {"sessionId": "sess-7", "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "ls",
+                "kind": "execute", "status": "in_progress"}}}}),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+        let mut settings = agy_settings(4, "gemini-3.8-flash", "low", "auto");
+        settings["turn"] = turn.clone().into();
+        say(&mut played.write, settings).await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 4 }));
+        let mode = summary(&rig.daemon, &uid)
+            .await
+            .permission_mode
+            .map(|fact| fact.value);
+        assert_eq!(mode.as_deref(), Some("auto"));
+        assert_eq!(rig.daemon.stop_run(&uid).await, StopRunResult::Stopping);
+        assert!(matches!(
+            next(&mut played.lines).await,
+            Some(ToHost::Stop { .. })
+        ));
+        say(
+            &mut played.write,
+            serde_json::json!({"type": "exited", "seq": 5, "code": 1}),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 5 }));
+        let old = pid_in(&played.dir, "stub.pid");
+        stop(&played.dir);
+        gone(old).await;
+        let dir = played.dir.clone();
+        drop(played);
+        until_detached(&rig.daemon, &uid).await;
+        assert_eq!(ends(&rig, &uid), [stopped_end()]);
+        assert!(summary(&rig.daemon, &uid).await.relaunchable);
+        let (sent, relaunched) = tokio::join!(
+            send_as_app(&rig.daemon, &uid, "r-after-end", "carry on"),
+            async {
+                let mut relaunched = play_relaunched(&dir, old).await;
+                let ToHost::Start { uuid, options, .. } = relaunched.start.clone() else {
+                    panic!("not a start: {:?}", relaunched.start);
+                };
+                assert_eq!(options.agent, AgentKind::ANTIGRAVITY);
+                assert_eq!(options.resume.as_deref(), Some("sess-7"));
+                assert_eq!(options.permission_mode, mode);
+                say(
+                    &mut relaunched.write,
+                    serde_json::json!({"type": "outcome", "seq": 2, "uuid": uuid, "status": "done"}),
+                )
+                .await;
+                assert_eq!(
+                    next(&mut relaunched.lines).await,
+                    Some(ToHost::Ack { seq: 2 })
+                );
+                relaunched
+            }
+        );
+        assert_eq!(
+            sent,
+            SendTextResult::Sent {
+                matched: "carry on".into()
+            }
+        );
+        assert_eq!(kept(&rig, &uid).0, "live");
+        stop(&relaunched.dir);
+    }
+
     /// **A relaunch goes on at the effort the run ended with.** A run ends at High: ended, its summary says High; a
     /// message relaunches it with `effort: high` in the start, and once claude has taken the start the live run says
     /// High; when that process ends it is still High, after a restart too. A run that ended naming no effort is
@@ -18660,7 +18831,7 @@ mod tests {
     }
 
     /// **End run on a run due to move ends it, as End run ends any run** (306): its end is End run's ("Stopped"), it
-    /// reads ended with no switch, and a message to it is refused as to any run End run ended.
+    /// reads ended with no switch, and it is relaunchable, as any run End run ended.
     #[tokio::test]
     async fn end_run_on_a_due_run_ends_it() {
         let _env = crate::ProcessEnvRead::take();
@@ -18687,12 +18858,10 @@ mod tests {
                 ended.get("switching"),
                 ended["relaunchable"].as_bool().unwrap_or(false)
             ),
-            (Some("exited"), None, false),
+            (Some("exited"), None, true),
             "{ended}"
         );
         stop(&played.dir);
-        let sent = send_as_app(&rig.daemon, &uid, "r-after-end", "again").await;
-        assert!(matches!(sent, SendTextResult::Refused { .. }), "{sent:?}");
         tokio::time::sleep(Duration::from_millis(200)).await;
         window_over.send(()).unwrap();
         let frames = window.await.unwrap();
@@ -20700,8 +20869,8 @@ mod tests {
 
     /// **A sandbox's run whose agent ended by itself carries on, as one a move stopped.** A sandbox that kept only its
     /// files across a pause (Daytona, Vercel), or whose agent exited, finds its host gone. The session lives in its
-    /// sandbox until the person ends it, so it reads live until its next message, with End and Move, not Remove, and
-    /// End ends it. At home such a run reads ended, as before.
+    /// sandbox until the person ends it, so it reads live until its next message, with End and Move, not Remove. End
+    /// ends it, relaunchable as any run End run ended. At home such a run reads ended, as before.
     #[tokio::test]
     async fn a_sandbox_run_whose_agent_ended_by_itself_carries_on() {
         let _env = crate::ProcessEnvRead::take();
@@ -20755,22 +20924,19 @@ mod tests {
                     rig.daemon.stop_run(&uid).await,
                     protocol::ws::StopRunResult::AlreadyEnded
                 );
-                assert_eq!(read().await, (Lifecycle::Exited, false), "ended by End");
+                assert_eq!(read().await, (Lifecycle::Exited, true), "ended by End");
             }
         }
     }
 
     /// **Decision 210 G3: the runs a message does not relaunch, each with nothing spawned.**
-    /// A run End run ended refuses it as before; a run whose old host still has its group
-    /// refuses it as still ending and stays `exited`; a relaunch whose host cannot be spawned
+    /// A run End run ended is not among them: it reads `relaunchable`. A run whose old host still
+    /// has its group refuses it as still ending and stays `exited`; a relaunch whose host cannot be spawned
     /// is put back `exited`, nothing sent.
     #[tokio::test]
     async fn a_message_relaunches_no_other_ended_run() {
         let _env = crate::ProcessEnvRead::take();
         let rig = relaunch_rig();
-        let not_running = SendTextResult::Refused {
-            reason: "This session isn’t running, so nothing was sent.".into(),
-        };
         let mut stopped = live_run_on(&rig, &rig.root.join("stub-host")).await;
         sdk(&mut stopped.write, 3, init_in(&rig.root)).await;
         assert_eq!(next(&mut stopped.lines).await, Some(ToHost::Ack { seq: 3 }));
@@ -20788,11 +20954,7 @@ mod tests {
         )
         .await;
         assert_eq!(next(&mut stopped.lines).await, Some(ToHost::Ack { seq: 4 }));
-        assert!(!summary(&rig.daemon, &stopped.uid).await.relaunchable);
-        assert_eq!(
-            send_as_app(&rig.daemon, &stopped.uid, "r-1", "hello").await,
-            not_running
-        );
+        assert!(summary(&rig.daemon, &stopped.uid).await.relaunchable);
         stop(&stopped.dir);
 
         let rig = relaunch_rig();

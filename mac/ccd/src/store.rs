@@ -789,10 +789,10 @@ const DEVICE_IS_ACTIVE_SQL: &str =
 /// The hosted Codex run `session_uid` when the person's next message relaunches it (P3 R4): it
 /// is `exited`, the last end it filed reads "Stopped: its process ended"
 /// ([`crate::claude_host::PROCESS_ENDED`]), so its app-server ended without ccd stopping it, or "Switched to …"
-/// ([`crate::switch::SWITCHED`]), so ccd stopped it to move it to another account, and
-/// it has a thread and a recorded app-server, or a switch, whose relaunch a restart may have left with none. A run
-/// ended by End run ("Stopped") or a start that failed is not one. No column says how a run ended; its end's
-/// `reason` does.
+/// ([`crate::switch::SWITCHED`]), so ccd stopped it to move it to another account, or it carries
+/// [`protocol::event::ENDED_BY`] `person`, so the person ended it (End run), and
+/// it has a thread and a recorded app-server, or a switch, whose relaunch a restart may have left with none. A
+/// start that failed is not one. No column says how a run ended; its end's `reason` and `ended_by` do.
 /// The query [`relaunchable_in`] asks.
 fn codex_relaunch_sql() -> String {
     let (table, _) = session_tables_for(&AgentKind::Codex);
@@ -805,11 +805,13 @@ fn codex_relaunch_sql() -> String {
             AND s.codex_thread_id IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
             AND {stays}
-            AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
+            AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason, json_extract(payload, '$.{ended_by}') AS ended_by FROM events
                                         WHERE session_uid = ?1 AND kind = ?3
                                         ORDER BY seq DESC LIMIT 1)
-                         WHERE reason = ?4 OR reason GLOB '{switched}*')",
+                         WHERE reason = ?4 OR reason GLOB '{switched}*' OR ended_by = '{person}')",
         switched = crate::switch::SWITCHED,
+        ended_by = protocol::event::ENDED_BY,
+        person = protocol::event::ENDED_BY_PERSON,
         stays = crate::store_move::stays_here("h")
     )
 }
@@ -844,11 +846,12 @@ pub struct ClaudeRelaunch {
 /// The hosted Claude run `session_uid` when the person's next message relaunches it (decision
 /// 210): it is `exited`, the last end it filed reads "Stopped: its process ended"
 /// ([`crate::claude_host::PROCESS_ENDED`]), so its claude ended without ccd stopping it, or "Switched to …"
-/// ([`crate::switch::SWITCHED`]), so ccd stopped it to move it to another account, and either
+/// ([`crate::switch::SWITCHED`]), so ccd stopped it to move it to another account, or it carries
+/// [`protocol::event::ENDED_BY`] `person`, so the person ended it (End run), and either
 /// claude named its session (which `--resume` needs) or the run's last start was an empty-prompt
 /// rewind (`rewind:*`) that still carries its rewind launch options. A recorded host is not
-/// required: one an earlier relaunch never recorded left no claude. A run ended by End run
-/// ("Stopped") or a start that failed is not one.
+/// required: one an earlier relaunch never recorded left no claude. A start that failed is not
+/// one.
 /// The query [`claude_relaunchable_in`] asks.
 fn claude_relaunch_sql() -> String {
     let (table, _) = session_tables_for(&AgentKind::Claude);
@@ -862,11 +865,13 @@ fn claude_relaunch_sql() -> String {
                              WHERE r.session_uid = h.session_uid AND r.state = 'committed'))
             AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
             AND {stays}
-            AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
+            AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason, json_extract(payload, '$.{ended_by}') AS ended_by FROM events
                                         WHERE session_uid = ?1 AND kind = ?3
                                         ORDER BY seq DESC LIMIT 1)
-                         WHERE reason = ?4 OR reason GLOB '{switched}*')",
+                         WHERE reason = ?4 OR reason GLOB '{switched}*' OR ended_by = '{person}')",
         switched = crate::switch::SWITCHED,
+        ended_by = protocol::event::ENDED_BY,
+        person = protocol::event::ENDED_BY_PERSON,
         stays = crate::store_move::stays_here("h")
     )
 }
@@ -13549,9 +13554,9 @@ mod tests {
     }
 
     /// **Whether a run relaunches is read afresh every time, by every reader**: a Claude run and a
-    /// Codex run, each ended by End run, then by its process, then archived. Each state is read
-    /// eight times, so each of the four readers answers it twice, the second time with the query
-    /// it has kept.
+    /// Codex run, each ended by an older daemon's End run (no `ended_by`), then by its process,
+    /// then archived. Each state is read eight times, so each of the four readers answers it
+    /// twice, the second time with the query it has kept.
     #[test]
     fn whether_a_run_relaunches_is_read_afresh_by_every_reader() {
         let (store, _path) = temp_store();
@@ -13599,7 +13604,7 @@ mod tests {
                 serde_json::json!({"exit_code": 0, "reason": "Stopped"}),
                 EventKind::SessionEnd,
             );
-            read(false, "ended by End run");
+            read(false, "ended by an older daemon's End run");
             file(
                 serde_json::json!({"exit_code": 1, "reason": crate::claude_host::PROCESS_ENDED}),
                 EventKind::SessionEnd,

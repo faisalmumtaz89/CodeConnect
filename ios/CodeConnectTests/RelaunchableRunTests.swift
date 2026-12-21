@@ -5,8 +5,8 @@ import XCTest
 
 /// **Decision 210 (Kit half): a run the next message relaunches opens its composer.** A run whose agent's
 /// process died without anyone stopping it reads `exited`, but the daemon says the next message brings it
-/// back — so its composer opens and the "Observe only" verdict falls away, while a run ended by End run stays
-/// ended. Driven off the daemon-emitted `compose-stop-wire.json`. Codex's source for now is
+/// back — so its composer opens and the "Observe only" verdict falls away, as for a run ended by End run, which
+/// the next message relaunches too. Driven off the daemon-emitted `compose-stop-wire.json`. Codex's source for now is
 /// `codexLink == .boundNotStarted`; machine's optional `relaunchable` field (protocol minor 41) joins the same
 /// one read for Claude without a second code path.
 @MainActor
@@ -31,8 +31,8 @@ final class RelaunchableRunTests: XCTestCase {
     // The agent-neutral fact: true only for an exited run the daemon will relaunch.
     func testTheSummaryStatesWhichRunsRelaunch() throws {
         XCTAssertTrue(try summary("session_summary_relaunchable").relaunchesOnMessage)
-        XCTAssertFalse(
-            try summary("session_summary_ended_by_end_run").relaunchesOnMessage, "End run stays ended")
+        XCTAssertTrue(
+            try summary("session_summary_ended_by_end_run").relaunchesOnMessage, "End run's end is relaunched")
         XCTAssertFalse(try summary("session_summary").relaunchesOnMessage, "a live run is not relaunchable")
     }
 
@@ -44,21 +44,20 @@ final class RelaunchableRunTests: XCTestCase {
         XCTAssertNil(badge.bandNote, "the Observe only band note falls away")
     }
 
-    func testARunEndedByEndRunStaysEnded() throws {
+    func testARunEndedByEndRunOpensItsComposer() throws {
         let badge = FleetStatusRule.capability(
             summary: try summary("session_summary_ended_by_end_run"), capabilities: try caps())
-        XCTAssertFalse(badge.canAct)
-        XCTAssertEqual(badge.reason, "This session has ended.")
+        XCTAssertTrue(badge.canAct)
+        XCTAssertNil(badge.reason)
     }
 
-    /// **An empty conversation says "yet" only while the run can still record something.** A run ended by End run
-    /// takes no reply and will record nothing more, so it says nothing was recorded; a relaunchable run and a live one
-    /// can still record, so they say "yet". Must-fail: the words say "yet" whatever the run.
-    func testAnEndedRunsEmptyConversationSaysNothingWasRecorded() throws {
+    /// **An empty conversation says "yet" while the run can still record something.** A run ended by End run and a
+    /// relaunchable run take a reply, as a live one does, so each says "yet".
+    func testAnEmptyConversationThatCanStillRecordSaysYet() throws {
         func title(_ name: String) throws -> String {
             SessionWords.nothingRecorded(endedRun: try summary(name).takesNoReply)
         }
-        XCTAssertEqual(try title("session_summary_ended_by_end_run"), "Nothing recorded")
+        XCTAssertEqual(try title("session_summary_ended_by_end_run"), "Nothing recorded yet")
         XCTAssertEqual(try title("session_summary_relaunchable"), "Nothing recorded yet")
         XCTAssertEqual(try title("session_summary"), "Nothing recorded yet")
     }

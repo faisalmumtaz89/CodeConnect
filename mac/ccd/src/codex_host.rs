@@ -2859,9 +2859,10 @@ async fn new_thread(
 }
 
 /// **The person's message `ask` to the engine run `uid`, relaunching it when its app-server
-/// ended without ccd stopping it** (P3 R4): a run `exited` "Stopped: its process ended"
-/// ([`crate::claude_host::PROCESS_ENDED`]), on a message only, never at ccd start; not one End
-/// run ended, nor a failed start. In one write the run moves to `starting` with its recorded
+/// ended without ccd stopping it, or the person ended it** (P3 R4): a run `exited` "Stopped:
+/// its process ended" ([`crate::claude_host::PROCESS_ENDED`]), or by End run (its end's
+/// [`protocol::event::ENDED_BY`] `person`), on a message only, never at ccd start; not a
+/// failed start. In one write the run moves to `starting` with its recorded
 /// app-server cleared ([`crate::store::Store::begin_relaunch`]), so a second message meets
 /// `starting` and is refused, and the watch never reads the old app-server as this launch's.
 /// Under the warrant that the old app-server's group, its leader with it, has no member, or
@@ -2878,7 +2879,8 @@ async fn new_thread(
 /// Whether the run was one to relaunch; when it was not, nothing was done. Any failure before
 /// the link runs the ladder on what was launched, puts the run back to `exited`
 /// ([`crate::store::Store::undo_relaunch`]), also when the watch found the new app-server gone
-/// first and failed the run for it, and drops `ask` with nothing claimed or sent.
+/// first and failed the run for it, and answers `ask` that the run could not start again
+/// ([`crate::codex_refusals::RELAUNCH_FAILED`]), with nothing claimed or sent; why is logged here.
 pub(crate) async fn relaunch(
     daemon: &Arc<Daemon>,
     uid: &str,
@@ -2998,6 +3000,9 @@ pub(crate) async fn relaunch(
             if switching {
                 crate::switch::relaunch_failed(daemon, uid, why).await;
             }
+            let _ = ask.reply.send(ComposeReport::NotApplied(
+                crate::codex_refusals::RELAUNCH_FAILED.into(),
+            ));
         }
     }
     true
@@ -11536,26 +11541,80 @@ mod tests {
         end_run(&rig, &uid).await;
     }
 
-    /// **X5-2 G2: a run ended by End run is not relaunched.** It reads `none`, and a message to
-    /// it is refused with nothing launched.
+    /// **A run ended by End run is relaunched by a message, in the mode it was in.** It reads
+    /// `bound_not_started`, and the message resumes the run's thread with the approval and sandbox
+    /// the run was in and is started there.
     #[tokio::test]
-    async fn a_run_ended_by_end_run_is_not_relaunched_by_a_message() {
+    async fn a_run_ended_by_end_run_is_relaunched_by_a_message() {
         use protocol::event::CodexLink;
+        let _env = crate::ProcessEnvRead::take();
         let rig = rig();
-        let (uid, ws) = engine_run(&rig, "req-ended", "thr-ended", "turn-1").await;
+        let (uid, mut ws) = engine_run_offering(&rig, &recorded_models(), "gpt-6.1-sol").await;
+        tell(
+            &mut ws,
+            &settings_report("gpt-6.1-sol", "high", "on-request", "readOnly", "default"),
+        )
+        .await;
+        settings_as_sent(&rig.daemon, &uid, "read-only").await;
         assert_eq!(
             rig.daemon.stop_run(&uid).await,
             protocol::ws::StopRunResult::Stopping
         );
         drop(ws);
         row_once(&rig, &uid, Lifecycle::Exited).await;
+        link_gone(&rig.daemon, &uid).await;
         let daemon = relauncher(&rig);
-        assert_eq!(summary_of(&daemon, &uid).await.codex_link, CodexLink::None);
         assert_eq!(
-            said_now(&daemon, &uid, "say-ended").await,
-            engine_no_connection()
+            summary_of(&daemon, &uid).await.codex_link,
+            CodexLink::BoundNotStarted
         );
-        assert_eq!(launches(&rig), 1);
+        let (_daemon, ws, resumed) = relaunched(&rig, &uid, "thr-x6", "turn-2").await;
+        assert_eq!(resumed["params"]["threadId"], "thr-x6");
+        assert_eq!(
+            (
+                &resumed["params"]["approvalPolicy"],
+                &resumed["params"]["sandbox"]
+            ),
+            (&json!("on-request"), &json!("read-only"))
+        );
+        drop(ws);
+        end_run(&rig, &uid).await;
+    }
+
+    /// **A message to a run End run ended whose folder is gone says it could not start again**: nothing is
+    /// launched, the run is `exited` again and still reads `bound_not_started`, and the refusal names no path of
+    /// this computer's.
+    #[tokio::test]
+    async fn a_relaunch_whose_folder_is_gone_says_it_could_not_start() {
+        use protocol::event::CodexLink;
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let (uid, ws) = engine_run_offering(&rig, &recorded_models(), "gpt-6.1-sol").await;
+        assert_eq!(
+            rig.daemon.stop_run(&uid).await,
+            protocol::ws::StopRunResult::Stopping
+        );
+        drop(ws);
+        row_once(&rig, &uid, Lifecycle::Exited).await;
+        link_gone(&rig.daemon, &uid).await;
+        std::fs::remove_dir_all(&rig.project).unwrap();
+        let daemon = relauncher(&rig);
+        let launched = launches(&rig);
+        let told = said_now(&daemon, &uid, "say-gone").await;
+        let protocol::ws::ComposeResult::Rejected { reason } = &told else {
+            panic!("not refused: {told:?}");
+        };
+        assert_eq!(reason, crate::codex_refusals::RELAUNCH_FAILED);
+        assert!(!reason.contains(rig.project.as_str()), "{reason}");
+        assert_eq!(launches(&rig), launched, "nothing was launched");
+        assert_eq!(
+            row_once(&rig, &uid, Lifecycle::Exited).await.lifecycle,
+            Lifecycle::Exited
+        );
+        assert_eq!(
+            summary_of(&daemon, &uid).await.codex_link,
+            CodexLink::BoundNotStarted
+        );
     }
 
     /// A message refused by the warrant on the run `uid`, whose recorded app-server `watch`
@@ -11565,7 +11624,9 @@ mod tests {
         let daemon = relauncher(rig);
         assert_eq!(
             said_now(&daemon, uid, "say-warrant").await,
-            engine_no_connection()
+            protocol::ws::ComposeResult::Rejected {
+                reason: crate::codex_refusals::RELAUNCH_FAILED.into(),
+            }
         );
         let dir = crate::claude_host::run_dir(&rig.root, uid);
         let claimed: i32 = std::fs::read_to_string(dir.join("as.pid"))
@@ -11639,7 +11700,9 @@ mod tests {
         let daemon = relauncher(&rig);
         assert_eq!(
             said_now(&daemon, &uid, "say-fails").await,
-            engine_no_connection()
+            protocol::ws::ComposeResult::Rejected {
+                reason: crate::codex_refusals::RELAUNCH_FAILED.into(),
+            }
         );
         assert_eq!(launches(&rig), 2);
         assert_eq!(said(&daemon, &uid, "say-fails").await, None);
@@ -12702,7 +12765,12 @@ mod tests {
         let (uid, ws) = engine_run_offering(&rig, &recorded_models(), "gpt-6.1-sol").await;
         let kept = ("on-request", "workspaceWrite", "plan", "plan");
         let (daemon, ws, _resumed, calls, told) = relaunched_from(&rig, &uid, ws, kept, None).await;
-        assert_eq!(told, engine_no_connection());
+        assert_eq!(
+            told,
+            protocol::ws::ComposeResult::Rejected {
+                reason: crate::codex_refusals::RELAUNCH_FAILED.into(),
+            }
+        );
         assert_eq!(methods(&calls), ["thread/settings/update"]);
         assert_eq!(
             row_once(&rig, &uid, Lifecycle::Exited).await.lifecycle,

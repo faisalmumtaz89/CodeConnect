@@ -10532,8 +10532,8 @@ mod tests {
     /// **A session a move stopped reads as it carries on, wherever it is, until its next message; End still ends it.**
     /// Its agent stops for the move out and for nothing else, and it is listed live by home's copy, by the sandbox that
     /// writes it and by home once it is back, its move's end marked so no app draws it as the session's end. End at home
-    /// then ends it as any run. Must-fail: 0.19.71 lists it ended at every point after the stop, which reads Ended, a
-    /// "Session ended" row, and Remove in End's and Move's place.
+    /// then ends it as any run, relaunchable: a reply carries it on on the Mac. Must-fail: 0.19.71 lists it ended at
+    /// every point after the stop, which reads Ended, a "Session ended" row, and Remove in End's and Move's place.
     #[tokio::test]
     async fn a_session_a_move_stopped_reads_live_until_its_next_message() {
         use protocol::event::Lifecycle;
@@ -10593,12 +10593,13 @@ mod tests {
             matches!(ended, protocol::ws::StopRunResult::AlreadyEnded),
             "{ended:?}"
         );
-        assert_eq!(after_end, (Lifecycle::Exited, false), "ended at home");
+        assert_eq!(after_end, (Lifecycle::Exited, true), "ended at home");
     }
 
     /// **A move given up while it stops the agent marks none of the run's later ends.** The move out is cancelled while
-    /// the agent it told to stop has not ended yet; End then ends the run as any run, and it reads ended. Must-fail: the
-    /// move's mark outlives its aborted stop, so End's own end is filed as the move's and the session reads live.
+    /// the agent it told to stop has not ended yet; End then ends the run as any run: it reads ended, and relaunchable.
+    /// Must-fail: the move's mark outlives its aborted stop, so End's own end is filed as the move's and the session
+    /// reads live.
     #[tokio::test]
     async fn a_move_cancelled_while_it_stops_the_agent_marks_no_later_end() {
         use protocol::event::Lifecycle;
@@ -10694,7 +10695,7 @@ mod tests {
             None,
             "End's end: {ends:?}"
         );
-        assert_eq!(listed, (Lifecycle::Exited, false), "ended");
+        assert_eq!(listed, (Lifecycle::Exited, true), "ended");
     }
 
     /// The model a daemon lists for the session `uid`, and the name it gives it.

@@ -873,8 +873,8 @@ tools is running reaches Claude with that tool's result; one sent at any other t
 turn runs as Claude's next turn. A retry with the same request id is answered from its
 first send, so nothing is sent twice.
 A run whose claude ended without anyone stopping it (its end reads "Stopped: its process
-ended", after a crash or a Mac restart alike) is relaunched by the person's next message,
-never at ccd's start; its summary says so (`relaunchable`, minor 42). A run End run ended, a
+ended", after a crash or a Mac restart alike), or ended by End run, is relaunched by the person's next message,
+never at ccd's start; its summary says so (`relaunchable`, minor 42). A
 start that failed, an archived run (`archived`, minor 67), and a run claude never named a session for (one started without a first
 message whose claude ended before any, with nothing to resume) stay ended ("This session isn't
 running, so nothing was sent."). Before anything is launched, the run's old host must be gone
@@ -1129,7 +1129,7 @@ listen, or does not take the first message within 80 s, before or after the answ
 later only while members remain, under the same warrant. A `live` run whose app-server
 dies ends `exited`, "Stopped: its process ended", as a Claude run does.
 The person's next message relaunches such a run (it crashed, or the Mac restarted), never
-ccd's own start; a run ended by End run, and a start that failed, are not relaunched. The
+ccd's own start; a run ended by End run is relaunched the same way, and a start that failed is not. The
 message moves the run to `starting` and clears its recorded app-server in one write, so a
 second message meanwhile is refused and only one relaunch runs. Once the old app-server's
 process group has no member (after a Mac restart the group is not asked: nothing of it survived,
@@ -1141,8 +1141,8 @@ that connection, in Read Only or Plan when the run was in one of them and at Def
 and sandbox otherwise. The run is then `live`, its timeline gets a
 `session_start` under the new launch ("Session resumed"), and the message is sent on the new
 link before any other. A relaunch that fails before that stops what it launched, puts the
-run back to `exited` and relaunchable, and refuses the message with "CodeConnect has no
-connection to this run right now, so nothing was sent." That holds when ccd's own watch found
+run back to `exited` and relaunchable, and refuses the message with "This session could not
+start again; nothing was sent." That holds when ccd's own watch found
 the new app-server gone first and failed the run for it; a ccd that dies during the relaunch
 is a known limit below. Each end of a hosted run is filed under its launch
 (`exit:<uid>:<leader pid>`), so a relaunched run's next end is recorded too, and an end ccd
