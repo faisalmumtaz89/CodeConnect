@@ -100,6 +100,9 @@ public enum FleetWords {
     /// An archived run's conversation ends with this (its `archived` notice).
     public static let archived = "Archived · worktree and branch removed"
 
+    /// Why a session chosen with others was not removed: it is no longer finished, or no longer on its computer.
+    static let changedSinceChosen = "Changed since you chose it"
+
     /// Removing a session of `project`'s: `agent` stops when it is `working`, and its own transcript stays.
     public static func removeAsk(_ project: String, agent: String, working: Bool) -> AskWords {
         AskWords(

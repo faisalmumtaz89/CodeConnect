@@ -1119,6 +1119,91 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         }
     }
 
+    /// **A Remove card says what goes, so a session that moved while it stood open stays.** Must-fail: a card opened on a
+    /// session at home deletes the sandbox another device has moved it to since, with work the card never named.
+    func testARemoveCardNeverReachesASessionThatHasMovedSince() async throws {
+        for (opened, now) in [(back, out), (out, back)] {
+            let (machines, _) = machines()
+            let home = machines.models[0]
+            live(home, minor: Wire.sandboxStartMinor)
+            home.connection.injectForTesting(listing(opened, lastSeq: 0))
+            let log = SandboxRemoveTests.Log()
+            home.connection.deleteStub = { log.add("home delete \($0)"); return .deleted(events: 1) }
+            let ask = machines.removeAsk(for: try XCTUnwrap(rows(machines).first))
+            home.connection.injectForTesting(listing(now, lastSeq: 0))
+            let why = await remove(ask, machines, log)
+            XCTAssertEqual(why, "This session has moved since you asked, so it stays.")
+            XCTAssertEqual(log.steps, [])
+        }
+    }
+
+    /// **Sessions chosen to be removed together go from their computer only**: one that has moved to a sandbox since stays,
+    /// and its sandbox is asked nothing.
+    func testABatchLeavesASessionThatHasMovedToASandbox() async throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 0))
+        let box = try sandbox(of: machines)
+        live(box, minor: Wire.sandboxStartMinor)
+        box.connection.injectForTesting(listing(inSandbox, lastSeq: 2))
+        box.connection.injectForTesting(message(1, "go"))
+        box.connection.injectForTesting(event(2, "turn_complete", "{}"))
+        await box.statesForTesting[uid]?.settleForTesting()
+        XCTAssertEqual(rows(machines).first.map(SessionList.bucket), .done)
+        let log = SandboxRemoveTests.Log()
+        box.connection.deleteStub = { log.add("sandbox delete \($0)"); return .deleted(events: 1) }
+        let refused = await machines.removeSessions(keys: [uid])
+        XCTAssertEqual(refused, [uid: "Changed since you chose it"])
+        XCTAssertEqual(log.steps, [])
+    }
+
+    /// **Remove gives up a move whose device went away, then removes the session** (D6): one that never left home goes from
+    /// home, one whose return never began goes with its sandbox. A move home is running is never cut: home says so, and
+    /// nothing is deleted. Must-fail: home's claim outlives the app that made it, so the session reads as moving, with
+    /// Remove off, for ever.
+    func testRemoveGivesUpAMoveWhoseDeviceWentAway() async throws {
+        let leaving = #"{"at":"home","here":true,"moving":"out","move_id":"m-out","epoch":0,"going_to":"E2B"}"#
+        let returning = #"{"at":"E2B","here":false,"moving":"home","move_id":"m-home","epoch":1}"#
+        for (place, taken) in [(leaving, ["home cancel m-out", "home delete \(uid)"]),
+                               (returning, ["home cancel m-home", "wake sbx-1", "sign out", "delete sbx-1", "home takes it back", "home delete \(uid)"])] {
+            for running in [false, true] {
+                let (machines, _) = machines()
+                let home = machines.models[0]
+                live(home, minor: Wire.sandboxStartMinor)
+                home.connection.injectForTesting(listing(place, lastSeq: 0))
+                let log = SandboxRemoveTests.Log()
+                home.connection.deleteStub = { log.add("home delete \($0)"); return .deleted(events: 1) }
+                home.connection.sendStub = { [weak home] message in
+                    guard case .cancelMove(let moveID) = message else { return }
+                    log.add("home cancel \(moveID)")
+                    home?.connection.injectForTesting(.moveState(MoveState(
+                        moveID: moveID, stage: running ? .sending : .cancelled, reason: running ? "This session is moving." : nil)))
+                }
+                let row = try XCTUnwrap(rows(machines).first)
+                XCTAssertNil(machines.removeBlocked(row))
+                let why = await remove(machines.removeAsk(for: row), machines, log, recorded: place == returning)
+                XCTAssertEqual(why, running ? "This session is moving." : nil)
+                XCTAssertEqual(log.steps, running ? [taken[0]] : taken)
+            }
+        }
+    }
+
+    /// Removes the session as `ask` says, its sandbox `sbx-1` recorded on this device when `recorded`, over a stand-in
+    /// provider that logs to `log`.
+    private func remove(_ ask: RemoveAsk, _ machines: Machines, _ log: SandboxRemoveTests.Log, recorded: Bool = true) async -> String? {
+        let record = SandboxRecord(provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: uid, home: "Studio", secret: "s")
+        return await machines.remove(ask, record: { _ in recorded ? record : nil }, move: { record, _ in
+            SandboxMove(
+                provider: record.provider, client: SandboxRemoveTests.Provider(log: log),
+                records: .init(save: { _ in }, remove: { _ in })
+            ) { _ in
+                log.add("home takes it back")
+                return MoveState(moveID: "m", stage: .home)
+            }
+        })
+    }
+
     // MARK: - A session that begins in a sandbox
 
     /// Home's listing of a session a device begins in an E2B sandbox, as ccd emits it (`fixtures/wire/sandbox-start-wire.json`,

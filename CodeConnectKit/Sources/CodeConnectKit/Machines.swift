@@ -320,10 +320,14 @@ public final class Machines {
 
     /// Removes each session on its own machine, and returns why each one still
     /// in the fleet was not removed, by key. A machine whose link has gone stops
-    /// asking for its own sessions only.
+    /// asking for its own sessions only. One that has moved to a sandbox since it
+    /// was chosen stays: its sandbox goes only by its own card.
     public func removeSessions(keys: [String]) async -> [String: String] {
         var refused: [String: String] = [:]
-        for model in models + sandboxes {
+        for key in keys where sandboxes.contains(where: { $0 === model(forSession: key) }) {
+            refused[key] = FleetWords.changedSinceChosen
+        }
+        for model in models {
             let own = keys.filter { self.model(forSession: $0) === model }
             guard !own.isEmpty else { continue }
             refused.merge(await model.removeSessions(keys: own)) { $1 }

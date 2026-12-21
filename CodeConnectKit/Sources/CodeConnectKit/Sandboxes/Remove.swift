@@ -31,11 +31,11 @@ extension Machines {
         row.summary.sandboxProvider != nil || model(for: row.machineID)?.daemonProfile.removesSessions == true
     }
 
-    /// Why `row` cannot be removed now, or nil: it is on its way between places, or, in a sandbox, its home is offline,
-    /// which keeps the session.
+    /// Why `row` cannot be removed now, or nil: this device is moving or starting it, or, in a sandbox, its home is
+    /// offline, which keeps the session. A move another device began is given up first (`remove`).
     public func removeBlocked(_ row: FleetRow) -> String? {
         if canRemoveStart(row) { return nil }
-        if flows[row.id]?.outcome == .running || row.summary.place?.moving != nil { return SandboxMoveWords.isMoving }
+        if flows[row.id]?.outcome == .running || startUnderWay(row.id) { return SandboxMoveWords.isMoving }
         guard row.summary.sandboxProvider != nil, let home = model(for: row.machineID), home.linkOffline else { return nil }
         return SandboxSessionWords.offline(home.machineName ?? "your computer")
     }
@@ -70,7 +70,7 @@ extension Machines {
 
     /// Remove the session as its card asked: why it was not removed, or nil. A start's card only ever gives the start up; a
     /// session in a sandbox goes with its sandbox (`SandboxMove.remove`), then from its home; any other goes from its
-    /// computer.
+    /// computer. A move another device began is given up first, or its computer says the session is moving.
     public func remove(_ ask: RemoveAsk) async -> String? {
         await remove(
             ask, record: { (try? SandboxRecords.load($0)) ?? nil },
@@ -86,10 +86,16 @@ extension Machines {
         let row = fleet.first { $0.id == ask.row.id } ?? ask.row
         do {
             if ask.start {
-                try await removeStart(ask.row, from: home, record: record, move: move)
+                try await giveUpMove(of: ask.row, from: home, record: record, move: move)
                 return nil
             }
             if let blocked = removeBlocked(row) { return "\(blocked)." }
+            // The card named what goes from where the session was.
+            guard row.summary.sandboxProvider == ask.row.summary.sandboxProvider else { return SandboxMoveWords.movedSince }
+            // Home gives a move up until the session changes place.
+            if let place = row.summary.place, place.here ? place.moving == .out : place.moving == .home {
+                try await giveUpMove(of: row, from: home, record: record, move: move)
+            }
             if row.summary.sandboxProvider != nil {
                 guard let record = record(row.id) else { return SandboxMoveWords.noKeyToSandbox }
                 try await move(record) { try await home.connection.move($0) }.remove(record)
@@ -101,16 +107,16 @@ extension Machines {
         return FleetWords.removalRefused(await home.removeSession(row.summary))
     }
 
-    /// Its home gives the start's move up, which removes the session, and the sandbox is signed out and deleted when this
-    /// device holds its record and the provider answers, as a Cancel on its sign-in does. Throws, in home's words, when home
-    /// did not give it up.
-    private func removeStart(
-        _ row: FleetRow, from home: AppModel, record: (String) -> SandboxRecord?,
+    /// Its home gives `row`'s move up, which removes a session that was starting, and the sandbox made for a move out is
+    /// signed out and deleted when this device holds its record and the provider answers, as a Cancel on its sign-in does.
+    /// Throws, in home's words, when home did not give it up.
+    private func giveUpMove(
+        of row: FleetRow, from home: AppModel, record: (String) -> SandboxRecord?,
         move: (SandboxRecord, @escaping SandboxMove.Home) async throws -> SandboxMove
     ) async throws {
-        guard let moveID = row.summary.place?.moveID else { return }
+        guard let place = row.summary.place, let moveID = place.moveID else { return }
         let ask: SandboxMove.Home = { try await home.connection.move($0) }
-        if let record = record(row.id), let move = try? await move(record, ask) {
+        if place.moving == .out, let record = record(row.id), let move = try? await move(record, ask) {
             try await move.cancel(moveID: moveID, direction: .out, record: record)
         } else {
             let said = try await ask(.cancelMove(moveID: moveID))
@@ -150,5 +156,6 @@ extension SandboxMoveWords {
     }
 
     static let isMoving = "This session is moving"
+    static let movedSince = "This session has moved since you asked, so it stays."
     static var noKeyToSandbox: String { "This \(HostDevice.current.name) holds no key to the sandbox the session is in." }
 }

@@ -1919,7 +1919,7 @@ public final class AppModel {
                 summary: summary, shown: states[key]?.current,
                 reviewedSeq: ReviewMarks.reviewedSeq(for: key))
             guard [.done, .doneUnreviewed].contains(status) else {
-                refused[key] = "Changed since you chose it"
+                refused[key] = FleetWords.changedSinceChosen
                 continue
             }
             let result = await removeSession(summary)

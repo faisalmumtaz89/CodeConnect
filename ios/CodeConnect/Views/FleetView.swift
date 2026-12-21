@@ -950,7 +950,7 @@ struct FleetView: View {
             CCSwipeAction(
                 title: "Remove", working: "Removing", spoken: "Remove from CodeConnect", fill: CC.color.danger,
                 label: CC.color.onAccent, width: 112,
-                action: { await owner.removeSession(row.summary).refusal },
+                action: { await machines.remove(machines.removeAsk(for: row)) },
                 confirm: { removal in pendingRemoval = PendingRemoval(machines.removeAsk(for: row).words, remove: removal) })
         ]
     }
