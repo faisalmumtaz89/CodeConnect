@@ -4135,7 +4135,10 @@ impl Daemon {
         if for_rewind {
             return Ok(true);
         }
-        self.end_mail(session_uid).await;
+        // Mail taken while the idle stop was under way waits for the run's next message.
+        if !self.idle.stops(session_uid) {
+            self.end_mail(session_uid).await;
+        }
         // The run's shell ends with it, unless this end is an account switch's or the idle stop's: that run goes on at
         // its next message, and keeps its shell (`switch::ended` ends it when that run is ended in its turn).
         if !self.idle.stops(session_uid)

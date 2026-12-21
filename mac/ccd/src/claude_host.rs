@@ -18124,6 +18124,142 @@ mod tests {
         stop(&relaunched.dir);
     }
 
+    /// Another live run beside `uid`, both taking mail: its uid.
+    fn with_mail_to(rig: &Rig, uid: &str) -> String {
+        let other = protocol::uid::new().unwrap();
+        let row = crate::store::SessionRow {
+            session_uid: other.clone(),
+            session_id: other.clone(),
+            claude_session_id: None,
+            ..rig.daemon.store.get_session(uid).unwrap().unwrap()
+        };
+        let store = &rig.daemon.store;
+        store.begin_run(&row, &other, None, None).unwrap();
+        store.set_lifecycle(&other, Lifecycle::Live).unwrap();
+        for run in [uid, &other] {
+            store
+                .note_mail_minor(run, protocol::PROTOCOL_MINOR)
+                .unwrap();
+        }
+        other
+    }
+
+    /// `text` sent by the run `from` to the run `to` on this computer, as an answer to `answers`.
+    async fn mails(
+        rig: &Rig,
+        from: &str,
+        to: &str,
+        text: &str,
+        answers: Option<&str>,
+    ) -> protocol::ipc::MailStatus {
+        let to = format!("{to}@this.computer");
+        rig.daemon
+            .send_agent_message_on(None, from, &to, text, answers)
+            .await
+    }
+
+    /// **Mail taken while a run is being stopped for being idle waits for its next message**, also past a sweep, and is
+    /// then given once, after that message's turn. Mail to the run once it has ended is refused, as to any ended run.
+    #[tokio::test]
+    async fn mail_during_an_idle_stop_waits_for_the_runs_next_message() {
+        use protocol::ipc::MailState;
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, mut played) = idle_run().await;
+        let uid = played.uid.clone();
+        let other = with_mail_to(&rig, &uid);
+        let t = std::time::Instant::now();
+        rig.daemon.stop_idle_runs(t).await;
+        let (_, (sent, (dir, old))) =
+            tokio::join!(rig.daemon.stop_idle_runs(minutes_after(t, 30)), async {
+                let read = next(&mut played.lines).await;
+                assert!(matches!(read, Some(ToHost::Stop { .. })), "{read:?}");
+                let sent = mails(&rig, &other, &uid, "hello", None).await;
+                (sent, host_exits(played, 6).await)
+            });
+        assert_eq!(sent.state, MailState::Waiting);
+        assert_eq!(
+            mails(&rig, &other, &uid, "too late", None).await.state,
+            MailState::Refused
+        );
+        rig.daemon.sweep_mail_on(None).await;
+        let (said, (_, mut again)) = tokio::join!(
+            send_as_app(&rig.daemon, &uid, "r-again", "carry on"),
+            relaunched_host(&dir, old)
+        );
+        assert!(matches!(said, SendTextResult::Sent { .. }), "{said:?}");
+        sdk(&mut again.write, 3, init_in(&rig.root)).await;
+        assert_eq!(next(&mut again.lines).await, Some(ToHost::Ack { seq: 3 }));
+        assert_eq!(host_hears(&mut again).await, None, "not in its turn");
+        turn_ends(&mut again, 4).await;
+        let woken = next(&mut again.lines).await;
+        assert!(matches!(woken, Some(ToHost::Wake { .. })), "{woken:?}");
+        let (offer, mail) = rig.daemon.offer_agent_messages(&uid).await.unwrap();
+        let texts: Vec<_> = mail
+            .messages
+            .iter()
+            .map(|mail| mail.text.as_str())
+            .collect();
+        assert_eq!(texts, ["hello"]);
+        rig.daemon.store.read_mail(&offer).unwrap();
+        let (_, mail) = rig.daemon.offer_agent_messages(&uid).await.unwrap();
+        assert_eq!(mail.messages.len(), 0, "once");
+        stop(&again.dir);
+    }
+
+    /// **A run waiting for an answer to mail it sent is not idle**, until the answer comes and is read, no answer can come,
+    /// or a day has passed, as long as mail is kept.
+    #[tokio::test]
+    async fn a_run_whose_mail_is_unanswered_is_not_idle() {
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, mut played) = idle_run().await;
+        let uid = played.uid.clone();
+        let other = with_mail_to(&rig, &uid);
+        let idle = || rig.daemon.store.idle_stoppable(&uid).unwrap();
+        let read = |run: String| {
+            let daemon = Arc::clone(&rig.daemon);
+            async move {
+                let (offer, _) = daemon.offer_agent_messages(&run).await.unwrap();
+                daemon.store.read_mail(&offer).unwrap();
+            }
+        };
+        assert!(idle());
+        let asked = mails(&rig, &uid, &other, "please review", None).await;
+        assert!(!idle(), "waiting to be read");
+        read(other.clone()).await;
+        assert!(!idle(), "read, not answered");
+        let t = std::time::Instant::now();
+        rig.daemon.stop_idle_runs(t).await;
+        rig.daemon.stop_idle_runs(minutes_after(t, 30)).await;
+        assert_eq!(host_hears(&mut played).await, None, "it was stopped");
+        let answer = mails(&rig, &other, &uid, "2 bugs", Some(&asked.message_id)).await;
+        assert_eq!(answer.state, protocol::ipc::MailState::Waiting);
+        let woken = next(&mut played.lines).await;
+        assert!(matches!(woken, Some(ToHost::Wake { .. })), "{woken:?}");
+        read(uid.clone()).await;
+        turn_begins(&mut played, 6, "9d1f0000-0000-4000-8000-000000000341").await;
+        turn_ends(&mut played, 7).await;
+        assert!(idle(), "answered, and the answer read");
+        for settled in ["refused", "expired", "ended"] {
+            let more = mails(&rig, &uid, &other, "and this?", None).await;
+            assert!(!idle());
+            let events = rusqlite::Connection::open(rig.root.join("events.db")).unwrap();
+            let set = "UPDATE mail_sent SET state = ?2 WHERE message_id = ?1";
+            events
+                .execute(set, rusqlite::params![more.message_id, settled])
+                .unwrap();
+            assert!(idle(), "{settled}: no answer comes");
+        }
+        mails(&rig, &uid, &other, "whenever", None).await;
+        assert!(!idle());
+        let day = crate::mail::LIMITS.unread_ms;
+        rusqlite::Connection::open(rig.root.join("events.db"))
+            .unwrap()
+            .execute("UPDATE mail_sent SET created_ms = created_ms - ?1", [day])
+            .unwrap();
+        assert!(idle(), "a day later");
+        stop(&played.dir);
+    }
+
     /// **Activity begins a run's 30 minutes again**: a turn 29 minutes in keeps its process until 30 minutes after the
     /// first pass that finds it idle again.
     #[tokio::test]

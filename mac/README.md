@@ -917,8 +917,10 @@ anything its shell prints, and a ccd restart. A run is idle while it is `live` w
 conversation to resume, and nothing holds it: a turn, an open card, a message, mail, setting, move, rewind, handoff or
 switch of account under way, a background task or a prompt claude scheduled, a server or anything else a Codex command
 left running after its own shell ended (stopping the app-server would end it, below), a viewer or a program in its shell, a
-session it started that has not ended, is in a sandbox or owes it a report, and, when another session started it, its
-own report. A message that comes while its process is being stopped waits for that end and relaunches it. A session in
+session it started that has not ended, is in a sandbox or owes it a report, mail it sent in the last day that has no
+answer yet (an answer names the message it answers, `reply_to`), and, when another session started it, its
+own report. A message that comes while its process is being stopped waits for that end and relaunches it. Mail from
+another session that comes then waits for the next message too; mail that comes once the run has ended is refused. A session in
 a sandbox is not stopped: its sandbox pauses. Some runs keep their process though they may be idle, because nothing
 says that what they began is over: an Antigravity run whose last turn ran a command (agy names no end of one it left
 in the background), a Codex run that has spawned a subagent, and a Claude run that has scheduled a prompt, each until

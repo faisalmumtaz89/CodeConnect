@@ -11,7 +11,7 @@
 //! it goes live ([`Daemon::mail_run_live`]); any other is neither listed nor sent to.
 //! The receiving computer's daemon keeps each
 //! message (`mail` in [`crate::store`]) until that session reads it, the session
-//! ends, or a day passes; the sending computer's daemon keeps what its agent sent
+//! ends (one stopped for being idle, [`crate::idle`], keeps what came during the stop), or a day passes; the sending computer's daemon keeps what its agent sent
 //! (`mail_sent`), written before the message goes anywhere, and what that agent has
 //! been told of it.
 //!
