@@ -122,8 +122,9 @@ pub const PROTOCOL_MISMATCH: &str =
 ///       - it names the run by `session_uid` and never by `session_id`. A tmux
 ///         name is handed to the next run, so a name is not an identity a
 ///         destructive verb may be pointed at.
-///       - for a run the daemon hosts, it refuses anything not `Exited`, and
-///         anything it still holds live state for. `still_running` and
+///       - a run the daemon hosts that still runs is stopped, then removed (a
+///         daemon of 0.19.77 or older refuses it); one that does not end is
+///         refused, and so is anything it still holds live state for. `still_running` and
 ///         `not_exited` are complete answers, not errors. A run it never hosted
 ///         — an adopted session, recognisable by its empty `tmux_session` in
 ///         the summary — is deletable at any lifecycle: no probe can ever prove

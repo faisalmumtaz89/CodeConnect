@@ -7403,6 +7403,42 @@ mod tests {
         ));
     }
 
+    /// **Removing a Codex session mid-turn, its card open, stops its app-server first**: the card closes with the run,
+    /// and nothing of the run is left or filed afterwards.
+    #[tokio::test]
+    async fn removing_a_running_codex_session_stops_its_app_server_first() {
+        let rig = rig();
+        let frames = frames_of(LIVE_FRAMES);
+        let thread = frames[2]["params"]["threadId"].as_str().unwrap();
+        let turn = frames[29]["params"]["turn"]["id"].as_str().unwrap();
+        let (uid, mut ws) = engine_run(&rig, "req-remove", thread, turn).await;
+        for frame in &frames[1..=17] {
+            tell(&mut ws, frame).await;
+        }
+        assert_eq!(cards_of(&rig.daemon, &uid, 1).await.len(), 1);
+        let leader = leader_of(&rig.daemon, &uid).await;
+        let (removed, _) = tokio::join!(rig.daemon.remove_session(&uid), async {
+            assert!(group_ends(leader).await, "its app-server was not stopped");
+            drop(ws);
+        });
+        assert!(
+            matches!(
+                removed.as_ref().unwrap(),
+                protocol::ws::DeleteSessionResult::Deleted { .. }
+            ),
+            "{removed:?}"
+        );
+        assert!(cards_of(&rig.daemon, &uid, 0).await.is_empty());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(rig.daemon.store.get_session(&uid).unwrap().is_none());
+        assert!(rig
+            .daemon
+            .store
+            .events_after(&uid, 0, 100)
+            .unwrap()
+            .is_empty());
+    }
+
     /// **X8-1 G5: a phone's Stop interrupts the turn waiting on a card.** The run's link
     /// claims the ask and sends `turn/interrupt` for that turn on its thread. Codex answers,
     /// then ends the turn `interrupted`, resolving the card's request; the phone is told

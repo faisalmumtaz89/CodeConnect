@@ -206,6 +206,9 @@ pub struct Daemon {
     pub(crate) start_devices: crate::starts::Devices,
     /// One report at a time per started run, and a read that owes one after it ([`crate::starts::report`]).
     pub(crate) report_gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Held shared while a run's recorded end still files what follows it ([`Self::after_the_end`]): its cards' ends and
+    /// its report. A removal waits for it whole ([`Self::stop_to_remove`]).
+    end_gates: Mutex<HashMap<String, Arc<tokio::sync::RwLock<()>>>>,
     /// Held by a start under way until it has kept its sessions and told its session they started, which every
     /// report waits for ([`crate::starts::report`]).
     pub(crate) start_gate: Mutex<()>,
@@ -703,6 +706,7 @@ impl Daemon {
             start_asks: Mutex::new(HashMap::new()),
             start_devices: crate::starts::Devices::default(),
             report_gates: Mutex::new(HashMap::new()),
+            end_gates: Mutex::new(HashMap::new()),
             start_gate: Mutex::new(()),
             github: crate::github::Reads::default(),
             move_gates: Mutex::new(HashMap::new()),
@@ -1267,6 +1271,13 @@ impl Daemon {
         let mut gates = self.registration_gates.lock().await;
         gates.retain(|_, gate| Arc::strong_count(gate) > 1);
         Arc::clone(gates.entry(session_uid.to_string()).or_default())
+    }
+
+    /// The run `uid`'s [`Self::end_gates`] entry.
+    async fn end_gate(&self, uid: &str) -> Arc<tokio::sync::RwLock<()>> {
+        let mut gates = self.end_gates.lock().await;
+        gates.retain(|_, gate| Arc::strong_count(gate) > 1);
+        Arc::clone(gates.entry(uid.to_string()).or_default())
     }
 
     /// The gate serializing everything that answers one approval. Bounded:
@@ -3998,8 +4009,11 @@ impl Daemon {
         session: &SessionKey,
         commit: tokio::sync::OwnedMutexGuard<()>,
     ) {
+        let gate = self.end_gate(&session.uid).await;
+        let _filing = gate.read().await;
         crate::starts::close(self, &session.uid, crate::starts::TURN_ENDED).await;
-        crate::starts::report_end_later(self, &session.uid);
+        let reporting = Arc::clone(&gate).read_owned().await;
+        crate::starts::report_end_later(self, &session.uid, reporting);
         // Nobody is left to answer this run's cards, whichever agent asked them.
         // They are read under the gate the end was recorded under, and closed
         // after it is released, so an answer in flight on one finishes first.
@@ -6190,6 +6204,62 @@ impl Daemon {
         }
         inner.test_pushes.insert(device_id.to_string(), now);
         None
+    }
+
+    /// [`ClientMessage::DeleteSession`](protocol::ws::ClientMessage::DeleteSession): remove the run `session_uid`. One
+    /// that runs on this computer has its agent stopped first, however far its start got, under its control gate, held
+    /// until the run is gone, so no message starts it again meanwhile. One in a rewind, moving or in another place is
+    /// refused with nothing stopped, and one whose agent does not end is refused too ([`Self::delete_exited_session`]).
+    pub async fn remove_session(
+        self: &Arc<Self>,
+        session_uid: &str,
+    ) -> Result<protocol::ws::DeleteSessionResult> {
+        let _control = self
+            .session_control_gate(session_uid)
+            .await
+            .write_owned()
+            .await;
+        let rewinding = self
+            .db
+            .list_inflight_rewind_ops()
+            .await?
+            .iter()
+            .any(|op| op.session_uid == session_uid);
+        if !rewinding && crate::moves::refusal(self, session_uid).is_none() {
+            self.stop_to_remove(session_uid).await;
+        }
+        self.delete_exited_session(session_uid).await
+    }
+
+    /// Stop the run `uid` for [`Self::remove_session`], and wait until nothing is left that files anything for it: its
+    /// process and its link gone, its cards closed, and the session that started it told that it is over.
+    async fn stop_to_remove(self: &Arc<Self>, uid: &str) {
+        const POLL: Duration = Duration::from_millis(50);
+        let deadline = tokio::time::Instant::now() + RUN_END_WAIT;
+        // A start is stopped through its process, which is recorded a moment after the run is.
+        while matches!(
+            self.db.get_session(uid.to_string()).await,
+            Ok(Some(row)) if row.lifecycle == Lifecycle::Starting
+        ) && matches!(self.db.watched_host(uid.to_string()).await, Ok(None))
+        {
+            if tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        if self.stop_run_for_rewind_under_control(uid, true).await
+            != protocol::ws::StopRunResult::Stopping
+            || !crate::switch::ended_for_move(self, uid, deadline).await
+        {
+            return;
+        }
+        while tokio::time::Instant::now() < deadline && self.has_host_link(uid).await {
+            tokio::time::sleep(POLL).await;
+        }
+        // Its end is recorded under its registration gate, and holds its end gate by the time it lets that one go.
+        drop(self.registration_gate(uid).await.lock().await);
+        let gate = self.end_gate(uid).await;
+        let _ = tokio::time::timeout_at(deadline, gate.write()).await;
     }
 
     /// Remove one ended run, for the phone's swipe.

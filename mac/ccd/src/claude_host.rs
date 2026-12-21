@@ -2036,8 +2036,8 @@ pub(crate) async fn stop_run(daemon: &Arc<Daemon>, uid: &str) -> StopRunResult {
     StopRunResult::Stopping
 }
 
-/// Rewind-internal stop helper: unlike public [`stop_run`], when `allow_starting` is `true` this
-/// also aborts a hung `Lifecycle::Starting` rewind host (advancing `Starting -> Stopping`, sending
+/// The stop of a rewind and of a removal: unlike public [`stop_run`], when `allow_starting` is `true` this
+/// also aborts a `Lifecycle::Starting` host (advancing `Starting -> Stopping`, sending
 /// `ToHost::Stop` if linked, and escalating `stop_group` after a short grace so SIGTERM/SIGKILL
 /// completes inside `REWIND_STOP_WAIT`). Also re-spawns escalation when already `Stopping`.
 pub(crate) async fn stop_run_for_rewind(
@@ -18337,6 +18337,139 @@ mod tests {
         while !daemon.idle.stops(uid) {
             assert!(Instant::now() < waited, "the idle stop never began");
             tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// **Removing a session stops its agent first, then removes it**, whether the run is live, due to move to another
+    /// account, still starting, or already stopping: its host is told to stop and is gone, nothing of the run is left,
+    /// and nothing is filed for it afterwards. A session that started it hears that it is over.
+    #[tokio::test]
+    async fn removing_a_running_session_stops_its_agent_first() {
+        let _env = crate::ProcessEnvRead::take();
+        for case in ["live", "due to move", "stopping", "starting"] {
+            let rig = rig();
+            let remove = |uid: String| {
+                let daemon = Arc::clone(&rig.daemon);
+                async move { daemon.remove_session(&uid).await.unwrap() }
+            };
+            let (uid, dir, removed) = if case == "starting" {
+                let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
+                let cwd = rig.root.to_str().unwrap().to_string();
+                let (_, starting) = tokio::join!(
+                    start(&rig.daemon, run(&rig, "req-live", &cwd, &host)),
+                    async {
+                        let played = play_to_start(&rig).await;
+                        let (uid, dir) = (played.uid.clone(), played.dir.clone());
+                        (uid.clone(), dir, remove(uid).await)
+                    }
+                );
+                starting
+            } else {
+                let mut played = live_run(&rig).await;
+                let (uid, dir) = (played.uid.clone(), played.dir.clone());
+                let events = rig.root.join("events.db");
+                rusqlite::Connection::open(events)
+                    .unwrap()
+                    .execute_batch(&format!(
+                        "INSERT INTO sessions(session_uid, session_id, cwd, lifecycle, created_at, updated_at, agent)
+                           SELECT '01MAIN', '01MAIN', cwd, 'exited', created_at, updated_at, agent
+                             FROM sessions WHERE session_uid = '{uid}';
+                         INSERT INTO started_sessions(session_uid, main_uid, branch, finished, owed)
+                           VALUES('{uid}', '01MAIN', 'b', 0, 0);"
+                    ))
+                    .unwrap();
+                if case == "due to move" {
+                    let due = Some(Store::SWITCH_WAITING);
+                    rig.daemon.store.set_switch_state(&uid, due).unwrap();
+                }
+                if case == "stopping" {
+                    assert_eq!(rig.daemon.stop_run(&uid).await, StopRunResult::Stopping);
+                    assert!(matches!(
+                        next(&mut played.lines).await,
+                        Some(ToHost::Stop { .. })
+                    ));
+                }
+                let (removed, _) = tokio::join!(remove(uid.clone()), async {
+                    // A start under way, which its report waits for.
+                    let _start = rig.daemon.start_gate.lock().await;
+                    host_stops(played, 3).await;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                });
+                let reports: Vec<_> = rig
+                    .daemon
+                    .store
+                    .events_after("01MAIN", 0, 100)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|event| {
+                        event.payload["notification_type"] == protocol::event::notice::REPORT
+                    })
+                    .map(|event| event.payload["outcome"].clone())
+                    .collect();
+                assert_eq!(reports, ["you ended it"], "{case}");
+                (uid, dir, removed)
+            };
+            assert!(
+                matches!(removed, protocol::ws::DeleteSessionResult::Deleted { .. }),
+                "{case}: {removed:?}"
+            );
+            assert_eq!(
+                liveness_of(pid_in(&dir, "stub.pid")),
+                None,
+                "{case}: its host is gone"
+            );
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(rig.daemon.store.get_session(&uid).unwrap().is_none());
+            let after = rig.daemon.store.events_after(&uid, 0, 100).unwrap();
+            assert!(after.is_empty(), "{case}: {after:?}");
+        }
+    }
+
+    /// The process `pid`, if one runs.
+    fn liveness_of(pid: i32) -> Option<i32> {
+        // SAFETY: kill(2) with signal 0 sends nothing.
+        (unsafe { libc::kill(pid, 0) } == 0).then_some(pid)
+    }
+
+    /// **A run in a rewind, moving, or in another place is refused as before, and its agent goes on**: it is never
+    /// stopped by a removal that is then refused.
+    #[tokio::test]
+    async fn a_removal_that_is_refused_stops_nothing() {
+        for (case, sql, refusal) in [
+            (
+                "rewind",
+                "INSERT INTO rewind_ops(op_id, session_uid, request_id, target_prompt_seq, state, rewind_epoch,
+                     cut_from_seq, cut_through_seq, created_at, updated_at)
+                   VALUES('o', '$uid', 'r', 1, 'prepared', 1, 1, 1, 't', 't')",
+                protocol::ws::DeleteSessionResult::StillRunning,
+            ),
+            (
+                "moving",
+                "INSERT INTO session_place(session_uid, here, at, epoch, arrived_seq, frozen_seq, move_id)
+                   VALUES('$uid', 1, 'home', 0, 0, 0, 'mv')",
+                protocol::ws::DeleteSessionResult::StillRunning,
+            ),
+            (
+                "elsewhere",
+                "INSERT INTO session_place(session_uid, here, at, epoch, arrived_seq, frozen_seq)
+                   VALUES('$uid', 0, 'vercel', 1, 0, 0)",
+                protocol::ws::DeleteSessionResult::StillRunning,
+            ),
+        ] {
+            let rig = rig();
+            let mut played = live_run(&rig).await;
+            rusqlite::Connection::open(rig.root.join("events.db"))
+                .unwrap()
+                .execute_batch(&sql.replace("$uid", &played.uid))
+                .unwrap();
+            assert_eq!(
+                rig.daemon.remove_session(&played.uid).await.unwrap(),
+                refusal,
+                "{case}"
+            );
+            assert_eq!(host_hears(&mut played).await, None, "{case}");
+            assert_eq!(kept(&rig, &played.uid).0, "live", "{case}");
+            stop(&played.dir);
         }
     }
 

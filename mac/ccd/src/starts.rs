@@ -935,10 +935,17 @@ pub(crate) fn report_later(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
     tokio::spawn(async move { report(&daemon, &uid, ending, Some(end)).await });
 }
 
-/// [`report_end`], off the path that filed the run's end.
-pub(crate) fn report_end_later(daemon: &Arc<Daemon>, uid: &str) {
+/// [`report_end`], off the path that filed the run's end. `filing` is held until it is made: a removal waits for it.
+pub(crate) fn report_end_later(
+    daemon: &Arc<Daemon>,
+    uid: &str,
+    filing: tokio::sync::OwnedRwLockReadGuard<()>,
+) {
     let (daemon, uid) = (Arc::clone(daemon), uid.to_string());
-    tokio::spawn(async move { report_end(&daemon, &uid).await });
+    tokio::spawn(async move {
+        report_end(&daemon, &uid).await;
+        drop(filing);
+    });
 }
 
 /// A report's text, whole, is at most this: the mail a session reads.

@@ -946,6 +946,15 @@ where
                     continue;
                 }
 
+                // A removal: off the loop, since a run that is running is stopped first, which takes seconds.
+                if let ClientMessage::DeleteSession { session_uid } = parsed {
+                    let (daemon, replies) = (Arc::clone(&daemon), replies_tx.clone());
+                    tokio::spawn(async move {
+                        let _ = replies.send(remove(&daemon, session_uid).await);
+                    });
+                    continue;
+                }
+
                 // Rewind: off the loop (it runs provider RPCs and holds session_control_gate)
                 // and restricted to paired devices, matching `git_action` and `start_session`.
                 if matches!(&parsed, ClientMessage::Rewind { .. } | ClientMessage::PreviewRewind { .. }) {
@@ -1365,7 +1374,10 @@ where
                 }
             }
 
-            Some(reply) = replies.recv() => send(&mut sink, &reply).await?,
+            Some(reply) = replies.recv() => {
+                forget_removed(&reply, &mut watermarks, &mut backlog, &mut history);
+                send(&mut sink, &reply).await?;
+            }
 
             Some((attachment_id, opened)) = terminal_opened.recv() => {
                 if terminal_opening.as_deref() != Some(attachment_id.as_str()) {
@@ -1586,6 +1598,7 @@ where
         | ClientMessage::GetConflicts { .. }
         | ClientMessage::GetConflict { .. }
         | ClientMessage::GitAction { .. }
+        | ClientMessage::DeleteSession { .. }
         | ClientMessage::SettleNotSent { .. }
         | ClientMessage::ListProjects
         | ClientMessage::GetProjectGit { .. }
@@ -1820,52 +1833,6 @@ where
                 &ServerMessage::SettingResult {
                     session_id,
                     request_id,
-                    result,
-                },
-            )
-            .await?;
-        }
-        ClientMessage::DeleteSession { session_uid } => {
-            // **By uid, never by name.** `resolve` accepts a name and maps it to the
-            // newest run under it, which is right for subscribing and wrong for
-            // deleting.
-            let result = match daemon.delete_exited_session(&session_uid).await {
-                Ok(outcome) => outcome,
-                // Answered as a delete result, not as a bare `error` frame. An
-                // `error` names no session, so a phone waiting on this one cannot
-                // tell the failure is its own and sits on a spinner until its
-                // timeout.
-                Err(err) => {
-                    crate::log_error!("delete_session {session_uid}: {err:#}");
-                    protocol::ws::DeleteSessionResult::Failed {
-                        message: "the daemon could not remove that session".into(),
-                    }
-                }
-            };
-            // Only when the row is really gone. The watermark is what feeds this
-            // socket's replay, and dropping it for a session the daemon just
-            // refused to delete stops that session's events reaching a phone that
-            // still believes it is subscribed — silent until the next reconnect.
-            // Matched positively so a later outcome has to opt in to this.
-            if matches!(
-                result,
-                protocol::ws::DeleteSessionResult::Deleted { .. }
-                    | protocol::ws::DeleteSessionResult::NotFound
-            ) {
-                watermarks.remove(&session_uid);
-                // And any replay still queued for it. `Backlog::step` refuses to
-                // page to a missing watermark anyway, so this is the eager half:
-                // without it a delete followed by a fresh subscribe before the
-                // next step would hand the new subscription a page read against
-                // the old one.
-                backlog.drop_session(&session_uid);
-                // And any page of it still being sent, which ends with the reason.
-                history.drop_session(&session_uid);
-            }
-            send(
-                sink,
-                &ServerMessage::DeleteSessionResult {
-                    session_uid,
                     result,
                 },
             )
@@ -2397,6 +2364,53 @@ async fn revoked(daemon: &Arc<Daemon>, device_id: Option<&str>) -> bool {
             true
         }
     }
+}
+
+/// The run `session_uid` removed, and the answer. **By uid, never by name**: `resolve` accepts a name and maps it to
+/// the newest run under it, which is right for subscribing and wrong for deleting.
+async fn remove(daemon: &Arc<Daemon>, session_uid: String) -> ServerMessage {
+    let result = match daemon.remove_session(&session_uid).await {
+        Ok(outcome) => outcome,
+        // Answered as a delete result, not as a bare `error` frame. An `error` names no session, so a phone waiting on
+        // this one cannot tell the failure is its own and sits on a spinner until its timeout.
+        Err(err) => {
+            crate::log_error!("delete_session {session_uid}: {err:#}");
+            protocol::ws::DeleteSessionResult::Failed {
+                message: "the daemon could not remove that session".into(),
+            }
+        }
+    };
+    ServerMessage::DeleteSessionResult {
+        session_uid,
+        result,
+    }
+}
+
+/// What this connection keeps of a run, dropped when `reply` says it is gone. **Only then**: the watermark feeds this
+/// socket's replay, and dropping it for a session the daemon refused to delete stops that session's events reaching a
+/// phone that still believes it is subscribed, silent until the next reconnect.
+fn forget_removed(
+    reply: &ServerMessage,
+    watermarks: &mut HashMap<String, u64>,
+    backlog: &mut Backlog,
+    history: &mut History,
+) {
+    let ServerMessage::DeleteSessionResult {
+        session_uid,
+        result:
+            protocol::ws::DeleteSessionResult::Deleted { .. }
+            | protocol::ws::DeleteSessionResult::NotFound,
+    } = reply
+    else {
+        return;
+    };
+    watermarks.remove(session_uid);
+    // And any replay still queued for it. `Backlog::step` refuses to page to a missing watermark anyway, so this is the
+    // eager half: without it a delete followed by a fresh subscribe before the next step would hand the new
+    // subscription a page read against the old one.
+    backlog.drop_session(session_uid);
+    // And any page of it still being sent, which ends with the reason.
+    history.drop_session(session_uid);
 }
 
 /// The session a message is for, when it names one.
@@ -5008,6 +5022,41 @@ mod tests {
         );
     }
 
+    /// **A removal that waits holds up nothing else on its connection**: with the run's control gate held, as while its
+    /// agent is being stopped, a ping sent after it is answered at once, and the removal's answer comes when it is done.
+    #[tokio::test]
+    async fn a_ping_is_answered_while_a_removal_waits() {
+        let (server, _device) = live_server(protocol::config::Config::default()).await;
+        let uid = seed_backlog(&server.daemon, 1);
+        server
+            .store
+            .set_lifecycle(&uid, protocol::event::Lifecycle::Exited)
+            .unwrap();
+        let (mut socket, ack) = server
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        assert_eq!(ack["type"], "hello_ack", "{ack}");
+        let held = server
+            .daemon
+            .session_control_gate(&uid)
+            .await
+            .read_owned()
+            .await;
+        for frame in [
+            serde_json::json!({"type": "delete_session", "session_uid": uid}),
+            serde_json::json!({"type": "ping"}),
+        ] {
+            socket.send(Message::Text(frame.to_string())).await.unwrap();
+        }
+        let first = next_json_within(&mut socket, Duration::from_secs(2)).await;
+        drop(held);
+        let second = next_json_within(&mut socket, Duration::from_secs(5)).await;
+        assert_eq!(first.unwrap()["type"], "pong");
+        let second = second.unwrap();
+        assert_eq!(second["type"], "delete_session_result", "{second}");
+        assert_eq!(second["result"]["status"], "deleted", "{second}");
+    }
+
     /// **A ping is answered while the store's writer is held.** The ping's touch waits
     /// for the writer; its answer does not, because the Kit judges a link by its
     /// answers and drops one silent for thirty seconds. Held here from a plain thread,
@@ -6448,21 +6497,9 @@ mod tests {
         for _ in 0..3 {
             history.step(&daemon, &mut sink).await.unwrap();
         }
-        handle_message(
-            &daemon,
-            &mut sink,
-            &mut watermarks,
-            &mut backlog,
-            &mut history,
-            None,
-            AnsweredOn::Iphone,
-            1,
-            ClientMessage::DeleteSession {
-                session_uid: uid.clone(),
-            },
-        )
-        .await
-        .unwrap();
+        let removed = remove(&daemon, uid.clone()).await;
+        forget_removed(&removed, &mut watermarks, &mut backlog, &mut history);
+        send(&mut sink, &removed).await.unwrap();
         for _ in 0..8 {
             if !history.in_progress() {
                 break;
@@ -6503,11 +6540,6 @@ mod tests {
         let mut watermarks: HashMap<String, u64> = HashMap::new();
         let mut backlog = Backlog::default();
         let mut history = History::default();
-        // The connection that removes it.
-        let mut other_sink = CollectSink::default();
-        let mut other_watermarks: HashMap<String, u64> = HashMap::new();
-        let mut other_backlog = Backlog::default();
-        let mut other_history = History::default();
 
         for (removed_after_steps, request_id) in [(0usize, "before-read"), (2, "mid-page")] {
             let uid = seed_backlog(&daemon, 10);
@@ -6537,22 +6569,7 @@ mod tests {
             for _ in 0..removed_after_steps {
                 history.step(&daemon, &mut sink).await.unwrap();
             }
-            handle_message(
-                &daemon,
-                &mut other_sink,
-                &mut other_watermarks,
-                &mut other_backlog,
-                &mut other_history,
-                None,
-                AnsweredOn::Iphone,
-                1,
-                ClientMessage::DeleteSession {
-                    session_uid: uid.clone(),
-                },
-            )
-            .await
-            .unwrap();
-            let deleted = serde_json::to_value(other_sink.last()).unwrap();
+            let deleted = serde_json::to_value(remove(&daemon, uid.clone()).await).unwrap();
             assert_eq!(
                 deleted["result"]["status"], "deleted",
                 "the premise: {deleted}"

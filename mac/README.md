@@ -1396,10 +1396,11 @@ and Codex's own `default` as none, the same way.
 See `protocol/src/lib.rs` for the authoritative ledger.
 
 **`delete_session` is the only verb that removes a run's record.** It names the run
-by `session_uid` and never by `session_id`. The
-daemon refuses anything whose lifecycle has
-not ended (`exited`, or `failed` for an app start that never started), and
-anything it still holds an open approval for.
+by `session_uid` and never by `session_id`. A run CodeConnect started that still runs on
+this computer has its agent stopped first, as `stop_run` stops it, even one still
+starting; the answer comes when it is gone, and the connection answers everything else
+meanwhile. A run whose agent does not end within 30 seconds is refused (`still_running`),
+and one in a rewind, moving, or in another place is refused with nothing stopped.
 A refusal is a `delete_session_result`, not an error. It deletes the daemon's own record only:
 Claude Code's transcripts live under `~/.claude/projects` and are untouched, so
 `claude --resume <id>` still works afterwards.

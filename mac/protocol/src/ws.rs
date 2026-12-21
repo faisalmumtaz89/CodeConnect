@@ -165,9 +165,10 @@ pub enum ClientMessage {
     /// Deliberately the only verb that removes a run's record, and deliberately
     /// narrow: `session_uid`, never a name, because a later run can carry the
     /// same name and a phone that deleted "cc-1" could destroy a session it never
-    /// saw. A run is refused until it has ended: `exited`, or `failed` for a
-    /// start that never began (its host did not come up, or its start was
-    /// refused).
+    /// saw. A run CodeConnect started that still runs on this computer has its
+    /// agent stopped first, which may take some seconds; the answer comes when it
+    /// is gone. One that does not end, or is in a rewind, is refused
+    /// (`still_running`).
     ///
     /// It removes CodeConnect's own record, not the conversation: Claude Code
     /// keeps its transcript under `~/.claude/projects`, so `claude --resume` still
@@ -3230,7 +3231,8 @@ pub enum DeleteSessionResult {
     /// Gone, with what went. Reported so the phone can say what it removed rather
     /// than assume.
     Deleted { events: u64 },
-    /// The run is not exited. Refusing is the store's own rule, enforced again
+    /// The run is not exited: its agent did not end when stopped for the removal, or it is in a rewind.
+    /// Refusing is the store's own rule, enforced again
     /// here so the answer is a sentence rather than a silent no-op.
     StillRunning,
     /// Refused, but the daemon cannot say the run is alive either.
