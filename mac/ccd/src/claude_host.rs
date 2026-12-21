@@ -3218,6 +3218,18 @@ async fn relaunch(
             return refuse_relaunch(daemon, uid, request_id, reason).await;
         }
     };
+    // An ACP agent refuses a start on an effort its model lacks, as one chosen since the run was last on that effort may.
+    let effort = match (&kept.agent, &model) {
+        (AgentKind::Acp(_), Some(model)) => {
+            let models = daemon.db.hosted_models(uid.to_string()).await;
+            let menu = menus(&models.ok().flatten().unwrap_or_default()).models;
+            match menu.iter().find(|offered| &offered.value == model) {
+                Some(offered) => effort.filter(|effort| offered.efforts.contains(effort)),
+                None => effort,
+            }
+        }
+        _ => effort,
+    };
     // A run started by another session starts none, relaunched too, and neither does one in a sandbox.
     let starts = match daemon.db.started_sessions().await {
         Ok(started) => !started.contains_key(uid) && daemon.sandbox.get().is_none(),
@@ -18794,6 +18806,68 @@ mod tests {
                 ),
                 (Some("gemini-3.8-flash"), Some("low"), Some("plan")),
                 "it starts with the settings chosen while it was stopped"
+            );
+            stop(&relaunched.dir);
+        }
+    }
+
+    /// **An Antigravity relaunch names the effort the run was on only when the model it starts on has it**: agy refuses a
+    /// level its model lacks, and the start with it. A model chosen while the run was stopped may have none, or others.
+    #[tokio::test]
+    async fn an_antigravity_relaunch_names_an_effort_only_when_its_model_has_it() {
+        let _env = crate::ProcessEnvRead::take();
+        for (ended_on, chosen, named) in [
+            ("xhigh", "gpt-oss-120b-medium", None),
+            ("xhigh", "gemini-3.8-flash", None),
+            ("medium", "gemini-3.8-flash", Some("medium")),
+        ] {
+            let mut rig = rig();
+            let (claude, _) = crate::start_session::test_claude(&rig.root);
+            let agy = rig.root.join("bin/agy");
+            std::fs::write(&agy, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
+            rig.daemon = daemon_with(
+                &rig.root,
+                Config {
+                    claude_bin: Some(claude.display().to_string()),
+                    agy_bin: Some(agy.display().to_string()),
+                    agent_host_bin: Some(host.display().to_string()),
+                    ..Default::default()
+                },
+            );
+            rig.daemon
+                .relaunch_from
+                .set((rig.root.clone(), Ok(rig.root.join("codeconnect"))))
+                .unwrap();
+            let mut menus = agy_menus();
+            menus["models"].as_array_mut().unwrap().push(
+                serde_json::json!({"value": "gpt-oss-120b-medium", "displayName": "GPT-OSS 120B (Medium)",
+                                   "supportedEffortLevels": []}),
+            );
+            let (uid, mut played) = acp_run_with_menus(&rig, AgentKind::ANTIGRAVITY, menus).await;
+            say(
+                &mut played.write,
+                agy_settings(3, "gemini-4-neon", ended_on, "default"),
+            )
+            .await;
+            assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+            assert_eq!(rig.daemon.stop_run(&uid).await, StopRunResult::Stopping);
+            let (dir, old) = host_stops(played, 4).await;
+            assert!(matches!(
+                rig.daemon
+                    .set_setting(&uid, set_model(Some(chosen), None))
+                    .await,
+                SettingResult::Applied { .. }
+            ));
+            let (_, (options, relaunched)) = tokio::join!(
+                send_as_app(&rig.daemon, &uid, "r-again", "carry on"),
+                relaunched_host(&dir, old)
+            );
+            assert_eq!(
+                (options.model.as_deref(), options.effort.as_deref()),
+                (Some(chosen), named),
+                "it ended on {ended_on}"
             );
             stop(&relaunched.dir);
         }

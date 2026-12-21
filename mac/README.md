@@ -905,7 +905,8 @@ seconds of a relaunch files the resumed start with no `source`.
 Until then such a run, of any agent, is as a quiet live one: its summary carries its `menus`, `set_model` and `set_mode`
 are checked against them and answered `applied` `now`, and its shell opens. The change is filed as the run's settings
 (`acp_settings` for a Claude or an ACP run, `codex_settings` for a Codex one), so the run reads it at once, and the
-relaunch starts with it: in the new host's `start`, or, for a Codex run, the approval and sandbox in `thread/resume` and
+relaunch starts with it: in the new host's `start` (an ACP agent's names the run's effort only when the model it starts
+on has it), or, for a Codex run, the approval and sandbox in `thread/resume` and
 the model and effort in one `thread/settings/update` after it, before the message, only when they were changed. When Codex
 refuses that update nothing is sent, and the choice stays. A run that nothing relaunches is refused both ("This session
 isn’t running, so nothing was changed.", `not_live`).
