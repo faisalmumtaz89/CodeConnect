@@ -2389,6 +2389,44 @@ impl Store {
         Ok(runs)
     }
 
+    /// Record the run `session_uid` archived while Archive removes its worktree and branch, only while it has ended, so
+    /// no message relaunches it from here on. `false`, with nothing written, when it is not ended: a message relaunched
+    /// it first. Either way the writer's one transaction decides, as it does for [`Self::begin_relaunch`] and
+    /// [`Self::begin_claude_relaunch`].
+    pub fn begin_archive(&self, session_uid: &str) -> Result<bool> {
+        let recorded = self.write().execute(
+            "INSERT INTO archived_runs(session_uid)
+             SELECT session_uid FROM all_sessions WHERE session_uid = ?1 AND lifecycle IN (?2, ?3)",
+            params![
+                session_uid,
+                lifecycle_str(Lifecycle::Exited),
+                lifecycle_str(Lifecycle::Failed)
+            ],
+        )?;
+        Ok(recorded == 1)
+    }
+
+    /// Take back [`Self::begin_archive`]'s record: the worktree or its branch could not be removed.
+    pub fn undo_archive(&self, session_uid: &str) -> Result<()> {
+        self.write().execute(
+            "DELETE FROM archived_runs WHERE session_uid = ?1",
+            params![session_uid],
+        )?;
+        Ok(())
+    }
+
+    /// Take back the record of every Archive that a ccd before this one began and did not finish: it filed no notice
+    /// (`git_archive:<request>`). Only before this ccd serves anything.
+    pub fn undo_unfinished_archives(&self) -> Result<usize> {
+        Ok(self.write().execute(
+            "DELETE FROM archived_runs WHERE NOT EXISTS
+                 (SELECT 1 FROM events
+                   WHERE session_uid = archived_runs.session_uid AND source = ?1
+                     AND source_event_id GLOB 'git_archive:*')",
+            params![Source::Daemon.as_str()],
+        )?)
+    }
+
     /// What the log holds of the Codex turn `turn_id` of this run: whether its end is
     /// filed, and how many of its user messages are a mail wake
     /// ([`protocol::ipc::is_mail_nudge`]).
@@ -8369,8 +8407,8 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             reported    INTEGER NOT NULL DEFAULT 0
         );
 
-        -- A run archived (`notice::ARCHIVED`): kept with that notice, in its transaction, so an archived run is never
-        -- relaunched and the listing says so without reading its history.
+        -- A run archived (`notice::ARCHIVED`), so it is never relaunched and the listing says so without reading its
+        -- history: recorded before its worktree is removed (`Store::begin_archive`), and kept once that notice is filed.
         CREATE TABLE IF NOT EXISTS archived_runs(
             session_uid TEXT PRIMARY KEY
         );
@@ -13616,6 +13654,31 @@ mod tests {
             );
             read(false, "archived");
         }
+    }
+
+    /// **An Archive a stopped ccd left unfinished is taken back at the next start; a finished one stays**: only the
+    /// finished one filed its notice.
+    #[test]
+    fn a_restart_takes_back_only_an_unfinished_archive() {
+        let (store, _path) = temp_store();
+        let (unfinished, finished) = (key("AA", "cc-1"), key("BB", "cc-2"));
+        for session in [&unfinished, &finished] {
+            begin(&store, session);
+            store
+                .set_lifecycle(&session.uid, Lifecycle::Exited)
+                .unwrap();
+            assert!(store.begin_archive(&session.uid).unwrap());
+        }
+        let mut notice = pending(&finished, EventKind::Notification, Some("git_archive:a-1"));
+        notice.source = Source::Daemon;
+        notice.payload =
+            serde_json::json!({"notification_type": protocol::event::notice::ARCHIVED});
+        store.append_event(&notice).unwrap();
+        assert_eq!(store.undo_unfinished_archives().unwrap(), 1);
+        assert_eq!(
+            store.archived_runs().unwrap(),
+            [finished.uid.clone()].into()
+        );
     }
 
     /// **The effort ends with the run's process, read back after a restart** (decision 210):

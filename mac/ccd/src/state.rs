@@ -809,7 +809,7 @@ impl Daemon {
 
     /// Re-derive from the database everything a restart would otherwise lose.
     ///
-    /// Two things, both of which used to be memory-only:
+    /// Three things:
     ///
     /// 1. **Open approval cards.** A card is a durable fact in the log and a
     ///    live question on somebody's phone; after a restart the daemon used to
@@ -820,6 +820,8 @@ impl Daemon {
     /// 2. **Mutations that were claimed but never settled.** A claim with no
     ///    outcome means the daemon died between claiming and recording. That is
     ///    recorded as a terminal *indeterminate* result, and never retried.
+    /// 3. **Archives begun but not finished.** The run is not archived
+    ///    ([`crate::store::Store::undo_unfinished_archives`]).
     pub async fn recover(&self) {
         match self.db.unresolved_answer_claims().await {
             Ok(claims) if !claims.is_empty() => {
@@ -852,6 +854,14 @@ impl Daemon {
                  stopped; they are unread again"
             ),
             Err(err) => crate::log_error!("recovery: could not release offered mail: {err:#}"),
+        }
+
+        match self.db.undo_unfinished_archives().await {
+            Ok(0) => {}
+            Ok(count) => crate::log_info!(
+                "recovery: {count} session(s) were being archived when the daemon stopped; they are not archived"
+            ),
+            Err(err) => crate::log_error!("recovery: could not undo unfinished archives: {err:#}"),
         }
 
         // Cards of runs that had already ended, left by a daemon that did not close
@@ -7077,8 +7087,9 @@ impl Daemon {
     /// asked again for what became of it. Nothing local changes. The branch's GitHub read is
     /// asked again next time.
     /// [`protocol::ws::GitAction::Archive`]: everything that could stop it is checked first and nothing is changed
-    /// until it all holds; then the run is ended, the same facts checked again, its worktree removed and its branch
-    /// deleted. A run archived already answers done again, with no second notice.
+    /// until it all holds; then the run is ended, the same facts checked again, the run recorded archived so that no
+    /// message relaunches it, its worktree removed and its branch deleted; the record is taken back when either stays.
+    /// A run archived already answers done again, with no second notice.
     async fn archive(
         self: &Arc<Self>,
         request_id: &str,
@@ -7263,16 +7274,29 @@ impl Daemon {
         // Every check of its own holds: the sessions it started go with it when its branch has their work, each by its
         // own Archive, which keeps one that is working or has changes; the app's card names the ones that stay.
         Box::pin(self.archive_started(request_id, row)).await;
-        if let Err(line) = crate::git::remove_worktree(&main, git_bin, &top).await {
-            return ActionOutcome::Refused(code::GIT_FAILED, Some(format!("ended; {line}")));
+        // Recorded archived before its folder is touched, so a message from here on is refused; one that relaunched it
+        // first keeps its folder. After the sessions it started, whose base is its branch until it is archived.
+        match self.db.begin_archive(row.session_uid.clone()).await {
+            Ok(true) => {}
+            Ok(false) => return ActionOutcome::Refused(code::STILL_RUNNING, None),
+            Err(err) => {
+                return ActionOutcome::Refused(code::GIT_FAILED, Some(format!("ended; {err:#}")))
+            }
         }
-        if let Err(line) =
-            crate::git::delete_branch(&main, git_bin, branch, head_oid, timeout).await
-        {
-            return ActionOutcome::Refused(
-                code::GIT_FAILED,
-                Some(format!("ended, worktree removed; {branch} kept: {line}")),
-            );
+        let removed = match crate::git::remove_worktree(&main, git_bin, &top).await {
+            Ok(()) => crate::git::delete_branch(&main, git_bin, branch, head_oid, timeout)
+                .await
+                .map_err(|line| format!("ended, worktree removed; {branch} kept: {line}")),
+            Err(line) => Err(format!("ended; {line}")),
+        };
+        if let Err(line) = removed {
+            if let Err(err) = self.db.undo_archive(row.session_uid.clone()).await {
+                crate::log_error!(
+                    "{}: could not take back its archived record: {err:#}",
+                    row.session_uid
+                );
+            }
+            return ActionOutcome::Refused(code::GIT_FAILED, Some(line));
         }
         let notice = PendingEvent::new(
             &SessionKey::new(&row.session_uid, &row.session_id),

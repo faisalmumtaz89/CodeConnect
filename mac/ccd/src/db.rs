@@ -125,6 +125,12 @@ db_ops! {
     fn set_ai_title(session_uid: String, title: String) -> bool;
     /// The archived runs ([`Store::archived_runs`]).
     fn archived_runs() -> std::collections::HashSet<String>;
+    /// Record a run archived while it has ended ([`Store::begin_archive`]).
+    fn begin_archive(session_uid: String) -> bool;
+    /// Take that record back ([`Store::undo_archive`]).
+    fn undo_archive(session_uid: String) -> ();
+    /// Take back the records of unfinished archives ([`Store::undo_unfinished_archives`]).
+    fn undo_unfinished_archives() -> usize;
     /// Keep a run's repository ([`Store::keep_run_repo`]).
     fn keep_run_repo(session_uid: String, cwd: String, repo: protocol::event::RepoFact) -> ();
     /// Each run's repository ([`Store::run_repos`]).

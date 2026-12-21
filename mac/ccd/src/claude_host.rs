@@ -7593,6 +7593,216 @@ mod tests {
         stop(&ended.dir);
     }
 
+    /// A run Archive has stopped, on a daemon whose git runs `script` first (`$*` git's arguments, `$0.d` a folder of
+    /// its own): Archive still going, the run's worktree, its folder and its old host's pid.
+    struct Archiving {
+        rig: Rig,
+        uid: String,
+        archive: tokio::task::JoinHandle<protocol::ws::GitActionResult>,
+        worktree: PathBuf,
+        dir: PathBuf,
+        old: i32,
+        git_dir: PathBuf,
+    }
+
+    async fn archiving_with_git(script: &str) -> Archiving {
+        let mut rig = rig();
+        let (claude, _) = crate::start_session::test_claude(&rig.root);
+        let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
+        let git = rig.root.join("git");
+        let git_dir = rig.root.join("git.d");
+        std::fs::create_dir(&git_dir).unwrap();
+        std::fs::write(
+            &git,
+            format!(
+                "#!/bin/sh\n{script}\nexec '{}' \"$@\"\n",
+                crate::git::git_bin(None).unwrap().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        rig.daemon = daemon_with(
+            &rig.root,
+            Config {
+                claude_bin: Some(claude.display().to_string()),
+                agent_host_bin: Some(host.display().to_string()),
+                git_bin: Some(git.display().to_string()),
+                ..Default::default()
+            },
+        );
+        rig.daemon
+            .relaunch_from
+            .set((rig.root.clone(), Ok(rig.root.join("codeconnect"))))
+            .unwrap();
+        let mut played = live_run_on(&rig, &rig.root.join("stub-host")).await;
+        let uid = played.uid.clone();
+        let (_, worktree, head) = in_an_archivable_worktree(&rig, &uid);
+        // Its claude's session, which a relaunch resumes, named with no turn going on.
+        rusqlite::Connection::open(rig.root.join("events.db"))
+            .unwrap()
+            .execute(
+                "UPDATE sessions SET claude_session_id = ?2 WHERE session_uid = ?1",
+                [uid.as_str(), "5f0c1e2a-0000-4000-8000-000000000001"],
+            )
+            .unwrap();
+        let (daemon, run) = (Arc::clone(&rig.daemon), uid.clone());
+        let archive = tokio::spawn(async move {
+            daemon
+                .git_action(&run, "a-1", &archive_worktree_x(head))
+                .await
+        });
+        assert!(matches!(
+            next(&mut played.lines).await,
+            Some(ToHost::Stop { .. })
+        ));
+        std::fs::write(git_dir.join("ending"), "").unwrap();
+        say(
+            &mut played.write,
+            serde_json::json!({"type": "exited", "seq": 3, "code": 1}),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+        let old = pid_in(&played.dir, "stub.pid");
+        stop(&played.dir);
+        gone(old).await;
+        let Played {
+            dir, lines, write, ..
+        } = played;
+        drop((lines, write));
+        until_detached(&rig.daemon, &uid).await;
+        Archiving {
+            rig,
+            uid,
+            archive,
+            worktree,
+            dir,
+            old,
+            git_dir,
+        }
+    }
+
+    async fn until_exists(path: &Path) {
+        let waited = Instant::now() + Duration::from_secs(20);
+        while !path.exists() {
+            assert!(Instant::now() < waited, "{} never came", path.display());
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// **A message sent while Archive removes the run's worktree is refused**, and starts no agent there: the run stays
+    /// ended, archived, its folder gone.
+    #[tokio::test]
+    async fn a_message_while_archive_removes_the_worktree_relaunches_nothing() {
+        let _env = crate::ProcessEnvRead::take();
+        let archiving = archiving_with_git(
+            "case \" $* \" in *\" worktree remove \"*) touch \"$0.d/removing\"; sleep 3;; esac",
+        )
+        .await;
+        let (rig, uid) = (&archiving.rig, &archiving.uid);
+        until_exists(&archiving.git_dir.join("removing")).await;
+        let sent = send_as_app(&rig.daemon, uid, "r-other-device", "one more thing").await;
+        let archived = archiving.archive.await.unwrap();
+        let after = summary(&rig.daemon, uid).await;
+        assert_eq!(
+            (
+                kept(rig, uid).0.as_str(),
+                pid_in(&archiving.dir, "stub.pid"),
+                after.archived,
+                archiving.worktree.exists()
+            ),
+            ("exited", archiving.old, true, false),
+            "sent {sent:?}, archive {archived:?}"
+        );
+        assert_eq!(
+            sent,
+            SendTextResult::Refused {
+                reason: "This session isn’t running, so nothing was sent.".into()
+            }
+        );
+        assert_eq!(
+            archived,
+            protocol::ws::GitActionResult::Done {
+                sha: None,
+                pr: None
+            }
+        );
+    }
+
+    /// **A message that relaunches the run before Archive records it keeps its folder**: Archive, past its last read of
+    /// the run, is refused `still_running`, and the run goes on, not archived.
+    #[tokio::test]
+    async fn a_run_relaunched_before_archive_records_it_keeps_its_worktree() {
+        let _env = crate::ProcessEnvRead::take();
+        let archiving = archiving_with_git(
+            "case \" $* \" in *\" worktree list \"*) \
+             if [ -e \"$0.d/ending\" ]; then touch \"$0.d/checking\"; sleep 3; fi;; esac",
+        )
+        .await;
+        let (rig, uid) = (&archiving.rig, &archiving.uid);
+        until_exists(&archiving.git_dir.join("checking")).await;
+        let (sent, relaunched) = tokio::join!(
+            send_as_app(&rig.daemon, uid, "r-other-device", "one more thing"),
+            async {
+                let mut relaunched = play_relaunched(&archiving.dir, archiving.old).await;
+                let ToHost::Start { uuid, .. } = relaunched.start.clone() else {
+                    panic!("not a start: {:?}", relaunched.start);
+                };
+                say(
+                    &mut relaunched.write,
+                    serde_json::json!({"type": "outcome", "seq": 2, "uuid": uuid,
+                                       "status": "done", "initialize": initialize_answer()}),
+                )
+                .await;
+                assert_eq!(
+                    next(&mut relaunched.lines).await,
+                    Some(ToHost::Ack { seq: 2 })
+                );
+                relaunched
+            }
+        );
+        let archived = archiving.archive.await.unwrap();
+        stop(&relaunched.dir);
+        assert!(
+            archiving.worktree.exists(),
+            "sent {sent:?}, archive {archived:?}"
+        );
+        assert_eq!(
+            archived,
+            protocol::ws::GitActionResult::Refused {
+                code: protocol::ws::git_refusal::STILL_RUNNING.into(),
+                detail: None
+            }
+        );
+        assert_eq!(
+            sent,
+            SendTextResult::Sent {
+                matched: "one more thing".into()
+            }
+        );
+        assert!(!summary(&rig.daemon, uid).await.archived);
+    }
+
+    /// **An Archive that cannot remove the worktree leaves the run as it ended**: not archived, its folder there, and
+    /// the next message relaunches it.
+    #[tokio::test]
+    async fn an_archive_that_cannot_remove_the_worktree_leaves_the_run_relaunchable() {
+        let _env = crate::ProcessEnvRead::take();
+        let archiving = archiving_with_git(
+            "case \" $* \" in *\" worktree remove \"*) echo 'fatal: no' >&2; exit 1;; esac",
+        )
+        .await;
+        assert_eq!(
+            archiving.archive.await.unwrap(),
+            protocol::ws::GitActionResult::Refused {
+                code: protocol::ws::git_refusal::GIT_FAILED.into(),
+                detail: Some("ended; fatal: no".into())
+            }
+        );
+        assert!(archiving.worktree.exists());
+        let after = summary(&archiving.rig.daemon, &archiving.uid).await;
+        assert!(!after.archived && after.relaunchable);
+    }
+
     /// **B7 G1: End run.** A live run asked to end is `stopping` and its host is sent
     /// `stop`; claude's end, mid-turn code 1, ends it "Stopped", with no exit code for an app
     /// to read as a failure. Asked again, it has already ended, and nothing more is sent.

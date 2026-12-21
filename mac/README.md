@@ -1620,13 +1620,15 @@ to probe credentials.
   merged with `head_oid` as its head (`branch_has_commits`; GitHub unreadable is
   `github_unavailable`). Then End Session, and `exited` within 30 s (`still_running`,
   End Session's reason as detail when it refused); the run still ended (a message from
-  another device may have relaunched it: `still_running`) and the same checks again; `git -C <main>
+  another device may have relaunched it: `still_running`) and the same checks again; the run
+  recorded archived in one transaction, only while it is still ended (else `still_running`), so a
+  message from here on is refused; `git -C <main>
   worktree remove <worktree>` (never forced; files git ignores go with it), and
   `branch -D <branch>` while its tip is still `head_oid`; the remote branch is left.
   A step that fails after the run ended is `git_failed{"ended; …"}` or `{"ended,
-  worktree removed; <branch> kept: …"}`, and nothing is resumed on its own. Done, it
-  files an `archived{worktree, branch}` notice and the run's summary reads `archived`
-  (kept with the notice, in one transaction); an archived run is never relaunched,
+  worktree removed; <branch> kept: …"}`, the archived record taken back (at ccd's next start, when ccd
+  stopped before it finished), and nothing is resumed on its own. Done, it
+  files an `archived{worktree, branch}` notice and the run's summary reads `archived`; an archived run is never relaunched,
   and Archive of it again is `done` with no second notice.
 * **`EventKind::TurnComplete`** marks the end of a turn. For Claude it is filed
   from the SDK's `result`, which the run's agent host relays as each turn ends, with
