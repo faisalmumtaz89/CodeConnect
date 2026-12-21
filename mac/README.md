@@ -915,7 +915,8 @@ relaunches it as above, and its shell stays open until the run is ended, removed
 (`liveness_sweep_secs`, each minute; 0 turns the idle stop off too) and begin again after any event of the run,
 anything its shell prints, and a ccd restart. A run is idle while it is `live` with its link attached and a
 conversation to resume, and nothing holds it: a turn, an open card, a message, mail, setting, move, rewind, handoff or
-switch of account under way, a background task or a prompt claude scheduled, a viewer or a program in its shell, a
+switch of account under way, a background task or a prompt claude scheduled, a server or anything else a Codex command
+left running after its own shell ended (stopping the app-server would end it, below), a viewer or a program in its shell, a
 session it started that has not ended, is in a sandbox or owes it a report, and, when another session started it, its
 own report. A message that comes while its process is being stopped waits for that end and relaunches it. A session in
 a sandbox is not stopped: its sandbox pauses. Some runs keep their process though they may be idle, because nothing

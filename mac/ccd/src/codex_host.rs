@@ -694,6 +694,9 @@ pub(crate) enum LinkCommand {
     /// Whether the link is running a turn, told on the sender: a person's message to a run due to move to another
     /// account asks it, as Codex files no start of a turn ([`crate::switch::moves`]).
     TurnRunning(tokio::sync::oneshot::Sender<bool>),
+    /// Whether a command left something running that stopping the app-server would end ([`left_running`]), told on the
+    /// sender: the idle stop asks it.
+    LeftRunning(tokio::sync::oneshot::Sender<bool>),
     /// An app's settings change, its outcome told on `reply` ([`change_settings`]).
     Settings {
         setting: crate::claude_host::Setting,
@@ -1091,6 +1094,9 @@ async fn link(
                 LinkCommand::TurnRunning(reply) => {
                     let _ = reply.send(running.is_some() || !stops.is_empty());
                 }
+                LinkCommand::LeftRunning(reply) => {
+                    let _ = reply.send(left_running(&tools));
+                }
                 LinkCommand::Settings { setting, reply } => {
                     let current = adapter.settings().cloned();
                     let told = change_settings(
@@ -1194,6 +1200,16 @@ fn record_tools(host: Option<&ProcessIdentity>, tools: &mut Vec<ProcessIdentity>
             tools.push(found);
         }
     }
+}
+
+/// Whether a command of the run's left something running, a server started with `&` say: a recorded group ([`record_tools`])
+/// outlives the shell that led it, and [`end_tools`] would end it with the app-server. A group whose leader still runs
+/// is none: it is an MCP server's, there for as long as the app-server is, or a command's that has no result yet, which
+/// the run's log tells. A leader that cannot be read counts as gone, and a group that cannot be asked as running.
+fn left_running(tools: &[ProcessIdentity]) -> bool {
+    tools
+        .iter()
+        .any(|tool| liveness(tool) != Liveness::Alive && group_has_members(tool.pid))
 }
 
 /// Once the run's app-server is gone: SIGKILL to each recorded tool group that still has a
@@ -10329,6 +10345,75 @@ mod tests {
             drop(ws);
             end_run(&rig, &uid).await;
         }
+    }
+
+    /// **A server a Codex run's command left running holds the run**, whichever turn started it: stopping its app-server
+    /// would end it. Once it is over the run is stopped, though a program whose own process still leads its group, as an
+    /// MCP server's does for as long as the app-server runs, is there all along.
+    #[tokio::test]
+    async fn a_codex_run_whose_command_left_a_server_running_is_not_idle() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let at = |name: &str| rig.root.join(name);
+        let script = format!(
+            "set -m\n(sleep 300 & echo $! > '{server}'; while [ ! -e '{over}' ]; do sleep 0.1; done) &\n\
+             sleep 300 &\necho $! > '{mcp}'\nwhile :; do sleep 1; done",
+            server = at("server.pid").display(),
+            over = at("over").display(),
+            mcp = at("mcp.pid").display(),
+        );
+        let (uid, mut ws) = engine_run_on(&rig, "req-bg", "thr-bg", "turn-1", &script).await;
+        let command = |method: &str, status: &str| {
+            json!({"method": method, "params": {"threadId": "thr-bg", "turnId": "turn-1", "item":
+                {"type": "commandExecution", "id": "cmd-1", "command": "npm run dev &", "cwd": "/work", "status": status,
+                 "commandActions": [], "aggregatedOutput": "", "exitCode": 0, "durationMs": 1}}})
+        };
+        let ran = [
+            command("item/started", "inProgress"),
+            command("item/completed", "completed"),
+        ];
+        turn_over(&rig.daemon, &uid, &mut ws, "thr-bg", "turn-1", &ran).await;
+        // The command's shell ends, its server goes on, and another turn runs no command.
+        std::fs::write(at("over"), "").unwrap();
+        turn_over(&rig.daemon, &uid, &mut ws, "thr-bg", "turn-2", &[]).await;
+        let pid = |name: &str| -> i32 {
+            std::fs::read_to_string(at(name))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap()
+        };
+        // SAFETY: kill(2) with signal 0 sends nothing.
+        let up = |pid: i32| unsafe { libc::kill(pid, 0) } == 0;
+        let (server, mcp) = (pid("server.pid"), pid("mcp.pid"));
+        // SAFETY: getpgid(2) only reads.
+        let shell = unsafe { libc::getpgid(server) };
+        let waited = Instant::now() + Duration::from_secs(10);
+        while up(shell) {
+            assert!(Instant::now() < waited, "the command's shell did not end");
+            tokio::time::sleep(POLL).await;
+        }
+        let minutes = |n: u64| Duration::from_secs(n * 60);
+        let t = std::time::Instant::now();
+        rig.daemon.stop_idle_runs(t).await;
+        rig.daemon.stop_idle_runs(t + minutes(30)).await;
+        let held = (summary_of(&rig.daemon, &uid).await.lifecycle, up(server));
+        // SAFETY: kill(2) of the server this test's stand-in started.
+        unsafe { libc::kill(server, libc::SIGKILL) };
+        assert_eq!(held, (Lifecycle::Live, true));
+        while group_alive(shell) {
+            assert!(Instant::now() < waited, "the server did not end");
+            tokio::time::sleep(POLL).await;
+        }
+        assert!(up(mcp), "the premise: the MCP server runs on");
+        rig.daemon.stop_idle_runs(t + minutes(31)).await;
+        rig.daemon.stop_idle_runs(t + minutes(61)).await;
+        drop(ws);
+        assert_eq!(
+            summary_of(&rig.daemon, &uid).await.lifecycle,
+            Lifecycle::Exited,
+            "a finished command holds nothing"
+        );
     }
 
     /// **A model, an effort and a mode chosen on an ended Codex run are what its relaunch sends Codex**, whose resume

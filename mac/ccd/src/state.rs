@@ -1167,6 +1167,19 @@ impl Daemon {
         }
     }
 
+    /// Whether a command of the Codex run `uid` left something running, as its link says
+    /// ([`crate::codex_host::LinkCommand::LeftRunning`]); it may have when the link does not answer. Never for a run
+    /// of another agent.
+    pub(crate) async fn codex_left_running(&self, uid: &str) -> bool {
+        let commands = match self.inner.lock().await.host_links.get(uid) {
+            Some(HostLink::Codex(_, commands)) => commands.clone(),
+            _ => return false,
+        };
+        let (reply, told) = tokio::sync::oneshot::channel();
+        let asked = commands.send(crate::codex_host::LinkCommand::LeftRunning(reply));
+        asked.is_err() || told.await.unwrap_or(true)
+    }
+
     /// Whether the run `row` may be writing to its folder: a card open, or, until it has
     /// ended, a turn running. Starting or stopping, it may be; live, a Codex run's turn is as
     /// its link says (a resumed turn's items are not filed, so the log cannot) and a Claude
