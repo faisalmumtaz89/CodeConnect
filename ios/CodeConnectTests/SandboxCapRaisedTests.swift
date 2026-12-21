@@ -1,4 +1,3 @@
-import Security
 import XCTest
 
 @testable import CodeConnect
@@ -6,23 +5,12 @@ import XCTest
 
 /// **A cap raised in Settings lets a session paused at it carry on.** Its band goes and its reply box takes a reply again,
 /// which is what wakes it; nothing wakes it before. Must-fail: the band and the blocked reply stay until the app is opened
-/// again. Under a keychain service of its own, as `SyncedKeychainTests`, which it deletes.
+/// again. The cap is kept in memory, and the save reaches the session through the callback the app's `Machines` sets.
 @MainActor
 final class SandboxCapRaisedTests: XCTestCase {
     private let uid = "01K8N0AAAAAAAAAAAAAAAAAAAA"
 
     func testRaisingTheCapLetsASessionPausedAtItCarryOn() async throws {
-        let previous = SyncedKeychain.service
-        let service = "com.codeconnect.synced.run-\(UUID().uuidString)"
-        SyncedKeychain.service = service
-        addTeardownBlock {
-            SecItemDelete([
-                kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                kSecAttrAccessGroup as String: SyncedKeychain.group, kSecAttrSynchronizable as String: true,
-                kSecUseDataProtectionKeychain as String: true,
-            ] as CFDictionary)
-            SyncedKeychain.service = previous
-        }
         let pairing = PairingStore(ephemeral: true)
         pairing.save(DaemonEndpoint(host: "lumen.tail1234.ts.net", port: 8787, credential: .token("t"), useTLS: false))
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("cap-raised-\(UUID().uuidString)")
@@ -31,6 +19,11 @@ final class SandboxCapRaisedTests: XCTestCase {
             pairing: pairing, cache: EventCache(root: root),
             settings: AppSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!))
         addTeardownBlock { @MainActor in for model in machines.models + machines.sandboxes { model.leave() } }
+        let cap = Cap()
+        let providers = SandboxProviders(store: SandboxProviders.Store(
+            key: { _ in "e2b-key" }, setKey: { _, _ in }, budget: { _ in cap.budget },
+            setCap: { _, value in cap.set(value ?? SandboxBudget.unlimited) }, chosen: { .e2b }, choose: { _ in }))
+        providers.capChanged = SandboxProviders.app().capChanged
         let home = machines.models[0]
         home.connection.simulateConnectedForTesting()
         home.connection.simulateCapabilitiesForTesting(
@@ -38,20 +31,27 @@ final class SandboxCapRaisedTests: XCTestCase {
             minor: Wire.sandboxStartMinor)
         home.connection.injectForTesting(.sessions([try listing()]))
         let sandbox = try XCTUnwrap(machines.holdSandbox(session: uid))
-        try SandboxProviders.app().setCap(.e2b, cap: 0)
         let said = Said()
         sandbox.connection.startSandbox(
             SandboxRecord(provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: uid, home: "studio", secret: "s"),
-            client: Paused(said: said), wake: false)
+            client: Paused(said: said), wake: false, budget: { cap.budget })
         for _ in 0..<50 where !sandbox.connection.sandboxPaused { try await Task.sleep(for: .milliseconds(100)) }
         XCTAssertEqual(machines.standing(session: uid)?.capped, true)
         XCTAssertNotNil(sandbox.sendBlockedReason(for: uid, draft: "go"))
 
-        try SandboxProviders.app().setCap(.e2b, cap: 500)
+        try providers.setCap(.e2b, cap: 500)
         XCTAssertEqual(machines.standing(session: uid)?.capped, false)
         XCTAssertNil(sandbox.sendBlockedReason(for: uid, draft: "go"))
         XCTAssertTrue(sandbox.connection.sandboxPaused)
         XCTAssertEqual(said.lines, [])
+    }
+
+    /// The month's cap, used up at the start: nothing is left until it is raised.
+    final class Cap: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0.0
+        var budget: SandboxBudget { lock.withLock { SandboxBudget(cap: value, used: 0) } }
+        func set(_ cap: Double) { lock.withLock { value = cap } }
     }
 
     /// The session as its home lists it while it is in E2B.
