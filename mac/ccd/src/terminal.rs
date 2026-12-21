@@ -470,11 +470,13 @@ pub(crate) async fn open(
         .ok()
         .flatten()
         .ok_or(terminal_closed::NOT_LIVE)?;
-    // A run an account switch moved reads `exited` until its next message relaunches it, and is not ended.
-    let moved = row.lifecycle == Lifecycle::Exited
-        && daemon.db.switch_state(uid.clone()).await.ok().flatten()
-            == Some(crate::store::Store::SWITCH_MOVED);
-    if row.lifecycle != Lifecycle::Live && !moved {
+    // A run its next message relaunches goes on in its folder, and one an account switch is moving reads `exited` until
+    // its message relaunches it.
+    let goes_on = row.lifecycle == Lifecycle::Exited
+        && (daemon.db.relaunchable(uid.clone()).await.unwrap_or(false)
+            || daemon.db.switch_state(uid.clone()).await.ok().flatten()
+                == Some(crate::store::Store::SWITCH_MOVED));
+    if row.lifecycle != Lifecycle::Live && !goes_on {
         return Err(terminal_closed::NOT_LIVE);
     }
     // A Claude run started in a new worktree is in the folder its first report names, which claude makes itself;
@@ -1467,7 +1469,8 @@ mod tests {
         assert_eq!(closed(&mut first).await, terminal_closed::SUPERSEDED);
     }
 
-    /// **Only a live run's shell, and a Claude run's only once it named its folder.**
+    /// **Only the shell of a run that is live or that a message relaunches, and a Claude run's only once it named its
+    /// folder.**
     #[tokio::test]
     async fn an_ended_or_unready_run_is_refused() {
         let rig = Rig::new("refused");
@@ -1526,6 +1529,28 @@ mod tests {
             rig.daemon.terminals.lock().is_empty(),
             "no refused open started a shell"
         );
+        // Stopped for being idle, say: its next message relaunches it.
+        rig.begin(
+            "01STOPPED",
+            AgentKind::Claude,
+            Lifecycle::Exited,
+            Some("sess-1"),
+        );
+        rig.daemon
+            .ingest(protocol::event::PendingEvent::new(
+                &protocol::event::SessionKey::new("01STOPPED", "01STOPPED"),
+                protocol::event::EventKind::SessionEnd,
+                serde_json::json!({"reason": crate::claude_host::PROCESS_ENDED}),
+                protocol::event::Source::Daemon,
+            ))
+            .await
+            .unwrap();
+        assert!(rig.daemon.store.relaunchable("01STOPPED").unwrap());
+        rig.open(OpenRequest {
+            session_uid: "01STOPPED".into(),
+            ..rig.request("t0")
+        })
+        .await;
     }
 
     /// **Output waits on the viewer's credit, and the shell reads no further ahead than [`READ_AHEAD`]**, so a

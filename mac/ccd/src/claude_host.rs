@@ -2385,7 +2385,7 @@ enum Told {
 /// An app's change of the hosted Claude run `uid`'s settings. Checked first, with nothing
 /// sent when it fails: a change naming nothing, a mode not in [`MODES`], a mode that asks
 /// nothing without the person's confirmation (so a bare `set_mode` from any client never
-/// switches it on), a run not hosted here or not live, a model
+/// switches it on), a run not hosted here or neither live nor relaunchable, a model
 /// not in the run's menus, an effort none of its models takes. Then each part goes to the
 /// host as its own line, the model before the effort, and waits for claude to take it: a
 /// part refused ends the change with claude's reason, saying so when the model was changed
@@ -2397,7 +2397,8 @@ enum Told {
 /// keeps the turn's old mode when its own modes change, as Codex does; a change of a model and an
 /// effort together, which no app sends, is answered by its effort.
 /// An effort taken is filed as the run's ([`apply_setting_outcome`]). Nothing is kept per
-/// request: a retry applies the change again.
+/// request: a retry applies the change again. An ended run its next message relaunches has no
+/// host to send it to: the change is kept for that start ([`keep_choice`]).
 pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) -> SettingResult {
     let refused = |reason: &str| SettingResult::Refused {
         reason: reason.to_string(),
@@ -2449,15 +2450,10 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
                 vec![(None, None, Some(mode))]
             }
         };
-    match daemon.db.hosted_link(uid.to_string()).await {
-        Ok(Some(linked)) if linked.lifecycle == Lifecycle::Live => {}
-        Ok(Some(_)) => return refused("This session isn’t running, so nothing was changed."),
-        Ok(None) => return refused(NOT_FROM_THE_APP),
-        Err(err) => {
-            crate::log_error!("{uid}: could not read its host: {err:#}");
-            return refused("This computer could not read the session.");
-        }
-    }
+    let live = match takes_settings(daemon, uid).await {
+        Ok(live) => live,
+        Err(reason) => return refused(reason),
+    };
     let menus = match daemon.db.hosted_models(uid.to_string()).await {
         Ok(Some(models)) if acp_provider.is_some() => {
             match daemon.db.hosted_modes(uid.to_string()).await {
@@ -2512,6 +2508,17 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
                 Some(_) => {}
             }
         }
+    }
+    if !live {
+        let mut chosen = serde_json::json!({});
+        for (model, effort, mode) in parts {
+            for (name, value) in [("model", model), ("effort", effort), ("mode", mode)] {
+                if let Some(value) = value {
+                    chosen[name] = value.into();
+                }
+            }
+        }
+        return keep_choice(daemon, uid, protocol::facts::ACP_SETTINGS, chosen).await;
     }
     let in_full_access = acp_provider.is_some()
         && match daemon.db.session_facts(uid.to_string()).await {
@@ -2578,6 +2585,55 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
         }
     };
     SettingResult::Applied { applies }
+}
+
+/// Whether the hosted run `uid`, of either agent, takes a change of its settings from its agent (`true`: it is live), or
+/// has it kept for its next start ([`keep_choice`]: it ended, and the person's next message relaunches it). `Err` with
+/// the reason when it takes none.
+pub(crate) async fn takes_settings(daemon: &Daemon, uid: &str) -> Result<bool, &'static str> {
+    let read = async {
+        anyhow::Ok(match daemon.db.hosted_link(uid.to_string()).await? {
+            None => Err(NOT_FROM_THE_APP),
+            Some(linked) if linked.lifecycle == Lifecycle::Live => Ok(true),
+            Some(_) if daemon.db.relaunchable(uid.to_string()).await? => Ok(false),
+            Some(_) => Err("This session isn’t running, so nothing was changed."),
+        })
+    };
+    read.await.unwrap_or_else(|err| {
+        crate::log_error!("{uid}: could not read its host: {err:#}");
+        Err("This computer could not read the session.")
+    })
+}
+
+/// What the person chose for the ended run `uid`, filed as its settings (`kind`, [`protocol::facts`]): the run reads as
+/// set to it, and its relaunch starts with it.
+pub(crate) async fn keep_choice(
+    daemon: &Daemon,
+    uid: &str,
+    kind: &str,
+    settings: serde_json::Value,
+) -> SettingResult {
+    let filed = async {
+        let choice = PendingEvent::new(
+            &SessionKey::new(uid, uid),
+            EventKind::Other(kind.to_string()),
+            settings,
+            Source::Daemon,
+        )
+        .with_source_event_id(format!("setting:{}", protocol::uid::new()?));
+        daemon.ingest(choice).await
+    };
+    match filed.await {
+        Ok(_) => SettingResult::Applied {
+            applies: Applies::Now,
+        },
+        Err(err) => {
+            crate::log_error!("{uid}: could not keep its settings: {err:#}");
+            SettingResult::Refused {
+                reason: "This computer could not keep the change, so nothing was changed.".into(),
+            }
+        }
+    }
 }
 
 /// One settings line to the run `uid`'s host, with a uuid of its own, and its outcome.
@@ -3139,7 +3195,7 @@ async fn relaunch(
             }
         }
     };
-    // The run goes on with the settings it ended with: its model, its mode (an ACP agent's own,
+    // The run goes on with the settings it ended with, or chosen since: its model, its mode (an ACP agent's own,
     // whatever it is; Claude's when the apps offer it) and its effort.
     let (mode, effort) = match daemon.db.session_facts(uid.to_string()).await {
         Ok(facts) => {
@@ -3152,7 +3208,7 @@ async fn relaunch(
                     AgentKind::Acp(_) => mode,
                     _ => relaunch_mode(placed),
                 },
-                facts.ended_with.map(|fact| fact.value),
+                facts.effort.or(facts.ended_with).map(|fact| fact.value),
             )
         }
         Err(err) => {
@@ -5294,7 +5350,7 @@ mod tests {
         let ended = async {
             loop {
                 let ended = summary(&rig.daemon, &uid).await;
-                if ended.menus.is_none() {
+                if ended.lifecycle == Lifecycle::Exited {
                     break ended;
                 }
                 tokio::time::sleep(POLL).await;
@@ -5304,6 +5360,7 @@ mod tests {
             .await
             .expect("the run ends");
         assert_eq!(ended.model_label.as_deref(), Some("Gemini 4 Neon"));
+        assert!(ended.menus.is_some(), "its next message relaunches it");
         stop(&played.dir);
     }
 
@@ -14180,15 +14237,15 @@ mod tests {
     }
 
     /// **An ended run names its model as its menu did (minor 46).** While the run is live its
-    /// summary carries `menus` and no `model_label`; once it has ended it carries no `menus`,
-    /// and `model_label` names its model by the entry the apps named it by while it was live.
+    /// summary carries `menus` and no `model_label`; once it has ended it carries its `menus` while a message relaunches
+    /// it, and `model_label` names its model by the entry the apps named it by while it was live.
     #[tokio::test]
     async fn the_minor_46_wire_fixture_is_what_this_build_emits() {
         const FIXTURE: &str = include_str!("../../../fixtures/claude/minor-46-wire.json");
         let derived = derived_minor_46_wire().await;
         assert_eq!(derived["session_hosted_live"].get("model_label"), None);
         assert!(derived["session_hosted_live"].get("menus").is_some());
-        assert_eq!(derived["session_hosted_ended"].get("menus"), None);
+        assert!(derived["session_hosted_ended"].get("menus").is_some());
         assert_eq!(derived["session_hosted_ended"]["model_label"], "Opus 5.5");
         assert_eq!(
             derived["session_hosted_ended"]["model"]["value"],
@@ -18359,7 +18416,7 @@ mod tests {
         .unwrap_or_else(|why| panic!("no shell: {why}"))
     }
 
-    /// **An idle Antigravity run is stopped and its next message resumes its ACP session.** One whose last turn ran a
+    /// **An idle Antigravity run is stopped, takes settings meanwhile, and its next message resumes its ACP session.** One whose last turn ran a
     /// command is not, since agy files no end of one it left in the background.
     #[tokio::test]
     async fn an_idle_antigravity_run_is_stopped_and_resumes_its_session() {
@@ -18438,12 +18495,33 @@ mod tests {
                 host_stops(played, 6)
             );
             assert!(summary(&rig.daemon, &uid).await.relaunchable);
+            for setting in [
+                set_model(Some("gemini-3.8-flash"), Some("low")),
+                Setting::Mode {
+                    mode: "plan".into(),
+                    confirmed: false,
+                },
+            ] {
+                assert!(matches!(
+                    rig.daemon.set_setting(&uid, setting).await,
+                    SettingResult::Applied { .. }
+                ));
+            }
             let (sent, (options, relaunched)) = tokio::join!(
                 send_as_app(&rig.daemon, &uid, "r-again", "carry on"),
                 relaunched_host(&dir, old)
             );
             assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
             assert_eq!(options.resume.as_deref(), Some("sess-7"));
+            assert_eq!(
+                (
+                    options.model.as_deref(),
+                    options.effort.as_deref(),
+                    options.permission_mode.as_deref()
+                ),
+                (Some("gemini-3.8-flash"), Some("low"), Some("plan")),
+                "it starts with the settings chosen while it was stopped"
+            );
             stop(&relaunched.dir);
         }
     }
@@ -18661,6 +18739,92 @@ mod tests {
         );
         assert_eq!(effort(summary(&rig.daemon, &gone_by.uid).await), None);
         stop(&played.dir);
+    }
+
+    /// **An ended run its next message relaunches takes the settings a quiet one takes**: its summary offers the menus,
+    /// a choice passes the same checks, reads as the run's at once, and is what the relaunch starts with; a restart of
+    /// ccd between them keeps it. A run nothing relaunches is refused as before.
+    #[tokio::test]
+    async fn a_setting_chosen_on_an_ended_run_is_what_its_relaunch_starts_with() {
+        let _env = crate::ProcessEnvRead::take();
+        let mode = |mode: &str, confirmed: bool| Setting::Mode {
+            mode: mode.into(),
+            confirmed,
+        };
+        let rig = relaunch_rig();
+        let gone_by = ended_on_its_own(&rig).await;
+        let uid = gone_by.uid.clone();
+        assert!(
+            summary(&rig.daemon, &uid).await.menus.is_some(),
+            "its menus"
+        );
+        for (setting, reason) in [
+            (
+                set_model(Some("gpt-9"), None),
+                "Claude doesn’t offer that model in this session; nothing was changed.",
+            ),
+            (
+                set_model(None, Some("turbo")),
+                "Claude doesn’t offer that effort in this session; nothing was changed.",
+            ),
+            (
+                mode("bypassPermissions", false),
+                "Turning on Full Access needs your confirmation in the app; nothing was changed.",
+            ),
+        ] {
+            assert_eq!(refusal(rig.daemon.set_setting(&uid, setting).await), reason);
+        }
+        for setting in [
+            set_model(Some("sonnet"), Some("high")),
+            mode("bypassPermissions", true),
+            set_model(None, Some("low")),
+        ] {
+            assert_eq!(
+                rig.daemon.set_setting(&uid, setting).await,
+                SettingResult::Applied {
+                    applies: Applies::Now
+                }
+            );
+        }
+        let chosen = |now: protocol::event::SessionSummary| {
+            (
+                now.menus.and_then(|menus| menus.selected_model),
+                now.effort.map(|fact| fact.value),
+                now.permission_mode.map(|fact| fact.value),
+            )
+        };
+        let want = (
+            Some("sonnet".to_string()),
+            Some("low".to_string()),
+            Some("bypassPermissions".to_string()),
+        );
+        assert_eq!(chosen(summary(&rig.daemon, &uid).await), want);
+        let restarted = daemon_on(&rig.root);
+        restarted.recover().await;
+        assert_eq!(
+            chosen(summary(&restarted, &uid).await),
+            want,
+            "after a restart"
+        );
+        let old = pid_in(&gone_by.dir, "stub.pid");
+        let (sent, (options, relaunched)) = tokio::join!(
+            send_as_app(&rig.daemon, &uid, "r-again", "carry on"),
+            relaunched_host(&gone_by.dir, old)
+        );
+        assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+        assert_eq!(
+            (options.model, options.effort, options.permission_mode),
+            want
+        );
+        stop(&relaunched.dir);
+        for lifecycle in ["starting", "stopping", "failed"] {
+            force_lifecycle(&rig, &uid, lifecycle);
+            assert_eq!(
+                refusal(rig.daemon.set_setting(&uid, mode("plan", false)).await),
+                "This session isn’t running, so nothing was changed.",
+                "{lifecycle}"
+            );
+        }
     }
 
     /// **A relaunched run goes on the active account** (306 Slice E): a run starts on account A, B is made active, ccd
@@ -21057,10 +21221,10 @@ mod tests {
         stop(&relaunched.dir);
     }
 
-    /// **A run its switch ended offers no settings while nothing moves it** (306): its process ended by its switch and
-    /// no message starting it again, it lists no menus, and a change is refused in words.
+    /// **A run its switch ended takes settings while nothing moves it** (306), as any ended run its next message
+    /// relaunches: it lists its menus, and a change is kept for that start.
     #[tokio::test]
-    async fn a_run_its_switch_ended_offers_no_settings_while_nothing_moves_it() {
+    async fn a_run_its_switch_ended_takes_settings_while_nothing_moves_it() {
         let _env = crate::ProcessEnvRead::take();
         let mut rig = relaunch_rig();
         let (mut played, b) = quiet_on_a(&mut rig).await;
@@ -21085,9 +21249,9 @@ mod tests {
             .set_setting(&uid, set_model(None, Some("high")))
             .await;
         stop(&played.dir);
-        assert_eq!(listed.get("menus"), None, "{listed}");
+        assert!(listed.get("menus").is_some(), "{listed}");
         assert!(
-            matches!(set, protocol::ws::SettingResult::Refused { .. }),
+            matches!(set, protocol::ws::SettingResult::Applied { .. }),
             "{set:?}"
         );
     }

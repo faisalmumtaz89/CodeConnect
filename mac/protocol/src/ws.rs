@@ -71,7 +71,7 @@ pub mod terminal_closed {
     pub const STOPPING: &str = "stopping";
     /// Another viewer took the shell (an open with `takeover`), or held it when this open did not take over.
     pub const SUPERSEDED: &str = "superseded";
-    /// The run is not live: ended, or not known here.
+    /// The run is neither live nor one the person's next message relaunches, or is not known here.
     pub const NOT_LIVE: &str = "not_live";
     /// The run is live but has not said which folder it is in yet: a Claude run before its first report.
     pub const NOT_READY: &str = "not_ready";

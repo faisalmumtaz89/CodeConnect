@@ -332,6 +332,34 @@
         "last_seq": 0,
         "lifecycle": "exited",
         "link": "detached",
+        "menus": {
+          "models": [
+            {
+              "efforts": [],
+              "label": "gpt-test",
+              "value": "gpt-test"
+            }
+          ],
+          "modes": [
+            {
+              "label": "Default",
+              "value": "auto"
+            },
+            {
+              "label": "Read Only",
+              "value": "read-only"
+            },
+            {
+              "label": "Plan",
+              "value": "plan"
+            },
+            {
+              "confirm": true,
+              "label": "Full Access",
+              "value": "full-access"
+            }
+          ]
+        },
         "model": {
           "seq": 11,
           "value": "gpt-6.1-sol"
@@ -611,6 +639,34 @@
     "last_seq": 0,
     "lifecycle": "exited",
     "link": "detached",
+    "menus": {
+      "models": [
+        {
+          "efforts": [],
+          "label": "gpt-test",
+          "value": "gpt-test"
+        }
+      ],
+      "modes": [
+        {
+          "label": "Default",
+          "value": "auto"
+        },
+        {
+          "label": "Read Only",
+          "value": "read-only"
+        },
+        {
+          "label": "Plan",
+          "value": "plan"
+        },
+        {
+          "confirm": true,
+          "label": "Full Access",
+          "value": "full-access"
+        }
+      ]
+    },
     "project_label": "project",
     "relaunchable": true,
     "rewind": {
@@ -635,6 +691,34 @@
     "last_seq": 0,
     "lifecycle": "exited",
     "link": "detached",
+    "menus": {
+      "models": [
+        {
+          "efforts": [],
+          "label": "gpt-test",
+          "value": "gpt-test"
+        }
+      ],
+      "modes": [
+        {
+          "label": "Default",
+          "value": "auto"
+        },
+        {
+          "label": "Read Only",
+          "value": "read-only"
+        },
+        {
+          "label": "Plan",
+          "value": "plan"
+        },
+        {
+          "confirm": true,
+          "label": "Full Access",
+          "value": "full-access"
+        }
+      ]
+    },
     "project_label": "project",
     "relaunchable": true,
     "rewind": {

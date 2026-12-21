@@ -783,7 +783,7 @@ pub const PROTOCOL_MISMATCH: &str =
 ///       - [`event::SessionSummary`]'s `menus` ([`event::RunMenus`]: the run's models with
 ///         their efforts, its permission modes, and `selected_model`, the model the run's
 ///         model fact names, for display) on such a run while it is live, once its
-///         start is answered; and `effort`, the effort the run last took (an app's change, or
+///         start is answered, and while it is ended and `relaunchable`; and `effort`, the effort the run last took (an app's change, or
 ///         claude's own receipt for a typed `/effort`). No capability: a client offers the
 ///         controls where a summary carries `menus`, which a daemon below 39 never sends.
 ///       - A `notification` event `model_set {effort}` when claude took an app's effort
@@ -850,8 +850,8 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     A Codex entry carries none: its `value` is the model. A daemon below 45 sends none.
 ///   * `46` — **An ended run names its model as its menu did.**
 ///
-///     No message changes shape. A [`event::SessionSummary`] of a run CodeConnect started that is sent no
-///     `menus` (it is not live: stopping, ended, or failed in a switch of account) may carry `model_label`,
+///     No message changes shape. A [`event::SessionSummary`] of a run CodeConnect started that is not
+///     live (stopping, ended, or failed in a switch of account) may carry `model_label`,
 ///     the label of the start's entry for its model, by the rule the apps name a live run's model by, so an
 ///     ended run reads "Opus", not `claude-opus-5-5`. A daemon of 0.19.14 or older sends it for a Claude
 ///     run only, and a daemon below 46 sends none: an app then shows the model as reported.

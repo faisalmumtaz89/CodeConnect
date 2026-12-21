@@ -39,7 +39,8 @@ pub fn codex_mode(approval: &str, sandbox: &str, collaboration: &str) -> Option<
 
 /// The kind ccd files an Antigravity run's settings under: the current `model` (a family, as agy's `model` option
 /// names it), `effort` (its `thought_level`) and `mode`, as agy's `configOptions` give them at the session's opening
-/// and at each change, or the `mode` alone of a `current_mode_update`.
+/// and at each change, or the `mode` alone of a `current_mode_update`. Of an Antigravity or a Claude run that has ended,
+/// what the person chose for its next start, named alone.
 pub const ACP_SETTINGS: &str = "acp_settings";
 
 /// Whether `event` is a Codex run's settings ([`CODEX_SETTINGS`]).
@@ -58,13 +59,15 @@ fn settings_report(event: &Event) -> bool {
 pub struct SessionFacts {
     pub model: Option<Fact>,
     /// The newest receipt of a model change claude gave the run (its `Set model to …` line, a
-    /// `user_message` [`model_fact`] reads), whatever was filed since; it outlives the run's end.
+    /// `user_message` [`model_fact`] reads), or the model chosen for its next start ([`ACP_SETTINGS`]), whatever was
+    /// filed since; it outlives the run's end.
     pub model_receipt: Option<Fact>,
     pub permission_mode: Option<Fact>,
     pub effort: Option<Fact>,
     /// The seq of the run's newest `session_end`, 0 before one. `effort` is the live
     /// process's own: an effort decided before the end is not the next process's until that
-    /// process is given it (a relaunch gives it, as [`Self::ended_with`]) and says so. A switch
+    /// process is given it (a relaunch gives it, as [`Self::ended_with`]) and says so; one decided after the end is the
+    /// person's choice for the next process. A switch
     /// of account's end ([`crate::event::SWITCHED_TO`]) is the exception: its relaunch gives the
     /// next process the effort with no word of it, so the effort is kept through that end.
     pub ended: u64,
@@ -81,7 +84,7 @@ impl SessionFacts {
     /// The live path folds each run's events in the order they are filed, which never does that.
     pub fn observe(&mut self, event: &Event) {
         if let Some(fact) = model_fact(event) {
-            if event.kind == EventKind::UserMessage
+            if (event.kind == EventKind::UserMessage || event.kind.as_str() == ACP_SETTINGS)
                 && self
                     .model_receipt
                     .as_ref()

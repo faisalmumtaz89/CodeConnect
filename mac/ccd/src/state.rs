@@ -4292,7 +4292,16 @@ impl Daemon {
                 requests.insert((uid, request_id), filed);
             }
         }
-        // A live run CodeConnect started offers its settings: a Claude run's from its start's
+        // An ended run the person's next message relaunches, of either agent.
+        let mut relaunchable: HashSet<String> = HashSet::new();
+        for row in &rows {
+            if row.lifecycle == Lifecycle::Exited
+                && self.db.relaunchable(row.session_uid.clone()).await?
+            {
+                relaunchable.insert(row.session_uid.clone());
+            }
+        }
+        // A live run CodeConnect started, or a relaunchable one, offers its settings: a Claude run's from its start's
         // answer, with the one its model fact names marked (its newest receipt, kept in its
         // facts, read for that); a Codex run's from its start's check and the model it started
         // on, and an Antigravity run's from its start's outcome, each with its model fact marked as it is.
@@ -4301,12 +4310,13 @@ impl Daemon {
         // fact is named by the chosen entry's id, never by claude's receipt of a change.
         let mut choosing: Vec<(String, Vec<serde_json::Value>)> = Vec::new();
         let mut codex_menus: Vec<String> = Vec::new();
-        // A Codex run that is not live keeps its menu only to name its model by.
+        // A Codex run that is not live names its model by its menu's entry.
         let mut codex_ended: Vec<(String, protocol::event::RunMenus)> = Vec::new();
         for row in &rows {
             // A run its switch is moving offers them while a message moves it (its move gate held): its next process
-            // takes a change. Ended by its switch with nothing moving it, it offers none, as an ended run.
-            let live = row.lifecycle == Lifecycle::Live
+            // takes a change, as a relaunchable run's does.
+            let offers = row.lifecycle == Lifecycle::Live
+                || relaunchable.contains(&row.session_uid)
                 || switching.get(&row.session_uid) == Some(&crate::store::Store::SWITCH_MOVED)
                     && self.move_gate(&row.session_uid).await.try_lock().is_err();
             let Some(models) = self.db.hosted_models(row.session_uid.clone()).await? else {
@@ -4314,39 +4324,34 @@ impl Daemon {
             };
             match row.agent {
                 protocol::agent::AgentKind::Claude => {
-                    if live {
+                    if offers {
                         menus.insert(row.session_uid.clone(), crate::claude_host::menus(&models));
                     }
                     choosing.push((row.session_uid.clone(), models));
                 }
-                protocol::agent::AgentKind::Codex if live => {
-                    menus.insert(row.session_uid.clone(), crate::codex_host::menus(&models));
-                    codex_menus.push(row.session_uid.clone());
-                }
                 protocol::agent::AgentKind::Codex => {
-                    codex_ended.push((row.session_uid.clone(), crate::codex_host::menus(&models)));
+                    let menu = crate::codex_host::menus(&models);
+                    if row.lifecycle != Lifecycle::Live {
+                        codex_ended.push((row.session_uid.clone(), menu.clone()));
+                    }
+                    if offers {
+                        menus.insert(row.session_uid.clone(), menu);
+                        codex_menus.push(row.session_uid.clone());
+                    }
                 }
                 // agy's model families and modes, its model fact a family as its menu names it, as Codex's is.
                 protocol::agent::AgentKind::Acp(provider) => {
                     let modes = self.db.hosted_modes(row.session_uid.clone()).await?;
                     let menu = crate::claude_host::acp_menus(provider, &models, &modes);
-                    if live {
+                    if row.lifecycle != Lifecycle::Live {
+                        codex_ended.push((row.session_uid.clone(), menu.clone()));
+                    }
+                    if offers {
                         menus.insert(row.session_uid.clone(), menu);
                         codex_menus.push(row.session_uid.clone());
-                    } else {
-                        codex_ended.push((row.session_uid.clone(), menu));
                     }
                 }
                 protocol::agent::AgentKind::Unsupported(_) => {}
-            }
-        }
-        // An ended run the person's next message relaunches, of either agent.
-        let mut relaunchable: HashSet<String> = HashSet::new();
-        for row in &rows {
-            if row.lifecycle == Lifecycle::Exited
-                && self.db.relaunchable(row.session_uid.clone()).await?
-            {
-                relaunchable.insert(row.session_uid.clone());
             }
         }
         // A run a move stopped, and not started since: it carries on where the move took it.
@@ -4376,7 +4381,7 @@ impl Daemon {
                 .as_deref()
                 .and_then(|value| crate::claude_host::entry_model_id(models, value))
             {
-                if !menus.contains_key(uid) {
+                if !menus.contains_key(uid) || relaunchable.contains(uid) {
                     if let Some(label) = crate::claude_host::entry_label(models, &id) {
                         model_labels.insert(uid.clone(), label);
                     }
@@ -4721,7 +4726,8 @@ impl Daemon {
     /// [`ClientMessage::SetModel`](protocol::ws::ClientMessage::SetModel) and
     /// [`ClientMessage::SetMode`](protocol::ws::ClientMessage::SetMode): change a Claude run
     /// CodeConnect started ([`crate::claude_host::set_setting`]), or a Codex one through its
-    /// link ([`crate::codex_host::set_setting`], minor 43).
+    /// link ([`crate::codex_host::set_setting`], minor 43). An ended run its next message relaunches keeps the change for
+    /// that start ([`crate::claude_host::keep_choice`]).
     pub async fn set_setting(
         &self,
         session_ref: &str,
@@ -6114,10 +6120,11 @@ impl Daemon {
                 pending,
                 model: facts.and_then(|facts| facts.model.clone()),
                 permission_mode: facts.and_then(|facts| facts.permission_mode.clone()),
-                // An ended run names the effort its process ended with; any other, the effort its process has now.
+                // An ended run names the effort chosen for its next process, else the one its process ended with; any
+                // other, the effort its process has now.
                 effort: facts.and_then(|facts| {
                     if row.lifecycle == Lifecycle::Exited {
-                        facts.ended_with.clone()
+                        facts.effort.clone().or(facts.ended_with.clone())
                     } else {
                         facts.effort.clone()
                     }

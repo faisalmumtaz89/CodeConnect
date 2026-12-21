@@ -1026,8 +1026,17 @@ async fn link(
                         let thread = &due.thread;
                         let kept = kept.as_ref();
                         if let Err(why) =
-                            resumed(&daemon, &uid, &client, &mut adapter, &answer, thread, kept)
-                                .await
+                            resumed(
+                                &daemon,
+                                &uid,
+                                &client,
+                                &mut adapter,
+                                &answer,
+                                thread,
+                                kept,
+                                false,
+                            )
+                            .await
                         {
                             // Out of Plan, the run takes no message: the link ends, and the
                             // run is left `live` and unlinked, as a reconnect that failed
@@ -2465,7 +2474,10 @@ async fn unfiled(
 /// none leaves a run wider than its kept mode (decision 253). The answer's own settings are
 /// filed only when Plan was not set again: when it was, Codex's report of Plan is the run's
 /// next settings fact, so a refusal, a crash or a restart before that report leaves Plan the
-/// kept mode, and the next resume sets it again. `Err` when Plan was not put back.
+/// kept mode, and the next resume sets it again. A relaunch of a run whose settings the person
+/// changed while it was ended (`chosen`) sets its model and effort the same way ([`set_chosen`]).
+/// `Err` when Plan was not put back or a choice was not set.
+#[allow(clippy::too_many_arguments)]
 async fn resumed(
     daemon: &Arc<Daemon>,
     uid: &str,
@@ -2474,6 +2486,7 @@ async fn resumed(
     answer: &Value,
     thread: &str,
     kept: Option<&Value>,
+    chosen: bool,
 ) -> Result<Vec<String>, String> {
     daemon.codex_history_mode(uid, &answer["thread"]).await;
     let spreading = daemon
@@ -2522,7 +2535,7 @@ async fn resumed(
         }
     };
     let now = adapter.settings().or(kept).cloned();
-    if !keep_plan(
+    let plan = keep_plan(
         client,
         thread,
         adapter,
@@ -2531,11 +2544,49 @@ async fn resumed(
         now,
         !running.is_empty(),
     )
-    .await?
-    {
+    .await?;
+    let set = match kept.filter(|_| chosen) {
+        Some(kept) => set_chosen(client, thread, adapter, kept, answer).await?,
+        None => false,
+    };
+    if !plan && !set {
         file(daemon, uid, settings).await;
     }
     Ok(running)
+}
+
+/// The model and the effort the person chose while the run was ended (`kept`, its newest `codex_settings` fact) set on
+/// the thread `thread`, as an app's change is ([`change_settings`]), where the resume's `answer` names others: Codex's
+/// resume restores the thread's own. Whether one was sent and taken; `Err`, with Codex's reason, when Codex refuses it
+/// or does not answer.
+async fn set_chosen(
+    client: &Client,
+    thread: &str,
+    adapter: &mut CodexAdapter,
+    kept: &Value,
+    answer: &Value,
+) -> Result<bool, String> {
+    let model = kept["model"]
+        .as_str()
+        .filter(|model| answer["model"].as_str() != Some(*model))
+        .map(str::to_string);
+    let effort = (kept["effort"] != answer["reasoningEffort"]).then(|| {
+        kept["effort"]
+            .as_str()
+            .unwrap_or(protocol::DEFAULT_EFFORT)
+            .to_string()
+    });
+    if model.is_none() && effort.is_none() {
+        return Ok(false);
+    }
+    let now = adapter.settings().or(Some(kept)).cloned();
+    let setting = crate::claude_host::Setting::Model { model, effort };
+    match change_settings(client, thread, adapter, now, false, &setting).await {
+        SettingResult::Applied { .. } => Ok(true),
+        SettingResult::Refused { reason } | SettingResult::Indeterminate { reason } => {
+            Err(format!("the settings chosen for it were not set: {reason}"))
+        }
+    }
 }
 
 /// The thread `thread` put back in Plan when the settings it was resumed from (`kept`, a
@@ -2624,7 +2675,7 @@ async fn resume(
         .await
         .map_err(|err| format!("could not read its settings: {err:#}"))?;
     let (adapter, owed, cards) =
-        resume_thread(daemon, &client, run, codeconnect, kept, None).await?;
+        resume_thread(daemon, &client, run, codeconnect, kept, None, false).await?;
     Ok((client, adapter, owed, cards))
 }
 
@@ -2643,6 +2694,7 @@ async fn resume_thread(
     codeconnect: &Path,
     kept: Option<Value>,
     model: Option<String>,
+    chosen: bool,
 ) -> Result<(CodexAdapter, Option<Owed>, HashMap<String, Card>), String> {
     let uid = &run.session_uid.clone();
     let folders = folders(&run.cwd, daemon.config.git_bin.as_deref()).await?;
@@ -2742,6 +2794,7 @@ async fn resume_thread(
         &answer,
         &run.thread,
         kept.as_ref(),
+        chosen,
     )
     .await?;
     crate::log_info!(
@@ -3218,10 +3271,17 @@ async fn launch_again(
         (true, None) if spreading => return Err("The session’s model is unknown.".into()),
         _ => None,
     };
-    // The run's effort needs nothing here: Codex's own resume restores the thread's effort (seen on 0.170.0 on
-    // 2026-11-22).
+    // Codex's own resume restores the thread's model and effort (seen on 0.170.0 on 2026-11-22), so they are set only
+    // when the person changed the run's settings since it ended; a model this account does not offer has given way.
+    let facts = daemon
+        .db
+        .session_facts(uid.clone())
+        .await
+        .map_err(|err| format!("could not read what was chosen for it: {err:#}"))?;
+    let chosen =
+        changed_model.is_none() && facts.model.is_some_and(|model| model.seq > facts.ended);
     let (adapter, owed, cards) =
-        resume_thread(daemon, &client, run, &codeconnect, kept, resumed_on).await?;
+        resume_thread(daemon, &client, run, &codeconnect, kept, resumed_on, chosen).await?;
     if let Some(((from, from_name), (to, to_name))) = changed_model {
         let uid = &run.session_uid;
         let account = account.and_then(|account| {
@@ -3538,6 +3598,20 @@ fn mode_params(mode: &Value, current: Option<&Value>) -> Option<Value> {
     Some(params)
 }
 
+/// `settings`, a `codex_settings` fact's, in the menu mode `mode`: its preset's approval policy and sandbox, Plan
+/// keeping their own (decision 174), and its collaboration mode.
+pub(crate) fn put_in_mode(settings: &mut Value, mode: &str) {
+    if let Some((approval, sandbox)) = preset(mode) {
+        settings["approval_policy"] = approval.into();
+        settings["sandbox"] = sandbox.into();
+    }
+    settings["collaboration_mode"] = if mode == "plan" { "plan" } else { "default" }.into();
+}
+
+/// Why a change that takes the rest of the run's settings as they are is refused before Codex has named any.
+const NO_SETTINGS_YET: &str =
+    "Codex hasn't said what this session's settings are yet, so nothing was changed.";
+
 /// How long the link waits for Codex to answer a settings change.
 const SETTING_WAIT: Duration = Duration::from_secs(10);
 
@@ -3573,9 +3647,7 @@ async fn update_settings(
 ) -> SettingResult {
     let Some(mut params) = params else {
         return SettingResult::Refused {
-            reason: "Codex hasn't said what this session's settings are yet, so nothing was \
-                     changed."
-                .into(),
+            reason: NO_SETTINGS_YET.into(),
         };
     };
     params["threadId"] = thread.into();
@@ -3601,8 +3673,9 @@ async fn update_settings(
 }
 
 /// An app's settings change for the engine Codex run `uid`, whose link takes asks on
-/// `commands` when it is attached. Refused before anything is sent when the run is not live,
-/// its link is not attached, the model or the effort is not on its menu, the mode is not one
+/// `commands` when it is attached; an ended run its next message relaunches has the change kept
+/// for that start instead ([`crate::claude_host::keep_choice`], [`set_chosen`]). Refused before
+/// anything is sent when the run is neither, a live run's link is not attached, the model or the effort is not on its menu, the mode is not one
 /// of [`MODES`], or Full Access comes without the person's confirmation in the app; otherwise
 /// the link sends it ([`change_settings`]).
 pub(crate) async fn set_setting(
@@ -3638,15 +3711,10 @@ pub(crate) async fn set_setting(
             }
         }
     }
-    match daemon.db.hosted_link(uid.to_string()).await {
-        Ok(Some(linked)) if linked.lifecycle == Lifecycle::Live => {}
-        Ok(Some(_)) => return refused("This session isn’t running, so nothing was changed."),
-        Ok(None) => return refused(crate::claude_host::NOT_FROM_THE_APP),
-        Err(err) => {
-            crate::log_error!("{uid}: could not read its host: {err:#}");
-            return refused("This computer could not read the session.");
-        }
-    }
+    let live = match crate::claude_host::takes_settings(daemon, uid).await {
+        Ok(live) => live,
+        Err(reason) => return refused(reason),
+    };
     if let Setting::Model { model, effort } = &setting {
         let menus = match daemon.db.hosted_models(uid.to_string()).await {
             Ok(models) => menus(&models.unwrap_or_default()),
@@ -3673,6 +3741,52 @@ pub(crate) async fn set_setting(
                 "Codex doesn’t offer that effort in this session; nothing was changed.",
             );
         }
+    }
+    if !live {
+        let named = match daemon.db.newest_codex_settings(uid.to_string()).await {
+            Ok(named) => named,
+            Err(err) => {
+                crate::log_error!("{uid}: could not read its settings: {err:#}");
+                return refused("This computer could not read the session.");
+            }
+        };
+        if named.is_none() {
+            return refused(NO_SETTINGS_YET);
+        }
+        // With the mode the run starts in here, so a change of model never brings a sandbox's mode home.
+        let mut settings = crate::moves::codex_settings(daemon, uid, named)
+            .await
+            .unwrap_or_default();
+        let to_default = matches!(&setting, Setting::Model { effort: Some(effort), .. }
+            if effort == protocol::DEFAULT_EFFORT);
+        match setting {
+            Setting::Model { model, effort } => {
+                if let Some(model) = model {
+                    settings["model"] = model.into();
+                }
+                if let Some(effort) = effort {
+                    // None is the model's own default, as Codex names it.
+                    settings["effort"] = Some(effort)
+                        .filter(|effort| effort != protocol::DEFAULT_EFFORT)
+                        .into();
+                }
+            }
+            Setting::Mode { mode, .. } => put_in_mode(&mut settings, &mode),
+        }
+        let kind = protocol::facts::CODEX_SETTINGS;
+        let kept = crate::claude_host::keep_choice(daemon, uid, kind, settings).await;
+        // Those settings name no effort, which is no fact of the run's, so the run's effort is noted as `default`, as a
+        // live run's is.
+        if to_default && matches!(kept, SettingResult::Applied { .. }) {
+            if let Ok(id) = protocol::uid::new() {
+                let id = format!("reset:{id}");
+                let reset = crate::claude_host::effort_notice(uid, protocol::DEFAULT_EFFORT, &id);
+                if let Err(err) = daemon.ingest(reset).await {
+                    crate::log_error!("{uid}: could not file a Codex event: {err:#}");
+                }
+            }
+        }
+        return kept;
     }
     let lost =
         || refused("The computer lost its connection to this session, so nothing was changed.");
@@ -10181,6 +10295,202 @@ mod tests {
         }
     }
 
+    /// **A model, an effort and a mode chosen on an ended Codex run are what its relaunch sends Codex**, whose resume
+    /// restores the thread's own: the resume asks for the chosen approval and sandbox, and one settings update names the
+    /// chosen model and effort, before the message. A run nobody changed is resumed with no settings update, and one whose
+    /// change Codex refuses takes no message and keeps the choice.
+    #[tokio::test]
+    async fn a_setting_chosen_on_an_ended_codex_run_is_sent_at_its_relaunch() {
+        use crate::claude_host::Setting;
+        let _env = crate::ProcessEnvRead::take();
+        let models = recorded_models();
+        let named = |entry: &Value| entry["model"].as_str().unwrap().to_string();
+        let (own, other) = (named(&models[0]), named(&models[1]));
+        let effort = models[1]["supportedReasoningEfforts"][0]["reasoningEffort"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        for case in ["unchanged", "changed", "refused"] {
+            let rig = rig();
+            let (uid, ws) = engine_run_offering(&rig, &models, &own).await;
+            app_server_ended(&rig, &uid, ws).await;
+            let daemon = relauncher(&rig);
+            daemon.recover().await;
+            let now = summary_of(&daemon, &uid).await;
+            assert_eq!(now.menus.unwrap().selected_model, Some(own.clone()));
+            let mode = |confirmed| Setting::Mode {
+                mode: "full-access".into(),
+                confirmed,
+            };
+            assert!(matches!(
+                daemon.set_setting(&uid, mode(false)).await,
+                SettingResult::Refused { .. }
+            ));
+            let set = Setting::Model {
+                model: Some(other.clone()),
+                effort: Some(effort.clone()),
+            };
+            if case != "unchanged" {
+                for setting in [set, mode(true)] {
+                    assert_eq!(
+                        daemon.set_setting(&uid, setting).await,
+                        SettingResult::Applied {
+                            applies: Applies::Now
+                        }
+                    );
+                }
+            }
+            let chosen = |now: protocol::event::SessionSummary| {
+                (
+                    now.menus.and_then(|menus| menus.selected_model),
+                    now.effort.map(|fact| fact.value),
+                    now.permission_mode.map(|fact| fact.value),
+                )
+            };
+            let want = (
+                Some(other.clone()),
+                Some(effort.clone()),
+                Some("full-access".to_string()),
+            );
+            if case != "unchanged" {
+                assert_eq!(chosen(summary_of(&daemon, &uid).await), want);
+            }
+            let mut said = saying(&daemon, &uid, "say-again", "carry on");
+            let (mut ws, resumed) = tokio::select! {
+                served = relaunch_served_with(&rig, 2, |asked| {
+                    let mut answer = START_SETTINGS.clone();
+                    answer["model"] = own.clone().into();
+                    answer["thread"] = finished_thread();
+                    answer["approvalPolicy"] = asked["params"]["approvalPolicy"].clone();
+                    if asked["params"]["sandbox"] == "danger-full-access" {
+                        answer["sandbox"] = json!({"type": "dangerFullAccess"});
+                    }
+                    answer
+                }) => served,
+                refused = &mut said => panic!("{case}: answered before its relaunch: {refused:?}"),
+            };
+            assert!(resumed["params"]["model"].is_null(), "{case}: {resumed}");
+            if case == "unchanged" {
+                assert_eq!(resumed["params"]["approvalPolicy"], "on-request");
+                assert_eq!(resumed["params"]["sandbox"], "workspace-write");
+            } else {
+                assert_eq!(resumed["params"]["approvalPolicy"], "never");
+                assert_eq!(resumed["params"]["sandbox"], "danger-full-access");
+                let update = asked(&mut ws, "thread/settings/update").await;
+                assert_eq!(
+                    update["params"],
+                    json!({"threadId": "thr-x6", "model": other, "effort": effort})
+                );
+                if case == "refused" {
+                    tell(
+                        &mut ws,
+                        &json!({"id": update["id"], "error": {"code": -32600, "message": "no"}}),
+                    )
+                    .await;
+                    assert!(matches!(
+                        said.await.unwrap(),
+                        protocol::ws::ComposeResult::Rejected { .. }
+                    ));
+                    assert_eq!(chosen(summary_of(&daemon, &uid).await), want);
+                    continue;
+                }
+                answer(&mut ws, &update, json!({})).await;
+            }
+            let sent = asked(&mut ws, "turn/start").await;
+            answer(&mut ws, &sent, json!({"turn": {"id": "turn-again"}})).await;
+            assert!(matches!(
+                said.await.unwrap(),
+                protocol::ws::ComposeResult::Started { .. }
+            ));
+            if case == "changed" {
+                assert_eq!(chosen(summary_of(&daemon, &uid).await), want);
+            }
+            drop(ws);
+            end_run(&rig, &uid).await;
+        }
+    }
+
+    /// The thread `thr-x6` as a resume answers it: a recorded one whose turns are over.
+    fn finished_thread() -> serde_json::Value {
+        let capture: serde_json::Value = serde_json::from_str(FOLLOW_UP).unwrap();
+        let mut thread = capture["answerAfter"]["result"]["thread"].clone();
+        thread["id"] = "thr-x6".into();
+        thread["sessionId"] = "thr-x6".into();
+        thread
+    }
+
+    /// **`default` chosen on an ended Codex run is the way back to the model's own effort at its relaunch**: the run
+    /// reads `default` at once, and Codex, whose resume restores the thread's High, is asked for the collaboration mode
+    /// with no effort.
+    #[tokio::test]
+    async fn an_ended_codex_run_set_to_its_default_effort_is_relaunched_at_it() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let models = recorded_models();
+        let (uid, mut ws) = engine_run_offering(&rig, &models, "gpt-6.1-sol").await;
+        let high = settings_report(
+            "gpt-6.1-sol",
+            "high",
+            "on-request",
+            "workspaceWrite",
+            "default",
+        );
+        tell(&mut ws, &high).await;
+        let effort = |now: protocol::event::SessionSummary| now.effort.map(|fact| fact.value);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while effort(summary_of(&rig.daemon, &uid).await).as_deref() != Some("high") {
+            assert!(Instant::now() < deadline, "its settings were not filed");
+            tokio::time::sleep(POLL).await;
+        }
+        app_server_ended(&rig, &uid, ws).await;
+        let daemon = relauncher(&rig);
+        daemon.recover().await;
+        assert_eq!(
+            effort(summary_of(&daemon, &uid).await).as_deref(),
+            Some("high")
+        );
+        let setting = crate::claude_host::Setting::Model {
+            model: None,
+            effort: Some("default".into()),
+        };
+        assert!(matches!(
+            daemon.set_setting(&uid, setting).await,
+            SettingResult::Applied { .. }
+        ));
+        assert_eq!(
+            effort(summary_of(&daemon, &uid).await).as_deref(),
+            Some("default")
+        );
+        let mut said = saying(&daemon, &uid, "say-again", "carry on");
+        let mut resume = START_SETTINGS.clone();
+        resume["model"] = "gpt-6.1-sol".into();
+        resume["reasoningEffort"] = "high".into();
+        resume["thread"] = finished_thread();
+        let (mut ws, _) = tokio::select! {
+            served = relaunch_served(&rig, 2, resume) => served,
+            refused = &mut said => panic!("answered before its relaunch: {refused:?}"),
+        };
+        let update = asked(&mut ws, "thread/settings/update").await;
+        assert_eq!(
+            update["params"],
+            json!({"threadId": "thr-x6", "collaborationMode": {"mode": "default", "settings":
+                {"model": "gpt-6.1-sol", "reasoning_effort": null, "developer_instructions": null}}})
+        );
+        answer(&mut ws, &update, json!({})).await;
+        let sent = asked(&mut ws, "turn/start").await;
+        answer(&mut ws, &sent, json!({"turn": {"id": "turn-again"}})).await;
+        assert!(matches!(
+            said.await.unwrap(),
+            protocol::ws::ComposeResult::Started { .. }
+        ));
+        assert_eq!(
+            effort(summary_of(&daemon, &uid).await).as_deref(),
+            Some("default")
+        );
+        drop(ws);
+        end_run(&rig, &uid).await;
+    }
+
     /// **A ccd restarted in a Codex move's stop files the switch's end** (306): the person's message had marked a quiet
     /// run moving and its app-server was told to stop, or not yet, when ccd stopped; opened again, an app-server
     /// still alive is stopped, and the end filed is the switch's, never an ordinary one.
@@ -13090,10 +13400,11 @@ mod tests {
     }
 
     /// **A Codex run that is not live names its model as its menu did** (minor 46, for Codex too): live, its summary
-    /// carries `menus` and no `model_label`; ended, or failed in a switch, it carries no `menus`, and `model_label` is
+    /// carries `menus` and no `model_label`; ended, or failed in a switch, it carries its `menus` too, since its next
+    /// message relaunches it, and `model_label` is
     /// the name its model's entry had (Codex's `displayName`). A model whose entry has no name of its own (one Codex
     /// started on that its check did not list) carries none, and the apps show the id. One its switch ended, with no
-    /// message moving it, reads as ended too: its `menus` are offered only while a message moves it (minor 52).
+    /// message moving it, reads as ended too.
     #[tokio::test]
     async fn a_codex_run_not_live_names_its_model_as_its_menu_did() {
         let _env = crate::ProcessEnvRead::take();
@@ -13120,7 +13431,7 @@ mod tests {
                 let shown = serde_json::to_value(summary_of(&rig.daemon, &uid).await).unwrap();
                 assert_eq!(shown["switching"].as_str(), switching, "{shown}");
                 assert_eq!(shown["model"]["value"], model, "{shown}");
-                assert_eq!(shown.get("menus"), None, "{shown}");
+                assert!(shown.get("menus").is_some(), "{shown}");
                 assert_eq!(
                     shown["model_label"].as_str(),
                     label,

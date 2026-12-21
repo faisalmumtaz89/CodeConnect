@@ -885,9 +885,9 @@ must pass. The run then reads `starting`, so a second message meanwhile is refus
 host in the run's folder resumes claude's session in the folder claude ran in, with the
 message as its first words: the run's model as its menu marks it chosen, the folder answer it
 started with (lowered if the folder has since been answered not trusted), and the mode the
-run was in when it is "Ask before edits", "Accept edits" or "Plan", so such a run does not gain
-permissions by starting again (the owner's decision 253); a run in Full Access, or in a
-mode the menu does not list (such as `dontAsk`), is given none, so the new claude starts in the
+run was in when it is one of its menu's four, Full Access included, so such a run does not gain
+permissions by starting again (the owner's decision 253); a run in a
+mode the menu does not list (such as `dontAsk`) is given none, so the new claude starts in the
 person's own default, which can be wider than an unlisted mode; a mode that cannot be read
 refuses the message, nothing sent. The mode is the one claude last reported: a change claude
 took and did not report before it ended is not kept. Its first init says
@@ -898,8 +898,15 @@ sent. With no answer within 15 s, inside the apps' 20 s wait, the message reads
 indeterminate and the relaunch goes on. The effort the old process ended with is carried over:
 while ended the run reads that effort, and the relaunched claude starts at it (`--effort`), which
 ccd files as the run's effort once claude has taken the start; a run that ended naming none starts
-at claude's default and reads none. A Codex run's effort is restored by Codex's own resume. A ccd restart in the
+at claude's default and reads none. A Codex run's model and effort are restored by Codex's own resume. A ccd restart in the
 seconds of a relaunch files the resumed start with no `source`.
+Until then such a run, of any agent, is as a quiet live one: its summary carries its `menus`, `set_model` and `set_mode`
+are checked against them and answered `applied` `now`, and its shell opens. The change is filed as the run's settings
+(`acp_settings` for a Claude or an ACP run, `codex_settings` for a Codex one), so the run reads it at once, and the
+relaunch starts with it: in the new host's `start`, or, for a Codex run, the approval and sandbox in `thread/resume` and
+the model and effort in one `thread/settings/update` after it, before the message, only when they were changed. When Codex
+refuses that update nothing is sent, and the choice stays. A run that nothing relaunches is refused both ("This session
+isn’t running, so nothing was changed.", `not_live`).
 ccd stops the process of a run on this computer, of any agent, that has been idle for 30 minutes, so that its memory
 is free. Its end reads "Stopped: its process ended" with no exit code and no `ended_by`, so the next message
 relaunches it as above, and its shell stays open until the run is ended, removed or archived. The 30 minutes are looked at on the liveness tick
@@ -930,7 +937,7 @@ argument hint (`entries`); it is `unavailable` until an init names the commands 
 to its own screen.
 An app changes such a run's model, its effort or its permission mode with `set_model` and
 `set_mode` (minor 39), each answered with a `setting_result`. Each value must be one the run's
-`menus` offer (its summary's while it is live: the models of its start's answer, each with
+`menus` offer (its summary's while it is live, or ended and `relaunchable`: the models of its start's answer, each with
 the efforts claude lists for it, and four modes, the agent's asking default first: "Ask
 before edits", "Accept edits", "Plan" and "Full Access"), checked before anything is
 sent. Full Access asks nothing,

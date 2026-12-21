@@ -1549,11 +1549,7 @@ pub(crate) async fn chosen_at_home(daemon: &Daemon, uid: &str, agent: &AgentKind
             let Some((mut mode, _)) = mode_from(daemon, uid, agent).await else {
                 return;
             };
-            if let Some((approval, sandbox)) = crate::codex_host::preset(chosen) {
-                mode["approval_policy"] = approval.into();
-                mode["sandbox"] = sandbox.into();
-            }
-            mode["collaboration_mode"] = if chosen == "plan" { "plan" } else { "default" }.into();
+            crate::codex_host::put_in_mode(&mut mode, chosen);
             mode
         }
         _ => serde_json::json!({"mode": chosen}),

@@ -614,12 +614,12 @@ pub struct SessionSummary {
     pub effort: Option<Fact>,
     /// What an app may set this run to (minor 39): a live Claude run CodeConnect started,
     /// once its start is answered, or a live Codex one (minor 43), and one its switch of account is moving
-    /// ([`Switching::Moved`], minor 52). Omitted for any other run, before then, once it has ended, and from an
-    /// older daemon; a client offers the model, effort and mode controls only where it is.
+    /// ([`Switching::Moved`], minor 52); and an ended one the person's next message relaunches (`relaunchable`), which
+    /// then starts with what is chosen. Omitted for any other run, before then, and from an older daemon; a client
+    /// offers the model, effort and mode controls only where it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub menus: Option<RunMenus>,
-    /// The name the apps give `model` on a run CodeConnect started that is sent no `menus`
-    /// (minor 46: it is not live), by the rule they name a live run's model by: on a Claude run,
+    /// The name the apps give `model` on a run CodeConnect started that is not live (minor 46), by the rule they name a live run's model by: on a Claude run,
     /// the label of its start's entry whose value the model is, else of the entry, the default
     /// one aside, that runs it; on a Codex run, the name (`displayName`) of its start's entry for
     /// the model. Omitted for any other run and for a model no entry names.
