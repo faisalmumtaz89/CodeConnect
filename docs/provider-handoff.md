@@ -59,7 +59,7 @@ The summary includes what the running reply has said so far. Later messages do n
 The computer holds a confirmation sent during the reply and runs the handoff when the reply ends, as the apps
 read it: the turn's end (Claude Code's `turn_complete`, and each other agent's own turn marker), or the run's end. The
 reply may finish, fail or be stopped: the handoff runs in each case, because the person confirmed that text for that
-agent, the text does not depend on how the reply ended, and the old session is ended only after the new one has
+agent, the text does not depend on how the reply ended, and the old session is stopped only after the new one has
 answered, so nothing is lost if it does not. A shell or a scheduled prompt the reply started does not keep it running
 once its turn has ended, as the apps show it done; the old session's end then ends that work with it. A card that
 appears meanwhile keeps the turn from ending, and the wait goes on, and a host link that is lost while the turn is
@@ -68,7 +68,7 @@ open does not end it. There is no limit to the wait other than the computer stay
 The old session's control gate is not held while waiting, so its Stop and its card's answer still work; it is taken,
 without waiting for it, once the reply has ended, so a cancel is seen even while a message in flight holds it. A
 message the person sends to the old session during the wait is not in the summary and does not stop the handoff: that
-message goes to the old session, which the handoff then ends. If the computer stops during the wait nothing was
+message goes to the old session, which the handoff then stops. If the computer stops during the wait nothing was
 started and the answer never comes.
 
 The person can cancel the wait (`cancel_handoff {request_id, token}`, which is answered at once and does not queue

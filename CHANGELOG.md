@@ -3,6 +3,12 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.78, with the iPhone app 1.1.61
+
+- Sessions no longer need ending. A session that has been quiet for 30 minutes gives its computer's memory back by itself and looks like any other: send it a message and the same conversation carries on. End Session, the Ended state and "Archive Ended Sessions" are gone from the Mac and the iPhone.
+- Remove works on any session. On a computer it stops the agent first. For a session in a sandbox it deletes the sandbox too, after saying that work that hasn't come home is lost, and Move brings that work home first; if the sandbox can't be deleted, the session stays and says why.
+- A paused sandbox session now has a Resume button on the Mac and the iPhone, with what resuming costs beside it, so you can look at its changes, or on the Mac open its terminal, without sending a message. Its Changes keep the last diff they read, with its age, while the sandbox is paused.
+
 ## CodeConnect 0.19.77
 
 - In a sandbox session that paused, Retry on a file that didn't arrive now wakes the sandbox and sends the file again, and Send says what the file needs instead of doing nothing. Raising the E2B monthly cap now lets a session paused at the cap carry on, without restarting the app.
