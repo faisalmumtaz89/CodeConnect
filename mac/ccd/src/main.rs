@@ -27,6 +27,7 @@ mod folder_access;
 mod git;
 mod github;
 mod handoff;
+mod idle;
 mod ipc_server;
 mod legacy_credentials;
 mod log;
@@ -339,6 +340,7 @@ async fn run(sandbox: Option<sandbox::Sandbox>) -> Result<()> {
             loop {
                 ticker.tick().await;
                 daemon.watch_hosted_runs().await;
+                daemon.stop_idle_runs(std::time::Instant::now()).await;
                 if daemon.db.has_slot_cleanup().await.unwrap_or(false) {
                     start_session::refresh_facts(&daemon).await;
                 }

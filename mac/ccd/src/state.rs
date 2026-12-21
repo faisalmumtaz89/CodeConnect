@@ -247,6 +247,8 @@ pub struct Daemon {
     pub(crate) handoffs: crate::handoff::Handoffs,
     /// The moves this daemon runs or takes part in ([`crate::moves`]).
     pub(crate) moves: crate::moves::Moves,
+    /// The live runs' quiet, and the idle stops under way ([`crate::idle`]).
+    pub(crate) idle: crate::idle::Idle,
     /// Files sent for runs' agents, by upload id ([`crate::uploads`]).
     pub(crate) uploads: crate::uploads::Uploads,
     /// The runs' shells (`run_terminal`).
@@ -713,6 +715,7 @@ impl Daemon {
             starts: crate::start_session::Starts::default(),
             handoffs: crate::handoff::Handoffs::default(),
             moves: crate::moves::Moves::default(),
+            idle: crate::idle::Idle::default(),
             uploads: crate::uploads::Uploads::default(),
             terminals: crate::terminal::Terminals::default(),
             agents: Arc::default(),
@@ -4106,15 +4109,16 @@ impl Daemon {
             return Ok(true);
         }
         self.end_mail(session_uid).await;
-        // The run's shell ends with it, unless this end is an account switch's: the run is moved, not ended, and
-        // keeps its shell (`switch::ended` ends it when that run is ended in its turn).
-        if self
-            .db
-            .switch_state(session_uid.to_string())
-            .await
-            .ok()
-            .flatten()
-            != Some(crate::store::Store::SWITCH_MOVED)
+        // The run's shell ends with it, unless this end is an account switch's or the idle stop's: that run goes on at
+        // its next message, and keeps its shell (`switch::ended` ends it when that run is ended in its turn).
+        if !self.idle.stops(session_uid)
+            && self
+                .db
+                .switch_state(session_uid.to_string())
+                .await
+                .ok()
+                .flatten()
+                != Some(crate::store::Store::SWITCH_MOVED)
         {
             self.terminals
                 .end(session_uid, protocol::ws::terminal_closed::RUN_ENDED);
@@ -6220,6 +6224,8 @@ impl Daemon {
                 // Nothing left to ring about, and stale latches must not leak
                 // onto a future run.
                 self.push_gate.evict_session(session_uid);
+                self.terminals
+                    .end(session_uid, protocol::ws::terminal_closed::RUN_ENDED);
                 self.uploads
                     .remove_session(&crate::uploads::root(), session_uid);
                 protocol::ws::DeleteSessionResult::Deleted { events }
@@ -6273,6 +6279,8 @@ impl Daemon {
         if !dry_run {
             for row in &removed {
                 self.push_gate.evict_session(&row.session_uid);
+                self.terminals
+                    .end(&row.session_uid, protocol::ws::terminal_closed::RUN_ENDED);
                 self.uploads
                     .remove_session(&crate::uploads::root(), &row.session_uid);
             }
@@ -7283,6 +7291,9 @@ impl Daemon {
                 return ActionOutcome::Refused(code::GIT_FAILED, Some(format!("ended; {err:#}")))
             }
         }
+        // A shell an idle stop left open is in that folder.
+        self.terminals
+            .end(&row.session_uid, protocol::ws::terminal_closed::RUN_ENDED);
         let removed = match crate::git::remove_worktree(&main, git_bin, &top).await {
             Ok(()) => crate::git::delete_branch(&main, git_bin, branch, head_oid, timeout)
                 .await

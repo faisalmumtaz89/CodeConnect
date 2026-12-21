@@ -232,9 +232,10 @@ pub struct Config {
     /// This is the backstop for an end nobody reported: the daemon was down
     /// when the host died, or the Mac slept. Without it a run whose end nobody
     /// reported stays `live` for ever, and the fleet confidently shows agents
-    /// that have been gone for days.
+    /// that have been gone for days. The same tick stops the process of a run
+    /// that has been idle for 30 minutes.
     ///
-    /// `0` turns it off, which leaves only the startup pass — and turning it off
+    /// `0` turns both off, which leaves only the startup pass — and turning it off
     /// entirely restores the defect, so it is spelled as a deliberate choice
     /// rather than offered as a tuning knob.
     #[serde(default = "default_liveness_sweep_secs")]

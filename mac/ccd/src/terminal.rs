@@ -397,6 +397,20 @@ impl Terminals {
         foreground(master.upgrade()?.as_raw_fd()).filter(|group| group != shell)
     }
 
+    /// Whether a viewer holds the run `uid`'s shell, or a program runs in its foreground.
+    pub(crate) fn in_use(&self, uid: &str) -> bool {
+        self.foreground_job(uid).is_some()
+            || self
+                .lock()
+                .get(uid)
+                .is_some_and(|shell| shell.lock().holder.is_some())
+    }
+
+    /// How much the run `uid`'s shell has printed, if it has one.
+    pub(crate) fn printed(&self, uid: &str) -> Option<u64> {
+        self.lock().get(uid).map(|shell| shell.lock().end_offset())
+    }
+
     /// End the run `session_uid`'s shell, if it has one, viewers told `reason`. The hang-up runs on the shell's
     /// own task.
     pub(crate) fn end(&self, session_uid: &str, reason: &'static str) {
@@ -573,11 +587,7 @@ fn start(
     // names a place in this one.
     let base = daemon.terminals.generation.fetch_add(1, Ordering::Relaxed) << 40;
     let shell = Arc::new(Shell {
-        job: if daemon.sandbox.get().is_some() {
-            child.id().map(|pid| (Arc::downgrade(&master), pid as i32))
-        } else {
-            None
-        },
+        job: child.id().map(|pid| (Arc::downgrade(&master), pid as i32)),
         folder: folder.to_string(),
         state: Mutex::new(State {
             start: base,

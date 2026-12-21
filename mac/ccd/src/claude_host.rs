@@ -96,7 +96,8 @@ pub(crate) fn stopped_end() -> serde_json::Value {
 }
 
 /// The end's reason for a `live` run whose agent ended without ccd stopping it: its host
-/// found gone ([`end_if_host_gone`]), or a Claude run's claude exiting on its own. An end the
+/// found gone ([`end_if_host_gone`]), or a Claude run's claude exiting on its own; and for one the idle stop ended
+/// ([`crate::idle`]). An end the
 /// person's next message relaunches a run from ([`relaunch`], [`crate::codex_host::relaunch`]),
 /// as End run's is ([`stopped_end`]).
 pub(crate) const PROCESS_ENDED: &str = "Stopped: its process ended";
@@ -2005,6 +2006,10 @@ pub(crate) async fn stop_run(daemon: &Arc<Daemon>, uid: &str) -> StopRunResult {
             {
                 crate::switch::ended(daemon, uid).await;
             }
+            // A run the idle stop ended kept its shell.
+            daemon
+                .terminals
+                .end(uid, protocol::ws::terminal_closed::RUN_ENDED);
             return StopRunResult::AlreadyEnded;
         }
         Lifecycle::Starting => return refuse("It is still starting; end it once it has started."),
@@ -17948,6 +17953,499 @@ mod tests {
             "both hosts' turn ends are filed"
         );
         stop(&relaunched.dir);
+    }
+
+    /// `minutes` after `start`, the test's clock for the idle stop.
+    fn minutes_after(start: std::time::Instant, minutes: u64) -> std::time::Instant {
+        start + Duration::from_secs(minutes * 60)
+    }
+
+    /// A live run that relaunches, idle: its claude's session named, its one turn over, a command of that turn too.
+    async fn idle_run() -> (Rig, Played) {
+        let rig = relaunch_rig();
+        let mut played = live_run_on(&rig, &rig.root.join("stub-host")).await;
+        sdk(&mut played.write, 3, init_in(&rig.root)).await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+        claude_uses(&mut played, 4, "Bash").await;
+        turn_ends(&mut played, 5).await;
+        (rig, played)
+    }
+
+    /// The stand-in host relays claude's use of the tool `name`, as message `seq`.
+    async fn claude_uses(played: &mut Played, seq: u64, name: &str) {
+        sdk(
+            &mut played.write,
+            seq,
+            serde_json::json!({"type": "assistant", "message": {"model": "claude-opus-5-5", "content": [
+                {"type": "tool_use", "id": format!("toolu_{seq}"), "name": name, "input": {}}]},
+                "session_id": "5f0c1e2a-0000-4000-8000-000000000001", "parent_tool_use_id": null,
+                "uuid": format!("9d1f0000-0000-4000-8000-0000000004{seq:02}")}),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq }));
+    }
+
+    /// Whether the host was sent anything within 300 ms.
+    async fn host_hears(played: &mut Played) -> Option<ToHost> {
+        tokio::time::timeout(Duration::from_millis(300), next(&mut played.lines))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// The host's side of its run's idle stop: it reads `stop`, reports claude's exit, code 1, as message `seq` and is
+    /// gone, its socket closed. Its folder and its pid.
+    async fn host_stops(mut played: Played, seq: u64) -> (PathBuf, i32) {
+        let read = next(&mut played.lines).await;
+        assert!(matches!(read, Some(ToHost::Stop { .. })), "{read:?}");
+        host_exits(played, seq).await
+    }
+
+    /// [`host_stops`] once the host has read its stop.
+    async fn host_exits(mut played: Played, seq: u64) -> (PathBuf, i32) {
+        say(
+            &mut played.write,
+            serde_json::json!({"type": "exited", "seq": seq, "code": 1, "signal": "SIGTERM"}),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq }));
+        let old = pid_in(&played.dir, "stub.pid");
+        stop(&played.dir);
+        (played.dir.clone(), old)
+    }
+
+    /// The relaunched host's side of the message that relaunches the run in `dir`: its start, taken.
+    async fn relaunched_host(dir: &Path, old: i32) -> (protocol::host::StartOptions, Played) {
+        let mut played = play_relaunched(dir, old).await;
+        let ToHost::Start { uuid, options, .. } = played.start.clone() else {
+            panic!("not a start: {:?}", played.start);
+        };
+        say(
+            &mut played.write,
+            serde_json::json!({"type": "outcome", "seq": 2, "uuid": uuid, "status": "done",
+                               "initialize": initialize_answer()}),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 2 }));
+        (options, played)
+    }
+
+    /// **A run idle for 30 minutes has its process stopped, and its next message carries on.** Not at 29 minutes; at
+    /// 30 its host is sent `stop`, and the end filed is its process's own, with no code or signal to read as a failure
+    /// and nobody named as having ended it. The run is relaunchable, and a message resumes claude's session.
+    #[tokio::test]
+    async fn an_idle_run_is_stopped_after_thirty_minutes_and_its_next_message_resumes_it() {
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, mut played) = idle_run().await;
+        let (uid, t) = (played.uid.clone(), std::time::Instant::now());
+        rig.daemon.stop_idle_runs(t).await;
+        rig.daemon.stop_idle_runs(minutes_after(t, 29)).await;
+        assert_eq!(host_hears(&mut played).await, None, "not at 29 minutes");
+        let (_, (dir, old)) = tokio::join!(
+            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            host_stops(played, 6)
+        );
+        assert_eq!(
+            ends(&rig, &uid),
+            [serde_json::json!({"exit_code": null, "reason": PROCESS_ENDED})]
+        );
+        let stopped = summary(&rig.daemon, &uid).await;
+        assert_eq!(
+            (stopped.lifecycle, stopped.relaunchable),
+            (Lifecycle::Exited, true)
+        );
+        let (sent, (options, relaunched)) = tokio::join!(
+            send_as_app(&rig.daemon, &uid, "r-again", "carry on"),
+            relaunched_host(&dir, old)
+        );
+        assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+        assert_eq!(
+            options.resume.as_deref(),
+            capture()[2]["session_id"].as_str()
+        );
+        assert_eq!(words(&rig, &uid), ["fix the tests", "carry on"]);
+        stop(&relaunched.dir);
+    }
+
+    /// **Activity begins a run's 30 minutes again**: a turn 29 minutes in keeps its process until 30 minutes after the
+    /// first pass that finds it idle again.
+    #[tokio::test]
+    async fn activity_begins_an_idle_runs_thirty_minutes_again() {
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, mut played) = idle_run().await;
+        let t = std::time::Instant::now();
+        rig.daemon.stop_idle_runs(t).await;
+        turn_begins(&mut played, 6, "turn-2").await;
+        turn_ends(&mut played, 7).await;
+        for minutes in [30, 59] {
+            rig.daemon.stop_idle_runs(minutes_after(t, minutes)).await;
+            assert_eq!(host_hears(&mut played).await, None, "at {minutes} minutes");
+        }
+        tokio::join!(
+            rig.daemon.stop_idle_runs(minutes_after(t, 60)),
+            host_stops(played, 8)
+        );
+    }
+
+    /// **No run is stopped while anything holds it**, however long: each case below, on an idle run of its own, still
+    /// has its process after an hour.
+    #[tokio::test]
+    async fn a_run_anything_holds_is_never_stopped_as_idle() {
+        let _env = crate::ProcessEnvRead::take();
+        let mut stopped = Vec::new();
+        for case in [
+            "turn running",
+            "card",
+            "background task",
+            "cron",
+            "wakeup",
+            "replaying",
+            "control gate",
+            "move gate",
+            "viewer",
+            "job",
+            "no session",
+            "send",
+            "compose",
+            "mail wake",
+            "mail",
+            "rewind",
+            "switching",
+            "moving",
+            "own report",
+            "own report owed",
+            "child live",
+            "child starting",
+            "child elsewhere",
+            "child report owed",
+        ] {
+            let (rig, mut played) = idle_run().await;
+            let (uid, daemon) = (played.uid.clone(), Arc::clone(&rig.daemon));
+            let sql = |sql: &str| {
+                rusqlite::Connection::open(rig.root.join("events.db"))
+                    .unwrap()
+                    .execute_batch(&sql.replace("$uid", &uid))
+                    .unwrap()
+            };
+            // Another run on this computer, started by the run or having started it.
+            let child = |lifecycle: Lifecycle, owed: u8, more: &str| {
+                let row = daemon.store.get_session(&uid).unwrap().unwrap();
+                let child = crate::store::SessionRow {
+                    session_uid: "01CHILD".into(),
+                    session_id: "01CHILD".into(),
+                    claude_session_id: None,
+                    ..row
+                };
+                daemon
+                    .store
+                    .begin_run(&child, "r-child", None, None)
+                    .unwrap();
+                daemon.store.set_lifecycle("01CHILD", lifecycle).unwrap();
+                sql(&format!(
+                    "INSERT INTO started_sessions(session_uid, main_uid, branch, finished, owed)
+                       VALUES('01CHILD', '$uid', 'b', 1, {owed}); {more}"
+                ));
+            };
+            let mut viewer = None;
+            let mut gates: (Option<tokio::sync::OwnedRwLockReadGuard<()>>, _) = (None, None);
+            match case {
+                "turn running" => turn_begins(&mut played, 6, "turn-2").await,
+                "card" => host_asks(&mut played, 6, "toolu_c", serde_json::json!({})).await,
+                "background task" => {
+                    sdk(
+                        &mut played.write,
+                        6,
+                        serde_json::json!({"type": "system", "subtype": "task_started", "task_id": "bg-1",
+                            "uuid": "9d1f0000-0000-4000-8000-000000000501",
+                            "session_id": "5f0c1e2a-0000-4000-8000-000000000001"}),
+                    )
+                    .await;
+                    assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 6 }));
+                }
+                "cron" => claude_uses(&mut played, 6, "CronCreate").await,
+                "wakeup" => claude_uses(&mut played, 6, "ScheduleWakeup").await,
+                "replaying" => daemon.set_replaying(&uid, true).await,
+                "control gate" => {
+                    gates.0 = Some(daemon.session_control_gate(&uid).await.read_owned().await)
+                }
+                "move gate" => gates.1 = Some(daemon.move_gate(&uid).await.lock_owned().await),
+                "viewer" | "job" => {
+                    let opened = open_shell(&daemon, &uid).await;
+                    if case == "job" {
+                        opened.attachment.input(b"sleep 60\n".to_vec()).unwrap();
+                        let waited = Instant::now() + Duration::from_secs(20);
+                        while daemon.terminals.foreground_job(&uid).is_none() {
+                            assert!(Instant::now() < waited, "the job never ran");
+                            tokio::time::sleep(POLL).await;
+                        }
+                    } else {
+                        viewer = Some(opened.attachment);
+                    }
+                }
+                "no session" => {
+                    sql("UPDATE sessions SET claude_session_id = NULL WHERE session_uid = '$uid'")
+                }
+                "send" => sql(
+                    "INSERT INTO text_mutations(session_uid, request_id, payload_hash, status, started_at)
+                       VALUES('$uid', 'r', 'h', 'applying', 't')",
+                ),
+                "compose" => sql(
+                    "INSERT INTO mutation_ledger(operation_kind, session_uid, client_request_id, claimed_hash, thread_id,
+                         generation, route, status, started_at)
+                       VALUES('compose', '$uid', 'r', 'h', 't', 0, 'turn_start', 'applying', 't')",
+                ),
+                "mail wake" => {
+                    sql("INSERT OR REPLACE INTO mail_wake(session_uid, outstanding) VALUES('$uid', 1)")
+                }
+                "mail" => sql(
+                    "INSERT INTO mail(message_id, context_id, session_uid, sender_computer, sender_uid, sender,
+                         sender_label, sender_agent, sender_project, text, accepted_ms, expires_ms, state, sender_told)
+                       VALUES('m', 'c', '$uid', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 0, 9e15, 'offered', 0)",
+                ),
+                "rewind" => sql(
+                    "INSERT INTO rewind_ops(op_id, session_uid, request_id, target_prompt_seq, state, rewind_epoch,
+                         cut_from_seq, cut_through_seq, created_at, updated_at)
+                       VALUES('o', '$uid', 'r', 1, 'prepared', 1, 1, 1, 't', 't')",
+                ),
+                "switching" => {
+                    daemon.store.set_switch_state(&uid, Some(Store::SWITCH_MOVED)).unwrap()
+                }
+                "moving" => sql(
+                    "INSERT INTO session_place(session_uid, here, at, epoch, arrived_seq, frozen_seq, move_id)
+                       VALUES('$uid', 1, 'home', 0, 0, 0, 'mv')",
+                ),
+                "own report" | "own report owed" => sql(&format!(
+                    "INSERT INTO started_sessions(session_uid, main_uid, branch, finished, owed)
+                       VALUES('$uid', '01MAIN', 'b', {})",
+                    if case == "own report" { "0, 0" } else { "1, 1" }
+                )),
+                "child live" => child(Lifecycle::Live, 0, ""),
+                "child starting" => child(Lifecycle::Starting, 0, ""),
+                "child elsewhere" => child(
+                    Lifecycle::Exited,
+                    0,
+                    "INSERT INTO session_place(session_uid, here, at, epoch, arrived_seq, frozen_seq)
+                       VALUES('01CHILD', 0, 'vercel', 1, 0, 0)",
+                ),
+                "child report owed" => child(Lifecycle::Exited, 1, ""),
+                other => panic!("{other}"),
+            }
+            let t = std::time::Instant::now();
+            for minutes in [0, 30, 60] {
+                daemon.stop_idle_runs(minutes_after(t, minutes)).await;
+            }
+            if matches!(host_hears(&mut played).await, Some(ToHost::Stop { .. })) {
+                stopped.push(case);
+            }
+            daemon.terminals.end_all().await;
+            drop((viewer, gates));
+            stop(&played.dir);
+        }
+        assert_eq!(stopped, Vec::<&str>::new());
+    }
+
+    /// **A message sent while an idle run's process is being stopped is delivered once, by the relaunch**: it waits
+    /// for that end, and the old host never reads it.
+    #[tokio::test]
+    async fn a_message_during_an_idle_stop_is_sent_once_by_the_relaunch() {
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, mut played) = idle_run().await;
+        let (uid, t) = (played.uid.clone(), std::time::Instant::now());
+        rig.daemon.stop_idle_runs(t).await;
+        let (_, sent, (options, relaunched)) = tokio::join!(
+            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            async {
+                until_stopping(&rig.daemon, &uid).await;
+                send_as_app(&rig.daemon, &uid, "r-race", "one more thing").await
+            },
+            async {
+                let read = next(&mut played.lines).await;
+                assert!(matches!(read, Some(ToHost::Stop { .. })), "{read:?}");
+                assert_eq!(host_hears(&mut played).await, None, "the message waits");
+                let (dir, old) = host_exits(played, 6).await;
+                relaunched_host(&dir, old).await
+            }
+        );
+        assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+        assert_eq!(
+            options.resume.as_deref(),
+            capture()[2]["session_id"].as_str()
+        );
+        assert_eq!(words(&rig, &uid), ["fix the tests", "one more thing"]);
+        stop(&relaunched.dir);
+    }
+
+    async fn until_stopping(daemon: &Daemon, uid: &str) {
+        let waited = Instant::now() + Duration::from_secs(20);
+        while !daemon.idle.stops(uid) {
+            assert!(Instant::now() < waited, "the idle stop never began");
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// **An idle stop leaves the run's shell open**, with nobody at it: the run goes on at its next message. What ends
+    /// that run for good ends the shell, though its process is gone: End run, its removal, a prune and Archive.
+    #[tokio::test]
+    async fn an_idle_stop_keeps_the_runs_shell() {
+        let _env = crate::ProcessEnvRead::take();
+        for way in ["end", "delete", "prune", "archive"] {
+            let (rig, played) = idle_run().await;
+            let uid = played.uid.clone();
+            let archivable = (way == "archive").then(|| in_an_archivable_worktree(&rig, &uid));
+            drop(open_shell(&rig.daemon, &uid).await);
+            // Its prompt is printed, and its start-up programs are over, before its quiet begins.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let t = std::time::Instant::now();
+            rig.daemon.stop_idle_runs(t).await;
+            tokio::join!(
+                rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+                host_stops(played, 6)
+            );
+            assert_eq!(kept(&rig, &uid).0, "exited");
+            // A shell told to end is gone well within this.
+            let watched = Instant::now() + Duration::from_secs(4);
+            while Instant::now() < watched {
+                assert!(!rig.daemon.terminals.none_open(), "its shell stays open");
+                tokio::time::sleep(POLL).await;
+            }
+            match way {
+                "end" => assert_eq!(rig.daemon.stop_run(&uid).await, StopRunResult::AlreadyEnded),
+                "delete" => assert!(matches!(
+                    rig.daemon.delete_exited_session(&uid).await.unwrap(),
+                    protocol::ws::DeleteSessionResult::Deleted { .. }
+                )),
+                "prune" => {
+                    assert_eq!(
+                        rig.daemon.prune_ended_sessions(false).await.unwrap().len(),
+                        1
+                    )
+                }
+                _ => {
+                    let (_, _, head) = archivable.unwrap();
+                    let archived = rig
+                        .daemon
+                        .git_action(&uid, "a-1", &archive_worktree_x(head))
+                        .await;
+                    assert!(
+                        matches!(archived, protocol::ws::GitActionResult::Done { .. }),
+                        "{archived:?}"
+                    );
+                }
+            }
+            let waited = Instant::now() + Duration::from_secs(20);
+            while !rig.daemon.terminals.none_open() {
+                assert!(Instant::now() < waited, "{way} left its shell open");
+                tokio::time::sleep(POLL).await;
+            }
+        }
+    }
+
+    /// The run `uid`'s shell, held by a viewer.
+    async fn open_shell(daemon: &Arc<Daemon>, uid: &str) -> crate::terminal::Opened {
+        crate::terminal::open(
+            daemon,
+            crate::terminal::OpenRequest {
+                attachment_id: "t".into(),
+                session_uid: uid.to_string(),
+                cols: 80,
+                rows: 24,
+                output_credit: 1 << 16,
+                resume_after: None,
+                takeover: true,
+                device_id: "d".into(),
+            },
+        )
+        .await
+        .unwrap_or_else(|why| panic!("no shell: {why}"))
+    }
+
+    /// **An idle Antigravity run is stopped and its next message resumes its ACP session.** One whose last turn ran a
+    /// command is not, since agy files no end of one it left in the background.
+    #[tokio::test]
+    async fn an_idle_antigravity_run_is_stopped_and_resumes_its_session() {
+        let _env = crate::ProcessEnvRead::take();
+        for ran_a_command in [true, false] {
+            let mut rig = rig();
+            let (claude, _) = crate::start_session::test_claude(&rig.root);
+            let agy = rig.root.join("bin/agy");
+            std::fs::write(&agy, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
+            rig.daemon = daemon_with(
+                &rig.root,
+                Config {
+                    claude_bin: Some(claude.display().to_string()),
+                    agy_bin: Some(agy.display().to_string()),
+                    agent_host_bin: Some(host.display().to_string()),
+                    ..Default::default()
+                },
+            );
+            rig.daemon
+                .relaunch_from
+                .set((rig.root.clone(), Ok(rig.root.join("codeconnect"))))
+                .unwrap();
+            let (uid, mut played) = antigravity_run(&rig).await;
+            let turn = played.start_uuid();
+            let update = |seq: u64, update: serde_json::Value| {
+                serde_json::json!({"type": "acp", "seq": seq, "turn": turn, "message": {"jsonrpc": "2.0",
+                    "method": "session/update", "params": {"sessionId": "sess-7", "update": update}}})
+            };
+            let lines = if ran_a_command {
+                [
+                    update(
+                        3,
+                        serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": "call_1",
+                        "title": "ls", "kind": "execute", "status": "in_progress"}),
+                    ),
+                    update(
+                        4,
+                        serde_json::json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_1",
+                        "status": "completed"}),
+                    ),
+                ]
+            } else {
+                [3, 4].map(|seq| {
+                    update(
+                        seq,
+                        serde_json::json!({"sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "Done."}}),
+                    )
+                })
+            };
+            for line in lines {
+                say(&mut played.write, line).await;
+            }
+            say(
+                &mut played.write,
+                serde_json::json!({"type": "acp", "seq": 5, "turn": turn, "message": {
+                    "jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}}),
+            )
+            .await;
+            // The two pieces of a reply are one message, acknowledged once, by its last.
+            for seq in if ran_a_command { 3..=5 } else { 4..=5 } {
+                assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq }));
+            }
+            let t = std::time::Instant::now();
+            rig.daemon.stop_idle_runs(t).await;
+            if ran_a_command {
+                rig.daemon.stop_idle_runs(minutes_after(t, 30)).await;
+                assert_eq!(host_hears(&mut played).await, None);
+                stop(&played.dir);
+                continue;
+            }
+            let (_, (dir, old)) = tokio::join!(
+                rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+                host_stops(played, 6)
+            );
+            assert!(summary(&rig.daemon, &uid).await.relaunchable);
+            let (sent, (options, relaunched)) = tokio::join!(
+                send_as_app(&rig.daemon, &uid, "r-again", "carry on"),
+                relaunched_host(&dir, old)
+            );
+            assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+            assert_eq!(options.resume.as_deref(), Some("sess-7"));
+            stop(&relaunched.dir);
+        }
     }
 
     /// **An Antigravity run End run ended is relaunched by the person's next message**, as a Claude run is: its new

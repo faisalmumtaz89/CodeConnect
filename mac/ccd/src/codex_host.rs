@@ -10111,6 +10111,76 @@ mod tests {
         }
     }
 
+    /// **An idle Codex run is stopped after 30 minutes, and its next message resumes its thread**: its last turn ran a
+    /// command that is over. Its end is its process's own and names nobody. A run whose command has no result yet, that
+    /// spawned a subagent, or whose link runs a turn, keeps its app-server.
+    #[tokio::test]
+    async fn an_idle_codex_run_is_stopped_and_resumes_its_thread() {
+        let _env = crate::ProcessEnvRead::take();
+        let command = |method: &str, status: &str| {
+            json!({"method": method, "params": {"threadId": "thr-idle", "turnId": "turn-1", "item":
+                {"type": "commandExecution", "id": "cmd-1", "command": "ls", "cwd": "/work", "status": status,
+                 "commandActions": [], "aggregatedOutput": "", "exitCode": 0, "durationMs": 1}}})
+        };
+        let mut stopped = Vec::new();
+        for case in ["command going", "subagent", "turn running", "idle"] {
+            let rig = rig();
+            let (uid, mut ws) = engine_run(&rig, "req-idle", "thr-idle", "turn-1").await;
+            let mut items = vec![command("item/started", "inProgress")];
+            if case != "command going" {
+                items.push(command("item/completed", "completed"));
+            }
+            if case == "subagent" {
+                items.push(
+                    json!({"method": "item/completed", "params": {"threadId": "thr-idle",
+                    "turnId": "turn-1", "item": {"type": "collabAgentToolCall", "id": "agent-1",
+                    "tool": "spawnAgent", "status": "completed"}}}),
+                );
+            }
+            turn_over(&rig.daemon, &uid, &mut ws, "thr-idle", "turn-1", &items).await;
+            if case == "turn running" {
+                tell(&mut ws, &turn_started("thr-idle", "turn-2")).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            let leader = leader_of(&rig.daemon, &uid).await;
+            let t = std::time::Instant::now();
+            let at = |minutes: u64| t + Duration::from_secs(minutes * 60);
+            rig.daemon.stop_idle_runs(at(0)).await;
+            rig.daemon.stop_idle_runs(at(29)).await;
+            assert!(group_alive(leader), "{case}: at 29 minutes");
+            rig.daemon.stop_idle_runs(at(30)).await;
+            if case != "idle" {
+                if !group_alive(leader) {
+                    stopped.push(case);
+                }
+                drop(ws);
+                end_run(&rig, &uid).await;
+                continue;
+            }
+            assert_eq!(stopped, Vec::<&str>::new());
+            assert!(!group_alive(leader), "its app-server was stopped");
+            drop(ws);
+            link_gone(&rig.daemon, &uid).await;
+            let end = rig
+                .daemon
+                .db
+                .events_after(uid.clone(), 0, 10_000)
+                .await
+                .unwrap()
+                .into_iter()
+                .rfind(|event| event.kind == EventKind::SessionEnd)
+                .unwrap();
+            assert_eq!(
+                end.payload,
+                json!({"exit_code": null, "reason": crate::claude_host::PROCESS_ENDED})
+            );
+            let (_daemon, ws, resumed) = relaunched(&rig, &uid, "thr-idle", "turn-2").await;
+            assert_eq!(resumed["params"]["threadId"], "thr-idle");
+            drop(ws);
+            end_run(&rig, &uid).await;
+        }
+    }
+
     /// **A ccd restarted in a Codex move's stop files the switch's end** (306): the person's message had marked a quiet
     /// run moving and its app-server was told to stop, or not yet, when ccd stopped; opened again, an app-server
     /// still alive is stopped, and the end filed is the switch's, never an ordinary one.

@@ -3705,17 +3705,7 @@ impl Store {
             )
             .optional()?;
         let codex = agent.as_deref() == Some(AgentKind::Codex.as_str());
-        let waiting: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM text_mutations
-                            WHERE session_uid = ?1 AND status = 'applying' AND request_id IS NOT ?3)
-                 OR EXISTS(SELECT 1 FROM mutation_ledger
-                            WHERE session_uid = ?1 AND operation_kind = ?2 AND status = 'applying'
-                              AND client_request_id IS NOT ?3)
-                 OR EXISTS(SELECT 1 FROM mail_wake WHERE session_uid = ?1 AND outstanding = 1)",
-            params![session_uid, OPERATION_COMPOSE, sending],
-            |row| row.get(0),
-        )?;
-        if waiting {
+        if message_outstanding(&conn, session_uid, sending)? {
             return Ok(false);
         }
         if agent
@@ -3724,25 +3714,7 @@ impl Store {
         {
             return acp_quiet(&conn, session_uid);
         }
-        // What its process has filed: everything since the run's newest end, whose process this one followed.
-        let mut stmt = conn.prepare(
-            "SELECT kind, source, payload FROM events
-              WHERE session_uid = ?1
-                AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE session_uid = ?1 AND kind = ?2), 0)
-              ORDER BY seq",
-        )?;
-        let events = stmt
-            .query_map(
-                params![session_uid, EventKind::SessionEnd.as_str()],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                },
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let events = process_events(&conn, session_uid)?;
         let kind_at = |i: usize| events[i].0.as_str();
         let Some(ended) = (0..events.len())
             .rev()
@@ -3771,35 +3743,10 @@ impl Store {
         } else {
             EventKind::SessionStart.as_str()
         };
-        let blocks = |payload: &str| -> Vec<serde_json::Value> {
-            serde_json::from_str::<serde_json::Value>(payload)
-                .ok()
-                .and_then(|payload| payload["message"]["content"].as_array().cloned())
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|block| block["type"] == "tool_use")
-                .collect()
-        };
-        // A background task claude runs, from its start until its end, whichever turn began it.
-        let mut open = std::collections::HashSet::new();
-        for (kind, _, payload) in &events {
-            if kind != protocol::sdk_map::BACKGROUND_TASK {
-                continue;
-            }
-            let task = serde_json::from_str::<serde_json::Value>(payload).unwrap_or_default();
-            let Some(id) = task["task_id"].as_str() else {
-                continue;
-            };
-            if task["ended"] == true {
-                open.remove(id);
-            } else {
-                open.insert(id.to_string());
-            }
-        }
-        if !open.is_empty() {
+        if background_task_open(&events) {
             return Ok(false);
         }
-        for (i, (kind, source, payload)) in events.iter().enumerate() {
+        for (i, (kind, source, payload, _)) in events.iter().enumerate() {
             let in_last_turn = i > began;
             let quiet = match kind.as_str() {
                 // A turn begun after the last one ended.
@@ -3825,12 +3772,10 @@ impl Store {
                 kind if codex && kind == "codex_collabAgentToolCall" => false,
                 // A prompt it scheduled may still come, whichever turn scheduled it.
                 kind if kind == EventKind::AgentMessage.as_str() => {
-                    blocks(payload).iter().all(|block| {
-                        !(block["name"] == "CronCreate"
-                            || in_last_turn
-                                && ["Bash", "Task", "Agent"]
-                                    .iter()
-                                    .any(|name| block["name"] == *name))
+                    let tools = tools_used(payload);
+                    !tools.iter().any(|name| {
+                        name == "CronCreate"
+                            || in_last_turn && ["Bash", "Task", "Agent"].contains(&name.as_str())
                     })
                 }
                 _ => true,
@@ -3840,6 +3785,82 @@ impl Store {
             }
         }
         Ok(true)
+    }
+
+    /// Whether what ccd has filed of the live run `session_uid` lets the idle stop end its process
+    /// ([`crate::idle`]): it stays here and has a conversation its next message resumes; no message, mail or rewind of
+    /// it is outstanding; no session it started runs, is in another place or owes it a report; its own report, when
+    /// another session started it, is made; and its process left nothing going. That last is read as
+    /// [`Self::certainly_quiet`] reads it, but for a command its last turn ran: a Claude run's background commands and
+    /// a Codex command without its result are filed, so one that is over holds nothing. An ACP agent files no end of a
+    /// command it left in the background, so its run is held while its last turn ran one; a Codex run is held once it
+    /// spawned a subagent, whose end Codex does not file.
+    pub fn idle_stoppable(&self, session_uid: &str) -> Result<bool> {
+        let conn = self.read();
+        let agent: Option<String> = conn
+            .query_row(
+                &format!(
+                    "SELECT s.agent FROM all_sessions AS s
+                      WHERE s.session_uid = ?1 AND s.lifecycle = ?2 AND {stays}
+                        AND CASE s.agent WHEN ?3 THEN s.codex_thread_id ELSE s.claude_session_id END IS NOT NULL
+                        AND EXISTS(SELECT 1 FROM run_hosts AS h
+                                    WHERE h.session_uid = ?1 AND h.host_pid IS NOT NULL AND h.switching IS NOT ?4)
+                        AND NOT EXISTS(SELECT 1 FROM mail
+                                        WHERE session_uid = ?1 AND state IN ('waiting', 'offered'))
+                        AND NOT EXISTS(SELECT 1 FROM rewind_ops
+                                        WHERE session_uid = ?1 AND state IN ('prepared', 'provider_rewound'))
+                        AND NOT EXISTS(SELECT 1 FROM started_sessions
+                                        WHERE session_uid = ?1 AND (finished = 0 OR owed = 1))
+                        AND NOT EXISTS(SELECT 1 FROM started_sessions AS c JOIN all_sessions AS r USING(session_uid)
+                                        WHERE c.main_uid = ?1
+                                          AND (c.owed = 1 OR r.lifecycle NOT IN (?5, ?6) OR NOT {child_stays}))",
+                    stays = crate::store_move::stays_here("s"),
+                    child_stays = crate::store_move::stays_here("r"),
+                ),
+                params![
+                    session_uid,
+                    lifecycle_str(Lifecycle::Live),
+                    AgentKind::Codex.as_str(),
+                    Store::SWITCH_MOVED,
+                    lifecycle_str(Lifecycle::Exited),
+                    lifecycle_str(Lifecycle::Failed),
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(agent) = agent else {
+            return Ok(false);
+        };
+        if message_outstanding(&conn, session_uid, "")? {
+            return Ok(false);
+        }
+        match AgentKind::from_str_lossy(&agent) {
+            AgentKind::Acp(_) => acp_quiet(&conn, session_uid),
+            AgentKind::Codex => {
+                let mut running = std::collections::HashSet::new();
+                for (kind, _, _, item) in process_events(&conn, session_uid)? {
+                    if kind == "codex_collabAgentToolCall" {
+                        return Ok(false);
+                    } else if kind == EventKind::ToolCall.as_str() {
+                        running.insert(item);
+                    } else if kind == EventKind::ToolResult.as_str() {
+                        running.remove(&item);
+                    }
+                }
+                Ok(running.is_empty())
+            }
+            AgentKind::Claude => {
+                let events = process_events(&conn, session_uid)?;
+                Ok(!background_task_open(&events)
+                    && !events.iter().any(|(kind, _, payload, _)| {
+                        kind == EventKind::AgentMessage.as_str()
+                            && tools_used(payload)
+                                .iter()
+                                .any(|name| name == "CronCreate" || name == "ScheduleWakeup")
+                    }))
+            }
+            AgentKind::Unsupported(_) => Ok(false),
+        }
     }
 
     /// Whether the Codex run `session_uid` is in a turn: its newest visible user message, the
@@ -9769,6 +9790,75 @@ pub(crate) fn event_from_row(
         turn_id: row.get(7)?,
         item_id: row.get(8)?,
     })
+}
+
+/// Whether a message to the run `session_uid` other than `sending` waits to be taken or answered, or a mail wake of it is
+/// outstanding.
+fn message_outstanding(conn: &Connection, session_uid: &str, sending: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM text_mutations
+                        WHERE session_uid = ?1 AND status = 'applying' AND request_id IS NOT ?3)
+             OR EXISTS(SELECT 1 FROM mutation_ledger
+                        WHERE session_uid = ?1 AND operation_kind = ?2 AND status = 'applying'
+                          AND client_request_id IS NOT ?3)
+             OR EXISTS(SELECT 1 FROM mail_wake WHERE session_uid = ?1 AND outstanding = 1)",
+        params![session_uid, OPERATION_COMPOSE, sending],
+        |row| row.get(0),
+    )?)
+}
+
+/// An event's kind, source, payload and item id, as [`process_events`] reads them.
+type ProcessEvent = (String, String, String, Option<String>);
+
+/// What the run `session_uid`'s process has filed: everything since the run's newest end, whose process this one
+/// followed.
+fn process_events(conn: &Connection, session_uid: &str) -> Result<Vec<ProcessEvent>> {
+    let mut stmt = conn.prepare(
+        "SELECT kind, source, payload, item_id FROM events
+          WHERE session_uid = ?1
+            AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE session_uid = ?1 AND kind = ?2), 0)
+          ORDER BY seq",
+    )?;
+    let events = stmt
+        .query_map(
+            params![session_uid, EventKind::SessionEnd.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(events)
+}
+
+/// Whether a background task claude runs ([`protocol::sdk_map::BACKGROUND_TASK`]) has started in `events` and not
+/// ended, whichever turn began it.
+fn background_task_open(events: &[ProcessEvent]) -> bool {
+    let mut open = std::collections::HashSet::new();
+    for (kind, _, payload, _) in events {
+        if kind != protocol::sdk_map::BACKGROUND_TASK {
+            continue;
+        }
+        let task = serde_json::from_str::<serde_json::Value>(payload).unwrap_or_default();
+        let Some(id) = task["task_id"].as_str() else {
+            continue;
+        };
+        if task["ended"] == true {
+            open.remove(id);
+        } else {
+            open.insert(id.to_string());
+        }
+    }
+    !open.is_empty()
+}
+
+/// The names of the tools claude's message `payload` uses.
+fn tools_used(payload: &str) -> Vec<String> {
+    serde_json::from_str::<serde_json::Value>(payload)
+        .ok()
+        .and_then(|payload| payload["message"]["content"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter(|block| block["type"] == "tool_use")
+        .filter_map(|block| block["name"].as_str().map(str::to_string))
+        .collect()
 }
 
 /// Whether the Antigravity run `session_uid` is certainly quiet by what its process has filed since the run's newest

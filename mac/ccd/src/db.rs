@@ -131,6 +131,8 @@ db_ops! {
     fn undo_archive(session_uid: String) -> ();
     /// Take back the records of unfinished archives ([`Store::undo_unfinished_archives`]).
     fn undo_unfinished_archives() -> usize;
+    /// Whether what is filed of a live run lets the idle stop end its process ([`Store::idle_stoppable`]).
+    fn idle_stoppable(session_uid: String) -> bool;
     /// Keep a run's repository ([`Store::keep_run_repo`]).
     fn keep_run_repo(session_uid: String, cwd: String, repo: protocol::event::RepoFact) -> ();
     /// Each run's repository ([`Store::run_repos`]).

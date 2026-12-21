@@ -900,6 +900,19 @@ while ended the run reads that effort, and the relaunched claude starts at it (`
 ccd files as the run's effort once claude has taken the start; a run that ended naming none starts
 at claude's default and reads none. A Codex run's effort is restored by Codex's own resume. A ccd restart in the
 seconds of a relaunch files the resumed start with no `source`.
+ccd stops the process of a run on this computer, of any agent, that has been idle for 30 minutes, so that its memory
+is free. Its end reads "Stopped: its process ended" with no exit code and no `ended_by`, so the next message
+relaunches it as above, and its shell stays open until the run is ended, removed or archived. The 30 minutes are looked at on the liveness tick
+(`liveness_sweep_secs`, each minute; 0 turns the idle stop off too) and begin again after any event of the run,
+anything its shell prints, and a ccd restart. A run is idle while it is `live` with its link attached and a
+conversation to resume, and nothing holds it: a turn, an open card, a message, mail, setting, move, rewind, handoff or
+switch of account under way, a background task or a prompt claude scheduled, a viewer or a program in its shell, a
+session it started that has not ended, is in a sandbox or owes it a report, and, when another session started it, its
+own report. A message that comes while its process is being stopped waits for that end and relaunches it. A session in
+a sandbox is not stopped: its sandbox pauses. Some runs keep their process though they may be idle, because nothing
+says that what they began is over: an Antigravity run whose last turn ran a command (agy names no end of one it left
+in the background), a Codex run that has spawned a subagent, and a Claude run that has scheduled a prompt, each until
+its process ends or, for Antigravity, until a turn that runs no command.
 For such a run the Model and Effort screens are refused, as a sheet's typed confirmation or
 typed alone (`/model`, `/effort`) ("/model’s screen isn’t available in this session;
 nothing was changed.", the same for the effort: the sheets set them with `set_model`), and so is `/status`, which claude does not offer such a run ("Claude
