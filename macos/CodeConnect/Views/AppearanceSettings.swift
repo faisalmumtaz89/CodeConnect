@@ -939,7 +939,7 @@ struct AppearancePreviewStage: View {
                         Circle().fill(p.text3).frame(width: Theme.size(9), height: Theme.size(9))
                         Text("docs-sync")
                             .font(Theme.ui(10.5))
-                            .foregroundStyle(p.text2)
+                            .foregroundStyle(Theme.restingTitle(in: p))
                             .fadingLine()
                         Spacer(minLength: Theme.size(2))
                         Text("12m")

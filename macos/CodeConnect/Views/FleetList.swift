@@ -508,6 +508,8 @@ struct FleetList: View {
                     quietButton(
                         RunListWords.showFewer, flush: group.more == 0 ? .leading : [], id: "fleet.group.\(name).fewer"
                     ) { layout.revealed[group.id] = nil }
+                    // Whole beside "N more", whose words give way.
+                    .layoutPriority(Theme.disclosuresFade ? 1 : 0)
                 }
             }
             .padding(.leading, Theme.size(12))
@@ -517,18 +519,20 @@ struct FleetList: View {
         }
     }
 
-    /// A word that acts, quiet as the list's notes, with the faint › after it where it reveals more (its words' own "›"
-    /// drawn as that); its light reaches past the word but not past a `flush` side, the list's edge.
+    /// A word that acts, in the list's disclosure ink and size, with the chevron after it where it reveals more (its
+    /// words' own "›" drawn as that); its light reaches past the word but not past a `flush` side, the list's edge.
     private func quietButton(
         _ title: String, chevron: Bool = false, flush: Edge.Set = [], id: String, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             HStack(spacing: Theme.size(4)) {
-                Text(chevron && title.hasSuffix(" ›") ? String(title.dropLast(2)) : title).font(Theme.ui(12))
-                    .foregroundStyle(Theme.text3)
+                let words = Text(chevron && title.hasSuffix(" ›") ? String(title.dropLast(2)) : title)
+                    .font(Theme.ui(Theme.disclosureSize)).foregroundStyle(Theme.disclosure)
+                if Theme.disclosuresFade { words.fadingLine() } else { words }
                 if chevron {
-                    Image(.sidebarChevron).resizable().frame(width: Theme.size(8), height: Theme.size(8))
-                        .foregroundStyle(Theme.faint)
+                    Image(.sidebarChevron).resizable()
+                        .frame(width: Theme.size(Theme.chevronSize), height: Theme.size(Theme.chevronSize))
+                        .foregroundStyle(Theme.chevron)
                 }
             }
         }
@@ -668,11 +672,12 @@ struct FleetList: View {
                     if parent.open { layout.opened.remove(parent.id) } else { layout.opened.insert(parent.id) }
                 } label: {
                     Image(.sidebarChevron).resizable()
-                        .frame(width: Theme.size(8), height: Theme.size(8))
-                        .foregroundStyle(Theme.text3)
+                        .frame(width: Theme.size(Theme.chevronSize), height: Theme.size(Theme.chevronSize))
+                        .foregroundStyle(Theme.disclosure)
                         .rotationEffect(.degrees(parent.open ? 90 : 0))
-                        .padding(.top, Theme.size(9))
-                        .padding(.leading, Theme.size(10))
+                        // Centred 14 in, on the first line's middle, at either size.
+                        .padding(.top, Theme.size(13 - Theme.chevronSize / 2))
+                        .padding(.leading, Theme.size(14 - Theme.chevronSize / 2))
                         .frame(width: Theme.size(20), height: FleetLine.height, alignment: .topLeading)
                         .contentShape(Rectangle())
                 }
@@ -1162,10 +1167,10 @@ private struct ComputerFilter: View {
                 }
                 // The name cut at its end.
                 Text(chosen?.machineName ?? RunListWords.allTitle).font(Theme.ui(13))
-                    .foregroundStyle(chosen == nil ? Theme.text2 : Theme.text)
+                    .foregroundStyle(chosen == nil ? Theme.restingTitle() : Theme.text)
                     .fadingLine()
                 Image(.sidebarChevron).resizable().frame(width: Theme.size(8), height: Theme.size(8))
-                    .rotationEffect(.degrees(90)).foregroundStyle(Theme.faint)
+                    .rotationEffect(.degrees(90)).foregroundStyle(Theme.chevron)
             }
             .padding(.horizontal, Theme.size(6))
             .frame(height: Theme.size(28))
@@ -1534,7 +1539,11 @@ struct FleetLine: View {
                 // band sweeps the faded name, so it is never drawn inside the fade's canvas.
                 Shimmer(on: moving) {
                     Fading(clearEnd: 0) { Text(lit).font(Theme.ui(13)) }
-                } base: { offline ? Theme.text3 : (selected || bright) && !moving ? Theme.text : Theme.text2 }
+                } base: {
+                    // Running, the middle ink, which its shimmer sweeps up to the brightest.
+                    offline ? Theme.text3 : moving ? Theme.text2
+                        : selected || bright ? Theme.text : Theme.restingTitle()
+                }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Text(time(now: AgeTick.renderTime(lastTick: lastTick)))
                     .font(Theme.ui(12))
@@ -1587,6 +1596,8 @@ struct FleetLine: View {
                             Text("\(subSessions)").monospacedDigit()
                         }
                         .padding(.leading, Theme.size(6))
+                        // How many sub-sessions are folded under it: a disclosure, quiet as the rest of an offline row.
+                        .foregroundStyle(offline ? Theme.text3 : Theme.disclosure)
                     }
                     RowMark(status: mark.status, limited: mark.summary.atLimit || standing?.capped == true)
                         .frame(width: marked ? nil : 0)

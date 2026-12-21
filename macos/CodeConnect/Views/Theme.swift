@@ -55,6 +55,27 @@ enum Theme {
     static var text: Color { palette.text }
     static var text2: Color { palette.text2 }
     static var text3: Color { palette.text3 }
+    /// A name at rest, neither running nor offline (a list row's title, the computer chooser's "All computers", a
+    /// Settings section in its list, the Appearance preview's finished row): the brightest ink in the default dark
+    /// look, the middle one elsewhere. `p`, the window's palette unless a preview draws another.
+    static func restingTitle(in p: ResolvedPalette = Theme.palette) -> Color {
+        p.isLegacyDefaultDark ? p.text : p.text2
+    }
+    /// A place line's computer while it is reached (the open session's header, a message box's): in the default dark
+    /// look the quiet ink, as the rest of the line, else the middle one.
+    static var liveComputer: Color { palette.isLegacyDefaultDark ? text3 : text2 }
+    /// The list's disclosures (its word-buttons "N more", "Show fewer" and choosing's Done; a parent's gutter chevron
+    /// and, folded, its "↳ N"): the middle ink in the default dark look, the quiet one elsewhere.
+    static var disclosure: Color { palette.isLegacyDefaultDark ? text2 : text3 }
+    /// The word-buttons' size at 100%: a title's in the default dark look, where they keep to one line and fade where
+    /// it is cut, else 12.
+    static var disclosureSize: CGFloat { palette.isLegacyDefaultDark ? 13 : 12 }
+    static var disclosuresFade: Bool { palette.isLegacyDefaultDark }
+    /// The chevron after "N more" and the computer chooser's: the middle ink in the default dark look, else faint.
+    static var chevron: Color { palette.isLegacyDefaultDark ? text2 : faint }
+    /// The list's unfolding chevrons' side at 100% (after "N more", a parent's in its gutter): 10 in the default dark
+    /// look, else 8. The computer chooser's stays 8.
+    static var chevronSize: CGFloat { palette.isLegacyDefaultDark ? 10 : 8 }
     static var accent: Color { palette.accent }
     static var prominentFill: Color { palette.prominentFill }
     static var onProminent: Color { palette.onProminent }

@@ -313,7 +313,7 @@ struct PlaceLine: View {
                     Text(computer).fadingLine()
                 }
             }
-            .foregroundStyle(live ? Theme.text2 : Theme.text3)
+            .foregroundStyle(live ? Theme.liveComputer : Theme.text3)
             .layoutPriority(1)
             if let word {
                 Text(verbatim: "·").accessibilityHidden(true)

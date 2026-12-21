@@ -119,7 +119,7 @@ struct SettingsList: View {
                     .frame(width: Theme.size(15))
                     .foregroundStyle(selected ? Theme.text : Theme.text3)
                     .accessibilityHidden(true)
-                Text(each.title).font(Theme.ui(13)).foregroundStyle(selected ? Theme.text : Theme.text2)
+                Text(each.title).font(Theme.ui(13)).foregroundStyle(selected ? Theme.text : Theme.restingTitle())
                 Spacer()
             }
             .padding(.leading, Theme.size(12))

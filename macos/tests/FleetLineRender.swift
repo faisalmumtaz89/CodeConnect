@@ -58,6 +58,22 @@ struct FleetLineRender {
                 failures.append("\(name): age ends at pixel \(right)")
             }
         }
+        // The text roles: in the default dark look a name at rest in the brightest ink, the list's disclosures and
+        // chevrons in the middle one at 13 and 10 pt, a place line's reached computer in the quiet one; elsewhere (with
+        // Increase Contrast, or in the light look, where the faint ink is not the quiet one) the middle, quiet and faint
+        // inks at 12 and 8.
+        for (mode, contrast) in [(AppearanceMode.dark, false), (.dark, true), (.light, false)] {
+            AppearanceStore.shared.configure(
+                defaults: nil, override: AppearancePreferences(mode: mode), systemIncreasedContrast: contrast)
+            let legacy = mode == .dark && !contrast
+            let inks = [Theme.restingTitle(), Theme.disclosure, Theme.chevron, Theme.liveComputer]
+            let sizes = [Theme.disclosureSize, Theme.chevronSize]
+            if inks != (legacy ? [Theme.text, Theme.text2, Theme.text2, Theme.text3]
+                               : [Theme.text2, Theme.text3, Theme.faint, Theme.text2])
+                || sizes != (legacy ? [13, 10] : [12, 8]) || Theme.disclosuresFade != legacy {
+                failures.append("text roles, \(mode) with Increase Contrast \(contrast ? "on" : "off")")
+            }
+        }
         if !failures.isEmpty {
             for failure in failures { print(failure) }
             exit(EXIT_FAILURE)
