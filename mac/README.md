@@ -2161,11 +2161,13 @@ shared `/tmp` is not yours to change.
   write. A daemon that dies in those few milliseconds leaves the run with no recorded
   identity: the restarted daemon fails the run, but has nothing it may signal, and
   Codex's app-server never exits by itself, so it runs until logout or reboot. A
-  message's relaunch of a Codex run has the same few milliseconds.
-* **A daemon that dies while a message relaunches a Codex run fails the run.** The
-  restarted daemon fails every Codex run still `starting`, the relaunched one among them,
-  and a failed run is not relaunched again: the person starts a new run, as before this
-  relaunch existed.
+  message's relaunch of a Codex run has the same few milliseconds; the run's next message
+  then starts another app-server beside the orphan.
+* **A daemon that dies while a message relaunches a run leaves it ended, and the next message
+  relaunches it**, for every agent. The restarted daemon stops the app-server that relaunch had
+  recorded, or goes on with its agent host while that is alive. The interrupted message is not sent by
+  itself: its retry sends it when no host had been recorded, and is told it may or may not have arrived
+  when one had. A first start interrupted the same way is `failed`, and so is a relaunch by a rewind.
 * **Whether a trusted folder's allow rules skip the approval card is not
   measured.** In a Claude Code run that loads its folder's project, that
   project's hooks run; whether its `permissions.allow` rules also let a tool run

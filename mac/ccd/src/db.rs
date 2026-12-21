@@ -639,8 +639,9 @@ impl Db {
         &self,
         session_uid: String,
         host: protocol::proc_identity::ProcessIdentity,
+        began: String,
     ) -> Result<bool> {
-        self.run(move |store| store.fail_hosted_start(&session_uid, &host))
+        self.run(move |store| store.fail_hosted_start(&session_uid, &host, &began))
             .await
     }
 

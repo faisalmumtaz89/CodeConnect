@@ -3159,7 +3159,7 @@ async fn launch_again(
     launched: &mut Option<(ProcessIdentity, Option<BootIdentity>)>,
 ) -> Result<(Client, CodexAdapter, Option<Owed>, HashMap<String, Card>), String> {
     let uid = &run.session_uid;
-    // None recorded is a switch's relaunch a restart put back, whose launch it stopped then.
+    // None recorded is a relaunch a restart put back before it recorded one.
     if let Some(old) = &run.host {
         let restarted = matches!(
             (old.boot, protocol::proc_identity::boot_identity()),
@@ -10414,6 +10414,55 @@ mod tests {
             Lifecycle::Exited,
             "a finished command holds nothing"
         );
+    }
+
+    /// **A message's relaunch of a Codex run that a ccd restart interrupts leaves the run ended, for the next message to
+    /// relaunch**, and the app-server that relaunch had recorded, if any, is stopped.
+    #[tokio::test]
+    async fn a_codex_relaunch_a_restart_interrupts_is_carried_on_by_the_next_message() {
+        let _env = crate::ProcessEnvRead::take();
+        for recorded in [false, true] {
+            let rig = rig();
+            let (uid, mut ws) = engine_run(&rig, "req-cut", "thr-cut", "turn-1").await;
+            turn_over(&rig.daemon, &uid, &mut ws, "thr-cut", "turn-1", &[]).await;
+            app_server_ended(&rig, &uid, ws).await;
+            let db = &rig.daemon.db;
+            assert!(db
+                .begin_relaunch(uid.clone(), None)
+                .await
+                .unwrap()
+                .is_some());
+            let mut left = None;
+            if recorded {
+                std::fs::create_dir_all(rig.root.join("left")).unwrap();
+                let leader = group_without_its_leader(&rig.root.join("left"));
+                assert!(group_alive(leader.pid));
+                let boot = protocol::proc_identity::boot_identity();
+                db.record_host(uid.clone(), leader, boot).await.unwrap();
+                left = Some(leader.pid);
+            }
+            let daemon = daemon_on(&rig.root);
+            daemon.recover().await;
+            daemon
+                .recover_codex_runs(&rig.root, Ok(PathBuf::from(CODECONNECT)))
+                .await;
+            let now = summary_of(&daemon, &uid).await;
+            assert_eq!(
+                (now.lifecycle, now.relaunchable),
+                (Lifecycle::Exited, true),
+                "recorded: {recorded}"
+            );
+            if let Some(left) = left {
+                assert!(
+                    group_ends(left).await,
+                    "the interrupted relaunch's app-server"
+                );
+            }
+            let (_daemon, ws, resumed) = relaunched(&rig, &uid, "thr-cut", "turn-2").await;
+            assert_eq!(resumed["params"]["threadId"], "thr-cut");
+            drop(ws);
+            end_run(&rig, &uid).await;
+        }
     }
 
     /// **A model, an effort and a mode chosen on an ended Codex run are what its relaunch sends Codex**, whose resume

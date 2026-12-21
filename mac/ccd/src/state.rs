@@ -4890,7 +4890,8 @@ impl Daemon {
     }
 
     /// H8, once at start, before any socket is open. A `starting` hosted Claude run with no
-    /// recorded host becomes `failed`: the ccd that began it never sent its `start`. Every
+    /// recorded host becomes `failed`: the ccd that began it never sent its `start`; one a message was relaunching goes
+    /// back to `exited` ([`crate::store::Store::fail_unhosted_starts`]). Every
     /// hosted Claude run whose recorded host is alive, whatever its lifecycle, is attached again
     /// from its cursor ([`crate::claude_host::attach_run`]), each in a task of its own, its
     /// runs' folders in `root`: a run going on gets the rest of its messages, and a host
@@ -4902,7 +4903,8 @@ impl Daemon {
         match self.db.fail_unhosted_starts().await {
             Ok(0) => {}
             Ok(failed) => crate::log_info!(
-                "{failed} hosted run(s) had no host recorded when ccd stopped, so they did not start"
+                "{failed} hosted run(s) had no host recorded when ccd stopped: each did not start, or is ended \
+                 until its next message"
             ),
             Err(err) => crate::log_error!("could not fail the hosted runs with no host: {err:#}"),
         }
@@ -4943,7 +4945,8 @@ impl Daemon {
     }
 
     /// The Codex half of [`Self::recover_hosted_runs`], before any socket is open. Every
-    /// Codex run still `starting` becomes `failed`, whatever became of its start, and each
+    /// Codex run still `starting` becomes `failed`, or `exited` when a message or its switch was relaunching it,
+    /// whatever became of its start, and each
     /// recorded app-server's group gets the ladder under its warrant, each in a task of its
     /// own: a start is never sent again. A run `stopping` whose recorded app-server is alive
     /// has its escalation started again ([`crate::claude_host::escalate_stop`]), as a Claude
@@ -4961,7 +4964,8 @@ impl Daemon {
             Ok((0, _)) => {}
             Ok((failed, hosts)) => {
                 crate::log_info!(
-                    "{failed} Codex run(s) were starting when ccd stopped, so they did not start"
+                    "{failed} Codex run(s) were starting when ccd stopped: each did not start, or is ended \
+                     until its next message"
                 );
                 for watch in hosts {
                     tokio::spawn(async move {

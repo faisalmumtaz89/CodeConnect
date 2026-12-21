@@ -595,8 +595,8 @@ pub struct WatchedHost {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveCodexRun {
     pub session_uid: String,
-    /// Its recorded app-server: for a relaunch, the one that ended; none for a run its switch left with no app-server
-    /// recorded ([`Store::fail_codex_starts`]).
+    /// Its recorded app-server: for a relaunch, the one that ended; none for a run whose last relaunch a restart cut
+    /// short before it recorded one ([`Store::fail_codex_starts`]).
     pub host: Option<WatchedHost>,
     /// The folder it runs in.
     pub cwd: String,
@@ -786,13 +786,44 @@ fn live_codex_run_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<LiveCodexRun
 const DEVICE_IS_ACTIVE_SQL: &str =
     "SELECT COUNT(*) FROM devices WHERE device_id = ?1 AND revoked_at IS NULL";
 
+/// Whether the last end the run `uid` (an SQL expression) filed is one its next message relaunches it from, as
+/// [`codex_relaunch_sql`] and [`claude_relaunch_sql`] name them.
+fn ended_to_resume(uid: &str) -> String {
+    format!(
+        "(SELECT json_extract(payload, '$.reason') = '{process_ended}'
+                 OR json_extract(payload, '$.reason') GLOB '{switched}*'
+                 OR json_extract(payload, '$.{ended_by}') = '{person}'
+            FROM events WHERE events.session_uid = {uid} AND kind = '{end}'
+           ORDER BY seq DESC LIMIT 1) IS TRUE",
+        process_ended = crate::claude_host::PROCESS_ENDED,
+        switched = crate::switch::SWITCHED,
+        ended_by = protocol::event::ENDED_BY,
+        person = protocol::event::ENDED_BY_PERSON,
+        end = EventKind::SessionEnd.as_str(),
+    )
+}
+
+/// Whether the run of the row of `table` still `starting` is being relaunched by a message: the last end it filed is
+/// one a message relaunches it from, and no rewind, which starts a run again too, has begun since.
+fn relaunched_by_message(table: &str) -> String {
+    let uid = format!("{table}.session_uid");
+    format!(
+        "({ended} AND NOT EXISTS (SELECT 1 FROM rewind_ops AS r
+                                   WHERE r.session_uid = {uid}
+                                     AND r.created_at >= (SELECT MAX(ts) FROM events
+                                                           WHERE events.session_uid = {uid} AND kind = '{end}')))",
+        ended = ended_to_resume(&uid),
+        end = EventKind::SessionEnd.as_str(),
+    )
+}
+
 /// The hosted Codex run `session_uid` when the person's next message relaunches it (P3 R4): it
 /// is `exited`, the last end it filed reads "Stopped: its process ended"
 /// ([`crate::claude_host::PROCESS_ENDED`]), so its app-server ended without ccd stopping it, or "Switched to …"
 /// ([`crate::switch::SWITCHED`]), so ccd stopped it to move it to another account, or it carries
 /// [`protocol::event::ENDED_BY`] `person`, so the person ended it (End run), and
-/// it has a thread and a recorded app-server, or a switch, whose relaunch a restart may have left with none. A
-/// start that failed is not one. No column says how a run ended; its end's `reason` and `ended_by` do.
+/// it has a thread. A recorded app-server is not required: a restart may have cut short a relaunch before it recorded
+/// one ([`Store::fail_codex_starts`]). A start that failed is not one. No column says how a run ended; its end's `reason` and `ended_by` do.
 /// The query [`relaunchable_in`] asks.
 fn codex_relaunch_sql() -> String {
     let (table, _) = session_tables_for(&AgentKind::Codex);
@@ -801,17 +832,11 @@ fn codex_relaunch_sql() -> String {
                 h.boot_sec, h.boot_usec, s.cwd, s.codex_thread_id, h.start
            FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
           WHERE h.session_uid = ?1 AND s.lifecycle = ?2
-            AND (h.host_pid IS NOT NULL OR h.switching IS NOT NULL)
             AND s.codex_thread_id IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
             AND {stays}
-            AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason, json_extract(payload, '$.{ended_by}') AS ended_by FROM events
-                                        WHERE session_uid = ?1 AND kind = ?3
-                                        ORDER BY seq DESC LIMIT 1)
-                         WHERE reason = ?4 OR reason GLOB '{switched}*' OR ended_by = '{person}')",
-        switched = crate::switch::SWITCHED,
-        ended_by = protocol::event::ENDED_BY,
-        person = protocol::event::ENDED_BY_PERSON,
+            AND {ended}",
+        ended = ended_to_resume("?1"),
         stays = crate::store_move::stays_here("h")
     )
 }
@@ -820,12 +845,7 @@ fn relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option<LiveCo
     Ok(conn
         .prepare_cached(&codex_relaunch_sql())?
         .query_row(
-            params![
-                session_uid,
-                lifecycle_str(Lifecycle::Exited),
-                EventKind::SessionEnd.as_str(),
-                crate::claude_host::PROCESS_ENDED,
-            ],
+            params![session_uid, lifecycle_str(Lifecycle::Exited)],
             live_codex_run_from,
         )
         .optional()?)
@@ -865,13 +885,8 @@ fn claude_relaunch_sql() -> String {
                              WHERE r.session_uid = h.session_uid AND r.state = 'committed'))
             AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
             AND {stays}
-            AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason, json_extract(payload, '$.{ended_by}') AS ended_by FROM events
-                                        WHERE session_uid = ?1 AND kind = ?3
-                                        ORDER BY seq DESC LIMIT 1)
-                         WHERE reason = ?4 OR reason GLOB '{switched}*' OR ended_by = '{person}')",
-        switched = crate::switch::SWITCHED,
-        ended_by = protocol::event::ENDED_BY,
-        person = protocol::event::ENDED_BY_PERSON,
+            AND {ended}",
+        ended = ended_to_resume("?1"),
         stays = crate::store_move::stays_here("h")
     )
 }
@@ -880,12 +895,7 @@ fn claude_relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option
     Ok(conn
         .prepare_cached(&claude_relaunch_sql())?
         .query_row(
-            params![
-                session_uid,
-                lifecycle_str(Lifecycle::Exited),
-                EventKind::SessionEnd.as_str(),
-                crate::claude_host::PROCESS_ENDED,
-            ],
+            params![session_uid, lifecycle_str(Lifecycle::Exited)],
             |row| {
                 Ok(ClaudeRelaunch {
                     start: row.get(0)?,
@@ -4038,8 +4048,9 @@ impl Store {
     }
 
     /// Every `starting` hosted Claude run with no recorded host becomes `failed`: the ccd
-    /// that began it died before it recorded a host, so no `start` was ever sent; one its switch was relaunching
-    /// goes back to `exited`, still switching, for its next message. Only before this ccd starts any run of its own.
+    /// that began it died before it recorded a host, so no `start` was ever sent; one its switch or a message was
+    /// relaunching goes back to `exited`, a switch's still switching, for its next message. Only before this ccd starts
+    /// any run of its own.
     /// The number of runs failed or put back.
     pub fn fail_unhosted_starts(&self) -> Result<usize> {
         let (table, _) = session_tables_for(&AgentKind::Claude);
@@ -4048,9 +4059,11 @@ impl Store {
                 "UPDATE {table} SET updated_at = ?2,
                         lifecycle = CASE WHEN session_uid IN
                                          (SELECT session_uid FROM run_hosts WHERE switching IS NOT NULL)
+                                      OR {relaunched}
                                     THEN ?4 ELSE ?1 END
                   WHERE lifecycle = ?3 AND session_uid IN
-                        (SELECT session_uid FROM run_hosts WHERE host_pid IS NULL)"
+                        (SELECT session_uid FROM run_hosts WHERE host_pid IS NULL)",
+                relaunched = relaunched_by_message(table)
             ),
             params![
                 lifecycle_str(Lifecycle::Failed),
@@ -4064,15 +4077,16 @@ impl Store {
     /// A restarted ccd's moves (306): a run its switch was ending stays so, its process stopped again once found
     /// alive ([`crate::claude_host::attach_run`], [`crate::state::Daemon::recover_codex_runs`]), so the end it
     /// reports is the switch's. The message that was moving a run that has not started again since, or retrying a
-    /// failed move, never reached a process, and is released, so its retry relaunches it. Only before this ccd starts
-    /// any run of its own, once [`Store::fail_unhosted_starts`] has put a relaunch that never got a host back to
+    /// failed move, never reached a process, and is released, so its retry relaunches it; so is one to a run ended with
+    /// no host recorded, which an interrupted relaunch leaves. Only before this ccd starts any run of its own, once [`Store::fail_unhosted_starts`] has put a relaunch that never got a host back to
     /// `exited`.
     pub fn recover_moves(&self) -> Result<()> {
         self.write().execute(
             "DELETE FROM text_mutations WHERE status = 'applying' AND session_uid IN
                     (SELECT h.session_uid FROM run_hosts AS h JOIN all_sessions AS s USING(session_uid)
                       WHERE (h.switching = ?1 AND s.lifecycle IN (?3, ?4))
-                         OR (h.switching = ?2 AND s.lifecycle = ?4))",
+                         OR (h.switching = ?2 AND s.lifecycle = ?4)
+                         OR (h.host_pid IS NULL AND s.lifecycle = ?4))",
             params![
                 Store::SWITCH_MOVED,
                 Store::SWITCH_FAILED,
@@ -4084,8 +4098,9 @@ impl Store {
     }
 
     /// Every `starting` Codex run ccd hosts becomes `failed`: a restarted ccd never goes on
-    /// with a start that a ccd before it began; one its switch was relaunching goes back to `exited`, still
-    /// switching, for its next message. The number of runs failed or put back, and the recorded app-server of each
+    /// with a start that a ccd before it began; one its switch or a message was relaunching goes back to `exited`, a
+    /// switch's still switching, for its next message. The number of runs failed or put back, and the recorded
+    /// app-server of each
     /// that has one, for the ladder: nothing ccd did not record is signalled. Only before this ccd starts any run of
     /// its own.
     /// Whether any session, of any agent, is still starting: a restart now would fail it.
@@ -4125,8 +4140,10 @@ impl Store {
                 "UPDATE {table} SET updated_at = ?2,
                         lifecycle = CASE WHEN session_uid IN
                                          (SELECT session_uid FROM run_hosts WHERE switching IS NOT NULL)
+                                      OR {relaunched}
                                     THEN ?4 ELSE ?1 END
-                  WHERE lifecycle = ?3 AND session_uid IN (SELECT session_uid FROM run_hosts)"
+                  WHERE lifecycle = ?3 AND session_uid IN (SELECT session_uid FROM run_hosts)",
+                relaunched = relaunched_by_message(table)
             ),
             params![
                 lifecycle_str(Lifecycle::Failed),
@@ -4267,11 +4284,18 @@ impl Store {
     }
 
     /// A hosted run's start whose host was found gone, failed in one transaction: `starting` →
-    /// `failed`, or `exited` for a relaunch by its switch, which its next message relaunches again; only while it is
+    /// `failed`, or `exited` for a relaunch by its switch, or by a message claimed before `began`, when this ccd
+    /// started, which its next message relaunches again; a relaunch this ccd is making is put back by that relaunch
+    /// ([`Store::undo_relaunch`]). Only while it is
     /// still `starting` and `host`, the host the caller found gone, is still the one recorded for it. The message a
     /// relaunch started with, which the gone host may or may not have given claude, is settled indeterminate, so its
     /// retry is told so and no later move waits for it. Whether it moved.
-    pub fn fail_hosted_start(&self, session_uid: &str, host: &ProcessIdentity) -> Result<bool> {
+    pub fn fail_hosted_start(
+        &self,
+        session_uid: &str,
+        host: &ProcessIdentity,
+        began: &str,
+    ) -> Result<bool> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !recorded_host_is(&tx, session_uid, host)? {
@@ -4285,15 +4309,21 @@ impl Store {
                     "UPDATE {table} SET updated_at = ?3,
                             lifecycle = CASE WHEN session_uid IN
                                              (SELECT session_uid FROM run_hosts WHERE switching IS NOT NULL)
+                                          OR ({relaunched}
+                                              AND EXISTS (SELECT 1 FROM text_mutations AS t
+                                                           WHERE t.session_uid = ?1 AND t.status = 'applying'
+                                                             AND t.started_at < ?6))
                                         THEN ?5 ELSE ?2 END
-                      WHERE session_uid = ?1 AND lifecycle = ?4"
+                      WHERE session_uid = ?1 AND lifecycle = ?4",
+                    relaunched = relaunched_by_message(table)
                 ),
                 params![
                     session_uid,
                     lifecycle_str(Lifecycle::Failed),
                     now,
                     lifecycle_str(Lifecycle::Starting),
-                    lifecycle_str(Lifecycle::Exited)
+                    lifecycle_str(Lifecycle::Exited),
+                    began
                 ],
             )?;
         }
@@ -13690,8 +13720,10 @@ mod tests {
     /// statement is not compiled again.
     #[test]
     fn a_relaunch_query_is_prepared_once_for_every_run_asked() {
-        // The pattern is written into the query as it is, so it holds nothing a quote or GLOB would read.
-        assert!(!crate::switch::SWITCHED.contains(['\'', '*', '?', '[', '\0']));
+        // Both are written into the query as they are, so they hold nothing a quote or GLOB would read.
+        for text in [crate::switch::SWITCHED, crate::claude_host::PROCESS_ENDED] {
+            assert!(!text.contains(['\'', '*', '?', '[', '\0']));
+        }
         let (store, _path) = temp_store();
         let conn = store.write();
         for uid in ["CR", "CX", "CY", "CZ"] {
@@ -14691,7 +14723,7 @@ mod tests {
                 .unwrap();
         }
         store.record_host(&hosted.uid, &HOST, None).unwrap();
-        assert!(store.fail_hosted_start(&hosted.uid, &HOST).unwrap());
+        assert!(store.fail_hosted_start(&hosted.uid, &HOST, "").unwrap());
         assert_eq!(store.fail_unhosted_starts().unwrap(), 2);
         let lifecycle = |run: &SessionKey| store.get_session(&run.uid).unwrap().unwrap().lifecycle;
         assert_eq!(
@@ -14702,6 +14734,62 @@ mod tests {
             store.switch_state(&unhosted.uid).unwrap(),
             Some(Store::SWITCH_MOVED)
         );
+    }
+
+    /// **A restart puts back only a relaunch**: a run of each agent still starting is `exited` when the last end it filed
+    /// is one a message relaunches it from, and `failed` when it filed none, when that end is another, and when a rewind
+    /// has begun since that end.
+    #[test]
+    fn a_restart_puts_back_a_messages_relaunch_and_fails_every_other_start() {
+        let (store, _path) = temp_store();
+        let ended = |reason: &str| Some(serde_json::json!({"exit_code": null, "reason": reason}));
+        let process_ended = || ended(crate::claude_host::PROCESS_ENDED);
+        for (n, agent) in [AgentKind::Claude, AgentKind::ANTIGRAVITY, AgentKind::Codex]
+            .into_iter()
+            .enumerate()
+        {
+            for (m, (end, rewound, expected)) in [
+                (None, false, Lifecycle::Failed),
+                (ended("Stopped"), false, Lifecycle::Failed),
+                (process_ended(), true, Lifecycle::Failed),
+                (process_ended(), false, Lifecycle::Exited),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let session = key(&format!("{n}{m}"), &format!("run-{n}{m}"));
+                let mut row = session_row(&session);
+                row.lifecycle = Lifecycle::Starting;
+                row.agent = agent.clone();
+                assert_eq!(
+                    store
+                        .begin_run(&row, &session.uid, Some("{}"), None)
+                        .unwrap(),
+                    None
+                );
+                if let Some(payload) = end {
+                    let mut event = pending(&session, EventKind::SessionEnd, None);
+                    event.payload = payload;
+                    store.append_event(&event).unwrap();
+                }
+                if rewound {
+                    let sql = "INSERT INTO rewind_ops(op_id, session_uid, request_id, target_prompt_seq, state,
+                                    rewind_epoch, cut_from_seq, cut_through_seq, created_at, updated_at)
+                               VALUES(?1, ?1, 'r', 1, 'failed', 1, 1, 1, '9999', '9999')";
+                    store.write().execute(sql, [&session.uid]).unwrap();
+                }
+                if agent == AgentKind::Codex {
+                    store.fail_codex_starts().unwrap();
+                } else {
+                    store.fail_unhosted_starts().unwrap();
+                }
+                assert_eq!(
+                    store.get_session(&session.uid).unwrap().unwrap().lifecycle,
+                    expected,
+                    "{agent:?} {m}"
+                );
+            }
+        }
     }
 
     #[test]

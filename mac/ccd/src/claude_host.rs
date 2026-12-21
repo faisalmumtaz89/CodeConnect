@@ -1877,7 +1877,8 @@ pub(crate) fn term_group(host: &ProcessIdentity, boot: BootIdentity) -> bool {
 
 /// H7: when the run `uid` has not ended and its recorded host is gone, the ladder on the
 /// host's group, then the run ends. `starting` → `failed`, as a refused start, with no end
-/// in its timeline, which the apps would read as a session that ran and finished; `live` →
+/// in its timeline, which the apps would read as a session that ran and finished, or back to `exited` for a message's
+/// relaunch a ccd restart interrupted ([`crate::store::Store::fail_hosted_start`]); `live` →
 /// `exited` ("Stopped: its process ended"); `stopping` → `exited` ("Stopped"). Each write holds
 /// only while the run is still in the lifecycle read and its recorded host is still the one
 /// found gone, so a sweep that read the run before something else moved it (a relaunch's own
@@ -1922,7 +1923,7 @@ pub(crate) async fn end_if_host_gone(daemon: &Arc<Daemon>, uid: &str) {
     if watch.lifecycle == Lifecycle::Starting {
         match daemon
             .db
-            .fail_hosted_start(uid.to_string(), watch.host)
+            .fail_hosted_start(uid.to_string(), watch.host, daemon.started_at.clone())
             .await
         {
             // A start that failed ends the run; a run a switch moved kept its shell until now.
@@ -18270,6 +18271,96 @@ mod tests {
             .unwrap();
         assert!(idle(), "a day later");
         stop(&played.dir);
+    }
+
+    /// **A message's relaunch that a ccd restart interrupts leaves the run ended, for the next message to relaunch**:
+    /// one with no host recorded, whose message never left ccd and is sent by its retry; and one whose host is gone,
+    /// whose message may have reached claude, so its retry is told so and sends nothing.
+    #[tokio::test]
+    async fn a_relaunch_a_restart_interrupts_is_carried_on_by_the_next_message() {
+        let _env = crate::ProcessEnvRead::take();
+        for hosted in [false, true] {
+            let (rig, played) = idle_run().await;
+            let uid = played.uid.clone();
+            let t = std::time::Instant::now();
+            rig.daemon.stop_idle_runs(t).await;
+            let (_, (dir, old)) = tokio::join!(
+                rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+                host_stops(played, 6)
+            );
+            let db = &rig.daemon.db;
+            let claim = db
+                .claim_text_mutation(
+                    uid.clone(),
+                    "r-cut".into(),
+                    protocol::hash::send_text_hash(&uid, "carry on", true),
+                    Some("carry on".into()),
+                    protocol::time::now_rfc3339(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(claim, TextClaim::Claimed);
+            let start = db
+                .claude_relaunch(uid.clone())
+                .await
+                .unwrap()
+                .unwrap()
+                .start;
+            assert!(db
+                .begin_claude_relaunch(uid.clone(), start, None)
+                .await
+                .unwrap());
+            if hosted {
+                let mut child = std::process::Command::new("/bin/sleep")
+                    .arg("30")
+                    .spawn()
+                    .unwrap();
+                let pid = child.id() as i32;
+                let host = ProcessIdentity {
+                    pid,
+                    birth: read_birth_identity(pid).unwrap(),
+                };
+                child.kill().unwrap();
+                child.wait().unwrap();
+                db.record_host(uid.clone(), host, protocol::proc_identity::boot_identity())
+                    .await
+                    .unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let daemon = relauncher(
+                &rig.root,
+                Path::new(rig.daemon.config.claude_bin.as_deref().unwrap()),
+                Path::new(rig.daemon.config.agent_host_bin.as_deref().unwrap()),
+            );
+            daemon.recover().await;
+            daemon.recover_hosted_runs(&rig.root).await;
+            if hosted {
+                end_if_host_gone(&daemon, &uid).await;
+            }
+            let now = summary(&daemon, &uid).await;
+            assert_eq!(
+                (now.lifecycle, now.relaunchable),
+                (Lifecycle::Exited, true),
+                "hosted: {hosted}"
+            );
+            let request = if hosted {
+                let retried = send_as_app(&daemon, &uid, "r-cut", "carry on").await;
+                assert!(
+                    matches!(retried, SendTextResult::Indeterminate { .. }),
+                    "{retried:?}"
+                );
+                "r-next"
+            } else {
+                "r-cut"
+            };
+            let (said, (_, again)) = tokio::join!(
+                send_as_app(&daemon, &uid, request, "carry on"),
+                relaunched_host(&dir, old)
+            );
+            assert!(matches!(said, SendTextResult::Sent { .. }), "{said:?}");
+            assert_eq!(kept(&rig, &uid).0, "live");
+            stop(&again.dir);
+        }
     }
 
     /// **Activity begins a run's 30 minutes again**: a turn 29 minutes in keeps its process until 30 minutes after the
