@@ -78,7 +78,9 @@ codeconnect token                 # the static fallback token
 
 `codeconnect sessions` lists stopping runs separately in its totals. A stop request
 does not mean the run has ended: `codeconnect sessions prune` keeps it and counts
-it as still running.
+it as still running. It also keeps every ended run your next message resumes, however it
+ended, and says how many; `--all` removes those too, and `--dry-run` shows what would go
+either way.
 
 ## Session identity
 

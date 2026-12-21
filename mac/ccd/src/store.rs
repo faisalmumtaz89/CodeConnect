@@ -897,6 +897,12 @@ fn claude_relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option
         .optional()?)
 }
 
+/// [`Store::relaunchable`], on `conn`.
+fn either_relaunchable_in(conn: &Connection, session_uid: &str) -> Result<bool> {
+    Ok(relaunchable_in(conn, session_uid)?.is_some()
+        || claude_relaunchable_in(conn, session_uid)?.is_some())
+}
+
 fn hosted_run_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<HostedRun> {
     Ok(HostedRun {
         session_uid: row.get(0)?,
@@ -4148,9 +4154,7 @@ impl Store {
     /// in one table only): what the fleet reports `relaunchable` for, and a Codex run's
     /// `bound_not_started`.
     pub fn relaunchable(&self, session_uid: &str) -> Result<bool> {
-        let conn = self.read();
-        Ok(relaunchable_in(&conn, session_uid)?.is_some()
-            || claude_relaunchable_in(&conn, session_uid)?.is_some())
+        either_relaunchable_in(&self.read(), session_uid)
     }
 
     /// The hosted Claude run `session_uid` as a message relaunches it, when it is one to
@@ -5208,7 +5212,8 @@ impl Store {
     /// what happened to this" is the one state where deletion destroys the
     /// evidence somebody would need to find out. `protect` is the caller's
     /// additional veto, for runs the daemon can see are still in use whatever
-    /// the row says.
+    /// the row says. A run the person's next message carries on ([`Self::relaunchable`])
+    /// is left alone too, unless `all`.
     ///
     /// Three things make this hard to get wrong:
     ///   * One `BEGIN IMMEDIATE` around the whole sweep, so a session cannot
@@ -5224,6 +5229,7 @@ impl Store {
         &self,
         protect: &[String],
         dry_run: bool,
+        all: bool,
     ) -> Result<Vec<PrunedSession>> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -5280,7 +5286,9 @@ impl Store {
 
         let mut removed = Vec::new();
         for (session_uid, session_id, cwd, created_at, updated_at) in candidates {
-            if protect.iter().any(|held| held == &session_uid) {
+            if protect.iter().any(|held| held == &session_uid)
+                || !all && either_relaunchable_in(&tx, &session_uid)?
+            {
                 continue;
             }
             let events: u64 = tx.query_row(
@@ -10853,7 +10861,7 @@ mod tests {
         let dead = key("AA", "cc-1");
         seed_run(&store, &dead, Lifecycle::Exited, 5);
 
-        let removed = store.prune_exited_sessions(&[], false).unwrap();
+        let removed = store.prune_exited_sessions(&[], false, false).unwrap();
         assert_eq!(removed.len(), 1);
         assert_eq!(removed[0].session_uid, dead.uid);
         assert_eq!(
@@ -10879,7 +10887,7 @@ mod tests {
         seed_run(&store, &spawning, Lifecycle::Starting, 2);
         seed_run(&store, &dead, Lifecycle::Exited, 2);
 
-        let removed = store.prune_exited_sessions(&[], false).unwrap();
+        let removed = store.prune_exited_sessions(&[], false, false).unwrap();
         assert_eq!(removed.len(), 1);
         assert_eq!(removed[0].session_uid, dead.uid);
         for survivor in [&live, &unsure, &spawning] {
@@ -11491,7 +11499,7 @@ mod tests {
 
         // And the prune reaches the other one.
         store.set_lifecycle(&doomed.uid, Lifecycle::Exited).unwrap();
-        let removed = store.prune_exited_sessions(&[], false).unwrap();
+        let removed = store.prune_exited_sessions(&[], false, false).unwrap();
         assert_eq!(
             removed
                 .iter()
@@ -12184,7 +12192,7 @@ mod tests {
         seed_run(&store, &free, Lifecycle::Exited, 3);
 
         let removed = store
-            .prune_exited_sessions(std::slice::from_ref(&held.uid), false)
+            .prune_exited_sessions(std::slice::from_ref(&held.uid), false, false)
             .unwrap();
         assert_eq!(removed.len(), 1);
         assert_eq!(removed[0].session_uid, free.uid);
@@ -12203,13 +12211,13 @@ mod tests {
         seed_run(&store, &dead, Lifecycle::Exited, 4);
         seed_run(&store, &live, Lifecycle::Live, 4);
 
-        let rehearsal = store.prune_exited_sessions(&[], true).unwrap();
+        let rehearsal = store.prune_exited_sessions(&[], true, false).unwrap();
         assert_eq!(rehearsal.len(), 1);
         assert_eq!(rehearsal[0].events, 4);
         assert!(store.get_session(&dead.uid).unwrap().is_some());
         assert_eq!(store.count_events(&dead.uid).unwrap(), 4);
 
-        let real = store.prune_exited_sessions(&[], false).unwrap();
+        let real = store.prune_exited_sessions(&[], false, false).unwrap();
         assert_eq!(real, rehearsal, "the rehearsal must predict the deletion");
         assert!(store.get_session(&dead.uid).unwrap().is_none());
     }
@@ -12275,7 +12283,7 @@ mod tests {
             .keep_started_session(&dead.uid, "01K1B3XQ8ZC0DE5FGH7JKMNPQR", "cc/x", "X")
             .unwrap();
 
-        store.prune_exited_sessions(&[], false).unwrap();
+        store.prune_exited_sessions(&[], false, false).unwrap();
 
         let conn = store.read();
         for table in SESSION_SCOPED_TABLES {
@@ -13202,7 +13210,7 @@ mod tests {
         seed_run(&store, &dead, Lifecycle::Exited, 2);
 
         assert_eq!(store.orphan_event_count().unwrap(), 1);
-        let removed = store.prune_exited_sessions(&[], false).unwrap();
+        let removed = store.prune_exited_sessions(&[], false, false).unwrap();
         assert_eq!(removed.len(), 1, "only the run with a row is a candidate");
         assert_eq!(
             store.orphan_event_count().unwrap(),
@@ -13215,9 +13223,15 @@ mod tests {
     #[test]
     fn pruning_an_empty_or_all_live_log_is_a_no_op_rather_than_an_error() {
         let (store, _path) = temp_store();
-        assert!(store.prune_exited_sessions(&[], false).unwrap().is_empty());
+        assert!(store
+            .prune_exited_sessions(&[], false, false)
+            .unwrap()
+            .is_empty());
         seed_run(&store, &key("AA", "cc-1"), Lifecycle::Live, 1);
-        assert!(store.prune_exited_sessions(&[], false).unwrap().is_empty());
+        assert!(store
+            .prune_exited_sessions(&[], false, false)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -13232,7 +13246,7 @@ mod tests {
             seed_run(&store, &key(tag, "cc-1"), Lifecycle::Exited, 2);
         }
 
-        let removed = store.prune_exited_sessions(&[], false).unwrap();
+        let removed = store.prune_exited_sessions(&[], false, false).unwrap();
         assert_eq!(removed.len(), 3);
         assert_eq!(store.max_seq(&live.uid).unwrap(), 3);
         assert_eq!(store.count_events(&live.uid).unwrap(), 3);
@@ -14621,7 +14635,7 @@ mod tests {
             store.set_lifecycle(&run.uid, Lifecycle::Exited).unwrap();
             store.set_switch_state(&run.uid, Some(state)).unwrap();
         }
-        assert_eq!(store.prune_exited_sessions(&[], false).unwrap(), []);
+        assert_eq!(store.prune_exited_sessions(&[], false, false).unwrap(), []);
         for state in [Store::SWITCH_WAITING, Store::SWITCH_MOVED] {
             store.set_switch_state(&moving.uid, Some(state)).unwrap();
             assert!(matches!(
@@ -14634,7 +14648,13 @@ mod tests {
             DeleteOutcome::Deleted { .. }
         ));
         store.set_switch_state(&moving.uid, None).unwrap();
-        assert_eq!(store.prune_exited_sessions(&[], false).unwrap().len(), 1);
+        assert_eq!(
+            store
+                .prune_exited_sessions(&[], false, false)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     /// **A switch's relaunch a restart finds unfinished goes back to ended, still switching** (306, decision 311 v4;
@@ -14671,7 +14691,7 @@ mod tests {
         let failed = begun(&store, "AA", "req-1");
         let starting = begun(&store, "BB", "req-2");
         store.set_lifecycle(&failed.uid, Lifecycle::Failed).unwrap();
-        let removed = store.prune_exited_sessions(&[], false).unwrap();
+        let removed = store.prune_exited_sessions(&[], false, false).unwrap();
         assert_eq!(removed.len(), 1);
         assert_eq!(removed[0].session_uid, failed.uid);
         assert_eq!(store.hosted_run_for_request("req-1").unwrap(), None);

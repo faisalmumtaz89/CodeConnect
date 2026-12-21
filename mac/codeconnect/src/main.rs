@@ -119,7 +119,8 @@ fn usage_text() -> &'static str {
 codeconnect — host coding agents your iPhone can see and answer
 
   codeconnect sessions            list every session the daemon knows, live or ended
-  codeconnect sessions prune      remove ended sessions and their history (--dry-run first)
+  codeconnect sessions prune      remove ended sessions and their history (--dry-run first;
+                                  --all: also those your next message resumes)
 
   codeconnect msg-act on|off      let your sessions act on each other's CodeConnect messages, or not
 

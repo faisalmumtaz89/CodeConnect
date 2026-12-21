@@ -225,7 +225,7 @@ async fn read_loop(
                 };
                 let _ = tx.send(frame).await;
             }
-            ClientFrame::PruneSessions { dry_run } => {
+            ClientFrame::PruneSessions { dry_run, all } => {
                 // Counted before the prune, so the two halves of the report
                 // describe the same moment: what went, and what was left behind
                 // and why.
@@ -255,43 +255,47 @@ async fn read_loop(
                 // Counted after the prune, so it describes what is left rather
                 // than what was there — and reported however the prune went,
                 // because an orphan is invisible everywhere else.
-                let frame = match daemon.prune_ended_sessions(dry_run).await {
-                    Ok(removed) => DaemonFrame::Pruned {
+                let frame = match daemon.prune_ended_sessions(dry_run, all).await {
+                    Ok(removed) => {
                         // Counted *after*, unlike the two above, and that is the
                         // point: an ended run still present once the prune has
                         // run is one the prune deliberately held back. On a dry
-                        // run everything is still there, so subtract what would
+                        // run everything is still there, so leave out what would
                         // have gone rather than reporting the whole set as held.
-                        kept_held: match daemon.sessions().await {
-                            Ok(sessions) => sessions
-                                .iter()
-                                .filter(|s| {
-                                    matches!(
-                                        s.lifecycle,
-                                        protocol::event::Lifecycle::Exited
-                                            | protocol::event::Lifecycle::Failed
-                                    )
-                                })
-                                .count()
-                                .saturating_sub(if dry_run { removed.len() } else { 0 }),
-                            Err(_) => 0,
-                        },
-                        orphan_events: daemon.db.orphan_event_count().await.unwrap_or_default(),
-                        removed: removed
+                        let kept: Vec<_> = daemon
+                            .sessions()
+                            .await
+                            .unwrap_or_default()
                             .into_iter()
-                            .map(|row| protocol::ipc::PrunedSummary {
-                                session_uid: row.session_uid,
-                                session_id: row.session_id,
-                                cwd: row.cwd,
-                                created_at: row.created_at,
-                                updated_at: row.updated_at,
-                                events: row.events,
+                            .filter(|s| {
+                                matches!(
+                                    s.lifecycle,
+                                    protocol::event::Lifecycle::Exited
+                                        | protocol::event::Lifecycle::Failed
+                                ) && !removed.iter().any(|row| row.session_uid == s.session_uid)
                             })
-                            .collect(),
-                        kept_live,
-                        kept_unknown,
-                        dry_run,
-                    },
+                            .collect();
+                        let kept_resumable = kept.iter().filter(|s| !all && s.relaunchable).count();
+                        DaemonFrame::Pruned {
+                            kept_held: kept.len() - kept_resumable,
+                            kept_resumable,
+                            orphan_events: daemon.db.orphan_event_count().await.unwrap_or_default(),
+                            removed: removed
+                                .into_iter()
+                                .map(|row| protocol::ipc::PrunedSummary {
+                                    session_uid: row.session_uid,
+                                    session_id: row.session_id,
+                                    cwd: row.cwd,
+                                    created_at: row.created_at,
+                                    updated_at: row.updated_at,
+                                    events: row.events,
+                                })
+                                .collect(),
+                            kept_live,
+                            kept_unknown,
+                            dry_run,
+                        }
+                    }
                     // A failed prune is an error, never an empty removal list:
                     // "nothing needed removing" and "the delete failed" must
                     // not print the same way.
@@ -625,6 +629,75 @@ mod tests {
             ["Exited", "Failed"]
         );
         assert_eq!((kept_live, kept_unknown, kept_held), (3, 1, 0));
+    }
+
+    /// **An ended run the person's next message carries on is kept, and counted, unless `all` is asked**, and a dry run
+    /// says what the prune then does.
+    #[tokio::test]
+    async fn prune_keeps_the_runs_a_message_resumes_unless_all_is_asked() {
+        use protocol::event::{EventKind, Lifecycle, PendingEvent, SessionKey, Source};
+
+        let (daemon, socket) = served_daemon().await;
+        for (uid, claude) in [("Ended", None), ("Resumable", Some("sess-1"))] {
+            let row = crate::store::SessionRow {
+                session_uid: uid.into(),
+                session_id: uid.into(),
+                cwd: "/tmp".into(),
+                claude_session_id: claude.map(str::to_string),
+                transcript_path: None,
+                lifecycle: Lifecycle::Exited,
+                created_at: "2026-01-01T00:00:00Z".into(),
+                updated_at: "2026-01-01T00:00:00Z".into(),
+                agent: protocol::agent::AgentKind::Claude,
+                codex_thread_id: None,
+            };
+            daemon.store.begin_run(&row, uid, Some("{}"), None).unwrap();
+            daemon
+                .ingest(PendingEvent::new(
+                    &SessionKey::new(uid, uid),
+                    EventKind::SessionEnd,
+                    serde_json::json!({"reason": crate::claude_host::PROCESS_ENDED}),
+                    Source::Daemon,
+                ))
+                .await
+                .unwrap();
+        }
+        for (frame, gone, resumable) in [
+            (
+                r#"{"type":"prune_sessions","dry_run":true}"#,
+                vec!["Ended"],
+                1,
+            ),
+            (
+                r#"{"type":"prune_sessions","dry_run":true,"all":true}"#,
+                vec!["Ended", "Resumable"],
+                0,
+            ),
+            (r#"{"type":"prune_sessions"}"#, vec!["Ended"], 1),
+            (
+                r#"{"type":"prune_sessions","all":true}"#,
+                vec!["Resumable"],
+                0,
+            ),
+        ] {
+            let reply = exchange(&socket, frame).await;
+            let DaemonFrame::Pruned {
+                removed,
+                kept_held,
+                kept_resumable,
+                ..
+            } = reply
+            else {
+                panic!("expected a prune report, got {reply:?}");
+            };
+            let removed: Vec<_> = removed.iter().map(|row| row.session_uid.as_str()).collect();
+            assert_eq!(
+                (removed, kept_resumable, kept_held),
+                (gone, resumable, 0),
+                "{frame}"
+            );
+        }
+        assert!(daemon.store.get_session("Resumable").unwrap().is_none());
     }
 
     fn error_message(frame: DaemonFrame) -> String {

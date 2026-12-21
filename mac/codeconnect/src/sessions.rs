@@ -12,7 +12,8 @@
 //! The event log is the source of truth, so removing from it is destructive in
 //! the way that matters: there is no second copy. That makes it something an
 //! operator asks for, never something a daemon decides on a timer or a size
-//! threshold. It is defined only over runs that have **ended**; a run that is
+//! threshold. It is defined only over runs that have **ended**, and leaves the ones a
+//! message carries on unless `--all`; a run that is
 //! still going, or one nothing could be established about, is left where it is
 //! and reported rather than swept up. `--dry-run` prints exactly what would go,
 //! including how many facts each run would take with it, because "18 sessions"
@@ -42,7 +43,7 @@ pub fn command(args: &[String]) -> Result<()> {
         }
         "prune" => prune(rest),
         other => {
-            bail!("unknown subcommand {other:?}; usage: codeconnect sessions [prune [--dry-run]]")
+            bail!("unknown subcommand {other:?}; usage: codeconnect sessions [prune [--dry-run] [--all]]")
         }
     }
 }
@@ -75,23 +76,27 @@ fn list() -> Result<()> {
 
 fn prune(args: &[String]) -> Result<()> {
     let mut dry_run = false;
+    let mut all = false;
     for arg in args {
         match arg.as_str() {
             "--dry-run" | "-n" => dry_run = true,
+            "--all" => all = true,
             other => {
                 bail!(
-                    "unexpected argument {other:?}; usage: codeconnect sessions prune [--dry-run]"
+                    "unexpected argument {other:?}; usage: codeconnect sessions prune [--dry-run] [--all]"
                 )
             }
         }
     }
 
-    let reply = daemon::request_within(&ClientFrame::PruneSessions { dry_run }, PRUNE_TIMEOUT)?;
+    let reply =
+        daemon::request_within(&ClientFrame::PruneSessions { dry_run, all }, PRUNE_TIMEOUT)?;
     let DaemonFrame::Pruned {
         removed,
         kept_live,
         kept_unknown,
         kept_held,
+        kept_resumable,
         orphan_events,
         dry_run,
     } = reply
@@ -104,6 +109,7 @@ fn prune(args: &[String]) -> Result<()> {
         kept_live,
         kept_unknown,
         kept_held,
+        kept_resumable,
         orphan_events,
         dry_run,
     );
@@ -121,6 +127,7 @@ fn report(
     kept_live: usize,
     kept_unknown: usize,
     kept_held: usize,
+    kept_resumable: usize,
     orphan_events: u64,
     dry_run: bool,
 ) {
@@ -130,8 +137,8 @@ fn report(
         // same answer, and printing the first for the second sent an operator
         // to `codeconnect sessions`, where the ended runs were plainly listed, with no
         // way to find out why they had survived.
-        if kept_held > 0 {
-            println!("no ended sessions could be removed right now");
+        if kept_held + kept_resumable > 0 {
+            println!("no ended sessions were removed");
         } else {
             println!("no ended sessions to remove");
         }
@@ -152,6 +159,12 @@ fn report(
     // "nothing here has ended yet" are different situations.
     println!();
     println!("kept {kept_live} still running, {kept_unknown} whose state could not be established");
+    if kept_resumable > 0 {
+        println!(
+            "  {kept_resumable} ended session(s) were kept because your next message resumes them; \
+             add --all to remove them too"
+        );
+    }
     if kept_held > 0 {
         println!(
             "  {kept_held} ended run(s) were held back: the daemon still has live state for them \

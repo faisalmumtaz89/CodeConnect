@@ -6336,12 +6336,16 @@ impl Daemon {
     /// deciding which of somebody's agent history was worth keeping.
     ///
     /// **What it refuses to touch.** Anything that has not ended (`Exited` or
-    /// `Failed`) — the store enforces that — plus one thing only this process knows:
+    /// `Failed`), and unless `all` anything a message carries on — the store enforces those — plus one thing only this process knows:
     /// a run with an approval still open. That would mean the daemon holds live state
     /// for a session it had just erased the record of. It should be impossible for an
     /// ended row, which is exactly why it is checked: if it ever happens, it is a bug,
     /// and deleting the evidence of it is the worst possible response.
-    pub async fn prune_ended_sessions(&self, dry_run: bool) -> Result<Vec<PrunedSession>> {
+    pub async fn prune_ended_sessions(
+        &self,
+        dry_run: bool,
+        all: bool,
+    ) -> Result<Vec<PrunedSession>> {
         let protect: Vec<String> = {
             let inner = self.inner.lock().await;
             inner
@@ -6352,7 +6356,7 @@ impl Daemon {
                 .into_iter()
                 .collect()
         };
-        let removed = self.db.prune_exited_sessions(protect, dry_run).await?;
+        let removed = self.db.prune_exited_sessions(protect, dry_run, all).await?;
         if !dry_run {
             for row in &removed {
                 self.push_gate.evict_session(&row.session_uid);
@@ -16472,7 +16476,7 @@ mod tests {
             protocol::ws::DeleteSessionResult::Deleted { .. }
         ));
         assert!(!root.join(deleted).exists());
-        daemon.prune_ended_sessions(false).await.unwrap();
+        daemon.prune_ended_sessions(false, false).await.unwrap();
         assert!(!root.join(pruned).exists());
         assert!(root.join(kept).join("u-k").join("a").exists());
         daemon.uploads.remove_session(&root, kept);

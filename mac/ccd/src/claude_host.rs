@@ -18506,7 +18506,11 @@ mod tests {
                 )),
                 "prune" => {
                     assert_eq!(
-                        rig.daemon.prune_ended_sessions(false).await.unwrap().len(),
+                        rig.daemon
+                            .prune_ended_sessions(false, true)
+                            .await
+                            .unwrap()
+                            .len(),
                         1
                     )
                 }

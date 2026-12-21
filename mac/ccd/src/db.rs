@@ -781,8 +781,9 @@ impl Db {
         &self,
         protect: Vec<String>,
         dry_run: bool,
+        all: bool,
     ) -> Result<Vec<PrunedSession>> {
-        self.run(move |store| store.prune_exited_sessions(&protect, dry_run))
+        self.run(move |store| store.prune_exited_sessions(&protect, dry_run, all))
             .await
     }
 

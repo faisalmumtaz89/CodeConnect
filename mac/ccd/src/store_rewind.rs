@@ -1195,7 +1195,10 @@ mod tests {
             store.delete_exited_session(&key.uid).unwrap(),
             DeleteOutcome::NotExited { .. }
         ));
-        assert!(store.prune_exited_sessions(&[], true).unwrap().is_empty());
+        assert!(store
+            .prune_exited_sessions(&[], true, false)
+            .unwrap()
+            .is_empty());
         store.set_lifecycle(&key.uid, Lifecycle::Live).unwrap();
 
         // Duplicate request_id with identical payload returns Existing.

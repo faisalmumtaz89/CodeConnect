@@ -1287,7 +1287,7 @@ mod tests {
             DeleteOutcome::NotExited { lifecycle } if lifecycle == "moved"
         ));
         assert!(home
-            .prune_exited_sessions(&[], true)
+            .prune_exited_sessions(&[], true, false)
             .unwrap()
             .iter()
             .all(|gone| gone.session_uid != uid));
