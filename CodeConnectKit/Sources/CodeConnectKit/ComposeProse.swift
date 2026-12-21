@@ -213,8 +213,8 @@ extension AppModel {
             return "These agents are not real. Pair with \(computer) to talk to your own."
         }
         if let wait = sandboxWait?(key) { return wait }
-        // A reply to a paused sandbox wakes it and goes once it is back.
-        if connection.sandboxPaused || connection.sandboxWaking { return nil }
+        // A reply to a paused sandbox wakes it and goes once it is back, with every file it carries.
+        if connection.sandboxPaused || connection.sandboxWaking { return files ? filesBlockedReason(for: key) : nil }
         if let reason = linkHealth.disabledReason { return reason }
         if files, let reason = filesBlockedReason(for: key) { return reason }
         let summary = shownSummary(for: key)

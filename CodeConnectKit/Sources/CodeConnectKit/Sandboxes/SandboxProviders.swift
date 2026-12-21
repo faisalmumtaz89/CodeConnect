@@ -207,6 +207,8 @@ public final class SandboxProviders {
     /// Told when a provider's key is replaced, so the links held to its sandboxes, which carry the old key, are dialled
     /// again with the new.
     @ObservationIgnored public var keyReplaced: (SandboxProvider) -> Void = { _ in }
+    /// Told when a provider's cap is changed, so a session paused at the old cap carries on once its budget has room.
+    @ObservationIgnored public var capChanged: (SandboxProvider) -> Void = { _ in }
 
     public init(store: Store = .synced, provider: Provider = .live) {
         self.store = store
@@ -249,6 +251,7 @@ public final class SandboxProviders {
     public func setCap(_ provider: SandboxProvider, cap: Double?) throws {
         try store.setCap(provider, cap ?? SandboxBudget.unlimited)
         reload()
+        capChanged(provider)
     }
 
     /// Makes `provider` the one moves use; nothing starts paying on another account without this click.

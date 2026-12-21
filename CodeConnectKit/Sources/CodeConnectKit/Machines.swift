@@ -86,6 +86,7 @@ public final class Machines {
         if let first = pairing.machines.first { cache.moveUnfiledFiles(toMachine: first.id) }
         models = modelsForPairing()
         SandboxProviders.app().keyReplaced = { [weak self] in self?.renewSandboxes(of: $0) }
+        SandboxProviders.app().capChanged = { [weak self] in self?.capChanged(of: $0) }
     }
 
     #if DEBUG

@@ -436,6 +436,15 @@ public final class DaemonConnection {
     /// How long a reply waits for the sandbox it woke to answer.
     private static let wakeWait: Duration = .seconds(180)
 
+    /// `provider`'s cap changed: a link paused at the cap is paused only, once its budget has room again, so a reply wakes
+    /// it. Nothing is woken here.
+    func capChanged(_ provider: SandboxProvider) {
+        guard let sandbox, sandbox.record.provider == provider, sandboxPaused, sandboxAtCap,
+            sandbox.budget().seconds(cpus: sandbox.record.size.cpus) > 0
+        else { return }
+        sandboxAtCap = false
+    }
+
     public func retrySandbox() {
         guard let sandbox, sandboxPaused else { return }
         superviseSandbox(sandbox, wake: true)

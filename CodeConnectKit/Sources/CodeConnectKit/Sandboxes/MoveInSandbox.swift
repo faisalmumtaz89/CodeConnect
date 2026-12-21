@@ -171,6 +171,11 @@ extension Machines {
         reconcileSandboxes()
     }
 
+    /// A provider's cap changed: each link paused at the cap looks at its budget again.
+    func capChanged(of provider: SandboxProvider) {
+        for model in sandboxes { model.connection.capChanged(provider) }
+    }
+
     // MARK: Sessions an agent started
 
     /// The sandboxes the card `requestID` asked for, one per child: this device makes each with its key, answers its row at

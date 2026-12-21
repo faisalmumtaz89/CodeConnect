@@ -4086,8 +4086,9 @@ public final class AppModel {
         codexControls(for: key).stop(forRunningTurn: shown(for: key)?.runningTurn)
     }
 
-    /// A paused sandbox has no hello. Both Codex message paths need it back before checking compose support.
-    private func wakeForCodexMessage(_ key: String) async -> String? {
+    /// A paused sandbox has no hello. Both Codex message paths need it back before checking compose support, and a file
+    /// sent again needs it back before it can go.
+    func wakeSandbox(for key: String) async -> String? {
         guard sandboxSession == key, connection.sandboxPaused || connection.sandboxWaking else { return nil }
         if let wait = sandboxWait?(key) { return wait }
         do {
@@ -4109,7 +4110,7 @@ public final class AppModel {
             return nil
         }
         let files = withFiles ? self.files(for: key).map(\.id) : []
-        if let reason = await wakeForCodexMessage(key) {
+        if let reason = await wakeSandbox(for: key) {
             controls.composeNotSent(reason)
             return nil
         }
@@ -4186,7 +4187,7 @@ public final class AppModel {
     /// hash of the words, so a re-send of the same words is recognised by the daemon and replayed, never
     /// typed twice. A refusal comes back in the app's own words, never ccd's raw sentence.
     private func composeComment(text: String, to key: String, card: String? = nil) async -> ComposeAttempt {
-        if let reason = await wakeForCodexMessage(key) { return .refused(reason) }
+        if let reason = await wakeSandbox(for: key) { return .refused(reason) }
         guard let summary = summary(for: key) else { return .failed("This session is not in the fleet.") }
         states[key]?.rebuildNow()
         if let blocked = composeBlocked(for: key) { return .refused(blocked) }

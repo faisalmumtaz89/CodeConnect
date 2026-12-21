@@ -850,6 +850,42 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(drafts.files.map(\.id), uploaded.ids)
     }
 
+    /// **Retry on a file the pause lost wakes the sandbox and sends the file again**, the reply kept in the box until
+    /// it is sent; while the file is missing, Send says so. Must-fail: Retry uploads over the paused link, fails again
+    /// and wakes nothing, and Send looks ready.
+    func testRetryingAFileThePauseLostWakesTheSandbox() async throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        live(home, minor: Wire.sandboxStartMinor)
+        home.connection.injectForTesting(listing(out, lastSeq: 0, agent: "codex"))
+        let model = try sandbox(of: machines)
+        defer { model.connection.stop() }
+        live(model, minor: Wire.sandboxStartMinor)
+        model.connection.injectForTesting(listing(inSandbox, lastSeq: 0, agent: "codex", codexLink: "subscribed"))
+        let drafts = try XCTUnwrap(model.drafts(for: uid))
+        drafts.reply = "Read the log"
+        let uploaded = uploads(model)
+        model.attach(data: Data("trace".utf8), name: "trace.log", to: uid)
+        await until { drafts.files.first?.state == .arrived }
+        model.connection.simulateDisconnectForTesting()
+        let said = SandboxWakeOnReplyTests.Said()
+        model.connection.startSandbox(
+            record, client: SandboxWakeOnReplyTests.Provider(said: said), wake: false, budget: { SandboxBudget(used: 0) })
+        await until { model.connection.sandboxPaused }
+        let reason = try XCTUnwrap(model.filesBlockedReason(for: uid))
+        XCTAssertEqual(model.sendBlockedReason(for: uid, draft: drafts.reply), reason)
+        let lost = try XCTUnwrap(drafts.files.first)
+        model.retryFile(lost.id, in: uid)
+        await until { !said.lines.isEmpty || drafts.files.first?.state != .uploading(sent: 0) }
+        XCTAssertEqual(said.lines, ["wake"])
+        live(model, minor: Wire.sandboxStartMinor)
+        await until { drafts.files.first?.state == .arrived }
+        XCTAssertEqual(drafts.files.first?.state, .arrived)
+        XCTAssertEqual(uploaded.ids.count, 2, "the lost upload, then the retry")
+        XCTAssertNil(model.filesBlockedReason(for: uid))
+        XCTAssertEqual(drafts.reply, "Read the log")
+    }
+
     /// The box offers a reply while paused. It leaves once, after the sandbox advertises Codex compose.
     func testPausedCodexReplyFromComposerWakesSandbox() async throws {
         let (model, said, reply) = try await pausedCodexReply()

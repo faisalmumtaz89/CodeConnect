@@ -178,7 +178,13 @@ extension AppModel {
         else { return }
         let again = drafts.files[index].again()
         drafts.files[index] = again
-        Task { await upload(again.id, of: key, in: drafts) }
+        Task {
+            if let reason = await wakeSandbox(for: key) {
+                setFile(again.id, in: drafts, to: .failed(reason))
+                return
+            }
+            await upload(again.id, of: key, in: drafts)
+        }
     }
 
     /// A run this model takes from another daemon: the files going with its next message went to that one, and none of
