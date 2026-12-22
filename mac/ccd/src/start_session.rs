@@ -2639,22 +2639,41 @@ async fn version_at_floor(
     Ok(version)
 }
 
-/// Where the claude a start runs is, from [`protocol::claude_bin`]'s list with the login
-/// shell's `PATH`: config.json's `claude_bin`, every `claude` on that `PATH`, then the
-/// well-known install locations; the first that is a program and not the launcher itself.
+/// Where the claude a start runs is: the one [`installed_in`] takes, or CodeConnect's copy in its place
+/// ([`crate::agent_copies::choose`]).
 pub(crate) fn claude_path_in(
     environment: &HashMap<OsString, OsString>,
     claude_bin: Option<&str>,
     login_path: Option<&str>,
 ) -> Option<PathBuf> {
+    let found = installed_in(&AgentKind::Claude, environment, claude_bin, login_path);
+    crate::agent_copies::choose(
+        &AgentKind::Claude,
+        environment,
+        claude_bin,
+        login_path,
+        found,
+    )
+}
+
+/// Where this computer's own `agent` (Claude Code or Codex) is, from [`protocol::claude_bin`]'s or
+/// [`protocol::codex_bin`]'s list with the login shell's `PATH`: config.json's `bin`, every one on that `PATH`, then
+/// the well-known install locations; the first that is a program and not the launcher itself.
+pub(crate) fn installed_in(
+    agent: &AgentKind,
+    environment: &HashMap<OsString, OsString>,
+    bin: Option<&str>,
+    login_path: Option<&str>,
+) -> Option<PathBuf> {
     let home = home_in(environment);
-    let hits = path_hits(login_path, &home, "claude");
+    let candidates = match agent {
+        AgentKind::Codex => protocol::codex_bin::candidates,
+        _ => protocol::claude_bin::candidates,
+    };
+    let hits = path_hits(login_path, &home, agent.as_str());
     let launcher = crate::state::codex_launcher().ok();
     protocol::claude_bin::first_runnable(
-        not_installed_in_tests(
-            protocol::claude_bin::candidates(claude_bin, &home, hits),
-            claude_bin,
-        ),
+        not_installed_in_tests(candidates(bin, &home, hits), bin),
         launcher.as_deref(),
     )
 }
@@ -2691,9 +2710,8 @@ pub(crate) fn under_temporary(path: &Path) -> bool {
     .any(|folder| path.starts_with(folder))
 }
 
-/// Where the codex a start runs is, from [`protocol::codex_bin`]'s list with the login
-/// shell's `PATH`: config.json's `codex_bin`, every `codex` on that `PATH`, then the
-/// well-known install locations; the first that is a program and not the launcher itself.
+/// Where the codex a start runs is: the one [`installed_in`] takes, or CodeConnect's copy in its place
+/// ([`crate::agent_copies::choose`]).
 pub(crate) async fn codex_path(
     environment: &HashMap<OsString, OsString>,
     codex_bin: Option<&str>,
@@ -2707,16 +2725,8 @@ pub(crate) fn codex_path_in(
     codex_bin: Option<&str>,
     login_path: Option<&str>,
 ) -> Option<PathBuf> {
-    let home = home_in(environment);
-    let hits = path_hits(login_path, &home, "codex");
-    let launcher = crate::state::codex_launcher().ok();
-    protocol::claude_bin::first_runnable(
-        not_installed_in_tests(
-            protocol::codex_bin::candidates(codex_bin, &home, hits),
-            codex_bin,
-        ),
-        launcher.as_deref(),
-    )
+    let found = installed_in(&AgentKind::Codex, environment, codex_bin, login_path);
+    crate::agent_copies::choose(&AgentKind::Codex, environment, codex_bin, login_path, found)
 }
 
 /// The `gh` a run's Changes panel reads GitHub with: config `gh_bin`, else the first on the

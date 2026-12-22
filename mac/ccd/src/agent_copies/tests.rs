@@ -95,6 +95,10 @@ impl Rig {
     }
 
     async fn refresh(&self, running: &[&str]) -> Result<()> {
+        self.refresh_wanting(true, running).await
+    }
+
+    async fn refresh_wanting(&self, wanted: bool, running: &[&str]) -> Result<()> {
         let fetch = |url: String, into: PathBuf, _: u64| {
             self.fetched.lock().unwrap().push(url.clone());
             let file = self.published.lock().unwrap().get(&url).cloned();
@@ -109,6 +113,7 @@ impl Rig {
             &self.environment(),
             &TEST_AGENTS_KEY,
             fetch,
+            |_, _| wanted,
             &running,
         )
         .await
@@ -249,4 +254,215 @@ async fn copies_nothing_needs_are_removed_and_a_withdrawal_takes_effect_at_once(
     rig.list(4, &[(&AgentKind::Claude, back)]);
     rig.refresh(&[]).await.unwrap();
     assert_eq!(rig.state(&AgentKind::Claude), at("2.1.399", &[]));
+}
+
+/// Where no copy would be run, none is fetched, and the list's version is in force all the same.
+#[tokio::test]
+async fn nothing_is_fetched_for_a_copy_that_would_not_be_run() {
+    let rig = Rig::new();
+    let release = rig.release(&AgentKind::Claude, "2.1.400", "2.1.400");
+    rig.list(1, &[(&AgentKind::Claude, release)]);
+    rig.refresh_wanting(false, &[]).await.unwrap();
+    assert_eq!(rig.state(&AgentKind::Claude), at("2.1.400", &[]));
+    assert_eq!(*rig.fetched.lock().unwrap(), [LIST_URL]);
+}
+
+/// A computer with its own agents, installed as a vendor installs them, and our copies of an approved version.
+struct Computer {
+    dir: tempfile::TempDir,
+}
+
+impl Computer {
+    fn new() -> Computer {
+        let computer = Computer {
+            dir: tempfile::TempDir::new().unwrap(),
+        };
+        std::fs::create_dir_all(computer.home().join("path")).unwrap();
+        computer
+    }
+
+    fn home(&self) -> PathBuf {
+        self.dir.path().join("home")
+    }
+
+    fn environment(&self) -> HashMap<OsString, OsString> {
+        [
+            ("HOME", self.home().into_os_string()),
+            (
+                "CODECONNECT_HOME",
+                self.dir.path().join("root").into_os_string(),
+            ),
+            ("PATH", "/usr/bin:/bin".into()),
+        ]
+        .into_iter()
+        .map(|(name, value)| (OsString::from(name), value))
+        .collect()
+    }
+
+    /// Install `agent` saying `says` at `at` under the home folder, linked into the `PATH`.
+    fn own(&self, agent: &AgentKind, at: &str, says: &str) -> PathBuf {
+        let program = self.home().join(at);
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        executable(&program, &format!("#!/bin/sh\necho '{says}'\n"));
+        let link = self.home().join("path").join(agent.as_str());
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&program, &link).unwrap();
+        link
+    }
+
+    /// Put our copy of `agent` at `version` in force.
+    fn copy(&self, agent: &AgentKind, version: &str) -> PathBuf {
+        let root = self.dir.path().join("root");
+        let copy = program(&root, agent, version);
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        executable(&copy, "#!/bin/sh\n");
+        std::fs::write(folder(&root, agent).join("approved"), version).unwrap();
+        copy
+    }
+
+    fn start_runs(&self, agent: &AgentKind, configured: Option<&Path>) -> Option<PathBuf> {
+        let path = self.home().join("path");
+        let pick = match agent {
+            AgentKind::Codex => crate::start_session::codex_path_in,
+            _ => crate::start_session::claude_path_in,
+        };
+        pick(
+            &self.environment(),
+            configured.and_then(Path::to_str),
+            path.to_str(),
+        )
+    }
+}
+
+const NATIVE: &str = ".local/share/claude/versions/2.1.300";
+const NPM: &str = "npm/lib/node_modules/@openai/codex/bin/codex";
+
+/// Our copy is run in place of an older vendor install of either agent, and nothing else.
+#[test]
+fn our_copy_replaces_an_older_vendor_install_only() {
+    let computer = Computer::new();
+    let claude = AgentKind::Claude;
+    let ours = computer.copy(&claude, "2.1.400");
+    assert_eq!(computer.start_runs(&claude, None), None, "not installed");
+    for (at, says, takes_ours) in [
+        (NATIVE, "2.1.300 (Claude Code)", true),
+        (".claude/local/claude", "2.1.399 (Claude Code)", true),
+        (
+            "a/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
+            "2.1.300",
+            true,
+        ),
+        (
+            "homebrew/Caskroom/claude-code/2.1.300/claude",
+            "2.1.300",
+            true,
+        ),
+        (NATIVE, "2.1.400 (Claude Code)", false),
+        (NATIVE, "2.1.401 (Claude Code)", false),
+        (NATIVE, "no version here", false),
+        ("tools/claude", "2.1.300 (Claude Code)", false),
+    ] {
+        let own = computer.own(&claude, at, says);
+        let expected = if takes_ours { &ours } else { &own };
+        assert_eq!(
+            computer.start_runs(&claude, None).as_ref(),
+            Some(expected),
+            "{at}: {says}"
+        );
+    }
+    let own = computer.own(&claude, NATIVE, "2.1.300 (Claude Code)");
+    assert_eq!(
+        computer.start_runs(&claude, Some(&own)),
+        Some(own.clone()),
+        "config.json's claude is run as it is"
+    );
+    std::fs::remove_file(&ours).unwrap();
+    assert_eq!(computer.start_runs(&claude, None), Some(own), "no copy yet");
+
+    let codex = AgentKind::Codex;
+    let ours = computer.copy(&codex, "0.200.0");
+    computer.own(&codex, NPM, "codex-cli 0.174.0");
+    assert_eq!(computer.start_runs(&codex, None), Some(ours));
+    let own = computer.own(&codex, NPM, "codex-cli 0.200.0");
+    assert_eq!(computer.start_runs(&codex, None), Some(own));
+}
+
+/// Each way of telling an agent not to update keeps the person's own.
+#[test]
+fn an_install_told_not_to_update_is_run_as_it_is() {
+    let computer = Computer::new();
+    let claude = AgentKind::Claude;
+    let ours = computer.copy(&claude, "2.1.400");
+    let own = computer.own(&claude, NATIVE, "2.1.300 (Claude Code)");
+    let settings = computer.home().join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    for (text, off) in [
+        (r#"{"autoUpdatesChannel":"latest","env":{}}"#, false),
+        (r#"{"autoUpdatesChannel":"stable"}"#, true),
+        (r#"{"env":{"DISABLE_UPDATES":"1"}}"#, true),
+        (r#"{"env":{"DISABLE_AUTOUPDATER":"1"}}"#, true),
+        ("not json", true),
+    ] {
+        std::fs::write(&settings, text).unwrap();
+        let expected = if off { &own } else { &ours };
+        assert_eq!(
+            computer.start_runs(&claude, None).as_ref(),
+            Some(expected),
+            "{text}"
+        );
+    }
+    std::fs::remove_file(&settings).unwrap();
+    for name in ["DISABLE_UPDATES", "DISABLE_AUTOUPDATER"] {
+        let mut environment = computer.environment();
+        assert!(!updates_off(&claude, &environment, &settings));
+        environment.insert(name.into(), "1".into());
+        assert!(updates_off(&claude, &environment, &settings), "{name}");
+    }
+    let managed = computer.home().join("managed.json");
+    std::fs::write(&managed, r#"{"autoUpdatesChannel":"stable"}"#).unwrap();
+    assert!(updates_off(&claude, &computer.environment(), &managed));
+
+    let codex = AgentKind::Codex;
+    let ours = computer.copy(&codex, "0.200.0");
+    let own = computer.own(&codex, NPM, "codex-cli 0.174.0");
+    let config = computer.home().join(".codex/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    for (text, off) in [
+        ("check_for_update_on_startup = false # mine\n", true),
+        ("check_for_update_on_startup = true\n", false),
+        ("[profiles.a]\ncheck_for_update_on_startup = false\n", false),
+    ] {
+        std::fs::write(&config, text).unwrap();
+        let expected = if off { &own } else { &ours };
+        assert_eq!(
+            computer.start_runs(&codex, None).as_ref(),
+            Some(expected),
+            "{text}"
+        );
+    }
+}
+
+/// An update of the person's own install is seen, though npm gives the new file the old one's size and time.
+#[test]
+fn an_updated_install_is_asked_its_version_again() {
+    let computer = Computer::new();
+    let codex = AgentKind::Codex;
+    let ours = computer.copy(&codex, "0.200.0");
+    let program = computer.home().join(NPM);
+    let fixed = std::time::UNIX_EPOCH + Duration::from_secs(499_162_500);
+    let install = |says: &str| {
+        let _ = std::fs::remove_file(&program);
+        let own = computer.own(&codex, NPM, says);
+        std::fs::File::options()
+            .write(true)
+            .open(&program)
+            .unwrap()
+            .set_modified(fixed)
+            .unwrap();
+        own
+    };
+    install("codex-cli 0.174.0");
+    assert_eq!(computer.start_runs(&codex, None), Some(ours));
+    let own = install("codex-cli 0.201.0");
+    assert_eq!(computer.start_runs(&codex, None), Some(own));
 }

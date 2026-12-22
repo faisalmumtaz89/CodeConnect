@@ -3,15 +3,19 @@
 //! fetches the approved versions into `<root>/agents/<agent>/<version>`, checked against it, and records in
 //! `<root>/agents/<agent>/approved` the version in force. A read or a fetch that fails changes nothing and is tried
 //! again at the next one. A copy that is neither approved nor run by a live run is removed.
+//!
+//! A start runs our copy only in place of an older vendor install the person lets update itself ([`replaces`]); a
+//! binary config.json names, and an install as new as the approved version, are run as they are. The person's own
+//! files are never changed, and nothing is fetched for a computer that would run no copy.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::future::Future;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context, Result};
 use base64::Engine;
@@ -128,6 +132,194 @@ fn vendor_url(agent: &AgentKind, version: &str) -> String {
     }
 }
 
+/// CodeConnect's folder as `environment` has it.
+fn root_in(environment: &HashMap<OsString, OsString>) -> PathBuf {
+    let root = match environment.get(OsStr::new("CODECONNECT_HOME")) {
+        Some(root) => PathBuf::from(root),
+        None => crate::start_session::home_in(environment).join(".codeconnect"),
+    };
+    std::path::absolute(&root).unwrap_or(root)
+}
+
+/// The program a start of `agent` runs, when `found` is the one this computer's own lookup takes: our copy of the
+/// approved version where it [`replaces`] `found` and is there, else `found`.
+pub(crate) fn choose(
+    agent: &AgentKind,
+    environment: &HashMap<OsString, OsString>,
+    configured: Option<&str>,
+    login_path: Option<&str>,
+    found: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let found = found?;
+    let root = root_in(environment);
+    let ours = approved(&root, agent)
+        .map(|version| (program(&root, agent, &version), version))
+        .filter(|(ours, version)| {
+            ours.is_file() && replaces(agent, environment, configured, login_path, &found, version)
+        });
+    Some(ours.map_or(found, |(ours, _)| ours))
+}
+
+/// Whether our copy of `agent` at `version` is run in place of `found`: not a binary config.json names, a vendor's
+/// own install, one the person has not told not to update, and older than `version`.
+pub(crate) fn replaces(
+    agent: &AgentKind,
+    environment: &HashMap<OsString, OsString>,
+    configured: Option<&str>,
+    login_path: Option<&str>,
+    found: &Path,
+    version: &str,
+) -> bool {
+    if configured.is_some_and(|configured| found == Path::new(configured)) {
+        return false;
+    }
+    let Ok(program) = found.canonicalize() else {
+        return false;
+    };
+    vendor_install(agent, &program)
+        && !updates_off(agent, environment, Path::new(MANAGED_SETTINGS))
+        && own_version(environment, login_path, &program)
+            .zip(parse_version(version))
+            .is_some_and(|(own, approved)| own < approved)
+}
+
+/// Whether `program`, links followed, is where a vendor's installer, npm or Homebrew puts `agent`.
+fn vendor_install(agent: &AgentKind, program: &Path) -> bool {
+    let places: &[&str] = match agent {
+        AgentKind::Codex => &["/packages/standalone/", "/node_modules/@openai/codex"],
+        _ => &[
+            "/.local/share/claude/versions/",
+            "/.claude/local/",
+            "/node_modules/@anthropic-ai/claude-code",
+        ],
+    };
+    let program = program.to_string_lossy();
+    places
+        .iter()
+        .chain(&["/Caskroom/", "/Cellar/"])
+        .any(|place| program.contains(place))
+}
+
+/// Claude Code's settings the computer's owner sets for everyone on it.
+#[cfg(all(not(test), target_os = "macos"))]
+const MANAGED_SETTINGS: &str = "/Library/Application Support/ClaudeCode/managed-settings.json";
+#[cfg(all(not(test), not(target_os = "macos")))]
+const MANAGED_SETTINGS: &str = "/etc/claude-code/managed-settings.json";
+/// A test reads none of this computer's own.
+#[cfg(test)]
+const MANAGED_SETTINGS: &str = "/nonexistent/managed-settings.json";
+
+/// Whether the person has told `agent` not to update itself: in `environment` or in its settings, `managed` Claude
+/// Code's for the whole computer. Claude Code's settings that cannot be read as JSON count as having said so.
+fn updates_off(
+    agent: &AgentKind,
+    environment: &HashMap<OsString, OsString>,
+    managed: &Path,
+) -> bool {
+    let home = crate::start_session::home_in(environment);
+    let folder = |variable: &str, or: &str| {
+        environment
+            .get(OsStr::new(variable))
+            .filter(|folder| !folder.is_empty())
+            .map_or_else(|| home.join(or), PathBuf::from)
+    };
+    if *agent == AgentKind::Codex {
+        let config = folder("CODEX_HOME", ".codex").join("config.toml");
+        return std::fs::read_to_string(config).is_ok_and(|config| {
+            // The setting is a top-level one: it stands before the file's first table.
+            config
+                .lines()
+                .map(|line| line.split('#').next().unwrap_or_default())
+                .take_while(|line| !line.trim_start().starts_with('['))
+                .any(|line| {
+                    line.split_whitespace().collect::<String>()
+                        == "check_for_update_on_startup=false"
+                })
+        });
+    }
+    const OFF: [&str; 2] = ["DISABLE_UPDATES", "DISABLE_AUTOUPDATER"];
+    let set = |name: &&str| {
+        environment
+            .get(OsStr::new(name))
+            .is_some_and(|value| !value.is_empty())
+    };
+    let settings = |file: PathBuf| {
+        let Ok(text) = std::fs::read(file) else {
+            return false;
+        };
+        let Ok(settings) = serde_json::from_slice::<serde_json::Value>(&text) else {
+            return true;
+        };
+        settings["autoUpdatesChannel"] == "stable"
+            || OFF.iter().any(|name| {
+                let value = &settings["env"][name];
+                !value.is_null() && value != ""
+            })
+    };
+    OFF.iter().any(set)
+        || settings(folder("CLAUDE_CONFIG_DIR", ".claude").join("settings.json"))
+        || settings(managed.to_path_buf())
+}
+
+/// What a program file is, as far as telling whether it was replaced: npm writes every file with one fixed
+/// modification time, so the file's own identity and change time are read.
+type Identity = (u64, u64, i64, i64);
+
+/// The version the program at `program` reports, asked once for each file it has been.
+fn own_version(
+    environment: &HashMap<OsString, OsString>,
+    login_path: Option<&str>,
+    program: &Path,
+) -> Option<(u64, u64, u64)> {
+    type Asked = HashMap<PathBuf, (Identity, Option<(u64, u64, u64)>)>;
+    static ASKED: Mutex<Option<Asked>> = Mutex::new(None);
+    let file = std::fs::metadata(program).ok()?;
+    let identity = (file.ino(), file.len(), file.ctime(), file.ctime_nsec());
+    let mut asked = ASKED.lock().unwrap_or_else(|held| held.into_inner());
+    let asked = asked.get_or_insert_with(HashMap::new);
+    if let Some((_, version)) = asked.get(program).filter(|(was, _)| *was == identity) {
+        return *version;
+    }
+    let version = ask_version(environment, login_path, program);
+    asked.insert(program.to_path_buf(), (identity, version));
+    version
+}
+
+/// Run `program --version`, waiting [`crate::start_session::PROBE_TIMEOUT`] for it.
+fn ask_version(
+    environment: &HashMap<OsString, OsString>,
+    login_path: Option<&str>,
+    program: &Path,
+) -> Option<(u64, u64, u64)> {
+    let mut command = std::process::Command::new(program);
+    command
+        .arg("--version")
+        .env_clear()
+        .envs(environment)
+        .current_dir(crate::start_session::home_in(environment))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // An npm install finds its `node` on the login shell's `PATH`.
+    if let Some(path) = login_path {
+        command.env("PATH", path);
+    }
+    let mut child = crate::spawn::spawn_std(&mut command).ok()?;
+    let until = Instant::now() + crate::start_session::PROBE_TIMEOUT;
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let said = child.wait_with_output().ok()?;
+    let line = said.status.success().then_some(said.stdout)?;
+    let line = crate::start_session::last_line(&line)?;
+    parse_version(&crate::start_session::version_in(&line)?.1)
+}
+
 /// Fetch `url` into `into`, at most `max_bytes`.
 async fn curl(url: String, into: PathBuf, max_bytes: u64) -> Result<()> {
     let mut command = tokio::process::Command::from(protocol::download::command(
@@ -143,12 +335,14 @@ async fn curl(url: String, into: PathBuf, max_bytes: u64) -> Result<()> {
 }
 
 /// Read the list with `fetch` and bring `root`'s copies to it: the list is taken when `key` signed it, its serial is
-/// no lower than the last one taken and this ccd is new enough for it. `running` is the versions live runs run.
+/// no lower than the last one taken and this ccd is new enough for it. A copy is fetched where `wanted` says one
+/// would be run. `running` is the versions live runs run.
 async fn refresh<Fetch, Fetched>(
     root: &Path,
     environment: &HashMap<OsString, OsString>,
     key: &[u8],
     fetch: Fetch,
+    wanted: impl Fn(&AgentKind, &str) -> bool,
     running: &HashSet<String>,
 ) -> Result<()>
 where
@@ -185,7 +379,8 @@ where
         let Some(release) = list.agents.get(agent.as_str()) else {
             continue;
         };
-        if let Err(err) = bring(root, environment, agent, release, &fetch, running).await {
+        let wanted = wanted(agent, &release.version);
+        if let Err(err) = bring(root, environment, agent, release, wanted, &fetch, running).await {
             crate::log_warn!(
                 "{} {} is not installed, and is tried again within the hour: {err:#}",
                 agent.product_name(),
@@ -196,13 +391,14 @@ where
     Ok(())
 }
 
-/// Bring the copy of `agent` to `release`, and put its version in force: once the copy is there, or at once when the
-/// list went back to an older one, which withdraws the newer.
+/// Bring the copy of `agent` to `release`, and put its version in force: once the copy is there or when none is
+/// wanted, or at once when the list went back to an older one, which withdraws the newer.
 async fn bring<Fetch, Fetched>(
     root: &Path,
     environment: &HashMap<OsString, OsString>,
     agent: &AgentKind,
     release: &Release,
+    wanted: bool,
     fetch: &Fetch,
     running: &HashSet<String>,
 ) -> Result<()>
@@ -216,7 +412,7 @@ where
     let now = approved(root, agent);
     let folder = folder(root, agent);
     protocol::fsperm::private_dir(&folder)?;
-    let installed = if program(root, agent, version).exists() {
+    let installed = if !wanted || program(root, agent, version).exists() {
         Ok(())
     } else {
         install(root, environment, agent, release, fetch).await
@@ -323,16 +519,29 @@ fn version_command(
 /// Read the list at start and every hour, for the life of the daemon.
 pub(crate) async fn keep_current(daemon: Arc<Daemon>, root: PathBuf) {
     loop {
-        let environment = crate::start_session::phone_environment();
-        match daemon.db.running_agent_versions().await {
-            Ok(running) => {
-                if let Err(err) = refresh(&root, &environment, &AGENTS_KEY, curl, &running).await {
-                    crate::log_warn!("the list of approved agents was not taken: {err:#}");
-                }
-            }
-            Err(err) => crate::log_error!("could not read what the live runs run: {err:#}"),
-        }
+        read_list(&daemon, &root).await;
         tokio::time::sleep(READ_EVERY).await;
+    }
+}
+
+async fn read_list(daemon: &Daemon, root: &Path) {
+    let environment = crate::start_session::phone_environment();
+    let login_path = crate::start_session::login_shell_path(&environment).await;
+    let login_path = login_path.as_deref();
+    let wanted = |agent: &AgentKind, version: &str| {
+        let configured = daemon.config.agent_bin(agent);
+        crate::start_session::installed_in(agent, &environment, configured, login_path).is_some_and(
+            |found| replaces(agent, &environment, configured, login_path, &found, version),
+        )
+    };
+    match daemon.db.running_agent_versions().await {
+        Ok(running) => {
+            if let Err(err) = refresh(root, &environment, &AGENTS_KEY, curl, wanted, &running).await
+            {
+                crate::log_warn!("the list of approved agents was not taken: {err:#}");
+            }
+        }
+        Err(err) => crate::log_error!("could not read what the live runs run: {err:#}"),
     }
 }
 
