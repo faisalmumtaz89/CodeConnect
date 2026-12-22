@@ -10,6 +10,7 @@ User-facing changes, newest first. Mac releases are cut per
 - A Codex session that used a subagent can be stopped for being idle, and take a new model, once the subagent is done.
 - A sleeping Codex session still offers Edit Message after an update or a restart of your Mac; one already asleep when this update arrives offers it once you send it a message.
 - A change to your Mac's clock no longer makes CodeConnect take it for a restart, which left running sessions that Stop and Remove could not end.
+- Two sessions of one project can come home from their sandboxes at the same moment; one of the two moves could fail.
 - The model lists are asked for again every six hours.
 
 ## CodeConnect 0.19.79, with the iPhone app 1.1.61
