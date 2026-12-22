@@ -2779,21 +2779,42 @@ pub(crate) async fn gh_path(
     protocol::claude_bin::first_runnable(not_installed_in_tests(candidates, gh_bin), None)
 }
 
+/// The homes whose login shell turns Claude Code's updates off, as [`login_shell_path`] last read each.
+static SHELLS_WITHOUT_UPDATES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
 /// The `PATH` the user's login shell in `environment` sets up, read once so a probe wave can
-/// search every agent's binaries in-process without spawning one login shell per provider.
+/// search every agent's binaries in-process without spawning one login shell per provider. The same
+/// run reads whether that shell turns updates off ([`shell_turns_updates_off`]).
 pub(crate) async fn login_shell_path(environment: &HashMap<OsString, OsString>) -> Option<String> {
-    probe_output(
+    let output = probe_output(
         environment,
         None,
         &[
             OsStr::new("/bin/sh"),
             OsStr::new("-c"),
-            OsStr::new("printf '%s\\n' \"$PATH\""),
+            OsStr::new(
+                "printf '%s\\n' \"updates-off:$DISABLE_UPDATES$DISABLE_AUTOUPDATER\" \"$PATH\"",
+            ),
         ],
     )
     .await
-    .filter(|output| output.status.success())
-    .and_then(|output| last_line(&output.stdout))
+    .filter(|output| output.status.success())?;
+    let off = String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+        line.strip_prefix("updates-off:")
+            .is_some_and(|value| !value.is_empty())
+    });
+    let home = home_in(environment);
+    let mut homes = SHELLS_WITHOUT_UPDATES.lock().unwrap();
+    homes.retain(|read| *read != home);
+    homes.extend(off.then_some(home));
+    drop(homes);
+    last_line(&output.stdout)
+}
+
+/// Whether the login shell of `environment` turns Claude Code's updates off.
+pub(crate) fn shell_turns_updates_off(environment: &HashMap<OsString, OsString>) -> bool {
+    let homes = SHELLS_WITHOUT_UPDATES.lock().unwrap();
+    homes.contains(&home_in(environment))
 }
 
 /// Every `name` on a previously resolved login-shell `PATH`, in its order.

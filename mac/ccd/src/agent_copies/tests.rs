@@ -354,6 +354,31 @@ impl Computer {
     }
 }
 
+/// Updates turned off in the person's shell profile keep their own Claude Code, which every start's read of the shell's
+/// `PATH` sees.
+#[tokio::test]
+async fn updates_turned_off_in_the_shell_profile_keep_the_persons_own() {
+    let computer = Computer::new();
+    let claude = AgentKind::Claude;
+    let ours = computer.copy(&claude, "2.1.400");
+    let own = computer.own(&claude, NATIVE, "2.1.300 (Claude Code)");
+    let mut environment = computer.environment();
+    environment.insert("SHELL".into(), "/bin/sh".into());
+    let profile = computer.home().join(".profile");
+    for (text, expected) in [
+        ("export DISABLE_AUTOUPDATER=1\n", &own),
+        ("", &ours),
+        ("export DISABLE_UPDATES=1\necho welcome\n", &own),
+    ] {
+        std::fs::write(&profile, text).unwrap();
+        let read = crate::start_session::login_shell_path(&environment).await;
+        assert!(read.is_some_and(|path| path.contains("/usr/bin")), "{text}");
+        let path = computer.home().join("path");
+        let runs = crate::start_session::claude_path_in(&environment, None, path.to_str());
+        assert_eq!(runs.as_ref(), Some(expected), "{text:?}");
+    }
+}
+
 const NATIVE: &str = ".local/share/claude/versions/2.1.300";
 const NPM: &str = "npm/lib/node_modules/@openai/codex/bin/codex";
 

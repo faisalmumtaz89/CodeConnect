@@ -206,8 +206,8 @@ const MANAGED_SETTINGS: &str = "/etc/claude-code/managed-settings.json";
 #[cfg(test)]
 const MANAGED_SETTINGS: &str = "/nonexistent/managed-settings.json";
 
-/// Whether the person has told `agent` not to update itself: in `environment` or in its settings, `managed` Claude
-/// Code's for the whole computer. Claude Code's settings that cannot be read as JSON count as having said so.
+/// Whether the person has told `agent` not to update itself: in `environment`, in its login shell or in its settings,
+/// `managed` Claude Code's for the whole computer. Claude Code's settings that cannot be read as JSON count as having said so.
 fn updates_off(
     agent: &AgentKind,
     environment: &HashMap<OsString, OsString>,
@@ -254,6 +254,7 @@ fn updates_off(
             })
     };
     OFF.iter().any(set)
+        || crate::start_session::shell_turns_updates_off(environment)
         || settings(folder("CLAUDE_CONFIG_DIR", ".claude").join("settings.json"))
         || settings(managed.to_path_buf())
 }
