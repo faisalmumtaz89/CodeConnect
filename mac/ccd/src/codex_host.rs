@@ -4259,7 +4259,7 @@ mod tests {
             &path,
             format!(
                 "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'codex-cli 0.167.0'; exit 0; }}\n\
-                 case \"$*\" in 'login status'*|app-server|'app-server -c '*) exit 1 ;; esac\n\
+                 case \"$*\" in 'login status'*|'exec '*|app-server|'app-server -c '*) exit 1 ;; esac\n\
                  printf '%s\\0' \"$@\" > argv\necho launch >> '{}'\n{script}\n",
                 rig.root.join("launches").display()
             ),
