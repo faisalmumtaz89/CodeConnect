@@ -18713,11 +18713,14 @@ mod tests {
                     "INSERT INTO session_place(session_uid, here, at, epoch, arrived_seq, frozen_seq, move_id)
                        VALUES('$uid', 1, 'home', 0, 0, 0, 'mv')",
                 ),
-                "own report" | "own report owed" => sql(&format!(
-                    "INSERT INTO started_sessions(session_uid, main_uid, branch, finished, owed)
-                       VALUES('$uid', '01MAIN', 'b', {})",
-                    if case == "own report" { "0, 0" } else { "1, 1" }
-                )),
+                "own report" | "own report owed" => {
+                    let main = with_mail_to(&rig, &uid);
+                    sql(&format!(
+                        "INSERT INTO started_sessions(session_uid, main_uid, branch, finished, owed)
+                           VALUES('$uid', '{main}', 'b', {})",
+                        if case == "own report" { "0, 0" } else { "1, 1" }
+                    ))
+                }
                 "child live" => child(Lifecycle::Live, 0, ""),
                 "child starting" => child(Lifecycle::Starting, 0, ""),
                 "child elsewhere" => child(
@@ -18741,6 +18744,80 @@ mod tests {
             stop(&played.dir);
         }
         assert_eq!(stopped, Vec::<&str>::new());
+    }
+
+    /// **A report nobody can take holds no run**: once the session that started it is removed, or has ended for good,
+    /// a run idles out whatever it still had to report; while that session's next message resumes it, the report holds
+    /// the run.
+    #[tokio::test]
+    async fn a_report_to_a_session_that_is_gone_holds_no_idle_run() {
+        let _env = crate::ProcessEnvRead::take();
+        let mut stopped = Vec::new();
+        for case in [
+            "removed, then a turn",
+            "removed, a report owed",
+            "ended for good, a report owed",
+            "ended, its next message resumes it",
+        ] {
+            let (rig, mut played) = idle_run().await;
+            let (uid, daemon) = (played.uid.clone(), Arc::clone(&rig.daemon));
+            let store = &daemon.store;
+            let main = protocol::uid::new().unwrap();
+            let row = crate::store::SessionRow {
+                session_uid: main.clone(),
+                session_id: main.clone(),
+                ..store.get_session(&uid).unwrap().unwrap()
+            };
+            let start = store.hosted_link(&uid).unwrap().unwrap().start;
+            store
+                .begin_run(&row, "r-main", start.as_deref(), None)
+                .unwrap();
+            store
+                .keep_started_session(&uid, &main, "b", "child")
+                .unwrap();
+            store.set_lifecycle(&main, Lifecycle::Exited).unwrap();
+            store.keep_started_report(&uid, true, true, 0).unwrap();
+            if case.starts_with("removed") {
+                let removed = daemon.remove_session(&main).await.unwrap();
+                assert!(matches!(
+                    removed,
+                    protocol::ws::DeleteSessionResult::Deleted { .. }
+                ));
+            }
+            if case == "removed, then a turn" {
+                store.keep_started_report(&uid, false, false, 0).unwrap();
+                turn_begins(&mut played, 6, "turn-2").await;
+                turn_ends(&mut played, 7).await;
+                let end = store.max_seq(&uid).unwrap();
+                crate::starts::report(&daemon, &uid, crate::starts::Ending::Failed, Some(end))
+                    .await;
+            }
+            if case == "ended, its next message resumes it" {
+                let end = PendingEvent::new(
+                    &SessionKey::new(&main, &main),
+                    EventKind::SessionEnd,
+                    serde_json::json!({"exit_code": null, "reason": PROCESS_ENDED}),
+                    Source::Daemon,
+                );
+                store.append_event(&end).unwrap();
+                assert!(store.relaunchable(&main).unwrap());
+            }
+            let t = std::time::Instant::now();
+            daemon.stop_idle_runs(t).await;
+            daemon.stop_idle_runs(minutes_after(t, 60)).await;
+            if matches!(host_hears(&mut played).await, Some(ToHost::Stop { .. })) {
+                stopped.push(case);
+            }
+            stop(&played.dir);
+        }
+        assert_eq!(
+            stopped,
+            [
+                "removed, then a turn",
+                "removed, a report owed",
+                "ended for good, a report owed"
+            ]
+        );
     }
 
     /// **A message sent while an idle run's process is being stopped is delivered once, by the relaunch**: it waits

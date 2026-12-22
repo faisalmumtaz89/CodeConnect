@@ -3806,12 +3806,24 @@ impl Store {
     /// Whether what ccd has filed of the live run `session_uid` lets the idle stop end its process
     /// ([`crate::idle`]): it stays here and has a conversation its next message resumes; no message, mail or rewind of
     /// it is outstanding; no session it started runs, is in another place or owes it a report; its own report, when
-    /// another session started it, is made; and its process left nothing going. That last is read as
+    /// another session started it, is made, or that session is removed or has ended for good, so nobody can take it;
+    /// and its process left nothing going. That last is read as
     /// [`Self::certainly_quiet`] reads it, but for a command its last turn ran: a Claude run's background commands and
     /// a Codex command without its result are filed, so one that is over holds nothing. An ACP agent files no end of a
     /// command it left in the background, so its run is held while its last turn ran one; a Codex run is held once it
     /// spawned a subagent, whose end Codex does not file.
     pub fn idle_stoppable(&self, session_uid: &str) -> Result<bool> {
+        if let Some(start) = self.started_session(session_uid)? {
+            let taken = match self.get_session(&start.main_uid)? {
+                Some(main) if matches!(main.lifecycle, Lifecycle::Exited | Lifecycle::Failed) => {
+                    self.relaunchable(&start.main_uid)?
+                }
+                main => main.is_some(),
+            };
+            if taken && (!start.finished || start.owed) {
+                return Ok(false);
+            }
+        }
         let conn = self.read();
         let agent: Option<String> = conn
             .query_row(
@@ -3825,8 +3837,6 @@ impl Store {
                                         WHERE session_uid = ?1 AND state IN ('waiting', 'offered'))
                         AND NOT EXISTS(SELECT 1 FROM rewind_ops
                                         WHERE session_uid = ?1 AND state IN ('prepared', 'provider_rewound'))
-                        AND NOT EXISTS(SELECT 1 FROM started_sessions
-                                        WHERE session_uid = ?1 AND (finished = 0 OR owed = 1))
                         AND NOT EXISTS(SELECT 1 FROM started_sessions AS c JOIN all_sessions AS r USING(session_uid)
                                         WHERE c.main_uid = ?1
                                           AND (c.owed = 1 OR r.lifecycle NOT IN (?5, ?6) OR NOT {child_stays}))",
