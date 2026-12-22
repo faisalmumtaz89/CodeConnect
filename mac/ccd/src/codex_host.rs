@@ -10359,8 +10359,9 @@ mod tests {
         let rig = rig();
         let at = |name: &str| rig.root.join(name);
         let script = format!(
-            "set -m\n(sleep 300 & echo $! > '{server}'; while [ ! -e '{over}' ]; do sleep 0.1; done) &\n\
-             sleep 300 &\necho $! > '{mcp}'\nwhile :; do sleep 1; done",
+            "own_group() {{ exec perl -e 'setpgrp(0, 0); exec @ARGV' \"$@\"; }}\n\
+             own_group sh -c \"sleep 300 & echo \\$! > '{server}'; while [ ! -e '{over}' ]; do sleep 0.1; done\" &\n\
+             own_group sleep 300 &\necho $! > '{mcp}'\nwhile :; do sleep 1; done",
             server = at("server.pid").display(),
             over = at("over").display(),
             mcp = at("mcp.pid").display(),
@@ -10390,7 +10391,13 @@ mod tests {
         let up = |pid: i32| unsafe { libc::kill(pid, 0) } == 0;
         let (server, mcp) = (pid("server.pid"), pid("mcp.pid"));
         // SAFETY: getpgid(2) only reads.
-        let shell = unsafe { libc::getpgid(server) };
+        let group = |pid: i32| unsafe { libc::getpgid(pid) };
+        let shell = group(server);
+        assert_ne!(
+            shell,
+            leader_of(&rig.daemon, &uid).await,
+            "the command has no group of its own"
+        );
         let waited = Instant::now() + Duration::from_secs(10);
         while up(shell) {
             assert!(Instant::now() < waited, "the command's shell did not end");
@@ -10408,7 +10415,10 @@ mod tests {
             assert!(Instant::now() < waited, "the server did not end");
             tokio::time::sleep(POLL).await;
         }
-        assert!(up(mcp), "the premise: the MCP server runs on");
+        assert!(
+            up(mcp) && group(mcp) == mcp,
+            "the premise: the MCP server runs on, leading its own group"
+        );
         rig.daemon.stop_idle_runs(t + minutes(31)).await;
         rig.daemon.stop_idle_runs(t + minutes(61)).await;
         drop(ws);
