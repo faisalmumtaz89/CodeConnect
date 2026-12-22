@@ -180,10 +180,9 @@ pub(crate) async fn ended_for_move(
             let gone = protocol::proc_identity::liveness(&watch.host)
                 == protocol::proc_identity::Liveness::Gone;
             if watch.lifecycle == protocol::event::Lifecycle::Exited && gone {
-                let earlier_boot = matches!(
-                    (watch.boot, protocol::proc_identity::boot_identity()),
-                    (Some(then), Some(now)) if then != now
-                );
+                let earlier_boot = watch
+                    .boot
+                    .is_some_and(|boot| protocol::proc_identity::boot_is_over(&watch.host, boot));
                 if earlier_boot || !protocol::proc_identity::group_has_members(watch.host.pid) {
                     return true;
                 }

@@ -19,7 +19,9 @@
 //!   * Together with the pid it disambiguates pid reuse at microsecond
 //!     resolution, which binding every signal to `(pid, birth)` requires.
 //!
-//! The boot identity is `KERN_BOOTTIME` (also a `timeval`).
+//! The boot identity is `kern.bootsessionuuid`, a random id the kernel fixes
+//! for one boot. The boot time (`KERN_BOOTTIME`) would not do: it is derived
+//! from the wall clock and moves when the clock is adjusted.
 //!
 //! ## Linux field choice
 //!
@@ -27,9 +29,9 @@
 //! since boot, assigned at fork and kept across `execve`, the same two
 //! properties the Darwin field is chosen for. The same file gives the process
 //! group and the zombie state (`Z`). The boot identity is
-//! `/proc/sys/kernel/random/boot_id`, a random id the kernel fixes for one
-//! boot; the boot time `/proc/stat` reports would not do, because it is derived
-//! from the wall clock and moves when the clock is adjusted.
+//! `/proc/sys/kernel/random/boot_id`, the same kind of id; the boot time
+//! `/proc/stat` reports moves with the wall clock too. A birth counted from boot
+//! says nothing across boots, so there the boot value always decides.
 
 use serde::{Deserialize, Serialize};
 
@@ -51,9 +53,8 @@ pub struct ProcessIdentity {
     pub birth: BirthIdentity,
 }
 
-/// The OS boot identity. On macOS the two words are the boot wall-clock instant
-/// in seconds and microseconds; on Linux they are the two 64-bit halves of
-/// `/proc/sys/kernel/random/boot_id`. Either way they are only ever compared
+/// The OS boot identity: the two 64-bit halves of the kernel's id for this boot
+/// (`kern.bootsessionuuid` on macOS, `boot_id` on Linux), only ever compared
 /// for equality.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BootIdentity {
@@ -221,30 +222,55 @@ pub fn is_zombie(pid: i32) -> Option<bool> {
     Some(buf[P_STAT_OFFSET] == SZOMB)
 }
 
-/// The OS boot identity, or `None` if it could not be read.
+/// The OS boot identity: the kernel's random `kern.bootsessionuuid`, fixed for
+/// one boot. `None` if it could not be read.
 #[cfg(target_os = "macos")]
 pub fn boot_identity() -> Option<BootIdentity> {
-    // SAFETY: fixed MIB, single `timeval` out-param.
-    unsafe {
-        let mut mib: [libc::c_int; 2] = [libc::CTL_KERN, libc::KERN_BOOTTIME];
-        let mut tv: libc::timeval = std::mem::zeroed();
-        let mut size = std::mem::size_of::<libc::timeval>();
-        let rc = libc::sysctl(
-            mib.as_mut_ptr(),
-            mib.len() as libc::c_uint,
-            &mut tv as *mut _ as *mut libc::c_void,
+    // The 36 characters of a UUID and the NUL.
+    let mut buf = [0u8; 37];
+    let mut size = buf.len();
+    // SAFETY: a NUL-terminated name; `buf`/`size` are the out-param and its length.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            buf.as_mut_ptr() as *mut libc::c_void,
             &mut size,
             std::ptr::null_mut(),
             0,
-        );
-        if rc != 0 || size == 0 {
-            return None;
-        }
-        Some(BootIdentity {
-            boot_sec: tv.tv_sec as i64,
-            boot_usec: tv.tv_usec as i64,
-        })
+        )
+    };
+    if rc != 0 {
+        return None;
     }
+    let id = std::ffi::CStr::from_bytes_until_nul(&buf).ok()?;
+    boot_from_uuid(id.to_str().ok()?)
+}
+
+/// A boot id in its UUID form, as its two 64-bit halves.
+fn boot_from_uuid(id: &str) -> Option<BootIdentity> {
+    let hex: String = id.trim().chars().filter(|c| *c != '-').collect();
+    if hex.len() != 32 {
+        return None;
+    }
+    let id = u128::from_str_radix(&hex, 16).ok()?;
+    Some(BootIdentity {
+        boot_sec: (id >> 64) as u64 as i64,
+        boot_usec: id as u64 as i64,
+    })
+}
+
+/// Whether `identity` is known by its pid and birth alone to be the recorded
+/// process, whatever boot value its record holds (an older ccd wrote the boot
+/// time): a macOS birth is a wall-clock instant to the microsecond. Never on
+/// Linux, whose births are counted from boot.
+fn known_by_birth(identity: &ProcessIdentity) -> bool {
+    cfg!(target_os = "macos") && liveness(identity) == Liveness::Alive
+}
+
+/// Whether the record of `identity` is from a boot that is over, so that nothing
+/// it names can still be running.
+pub fn boot_is_over(identity: &ProcessIdentity, recorded_boot: BootIdentity) -> bool {
+    matches!(boot_identity(), Some(now) if now != recorded_boot) && !known_by_birth(identity)
 }
 
 /// The fields of `/proc/<pid>/stat` after the command name — the one field
@@ -291,20 +317,10 @@ pub fn is_zombie(pid: i32) -> Option<bool> {
     Some(matches!(read_stat(pid)?.first()?.as_str(), "Z" | "X"))
 }
 
-/// The OS boot identity: the kernel's random `boot_id`, fixed for one boot,
-/// as its two 64-bit halves.
+/// The OS boot identity: the kernel's random `boot_id`, fixed for one boot.
 #[cfg(target_os = "linux")]
 pub fn boot_identity() -> Option<BootIdentity> {
-    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
-    let hex: String = id.trim().chars().filter(|c| *c != '-').collect();
-    if hex.len() != 32 {
-        return None;
-    }
-    let id = u128::from_str_radix(&hex, 16).ok()?;
-    Some(BootIdentity {
-        boot_sec: (id >> 64) as u64 as i64,
-        boot_usec: id as u64 as i64,
-    })
+    boot_from_uuid(&std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?)
 }
 
 /// Whether a process group still has any member this process could signal.
@@ -385,8 +401,9 @@ pub enum GroupWarrant {
 /// recorded identity distinguishes it, because every field in it — pid, birth,
 /// pgid — is scoped to the boot it was written under.
 ///
-/// So the warrant now takes the record's [`BootIdentity`] and refuses outright when
-/// the current boot differs. This costs nothing real: no process recorded before a
+/// So the warrant takes the record's [`BootIdentity`] and refuses when the current
+/// boot differs, unless the leader is known by its birth ([`known_by_birth`]): a
+/// process recorded by an older ccd, still running. This costs nothing real: no process recorded before a
 /// reboot can still be running after it, so there is never anything of ours on the
 /// other side of that comparison to reach. It is the one place in this residual where
 /// fail-closed is free. An UNREADABLE current boot also refuses — the same rule
@@ -411,10 +428,11 @@ pub fn group_warrant(identity: &ProcessIdentity, recorded_boot: BootIdentity) ->
     // answer the kernel gives about that pid can be about our process.
     match boot_identity() {
         Some(now) if now == recorded_boot => {}
+        _ if known_by_birth(identity) => return GroupWarrant::Warranted,
         Some(_) => {
             return GroupWarrant::Refused(
-                "the machine has rebooted since this launch was recorded, so the recorded \
-                 pgid names a process group from a boot that no longer exists"
+                "its record's boot is not this one (a reboot, or an older ccd's record), \
+                 so the recorded pgid may name a group that is not this launch's"
                     .to_string(),
             )
         }
@@ -697,6 +715,18 @@ mod tests {
         );
         // Reap it now so we don't leak the zombie.
         let _ = child.wait();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_boot_identity_is_the_boot_sessions_uuid() {
+        let said = std::process::Command::new("/usr/sbin/sysctl")
+            .args(["-n", "kern.bootsessionuuid"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8(said.stdout).unwrap();
+        assert_eq!(boot_identity(), boot_from_uuid(&said));
+        assert!(boot_identity().is_some());
     }
 
     #[test]

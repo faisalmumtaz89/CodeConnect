@@ -148,14 +148,12 @@ pub(super) async fn clear(
         let home =
             AccountEnv::for_slot(root, &agent, &slot, &slot)?.context("unknown account agent")?;
         if let Some((process, boot)) = store.login_process(&slot)? {
-            if protocol::proc_identity::boot_identity() == Some(boot) {
-                let ended = crate::claude_host::stop_group(process, boot).await;
-                if ended != crate::claude_host::Ladder::Done
-                    && protocol::proc_identity::liveness(&process)
-                        != protocol::proc_identity::Liveness::Gone
-                {
-                    continue;
-                }
+            let ended = crate::claude_host::stop_group(process, boot).await;
+            if ended != crate::claude_host::Ladder::Done
+                && protocol::proc_identity::liveness(&process)
+                    != protocol::proc_identity::Liveness::Gone
+            {
+                continue;
             }
         }
         // File-backed credentials disappear with an abandoned slot, even if its CLI

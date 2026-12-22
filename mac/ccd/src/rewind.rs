@@ -28,7 +28,7 @@ use std::time::{Duration, SystemTime};
 
 use protocol::agent::AgentKind;
 use protocol::event::{notice, EventKind, Lifecycle, PendingEvent, SessionKey, Source};
-use protocol::proc_identity::{boot_identity, liveness, Liveness};
+use protocol::proc_identity::{boot_is_over, liveness, Liveness};
 use protocol::rewind::{is_seq_cut, RewindCut, RewindFiles, RewindResult};
 use protocol::ws::{ComposeResult, SendTextResult, SettingResult, StopRunResult};
 use serde::{Deserialize, Serialize};
@@ -1927,10 +1927,9 @@ impl Daemon {
     async fn watched_host_is_gone(&self, uid: &str) -> bool {
         match self.db.watched_host(uid.to_string()).await {
             Ok(Some(watch)) => {
-                let earlier_boot = matches!(
-                    (watch.boot, boot_identity()),
-                    (Some(then), Some(now)) if then != now
-                );
+                let earlier_boot = watch
+                    .boot
+                    .is_some_and(|boot| boot_is_over(&watch.host, boot));
                 earlier_boot || liveness(&watch.host) == Liveness::Gone
             }
             Ok(None) => true,
@@ -1973,10 +1972,9 @@ impl Daemon {
         }
         match self.db.watched_host(uid.to_string()).await {
             Ok(Some(watch)) => {
-                let earlier_boot = matches!(
-                    (watch.boot, boot_identity()),
-                    (Some(then), Some(now)) if then != now
-                );
+                let earlier_boot = watch
+                    .boot
+                    .is_some_and(|boot| boot_is_over(&watch.host, boot));
                 !earlier_boot && liveness(&watch.host) == Liveness::Alive
             }
             _ => false,
@@ -2240,6 +2238,7 @@ fn replay_existing_rewind_op(existing: &RewindOpRow, prompt_seq: u64) -> RewindR
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::proc_identity::boot_identity;
     use std::sync::Mutex as StdMutex;
 
     use futures_util::{SinkExt, StreamExt};

@@ -3199,10 +3199,9 @@ async fn launch_again(
     let uid = &run.session_uid;
     // None recorded is a relaunch a restart put back before it recorded one.
     if let Some(old) = &run.host {
-        let restarted = matches!(
-            (old.boot, protocol::proc_identity::boot_identity()),
-            (Some(then), Some(now)) if then != now
-        );
+        let restarted = old
+            .boot
+            .is_some_and(|boot| protocol::proc_identity::boot_is_over(&old.host, boot));
         let old = old.host.pid;
         if !restarted && group_has_members(old) {
             return Err(format!("its app-server's group {old} still has a member"));
@@ -10479,6 +10478,86 @@ mod tests {
         }
     }
 
+    /// The run `uid`'s record as an older ccd left it: the same live app-server, under another boot value. Its pid.
+    #[cfg(target_os = "macos")]
+    async fn recorded_by_an_older_ccd(rig: &Rig, uid: &str) -> i32 {
+        let watch = rig.daemon.db.watched_host(uid.to_string()).await;
+        let host = watch.unwrap().unwrap().host;
+        let older = BootIdentity {
+            boot_sec: 1_700_000_000,
+            boot_usec: 136_932,
+        };
+        rig.daemon
+            .db
+            .record_host(uid.to_string(), host, Some(older))
+            .await
+            .unwrap();
+        host.pid
+    }
+
+    /// **A Codex run an older ccd recorded is stopped as idle and resumed**, its app-server known by its pid and birth.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_codex_run_an_older_ccd_recorded_is_idle_stopped_and_resumed() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        // A stand-in that outlives every wait of the stop.
+        let (uid, mut ws) =
+            engine_run_on(&rig, "req-old", "thr-old", "turn-1", "exec sleep 300").await;
+        turn_over(&rig.daemon, &uid, &mut ws, "thr-old", "turn-1", &[]).await;
+        let leader = recorded_by_an_older_ccd(&rig, &uid).await;
+        let t = std::time::Instant::now();
+        rig.daemon.stop_idle_runs(t).await;
+        rig.daemon
+            .stop_idle_runs(t + Duration::from_secs(30 * 60))
+            .await;
+        assert!(!group_alive(leader), "its app-server was not stopped");
+        drop(ws);
+        link_gone(&rig.daemon, &uid).await;
+        let (_daemon, ws, resumed) = relaunched(&rig, &uid, "thr-old", "turn-2").await;
+        assert_eq!(resumed["params"]["threadId"], "thr-old");
+        drop(ws);
+        end_run(&rig, &uid).await;
+    }
+
+    /// **A Codex run an older ccd recorded starts again for a pick.**
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_codex_run_an_older_ccd_recorded_starts_again_on_a_pick() {
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, uid, ws) = older_codex_run("account").await;
+        let daemon = Arc::clone(&rig.daemon);
+        daemon.set_next_start(AgentKind::Codex, newer_codex()).await;
+        picks(&daemon, &uid, Some("gpt-6.2-sol"), None).await;
+        let leader = recorded_by_an_older_ccd(&rig, &uid).await;
+        let mut said = saying(&daemon, &uid, "say-picked", "now on it");
+        ended_by_the_move(&mut said, leader, ws).await;
+        let ws = started_on_the_pick(&rig, said, 2, "gpt-6.2-sol", None).await;
+        drop(ws);
+        end_run(&rig, &uid).await;
+    }
+
+    /// **Removing a Codex run an older ccd recorded stops its app-server.**
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_codex_run_an_older_ccd_recorded_is_stopped_by_remove() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let (uid, ws) = engine_run(&rig, "req-old", "thr-old", "turn-1").await;
+        let leader = recorded_by_an_older_ccd(&rig, &uid).await;
+        let (removed, _) = tokio::join!(rig.daemon.remove_session(&uid), async {
+            assert!(group_ends(leader).await, "its app-server was not stopped");
+            drop(ws);
+        });
+        assert!(
+            matches!(
+                removed.as_ref().unwrap(),
+                protocol::ws::DeleteSessionResult::Deleted { .. }
+            ),
+            "{removed:?}"
+        );
+    }
+
     /// **A Codex run stopped as idle keeps offering its messages to edit**, as a stopped Claude run does: what it offered
     /// while its app-server ran it offers after.
     #[tokio::test]
@@ -13208,10 +13287,10 @@ mod tests {
             boot_sec: now.boot_sec - 3600,
             ..now
         };
-        let recorded = ProcessIdentity {
-            pid,
-            birth: read_birth_identity(pid).unwrap(),
-        };
+        // The recorded app-server was born in that boot; what holds its pid now was not.
+        let mut birth = read_birth_identity(pid).unwrap();
+        birth.start_sec -= 3600;
+        let recorded = ProcessIdentity { pid, birth };
         rig.daemon
             .db
             .record_host(uid.clone(), recorded, Some(earlier))

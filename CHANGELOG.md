@@ -9,6 +9,7 @@ User-facing changes, newest first. Mac releases are cut per
 - A session that is already running lists the newer version's models. Pick one and it starts again on the same conversation with your next message. While something it started is still going, a model only the newer version has is refused and the app says why.
 - A Codex session that used a subagent can be stopped for being idle, and take a new model, once the subagent is done.
 - A sleeping Codex session still offers Edit Message after an update or a restart of your Mac.
+- A change to your Mac's clock no longer makes CodeConnect take it for a restart, which left running sessions that Stop and Remove could not end.
 - The model lists are asked for again every six hours.
 
 ## CodeConnect 0.19.79

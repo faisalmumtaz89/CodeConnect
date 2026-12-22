@@ -3094,10 +3094,9 @@ async fn relaunch(
     // A move waits for what the old process left in its group, which may still write what the move carries; a run going
     // on where it was starts beside it.
     if let Some(old) = &old {
-        let earlier_boot = matches!(
-            (old.boot, protocol::proc_identity::boot_identity()),
-            (Some(then), Some(now)) if then != now
-        );
+        let earlier_boot = old
+            .boot
+            .is_some_and(|boot| protocol::proc_identity::boot_is_over(&old.host, boot));
         if !earlier_boot
             && (liveness(&old.host) != Liveness::Gone
                 || (switching || moving) && group_has_members(old.host.pid))
@@ -3485,10 +3484,9 @@ pub(crate) async fn relaunch_for_rewind(
     let environment = crate::start_session::phone_environment();
     // Wait briefly up to `deadline` for the old host process to finish exiting after stop.
     if let Some(old_watch) = &old {
-        let earlier_boot = matches!(
-            (old_watch.boot, protocol::proc_identity::boot_identity()),
-            (Some(then), Some(now)) if then != now
-        );
+        let earlier_boot = old_watch
+            .boot
+            .is_some_and(|boot| protocol::proc_identity::boot_is_over(&old_watch.host, boot));
         if !earlier_boot {
             loop {
                 if liveness(&old_watch.host) == Liveness::Gone {
@@ -23180,19 +23178,20 @@ pub(crate) mod tests {
         let uid = played.uid.clone();
         sdk(&mut played.write, 3, init_in(&rig.root)).await;
         assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
-        rusqlite::Connection::open(rig.root.join("events.db"))
-            .unwrap()
-            .execute(
-                "UPDATE run_hosts SET boot_sec = 1, boot_usec = 0 WHERE session_uid = ?1",
-                [&uid],
-            )
-            .unwrap();
         say(
             &mut played.write,
             serde_json::json!({"type": "exited", "seq": 4, "code": 1}),
         )
         .await;
         assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 4 }));
+        rusqlite::Connection::open(rig.root.join("events.db"))
+            .unwrap()
+            .execute(
+                "UPDATE run_hosts SET boot_sec = 1, boot_usec = 0, host_start_sec = 1
+                  WHERE session_uid = ?1",
+                [&uid],
+            )
+            .unwrap();
         let old = pid_in(&played.dir, "stub.pid");
         assert!(running(old), "the old host's pid still runs");
         let dir = played.dir.clone();
