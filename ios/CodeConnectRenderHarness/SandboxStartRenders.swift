@@ -128,6 +128,16 @@ extension RenderCatalog {
             try driver.requireExists(app.buttons["sandbox-start-sign-in"], "Sign In")
         },
         RenderScenario(
+            name: "sandbox-start-in-session", purpose: "A start this device makes, at Claude's sign-in, on its session's own page",
+            arguments: ["-CC_FIXTURE", "timeline", "-CC_DEEPLINK", "codeconnect://session/fx-1", "-CC_SANDBOX_MOVE", "start",
+                        "-CC_SANDBOX_MOVE_SESSION", "fx-1"]
+        ) { app, driver in
+            try driver.requireExists(app.descendants(matching: .any)["sandbox-start-code"].firstMatch, "the code field")
+            try driver.requireExists(driver.text(containing: "Starting in E2B", in: app), "the header")
+            XCTAssertFalse(driver.text(containing: "Nothing recorded", in: app).exists, "no empty state beside the step")
+            XCTAssertFalse(driver.text(containing: "Working", in: app).exists, "not Working while it waits on the person")
+        },
+        RenderScenario(
             name: "sandbox-move-sending", purpose: "A move once the agent is signed in: the steps done, the code on its way",
             arguments: ["-CC_FIXTURE", "timeline", "-CC_DEEPLINK", "codeconnect://session/fx-6", "-CC_SANDBOX_MOVE", "sending",
                         "-CC_SANDBOX_MOVE_SESSION", "fx-6"]
