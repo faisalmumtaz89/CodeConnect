@@ -2964,6 +2964,9 @@ pub(crate) async fn relaunch(
     // folders.
     let account =
         match crate::accounts::spread::spread_home(daemon, root, &AgentKind::Codex, uid, async {
+            if let Some(picked) = daemon.pick(uid).await.and_then(|pick| pick.model) {
+                return Ok(Some(picked));
+            }
             let settings = daemon.db.newest_codex_settings(uid.to_owned()).await?;
             Ok(settings.and_then(|s| s["model"].as_str().map(str::to_owned)))
         })
@@ -3024,6 +3027,7 @@ pub(crate) async fn relaunch(
             if let Err(err) = daemon.db.set_run_account(uid.to_string(), recorded).await {
                 crate::log_error!("{uid}: could not record its account: {err:#}");
             }
+            daemon.pick_taken(uid).await;
             let (leader, _) = launched.expect("an app-server that answered was recorded");
             crate::log_info!(
                 "{uid}: relaunched; its app-server's leader is {}",
@@ -3084,18 +3088,7 @@ async fn offered_or_default(
     client: &Client,
     model: &str,
 ) -> Result<(Option<String>, Vec<Value>), String> {
-    let listed = client
-        .call("model/list", json!({}))
-        .await
-        .map_err(|err| format!("Codex did not list its models: {err}"))?;
-    // The plan's models as a start's check keeps them, for the run's menu.
-    let models: Vec<Value> = listed["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|entry| entry["hidden"] != true)
-        .cloned()
-        .collect();
+    let models = listed_models(client).await?;
     if models.iter().any(|entry| entry["model"] == model) {
         return Ok((None, models));
     }
@@ -3105,6 +3098,42 @@ async fn offered_or_default(
         .and_then(|entry| entry["model"].as_str())
         .map(str::to_string);
     Ok((default, models))
+}
+
+/// The settings a resume goes by (`settings`), with the run's `pick` in them: its model and effort, and no effort the
+/// picked model does not offer in `menu`.
+fn put_pick(settings: &mut Value, pick: &crate::upgrade::Pick, menu: &RunMenus) {
+    if let Some(model) = &pick.model {
+        settings["model"] = model.as_str().into();
+        let offered = menu.models.iter().find(|offered| offered.value == *model);
+        let fits = settings["effort"]
+            .as_str()
+            .is_some_and(|effort| offered.is_some_and(|m| m.efforts.iter().any(|e| e == effort)));
+        if !fits {
+            settings["effort"] = Value::Null;
+        }
+    }
+    if let Some(effort) = &pick.effort {
+        settings["effort"] = Some(effort.as_str())
+            .filter(|effort| *effort != protocol::DEFAULT_EFFORT)
+            .into();
+    }
+}
+
+/// The models `client`'s app-server lists, but those it hides.
+async fn listed_models(client: &Client) -> Result<Vec<Value>, String> {
+    let listed = client
+        .call("model/list", json!({}))
+        .await
+        .map_err(|err| format!("Codex did not list its models: {err}"))?;
+    // The plan's models as a start's check keeps them, for the run's menu.
+    Ok(listed["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry["hidden"] != true)
+        .cloned()
+        .collect())
 }
 
 /// The line a run moved to a plan without its model reads, typed: the model it was on, the one it runs on now (each
@@ -3230,11 +3259,18 @@ async fn launch_again(
         .newest_codex_settings(uid.clone())
         .await
         .map_err(|err| format!("could not read its settings: {err:#}"))?;
-    let model = newest
+    // What was picked for the run while its app-server was older: it starts again with that.
+    let pick = daemon.pick(uid).await;
+    let model = pick
         .as_ref()
-        .and_then(|newest| newest["model"].as_str())
-        .map(str::to_string);
-    let kept = newest;
+        .and_then(|pick| pick.model.clone())
+        .or_else(|| {
+            newest
+                .as_ref()
+                .and_then(|newest| newest["model"].as_str())
+                .map(str::to_string)
+        });
+    let mut kept = newest;
     // Started on another account than the run last ran on, whose plan may not offer the thread's model.
     let recorded = daemon.store.run_account_id(uid).ok().flatten();
     let other_account = recorded != account.map(|account| account.id().to_string());
@@ -3292,8 +3328,35 @@ async fn launch_again(
             }
         }
         (true, None) if spreading => return Err("The session’s model is unknown.".into()),
-        _ => None,
+        _ => {
+            // The menu is read again from this app-server: a newer Codex offers models the start's did not.
+            match listed_models(&client).await {
+                Ok(listed) if !listed.is_empty() => {
+                    if let Err(err) = daemon
+                        .db
+                        .keep_hosted_models(uid.clone(), json!({ "models": listed }))
+                        .await
+                    {
+                        crate::log_error!("{uid}: could not keep its models: {err:#}");
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => crate::log_warn!("{uid}: {err}"),
+            }
+            None
+        }
     };
+    let resumed_on = resumed_on.or_else(|| pick.as_ref().and_then(|pick| pick.model.clone()));
+    if let (Some(pick), Some(settings)) = (&pick, kept.as_mut()) {
+        let models = daemon
+            .db
+            .hosted_models(uid.clone())
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        put_pick(settings, pick, &menus(&models));
+    }
     // Codex's own resume restores the thread's model and effort (seen on 0.170.0 on 2026-11-22), so they are set only
     // when the person changed the run's settings since it ended; a model this account does not offer has given way.
     let facts = daemon
@@ -3301,8 +3364,8 @@ async fn launch_again(
         .session_facts(uid.clone())
         .await
         .map_err(|err| format!("could not read what was chosen for it: {err:#}"))?;
-    let chosen =
-        changed_model.is_none() && facts.model.is_some_and(|model| model.seq > facts.ended);
+    let chosen = changed_model.is_none()
+        && (pick.is_some() || facts.model.is_some_and(|model| model.seq > facts.ended));
     let (adapter, owed, cards) =
         resume_thread(daemon, &client, run, &codeconnect, kept, resumed_on, chosen).await?;
     if let Some(((from, from_name), (to, to_name))) = changed_model {
@@ -10522,6 +10585,276 @@ mod tests {
             drop(ws);
             end_run(&rig, &uid).await;
         }
+    }
+
+    /// What a start would run after a stand-in's run started: a newer Codex, with a model its own does not offer.
+    fn newer_codex() -> crate::upgrade::Next {
+        let model = json!({"model": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "isDefault": true,
+                           "defaultReasoningEffort": "medium",
+                           "supportedReasoningEfforts": [{"reasoningEffort": "high"}, {"reasoningEffort": "low"}]});
+        crate::upgrade::Next {
+            version: "0.999.0".into(),
+            models: vec![model],
+        }
+    }
+
+    /// The person picks `model` or `effort` for the run `uid`.
+    async fn picks(daemon: &Daemon, uid: &str, model: Option<&str>, effort: Option<&str>) {
+        let setting = crate::claude_host::Setting::Model {
+            model: model.map(str::to_string),
+            effort: effort.map(str::to_string),
+        };
+        assert_eq!(
+            daemon.set_setting(uid, setting).await,
+            SettingResult::Applied {
+                applies: Applies::NextTurn
+            }
+        );
+    }
+
+    /// The pick the store holds for the run `uid`, as its model and effort.
+    fn pick_of(daemon: &Daemon, uid: &str) -> Option<(Option<String>, Option<String>)> {
+        let pick = daemon.store.pick(uid).unwrap();
+        pick.map(|pick| (pick.model, pick.effort))
+    }
+
+    /// The relaunch that the message `said` makes of the run on the newer Codex's pick, resumed with `resume`'s model
+    /// answered back and its effort set as `effort`, its turn started: the stand-in's end of its link.
+    async fn started_on_the_pick(
+        rig: &Rig,
+        mut said: tokio::task::JoinHandle<protocol::ws::ComposeResult>,
+        launch: usize,
+        model: &str,
+        effort: Option<&str>,
+    ) -> Socket {
+        let (mut ws, resumed) = tokio::select! {
+            served = relaunch_served_with(rig, launch, |asked| {
+                let mut answer = START_SETTINGS.clone();
+                answer["model"] = asked["params"]["model"].clone();
+                answer["thread"] = finished_thread();
+                answer
+            }) => served,
+            refused = &mut said => panic!("answered before its relaunch: {refused:?}"),
+        };
+        assert_eq!(resumed["params"]["model"], model, "{resumed}");
+        if let Some(effort) = effort {
+            let update = asked(&mut ws, "thread/settings/update").await;
+            assert_eq!(update["params"]["effort"], effort, "{update}");
+            answer(&mut ws, &update, json!({})).await;
+        }
+        let sent = asked(&mut ws, "turn/start").await;
+        answer(&mut ws, &sent, json!({"turn": {"id": "turn-picked"}})).await;
+        let said = said.await.unwrap();
+        assert!(
+            matches!(said, protocol::ws::ComposeResult::Started { .. }),
+            "{said:?}"
+        );
+        ws
+    }
+
+    /// A rig that relaunches, with a run on the recorded models whose first turn is over, its Codex's version kept.
+    async fn older_codex_run(setup: &str) -> (Rig, String, Socket) {
+        let mut rig = rig();
+        rig.daemon = relauncher(&rig);
+        let models = recorded_models();
+        let own = models[0]["model"].as_str().unwrap().to_string();
+        let (uid, mut ws) = engine_run_offering(&rig, &models, &own).await;
+        turn_over(&rig.daemon, &uid, &mut ws, "thr-x6", "turn-1", &[]).await;
+        rig.daemon
+            .db
+            .keep_agent_version(uid.clone(), "0.167.0".into())
+            .await
+            .unwrap();
+        if setup == "sandbox" {
+            let sandbox = crate::sandbox::Sandbox {
+                session_uid: uid.clone(),
+                secret: "s3cret".into(),
+            };
+            assert!(rig.daemon.sandbox.set(sandbox).is_ok());
+        }
+        if setup == "spread" {
+            let account = rig.daemon.store.fixture_account("codex");
+            crate::start_session::test_account_offer(
+                &rig.daemon,
+                &rig.root,
+                &AgentKind::Codex,
+                &account,
+                "0.167.0",
+                "gpt-6.2-sol",
+            );
+            rig.daemon
+                .store
+                .update_placement(&AgentKind::Codex, None, None, None, Some(true))
+                .unwrap();
+        }
+        (rig, uid, ws)
+    }
+
+    /// **A model picked while a Codex run is on an older Codex starts it again on the newer one with the next
+    /// message.** The list shows the newer version's models; the pick is sent to nothing and reads as chosen; the
+    /// message stops the idle app-server and resumes its thread on the picked model and effort, its menu read again.
+    /// Without a pick the message goes to the app-server as it is. On the same account, in a sandbox, and with account
+    /// spreading on.
+    #[tokio::test]
+    async fn a_pick_on_an_older_codex_run_starts_it_again_with_the_next_message() {
+        let _env = crate::ProcessEnvRead::take();
+        for setup in ["account", "sandbox", "spread"] {
+            let (rig, uid, mut ws) = older_codex_run(setup).await;
+            let daemon = Arc::clone(&rig.daemon);
+            daemon.set_next_start(AgentKind::Codex, newer_codex()).await;
+            let menu = summary_of(&daemon, &uid).await.menus.unwrap();
+            assert_eq!(menu.models.len(), 1, "{setup}");
+            assert_eq!(menu.models[0].value, "gpt-6.2-sol", "{setup}");
+            let said = saying(&daemon, &uid, "say-plain", "no pick");
+            let sent = asked(&mut ws, "turn/start").await;
+            answer(&mut ws, &sent, json!({"turn": {"id": "turn-2"}})).await;
+            said.await.unwrap();
+            turn_over(&daemon, &uid, &mut ws, "thr-x6", "turn-2", &[]).await;
+
+            picks(&daemon, &uid, Some("gpt-6.2-sol"), None).await;
+            picks(&daemon, &uid, None, Some("high")).await;
+            let now = summary_of(&daemon, &uid).await;
+            assert_eq!(
+                (
+                    now.menus.unwrap().selected_model.as_deref(),
+                    now.model.map(|fact| fact.value).as_deref(),
+                    now.effort.map(|fact| fact.value).as_deref(),
+                ),
+                (Some("gpt-6.2-sol"), Some("gpt-6.2-sol"), Some("high")),
+                "{setup}"
+            );
+            let leader = leader_of(&daemon, &uid).await;
+            let mut said = saying(&daemon, &uid, "say-picked", "now on it");
+            ended_by_the_move(&mut said, leader, ws).await;
+            let ws = started_on_the_pick(&rig, said, 2, "gpt-6.2-sol", Some("high")).await;
+            assert_eq!(pick_of(&daemon, &uid), None, "{setup}: taken");
+            drop(ws);
+            end_run(&rig, &uid).await;
+        }
+    }
+
+    /// **A pick while a Codex turn runs never ends the app-server**: the message joins the turn and the pick stays.
+    /// The first message to find the run idle starts it again.
+    #[tokio::test]
+    async fn a_pick_waits_for_a_codex_turn() {
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, uid, mut ws) = older_codex_run("account").await;
+        let daemon = Arc::clone(&rig.daemon);
+        daemon.set_next_start(AgentKind::Codex, newer_codex()).await;
+        tell(&mut ws, &turn_started("thr-x6", "turn-2")).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        picks(&daemon, &uid, Some("gpt-6.2-sol"), None).await;
+        let leader = leader_of(&daemon, &uid).await;
+        let said = saying(&daemon, &uid, "say-during", "while you work");
+        let joined = asked(&mut ws, "turn/start").await;
+        answer(&mut ws, &joined, json!({"turn": {"id": "turn-2"}})).await;
+        said.await.unwrap();
+        assert_eq!(leader_of(&daemon, &uid).await, leader);
+        assert_eq!(
+            pick_of(&daemon, &uid),
+            Some((Some("gpt-6.2-sol".into()), None))
+        );
+        turn_over(&daemon, &uid, &mut ws, "thr-x6", "turn-2", &[]).await;
+        let mut said = saying(&daemon, &uid, "say-after", "and now");
+        ended_by_the_move(&mut said, leader, ws).await;
+        let ws = started_on_the_pick(&rig, said, 2, "gpt-6.2-sol", None).await;
+        drop(ws);
+        end_run(&rig, &uid).await;
+    }
+
+    /// **A server a Codex command left running survives a message to a run with a pick**, which goes to the
+    /// app-server as it is.
+    #[tokio::test]
+    async fn a_pick_leaves_a_server_a_codex_command_left_running() {
+        let _env = crate::ProcessEnvRead::take();
+        let mut rig = rig();
+        rig.daemon = relauncher(&rig);
+        let (server, over) = (rig.root.join("server.pid"), rig.root.join("over"));
+        let script = format!(
+            "perl -e 'setpgrp(0, 0); exec @ARGV' sh -c \"sleep 300 & echo \\$! > '{}'; \
+             while [ ! -e '{}' ]; do sleep 0.1; done\" &\nwhile :; do sleep 1; done",
+            server.display(),
+            over.display()
+        );
+        let (uid, mut ws) = engine_run_on(&rig, "req-bg", "thr-bg", "turn-1", &script).await;
+        let command = |method: &str, status: &str| {
+            json!({"method": method, "params": {"threadId": "thr-bg", "turnId": "turn-1", "item":
+                {"type": "commandExecution", "id": "cmd-1", "command": "npm run dev &", "cwd": "/work",
+                 "status": status, "commandActions": [], "aggregatedOutput": "", "exitCode": 0, "durationMs": 1}}})
+        };
+        let ran = [
+            command("item/started", "inProgress"),
+            command("item/completed", "completed"),
+        ];
+        turn_over(&rig.daemon, &uid, &mut ws, "thr-bg", "turn-1", &ran).await;
+        // The command's shell ends, and its server goes on.
+        std::fs::write(&over, "").unwrap();
+        let daemon = Arc::clone(&rig.daemon);
+        daemon
+            .db
+            .keep_agent_version(uid.clone(), "0.167.0".into())
+            .await
+            .unwrap();
+        daemon.set_next_start(AgentKind::Codex, newer_codex()).await;
+        picks(&daemon, &uid, Some("gpt-6.2-sol"), None).await;
+        let pid: i32 = loop {
+            let written = std::fs::read_to_string(&server).unwrap_or_default();
+            if let Ok(pid) = written.trim().parse() {
+                break pid;
+            }
+            tokio::time::sleep(POLL).await;
+        };
+        // SAFETY: getpgid(2) only reads.
+        let shell = unsafe { libc::getpgid(pid) };
+        // SAFETY: kill(2) with signal 0 sends nothing.
+        while unsafe { libc::kill(shell, 0) } == 0 {
+            tokio::time::sleep(POLL).await;
+        }
+        let said = saying(&daemon, &uid, "say-server", "leave it running");
+        let sent = asked(&mut ws, "turn/start").await;
+        answer(&mut ws, &sent, json!({"turn": {"id": "turn-2"}})).await;
+        said.await.unwrap();
+        // SAFETY: kill(2) with signal 0 asks whether the process this test's stand-in left exists.
+        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        // SAFETY: as above, ending it.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        assert!(alive, "the command left running survived the message");
+        assert_eq!(launches(&rig), 1);
+        assert_eq!(
+            pick_of(&daemon, &uid),
+            Some((Some("gpt-6.2-sol".into()), None))
+        );
+        drop(ws);
+        end_run(&rig, &uid).await;
+    }
+
+    /// **A Codex run stopped for being idle, or found by a restarted ccd, starts again with its newest pick.**
+    #[tokio::test]
+    async fn an_idle_stopped_codex_run_starts_again_with_its_newest_pick() {
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, uid, ws) = older_codex_run("account").await;
+        let daemon = Arc::clone(&rig.daemon);
+        daemon.set_next_start(AgentKind::Codex, newer_codex()).await;
+        picks(&daemon, &uid, Some("gpt-6.2-sol"), Some("low")).await;
+        let leader = leader_of(&daemon, &uid).await;
+        let start = std::time::Instant::now();
+        daemon.stop_idle_runs(start).await;
+        let stopping = Arc::clone(&daemon);
+        let mut stopped = tokio::spawn(async move {
+            stopping
+                .stop_idle_runs(start + Duration::from_secs(1800))
+                .await
+        });
+        ended_by_the_move(&mut stopped, leader, ws).await;
+        stopped.await.unwrap();
+        picks(&daemon, &uid, Some("gpt-6.2-sol"), Some("high")).await;
+        let restarted = relauncher(&rig);
+        restarted.recover().await;
+        let said = saying(&restarted, &uid, "say-again", "carry on");
+        let ws = started_on_the_pick(&rig, said, 2, "gpt-6.2-sol", Some("high")).await;
+        assert_eq!(pick_of(&restarted, &uid), None);
+        drop(ws);
+        end_run(&rig, &uid).await;
     }
 
     /// **A model, an effort and a mode chosen on an ended Codex run are what its relaunch sends Codex**, whose resume

@@ -134,7 +134,7 @@ db_ops! {
     /// Whether a run's process has begun no turn ([`Store::no_turn_begun`]).
     fn no_turn_begun(session_uid: String) -> bool;
     /// Whether what is filed of a live run lets the idle stop end its process ([`Store::idle_stoppable`]).
-    fn idle_stoppable(session_uid: String) -> bool;
+    fn idle_stoppable(session_uid: String, sending: String) -> bool;
     /// Keep a run's repository ([`Store::keep_run_repo`]).
     fn keep_run_repo(session_uid: String, cwd: String, repo: protocol::event::RepoFact) -> ();
     /// Each run's repository ([`Store::run_repos`]).
@@ -730,6 +730,27 @@ impl Db {
 
     pub async fn running_agent_versions(&self) -> Result<std::collections::HashSet<String>> {
         self.run(|store| store.running_agent_versions()).await
+    }
+
+    pub async fn run_version(&self, session_uid: String) -> Result<Option<String>> {
+        self.run(move |store| store.run_version(&session_uid)).await
+    }
+
+    pub(crate) async fn pick(&self, session_uid: String) -> Result<Option<crate::upgrade::Pick>> {
+        self.run(move |store| store.pick(&session_uid)).await
+    }
+
+    pub(crate) async fn keep_pick(
+        &self,
+        session_uid: String,
+        pick: Option<crate::upgrade::Pick>,
+    ) -> Result<()> {
+        self.run(move |store| store.keep_pick(&session_uid, pick.as_ref()))
+            .await
+    }
+
+    pub(crate) async fn run_picks(&self) -> Result<Vec<crate::upgrade::RunPick>> {
+        self.run(|store| store.run_picks(None)).await
     }
 
     pub async fn keep_hosted_models(

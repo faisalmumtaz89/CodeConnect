@@ -412,6 +412,8 @@ struct Inner {
     /// here, and kept current by every ingest after it. One entry per run that
     /// has ingested anything.
     session_facts: HashMap<String, protocol::facts::SessionFacts>,
+    /// Per agent, what a start of it runs now ([`crate::upgrade`]).
+    next_starts: HashMap<protocol::agent::AgentKind, crate::upgrade::Next>,
     /// Per run: its working tree's branch and line counts as git last read them,
     /// for the session list. Filled by [`Daemon::refresh_tree`] when a turn
     /// ends and at start; never on a listing.
@@ -1275,7 +1277,8 @@ impl Daemon {
         (matches!(
             self.db.switch_state(session_uid.to_string()).await,
             Ok(Some(_))
-        ) || self.store.spread_enabled(session_uid)
+        ) || self.pick(session_uid).await.is_some()
+            || self.store.spread_enabled(session_uid)
             || matches!(self.db.get_session(session_uid.to_string()).await,
                         Ok(Some(row)) if row.lifecycle == Lifecycle::Exited))
         .then_some(guard)
@@ -3238,6 +3241,19 @@ impl Daemon {
                 }
             }
         }
+        if engine.is_some() && !recorded {
+            let by = arrived + crate::claude_host::RELAUNCH_WAIT;
+            match self.restart_for_pick(&session.uid, request_id, by).await {
+                crate::upgrade::Restart::No => {}
+                crate::upgrade::Restart::Ready => {
+                    deadline = by;
+                    engine = None;
+                }
+                crate::upgrade::Restart::Ending => {
+                    return refuse(crate::claude_host::STILL_ENDING.into())
+                }
+            }
+        }
         if let Some(commands) = engine {
             return Daemon::compose_result(
                 self.compose_on_engine(&commands, &session.uid, request_id, text, claimed_hash)
@@ -4347,6 +4363,14 @@ impl Daemon {
         let mut codex_menus: Vec<String> = Vec::new();
         // A Codex run that is not live names its model by its menu's entry.
         let mut codex_ended: Vec<(String, protocol::event::RunMenus)> = Vec::new();
+        // Per run, the version its process runs and what was picked for it while that was older ([`crate::upgrade`]).
+        let mut versions: HashMap<String, String> = HashMap::new();
+        let mut picks: HashMap<String, crate::upgrade::Pick> = HashMap::new();
+        for (uid, version, pick) in self.db.run_picks().await? {
+            versions.extend(version.map(|version| (uid.clone(), version)));
+            picks.extend(pick.map(|pick| (uid, pick)));
+        }
+        let next_starts = self.inner.lock().await.next_starts.clone();
         for row in &rows {
             // A run its switch is moving offers them while a message moves it (its move gate held): its next process
             // takes a change, as a relaunchable run's does.
@@ -4354,9 +4378,18 @@ impl Daemon {
                 || relaunchable.contains(&row.session_uid)
                 || switching.get(&row.session_uid) == Some(&crate::store::Store::SWITCH_MOVED)
                     && self.move_gate(&row.session_uid).await.try_lock().is_err();
-            let Some(models) = self.db.hosted_models(row.session_uid.clone()).await? else {
+            let Some(mut models) = self.db.hosted_models(row.session_uid.clone()).await? else {
                 continue;
             };
+            // A run whose process is older than a start's offers the models of the version it would start again on.
+            if let Some(next) = next_starts.get(&row.agent).filter(|next| {
+                offers
+                    && versions
+                        .get(&row.session_uid)
+                        .is_some_and(|version| *version != next.version)
+            }) {
+                models = next.models.clone();
+            }
             match row.agent {
                 protocol::agent::AgentKind::Claude => {
                     if offers {
@@ -4454,6 +4487,12 @@ impl Daemon {
                 model_labels.insert(uid.clone(), entry.label.clone());
             }
         }
+        // A run's pick reads as its chosen model and effort, whatever its older process goes on saying.
+        for (uid, menu) in &mut menus {
+            if let Some(model) = picks.get(uid).and_then(|pick| pick.model.clone()) {
+                menu.selected_model = Some(model);
+            }
+        }
         let mut sessions = Self::assemble_sessions(
             &inner,
             rows,
@@ -4475,6 +4514,16 @@ impl Daemon {
                 (session.model.as_mut(), model_ids.get(&session.session_uid))
             {
                 fact.value = id.clone();
+            }
+            if let Some(pick) = picks.get(&session.session_uid) {
+                // As of the run's newest event, so an app reads it over what it has of the run.
+                let seq = session.last_seq;
+                let picked = |value: &String| protocol::event::Fact {
+                    value: value.clone(),
+                    seq,
+                };
+                session.model = pick.model.as_ref().map(picked).or(session.model.take());
+                session.effort = pick.effort.as_ref().map(picked).or(session.effort.take());
             }
             session.place =
                 places
@@ -4783,7 +4832,21 @@ impl Daemon {
             crate::claude_host::Setting::Mode { mode, .. } => Some(mode.clone()),
             crate::claude_host::Setting::Model { .. } => None,
         };
-        let told = if row.agent == protocol::agent::AgentKind::Codex {
+        let picked = match &setting {
+            crate::claude_host::Setting::Model { model, effort } => {
+                self.keep_as_pick(
+                    &row.session_uid,
+                    &row.agent,
+                    model.as_deref(),
+                    effort.as_deref(),
+                )
+                .await
+            }
+            crate::claude_host::Setting::Mode { .. } => None,
+        };
+        let told = if let Some(picked) = picked {
+            picked
+        } else if row.agent == protocol::agent::AgentKind::Codex {
             let commands = match self.inner.lock().await.host_links.get(&row.session_uid) {
                 Some(HostLink::Codex(_, commands)) => Some(commands.clone()),
                 _ => None,
@@ -5338,6 +5401,21 @@ impl Daemon {
         };
         self.published(session_uid, &events).await;
         Ok(true)
+    }
+
+    pub(crate) async fn next_start(
+        &self,
+        agent: &protocol::agent::AgentKind,
+    ) -> Option<crate::upgrade::Next> {
+        self.inner.lock().await.next_starts.get(agent).cloned()
+    }
+
+    pub(crate) async fn set_next_start(
+        &self,
+        agent: protocol::agent::AgentKind,
+        next: crate::upgrade::Next,
+    ) {
+        self.inner.lock().await.next_starts.insert(agent, next);
     }
 
     /// The hosted Claude run `uid`'s model as its menu marks it chosen

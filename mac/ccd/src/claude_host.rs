@@ -1416,6 +1416,7 @@ async fn link(
                         None => row,
                     });
                 }
+                let by_message = relaunched.is_some();
                 match daemon
                     .commit_start_outcome(&uid, host, seq, lifecycle, initialize, words, relaunched)
                     .await
@@ -1423,6 +1424,10 @@ async fn link(
                     Ok(true) => {
                         turns.start_effort = held;
                         live = lifecycle == Lifecycle::Live;
+                        // A message's relaunch started with the run's pick.
+                        if live && by_message {
+                            daemon.pick_taken(&uid).await;
+                        }
                         // Live on the account it was launched on, whether or not anyone still waits for the answer;
                         // then due to move when a choice named another for it ([`crate::switch::settle`]). One whose
                         // launch account is not known (attached again after a restart) is due when it was moving.
@@ -2915,6 +2920,18 @@ pub(crate) async fn send_text(
         release_send(daemon, uid, &request_id).await;
         return refuse("The session could not move to that account.");
     }
+    // A run due to start again on a newer version with the person's pick, and idle: this message starts it.
+    if lifecycle == Lifecycle::Live {
+        match daemon.restart_for_pick(uid, &request_id, deadline).await {
+            crate::upgrade::Restart::No => {}
+            crate::upgrade::Restart::Ready => {
+                return relaunch(daemon, uid, &request_id, &text, deadline).await
+            }
+            crate::upgrade::Restart::Ending => {
+                return refuse_relaunch(daemon, uid, &request_id, STILL_ENDING).await
+            }
+        }
+    }
     if lifecycle != Lifecycle::Live {
         release_send(daemon, uid, &request_id).await;
         return refuse("This session isn’t running, so nothing was sent.");
@@ -3027,6 +3044,8 @@ async fn relaunch(
     };
     // A run moved by a switch of account keeps its mode, and a start that cannot go through says so (306 S9).
     let switching = crate::switch::switched(daemon, uid).await;
+    // What was picked for it while its process was older: it starts with that.
+    let pick = daemon.pick(uid).await.unwrap_or_default();
     let Ok(ToHost::Start { options: kept, .. }) = serde_json::from_str::<ToHost>(&ended.start)
     else {
         let why = "its start could not be read".to_string();
@@ -3041,11 +3060,12 @@ async fn relaunch(
     // active one, and records it.
     let account =
         match crate::accounts::spread::spread_home(daemon, root, &kept.agent, uid, async {
-            Ok(
-                crate::accounts::spread::session_model(daemon, uid, &kept.agent)
+            Ok(match &pick.model {
+                Some(model) => Some(model.clone()),
+                None => crate::accounts::spread::session_model(daemon, uid, &kept.agent)
                     .await
                     .or_else(|| kept.model.clone()),
-            )
+            })
         })
         .await
         {
@@ -3172,7 +3192,9 @@ async fn relaunch(
             return refuse_relaunch(daemon, uid, request_id, &reason).await;
         }
     }
-    let model = if kept.agent == AgentKind::Claude
+    let model = if pick.model.is_some() {
+        pick.model.clone()
+    } else if kept.agent == AgentKind::Claude
         && daemon.store.destination(uid).ok().flatten().is_some()
     {
         let Some(id) = crate::accounts::spread::session_model(daemon, uid, &kept.agent).await
@@ -3230,6 +3252,11 @@ async fn relaunch(
             }
         }
         _ => effort,
+    };
+    // A picked `default` is the model's own effort, which a start names by naming none.
+    let effort = match &pick.effort {
+        Some(picked) => Some(picked.clone()).filter(|picked| picked != protocol::DEFAULT_EFFORT),
+        None => effort,
     };
     // A run started by another session starts none, relaunched too, and neither does one in a sandbox.
     let starts = match daemon.db.started_sessions().await {
@@ -18058,7 +18085,11 @@ mod tests {
 
     /// A live run that relaunches, idle: its claude's session named, its one turn over, a command of that turn too.
     async fn idle_run() -> (Rig, Played) {
-        let rig = relaunch_rig();
+        idle_run_on(relaunch_rig()).await
+    }
+
+    /// [`idle_run`] on `rig`.
+    async fn idle_run_on(rig: Rig) -> (Rig, Played) {
         let mut played = live_run_on(&rig, &rig.root.join("stub-host")).await;
         sdk(&mut played.write, 3, init_in(&rig.root)).await;
         assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
@@ -18124,6 +18155,339 @@ mod tests {
         .await;
         assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 2 }));
         (options, played)
+    }
+
+    /// What a start would run after the rig's run started: a newer Claude Code, with a model its own does not offer.
+    fn newer_claude() -> crate::upgrade::Next {
+        let model = |value: &str, resolved: &str, name: &str| {
+            serde_json::json!({"value": value, "resolvedModel": resolved, "displayName": name,
+                               "description": name, "supportedEffortLevels": ["low", "high"]})
+        };
+        crate::upgrade::Next {
+            version: "2.1.400".into(),
+            models: vec![
+                model("fable", "claude-fable-5-2", "Fable"),
+                model("sonnet", "claude-sonnet-5-6", "Sonnet"),
+            ],
+        }
+    }
+
+    /// The person picks `model` or `effort` for the run `uid`.
+    async fn picks(daemon: &Daemon, uid: &str, model: Option<&str>, effort: Option<&str>) {
+        let setting = Setting::Model {
+            model: model.map(str::to_string),
+            effort: effort.map(str::to_string),
+        };
+        assert_eq!(
+            daemon.set_setting(uid, setting).await,
+            SettingResult::Applied {
+                applies: Applies::NextTurn
+            }
+        );
+    }
+
+    /// What the list shows of the run `uid`: its menu's models, the chosen one and the run's model.
+    async fn shown(daemon: &Daemon, uid: &str) -> (Vec<String>, Option<String>, Option<String>) {
+        let summary = summary(daemon, uid).await;
+        let menus = summary.menus.expect("its menus");
+        (
+            menus
+                .models
+                .iter()
+                .map(|model| model.value.clone())
+                .collect(),
+            menus.selected_model,
+            summary.model.map(|fact| fact.value),
+        )
+    }
+
+    /// The pick the store holds for the run `uid`, as its model and effort.
+    fn pick_of(rig: &Rig, uid: &str) -> Option<(Option<String>, Option<String>)> {
+        let pick = rig.daemon.store.pick(uid).unwrap();
+        pick.map(|pick| (pick.model, pick.effort))
+    }
+
+    /// The relaunched host's side of the message that starts the run again on the newer Claude Code: its start.
+    async fn started_again(dir: &Path, old: i32) -> (protocol::host::StartOptions, Played) {
+        let mut played = play_relaunched(dir, old).await;
+        let ToHost::Start { uuid, options, .. } = played.start.clone() else {
+            panic!("not a start: {:?}", played.start);
+        };
+        let mut initialize = initialize_answer();
+        initialize["claude_code_version"] = "2.1.400".into();
+        initialize["models"] = newer_claude().models.into();
+        say(
+            &mut played.write,
+            serde_json::json!({"type": "outcome", "seq": 2, "uuid": uuid, "status": "done",
+                               "initialize": initialize}),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 2 }));
+        (options, played)
+    }
+
+    /// **A model picked while a run is on an older Claude Code starts it again on the newer one with the next
+    /// message.** The list shows the newer version's models before the pick; the pick is sent to nothing and reads as
+    /// chosen; the message stops the idle process and resumes its session on the picked model. Without a pick the
+    /// message goes to the process as it is. In a sandbox, on the same account, and with account spreading on.
+    #[tokio::test]
+    async fn a_pick_on_an_older_run_starts_it_again_with_the_next_message() {
+        let _env = crate::ProcessEnvRead::take();
+        for setup in ["sandbox", "account", "spread"] {
+            let mut rig = relaunch_rig();
+            if setup != "sandbox" {
+                let a = rig.daemon.store.add_account("claude", "A").unwrap();
+                assert!(rig.daemon.store.activate_account("claude", &a.id).unwrap());
+                rig.account = crate::accounts::AccountEnv::for_account(&rig.root, &a).unwrap();
+                if setup == "spread" {
+                    crate::start_session::test_account_offer(
+                        &rig.daemon,
+                        &rig.root,
+                        &AgentKind::Claude,
+                        &a,
+                        "2.1.400",
+                        "fable",
+                    );
+                    rig.daemon
+                        .store
+                        .update_placement(&AgentKind::Claude, None, None, None, Some(true))
+                        .unwrap();
+                }
+            }
+            let (rig, mut played) = idle_run_on(rig).await;
+            let uid = played.uid.clone();
+            if setup == "sandbox" {
+                let sandbox = crate::sandbox::Sandbox {
+                    session_uid: uid.clone(),
+                    secret: "s3cret".into(),
+                };
+                assert!(rig.daemon.sandbox.set(sandbox).is_ok());
+            }
+            let old_menu = shown(&rig.daemon, &uid).await.0;
+            assert_eq!(old_menu, ["default", "sonnet"], "{setup}");
+            rig.daemon
+                .set_next_start(AgentKind::Claude, newer_claude())
+                .await;
+            assert_eq!(
+                shown(&rig.daemon, &uid).await.0,
+                ["fable", "sonnet"],
+                "{setup}"
+            );
+            let (sent, _) = tokio::join!(
+                send_as_app(&rig.daemon, &uid, "r-plain", "no pick"),
+                host_takes(&mut played, 6, "done")
+            );
+            assert!(
+                matches!(sent, SendTextResult::Sent { .. }),
+                "{setup}: {sent:?}"
+            );
+            turn_ends(&mut played, 7).await;
+
+            picks(&rig.daemon, &uid, Some("fable"), None).await;
+            assert_eq!(host_hears(&mut played).await, None, "{setup}: sent nothing");
+            let fable = Some("fable".to_string());
+            assert_eq!(
+                shown(&rig.daemon, &uid).await,
+                (
+                    vec!["fable".to_string(), "sonnet".to_string()],
+                    fable.clone(),
+                    fable.clone()
+                ),
+                "{setup}"
+            );
+            let (sent, (options, again)) = tokio::join!(
+                send_as_app(&rig.daemon, &uid, "r-pick", "now on it"),
+                async {
+                    let read = next(&mut played.lines).await;
+                    assert!(matches!(read, Some(ToHost::Stop { .. })), "{read:?}");
+                    // The message holds the run's move gate while its process ends, so nothing else reaches it.
+                    let gate = rig.daemon.move_gate(&uid).await;
+                    assert!(gate.try_lock().is_err(), "{setup}: the gate is held");
+                    let (dir, old) = host_exits(played, 8).await;
+                    started_again(&dir, old).await
+                }
+            );
+            assert!(
+                matches!(sent, SendTextResult::Sent { .. }),
+                "{setup}: {sent:?}"
+            );
+            assert_eq!(options.model, fable, "{setup}");
+            assert_eq!(
+                options.resume.as_deref(),
+                capture()[2]["session_id"].as_str()
+            );
+            assert_eq!(pick_of(&rig, &uid), None, "{setup}: taken");
+            assert_eq!(shown(&rig.daemon, &uid).await.0, ["fable", "sonnet"]);
+            stop(&again.dir);
+        }
+    }
+
+    /// **A pick while a turn runs, or while a command the run left running is alive, never ends the process**: the
+    /// message goes to it as it is and the pick stays; the first message to find it idle starts it again.
+    #[tokio::test]
+    async fn a_pick_waits_for_a_run_at_work() {
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, mut played) = idle_run().await;
+        let uid = played.uid.clone();
+        rig.daemon
+            .set_next_start(AgentKind::Claude, newer_claude())
+            .await;
+        let mut next_turn = init_in(&rig.root);
+        next_turn["uuid"] = "9d1f0000-0000-4000-8000-000000000406".into();
+        sdk(&mut played.write, 6, next_turn).await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 6 }));
+        assert!(rig.daemon.db.turn_running(uid.clone()).await.unwrap());
+        picks(&rig.daemon, &uid, Some("fable"), None).await;
+        let (sent, (_, said)) = tokio::join!(
+            send_as_app(&rig.daemon, &uid, "r-during", "while you work"),
+            host_takes(&mut played, 7, "done")
+        );
+        assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+        assert_eq!(said, "while you work");
+        assert_eq!(pick_of(&rig, &uid), Some((Some("fable".into()), None)));
+        assert_eq!(shown(&rig.daemon, &uid).await.1, Some("fable".into()));
+        turn_ends(&mut played, 8).await;
+        let (sent, (options, again)) = tokio::join!(
+            send_as_app(&rig.daemon, &uid, "r-after", "and now"),
+            async {
+                let (dir, old) = host_stops(played, 9).await;
+                started_again(&dir, old).await
+            }
+        );
+        assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+        assert_eq!(options.model.as_deref(), Some("fable"));
+        stop(&again.dir);
+
+        // A server a command started with `&`, in the host's own group.
+        let rig = relaunch_rig();
+        let host = rig.root.join("stub-host-that-left-one");
+        let script = std::fs::read_to_string(rig.root.join("stub-host")).unwrap();
+        let left = "#!/bin/sh\n(sleep 300 & echo $! > \"$1/left.pid\")\n";
+        std::fs::write(&host, script.replacen("#!/bin/sh\n", left, 1)).unwrap();
+        std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut played = live_run_on(&rig, &host).await;
+        sdk(&mut played.write, 3, init_in(&rig.root)).await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+        turn_ends(&mut played, 4).await;
+        let uid = played.uid.clone();
+        let left = pid_in(&played.dir, "left.pid");
+        rig.daemon
+            .set_next_start(AgentKind::Claude, newer_claude())
+            .await;
+        picks(&rig.daemon, &uid, Some("fable"), None).await;
+        let (sent, _) = tokio::join!(
+            send_as_app(&rig.daemon, &uid, "r-server", "leave it running"),
+            host_takes(&mut played, 5, "done")
+        );
+        // SAFETY: kill(2) with signal 0 asks whether the process this test's stand-in left exists.
+        let alive = unsafe { libc::kill(left, 0) } == 0;
+        // SAFETY: as above, ending it.
+        unsafe { libc::kill(left, libc::SIGKILL) };
+        assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+        assert!(alive, "the command left running survived the message");
+        assert_eq!(pick_of(&rig, &uid), Some((Some("fable".into()), None)));
+        stop(&played.dir);
+    }
+
+    /// **The pick is what any relaunch starts with**: after an idle stop between the pick and the message, the later
+    /// of two picks replacing the earlier, and an effort picked alone joining it. A model or effort neither the menu
+    /// shown offers is refused.
+    #[tokio::test]
+    async fn an_idle_stopped_run_starts_again_with_its_newest_pick() {
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, played) = idle_run().await;
+        let uid = played.uid.clone();
+        rig.daemon
+            .set_next_start(AgentKind::Claude, newer_claude())
+            .await;
+        picks(&rig.daemon, &uid, Some("fable"), None).await;
+        picks(&rig.daemon, &uid, None, Some("high")).await;
+        assert_eq!(
+            pick_of(&rig, &uid),
+            Some((Some("fable".into()), Some("high".into())))
+        );
+        let refused = rig
+            .daemon
+            .set_setting(
+                &uid,
+                Setting::Model {
+                    model: Some("default".into()),
+                    effort: None,
+                },
+            )
+            .await;
+        assert!(
+            matches!(refused, SettingResult::Refused { .. }),
+            "{refused:?}"
+        );
+        let t = std::time::Instant::now();
+        rig.daemon.stop_idle_runs(t).await;
+        let (_, (dir, old)) = tokio::join!(
+            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            host_stops(played, 6)
+        );
+        picks(&rig.daemon, &uid, Some("sonnet"), None).await;
+        assert_eq!(pick_of(&rig, &uid), Some((Some("sonnet".into()), None)));
+        picks(&rig.daemon, &uid, None, Some("low")).await;
+        assert_eq!(shown(&rig.daemon, &uid).await.1, Some("sonnet".into()));
+        let (sent, (options, again)) = tokio::join!(
+            send_as_app(&rig.daemon, &uid, "r-again", "carry on"),
+            started_again(&dir, old)
+        );
+        assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+        assert_eq!(
+            (options.model.as_deref(), options.effort.as_deref()),
+            (Some("sonnet"), Some("low"))
+        );
+        assert_eq!(pick_of(&rig, &uid), None);
+        stop(&again.dir);
+    }
+
+    /// **A pick survives a ccd restart**: the restarted daemon, which has not yet asked what a start runs, starts the
+    /// run again with it at the next message.
+    #[tokio::test]
+    async fn a_pick_survives_a_restart_of_ccd() {
+        let _env = crate::ProcessEnvRead::take();
+        let (mut rig, played) = idle_run().await;
+        let uid = played.uid.clone();
+        rig.daemon
+            .set_next_start(AgentKind::Claude, newer_claude())
+            .await;
+        picks(&rig.daemon, &uid, Some("fable"), None).await;
+        let dir = played.dir.clone();
+        let claude = PathBuf::from(rig.daemon.config.claude_bin.clone().unwrap());
+        let next_daemon = relauncher(&rig.root, &claude, &rig.root.join("stub-host"));
+        drop(played);
+        let (daemon, mut lines, mut write) = restarted_as(&rig, &dir, next_daemon).await;
+        rig.daemon = daemon;
+        let Some(ToHost::Attach { after }) = next(&mut lines).await else {
+            panic!("not an attach");
+        };
+        say(
+            &mut write,
+            serde_json::json!({"type": "state", "seq": after + 1, "pending": []}),
+        )
+        .await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Ack { seq: after + 1 }));
+        let record = read_host_file(&dir.join("host.json")).unwrap();
+        let played = Played {
+            uid: uid.clone(),
+            dir,
+            lines,
+            write,
+            record,
+            start: ToHost::Attach { after },
+        };
+        let (sent, (options, again)) = tokio::join!(
+            send_as_app(&rig.daemon, &uid, "r-after-restart", "carry on"),
+            async {
+                let (dir, old) = host_stops(played, after + 2).await;
+                started_again(&dir, old).await
+            }
+        );
+        assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+        assert_eq!(options.model.as_deref(), Some("fable"));
+        stop(&again.dir);
     }
 
     /// **A run idle for 30 minutes has its process stopped, and its next message carries on.** Not at 29 minutes; at
@@ -18847,7 +19211,7 @@ mod tests {
                     panic!("{shown:?}")
                 };
                 assert_eq!(files.paths, [edited.display().to_string()]);
-                assert!(rig.daemon.store.idle_stoppable(&uid).unwrap());
+                assert!(rig.daemon.store.idle_stoppable(&uid, "").unwrap());
                 (Some(again), Some(files), 4)
             } else {
                 (None, None, 3)

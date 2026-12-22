@@ -60,6 +60,7 @@ mod terminal;
 mod titler;
 mod tls;
 mod transfer;
+mod upgrade;
 mod uploads;
 mod ws_server;
 

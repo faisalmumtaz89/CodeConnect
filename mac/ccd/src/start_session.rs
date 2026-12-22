@@ -2977,6 +2977,36 @@ async fn claude_models(
     asked.models
 }
 
+/// The version a start of `agent` (Claude Code or Codex) on `account` runs now, and the models it offers there, asked
+/// as a list asks them. `None` when it cannot start or did not say them.
+pub(crate) async fn next_start(
+    known: &KnownAgents,
+    environment: &HashMap<OsString, OsString>,
+    account: Option<&crate::accounts::AccountEnv>,
+    agent: &AgentKind,
+    configured: Option<&str>,
+) -> Option<crate::upgrade::Next> {
+    let version = if *agent == AgentKind::Codex {
+        let ready = codex_probe(environment, configured).await.ok()?;
+        offer(
+            known,
+            environment,
+            account,
+            &ready.path,
+            agent,
+            &ready.version,
+        )
+        .await?;
+        ready.version
+    } else {
+        let ready = claude_probe(environment, account, configured).await.ok()?;
+        claude_models(known, environment, account, &ready).await;
+        ready.version
+    };
+    let models = known.offered(agent, account, &version)?.menu;
+    (!models.is_empty()).then_some(crate::upgrade::Next { version, models })
+}
+
 /// What an agent offers a start: the models it lists, and whether it is signed in.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Offer {
@@ -2988,9 +3018,9 @@ pub(crate) struct Offer {
     /// Antigravity's plan, as agy names it (`_meta.antigravity.tier.name`); none for any other agent, and when agy
     /// names none.
     pub(crate) tier: Option<String>,
-    /// Codex's own entries for those models, as `model/list` gives them, their efforts
-    /// among them: what a Codex run started on this answer keeps for its settings menu
-    /// ([`crate::codex_host::Run::models`]). Empty for Claude.
+    /// The agent's own entries for those models, their efforts among them: Codex's as `model/list` gives them, what a
+    /// Codex run started on this answer keeps for its settings menu ([`crate::codex_host::Run::models`]), and Claude
+    /// Code's as its `initialize` answer does.
     pub(crate) menu: Vec<serde_json::Value>,
 }
 
@@ -3482,7 +3512,7 @@ fn offer_from(agent: &AgentKind, said: &[serde_json::Value]) -> Option<Offer> {
                     .filter_map(|entry| model(entry, "value"))
                     .collect(),
                 signed_in: None,
-                menu: Vec::new(),
+                menu: answer["models"].as_array()?.clone(),
                 tier: None,
             })
         }
@@ -8352,6 +8382,51 @@ esac"#;
         std::fs::remove_file(format!("{}.codex", ready.launcher.display())).unwrap();
         known.age(LISTED_FOR);
         assert_eq!(listed().await, both("new"), "asked in vain");
+    }
+
+    /// **What a start of Claude Code or Codex runs now** ([`crate::upgrade::Next`]) is its version and the agent's own
+    /// entries for the models it offers; one that does not say them is none.
+    #[tokio::test]
+    async fn a_next_start_is_the_version_and_its_own_model_entries() {
+        let rig = recording("next-claude");
+        let codex_path = codex_on_path(&rig, "codex-cli 0.168.0");
+        codex_says(&codex_path, "login", "0");
+        rig.claude_says(
+            "ask",
+            "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"models\",\
+             \"response\":{\"models\":[{\"value\":\"fable\",\"displayName\":\"Fable\",\"description\":\"\",\
+             \"supportedEffortLevels\":[\"high\"]}]}}}\n",
+        );
+        std::fs::write(
+            format!("{}.codex", codex_path.display()),
+            "{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"data\":[{\"model\":\"gpt-next\",\"displayName\":\"Next\",\
+             \"hidden\":false,\"supportedReasoningEfforts\":[]}]}}\n",
+        )
+        .unwrap();
+        let account = rig.account(&AgentKind::Claude);
+        let known = KnownAgents::default();
+        let claude = next_start(&known, &rig.env, Some(&account), &AgentKind::Claude, None)
+            .await
+            .expect("Claude Code answered");
+        assert!(!claude.version.is_empty());
+        assert_eq!(claude.models[0]["value"], "fable");
+        assert_eq!(claude.models[0]["supportedEffortLevels"][0], "high");
+        let launcher = codex_path.to_str();
+        let codex = next_start(&known, &rig.env, None, &AgentKind::Codex, launcher)
+            .await
+            .expect("Codex answered");
+        assert_eq!(codex.version, "0.168.0");
+        assert_eq!(codex.models[0]["model"], "gpt-next");
+        std::fs::remove_file(format!("{}.codex", codex_path.display())).unwrap();
+        let unsaid = next_start(
+            &KnownAgents::default(),
+            &rig.env,
+            None,
+            &AgentKind::Codex,
+            launcher,
+        )
+        .await;
+        assert!(unsaid.is_none());
     }
 
     /// A codex beside the rig's claude, so on its login shell's `PATH`. It says the

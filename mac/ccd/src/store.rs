@@ -3574,6 +3574,60 @@ impl Store {
         Ok(versions)
     }
 
+    /// The version the hosted run `session_uid`'s process runs ([`Store::running_agent_versions`]), live or ended.
+    pub fn run_version(&self, session_uid: &str) -> Result<Option<String>> {
+        Ok(self
+            .run_picks(Some(session_uid))?
+            .pop()
+            .and_then(|run| run.1))
+    }
+
+    /// The run `session_uid`'s pick.
+    pub(crate) fn pick(&self, session_uid: &str) -> Result<Option<crate::upgrade::Pick>> {
+        Ok(self
+            .run_picks(Some(session_uid))?
+            .pop()
+            .and_then(|run| run.2))
+    }
+
+    /// Keep `pick` as the run `session_uid`'s, or none.
+    pub(crate) fn keep_pick(
+        &self,
+        session_uid: &str,
+        pick: Option<&crate::upgrade::Pick>,
+    ) -> Result<()> {
+        let pick = pick.map(serde_json::to_string).transpose()?;
+        let conn = self.write();
+        conn.execute(
+            "UPDATE run_hosts SET pick = ?2 WHERE session_uid = ?1",
+            params![session_uid, pick],
+        )?;
+        Ok(())
+    }
+
+    /// Of the hosted run `session_uid`, or of every one: its uid, the version its process runs and its pick.
+    pub(crate) fn run_picks(
+        &self,
+        session_uid: Option<&str>,
+    ) -> Result<Vec<crate::upgrade::RunPick>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached(
+            "SELECT session_uid, coalesce(agent_version, json_extract(initialize, '$.claude_code_version')), pick
+               FROM run_hosts WHERE ?1 IS NULL OR session_uid = ?1",
+        )?;
+        let runs = stmt
+            .query_map([session_uid], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get::<_, Option<String>>(2)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        runs.into_iter()
+            .map(|(uid, version, pick)| {
+                let pick = pick.map(|pick| serde_json::from_str(&pick)).transpose()?;
+                Ok((uid, version, pick))
+            })
+            .collect()
+    }
+
     /// The models of the hosted run `session_uid`: a Claude run's start's answer's, each as
     /// claude gives it, or a Codex run's start check's, each as Codex's `model/list` gives
     /// it, and the model its thread started on first if the check did not list it; `None`
@@ -3865,7 +3919,7 @@ impl Store {
     /// a Codex command without its result are filed, so one that is over holds nothing. An ACP agent files no end of a
     /// command it left in the background, so its run is held while its last turn ran one; a Codex run is held once it
     /// spawned a subagent, whose end Codex does not file.
-    pub fn idle_stoppable(&self, session_uid: &str) -> Result<bool> {
+    pub fn idle_stoppable(&self, session_uid: &str, sending: &str) -> Result<bool> {
         if let Some(start) = self.started_session(session_uid)? {
             let taken = match self.get_session(&start.main_uid)? {
                 Some(main) if matches!(main.lifecycle, Lifecycle::Exited | Lifecycle::Failed) => {
@@ -3910,7 +3964,7 @@ impl Store {
         let Some(agent) = agent else {
             return Ok(false);
         };
-        if message_outstanding(&conn, session_uid, "")? {
+        if message_outstanding(&conn, session_uid, sending)? {
             return Ok(false);
         }
         match AgentKind::from_str_lossy(&agent) {
@@ -8966,6 +9020,8 @@ const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
     ("run_hosts", "limit_at", "TEXT"),
     // The version of Codex a run's app-server runs, as its launch read it.
     ("run_hosts", "agent_version", "TEXT"),
+    // What the person picked for a run whose process is older than a start's ([`crate::upgrade`]).
+    ("run_hosts", "pick", "TEXT"),
     // Where a sent message stands in its session's log (minor 74).
     ("mail_sent", "taken", "INTEGER NOT NULL DEFAULT 0"),
     ("mail_sent", "noticed", "TEXT"),

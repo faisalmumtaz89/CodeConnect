@@ -28,7 +28,7 @@ pub(crate) struct Idle {
 
 /// What a run stands at: any activity changes it.
 #[derive(Clone, PartialEq)]
-struct Standing {
+pub(crate) struct Standing {
     /// Its process, as the agent host or app-server recorded for it.
     host: i32,
     /// Its newest event: a message, a turn, a card or its answer, a setting taken.
@@ -68,7 +68,7 @@ impl Daemon {
             .into_iter()
             .filter(|row| row.lifecycle == Lifecycle::Live)
         {
-            let Some(standing) = self.idle_at(&row).await else {
+            let Some(standing) = self.idle_at(&row, "").await else {
                 continue;
             };
             let since = match lock(&self.idle.since).get(&row.session_uid) {
@@ -89,8 +89,13 @@ impl Daemon {
     /// What the live run `row` stands at while it is idle: its link attached and its replay read, no turn, no open
     /// card, no shell in use, no move stopping it, nothing filed that holds it
     /// ([`crate::store::Store::idle_stoppable`]), and nothing a command left running: in the host's own
-    /// group, which stopping the run ends, or in one a Codex command had. `None` when it is not, or cannot be told.
-    async fn idle_at(&self, row: &crate::store::SessionRow) -> Option<Standing> {
+    /// group, which stopping the run ends, or in one a Codex command had. `sending`, the message being sent now, is no
+    /// message waiting. `None` when it is not, or cannot be told.
+    pub(crate) async fn idle_at(
+        &self,
+        row: &crate::store::SessionRow,
+        sending: &str,
+    ) -> Option<Standing> {
         let uid = &row.session_uid;
         // Read first, so anything filed while the rest is read changes the next standing.
         let standing = Standing {
@@ -103,7 +108,11 @@ impl Daemon {
             && !self.replaying(uid).await
             && !self.moves.stops(uid)
             && !self.terminals.in_use(uid)
-            && self.db.idle_stoppable(uid.clone()).await.unwrap_or(false)
+            && self
+                .db
+                .idle_stoppable(uid.clone(), sending.to_string())
+                .await
+                .unwrap_or(false)
             && !self.may_be_working(row).await
             && !self.codex_left_running(uid).await
             && !protocol::proc_identity::group_left_running(standing.host);
@@ -125,18 +134,30 @@ impl Daemon {
         let Ok(Some(row)) = self.db.get_session(uid.to_string()).await else {
             return;
         };
-        if self.idle_at(&row).await != Some(standing) {
+        if self.idle_at(&row, "").await != Some(standing) {
             return;
         }
-        lock(&self.idle.stopping).insert(uid.to_string());
-        let ended = self.stop_through_link(uid).await
-            && crate::switch::ended_for_move(self, uid, tokio::time::Instant::now() + ENDS_WITHIN)
-                .await;
-        lock(&self.idle.stopping).remove(uid);
-        if ended {
+        let deadline = tokio::time::Instant::now() + ENDS_WITHIN;
+        if self.stop_marked(uid, deadline).await == Some(true) {
             crate::log_info!("{uid}: idle for 30 minutes; its process was stopped");
         } else {
             crate::log_info!("{uid}: idle for 30 minutes; its process did not end when stopped");
         }
+    }
+
+    /// Stop the process of the run `uid`, whose move gate is held, marked so that its end is an ordinary ended
+    /// process. `None` when it could not be told to stop, else whether it ended by `deadline`.
+    pub(crate) async fn stop_marked(
+        self: &Arc<Self>,
+        uid: &str,
+        deadline: tokio::time::Instant,
+    ) -> Option<bool> {
+        lock(&self.idle.stopping).insert(uid.to_string());
+        let ended = match self.stop_through_link(uid).await {
+            true => Some(crate::switch::ended_for_move(self, uid, deadline).await),
+            false => None,
+        };
+        lock(&self.idle.stopping).remove(uid);
+        ended
     }
 }

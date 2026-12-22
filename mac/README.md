@@ -690,6 +690,29 @@ operator who has declared that every client speaks `wss://` is not also asking
 for an exception, and honouring one would announce plaintext that the admission
 gate then refuses.
 
+## Claude Code and Codex versions
+
+ccd keeps its own copies of the Claude Code and Codex versions a signed list approves. A ccd that runs as CodeConnect's
+service, or in a sandbox, reads the list when it starts and every hour, without holding up a start. It takes a list only
+with CodeConnect's signature, with a serial no older than the last one it took, and only if ccd is at least the version
+the list names. A copy comes from the vendor's own address (`downloads.claude.ai`, or Codex's GitHub release), and is
+kept in `agents/` under the CodeConnect folder once its sha256 is the list's and its `--version` is the approved one. A
+download that fails changes nothing and is tried at the next read. Only the approved version and the versions live runs
+use are kept, and your own installs are never changed.
+
+A start runs, in order: `claude_bin` or `codex_bin` when set; your own install when it is as new as the approved version
+or newer; our approved copy; your own install. Our copy stands in only for a vendor's install that is older (native, npm
+or Homebrew) and only while you have not turned its updates off (`DISABLE_UPDATES`, `DISABLE_AUTOUPDATER` or
+`autoUpdatesChannel: "stable"` in Claude Code's settings; `check_for_update_on_startup = false` in Codex's), and it is
+downloaded only where it would be run.
+
+A running session keeps its version until its process ends. While a start would now run another version, the session's
+model list is that version's, and a model or effort picked from it is kept with the run, sent to nothing, and shown as
+chosen (`set_model` answers `applied` `next_turn`). The next message that finds the run idle, as the idle stop reads
+it (below), stops its process and starts it again on the same conversation with the pick; a run at work takes the
+message as it is, and keeps the pick. A run started again for another reason (after the idle stop, for mail, on another
+account) starts with the pick too; one started again by a rewind takes it at its next message.
+
 ## What the phone can ask for
 
 `hello_ack.capabilities` reports `tls`, `tls_active`, `diff`, `risk_class`,
@@ -1398,7 +1421,8 @@ known; Codex is signed in when `codex login status` says so, or else when
 refreshes its caches in `~/.claude.json`, and Codex begins a plugin sync that the
 ask cuts short, leaving a 4 KB `~/.codex/.tmp/git-*` it never removes. So an
 answer that says signed in is kept until the agent's `--version` changes or the
-daemon restarts. A Claude Code that `auth status` says is signed out is not asked
+daemon restarts, and Claude Code's and Codex's for six hours at most, after which
+they are asked again; when that fails, the last answer is listed. A Claude Code that `auth status` says is signed out is not asked
 at all, since its start is refused. One whose sign-in is not known is asked at
 every list. A signed-out Codex's answer is asked again only once `codex login
 status`, which starts nothing, says it is signed in; that status does not count a

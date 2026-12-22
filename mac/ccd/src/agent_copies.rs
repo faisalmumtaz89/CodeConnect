@@ -543,6 +543,8 @@ async fn read_list(daemon: &Daemon, root: &Path) {
         }
         Err(err) => crate::log_error!("could not read what the live runs run: {err:#}"),
     }
+    // What the runs still on an older version are offered.
+    daemon.read_next_starts().await;
 }
 
 #[cfg(test)]
