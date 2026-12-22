@@ -1,5 +1,16 @@
 import Foundation
 
+/// The page the iPhone shows once its start sheet has gone: the ordinary start just sent from it, else an earlier start
+/// in a sandbox that still holds its page (`SandboxFlow.holdsStartPage`).
+public enum StartPage: Equatable, Sendable {
+    case sent(requestID: String), sandbox, none
+
+    @MainActor
+    public init(sent: String?, sandbox: SandboxFlow?) {
+        if let sent { self = .sent(requestID: sent) } else if sandbox?.holdsStartPage == true { self = .sandbox } else { self = .none }
+    }
+}
+
 extension Machines {
     /// A session begun in `provider`'s sandbox on the key this device holds, its home the computer `context` stands for.
     /// Throws, in words, when this device has no key for the provider.

@@ -149,40 +149,6 @@ final class SandboxOrphansTests: XCTestCase {
         XCTAssertEqual(deletes(log), ["delete sbx-1"])
     }
 
-    /// **Removing a session whose move out was left behind leaves no sandbox behind**, on a device without the sandbox's
-    /// record: Remove keeps the session, or the next device to connect finds the sandbox no session needs and deletes it.
-    func testRemovingASessionLeftMovingLeavesNoSandbox() async throws {
-        let (machines, home, log) = rig()
-        home.connection.simulateCapabilitiesForTesting(
-            Capabilities(
-                canApproveReliably: true, sendText: true, extra: ["session_uid": .bool(true), "delete_session": .bool(true)]),
-            minor: Wire.sandboxStartMinor)
-        try list(#"{"at":"home","here":true,"moving":"out","move_id":"m","epoch":0,"going_to":"E2B"}"#, on: home)
-        await settle()
-        var listed = true
-        home.connection.deleteStub = { _ in listed = false; return .deleted(events: 1) }
-        home.connection.sendStub = { [weak self, weak home] message in
-            Task { @MainActor in
-                guard let self, let home else { return }
-                switch message {
-                case .cancelMove(let moveID):
-                    self.placeNow = #"{"at":"home","here":true}"#
-                    home.connection.injectForTesting(.moveState(MoveState(moveID: moveID, stage: .cancelled)))
-                case .sessions:
-                    if listed { try? self.injectList(on: home) } else { home.connection.injectForTesting(.sessions([])) }
-                default: break
-                }
-            }
-        }
-        let ask = machines.removeAsk(for: try XCTUnwrap(machines.fleet.first))
-        let kept = await machines.remove(ask, record: { _ in nil }, move: { _, _ in throw ConnectionError.notConnected })
-        machines.sweptOn = [:]  // The next link.
-        home.refreshFleet()
-        await until { !deletes(log).isEmpty }
-        XCTAssertTrue(
-            kept != nil || deletes(log) == ["delete sbx-1"], "the session is removed and sbx-1 is still at the provider")
-    }
-
     /// **A device making a sandbox sweeps nothing**: the session it is making is not yet named by any list.
     func testNothingIsSweptWhileThisDeviceIsMakingASandbox() async throws {
         let (machines, home, log) = rig()

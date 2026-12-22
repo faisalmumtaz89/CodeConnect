@@ -1114,8 +1114,10 @@ enum Fixtures {
                 // another device is starting in E2B (`fixtures/wire/sandbox-start-wire.json`'s `claimed`): starting,
                 // on its way out, in its project, titled by its first message, with nothing recorded and nothing changed
                 // yet.
-                if UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING") == "start-sign-in",
-                    UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING_SESSION") == id
+                if UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING") == "start-sign-in"
+                    && UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING_SESSION") == id
+                    || UserDefaults.standard.string(forKey: "CC_SANDBOX_MOVE") == "start"
+                    && UserDefaults.standard.string(forKey: "CC_SANDBOX_MOVE_SESSION") == id
                 {
                     lifecycle = "starting"
                     git = ""

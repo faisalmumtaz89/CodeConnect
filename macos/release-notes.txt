@@ -1,1 +1,1 @@
-Sessions no longer need ending: a session quiet for 30 minutes gives its computer's memory back by itself, and your next message carries on the same conversation. Remove works on any session, and a paused sandbox session has a Resume button.
+Quiet sessions keep more of what they had: they stay on their account, Codex keeps Edit Message and wakes for every message another session sends, and Archive never deletes a worktree another session goes on in. A session starting in a sandbox shows its sign-in on its own page.

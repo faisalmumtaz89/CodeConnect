@@ -140,8 +140,8 @@ public final class SandboxFlow: SandboxSignInApproval {
     public private(set) var signIn: SandboxSignInState?
     /// The account approved, once it is.
     public private(set) var email: String?
-    /// The session its sandbox was recorded for, once it is.
-    private var recorded: String?
+    /// The session a start's home claimed for it, or a sign-in's sandbox was recorded for.
+    private var claimed: String?
     /// How long each step took, once it is done.
     private var took: [Step: TimeInterval] = [:]
 
@@ -162,10 +162,10 @@ public final class SandboxFlow: SandboxSignInApproval {
     }
 
     /// The session the flow is about, once it is known: the one moved, started or brought home; a start knows it once
-    /// its sandbox is recorded.
+    /// its home claims it.
     public var session: String? {
         switch doing.job {
-        case .start: if case .opened(let uid) = outcome { uid } else { recorded }
+        case .start: if case .opened(let uid) = outcome { uid } else { claimed }
         case .moveOut(let uid): uid
         case .child(let child, _, _): child.sessionUID
         case .moveHome(let record), .signInAgain(let record): record.sessionID
@@ -225,7 +225,12 @@ public final class SandboxFlow: SandboxSignInApproval {
             throw error
         }
         self.client = client
-        let move = SandboxMove(provider: provider, client: client, records: doing.records, home: doing.home)
+        let ask = doing.home
+        let move = SandboxMove(provider: provider, client: client, records: doing.records) { message in
+            let state = try await ask(message)
+            if case .claimMove = message, state.stage == .claimed { await self.claim(state.sessionUID) }
+            return state
+        }
         let made: @Sendable () async -> Void = { await self.advance(.configuring) }
         let signIn: @Sendable (ActiveSandbox, SandboxRecord) async throws -> Void = { _, record in try await self.signIn(record) }
         let record: SandboxRecord
@@ -280,6 +285,10 @@ public final class SandboxFlow: SandboxSignInApproval {
         opened(record.sessionID)
     }
 
+    private func claim(_ session: String?) {
+        claimed = session
+    }
+
     private func opened(_ session: String) {
         took[step] = Date().timeIntervalSince(stepBegan)
         outcome = .opened(session: session)
@@ -293,7 +302,7 @@ public final class SandboxFlow: SandboxSignInApproval {
     }
 
     private func signIn(_ record: SandboxRecord) async throws {
-        recorded = record.sessionID
+        claimed = record.sessionID
         advance(.signingIn)
         let link = doing.link(client!)
         self.link = link
@@ -338,6 +347,15 @@ public final class SandboxFlow: SandboxSignInApproval {
 
     /// Whether Cancel still gives it up: until home has the code, and never for a session on its way home.
     public var canCancel: Bool { outcome == .running && step < .sending && kind != .moveHome }
+
+    /// Whether a start's page is still to be shown to someone not on it: while it runs, and to say why it failed. A
+    /// start that opened is in the list like any session, and a cancelled one left nothing.
+    public var holdsStartPage: Bool {
+        switch outcome {
+        case .running, .failed: true
+        case .opened, .cancelled: false
+        }
+    }
 
     // MARK: What the page says
 
@@ -439,7 +457,7 @@ public enum SandboxStartWords {
         public static func fixture(
             provider: SandboxProvider = .e2b, agent: StartAgent = .claude, folder: String = "local-ai", home: String = "lumen5090",
             step: Step, signIn: SandboxSignInState? = nil, email: String? = nil, outcome: Outcome = .running, job: Job? = nil,
-            asked: Date = Date(), took: [Step: TimeInterval] = [:]
+            asked: Date = Date(), took: [Step: TimeInterval] = [:], session: String? = nil
         ) -> SandboxFlow {
             let flow = SandboxFlow(
                 provider: provider, agent: agent, folder: folder, home: home, message: "",
@@ -453,6 +471,7 @@ public enum SandboxStartWords {
             flow.email = email
             flow.outcome = outcome
             flow.took = took
+            flow.claimed = session
             flow.task = Task {}
             return flow
         }

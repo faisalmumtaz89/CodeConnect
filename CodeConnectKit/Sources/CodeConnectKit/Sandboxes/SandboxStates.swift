@@ -195,6 +195,18 @@ extension Machines {
         return row
     }
 
+    /// The flow the session `key` shows, on its row and its page: this device's move of it or sign-in again, else its
+    /// start of it while that runs.
+    public func flow(session key: String) -> SandboxFlow? {
+        flows[key] ?? starts.first { $0.session == key && $0.outcome == .running }
+    }
+
+    /// Whether the sandbox of the session `key` waits on the person or the cap: a step of this device's flow, or the band
+    /// over its reply box. Its conversation then says neither that it is working nor that nothing is recorded.
+    public func sandboxAsks(session key: String) -> Bool {
+        flow(session: key)?.needsYou == true || standing(session: key)?.band != nil
+    }
+
     /// Wakes the sandbox of the session `key`, as a reply does, with nothing sent.
     @MainActor
     public func resume(session key: String) {
@@ -217,9 +229,12 @@ extension Machines {
     }
 
     /// A session a start or a move holds waits, on any device, for it to be where it is going (`listedMove`), as the
-    /// device moving it says.
+    /// device starting or moving it says.
     private func moveWait(_ key: String) -> String? {
-        listedMove(key).map { SandboxMoveWords.replyWait(movingTo: $0.goingTo) }
+        listedMove(key).map {
+            $0.starting
+                ? SandboxMoveWords.replyWait(startingIn: $0.goingTo) : SandboxMoveWords.replyWait(movingTo: $0.goingTo)
+        }
     }
 
     /// Where a start or a move takes the session `key`, and its route: the daemon a reply would go to lists it moving, or
@@ -227,8 +242,9 @@ extension Machines {
     /// writes, else to the sandbox. The sandbox is the one home's listing names, from the claim until home has the
     /// session back, as the sandbox's own listing no longer does once it has handed the session home; once home has
     /// flipped it home and holds the move until the sandbox lets it go, no listing names the sandbox, and there is no
-    /// route. A move out an older daemon names no sandbox for yet is none.
-    private func listedMove(_ key: String) -> (goingTo: String, route: SandboxRoute?)? {
+    /// route. A move out an older daemon names no sandbox for yet is none. It is `starting` while home lists the session
+    /// `starting` on its way out, as it lists a start and no move.
+    private func listedMove(_ key: String) -> (goingTo: String, starting: Bool, route: SandboxRoute?)? {
         guard let place = model(forSession: key)?.summary(for: key)?.place, place.moving != nil || !place.here,
             let home = models.first(where: { $0.lists(key) }), let listed = home.summary(for: key)
         else { return nil }
@@ -236,14 +252,15 @@ extension Machines {
         let homeward = place.moving == .home || place.moving == nil && place.at == "home"
         let sandbox = listed.place?.goingTo ?? listed.sandboxProvider
         guard let goingTo = homeward ? name : sandbox else { return nil }
-        return (goingTo, sandbox.map { SandboxRoute(home: name, os: home.machineOS, sandbox: $0, homeward: homeward) })
+        let starting = listed.lifecycle == .starting && listed.place?.moving == .out
+        return (goingTo, starting, sandbox.map { SandboxRoute(home: name, os: home.machineOS, sandbox: $0, homeward: homeward) })
     }
 
     /// "Working" at the foot of the conversation of `key` in `model` while it works (`WorkingLine`): not while its
-    /// sandbox's band waits on the person or the cap, which its row says instead.
+    /// sandbox waits on the person or the cap (`sandboxAsks`), which its row says instead.
     @MainActor
     public func workingLine(session key: String, in model: AppModel) -> WorkingLine? {
-        guard standing(session: key)?.band == nil, let summary = model.shownSummary(for: key) else { return nil }
+        guard !sandboxAsks(session: key), let summary = model.shownSummary(for: key) else { return nil }
         return WorkingLine.of(
             summary: summary, shown: model.shown(for: key), stopping: model.codexStop(for: key) == .inFlight,
             connected: model.connection.phase.isConnected)
