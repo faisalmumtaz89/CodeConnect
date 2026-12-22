@@ -2284,7 +2284,7 @@ pub mod git_refusal {
     pub const MERGE_FAILED: &str = "merge_failed";
     /// Archive: the run's folder is the repository's main checkout, not a linked worktree.
     pub const MAIN_WORKTREE: &str = "main_worktree";
-    /// Archive: another run that has not ended works in the same worktree.
+    /// Archive: another run that goes on, or that a message resumes, works in the same worktree.
     pub const SHARED_WORKTREE: &str = "shared_worktree";
     /// Archive: the worktree has uncommitted or untracked files.
     pub const HAS_CHANGES: &str = "has_changes";

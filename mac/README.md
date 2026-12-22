@@ -1648,7 +1648,7 @@ to probe credentials.
   `<name>` the worktree's folder (a `/` in it written `+`), is let through, and once the run has ended it is unlocked only if pid N is
   gone, else `locked`), on `branch` at `head_oid`
   (`detached`, `head_moved`), `branch` is not the base (`on_base_branch`), no other
-  run starting, live or stopping works in it and no other worktree has `branch` checked
+  run that is starting, live, stopping or `relaunchable` works in it and no other worktree has `branch` checked
   out (`shared_worktree`), nothing in it is uncommitted or untracked (`has_changes`,
   read with `-c status.showUntrackedFiles=normal -c core.fsmonitor=false`, whatever
   the person's config says, and refused too when a tracked file is marked

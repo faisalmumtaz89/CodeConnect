@@ -7419,21 +7419,32 @@ impl Daemon {
         done(Some(Box::new(notice)))
     }
 
-    /// Whether a run other than `session_uid` that is starting, live or stopping works in the
+    /// Whether a run other than `session_uid` that is starting, live, stopping or resumed by a message works in the
     /// worktree `top` or a folder in it; a registry that cannot be read counts as one.
     async fn shares_worktree(&self, session_uid: &str, top: &str) -> bool {
         let Ok(rows) = self.db.list_sessions().await else {
             return true;
         };
         let inside = std::path::Path::new(top);
-        rows.iter().any(|other| {
-            other.session_uid != session_uid
-                && matches!(
-                    other.lifecycle,
-                    Lifecycle::Starting | Lifecycle::Live | Lifecycle::Stopping
-                )
-                && std::fs::canonicalize(&other.cwd).is_ok_and(|cwd| cwd.starts_with(inside))
-        })
+        for other in rows {
+            if other.session_uid == session_uid
+                || !std::fs::canonicalize(&other.cwd).is_ok_and(|cwd| cwd.starts_with(inside))
+            {
+                continue;
+            }
+            let goes_on = match other.lifecycle {
+                Lifecycle::Starting | Lifecycle::Live | Lifecycle::Stopping => true,
+                _ => self
+                    .db
+                    .relaunchable(other.session_uid)
+                    .await
+                    .unwrap_or(true),
+            };
+            if goes_on {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether the run `session_uid` reads ended (`exited`, or `failed`) within `wait`.
@@ -14833,15 +14844,33 @@ mod tests {
             "the premise: its next message resumes it"
         );
         let head = git_in(&worktree, &["rev-parse", "HEAD"]).trim().to_string();
-        let archived = daemon
-            .git_action(uid, "a-1", &archive("worktree-x", &head))
-            .await;
-        let kept = worktree.exists();
-        let _ = std::fs::remove_dir_all(main);
+        let ask = |id| {
+            let daemon = &daemon;
+            let action = archive("worktree-x", &head);
+            async move { daemon.git_action(uid, id, &action).await }
+        };
+        let archived = ask("a-1").await;
         assert!(
-            kept,
+            worktree.exists(),
             "the folder the other session goes on in was deleted: {archived:?}"
         );
+        assert_eq!(
+            refused_as(&archived).0,
+            protocol::ws::git_refusal::SHARED_WORKTREE
+        );
+
+        // Remove is the way out.
+        assert!(matches!(
+            daemon.remove_session(other).await.unwrap(),
+            protocol::ws::DeleteSessionResult::Deleted { .. }
+        ));
+        let archived = ask("a-2").await;
+        assert!(
+            matches!(archived, protocol::ws::GitActionResult::Done { .. }),
+            "{archived:?}"
+        );
+        assert!(!worktree.exists());
+        let _ = std::fs::remove_dir_all(main);
     }
 
     /// **A large worktree is archived, and no fsmonitor of the person's is run**: a clean
