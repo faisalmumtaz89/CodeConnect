@@ -134,6 +134,7 @@ extension RenderCatalog {
         ) { app, driver in
             try driver.requireExists(app.descendants(matching: .any)["sandbox-start-code"].firstMatch, "the code field")
             try driver.requireExists(driver.text(containing: "Starting in E2B", in: app), "the header")
+            try driver.requireExists(driver.text(containing: "Starting in E2B. You can reply", in: app), "the reply box")
             XCTAssertFalse(driver.text(containing: "Nothing recorded", in: app).exists, "no empty state beside the step")
             XCTAssertFalse(driver.text(containing: "Working", in: app).exists, "not Working while it waits on the person")
         },

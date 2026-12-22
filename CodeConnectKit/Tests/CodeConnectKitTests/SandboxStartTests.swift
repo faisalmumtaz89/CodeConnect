@@ -256,7 +256,7 @@ final class SandboxStartTests: XCTestCase {
             await settle(flow, until: { $0.signIn != nil })
             XCTAssertEqual(starting.sandboxesToLink(record: { _ in record }), [], "the device starting it holds no second link")
             XCTAssertNil(starting.startSignIn(session: key, record: { _ in record }), "its start page shows the step")
-            XCTAssertEqual(starting.sandboxWait(for: key), "Moving to E2B. You can reply once it’s there.", "its reply waits too")
+            XCTAssertEqual(starting.sandboxWait(for: key), "Starting in E2B. You can reply once it’s there.", "its reply waits too")
             XCTAssertEqual(starting.fleet.first { $0.id == key }?.status, .blocked)
 
             XCTAssertEqual(watching.sandboxesToLink(record: { _ in record }), [record], "another device attaches to it")
@@ -266,8 +266,8 @@ final class SandboxStartTests: XCTestCase {
             held.connection.sendStub = { sent.frames.append($0) }
             held.connection.injectForTesting(.sandboxSignIn(waiting))
             XCTAssertEqual(watching.fleet.first { $0.id == key }?.status, .blocked, "it waits on the person there too")
-            XCTAssertEqual(watching.sandboxPrompt(session: key), "Moving to E2B. You can reply once it’s there.", "its reply box")
-            XCTAssertEqual(watching.sandboxWait(for: key), "Moving to E2B. You can reply once it’s there.", "a reply waits")
+            XCTAssertEqual(watching.sandboxPrompt(session: key), "Starting in E2B. You can reply once it’s there.", "its reply box")
+            XCTAssertEqual(watching.sandboxWait(for: key), "Starting in E2B. You can reply once it’s there.", "a reply waits")
             held.connection.simulateDisconnectForTesting()
             XCTAssertNil(watching.startSignIn(session: key, record: { _ in record }), "its link dropped, it says nothing")
             held.connection.simulateConnectedForTesting()
@@ -301,7 +301,7 @@ final class SandboxStartTests: XCTestCase {
 
     /// **A start waits in its reply box from its first step, and is not Working while its sign-in waits on the person**
     /// (C5, C9): home lists the start (`claimed`, as ccd emits it); a device that holds no link to its sandbox yet says
-    /// the session is moving there, as a move does, and draws Working; once the sign-in waits on the person, Working
+    /// the session is starting there, and draws Working; once the sign-in waits on the person, Working
     /// gives way to the step, as the row says. Must-fail: cbc8f4fa takes a reply until the sign-in, and spins Working
     /// beside the step.
     func testAStartWaitsInItsReplyBoxAndIsNotWorkingWhileItsSignInWaits() throws {
@@ -309,8 +309,8 @@ final class SandboxStartTests: XCTestCase {
         let key = claimed.sessionUID
         let machines = device(listing: claimed)
         let home = try XCTUnwrap(machines.models.first)
-        XCTAssertEqual(machines.sandboxWait(for: key), "Moving to E2B. You can reply once it’s there.", "a reply waits")
-        XCTAssertEqual(machines.sandboxPrompt(session: key), "Moving to E2B. You can reply once it’s there.", "its reply box")
+        XCTAssertEqual(machines.sandboxWait(for: key), "Starting in E2B. You can reply once it’s there.", "a reply waits")
+        XCTAssertEqual(machines.sandboxPrompt(session: key), "Starting in E2B. You can reply once it’s there.", "its reply box")
         XCTAssertNotNil(machines.workingLine(session: key, in: home), "the start is under way")
 
         let held = try XCTUnwrap(machines.holdSandbox(session: key))
@@ -319,7 +319,7 @@ final class SandboxStartTests: XCTestCase {
             agent: "claude", step: .waiting, link: URL(string: "https://claude.ai/oauth/authorize?x=1")!, needsCode: true)))
         XCTAssertEqual(machines.fleet.first { $0.id == key }?.status, .blocked, "its row waits on the person")
         XCTAssertNil(machines.workingLine(session: key, in: home), "so its conversation is not Working")
-        XCTAssertEqual(machines.sandboxWait(for: key), "Moving to E2B. You can reply once it’s there.", "a reply still waits")
+        XCTAssertEqual(machines.sandboxWait(for: key), "Starting in E2B. You can reply once it’s there.", "a reply still waits")
     }
 
     /// A device starting the session home lists as claimed, its start at Claude's sign-in.
@@ -344,7 +344,7 @@ final class SandboxStartTests: XCTestCase {
     func testASessionThisDeviceIsStartingShowsItsSignInOnItsOwnPage() async throws {
         let (starting, flow, key) = try await startingAtSignIn()
         XCTAssertEqual(starting.fleet.first { $0.id == key }?.status, .blocked, "its row waits on the person")
-        XCTAssertEqual(starting.sandboxPrompt(session: key), "Moving to E2B. You can reply once it’s there.", "its reply box")
+        XCTAssertEqual(starting.sandboxPrompt(session: key), "Starting in E2B. You can reply once it’s there.", "its reply box")
         XCTAssertTrue(starting.flow(session: key) === flow, "its page has the start")
         XCTAssertEqual(starting.flow(session: key)?.needsYou, true, "with the step to sign in at")
         flow.cancel()
@@ -851,6 +851,9 @@ extension SandboxStartTests {
         let home = SandboxFlow.fixture(step: .sending, job: .moveHome(Self.record))
         machines.flows["UID1"] = home
         XCTAssertEqual(machines.sandboxWait(for: "UID1"), "Moving to lumen5090. You can reply once it’s there.")
+        let child = StartedChild(index: 1, moveID: "m", sessionUID: "UID1", cwd: "/w/local-ai", agent: "claude", place: "E2B")
+        machines.flows["UID1"] = .fixture(step: .making, job: .child(child, requestID: "r", say: { _ in }))
+        XCTAssertEqual(machines.sandboxWait(for: "UID1"), "Starting in E2B. You can reply once it’s there.", "an agent's start")
     }
 
     private final class Sent: @unchecked Sendable {

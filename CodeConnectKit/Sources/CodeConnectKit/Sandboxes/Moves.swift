@@ -106,11 +106,18 @@ public enum SandboxMoveWords {
         }
     }
 
-    /// The reply box's words while the session is between places.
+    /// The reply box's words while the session is starting in a sandbox or between places.
     @MainActor public static func replyWait(_ flow: SandboxFlow) -> String? {
-        flow.kind == .signInAgain ? nil
-            : replyWait(movingTo: flow.kind == .moveHome ? flow.home : flow.provider.displayName)
+        switch flow.kind {
+        case .signInAgain: nil
+        case .start, .child: replyWait(startingIn: flow.provider.displayName)
+        case .moveOut: replyWait(movingTo: flow.provider.displayName)
+        case .moveHome: replyWait(movingTo: flow.home)
+        }
     }
+
+    /// "Starting in E2B. You can reply once it’s there."
+    public static func replyWait(startingIn place: String) -> String { "Starting in \(place). You can reply once it’s there." }
 
     /// "Moving to E2B. You can reply once it’s there."
     public static func replyWait(movingTo place: String) -> String { "Moving to \(place). You can reply once it’s there." }

@@ -229,9 +229,12 @@ extension Machines {
     }
 
     /// A session a start or a move holds waits, on any device, for it to be where it is going (`listedMove`), as the
-    /// device moving it says.
+    /// device starting or moving it says.
     private func moveWait(_ key: String) -> String? {
-        listedMove(key).map { SandboxMoveWords.replyWait(movingTo: $0.goingTo) }
+        listedMove(key).map {
+            $0.starting
+                ? SandboxMoveWords.replyWait(startingIn: $0.goingTo) : SandboxMoveWords.replyWait(movingTo: $0.goingTo)
+        }
     }
 
     /// Where a start or a move takes the session `key`, and its route: the daemon a reply would go to lists it moving, or
@@ -239,8 +242,9 @@ extension Machines {
     /// writes, else to the sandbox. The sandbox is the one home's listing names, from the claim until home has the
     /// session back, as the sandbox's own listing no longer does once it has handed the session home; once home has
     /// flipped it home and holds the move until the sandbox lets it go, no listing names the sandbox, and there is no
-    /// route. A move out an older daemon names no sandbox for yet is none.
-    private func listedMove(_ key: String) -> (goingTo: String, route: SandboxRoute?)? {
+    /// route. A move out an older daemon names no sandbox for yet is none. It is `starting` while home lists the session
+    /// `starting` on its way out, as it lists a start and no move.
+    private func listedMove(_ key: String) -> (goingTo: String, starting: Bool, route: SandboxRoute?)? {
         guard let place = model(forSession: key)?.summary(for: key)?.place, place.moving != nil || !place.here,
             let home = models.first(where: { $0.lists(key) }), let listed = home.summary(for: key)
         else { return nil }
@@ -248,7 +252,8 @@ extension Machines {
         let homeward = place.moving == .home || place.moving == nil && place.at == "home"
         let sandbox = listed.place?.goingTo ?? listed.sandboxProvider
         guard let goingTo = homeward ? name : sandbox else { return nil }
-        return (goingTo, sandbox.map { SandboxRoute(home: name, os: home.machineOS, sandbox: $0, homeward: homeward) })
+        let starting = listed.lifecycle == .starting && listed.place?.moving == .out
+        return (goingTo, starting, sandbox.map { SandboxRoute(home: name, os: home.machineOS, sandbox: $0, homeward: homeward) })
     }
 
     /// "Working" at the foot of the conversation of `key` in `model` while it works (`WorkingLine`): not while its
