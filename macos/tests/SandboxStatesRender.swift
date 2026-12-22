@@ -139,6 +139,23 @@ struct SandboxStatesRender {
         return machines
     }
 
+    /// The home computer listing a session this device is starting in E2B, its start at the sign-in `signIn`.
+    @MainActor static func starting(signIn: SandboxSignInState) throws -> Machines {
+        let machines = try machines()
+        machines.dropSandbox(session: "load-test")
+        let listed = try JSONDecoder().decode(SessionSummary.self, from: Data("""
+            {"session_uid":"load-test","session_id":"load-test","cwd":"/work/local-ai","project_label":"local-ai",
+             "title":"Load-test the router","lifecycle":"starting","link":"attached","last_seq":0,
+             "created_at":"2026-12-15T13:31:00Z","updated_at":"2026-12-15T13:31:00Z","blocked_on":[],"agent":"claude",
+             "place":{"at":"E2B","here":true,"moving":"out","move_id":"m-start","epoch":0,"going_to":"E2B"}}
+            """.utf8))
+        machines.models[0].connection.injectForTesting(.sessions([listed]))
+        machines.starts = [
+            .fixture(step: .signingIn, signIn: signIn, took: [.making: 1.6, .configuring: 2.4], session: "load-test")
+        ]
+        return machines
+    }
+
     static func XCTUnwrapID(_ id: String?) throws -> String {
         guard let id else { throw CocoaError(.fileReadUnknown) }
         return id
@@ -224,6 +241,15 @@ struct SandboxStatesRender {
         try write(againBand, "band-sign-in-again", in: out)
         UserDefaults.standard.removeObject(forKey: "CC_SANDBOX_CODE")
 
+        // A start this device makes, on its session's own page: its steps and the sign-in.
+        let startPane = CGSize(width: 760, height: 560)
+        let startingMachines = try starting(signIn: waiting)
+        let startStep = snapshot(StatesPane(machines: startingMachines, row: try row(startingMachines)), size: startPane, wait: 1)
+        try write(startStep, "pane-start-sign-in", in: out)
+        // The same start with its sign-in refused: only the step on the page tells the two apart.
+        let refusedStart = try starting(signIn: signIn)
+        let startRefused = snapshot(StatesPane(machines: refusedStart, row: try row(refusedStart)), size: startPane, wait: 1)
+
         let running = try machines()
         let none = snapshot(StatesBand(machines: running, row: try row(running)), size: CGSize(width: 696, height: 40), wait: 1)
 
@@ -260,6 +286,9 @@ struct SandboxStatesRender {
 
         // Each state reads differently, and a session that is running draws nothing over its reply box.
         let box = (x: 0, y: 0, width: 1400, height: 400)
+        if !differs(startStep, startRefused, in: (x: 0, y: 0, width: 1520, height: 1120)) {
+            failures.append("a start's steps do not show on its session's page")
+        }
         if !differs(plain, paused, in: (x: 0, y: 0, width: 1040, height: 1200)) { failures.append("a paused row reads as a running one") }
         if !differs(paused, cap, in: (x: 0, y: 0, width: 1040, height: 1200)) { failures.append("a row at the cap reads as a paused one") }
         if !differs(cap, refused, in: (x: 0, y: 0, width: 1040, height: 1200)) { failures.append("a refused sign-in reads as the cap") }

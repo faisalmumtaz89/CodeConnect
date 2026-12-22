@@ -1069,7 +1069,7 @@ struct SessionDetailView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
-                if let flow = machines.flows[key], flow.kind != .signInAgain {
+                if let flow = machines.flow(session: key), flow.kind != .signInAgain {
                     SandboxMoveSteps(flow: flow) { machines.dismissFlow(session: key) }
                 }
                 if machines.standing(session: key) != nil, let row = machines.fleet.first(where: { $0.id == key }) {
@@ -1804,9 +1804,9 @@ private struct SessionTimeline: View {
                         HistoryHead(key: key, anchor: pageAnchor)
                     }
 
-                    // Said only of a conversation with nothing else on it: not beside Working, nor beside the
-                    // band over the reply box that its sandbox waits on.
-                    if state.timeline.isEmpty, working == nil, machines.standing(session: key)?.band == nil {
+                    // Said only of a conversation with nothing else on it: not beside Working, nor while its
+                    // sandbox waits on the person or the cap.
+                    if state.timeline.isEmpty, working == nil, !machines.sandboxAsks(session: key) {
                         emptyTimeline
                     }
 

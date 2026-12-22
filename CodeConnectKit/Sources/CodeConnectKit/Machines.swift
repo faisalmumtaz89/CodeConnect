@@ -202,7 +202,7 @@ public final class Machines {
             }
             // A sign-in the person has yet to approve in the sandbox waits on them, as any request does: a move's, or the
             // start's of a session this device begins there (C5).
-            if (flows[row.id] ?? starts.first { $0.session == row.id })?.needsYou == true { row.status = .blocked }
+            if flow(session: row.id)?.needsYou == true { row.status = .blocked }
             return withStanding(row)
         }
     }

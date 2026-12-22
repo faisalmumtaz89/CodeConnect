@@ -69,7 +69,7 @@ extension RenderCatalog {
             ) { app, driver in
                 try driver.requireExists(driver.text(containing: "Signing in to Claude", in: app), "the step")
                 let field = try driver.requireExists(app.descendants(matching: .any)["sandbox-start-code"].firstMatch, "the code field")
-                try driver.requireExists(driver.text(containing: "Moving to E2B", in: app), "the reply waits for the start")
+                try driver.requireExists(driver.text(containing: "Starting in E2B. You can reply", in: app), "the reply waits for the start")
                 XCTAssertFalse(driver.text(containing: "Nothing recorded", in: app).exists, "no empty state beside the step")
                 XCTAssertFalse(driver.text(containing: "Working", in: app).exists, "not Working while it waits on the person")
                 // Nothing warns before anything is typed: the box's placeholder says what it wants.

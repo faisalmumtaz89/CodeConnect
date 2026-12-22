@@ -249,8 +249,8 @@ extension Array {
                     ran: SandboxMoveWords.ranInAll(vcpuMS: 5_400_000, cpus: 2), stashes: kind == "stash" ? 1 : 0)
         }
 
-        /// `-CC_SANDBOX_MOVE claude|codex|sending|home|again|folded|failed` with `-CC_SANDBOX_MOVE_SESSION <key>`: that session
-        /// shown at that point of a move, for the renders; nothing is made.
+        /// `-CC_SANDBOX_MOVE claude|codex|sending|home|again|folded|failed|start` with `-CC_SANDBOX_MOVE_SESSION <key>`: that session
+        /// shown at that point of a move, or (`start`) of this device's start of it, for the renders; nothing is made.
         func applyFixtureMove() {
             let defaults = UserDefaults.standard
             guard let state = defaults.string(forKey: "CC_SANDBOX_MOVE"), let key = defaults.string(forKey: "CC_SANDBOX_MOVE_SESSION")
@@ -263,6 +263,10 @@ extension Array {
                 agent: "codex", step: .waiting, link: URL(string: "https://auth.openai.com/codex/device")!, userCode: "AB12-CD34",
                 secondsLeft: 899)
             let out = SandboxFlow.Job.moveOut(session: key)
+            if state == "start" {
+                starts = [.fixture(step: .signingIn, signIn: claude, took: took, session: key)]
+                return
+            }
             flows[key] = switch state {
             case "codex": .fixture(agent: .codex, step: .signingIn, signIn: codex, job: out, took: took)
             case "sending": .fixture(step: .sending, email: "fm@example.test", job: out, took: took)
