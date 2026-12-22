@@ -475,6 +475,19 @@ pub fn tool_groups(group: i32) -> Vec<ProcessIdentity> {
     led_by_members(group, &process_table())
 }
 
+/// Whether the process group `group` holds a process whose parent is none of the group's, other than its leader: one a
+/// command started with `&` and left, whose own shell is gone. A program the leader runs has its parent in the group.
+pub fn group_left_running(group: i32) -> bool {
+    left_by_members(group, &process_table())
+}
+
+fn left_by_members(group: i32, table: &[Entry]) -> bool {
+    let members: Vec<&Entry> = table.iter().filter(|entry| entry.pgid == group).collect();
+    members
+        .iter()
+        .any(|entry| entry.pid != group && !members.iter().any(|parent| parent.pid == entry.ppid))
+}
+
 fn led_by_members(group: i32, table: &[Entry]) -> Vec<ProcessIdentity> {
     let members: std::collections::HashSet<i32> = table
         .iter()
@@ -724,6 +737,9 @@ mod tests {
             .collect();
         listed.sort();
         assert_eq!(listed, vec![200, 300]);
+        assert!(!left_by_members(100, &table), "each has its parent there");
+        let left = [entry(100, 1, 100), entry(700, 1, 100)];
+        assert!(left_by_members(100, &left));
     }
 
     /// **X8-2, live:** a child of this test that leads its own group is listed under this test's group, with its birth

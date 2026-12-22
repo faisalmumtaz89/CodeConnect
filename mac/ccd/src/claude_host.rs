@@ -18455,6 +18455,44 @@ mod tests {
         }
     }
 
+    /// **A process a command left in the group of a run's host holds the run** (a server started with `&`): stopping the
+    /// run would end it. Once it is over the run is stopped.
+    #[tokio::test]
+    async fn a_run_whose_group_holds_a_process_left_running_is_not_idle() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = relaunch_rig();
+        let host = rig.root.join("stub-host-that-left-one");
+        let script = std::fs::read_to_string(rig.root.join("stub-host")).unwrap();
+        let left = "#!/bin/sh\n(sleep 300 & echo $! > \"$1/left.pid\")\n";
+        std::fs::write(&host, script.replacen("#!/bin/sh\n", left, 1)).unwrap();
+        std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut played = live_run_on(&rig, &host).await;
+        sdk(&mut played.write, 3, init_in(&rig.root)).await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+        turn_ends(&mut played, 4).await;
+        let left = pid_in(&played.dir, "left.pid");
+        assert_eq!(
+            protocol::proc_identity::read_pgid(left),
+            Some(played.record.host_pid),
+            "the premise: it is in the host's group"
+        );
+        let t = std::time::Instant::now();
+        rig.daemon.stop_idle_runs(t).await;
+        let (_, heard) = tokio::join!(
+            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            host_hears(&mut played)
+        );
+        // SAFETY: kill(2) of the process this test's stand-in left.
+        unsafe { libc::kill(left, libc::SIGKILL) };
+        assert_eq!(heard, None, "it was stopped");
+        gone(left).await;
+        rig.daemon.stop_idle_runs(minutes_after(t, 31)).await;
+        tokio::join!(
+            rig.daemon.stop_idle_runs(minutes_after(t, 61)),
+            host_stops(played, 5)
+        );
+    }
+
     /// **Activity begins a run's 30 minutes again**: a turn 29 minutes in keeps its process until 30 minutes after the
     /// first pass that finds it idle again.
     #[tokio::test]

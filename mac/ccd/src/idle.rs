@@ -88,7 +88,8 @@ impl Daemon {
 
     /// What the live run `row` stands at while it is idle: its link attached and its replay read, no turn, no open
     /// card, no shell in use, no move stopping it, nothing filed that holds it
-    /// ([`crate::store::Store::idle_stoppable`]), and nothing a Codex command left running. `None` when it is not, or cannot be told.
+    /// ([`crate::store::Store::idle_stoppable`]), and nothing a command left running: in the host's own
+    /// group, which stopping the run ends, or in one a Codex command had. `None` when it is not, or cannot be told.
     async fn idle_at(&self, row: &crate::store::SessionRow) -> Option<Standing> {
         let uid = &row.session_uid;
         // Read first, so anything filed while the rest is read changes the next standing.
@@ -104,7 +105,8 @@ impl Daemon {
             && !self.terminals.in_use(uid)
             && self.db.idle_stoppable(uid.clone()).await.unwrap_or(false)
             && !self.may_be_working(row).await
-            && !self.codex_left_running(uid).await;
+            && !self.codex_left_running(uid).await
+            && !protocol::proc_identity::group_left_running(standing.host);
         idle.then_some(standing)
     }
 
