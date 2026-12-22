@@ -413,6 +413,27 @@ async fn updates_turned_off_in_the_shell_profile_keep_the_persons_own() {
     }
 }
 
+/// The first start after ccd starts reads the shell before it chooses its program.
+#[tokio::test]
+async fn the_first_start_sees_updates_turned_off_in_the_shell_profile() {
+    for (off, takes_ours) in [("export DISABLE_UPDATES=1\n", false), ("", true)] {
+        let computer = Computer::new();
+        let claude = AgentKind::Claude;
+        let ours = computer.copy(&claude, "2.1.400");
+        executable(&ours, "#!/bin/sh\necho '2.1.400 (Claude Code)'\n");
+        let own = computer.own(&claude, NATIVE, "2.1.300 (Claude Code)");
+        let mut environment = computer.environment();
+        environment.insert("SHELL".into(), "/bin/sh".into());
+        let path = computer.home().join("path");
+        let profile = format!("{off}PATH='{}:/usr/bin:/bin'\n", path.display());
+        std::fs::write(computer.home().join(".profile"), profile).unwrap();
+        let ready = crate::start_session::claude_probe(&environment, None, None)
+            .await
+            .unwrap();
+        assert_eq!(ready.path, if takes_ours { ours } else { own }, "{off:?}");
+    }
+}
+
 const NATIVE: &str = ".local/share/claude/versions/2.1.300";
 const NPM: &str = "npm/lib/node_modules/@openai/codex/bin/codex";
 
