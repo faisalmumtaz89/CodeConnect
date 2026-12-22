@@ -83,10 +83,13 @@ final class RelaunchableRunTests: XCTestCase {
         let badge = FleetStatusRule.capability(summary: summary, capabilities: caps)
         XCTAssertTrue(badge.canAct, "the composer opens")
         XCTAssertNil(badge.bandNote, "the Observe only band note falls away")
-        // A self-stopped run carries no menus, so its sheet draws no effort or mode line.
-        XCTAssertEqual(
-            RunSettings.of(summary: summary), .hostedReadOnly(model: nil),
-            "the self-stopped run offers no menus")
+        // It carries its menus, so its model and mode are chosen as a quiet run's are.
+        guard case .hostedLive(let settings) = RunSettings.of(summary: summary) else {
+            return XCTFail("the self-stopped run offers no menus")
+        }
+        XCTAssertEqual(settings.models.map(\.value), summary.menus?.models.map(\.value))
+        XCTAssertFalse(settings.models.isEmpty)
+        XCTAssertFalse(settings.modes.isEmpty)
     }
 
     /// **A run the next message relaunches offers no manual resume command.** A relaunchable ended

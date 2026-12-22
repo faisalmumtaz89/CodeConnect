@@ -9,7 +9,7 @@ import Foundation
 public enum RunSettings: Sendable, Hashable {
     /// Not a run these controls own: an agent they do not know. This entry draws nothing.
     case deferToOtherPath
-    /// A hosted run with no menus — detached, ended, still starting, or a daemon below minor 39.
+    /// A hosted run with no menus — detached, ended for good, still starting, or a daemon below minor 39.
     /// No picker: the model shows read-only, by the label the daemon names it by (minor 46) or else exactly as it
     /// arrived, and no effort or mode line at all.
     case hostedReadOnly(model: RunModelName?)

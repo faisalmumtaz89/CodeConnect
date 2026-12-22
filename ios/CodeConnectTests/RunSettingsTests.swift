@@ -170,20 +170,29 @@ final class RunSettingsTests: XCTestCase {
     }
 
     /// **An ended run names its model as its menu did (minor 46)**, from the daemon's own `minor-46-wire.json`:
-    /// a run on the default model reads "Opus 5.5" while live, by its menu, and once it has ended, by the daemon's
-    /// `model_label`, both in the header and in the reply box's read-only label. Must-fail: a build that draws
-    /// an ended run's fact as reported reads `claude-opus-5-5`.
+    /// a run on the default model reads "Opus 5.5" while live and, since a message relaunches it, just the same once it
+    /// has ended, by its menus. One no message relaunches has none, and reads by the daemon's `model_label`, both in the
+    /// header and in the reply box's read-only label. Must-fail: a build that draws an ended run's fact as reported
+    /// reads `claude-opus-5-5`.
     func testAnEndedRunReadsByTheLabelTheDaemonNamesItsModelBy() throws {
         let live = try summary("session_hosted_live", in: "minor-46-wire")
         let ended = try summary("session_hosted_ended", in: "minor-46-wire")
         let opus = RunModelName(text: "Opus 5.5", reported: false)
         XCTAssertEqual(RunSettings.modelName(confirmed: "claude-opus-5-5", menus: live.menus), opus)
-        XCTAssertNil(ended.menus)
-        XCTAssertEqual(ended.model?.value, "claude-opus-5-5")
-        XCTAssertEqual(ended.modelLabel, "Opus 5.5")
+        XCTAssertTrue(ended.relaunchesOnMessage)
+        XCTAssertEqual(ended.menus, live.menus)
         XCTAssertEqual(
-            RunSettings.modelName(confirmed: "claude-opus-5-5", menus: ended.menus, label: ended.modelLabel), opus)
-        XCTAssertEqual(RunSettings.of(summary: ended), .hostedReadOnly(model: opus))
+            RunSettings.of(summary: ended, confirmed: "claude-opus-5-5"),
+            RunSettings.of(summary: live, confirmed: "claude-opus-5-5"), "its settings are a quiet run's")
+        var object = try XCTUnwrap(try wire("minor-46-wire")["session_hosted_ended"]?.objectValue)
+        object["menus"] = nil
+        object["relaunchable"] = nil
+        let gone = try JSONDecoder().decode(SessionSummary.self, from: Data(JSONValue.object(object).canonicalJSONString.utf8))
+        XCTAssertEqual(gone.model?.value, "claude-opus-5-5")
+        XCTAssertEqual(gone.modelLabel, "Opus 5.5")
+        XCTAssertEqual(
+            RunSettings.modelName(confirmed: "claude-opus-5-5", menus: gone.menus, label: gone.modelLabel), opus)
+        XCTAssertEqual(RunSettings.of(summary: gone), .hostedReadOnly(model: opus))
     }
 
     /// Each answer class words itself as the control should show it: the applied cases name the setting
@@ -547,7 +556,7 @@ final class RunSettingsTests: XCTestCase {
     /// takes no reply, which has no reply row to name it; a live run, or one the next message relaunches, names its
     /// effort on its reply row, so the header doesn't say it twice. An ended run whose agent named none: nothing.
     /// From the recorded live run (`session_hosted_live`, effort high), its lifecycle set to ended as the daemon ends
-    /// it (an ended run carries no menus).
+    /// it (a run no message relaunches carries no menus).
     func testAnEndedRunNamesItsEffortInTheHeaderAndNoOtherDoes() throws {
         var ended = try XCTUnwrap(try wire()["session_hosted_live"]?.objectValue)
         ended["lifecycle"] = .string("exited")

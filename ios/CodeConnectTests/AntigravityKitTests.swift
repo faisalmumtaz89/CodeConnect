@@ -141,7 +141,7 @@ final class AntigravityKitTests: XCTestCase {
     private func fact(_ value: String) -> JSONValue { .object(["value": .string(value), "seq": .int(4)]) }
 
     /// A live Antigravity run with menus draws them as a hosted run's: agy's families, the chosen one's efforts, and
-    /// agy's modes, each selected from its facts. Ended, its model reads by its family's name.
+    /// agy's modes, each selected from its facts. Ended for good, with no menus, its model reads by its family's name.
     func testAnAntigravityRunsSettingsAreDrawnFromItsMenus() throws {
         let model: (String, String, [String]) -> JSONValue = { value, label, efforts in
             .object(["value": .string(value), "label": .string(label), "efforts": .array(efforts.map { .string($0) })])
@@ -172,7 +172,8 @@ final class AntigravityKitTests: XCTestCase {
         XCTAssertFalse(settings.modes.contains(where: \.confirm), "none of agy's modes asks nothing")
 
         let ended = try summary(
-            "session_hosted_ended", ["model": fact("gemini-4-neon"), "model_label": .string("Gemini 4 Neon")])
+            "session_hosted_ended",
+            ["menus": .null, "relaunchable": .null, "model": fact("gemini-4-neon"), "model_label": .string("Gemini 4 Neon")])
         XCTAssertEqual(
             RunSettings.of(summary: ended), .hostedReadOnly(model: RunModelName(text: "Gemini 4 Neon", reported: false)))
     }
