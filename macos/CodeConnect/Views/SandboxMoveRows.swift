@@ -52,7 +52,8 @@ struct SandboxMoveRows: View {
                     SandboxSignInView(step: flow, width: 432).padding(.leading, Theme.size(21)).padding(.top, Theme.size(5))
                 }
             }
-            if flow.canCancel, !flow.needsYou || flow.signIn?.needsCode != true {
+            // One Cancel: the sign-in step's own, once it has one.
+            if flow.canCancel, !(flow.needsYou && flow.signIn.map(SandboxSignInView.drawsCancel) == true) {
                 HStack {
                     Spacer()
                     ActionButton(title: SandboxStartWords.cancel, key: "Esc", prominent: false, id: "session.move.cancel", action: flow.cancel)
