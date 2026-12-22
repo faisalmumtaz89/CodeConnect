@@ -196,8 +196,9 @@ pub(crate) fn write_files(
             merge_goal(&target, &bytes, thread)?;
             continue;
         }
+        // Named for the session too: two sessions of one project may write its memory at once.
         let temp = target.with_file_name(format!(
-            ".{}.move",
+            ".{}.{uid}.move",
             target.file_name().unwrap_or_default().to_string_lossy()
         ));
         std::fs::write(&temp, &bytes)?;
@@ -452,6 +453,28 @@ mod tests {
             mode: 0o600,
             data: base64::engine::general_purpose::STANDARD.encode("x"),
         }
+    }
+
+    /// **Two sessions of one project can land at once**: each writes the project's memory through its own temporary
+    /// file. Must-fail: one temporary name for both, and one session's rename finds the file the other renamed away.
+    #[test]
+    fn sessions_of_one_project_write_its_memory_at_once() {
+        let home =
+            std::env::temp_dir().join(format!("cc-record-{}", protocol::uid::new().unwrap()));
+        let memory = [file(Base::Agent, "projects/-p/memory/MEMORY.md")];
+        let sessions = BTreeSet::new();
+        std::thread::scope(|scope| {
+            for uid in ["01ONESESSIONUID000000000000", "01TWOSESSIONUID000000000000"] {
+                let (home, memory, sessions) = (&home, &memory, &sessions);
+                scope.spawn(move || {
+                    let record = Record::Claude { sessions };
+                    for _ in 0..500 {
+                        write_files(Some(home), home, memory, uid, &record).unwrap();
+                    }
+                });
+            }
+        });
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// **Home writes only the session's own record and attached files (review F5).** A package from a sandbox, whose
