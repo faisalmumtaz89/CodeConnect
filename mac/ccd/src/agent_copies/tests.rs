@@ -466,3 +466,54 @@ fn an_updated_install_is_asked_its_version_again() {
     let own = install("codex-cli 0.201.0");
     assert_eq!(computer.start_runs(&codex, None), Some(own));
 }
+
+/// A sandbox's pinned CLI is an npm install, replaced as any. A start while its newer copy is downloading runs the
+/// pinned one, and one after it the copy.
+#[tokio::test]
+async fn a_start_during_a_download_runs_the_pinned_cli() {
+    let rig = Rig::new();
+    let computer = Computer::new();
+    let claude = AgentKind::Claude;
+    let release = rig.release(&claude, "2.1.400", "2.1.400");
+    rig.list(1, &[(&claude, release)]);
+    let pinned = computer.own(
+        &claude,
+        "opt/node/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
+        "2.1.300 (Claude Code)",
+    );
+    let (downloading, finish) = (tokio::sync::Notify::new(), tokio::sync::Notify::new());
+    let fetch = |url: String, into: PathBuf, _: u64| {
+        let file = rig.published.lock().unwrap()[&url].clone();
+        let (downloading, finish) = (&downloading, &finish);
+        async move {
+            if url != LIST_URL {
+                downloading.notify_one();
+                finish.notified().await;
+            }
+            std::fs::copy(file, into)?;
+            Ok(())
+        }
+    };
+    let root = computer.dir.path().join("root");
+    let (environment, running) = (rig.environment(), HashSet::new());
+    let refreshing = refresh(
+        &root,
+        &environment,
+        &TEST_AGENTS_KEY,
+        fetch,
+        |_, _| true,
+        &running,
+    );
+    tokio::pin!(refreshing);
+    tokio::select! {
+        done = &mut refreshing => panic!("finished without its download: {done:?}"),
+        () = downloading.notified() => {}
+    }
+    assert_eq!(computer.start_runs(&claude, None), Some(pinned));
+    finish.notify_one();
+    refreshing.await.unwrap();
+    assert_eq!(
+        computer.start_runs(&claude, None),
+        Some(program(&root, &claude, "2.1.400"))
+    );
+}
