@@ -638,7 +638,7 @@ impl Daemon {
         let Some((mode, _)) = crate::moves::mode_from(self, uid, &AgentKind::Codex).await else {
             return true;
         };
-        let Some(commands) = self.codex_link_commands(uid).await else {
+        let Some(commands) = self.codex_commands(uid).await else {
             return false;
         };
         let (reply, told) = oneshot::channel();
@@ -1805,7 +1805,7 @@ impl Daemon {
         before_turn_id: &str,
         deadline: Instant,
     ) -> Result<CodexRewindPlan, CodexRewindError> {
-        let Some(commands) = self.codex_link_commands(uid).await else {
+        let Some(commands) = self.codex_commands(uid).await else {
             return Err(CodexRewindError::Disconnected);
         };
         let (tx, rx) = oneshot::channel();
@@ -1825,7 +1825,7 @@ impl Daemon {
         before_turn_id: &str,
         deadline: Instant,
     ) -> Result<(), CodexRewindError> {
-        let Some(commands) = self.codex_link_commands(uid).await else {
+        let Some(commands) = self.codex_commands(uid).await else {
             return Err(CodexRewindError::Disconnected);
         };
         let (tx, rx) = oneshot::channel();
@@ -1847,7 +1847,7 @@ impl Daemon {
         kept_turn_id: Option<&str>,
         deadline: Instant,
     ) -> Result<CodexRecoverOutcome, CodexRewindError> {
-        let Some(commands) = self.codex_link_commands(uid).await else {
+        let Some(commands) = self.codex_commands(uid).await else {
             return Err(CodexRewindError::Disconnected);
         };
         let (tx, rx) = oneshot::channel();
@@ -1985,7 +1985,7 @@ impl Daemon {
         deadline: Instant,
     ) -> Option<tokio::sync::mpsc::UnboundedSender<LinkCommand>> {
         loop {
-            if let Some(commands) = self.codex_link_commands(uid).await {
+            if let Some(commands) = self.codex_commands(uid).await {
                 return Some(commands);
             }
             let alive = match self.db.watched_host(uid.to_string()).await {
@@ -2082,7 +2082,7 @@ impl Daemon {
                     self.sandbox.get().is_none()
                         && row.lifecycle == Lifecycle::Live
                         && self.codex_has_paginated_history(&row.session_uid).await
-                        && self.codex_link_commands(&row.session_uid).await.is_some()
+                        && self.codex_commands(&row.session_uid).await.is_some()
                 }
                 AgentKind::Acp(_) | AgentKind::Unsupported(_) => false,
             };

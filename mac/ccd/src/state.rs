@@ -1174,9 +1174,8 @@ impl Daemon {
     /// ([`crate::codex_host::LinkCommand::LeftRunning`]); it may have when the link does not answer. Never for a run
     /// of another agent.
     pub(crate) async fn codex_left_running(&self, uid: &str) -> bool {
-        let commands = match self.inner.lock().await.host_links.get(uid) {
-            Some(HostLink::Codex(_, commands)) => commands.clone(),
-            _ => return false,
+        let Some(commands) = self.codex_commands(uid).await else {
+            return false;
         };
         let (reply, told) = tokio::sync::oneshot::channel();
         let asked = commands.send(crate::codex_host::LinkCommand::LeftRunning(reply));
@@ -4710,17 +4709,6 @@ impl Daemon {
     ) -> protocol::ws::StopRunResult {
         let _moving = self.move_guard(session_uid).await;
         crate::claude_host::stop_run_for_rewind(self, session_uid, allow_starting).await
-    }
-
-    /// Clone the live Codex command channel for `session_uid`, if its Codex link is attached.
-    pub(crate) async fn codex_link_commands(
-        &self,
-        session_uid: &str,
-    ) -> Option<tokio::sync::mpsc::UnboundedSender<crate::codex_host::LinkCommand>> {
-        match self.inner.lock().await.host_links.get(session_uid) {
-            Some(HostLink::Codex(_, commands)) => Some(commands.clone()),
-            _ => None,
-        }
     }
 
     /// True while any host link (Claude/Antigravity or Codex) is currently attached for
