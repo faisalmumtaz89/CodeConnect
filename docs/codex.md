@@ -22,6 +22,9 @@ accounts. When the new account's
 plan doesn't offer the model the session was on, it carries on with that plan's default model, one
 line in the conversation says so, and its model menu offers that plan's models.
 
+A session that has stopped by itself resumes on its own account, or on the one you chose for its
+sessions since. If its account is signed out or removed, it resumes on the one new sessions use.
+
 For each Codex account, and the Default, the Accounts page shows the email and plan it is signed in
 as and its usage as Codex reports it, read from Codex when you open the page and again when a
 sign-in finishes (at most once a minute per account otherwise), its usage also as a running

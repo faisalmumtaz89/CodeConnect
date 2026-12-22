@@ -711,7 +711,8 @@ model list is that version's, and a model or effort picked from it is kept with 
 chosen (`set_model` answers `applied` `next_turn`). The next message that finds the run idle, as the idle stop reads
 it (below), stops its process and starts it again on the same conversation with the pick; a run at work takes the
 message as it is, and keeps the pick. A run started again for another reason (after the idle stop, for mail, on another
-account) starts with the pick too; one started again by a rewind takes it at its next message.
+account, or a stopped run resumed to be rewound) starts with the pick too; a live Claude Code run that a rewind starts
+again takes it at its next message.
 
 ## What the phone can ask for
 
@@ -1384,8 +1385,9 @@ session's first turn has ended with no error; a start that fails or ends in erro
 (`refused`), and one not answered within 80 s is `uncertain`. Nothing is sent twice. The mode in `preview` is the asking
 one the new session starts in; Codex, Copilot, Grok and OpenCode name none and start in their own default. Details in
 `docs/provider-handoff.md`.
-`>= 91` `activate_account` takes `new_sessions_only` (default false): the account becomes the one new starts use and no running
-session of the agent is marked to move and a move an earlier choice asked for is dropped, so each stays on its account; without it each moves with its next message, as before. A
+`>= 91` `activate_account` takes `new_sessions_only` (default false): the account becomes the one new starts use and no
+session of the agent, running or stopped, is to move, and a move an earlier choice asked for is dropped, so each stays on its account; without it each moves with its next message, a
+stopped one as that message resumes it. With no such choice a stopped session resumes on its own account while that account is here and signed in, and on the selected one when it is not. A
 daemon below 91 ignores the field and moves them, so an app sends it only to a computer at 91 or above.
 `>= 90` with `capabilities.github_account` (a paired device) reads who this computer's `gh` is signed in as on github.com:
 `get_github_account {request_id}` is answered `github_account {request_id, gh, login?}`, `gh` one of `signed_in` (with the
@@ -1672,7 +1674,7 @@ to probe credentials.
   `<name>` the worktree's folder (a `/` in it written `+`), is let through, and once the run has ended it is unlocked only if pid N is
   gone, else `locked`), on `branch` at `head_oid`
   (`detached`, `head_moved`), `branch` is not the base (`on_base_branch`), no other
-  run starting, live or stopping works in it and no other worktree has `branch` checked
+  run that is starting, live, stopping or `relaunchable` works in it and no other worktree has `branch` checked
   out (`shared_worktree`), nothing in it is uncommitted or untracked (`has_changes`,
   read with `-c status.showUntrackedFiles=normal -c core.fsmonitor=false`, whatever
   the person's config says, and refused too when a tracked file is marked
@@ -2022,7 +2024,8 @@ shared `/tmp` is not yours to change.
   call returns when every row is answered, or when the device's connection closes first ("The device that started it
   went offline"); a row not made leaves no child. The sign-in, the code and the child's start in its sandbox follow, and
   never hold the call or `start_gate`. A session in a sandbox is not offered `sessions_start`, and a session another
-  session started, or one with children still open, does not move out. A device that sees a started session's turn
+  session started, while that one is still listed (not removed or archived), or one with children still open, does not
+  move out. A device that sees a started session's turn
   finish in its sandbox says `child_finished {session_id}`: home files one `coming_home {from_uid, at}` notice on the
   session that started it, once, and the first device online moves the session home. When it lands, home files its report
   once, from the log that came with it (a sandbox's own daemon files none).
@@ -2066,9 +2069,10 @@ shared `/tmp` is not yours to change.
   hosted Claude run is relaunched as a fork at the prompt before it (`--resume-session-at`,
   `--fork-session`), or fresh for its first prompt; a live Codex run is reverted in place
   (`thread/revert`). The ordinary rewind leaves files alone. Both providers require an online,
-  quiet app-hosted session with no outstanding card, wake, or live child; a Codex one must be
-  live, and a stopped Claude one that a message resumes is offered the same prompts. The prompt
-  must start a turn after the last clear. Codex also requires paginated thread history.
+  quiet app-hosted session with no outstanding card, wake, or live child; a stopped one that a message
+  resumes is offered the same prompts and is resumed first, with no prompt. The prompt
+  must start a turn after the last clear. Codex also requires paginated thread history, which
+  a stopped run is known to have only while the ccd that ran it goes on.
   Antigravity, Copilot, Grok, Hermes, OMP, OpenCode and Qwen Code offer no Edit.
   The session summary supplies `rewind {available, prompts}` with the eligible prompt sequences.
   The epoch fences concurrent edits. An applied result carries `op_id`, `session_uid`,

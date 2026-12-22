@@ -335,14 +335,17 @@ pub(crate) async fn claim(
     message
 }
 
-/// Why the session `uid` does not move out to a sandbox: another session started it, or it started sessions that are
-/// still open (live, or in a sandbox or on the way to one).
+/// Why the session `uid` does not move out to a sandbox: another session started it and is listed as its starter (here
+/// and not archived), or it started sessions that are still open (live, or in a sandbox or on the way to one).
 async fn stays_home(daemon: &Arc<Daemon>, uid: &str) -> Option<String> {
-    if matches!(
-        daemon.db.started_session(uid.to_string()).await,
-        Ok(Some(_))
-    ) {
-        return Some("A session another session started stays where it started.".into());
+    if let Ok(Some(started)) = daemon.db.started_session(uid.to_string()).await {
+        let main = started.main_uid;
+        let archived = daemon.db.archived_runs().await;
+        if !archived.is_ok_and(|runs| runs.contains(&main))
+            && !matches!(daemon.db.get_session(main).await, Ok(None))
+        {
+            return Some("A session another session started stays where it started.".into());
+        }
     }
     let children = daemon.db.started_from(uid.to_string()).await.ok()?;
     for child in children {

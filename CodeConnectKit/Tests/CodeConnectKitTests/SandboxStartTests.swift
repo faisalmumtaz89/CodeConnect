@@ -322,6 +322,30 @@ final class SandboxStartTests: XCTestCase {
         XCTAssertEqual(machines.sandboxWait(for: key), "Moving to E2B. You can reply once it’s there.", "a reply still waits")
     }
 
+    /// **A session this device is starting shows its sign-in on its own page too**: its row waits on the person and its
+    /// reply box on the start, so the page they open to has the step that ends the wait, as a move's session does.
+    func testASessionThisDeviceIsStartingShowsItsSignInOnItsOwnPage() async throws {
+        let claimed = try wire("claimed")
+        let key = claimed.sessionUID
+        let answers = [
+            "claim_move": MoveState(moveID: "m", stage: .claimed, sessionUID: key, root: "/Users/me/.codeconnect", cwd: "/w/local-ai"),
+            "cancel_move": MoveState(moveID: "m", stage: .cancelled),
+        ]
+        let (flow, _, _) = flow(Said(), script: [SandboxSignInState(agent: "claude", step: .waiting, needsCode: true)], answers: answers)
+        let starting = device(listing: claimed)
+        starting.starts = [flow]
+        flow.begin()
+        await settle(flow, until: { $0.signIn != nil })
+        XCTAssertEqual(starting.fleet.first { $0.id == key }?.status, .blocked, "its row waits on the person")
+        XCTAssertEqual(starting.sandboxPrompt(session: key), "Moving to E2B. You can reply once it’s there.", "its reply box")
+        let working = starting.workingLine(session: key, in: try XCTUnwrap(starting.models.first)) != nil
+        XCTAssertTrue(
+            starting.flows[key]?.needsYou == true || starting.startSignIn(session: key, record: { _ in nil }) != nil,
+            "its page has no step to sign in at, only its reply box's wait\(working ? " and Working" : "")")
+        flow.cancel()
+        await settle(flow)
+    }
+
     /// **A start given up on another device stops here** (C5). When home no longer lists the session this device is
     /// starting, another device's Cancel took it: the start's flow gives up, even with a sign-in that failed, which the
     /// sandbox no longer says anything about, or a link that missed it. Must-fail: the flow waits at its sign-in for ever.

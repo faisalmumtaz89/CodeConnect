@@ -3891,7 +3891,7 @@ impl Store {
         Ok(true)
     }
 
-    /// Whether nothing has begun since the Claude run `session_uid`'s newest end: it is stopped, or its process was
+    /// Whether nothing has begun since the Claude or Codex run `session_uid`'s newest end: it is stopped, or its process was
     /// resumed with no prompt and has had no turn; and no message or mail wake of it is outstanding.
     pub fn no_turn_begun(&self, session_uid: &str) -> Result<bool> {
         let conn = self.read();
@@ -4289,6 +4289,14 @@ impl Store {
     /// `bound_not_started`.
     pub fn relaunchable(&self, session_uid: &str) -> Result<bool> {
         either_relaunchable_in(&self.read(), session_uid)
+    }
+
+    /// Whether the last end the run `session_uid` filed is one its next message relaunches it from ([`ended_to_resume`]).
+    pub(crate) fn ended_to_resume(&self, session_uid: &str) -> Result<bool> {
+        let sql = format!("SELECT {}", ended_to_resume("?1"));
+        Ok(self
+            .read()
+            .query_row(&sql, [session_uid], |row| row.get(0))?)
     }
 
     /// The hosted Claude run `session_uid` as a message relaunches it, when it is one to
@@ -4840,7 +4848,7 @@ impl Store {
             .optional()?)
     }
 
-    /// Selects an added account for new starts alone: a live run stays where it is, so a move a click asked for and the
+    /// Selects an added account for new starts alone: every run stays where it is, so a move a click asked for and the
     /// run has not made yet is dropped, not carried to this account; a run already moving goes on moving. False when
     /// it is not one of `agent`'s accounts.
     pub fn select_account(&self, agent: &str, id: &str) -> Result<bool> {
@@ -4851,8 +4859,8 @@ impl Store {
         }
         tx.execute(
             "UPDATE run_hosts SET switching = NULL, switch_to = NULL
-              WHERE switching IS ?2 AND session_uid IN
-                    (SELECT session_uid FROM all_sessions WHERE agent = ?1 AND lifecycle = 'live')",
+              WHERE coalesce(switching, ?2) = ?2 AND session_uid IN
+                    (SELECT session_uid FROM all_sessions WHERE agent = ?1 AND lifecycle IN ('live', 'exited'))",
             params![agent, Store::SWITCH_WAITING],
         )?;
         tx.commit()?;
@@ -4885,11 +4893,11 @@ impl Store {
             params![agent, Store::SWITCH_WAITING, Store::SWITCH_MOVED, id],
         )?;
         // A run already moving, or retrying a failed move, goes on moving, now to it; a run starting is due to move to
-        // it once live, unless it started on it ([`crate::switch::settle`]).
+        // it once live, unless it started on it ([`crate::switch::settle`]); a stopped run's next message resumes it there.
         tx.execute(
             "UPDATE run_hosts SET switch_to = ?2
               WHERE (switching IN (?3, ?4)
-                     OR session_uid IN (SELECT session_uid FROM all_sessions WHERE lifecycle = 'starting'))
+                     OR session_uid IN (SELECT session_uid FROM all_sessions WHERE lifecycle IN ('starting', 'exited')))
                 AND session_uid IN (SELECT session_uid FROM all_sessions WHERE agent = ?1)",
             params![agent, id, Store::SWITCH_MOVED, Store::SWITCH_FAILED],
         )?;
@@ -4913,6 +4921,10 @@ impl Store {
             params![id],
         )?;
         tx.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
+        tx.execute(
+            "UPDATE run_hosts SET switch_to = NULL WHERE switch_to = ?1",
+            params![id],
+        )?;
         if let Some(row) = &removed {
             tx.execute(
                 "INSERT OR IGNORE INTO account_selection(agent,account_id)
@@ -4944,7 +4956,8 @@ impl Store {
             .flatten())
     }
 
-    /// The run `session_uid`'s switch now stands at `state` (`None`: it has none).
+    /// The run `session_uid`'s switch now stands at `state` (`None`: it has none, but an account a click named and the
+    /// run is not on yet stays the one its next message resumes it on).
     pub fn set_switch_state(&self, session_uid: &str, state: Option<i64>) -> Result<()> {
         let mut conn = self.write();
         let tx = conn.transaction()?;
@@ -4955,7 +4968,7 @@ impl Store {
             )?;
         }
         tx.execute(
-            "UPDATE run_hosts SET switching = ?2, switch_to = CASE WHEN ?2 IS NULL THEN NULL ELSE switch_to END
+            "UPDATE run_hosts SET switching = ?2, switch_to = CASE WHEN ?2 IS NULL AND switch_to IS account_id THEN NULL ELSE switch_to END
               WHERE session_uid = ?1",
             params![session_uid, state],
         )?;
@@ -4977,15 +4990,16 @@ impl Store {
             .flatten())
     }
 
-    /// Where a message relaunches the run `session_uid` of `agent`: the account its switch goes to while that account
-    /// is still here, else `agent`'s active account.
+    /// Where a message relaunches the run `session_uid` of `agent`: the account a click named for it, or with no
+    /// switch its own, while that account is still here, else `agent`'s active account.
     pub fn switch_destination(&self, session_uid: &str, agent: &str) -> Result<Option<Account>> {
         let to = self
             .read()
             .query_row(
                 "SELECT a.id, a.agent, a.label, a.slot_id, a.provider_id, a.email
-                   FROM run_hosts AS h JOIN accounts AS a ON a.id = h.switch_to
-                  WHERE h.session_uid = ?1 AND h.switching IS NOT NULL AND a.agent = ?2",
+                   FROM run_hosts AS h JOIN accounts AS a
+                     ON a.id = coalesce(h.switch_to, CASE WHEN h.switching IS NULL THEN h.account_id END)
+                  WHERE h.session_uid = ?1 AND a.agent = ?2",
                 params![session_uid, agent],
                 account_from,
             )
@@ -11128,9 +11142,8 @@ mod tests {
 
     /// A Codex run.
     /// **An account a live run is on is not removed** (306 Slice D, minor 2): with a live Codex run recorded on A,
-    /// removing A is refused with the sentence a person reads, and nothing is removed: while A is chosen, to choose
-    /// another; once another is chosen, that its sessions move with their next message. Once the run has exited, the
-    /// account is no longer in use.
+    /// removing A is refused with the sentence a person reads, the same whether A or another is chosen, and nothing
+    /// is removed. Once the run has exited, the account is no longer in use.
     #[tokio::test]
     async fn an_account_a_live_run_is_on_is_not_removed() {
         let _env = crate::ProcessEnvRead::take();
@@ -11176,20 +11189,19 @@ mod tests {
         store.set_lifecycle(&run.uid, Lifecycle::Live).unwrap();
         assert!(store.account_in_use(&a.id).unwrap());
         let other = store.add_account("codex", "Other").unwrap();
-        for (chosen, words) in [
-            (
-                a.id.as_str(),
-                "Sessions are running on this account. Choose another account first.",
-            ),
-            (
-                other.id.as_str(),
-                "Open sessions started on A move with their next message; end them or send to them first.",
-            ),
-        ] {
+        let words = "Sessions are still using this account. To move them, turn off Spread usage, click another \
+                     signed-in account, then message each session when it’s idle.";
+        for chosen in [a.id.as_str(), other.id.as_str()] {
             assert!(store.activate_account("codex", chosen).unwrap());
             let refused = serde_json::to_value(
-                crate::start_session::account_change(&daemon,
-                    protocol::ws::ClientMessage::RemoveAccount { request_id: "r1".into(), account_id: a.id.clone() }, None)
+                crate::start_session::account_change(
+                    &daemon,
+                    protocol::ws::ClientMessage::RemoveAccount {
+                        request_id: "r1".into(),
+                        account_id: a.id.clone(),
+                    },
+                    None,
+                )
                 .await,
             )
             .unwrap();
@@ -11199,11 +11211,25 @@ mod tests {
                     refused["code"].as_str(),
                     refused["message"].as_str()
                 ),
-                (Some("accounts_refused"), Some("accounts_in_use"), Some(words)),
+                (
+                    Some("accounts_refused"),
+                    Some("accounts_in_use"),
+                    Some(words)
+                ),
                 "{refused}"
             );
-            let listing = serde_json::to_value(daemon.account_facts.told(crate::accounts::listing(&store, None))).unwrap();
-            let row = listing["accounts"].as_array().unwrap().iter().find(|r| r["id"] == a.id).unwrap();
+            let listing = serde_json::to_value(
+                daemon
+                    .account_facts
+                    .told(crate::accounts::listing(&store, None)),
+            )
+            .unwrap();
+            let row = listing["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == a.id)
+                .unwrap();
             assert_eq!(row["facts"]["windows"][0]["used_percent"], 40, "{row}");
             assert_eq!(row["signed_in"], true);
             assert!(row.get("facts_pending").is_none());
@@ -11213,6 +11239,61 @@ mod tests {
         assert!(
             !store.account_in_use(&a.id).unwrap(),
             "an exited run uses it no longer"
+        );
+    }
+
+    /// **An account that open sessions keep in use is refused its removal in steps a person can take**: with another
+    /// chosen for new sessions only, no message moves them, and no app ends a session.
+    #[tokio::test]
+    async fn removing_an_account_in_use_asks_for_no_step_the_apps_lack() {
+        let _env = crate::ProcessEnvRead::take();
+        let (store, _path) = temp_store();
+        let store = std::sync::Arc::new(store);
+        let daemon = crate::state::Daemon::new(
+            Default::default(),
+            store.clone(),
+            std::sync::Arc::new(crate::apns::LoggingPushSender::new()),
+            crate::state::Endpoint {
+                host: "localhost".into(),
+                port: 8787,
+                tls: false,
+            },
+        );
+        let a = store.add_account("codex", "A").unwrap();
+        let b = store.add_account("codex", "B").unwrap();
+        assert!(store.activate_account("codex", &a.id).unwrap());
+        let run = key("CC", "cx-9");
+        store
+            .begin_run(
+                &codex_session_row(&run),
+                &run.uid,
+                None,
+                Some((&a.id, &a.slot_id)),
+            )
+            .unwrap();
+        store.set_lifecycle(&run.uid, Lifecycle::Live).unwrap();
+        assert!(store.select_account("codex", &b.id).unwrap());
+        assert_eq!(store.switch_state(&run.uid).unwrap(), None, "it stays on A");
+        let refused = crate::start_session::account_change(
+            &daemon,
+            protocol::ws::ClientMessage::RemoveAccount {
+                request_id: "r1".into(),
+                account_id: a.id.clone(),
+            },
+            None,
+        )
+        .await;
+        let refused = serde_json::to_value(refused).unwrap();
+        let words = refused["message"].as_str().unwrap();
+        assert!(
+            !words.contains("end them") && !words.contains("send to them"),
+            "{words}"
+        );
+        // The step it does ask for: a click on the account already chosen marks the session to move.
+        assert!(store.activate_account("codex", &b.id).unwrap());
+        assert_eq!(
+            store.switch_state(&run.uid).unwrap(),
+            Some(Store::SWITCH_WAITING)
         );
     }
 

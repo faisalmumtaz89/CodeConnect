@@ -29,6 +29,9 @@ recorded. Its menus and settings stay as they are. A session that does not end w
 being stopped for its move is stopped by force. A process a
 session started outside Claude Code's own tracking (a `cmd &`) ends when the session moves accounts.
 
+A session that has stopped by itself resumes on its own account, or on the one you chose for its
+sessions since. If its account is signed out or removed, it resumes on the one new sessions use.
+
 For each Claude Code account, and the Default, the Accounts page shows the email and plan it is
 signed in as (from `claude auth status`) and its plan's five-hour and seven-day usage, or that
 it has no plan limits, as Claude Code reports them (asked through the agent host). They are read

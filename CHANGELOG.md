@@ -3,6 +3,16 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.79
+
+- A quiet session resumes on the account it was on, as long as that account is still signed in. Use for New Sessions no longer moves it; clicking another account still does, with your next message.
+- Archive no longer deletes a worktree another session goes on in, also when that session has gone quiet. It says so and leaves everything as it is; Remove the other session first to archive this one.
+- A Codex session that has gone quiet wakes for each message another session sends it, not only the first, and a note about your commits stays with your own next message.
+- Edit Message stays on a Codex session that has gone quiet: sending the edit starts the session again, then goes back to that message. After the computer's CodeConnect service restarts, it returns once the session has run again.
+- A session that went quiet and then moved to a sandbox reads as carrying on there, instead of as ended.
+- A session whose starting session was removed or archived can move to a sandbox.
+- Removing an account that sessions still use now says how to move them off it.
+
 ## CodeConnect 0.19.78, with the iPhone app 1.1.61
 
 - Sessions no longer need ending. A session that has been quiet for 30 minutes gives its computer's memory back by itself and looks like any other: send it a message, or have another session send it one, and the same conversation carries on. `codeconnect sessions prune` keeps every session a message carries on, and `--all` removes those too. End Session, the Ended state and "Archive Ended Sessions" are gone from the Mac and the iPhone.

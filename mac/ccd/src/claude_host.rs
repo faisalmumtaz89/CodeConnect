@@ -3056,8 +3056,8 @@ async fn relaunch(
         return refuse_relaunch(daemon, uid, request_id, &reason).await;
     };
     let environment = crate::start_session::phone_environment();
-    // The account its agent's starts use now (306 Slice E): a run relaunched, by a message or by a switch, goes on the
-    // active one, and records it.
+    // Its own account while that is signed in, or the one a click named for it ([`crate::store::Store::resume_home`]),
+    // and it records the one it goes on.
     let account =
         match crate::accounts::spread::spread_home(daemon, root, &kept.agent, uid, async {
             Ok(match &pick.model {
@@ -4473,7 +4473,7 @@ pub(crate) async fn escalate_stop_after(daemon: Arc<Daemon>, uid: String, grace:
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Started in Plan, the plan approved (Accept edits) and a later message edited: the run's kept start now says
@@ -19414,6 +19414,197 @@ mod tests {
                 "removed, a report owed",
                 "ended for good, a report owed"
             ]
+        );
+    }
+
+    /// **A choice for new sessions only leaves an open session on its account after an idle stop too**: the person ended
+    /// nothing and moved nothing, so the message that resumes it goes on where the one before went.
+    #[tokio::test]
+    async fn a_choice_for_new_sessions_only_leaves_an_idle_stopped_run_on_its_account() {
+        let _env = crate::ProcessEnvRead::take();
+        let mut rig = relaunch_rig();
+        let b = on_a_with_b(&mut rig);
+        let mut played = live_run_on(&rig, &rig.root.join("stub-host")).await;
+        sdk(&mut played.write, 3, init_in(&rig.root)).await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+        turn_ends(&mut played, 4).await;
+        let uid = played.uid.clone();
+        let before = rig.daemon.store.run_account(&uid).unwrap().unwrap();
+        let told = crate::start_session::answer(
+            &rig.daemon,
+            0,
+            protocol::ws::ClientMessage::ActivateAccount {
+                request_id: "new-only".into(),
+                agent: AgentKind::Claude,
+                account_id: b.id.clone(),
+                new_sessions_only: true,
+            },
+        )
+        .await;
+        assert!(
+            matches!(told, protocol::ws::ServerMessage::Accounts { .. }),
+            "{told:?}"
+        );
+        let t = std::time::Instant::now();
+        rig.daemon.stop_idle_runs(t).await;
+        let (_, (dir, old)) = tokio::join!(
+            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            host_stops(played, 5)
+        );
+        let (sent, (_, relaunched)) = tokio::join!(
+            send_as_app(&rig.daemon, &uid, "r-again", "carry on"),
+            relaunched_host(&dir, old)
+        );
+        assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+        let after = rig.daemon.store.run_account(&uid).unwrap().unwrap();
+        stop(&relaunched.dir);
+        assert_eq!(
+            after.label, before.label,
+            "the account the session goes on with"
+        );
+    }
+
+    /// What a person does to a stopped session's accounts before its next message.
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) enum Choice {
+        Click(&'static str),
+        NewSessions(&'static str),
+        SignedOut(&'static str),
+        Removed(&'static str),
+        Spread(bool),
+    }
+
+    /// `choices` made for `agent`'s accounts, as the apps and the accounts' readings make them.
+    pub(crate) fn choose_accounts(daemon: &Daemon, agent: &AgentKind, choices: &[Choice]) {
+        let store = &daemon.store;
+        let id = |label: &str| {
+            let accounts = store.accounts().unwrap();
+            accounts.into_iter().find(|a| a.label == label).unwrap().id
+        };
+        for choice in choices {
+            match *choice {
+                Choice::Click(to) => {
+                    assert!(store.activate_account(agent.as_str(), &id(to)).unwrap())
+                }
+                Choice::NewSessions(to) => {
+                    assert!(store.select_account(agent.as_str(), &id(to)).unwrap())
+                }
+                Choice::SignedOut(of) => daemon.account_facts.set_signed(&id(of), false),
+                Choice::Removed(of) => assert!(store.remove_account(&id(of)).unwrap().is_some()),
+                Choice::Spread(on) => store
+                    .update_placement(agent, None, None, None, Some(on))
+                    .unwrap(),
+            }
+        }
+    }
+
+    /// What a session on A does, stopped, after each set of choices: the account its next message goes on.
+    pub(crate) const STOPPED_CHOICES: &[(&[Choice], &str)] = &[
+        (&[Choice::NewSessions("B")], "A"),
+        (&[Choice::NewSessions("B"), Choice::SignedOut("A")], "B"),
+        (&[Choice::Removed("A"), Choice::NewSessions("C")], "C"),
+        (&[Choice::Click("B")], "B"),
+        (&[Choice::Click("B"), Choice::Click("A")], "A"),
+        (&[Choice::Click("B"), Choice::NewSessions("C")], "A"),
+        (
+            &[
+                Choice::Click("B"),
+                Choice::Spread(true),
+                Choice::Spread(false),
+            ],
+            "A",
+        ),
+        (&[Choice::Click("B"), Choice::Removed("B")], "A"),
+    ];
+
+    /// **A stopped session goes on its own account** while that is signed in, or on the one a click named for it, and
+    /// is due no further move there. No choice makes it read other than stopped, holds it, or keeps it from Remove.
+    #[tokio::test]
+    async fn a_stopped_session_goes_on_its_own_account_or_the_one_clicked() {
+        let _env = crate::ProcessEnvRead::take();
+        for (choices, expected) in STOPPED_CHOICES {
+            let mut rig = relaunch_rig();
+            on_a_with_b(&mut rig);
+            rig.daemon.store.add_account("claude", "C").unwrap();
+            let ended = ended_on_its_own(&rig).await;
+            let uid = ended.uid.clone();
+            choose_accounts(&rig.daemon, &AgentKind::Claude, choices);
+            assert_eq!(rig.daemon.store.switch_state(&uid).unwrap(), None);
+            assert!(rig.daemon.store.relaunchable(&uid).unwrap());
+            let old = pid_in(&ended.dir, "stub.pid");
+            let (sent, (_, relaunched)) = tokio::join!(
+                send_as_app(&rig.daemon, &uid, "r-again", "carry on"),
+                relaunched_host(&ended.dir, old)
+            );
+            assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+            let on = rig.daemon.store.run_account(&uid).unwrap().unwrap().label;
+            let due = rig.daemon.store.switch_state(&uid).unwrap();
+            stop(&relaunched.dir);
+            assert_eq!((on.as_str(), due), (*expected, None), "{choices:?}");
+        }
+    }
+
+    /// **A session stopped as idle and then moved to a sandbox is listed as one moved while its agent ran**: live there,
+    /// so a device that has only home's list offers the way home.
+    #[tokio::test]
+    async fn an_idle_stopped_session_that_moved_to_a_sandbox_is_listed_live() {
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, played) = idle_run().await;
+        let (uid, t) = (played.uid.clone(), std::time::Instant::now());
+        rig.daemon.stop_idle_runs(t).await;
+        tokio::join!(
+            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            host_stops(played, 6)
+        );
+        let claimed = crate::moves::claim(
+            &rig.daemon,
+            "m-out",
+            protocol::ws::MoveDirection::Out,
+            Some(&uid),
+            None,
+            "E2B",
+        )
+        .await;
+        assert!(
+            matches!(
+                claimed,
+                protocol::ws::ServerMessage::MoveState {
+                    stage: protocol::ws::MoveStage::Claimed,
+                    ..
+                }
+            ),
+            "{claimed:?}"
+        );
+        rig.daemon.store.freeze_out(&uid, "m-out", None).unwrap();
+        assert!(matches!(
+            rig.daemon.store.flip_out(&uid, "m-out").unwrap(),
+            crate::store_move::Flip::Done(_)
+        ));
+        rig.daemon.store.end_move(&uid, "m-out", "moved").unwrap();
+        let listed = summary(&rig.daemon, &uid).await;
+        assert_eq!(
+            listed.place.as_ref().map(|place| place.here),
+            Some(false),
+            "the premise: the sandbox writes it"
+        );
+        assert_eq!(
+            listed.lifecycle,
+            Lifecycle::Live,
+            "relaunchable: {}",
+            listed.relaunchable
+        );
+        assert!(!listed.relaunchable, "no message at home resumes it");
+        // Its sandbox lost: at home again, it is the stopped session it was.
+        let (replies, _heard) = tokio::sync::mpsc::unbounded_channel();
+        let lose = protocol::ws::ClientMessage::LoseMove {
+            move_id: "m-lost".into(),
+            session_id: uid.clone(),
+        };
+        crate::moves::handle(&rig.daemon, &lose, &replies).await;
+        let listed = summary(&rig.daemon, &uid).await;
+        assert_eq!(
+            (listed.lifecycle, listed.relaunchable),
+            (Lifecycle::Exited, true)
         );
     }
 

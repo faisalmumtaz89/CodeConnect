@@ -3287,13 +3287,14 @@ impl Daemon {
             request_id: request_id.to_string(),
             text,
             claimed_hash,
+            wake: false,
             reply,
         };
         // A run its switch ended, moved or failed: its relaunch has the move's deadline, from the message's arrival.
         if crate::switch::switched(self, &session.uid).await {
             deadline = arrived + crate::claude_host::RELAUNCH_WAIT;
         }
-        if crate::codex_host::relaunch(self, &session.uid, ask, deadline).await {
+        if crate::codex_host::relaunch(self, &session.uid, Some(ask), deadline).await {
             return Daemon::compose_result(
                 self.engine_report(&session.uid, request_id, told).await,
             );
@@ -3319,6 +3320,7 @@ impl Daemon {
                 request_id: request_id.to_string(),
                 text,
                 claimed_hash,
+                wake: false,
                 reply,
             },
         ));
@@ -4422,13 +4424,22 @@ impl Daemon {
                 protocol::agent::AgentKind::Unsupported(_) => {}
             }
         }
-        // A run a move stopped, and not started since: it carries on where the move took it.
+        // A run a move stopped, and not started since, or one already stopped that moved: it carries on where the move
+        // took it.
         let mut moved: HashSet<String> = HashSet::new();
         for row in &rows {
             let uid = row.session_uid.clone();
+            let Some(place) = places.get(&uid) else {
+                continue;
+            };
+            let here = place.here;
             if row.lifecycle == Lifecycle::Exited
-                && places.contains_key(&uid)
-                && self.db.run(move |store| store.ended_by_move(&uid)).await?
+                && self
+                    .db
+                    .run(move |store| {
+                        Ok(store.ended_by_move(&uid)? || !here && store.ended_to_resume(&uid)?)
+                    })
+                    .await?
             {
                 moved.insert(row.session_uid.clone());
             }
@@ -7497,21 +7508,32 @@ impl Daemon {
         done(Some(Box::new(notice)))
     }
 
-    /// Whether a run other than `session_uid` that is starting, live or stopping works in the
+    /// Whether a run other than `session_uid` that is starting, live, stopping or resumed by a message works in the
     /// worktree `top` or a folder in it; a registry that cannot be read counts as one.
     async fn shares_worktree(&self, session_uid: &str, top: &str) -> bool {
         let Ok(rows) = self.db.list_sessions().await else {
             return true;
         };
         let inside = std::path::Path::new(top);
-        rows.iter().any(|other| {
-            other.session_uid != session_uid
-                && matches!(
-                    other.lifecycle,
-                    Lifecycle::Starting | Lifecycle::Live | Lifecycle::Stopping
-                )
-                && std::fs::canonicalize(&other.cwd).is_ok_and(|cwd| cwd.starts_with(inside))
-        })
+        for other in rows {
+            if other.session_uid == session_uid
+                || !std::fs::canonicalize(&other.cwd).is_ok_and(|cwd| cwd.starts_with(inside))
+            {
+                continue;
+            }
+            let goes_on = match other.lifecycle {
+                Lifecycle::Starting | Lifecycle::Live | Lifecycle::Stopping => true,
+                _ => self
+                    .db
+                    .relaunchable(other.session_uid)
+                    .await
+                    .unwrap_or(true),
+            };
+            if goes_on {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether the run `session_uid` reads ended (`exited`, or `failed`) within `wait`.
@@ -14862,6 +14884,81 @@ mod tests {
             "archived already"
         );
         assert_eq!(archived_notices(&daemon, uid), 1, "no second notice");
+        let _ = std::fs::remove_dir_all(main);
+    }
+
+    /// **Archive keeps a worktree a stopped session goes on in**: another session there whose next message resumes it
+    /// needs the folder, though its process is gone, as one whose process runs does.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn archive_keeps_a_worktree_a_stopped_session_goes_on_in() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (uid, other) = ("01K1B3XQ8ZC0DE5FGH7JKMNA78", "01K1B3XQ8ZC0DE5FGH7JKMNA79");
+        let (main, worktree) = archivable_run(&daemon, uid, "worktree-x", Lifecycle::Exited);
+        let now = protocol::time::now_rfc3339();
+        let row = SessionRow {
+            session_uid: other.into(),
+            session_id: other.into(),
+            cwd: worktree.to_str().unwrap().into(),
+            claude_session_id: None,
+            transcript_path: None,
+            lifecycle: Lifecycle::Starting,
+            created_at: now.clone(),
+            updated_at: now,
+            agent: protocol::agent::AgentKind::Codex,
+            codex_thread_id: None,
+        };
+        daemon.store.begin_run(&row, other, None, None).unwrap();
+        assert!(daemon
+            .store
+            .record_hosted_thread(other, "thr-other")
+            .unwrap());
+        // Its process ended, as an idle stop files it.
+        daemon
+            .ingest(PendingEvent::new(
+                &SessionKey::new(other, other),
+                EventKind::SessionEnd,
+                json!({"exit_code": null, "reason": crate::claude_host::PROCESS_ENDED}),
+                Source::Daemon,
+            ))
+            .await
+            .unwrap();
+        daemon
+            .store
+            .set_lifecycle(other, Lifecycle::Exited)
+            .unwrap();
+        assert!(
+            summary_of(&daemon, other).await.relaunchable,
+            "the premise: its next message resumes it"
+        );
+        let head = git_in(&worktree, &["rev-parse", "HEAD"]).trim().to_string();
+        let ask = |id| {
+            let daemon = &daemon;
+            let action = archive("worktree-x", &head);
+            async move { daemon.git_action(uid, id, &action).await }
+        };
+        let archived = ask("a-1").await;
+        assert!(
+            worktree.exists(),
+            "the folder the other session goes on in was deleted: {archived:?}"
+        );
+        assert_eq!(
+            refused_as(&archived).0,
+            protocol::ws::git_refusal::SHARED_WORKTREE
+        );
+
+        // Remove is the way out.
+        assert!(matches!(
+            daemon.remove_session(other).await.unwrap(),
+            protocol::ws::DeleteSessionResult::Deleted { .. }
+        ));
+        let archived = ask("a-2").await;
+        assert!(
+            matches!(archived, protocol::ws::GitActionResult::Done { .. }),
+            "{archived:?}"
+        );
+        assert!(!worktree.exists());
         let _ = std::fs::remove_dir_all(main);
     }
 
@@ -24082,6 +24179,52 @@ mod tests {
         let (at, _) = stage(&claim(main_uid, "m-parent-2").await);
         assert_eq!(at, protocol::ws::MoveStage::Claimed);
         let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A session whose starter was removed or archived moves out exactly when it is listed as nobody's**: the apps
+    /// offer Move by that listing. One whose starter is still listed, stopped or not, stays.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_whose_starter_was_removed_moves_as_it_is_listed() {
+        let _env = crate::ProcessEnvRead::take();
+        for (starter, moves) in [("removed", true), ("archived", true), ("stopped", false)] {
+            let daemon = daemon_on(shared_store(), Config::default());
+            let (main_uid, child, main) = reporting_runs(&daemon).await;
+            daemon
+                .store
+                .set_lifecycle(main_uid, Lifecycle::Exited)
+                .unwrap();
+            if starter == "removed" {
+                let removed = daemon.remove_session(main_uid).await.unwrap();
+                assert!(
+                    matches!(removed, protocol::ws::DeleteSessionResult::Deleted { .. }),
+                    "{removed:?}"
+                );
+            }
+            if starter == "archived" {
+                assert!(daemon.store.begin_archive(main_uid).unwrap());
+            }
+            let nobodys = summary_of(&daemon, child).await.started_by.is_none();
+            assert_eq!(nobodys, moves, "{starter}");
+            let said = crate::moves::claim(
+                &daemon,
+                "m-child",
+                protocol::ws::MoveDirection::Out,
+                Some(child),
+                None,
+                "E2B",
+            )
+            .await;
+            let _ = std::fs::remove_dir_all(&main);
+            let protocol::ws::ServerMessage::MoveState { stage, reason, .. } = said else {
+                panic!("{said:?}");
+            };
+            assert_eq!(
+                nobodys,
+                stage == protocol::ws::MoveStage::Claimed,
+                "listed as nobody's: {nobodys}; its move: {stage:?}, {reason:?}"
+            );
+        }
     }
 
     /// **A device that saw the child's turn finish in its sandbox has the session noted as coming home, once**
