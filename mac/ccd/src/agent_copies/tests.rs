@@ -1,7 +1,13 @@
 use super::*;
 use std::sync::Mutex;
 
-/// The private half of [`TEST_AGENTS_KEY`].
+/// The public half of the tests' signing key.
+const TEST_AGENTS_KEY: [u8; 32] = [
+    0x00, 0x39, 0x20, 0x14, 0xd6, 0x82, 0x37, 0x73, 0x86, 0x6a, 0xc7, 0xe8, 0xf3, 0x3f, 0x52, 0xb6,
+    0x98, 0xd6, 0xac, 0xb6, 0xa4, 0xf6, 0x49, 0xb1, 0x4f, 0x6f, 0xbb, 0xae, 0x61, 0x98, 0xa7, 0x6d,
+];
+
+/// Its private half.
 const TEST_SEED: &[u8; 32] = b"codeconnect agent list TEST key!";
 
 /// A vendor's files and a signed list, in a temporary root of their own, and what was fetched.
@@ -174,6 +180,20 @@ async fn the_approved_versions_are_fetched_and_put_in_force() {
         assert!(protocol::claude_bin::is_executable_file(&program));
     }
     assert_eq!(rig.fetched.lock().unwrap().len(), 3);
+}
+
+/// The release's ccd takes no list the tests' key signed.
+#[test]
+fn a_release_takes_no_list_the_test_key_signed() {
+    let rig = Rig::new();
+    rig.list(1, &[]);
+    let file = rig.published.lock().unwrap()[LIST_URL].clone();
+    let list = std::fs::read(file).unwrap();
+    assert!(open(&list, &TEST_AGENTS_KEY).is_ok());
+    let refused = open(&list, &AGENTS_KEY)
+        .err()
+        .expect("signed with the test key");
+    assert!(format!("{refused:#}").contains("signature"), "{refused:#}");
 }
 
 /// A list another key signed, one older than the last taken and one for a newer ccd change nothing.

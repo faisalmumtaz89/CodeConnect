@@ -3,6 +3,12 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.80
+
+- CodeConnect keeps its own copy of the Claude Code and Codex versions it has tested, and starts sessions on it when your own install is older, so new models arrive without you updating anything. Your own installs are never changed, and it leaves them alone if you turned their updates off or pointed CodeConnect at a particular one.
+- A session that is already running lists the newer version's models. Pick one and it starts again on the same conversation with your next message.
+- The model lists are asked for again every six hours.
+
 ## CodeConnect 0.19.79
 
 - A quiet session resumes on the account it was on, as long as that account is still signed in. Use for New Sessions no longer moves it; clicking another account still does, with your next message.
