@@ -709,7 +709,8 @@ or Homebrew) and only while you have not turned its updates off (`DISABLE_UPDATE
 
 A running session keeps its version until its process ends. While a start would now run another version, the session's
 model list is that version's, and a model or effort picked from it is kept with the run and shown as chosen. One the
-session's own menu offers is also sent to it at once, and `set_model` answers as for any session; any other is taken
+session's own menu has as the same model (the same name and, for Claude Code, the same model it says the value
+runs) is also sent to it at once, and `set_model` answers as for any session; any other is taken
 with the next message (`applied` `next_turn`), or refused while the session cannot start again because something it
 started is still going or a terminal is open in it. A pick kept that way is dropped by a message that finds the run
 held. The next message that finds the run idle, as the idle stop reads

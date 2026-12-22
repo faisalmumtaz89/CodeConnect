@@ -18390,9 +18390,10 @@ pub(crate) mod tests {
         let _env = crate::ProcessEnvRead::take();
         let (rig, mut played) = idle_run().await;
         let uid = played.uid.clone();
-        rig.daemon
-            .set_next_start(AgentKind::Claude, newer_claude())
-            .await;
+        // The newer version's `sonnet` is the model the process's is.
+        let mut newer = newer_claude();
+        newer.models[1]["resolvedModel"] = "claude-sonnet-5-5".into();
+        rig.daemon.set_next_start(AgentKind::Claude, newer).await;
         background(&mut played, 6, "task_started").await;
         let (answer, sent) = tokio::join!(picking(&rig.daemon, &uid, "sonnet"), async {
             let read = host_hears(&mut played).await;
@@ -18429,6 +18430,50 @@ pub(crate) mod tests {
             });
         assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
         assert_eq!(options.model.as_deref(), Some("sonnet"));
+        stop(&again.dir);
+    }
+
+    /// **A value the two versions give to different models is not sent to the older process**: refused while the run
+    /// cannot start again, and otherwise kept for the newer version the next message starts.
+    #[tokio::test]
+    async fn a_value_naming_another_model_on_the_older_process_is_not_sent_to_it() {
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, mut played) = idle_run().await;
+        let uid = played.uid.clone();
+        let opus = |version: &str| {
+            serde_json::json!({"value": "opus", "resolvedModel": format!("claude-opus-5-{version}"),
+                "displayName": "Opus", "description": format!("Opus 5.{version}")})
+        };
+        let mut own = initialize_answer();
+        own["models"] = serde_json::json!([opus("5")]);
+        rig.daemon
+            .db
+            .keep_hosted_models(uid.clone(), own)
+            .await
+            .unwrap();
+        let mut newer = newer_claude();
+        newer.models = vec![opus("6")];
+        rig.daemon.set_next_start(AgentKind::Claude, newer).await;
+        let before = shown(&rig.daemon, &uid).await;
+        background(&mut played, 6, "task_started").await;
+        let refused = picking(&rig.daemon, &uid, "opus").await;
+        assert!(
+            matches!(&refused, SettingResult::Refused { reason } if reason.contains("still going")),
+            "{refused:?}"
+        );
+        assert_eq!(pick_of(&rig, &uid), None);
+        assert_eq!(shown(&rig.daemon, &uid).await, before);
+        assert_eq!(host_hears(&mut played).await, None, "nothing was sent");
+
+        background(&mut played, 7, "task_notification").await;
+        picks(&rig.daemon, &uid, Some("opus"), None).await;
+        let (sent, (options, again)) =
+            tokio::join!(send_as_app(&rig.daemon, &uid, "r-free", "go on"), async {
+                let (dir, old) = host_stops(played, 8).await;
+                started_again(&dir, old).await
+            });
+        assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+        assert_eq!(options.model.as_deref(), Some("opus"));
         stop(&again.dir);
     }
 

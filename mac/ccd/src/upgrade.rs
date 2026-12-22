@@ -47,6 +47,22 @@ pub(crate) enum Restart {
     Ending,
 }
 
+/// Whether `value` names the same model in both lists: the same name and, for Claude Code, whose values are aliases,
+/// the same model it says the value runs.
+fn same_model(agent: &AgentKind, own: Vec<Value>, newer: &[Value], value: &str) -> bool {
+    let entry = |models: &[Value]| {
+        let menu = match agent {
+            AgentKind::Codex => crate::codex_host::menus(models),
+            _ => crate::claude_host::menus(models),
+        };
+        let found = menu.models.into_iter().find(|model| model.value == value);
+        found.map(|model| (model.label, model.resolved_model))
+    };
+    entry(&own).is_some_and(|own| {
+        (*agent == AgentKind::Codex || own.1.is_some()) && entry(newer) == Some(own)
+    })
+}
+
 impl Daemon {
     /// The run `uid`'s pick.
     pub(crate) async fn pick(&self, uid: &str) -> Option<Pick> {
@@ -169,8 +185,8 @@ impl Daemon {
         if let Err(reason) = crate::claude_host::takes_settings(self, uid).await {
             return refused(reason);
         }
-        let models = match newer {
-            Some(models) => models,
+        let models = match &newer {
+            Some(models) => models.clone(),
             None => match self.db.hosted_models(uid.to_string()).await {
                 Ok(models) => models.unwrap_or_default(),
                 Err(err) => {
@@ -221,7 +237,24 @@ impl Daemon {
                 model: pick.model.clone(),
                 effort: pick.effort.clone(),
             };
-            let answer = if *agent == AgentKind::Codex {
+            // A value the newer version gives to another model than the process does is one the process does not take.
+            let takes = match (&pick.model, &newer) {
+                (Some(model), Some(_)) => {
+                    let own = self.db.hosted_models(uid.to_string()).await;
+                    same_model(
+                        agent,
+                        own.ok().flatten().unwrap_or_default(),
+                        &models,
+                        model,
+                    )
+                }
+                _ => true,
+            };
+            let answer = if !takes {
+                SettingResult::Refused {
+                    reason: String::new(),
+                }
+            } else if *agent == AgentKind::Codex {
                 let commands = self.codex_commands(uid).await;
                 crate::codex_host::set_setting(self, uid, setting, commands).await
             } else {
