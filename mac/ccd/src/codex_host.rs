@@ -10645,16 +10645,24 @@ mod tests {
         // The command's shell ends, its server goes on, and another turn runs no command.
         std::fs::write(at("over"), "").unwrap();
         turn_over(&rig.daemon, &uid, &mut ws, "thr-bg", "turn-2", &[]).await;
-        let pid = |name: &str| -> i32 {
-            std::fs::read_to_string(at(name))
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap()
+        // The stand-in writes each file after it starts, in its own time.
+        let pid = |name: &str| {
+            let file = at(name);
+            async move {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    let written = std::fs::read_to_string(&file).unwrap_or_default();
+                    if let Some(pid) = written.strip_suffix('\n') {
+                        return pid.parse::<i32>().unwrap();
+                    }
+                    assert!(Instant::now() < deadline, "no {}", file.display());
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
         };
         // SAFETY: kill(2) with signal 0 sends nothing.
         let up = |pid: i32| unsafe { libc::kill(pid, 0) } == 0;
-        let (server, mcp) = (pid("server.pid"), pid("mcp.pid"));
+        let (server, mcp) = (pid("server.pid").await, pid("mcp.pid").await);
         // SAFETY: getpgid(2) only reads.
         let group = |pid: i32| unsafe { libc::getpgid(pid) };
         let shell = group(server);
