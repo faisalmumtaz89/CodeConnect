@@ -5421,6 +5421,10 @@ impl Daemon {
         self.inner.lock().await.next_starts.get(agent).cloned()
     }
 
+    pub(crate) async fn forget_next_start(&self, agent: &protocol::agent::AgentKind) {
+        self.inner.lock().await.next_starts.remove(agent);
+    }
+
     pub(crate) async fn set_next_start(
         &self,
         agent: protocol::agent::AgentKind,

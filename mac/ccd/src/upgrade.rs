@@ -5,9 +5,13 @@
 //! its process as the idle stop does and starts it again, on the newer version, with the pick; any other relaunch takes
 //! the pick too.
 
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::sync::Arc;
 
 use protocol::agent::AgentKind;
+use protocol::build_identity::parse_version;
+use protocol::event::Lifecycle;
 use protocol::ws::{Applies, SettingResult};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -62,13 +66,25 @@ impl Daemon {
         }
     }
 
-    /// Ask what a start of Claude Code and of Codex runs now, on the account each one's starts use.
-    pub(crate) async fn read_next_starts(&self) {
+    /// Ask what a start of Claude Code and of Codex runs now, on the account each one's starts use: of an agent with a
+    /// run that can go on and is recorded on another version than the one a start runs, and of no other, so that
+    /// otherwise nothing is started but the once-per-file `--version` of the program a start runs.
+    pub(crate) async fn read_next_starts(
+        &self,
+        environment: &HashMap<OsString, OsString>,
+        login_path: Option<&str>,
+    ) {
         let Some((root, _)) = self.relaunch_from.get() else {
             return;
         };
-        let environment = crate::start_session::phone_environment();
         for agent in [AgentKind::Claude, AgentKind::Codex] {
+            if !self
+                .another_version_goes_on(&agent, environment, login_path)
+                .await
+            {
+                self.forget_next_start(&agent).await;
+                continue;
+            }
             let account = match crate::accounts::AccountEnv::active(&self.store, root, &agent) {
                 Ok(account) => account,
                 Err(err) => {
@@ -78,7 +94,7 @@ impl Daemon {
             };
             let next = crate::start_session::next_start(
                 &self.agents,
-                &environment,
+                environment,
                 account.as_ref(),
                 &agent,
                 self.config.agent_bin(&agent),
@@ -89,6 +105,42 @@ impl Daemon {
                 self.set_next_start(agent, next).await;
             }
         }
+    }
+
+    /// Whether a run of `agent` that can go on, live or ended and relaunchable, is recorded on another version than
+    /// the program a start runs now.
+    async fn another_version_goes_on(
+        &self,
+        agent: &AgentKind,
+        environment: &HashMap<OsString, OsString>,
+        login_path: Option<&str>,
+    ) -> bool {
+        let mut versions = Vec::new();
+        for (uid, version, _) in self.db.run_picks().await.unwrap_or_default() {
+            let Some(version) = version.as_deref().and_then(parse_version) else {
+                continue;
+            };
+            let Ok(Some(row)) = self.db.get_session(uid.clone()).await else {
+                continue;
+            };
+            let ended = matches!(row.lifecycle, Lifecycle::Exited | Lifecycle::Failed);
+            if row.agent == *agent && (!ended || self.db.relaunchable(uid).await.unwrap_or(false)) {
+                versions.push(version);
+            }
+        }
+        if versions.is_empty() {
+            return false;
+        }
+        let configured = self.config.agent_bin(agent);
+        let program = match agent {
+            AgentKind::Codex => {
+                crate::start_session::codex_path_in(environment, configured, login_path)
+            }
+            _ => crate::start_session::claude_path_in(environment, configured, login_path),
+        };
+        program
+            .and_then(|program| crate::agent_copies::own_version(environment, login_path, &program))
+            .is_some_and(|now| versions.iter().any(|version| *version != now))
     }
 
     /// A change of a Claude Code or Codex run's model or effort that is kept as its pick, and its answer: any model

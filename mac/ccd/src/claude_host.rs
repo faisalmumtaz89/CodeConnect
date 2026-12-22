@@ -18226,6 +18226,45 @@ pub(crate) mod tests {
         (options, played)
     }
 
+    /// **A computer with no run on another version than a start's is asked nothing**: with no run, no program is
+    /// started; with a run on the version a start runs, only that program's `--version`, and what was read of
+    /// another version before is forgotten. One on another version is asked what a start offers.
+    #[tokio::test]
+    async fn a_computer_with_no_run_on_another_version_is_asked_nothing() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = relaunch_rig();
+        let (claude, environment) = crate::start_session::test_claude(&rig.root);
+        let beside = |name: &str| PathBuf::from(format!("{}.{name}", claude.display()));
+        let asked = || std::fs::read_to_string(beside("argv")).unwrap_or_default();
+        rig.daemon.read_next_starts(&environment, None).await;
+        assert_eq!(asked(), "", "no run");
+
+        let (rig, played) = idle_run_on(rig).await;
+        std::fs::write(beside("version"), "2.1.322 (Claude Code)\n").unwrap();
+        std::fs::remove_file(beside("argv")).ok();
+        rig.daemon
+            .set_next_start(AgentKind::Claude, newer_claude())
+            .await;
+        for _ in 0..2 {
+            rig.daemon.read_next_starts(&environment, None).await;
+        }
+        // Only its version is asked, again only if the system touched the file after it first ran.
+        let asked_then = asked();
+        assert!(
+            !asked_then.is_empty() && asked_then.lines().all(|ask| ask == "--version"),
+            "its run is on the version a start runs: {asked_then}"
+        );
+        assert!(rig.daemon.next_start(&AgentKind::Claude).await.is_none());
+
+        // The person's own install changes.
+        std::fs::write(beside("version"), "2.1.400 (Claude Code)\n").unwrap();
+        let script = std::fs::read_to_string(&claude).unwrap() + "\n";
+        std::fs::write(&claude, script).unwrap();
+        rig.daemon.read_next_starts(&environment, None).await;
+        assert!(asked().contains("auth status"), "{}", asked());
+        stop(&played.dir);
+    }
+
     /// **A model picked while a run is on an older Claude Code starts it again on the newer one with the next
     /// message.** The list shows the newer version's models before the pick; the pick is sent to nothing and reads as
     /// chosen; the message stops the idle process and resumes its session on the picked model. Without a pick the

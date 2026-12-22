@@ -264,7 +264,7 @@ fn updates_off(
 type Identity = (u64, u64, i64, i64);
 
 /// The version the program at `program` reports, asked once for each file it has been.
-fn own_version(
+pub(crate) fn own_version(
     environment: &HashMap<OsString, OsString>,
     login_path: Option<&str>,
     program: &Path,
@@ -574,7 +574,7 @@ async fn read_list(daemon: &Daemon, root: &Path) {
         Err(err) => crate::log_error!("could not read what the live runs run: {err:#}"),
     }
     // What the runs still on an older version are offered.
-    daemon.read_next_starts().await;
+    daemon.read_next_starts(&environment, login_path).await;
 }
 
 #[cfg(test)]
