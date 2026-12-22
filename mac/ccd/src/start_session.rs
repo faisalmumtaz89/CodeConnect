@@ -779,7 +779,8 @@ pub struct KnownAgents {
     /// The last check, with the accounts it was made on: a list answers from it only while those are still the ones
     /// each agent's starts use.
     last: Mutex<Option<(Selections, Vec<AgentAvailability>)>>,
-    offers: Mutex<HashMap<String, (String, Offer)>>,
+    /// What each agent offered on each account: at which version, and when it was asked.
+    offers: Mutex<HashMap<String, (String, Offer, std::time::Instant)>>,
     /// The models an ACP provider listed at rest ([`crate::acp_probe`]), by the binary it listed them at and when.
     listed: Mutex<HashMap<String, Listed>>,
     /// Parsed CLI versions keyed by `agent.as_str()`, validated against the binary `(path, size, mtime)` fingerprint.
@@ -828,8 +829,44 @@ impl KnownAgents {
         let offers = self.offers.lock().unwrap_or_else(|p| p.into_inner());
         offers
             .get(&offer_key(agent, account))
-            .filter(|(at, _)| at == version)
-            .map(|(_, offer)| offer.clone())
+            .filter(|(at, ..)| at == version)
+            .map(|(_, offer, _)| offer.clone())
+    }
+
+    /// [`KnownAgents::offered`] while that answer is good: for [`LISTED_FOR`], after which Claude Code and Codex are
+    /// asked again, so a model they have since been given is listed.
+    fn current(
+        &self,
+        agent: &AgentKind,
+        account: Option<&crate::accounts::AccountEnv>,
+        version: &str,
+    ) -> Option<Offer> {
+        let offers = self.offers.lock().unwrap_or_else(|p| p.into_inner());
+        offers
+            .get(&offer_key(agent, account))
+            .filter(|(at, _, asked)| at == version && asked.elapsed() < LISTED_FOR)
+            .map(|(_, offer, _)| offer.clone())
+    }
+
+    /// The last answer kept for `agent` on `account`, whatever its version and age: what a list shows when asking it
+    /// again fails.
+    fn last(
+        &self,
+        agent: &AgentKind,
+        account: Option<&crate::accounts::AccountEnv>,
+    ) -> Option<Offer> {
+        let offers = self.offers.lock().unwrap_or_else(|p| p.into_inner());
+        offers
+            .get(&offer_key(agent, account))
+            .map(|(_, offer, _)| offer.clone())
+    }
+
+    /// Every kept answer as if it had been asked `by` earlier.
+    #[cfg(test)]
+    fn age(&self, by: Duration) {
+        for (.., asked) in self.offers.lock().unwrap().values_mut() {
+            *asked -= by;
+        }
     }
 
     pub(crate) fn routing(
@@ -839,7 +876,7 @@ impl KnownAgents {
         model: Option<&str>,
     ) -> (Option<String>, Option<String>) {
         let offers = self.offers.lock().unwrap_or_else(|p| p.into_inner());
-        let Some((_, offer)) = offers.get(&offer_key(agent, account)) else {
+        let Some((_, offer, _)) = offers.get(&offer_key(agent, account)) else {
             return (None, None);
         };
         let resolved = match model {
@@ -913,7 +950,8 @@ impl KnownAgents {
         offer: Offer,
     ) {
         let mut offers = self.offers.lock().unwrap_or_else(|p| p.into_inner());
-        offers.insert(offer_key(agent, account), (version.to_string(), offer));
+        let kept = (version.to_string(), offer, std::time::Instant::now());
+        offers.insert(offer_key(agent, account), kept);
     }
 
     /// Cached parsed CLI version for `agent` when its binary `(path, size, mtime)` fingerprint matches.
@@ -2899,8 +2937,9 @@ pub(crate) fn home_in(environment: &HashMap<OsString, OsString>) -> PathBuf {
 
 /// The models Claude Code at `ready` offers a start. Asking starts it, and Claude
 /// Code refreshes its caches in `~/.claude.json` as it starts, so a signed-in
-/// claude's answer is kept for its version, and asked again once it is updated or
-/// the daemon restarts. A claude that `auth status` says is signed out is not asked,
+/// claude's answer is kept for its version, and asked again once it is updated, the
+/// daemon restarts, or [`LISTED_FOR`] has passed; asked in vain, the last answer is
+/// listed. A claude that `auth status` says is signed out is not asked,
 /// since its start is refused. One whose sign-in is not known is asked at every
 /// list, since its start goes on.
 async fn claude_models(
@@ -2913,7 +2952,7 @@ async fn claude_models(
         return Vec::new();
     }
     if ready.signed_in == Some(true) {
-        if let Some(kept) = known.offered(&AgentKind::Claude, account, &ready.version) {
+        if let Some(kept) = known.current(&AgentKind::Claude, account, &ready.version) {
             if kept.signed_in == Some(true) {
                 return kept.models;
             }
@@ -2928,7 +2967,10 @@ async fn claude_models(
     )
     .await
     else {
-        return Vec::new();
+        return known
+            .last(&AgentKind::Claude, account)
+            .map(|kept| kept.models)
+            .unwrap_or_default();
     };
     asked.signed_in = ready.signed_in;
     known.keep(&AgentKind::Claude, account, &ready.version, asked.clone());
@@ -2964,7 +3006,8 @@ pub(crate) struct Offer {
 /// Asking starts it, and it reaches chatgpt.com, and signed out github.com too (its
 /// plugin sync, which leaves a 4 KB `~/.codex/.tmp/git-*` folder Codex never
 /// removes). So an answer that says it is signed in is kept for that version: it is
-/// asked again once Codex is updated or the daemon restarts. A signed-out answer is
+/// asked again once Codex is updated, the daemon restarts, or [`LISTED_FOR`] has
+/// passed; asked in vain, the last answer stands. A signed-out answer is
 /// asked again only once `login status` says it is signed in. That status does not
 /// count a model provider of the user's own, so one set up while the daemon runs is
 /// offered once Codex is updated or the daemon restarts.
@@ -2976,7 +3019,7 @@ async fn offer(
     agent: &AgentKind,
     version: &str,
 ) -> Option<Offer> {
-    let kept = known.offered(agent, account, version);
+    let kept = known.current(agent, account, version);
     if let Some(kept) = &kept {
         if kept.signed_in == Some(true) {
             return Some(kept.clone());
@@ -2986,14 +3029,17 @@ async fn offer(
     if let (Some(kept), false) = (&kept, signed_in) {
         return Some(kept.clone());
     }
-    let mut asked = ask(
+    let Some(mut asked) = ask(
         environment,
         account,
         &[codex.as_os_str()],
         agent,
         !signed_in,
     )
-    .await?;
+    .await
+    else {
+        return known.last(agent, account);
+    };
     if signed_in {
         asked.signed_in = Some(true);
     }
@@ -8242,6 +8288,70 @@ esac"#;
         }
         assert_eq!(asked(&rig, "app-server"), 2);
         assert_eq!(asked(&rig, "login status"), 2);
+    }
+
+    /// **Claude Code's and Codex's models are asked again after [`LISTED_FOR`]**, so a model the account has since
+    /// been given is listed without the agent's version moving; an ask that fails then lists the last good answer.
+    #[tokio::test]
+    async fn an_agents_models_are_asked_again_and_the_last_good_ones_kept() {
+        let claude = |model: &str| {
+            format!(
+                "{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\"request_id\":\"models\",\
+                 \"response\":{{\"models\":[{{\"value\":\"{model}\",\"displayName\":\"{model}\",\
+                 \"description\":\"\"}}]}}}}}}\n"
+            )
+        };
+        let codex = |model: &str| {
+            format!(
+                "{{\"id\":1,\"result\":{{}}}}\n{{\"id\":2,\"result\":{{\"data\":[{{\"model\":\"{model}\",\
+                 \"displayName\":\"{model}\",\"hidden\":false,\"supportedReasoningEfforts\":[]}}]}}}}\n"
+            )
+        };
+        let rig = recording("stale-claude");
+        let ready = Rig::new("stale-codex", ANSWERING);
+        login_status(&ready, 0);
+        let account = rig.account(&AgentKind::Claude);
+        let known = KnownAgents::default();
+        let listed = || async {
+            let claude =
+                agent_availability(&AgentKind::Claude, &known, &rig.env, Some(&account), None)
+                    .await;
+            let codex = offer(
+                &known,
+                &ready.env,
+                None,
+                &ready.launcher,
+                &AgentKind::Codex,
+                "0.167.0",
+            )
+            .await;
+            (
+                claude
+                    .models
+                    .into_iter()
+                    .map(|m| m.value)
+                    .collect::<Vec<_>>(),
+                codex.map(|offer| values(&offer).join(" ")),
+            )
+        };
+        let both = |model: &str| (vec![model.to_string()], Some(model.to_string()));
+
+        rig.claude_says("ask", &claude("old"));
+        answer(&ready, "codex", &codex("old"));
+        assert_eq!(listed().await, both("old"));
+        rig.claude_says("ask", &claude("new"));
+        answer(&ready, "codex", &codex("new"));
+        assert_eq!(
+            listed().await,
+            both("old"),
+            "a fresh answer is not asked for again"
+        );
+        known.age(LISTED_FOR);
+        assert_eq!(listed().await, both("new"));
+        rig.claude_says("ask", "nothing it can read\n");
+        std::fs::remove_file(format!("{}.codex", ready.launcher.display())).unwrap();
+        known.age(LISTED_FOR);
+        assert_eq!(listed().await, both("new"), "asked in vain");
     }
 
     /// A codex beside the rig's claude, so on its login shell's `PATH`. It says the
