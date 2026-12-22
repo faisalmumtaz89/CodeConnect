@@ -18114,6 +18114,19 @@ pub(crate) mod tests {
         start + Duration::from_secs(minutes * 60)
     }
 
+    /// The idle sweeps of the quiet run `uid`, from `minutes` after `t`, until one stops it. A sweep leaves a run whose
+    /// gates are held, as a mail wake holds them while it decides, or whose standing has just changed, for a later one,
+    /// as the daemon's own sweeps do.
+    async fn swept_until_stopped(rig: &Rig, uid: &str, t: std::time::Instant, minutes: u64) {
+        for at in (minutes..).step_by(30) {
+            rig.daemon.stop_idle_runs(minutes_after(t, at)).await;
+            if kept(rig, uid).0 != "live" {
+                return;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
     /// A live run that relaunches, idle: its claude's session named, its one turn over, a command of that turn too.
     async fn idle_run() -> (Rig, Played) {
         idle_run_on(relaunch_rig()).await
@@ -18650,7 +18663,7 @@ pub(crate) mod tests {
         let t = std::time::Instant::now();
         rig.daemon.stop_idle_runs(t).await;
         let (_, (dir, old)) = tokio::join!(
-            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            swept_until_stopped(&rig, &uid, t, 30),
             host_stops(played, 6)
         );
         picks(&rig.daemon, &uid, Some("sonnet"), None).await;
@@ -18729,7 +18742,7 @@ pub(crate) mod tests {
         rig.daemon.stop_idle_runs(minutes_after(t, 29)).await;
         assert_eq!(host_hears(&mut played).await, None, "not at 29 minutes");
         let (_, (dir, old)) = tokio::join!(
-            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            swept_until_stopped(&rig, &uid, t, 30),
             host_stops(played, 6)
         );
         assert_eq!(
@@ -18831,7 +18844,7 @@ pub(crate) mod tests {
             rig.daemon.stop_idle_runs(t).await;
             let answer = || mails(&rig, &other, &uid, "2 bugs", Some(&asked.message_id));
             let (_, (sent, (dir, old))) =
-                tokio::join!(rig.daemon.stop_idle_runs(minutes_after(t, 30)), async {
+                tokio::join!(swept_until_stopped(&rig, &uid, t, 30), async {
                     let read = next(&mut played.lines).await;
                     assert!(matches!(read, Some(ToHost::Stop { .. })), "{read:?}");
                     let sent = if during { Some(answer().await) } else { None };
@@ -18865,7 +18878,7 @@ pub(crate) mod tests {
             let t = std::time::Instant::now();
             rig.daemon.stop_idle_runs(t).await;
             let (_, (dir, old)) = tokio::join!(
-                rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+                swept_until_stopped(&rig, &uid, t, 30),
                 host_stops(played, 6)
             );
             let starting = || async {
@@ -18933,7 +18946,7 @@ pub(crate) mod tests {
         let t = std::time::Instant::now();
         rig.daemon.stop_idle_runs(t).await;
         tokio::join!(
-            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            swept_until_stopped(&rig, &uid, t, 30),
             host_stops(played, 6)
         );
         let claude = PathBuf::from(rig.daemon.config.claude_bin.clone().unwrap());
@@ -19008,7 +19021,7 @@ pub(crate) mod tests {
             let t = std::time::Instant::now();
             rig.daemon.stop_idle_runs(t).await;
             tokio::join!(
-                rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+                swept_until_stopped(&rig, &uid, t, 30),
                 host_stops(played, 6)
             );
             rusqlite::Connection::open(rig.root.join("events.db"))
@@ -19041,7 +19054,7 @@ pub(crate) mod tests {
             let t = std::time::Instant::now();
             rig.daemon.stop_idle_runs(t).await;
             let (_, (dir, old)) = tokio::join!(
-                rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+                swept_until_stopped(&rig, &uid, t, 30),
                 host_stops(played, 6)
             );
             let db = &rig.daemon.db;
@@ -19149,10 +19162,11 @@ pub(crate) mod tests {
         // SAFETY: kill(2) of the process this test's stand-in left.
         unsafe { libc::kill(left, libc::SIGKILL) };
         assert_eq!(heard, None, "it was stopped");
+        let uid = played.uid.clone();
         gone(left).await;
         rig.daemon.stop_idle_runs(minutes_after(t, 31)).await;
         tokio::join!(
-            rig.daemon.stop_idle_runs(minutes_after(t, 61)),
+            swept_until_stopped(&rig, &uid, t, 61),
             host_stops(played, 5)
         );
     }
@@ -19163,6 +19177,7 @@ pub(crate) mod tests {
     async fn activity_begins_an_idle_runs_thirty_minutes_again() {
         let _env = crate::ProcessEnvRead::take();
         let (rig, mut played) = idle_run().await;
+        let uid = played.uid.clone();
         let t = std::time::Instant::now();
         rig.daemon.stop_idle_runs(t).await;
         turn_begins(&mut played, 6, "turn-2").await;
@@ -19172,7 +19187,7 @@ pub(crate) mod tests {
             assert_eq!(host_hears(&mut played).await, None, "at {minutes} minutes");
         }
         tokio::join!(
-            rig.daemon.stop_idle_runs(minutes_after(t, 60)),
+            swept_until_stopped(&rig, &uid, t, 60),
             host_stops(played, 8)
         );
     }
@@ -19360,7 +19375,7 @@ pub(crate) mod tests {
         let t = std::time::Instant::now();
         rig.daemon.stop_idle_runs(t).await;
         let (_, (dir, old)) = tokio::join!(
-            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            swept_until_stopped(&rig, &uid, t, 30),
             host_stops(played, 5)
         );
         (rig, uid, offered, dir, old)
@@ -19675,7 +19690,7 @@ pub(crate) mod tests {
         let t = std::time::Instant::now();
         rig.daemon.stop_idle_runs(t).await;
         let (_, (dir, old)) = tokio::join!(
-            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            swept_until_stopped(&rig, &uid, t, 30),
             host_stops(played, 5)
         );
         let (sent, (_, relaunched)) = tokio::join!(
@@ -19780,7 +19795,7 @@ pub(crate) mod tests {
         let (uid, t) = (played.uid.clone(), std::time::Instant::now());
         rig.daemon.stop_idle_runs(t).await;
         tokio::join!(
-            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            swept_until_stopped(&rig, &uid, t, 30),
             host_stops(played, 6)
         );
         let claimed = crate::moves::claim(
@@ -19844,7 +19859,7 @@ pub(crate) mod tests {
         let (uid, t) = (played.uid.clone(), std::time::Instant::now());
         rig.daemon.stop_idle_runs(t).await;
         let (_, sent, (options, relaunched)) = tokio::join!(
-            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            swept_until_stopped(&rig, &uid, t, 30),
             async {
                 until_stopping(&rig.daemon, &uid).await;
                 send_as_app(&rig.daemon, &uid, "r-race", "one more thing").await
@@ -20051,7 +20066,7 @@ pub(crate) mod tests {
             let t = std::time::Instant::now();
             rig.daemon.stop_idle_runs(t).await;
             tokio::join!(
-                rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+                swept_until_stopped(&rig, &uid, t, 30),
                 host_stops(played, 6)
             );
             assert_eq!(kept(&rig, &uid).0, "exited");
@@ -20191,7 +20206,7 @@ pub(crate) mod tests {
                 continue;
             }
             let (_, (dir, old)) = tokio::join!(
-                rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+                swept_until_stopped(&rig, &uid, t, 30),
                 host_stops(played, 6)
             );
             assert!(summary(&rig.daemon, &uid).await.relaunchable);
@@ -20273,7 +20288,7 @@ pub(crate) mod tests {
         let t = std::time::Instant::now();
         rig.daemon.stop_idle_runs(t).await;
         let (_, (dir, old)) = tokio::join!(
-            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            swept_until_stopped(&rig, &uid, t, 30),
             host_stops(played, 5)
         );
         let sent = mails(&rig, &other, &uid, "hello", None).await;
