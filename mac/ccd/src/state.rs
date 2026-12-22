@@ -6142,8 +6142,7 @@ impl Daemon {
                 // the refusal answer, which is the affordance this app's rule forbids.
                 //
                 // A run started on the engine reads `subscribed` while its link is attached and
-                // it is live; `bound_not_started` once its app-server ended without ccd stopping
-                // it, or End run ended it, which the person's next message relaunches
+                // it is live; `bound_not_started` on an ended run the person's next message relaunches
                 // ([`crate::codex_host::relaunch`]), so the apps offer the composer and not Stop;
                 // and `none` otherwise: before its reconnect, after one that failed and while it
                 // is stopping. Both apps offer Stop and the composer on this field.

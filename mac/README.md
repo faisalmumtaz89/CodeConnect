@@ -912,7 +912,7 @@ refuses that update nothing is sent, and the choice stays. A run that nothing re
 isn’t running, so nothing was changed.", `not_live`).
 ccd stops the process of a run on this computer, of any agent, that has been idle for 30 minutes, so that its memory
 is free. Its end reads "Stopped: its process ended" with no exit code and no `ended_by`, so the next message
-relaunches it as above, and its shell stays open until the run is ended, removed or archived. The 30 minutes are looked at on the liveness tick
+relaunches it as above, and its shell stays open until the run is removed or archived, or an older app's `stop_run` ends it. The 30 minutes are looked at on the liveness tick
 (`liveness_sweep_secs`, each minute; 0 turns the idle stop off too) and begin again after any event of the run,
 anything its shell prints, and a ccd restart. A run is idle while it is `live` with its link attached and a
 conversation to resume, and nothing holds it: a turn, an open card, a message, mail, setting, move, rewind, handoff or
@@ -1204,7 +1204,7 @@ turn was waiting on closes. A retry with the same request id is answered from th
 and a Stop for a turn whose stop is already on its way is refused at once.
 Both apps offer Stop and the composer on the run's `codex_link` in the fleet. For a run
 started on the engine it reads `subscribed` while the run's link is attached and the run is
-`live`; `bound_not_started` once its app-server died without ccd stopping it, so the apps
+`live`; `bound_not_started` on an ended run that a message relaunches, so the apps
 offer the composer, whose message relaunches the run, and not Stop; and `none` otherwise:
 before its reconnect, after one that failed, while it is stopping, and on a run that
 cannot be relaunched. A run started from an app, of either agent, files a `link_state` fact when its link
@@ -2007,7 +2007,7 @@ shared `/tmp` is not yours to change.
   (with "; uncommitted changes stay in its worktree" when there are any), then its last reply,
   the whole at most 8 KB (cut, saying so), and files a `report` notice there `{from_uid,
   outcome, at, commits, branch, uncommitted, text}`, `text` being the message's words after its
-  header, for the apps to show (an ended session gets the notice alone); the message wakes it as
+  header, for the apps to show (a session mail cannot resume gets the notice alone); the message wakes it as
   any message does. How it
   ended is `finished`, `you stopped it`, `failed` or `at its <5-hour, weekly…> limit`, or an outcome of its
   own when an older app's `stop_run` stopped it, which current apps show as `stopped`; a limit's with ", resets <h:mm AM/PM>" when its account's window says when. The reply is

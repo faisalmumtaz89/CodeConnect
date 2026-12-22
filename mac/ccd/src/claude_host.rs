@@ -18709,13 +18709,13 @@ mod tests {
         }
     }
 
-    /// **Removing a session stops its agent first, then removes it**, whether the run is live, due to move to another
-    /// account, still starting, or already stopping: its host is told to stop and is gone, nothing of the run is left,
+    /// **Removing a session stops its agent first, then removes it**, whether the run is live, waiting on a card, due to
+    /// move to another account, still starting, or already stopping: its host is told to stop and is gone, nothing of the run is left,
     /// and nothing is filed for it afterwards. A session that started it hears that it is over.
     #[tokio::test]
     async fn removing_a_running_session_stops_its_agent_first() {
         let _env = crate::ProcessEnvRead::take();
-        for case in ["live", "due to move", "stopping", "starting"] {
+        for case in ["live", "card open", "due to move", "stopping", "starting"] {
             let rig = rig();
             let remove = |uid: String| {
                 let daemon = Arc::clone(&rig.daemon);
@@ -18747,6 +18747,12 @@ mod tests {
                            VALUES('{uid}', '01MAIN', 'b', 0, 0);"
                     ))
                     .unwrap();
+                let mut exit_seq = 3;
+                if case == "card open" {
+                    host_asks_to_read(&mut played, exit_seq, "toolu_read").await;
+                    assert!(rig.daemon.has_pending_cards(&uid).await, "its card is open");
+                    exit_seq += 1;
+                }
                 if case == "due to move" {
                     let due = Some(Store::SWITCH_WAITING);
                     rig.daemon.store.set_switch_state(&uid, due).unwrap();
@@ -18761,7 +18767,7 @@ mod tests {
                 let (removed, _) = tokio::join!(remove(uid.clone()), async {
                     // A start under way, which its report waits for.
                     let _start = rig.daemon.start_gate.lock().await;
-                    host_stops(played, 3).await;
+                    host_stops(played, exit_seq).await;
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 });
                 let reports: Vec<_> = rig
