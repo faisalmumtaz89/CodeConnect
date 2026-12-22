@@ -50,29 +50,22 @@ extension Machines {
 
     /// What Remove asks of `row`, once.
     public func removeAsk(for row: FleetRow) -> RemoveAsk {
-        removeAsk(for: row, record: { (try? SandboxRecords.load($0)) ?? nil })
-    }
-
-    func removeAsk(for row: FleetRow, record: (String) -> SandboxRecord?) -> RemoveAsk {
         let agent = row.summary.agent.displayName
         // A turn held on a card stops with it too.
         let working = [.running, .blocked].contains(row.status)
         guard let place = row.summary.sandboxProvider else {
             return RemoveAsk(
-                row: row, words: FleetWords.removeAsk(row.label.project, agent: agent, working: working),
-                sandbox: nil, start: false)
+                row: row, words: FleetWords.removeAsk(row.label.project, agent: agent, working: working), start: false)
         }
         if canRemoveStart(row) {
-            return RemoveAsk(
-                row: row, words: SandboxMoveWords.removeStartAsk(title: row.title, agent: agent, place: place),
-                sandbox: nil, start: true)
+            return RemoveAsk(row: row, words: SandboxMoveWords.removeStartAsk(title: row.title, agent: agent, place: place), start: true)
         }
         return RemoveAsk(
             row: row,
             words: SandboxMoveWords.removeAsk(
                 title: row.title, agent: agent, home: model(for: row.machineID)?.machineName ?? "your computer",
                 working: working),
-            sandbox: record(row.id)?.id, start: false)
+            start: false)
     }
 
     /// Remove the session as its card asked: why it was not removed, or nil. A start's card only ever gives the start up; a
@@ -97,18 +90,18 @@ extension Machines {
                 return nil
             }
             if let blocked = removeBlocked(row) { return "\(blocked)." }
-            // The card named what goes from where the session was.
-            guard row.summary.sandboxProvider == ask.row.summary.sandboxProvider else { return SandboxMoveWords.movedSince }
-            // Nor does it reach a sandbox made since, or one this device had no record of as it opened.
-            let held = row.summary.sandboxProvider == nil ? nil : record(row.id)
-            if let held, held.id != ask.sandbox { return SandboxMoveWords.movedSince }
+            // The card named what goes from where the session was: it has changed place when its home counts another
+            // flip (none before its first move), or, on a home older than that count, when it is somewhere else.
+            guard row.summary.sandboxProvider == ask.row.summary.sandboxProvider,
+                row.summary.place?.epoch ?? 0 == ask.row.summary.place?.epoch ?? 0
+            else { return SandboxMoveWords.movedSince }
             // Home gives a move up until the session changes place.
             if let place = row.summary.place, place.here ? place.moving == .out : place.moving == .home {
                 try await giveUpMove(of: row, from: home, record: record, move: move)
             }
             if row.summary.sandboxProvider != nil {
-                guard let held else { return SandboxMoveWords.noKeyToSandbox }
-                try await move(held) { try await home.connection.move($0) }.remove(held)
+                guard let record = record(row.id) else { return SandboxMoveWords.noKeyToSandbox }
+                try await move(record) { try await home.connection.move($0) }.remove(record)
                 await handedHome(row.id, to: home)
             }
         } catch {
@@ -136,12 +129,10 @@ extension Machines {
     }
 }
 
-/// Remove's question about `row`, as it was opened: `sandbox`, the sandbox it deletes, as this device's record named it;
-/// `start`, that it only gives up a start another device began.
+/// Remove's question about `row`, as it was opened: `start`, that it only gives up a start another device began.
 public struct RemoveAsk: Sendable {
     public let row: FleetRow
     public let words: AskWords
-    let sandbox: String?
     let start: Bool
 }
 
