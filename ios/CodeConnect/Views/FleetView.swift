@@ -1034,13 +1034,15 @@ struct FleetView: View {
     }
 
     private func openStarted() {
-        if sandboxStart != nil {
+        switch StartPage(sent: startedRequest, sandbox: sandboxStart) {
+        case .sent(let id):
+            startedRequest = nil
+            path = [SessionRoute(key: "start-\(id)", startRequestID: id)]
+        case .sandbox:
             path = [SessionRoute(key: "sandbox-start", sandboxStart: true)]
-            return
+        case .none:
+            sandboxStart = nil
         }
-        guard let id = startedRequest else { return }
-        startedRequest = nil
-        path = [SessionRoute(key: "start-\(id)", startRequestID: id)]
     }
 
     /// Ask every computer for its projects. The computer is chosen in the

@@ -3,10 +3,11 @@ import SwiftUI
 
 /// The page of a session begun in a sandbox, in the form's place: the step under way as its heading, the steps with
 /// their marks, and at the sign-in step what the person does to approve the agent there (Cancel stops the start from the
-/// first step on). When the session opens the page gives way to it.
+/// first step on). When the session opens the page gives way to it; a page coming up on a start already opened or
+/// cancelled gives way to the form.
 struct SandboxStartPage: View {
     let flow: SandboxFlow
-    /// Back to the form from a start that failed or was cancelled.
+    /// Back to the form.
     let close: () -> Void
     let started: (String) -> Void
     var body: some View {
@@ -18,7 +19,7 @@ struct SandboxStartPage: View {
             }
         }
         .onChange(of: flow.outcome) { _, outcome in finish(outcome) }
-        .task { finish(flow.outcome) }
+        .task { if !flow.holdsStartPage { close() } }
     }
 
     private func finish(_ outcome: SandboxFlow.Outcome) {

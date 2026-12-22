@@ -348,6 +348,15 @@ public final class SandboxFlow: SandboxSignInApproval {
     /// Whether Cancel still gives it up: until home has the code, and never for a session on its way home.
     public var canCancel: Bool { outcome == .running && step < .sending && kind != .moveHome }
 
+    /// Whether a start's page is still to be shown to someone not on it: while it runs, and to say why it failed. A
+    /// start that opened is in the list like any session, and a cancelled one left nothing.
+    public var holdsStartPage: Bool {
+        switch outcome {
+        case .running, .failed: true
+        case .opened, .cancelled: false
+        }
+    }
+
     // MARK: What the page says
 
     /// The signed-in step waits on the person while the sign-in is open, failed or run out.

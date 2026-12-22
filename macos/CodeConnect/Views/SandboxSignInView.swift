@@ -3,7 +3,7 @@ import SwiftUI
 
 /// What approves the agent in a sandbox, wherever its step shows (the start page, a move's rows, another device's start
 /// in its session): Claude's link and the code its page shows, or Codex's page and the code entered there. A refused or
-/// run-out sign-in says so in the agent's words and offers Try Again. Cancel is always here, and Esc is Cancel.
+/// run-out sign-in says so in the agent's words and offers Try Again. Cancel stands with each of these, and Esc is Cancel.
 struct SandboxSignInView: View {
     let step: any SandboxSignInApproval
     var width: CGFloat = 440
@@ -14,6 +14,11 @@ struct SandboxSignInView: View {
         @State private var code = ""
     #endif
     @Environment(\.openURL) private var openURL
+
+    /// Whether the step at `state` has something to show, and with it its Cancel.
+    static func drawsCancel(_ state: SandboxSignInState) -> Bool {
+        state.step == .failed || state.step == .expired || state.needsCode || state.userCode != nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.size(8)) {

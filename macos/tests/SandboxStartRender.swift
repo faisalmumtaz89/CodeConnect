@@ -105,6 +105,20 @@ struct SandboxStartRender {
         if !differs(open, dimmed, in: (x: 190, y: 715, width: 400, height: 30)) { failures.append("a dimmed row shows no reason") }
         if !differs(agent, dimmed, in: (x: 190, y: 715, width: 400, height: 30)) { failures.append("every dimmed row shows the same reason") }
         if !differs(open, chosen, in: (x: 80, y: 1064, width: 200, height: 56)) { failures.append("the chip does not name the sandbox") }
+        // A start that finished while its page was not up does not open its session over what the person does now.
+        for (name, outcome, leaves) in [
+            ("running", SandboxFlow.Outcome.running, 0), ("failed", .failed("no"), 0),
+            ("opened", .opened(session: "u"), 1), ("cancelled", .cancelled, 1),
+        ] {
+            var opened = 0, closed = 0
+            _ = snapshot(
+                SandboxStartPage(
+                    flow: .fixture(step: .opening, outcome: outcome), close: { closed += 1 }, started: { _ in opened += 1 }),
+                size: CGSize(width: 700, height: 500), wait: 0.5)
+            if opened != 0 || closed != leaves {
+                failures.append("a page coming up on a start \(name) opens \(opened) and closes \(closed), not 0 and \(leaves)")
+            }
+        }
         if !failures.isEmpty {
             for failure in failures { print(failure) }
             exit(EXIT_FAILURE)

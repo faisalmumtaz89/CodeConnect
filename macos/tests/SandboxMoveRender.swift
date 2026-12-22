@@ -111,6 +111,31 @@ struct SandboxMoveRender {
             size: column, wait: 0.5)
         try write(failed, "move-rows-failed", in: out)
 
+        // One Cancel on the rows, whatever the sign-in step shows.
+        NSApp.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        let device = SandboxSignInState(
+            agent: "codex", step: .waiting, link: URL(string: "https://auth.openai.com/codex/device")!, userCode: "ABCD-12345",
+            secondsLeft: 840)
+        for (name, signIn) in [
+            ("claude-code", waiting), ("codex-code", device),
+            ("expired", SandboxSignInState(agent: "codex", step: .expired, message: "The code ran out.")),
+            ("no-code-yet", SandboxSignInState(agent: "codex", step: .waiting)),
+        ] {
+            let flow = SandboxFlow.fixture(
+                agent: signIn.agent == "codex" ? .codex : .claude, step: .signingIn, signIn: signIn, job: .moveOut(session: "u"),
+                asked: asked)
+            let host = NSHostingView(rootView: rows(flow).environment(\.colorScheme, .dark))
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: column.width, height: 600), styleMask: .borderless, backing: .buffered,
+                defer: false)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
+            let cancels = ToolCallMeasure.elements(in: host).keys.filter { ["session.move.cancel", "start.sandbox.cancel"].contains($0) }
+            if cancels.count != 1 { failures.append("\(name) draws \(cancels.count) Cancel: \(cancels.sorted())") }
+            if name == "codex-code" { try write(snapshot(rows(flow), size: column, wait: 0.5), "move-rows-codex", in: out) }
+        }
+
         // A stash is named on the card only when one is left; a working agent adds its row; a move home has no sign-in step.
         if !differs(homeCard, stashCard, in: (x: 0, y: 0, width: 400, height: 400)) { failures.append("the stash is not named") }
         if !differs(outCard, workingCard, in: (x: 0, y: 0, width: 400, height: 400)) { failures.append("a working agent adds no row") }

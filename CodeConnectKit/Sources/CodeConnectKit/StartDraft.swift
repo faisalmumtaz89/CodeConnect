@@ -200,8 +200,11 @@ public final class StartDraft {
         flow.begin()
     }
 
-    /// Back to the form from the sandbox start's page: a start that failed or was cancelled. The message stays.
-    public func endSandboxStart() { sandboxStart = nil }
+    /// Back to the form from the sandbox start's page. The message stays after a start that failed or was cancelled, and
+    /// is spent with one that opened.
+    public func endSandboxStart() {
+        if case .opened = sandboxStart?.outcome { didOpen() } else { sandboxStart = nil }
+    }
 
     /// A start was sent; any start sent before is let go.
     public func didSend(_ requestID: String, asking ask: Ask) { sent = Sent(requestID: requestID, ask: ask) }

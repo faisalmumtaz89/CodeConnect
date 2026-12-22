@@ -322,6 +322,39 @@ final class SandboxStartTests: XCTestCase {
         XCTAssertEqual(machines.sandboxWait(for: key), "Starting in E2B. You can reply once it’s there.", "a reply still waits")
     }
 
+    func testAnOrdinaryStartTakesThePageFromAnEarlierSandboxStart() {
+        for outcome in [SandboxFlow.Outcome.running, .failed("no"), .opened(session: "UID1"), .cancelled] {
+            let earlier = SandboxFlow.fixture(step: .signingIn, outcome: outcome)
+            XCTAssertEqual(StartPage(sent: "r1", sandbox: earlier), .sent(requestID: "r1"), "\(outcome)")
+        }
+    }
+
+    func testOnlyAStartStillRunningOrFailedKeepsItsPage() {
+        func page(_ outcome: SandboxFlow.Outcome) -> StartPage {
+            StartPage(sent: nil, sandbox: .fixture(step: .signingIn, outcome: outcome))
+        }
+        XCTAssertEqual(page(.running), .sandbox)
+        XCTAssertEqual(page(.failed("no")), .sandbox, "its failure and Start Again are not lost")
+        XCTAssertEqual(page(.opened(session: "UID1")), .none, "its session is in the list")
+        XCTAssertEqual(page(.cancelled), .none)
+        XCTAssertEqual(StartPage(sent: nil, sandbox: nil), .none)
+    }
+
+    func testLeavingAnOpenedStartsPageLeavesAFreshForm() {
+        let draft = StartDraft()
+        draft.message = "fix the parser"
+        draft.begin(.fixture(step: .opening, outcome: .opened(session: "UID1")))
+        draft.endSandboxStart()
+        XCTAssertNil(draft.sandboxStart)
+        XCTAssertEqual(draft.message, "", "the message went with the session")
+
+        draft.message = "fix the parser"
+        draft.begin(.fixture(step: .making, outcome: .failed("no")))
+        draft.endSandboxStart()
+        XCTAssertNil(draft.sandboxStart)
+        XCTAssertEqual(draft.message, "fix the parser", "a start that failed keeps the message")
+    }
+
     /// A device starting the session home lists as claimed, its start at Claude's sign-in.
     private func startingAtSignIn() async throws -> (Machines, SandboxFlow, String) {
         let claimed = try wire("claimed")
