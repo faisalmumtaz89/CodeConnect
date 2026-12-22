@@ -67,6 +67,17 @@ pub(crate) async fn spread_home(
         .resume_home(root.to_owned(), agent.clone(), uid.to_owned())
         .await?
     {
+        // Its own account, signed out since: it goes on the selected one.
+        ResumeHome::Use(Some(own))
+            if daemon.account_facts.signed_in(own.id()) == Some(false)
+                && daemon.store.run_account_id(uid)?.as_deref() == Some(own.id())
+                && !daemon.store.spread_enabled(uid) =>
+        {
+            match daemon.store.active_account(agent.as_str())? {
+                Some(account) => Ok(AccountEnv::for_account(root, &account)?),
+                None => Ok(None),
+            }
+        }
         ResumeHome::Use(home) => Ok(Some(
             home.context("Add an account before resuming this session.")?,
         )),
@@ -135,8 +146,8 @@ impl Store {
         if spread == Some(true) {
             tx.execute(
                 "UPDATE run_hosts SET switching = NULL, switch_to = NULL
-                  WHERE switching IS ?2 AND session_uid IN
-                        (SELECT session_uid FROM all_sessions WHERE agent = ?1 AND lifecycle = 'live')",
+                  WHERE coalesce(switching, ?2) = ?2 AND session_uid IN
+                        (SELECT session_uid FROM all_sessions WHERE agent = ?1 AND lifecycle IN ('live', 'exited'))",
                 (agent.as_str(), Store::SWITCH_WAITING),
             )?;
         }

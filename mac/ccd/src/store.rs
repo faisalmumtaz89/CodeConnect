@@ -4752,7 +4752,7 @@ impl Store {
             .optional()?)
     }
 
-    /// Selects an added account for new starts alone: a live run stays where it is, so a move a click asked for and the
+    /// Selects an added account for new starts alone: every run stays where it is, so a move a click asked for and the
     /// run has not made yet is dropped, not carried to this account; a run already moving goes on moving. False when
     /// it is not one of `agent`'s accounts.
     pub fn select_account(&self, agent: &str, id: &str) -> Result<bool> {
@@ -4763,8 +4763,8 @@ impl Store {
         }
         tx.execute(
             "UPDATE run_hosts SET switching = NULL, switch_to = NULL
-              WHERE switching IS ?2 AND session_uid IN
-                    (SELECT session_uid FROM all_sessions WHERE agent = ?1 AND lifecycle = 'live')",
+              WHERE coalesce(switching, ?2) = ?2 AND session_uid IN
+                    (SELECT session_uid FROM all_sessions WHERE agent = ?1 AND lifecycle IN ('live', 'exited'))",
             params![agent, Store::SWITCH_WAITING],
         )?;
         tx.commit()?;
@@ -4797,11 +4797,11 @@ impl Store {
             params![agent, Store::SWITCH_WAITING, Store::SWITCH_MOVED, id],
         )?;
         // A run already moving, or retrying a failed move, goes on moving, now to it; a run starting is due to move to
-        // it once live, unless it started on it ([`crate::switch::settle`]).
+        // it once live, unless it started on it ([`crate::switch::settle`]); a stopped run's next message resumes it there.
         tx.execute(
             "UPDATE run_hosts SET switch_to = ?2
               WHERE (switching IN (?3, ?4)
-                     OR session_uid IN (SELECT session_uid FROM all_sessions WHERE lifecycle = 'starting'))
+                     OR session_uid IN (SELECT session_uid FROM all_sessions WHERE lifecycle IN ('starting', 'exited')))
                 AND session_uid IN (SELECT session_uid FROM all_sessions WHERE agent = ?1)",
             params![agent, id, Store::SWITCH_MOVED, Store::SWITCH_FAILED],
         )?;
@@ -4825,6 +4825,10 @@ impl Store {
             params![id],
         )?;
         tx.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
+        tx.execute(
+            "UPDATE run_hosts SET switch_to = NULL WHERE switch_to = ?1",
+            params![id],
+        )?;
         if let Some(row) = &removed {
             tx.execute(
                 "INSERT OR IGNORE INTO account_selection(agent,account_id)
@@ -4856,7 +4860,8 @@ impl Store {
             .flatten())
     }
 
-    /// The run `session_uid`'s switch now stands at `state` (`None`: it has none).
+    /// The run `session_uid`'s switch now stands at `state` (`None`: it has none, but an account a click named and the
+    /// run is not on yet stays the one its next message resumes it on).
     pub fn set_switch_state(&self, session_uid: &str, state: Option<i64>) -> Result<()> {
         let mut conn = self.write();
         let tx = conn.transaction()?;
@@ -4867,7 +4872,7 @@ impl Store {
             )?;
         }
         tx.execute(
-            "UPDATE run_hosts SET switching = ?2, switch_to = CASE WHEN ?2 IS NULL THEN NULL ELSE switch_to END
+            "UPDATE run_hosts SET switching = ?2, switch_to = CASE WHEN ?2 IS NULL AND switch_to IS account_id THEN NULL ELSE switch_to END
               WHERE session_uid = ?1",
             params![session_uid, state],
         )?;
@@ -4889,15 +4894,16 @@ impl Store {
             .flatten())
     }
 
-    /// Where a message relaunches the run `session_uid` of `agent`: the account its switch goes to while that account
-    /// is still here, else `agent`'s active account.
+    /// Where a message relaunches the run `session_uid` of `agent`: the account a click named for it, or with no
+    /// switch its own, while that account is still here, else `agent`'s active account.
     pub fn switch_destination(&self, session_uid: &str, agent: &str) -> Result<Option<Account>> {
         let to = self
             .read()
             .query_row(
                 "SELECT a.id, a.agent, a.label, a.slot_id, a.provider_id, a.email
-                   FROM run_hosts AS h JOIN accounts AS a ON a.id = h.switch_to
-                  WHERE h.session_uid = ?1 AND h.switching IS NOT NULL AND a.agent = ?2",
+                   FROM run_hosts AS h JOIN accounts AS a
+                     ON a.id = coalesce(h.switch_to, CASE WHEN h.switching IS NULL THEN h.account_id END)
+                  WHERE h.session_uid = ?1 AND a.agent = ?2",
                 params![session_uid, agent],
                 account_from,
             )

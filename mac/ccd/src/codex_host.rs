@@ -2969,9 +2969,8 @@ pub(crate) async fn relaunch(
     let Some((root, launcher)) = daemon.relaunch_from.get() else {
         return false;
     };
-    // The account Codex's starts use now (306 Slice E): a run relaunched by a message goes on the active one, by a
-    // switch on the one its switch goes to, and records it. The run's own transcript follows it between account
-    // folders.
+    // Its own account while that is signed in, or the one a click named for it ([`crate::store::Store::resume_home`]),
+    // and it records the one it goes on. The run's own transcript follows it between account folders.
     let account =
         match crate::accounts::spread::spread_home(daemon, root, &AgentKind::Codex, uid, async {
             let settings = daemon.db.newest_codex_settings(uid.to_owned()).await?;
@@ -9959,6 +9958,55 @@ mod tests {
             resumed["params"]["threadId"], thread,
             "the same thread, resumed"
         );
+    }
+
+    /// **A stopped Codex session goes on its own account** while that is signed in, or on the one a click named for it,
+    /// whether the click came while it ran or once it had stopped.
+    #[tokio::test]
+    async fn a_stopped_session_goes_on_its_own_account_or_the_one_clicked() {
+        use crate::claude_host::tests::{choose_accounts, Choice, STOPPED_CHOICES};
+        let _env = crate::ProcessEnvRead::take();
+        for (choices, expected) in STOPPED_CHOICES {
+            for while_live in [true, false] {
+                let rig = rig();
+                let (uid, ws) = engine_run(&rig, "req-on-a", "thr-on-a", "turn-1").await;
+                let store = &rig.daemon.store;
+                let a = store.add_account("codex", "A").unwrap();
+                for other in ["B", "C"] {
+                    store.add_account("codex", other).unwrap();
+                }
+                store.set_run_account(&uid, Some(&a.id)).unwrap();
+                if while_live {
+                    choose_accounts(&rig.daemon, &AgentKind::Codex, choices);
+                }
+                app_server_ended(&rig, &uid, ws).await;
+                let daemon = relauncher(&rig);
+                // What was read of a sign-in is each ccd's own.
+                let (before, after) = choices.split_at(if while_live { choices.len() } else { 0 });
+                for choice in before {
+                    if matches!(choice, Choice::SignedOut(_)) {
+                        choose_accounts(&daemon, &AgentKind::Codex, &[*choice]);
+                    }
+                }
+                choose_accounts(&daemon, &AgentKind::Codex, after);
+                let mut said = saying(&daemon, &uid, "say-again", "carry on");
+                let resume = json!({"thread": {"id": "thr-on-a", "turns": []}});
+                let (mut ws, _) = tokio::select! {
+                    served = relaunch_served(&rig, 2, resume) => served,
+                    refused = &mut said => panic!("not launched again: {refused:?}"),
+                };
+                let sent = asked(&mut ws, "turn/start").await;
+                answer(&mut ws, &sent, json!({"turn": {"id": "turn-2"}})).await;
+                said.await.unwrap();
+                let on = daemon.store.run_account(&uid).unwrap().unwrap().label;
+                let due = daemon.store.switch_state(&uid).unwrap();
+                assert_eq!(
+                    (on.as_str(), due),
+                    (*expected, None),
+                    "{choices:?}, while live: {while_live}"
+                );
+            }
+        }
     }
 
     /// The person chooses `account` for Codex on this computer, as an app does.

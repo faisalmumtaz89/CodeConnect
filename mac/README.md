@@ -1361,8 +1361,9 @@ session's first turn has ended with no error; a start that fails or ends in erro
 (`refused`), and one not answered within 80 s is `uncertain`. Nothing is sent twice. The mode in `preview` is the asking
 one the new session starts in; Codex, Copilot, Grok and OpenCode name none and start in their own default. Details in
 `docs/provider-handoff.md`.
-`>= 91` `activate_account` takes `new_sessions_only` (default false): the account becomes the one new starts use and no running
-session of the agent is marked to move and a move an earlier choice asked for is dropped, so each stays on its account; without it each moves with its next message, as before. A
+`>= 91` `activate_account` takes `new_sessions_only` (default false): the account becomes the one new starts use and no
+session of the agent, running or stopped, is to move, and a move an earlier choice asked for is dropped, so each stays on its account; without it each moves with its next message, a
+stopped one as that message resumes it. With no such choice a stopped session resumes on its own account while that account is here and signed in, and on the selected one when it is not. A
 daemon below 91 ignores the field and moves them, so an app sends it only to a computer at 91 or above.
 `>= 90` with `capabilities.github_account` (a paired device) reads who this computer's `gh` is signed in as on github.com:
 `get_github_account {request_id}` is answered `github_account {request_id, gh, login?}`, `gh` one of `signed_in` (with the
