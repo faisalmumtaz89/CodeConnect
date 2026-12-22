@@ -380,7 +380,7 @@ where
         let wanted = wanted(agent, &release.version);
         if let Err(err) = bring(root, environment, agent, release, wanted, &fetch, running).await {
             crate::log_warn!(
-                "{} {} is not installed, and is tried again within the hour: {err:#}",
+                "{} {} is not installed: {err:#}",
                 agent.product_name(),
                 release.version
             );
@@ -437,7 +437,8 @@ where
     installed
 }
 
-/// Fetch `release`'s file for this computer, check it, unpack it, hear its version and move it into place.
+/// Fetch `release`'s file for this computer, check it, unpack it, hear its version and move it into place. A file that
+/// arrived and did not install is remembered, and not fetched again while the list names it.
 async fn install<Fetch, Fetched>(
     root: &Path,
     environment: &HashMap<OsString, OsString>,
@@ -454,14 +455,45 @@ where
         .files
         .get(PLATFORM.0)
         .with_context(|| format!("the list has no file for {}", PLATFORM.0))?;
+    let failed = folder(root, agent).join("failed");
+    let named = format!("{version} {}", file.sha256);
+    ensure!(
+        std::fs::read_to_string(&failed).map_or(true, |failed| failed != named),
+        "the file the list names did not install before"
+    );
     let temporary = tempfile::TempDir::new_in(root.join("agents"))?;
     let got = temporary.path().join("download");
     fetch(vendor_url(agent, version), got.clone(), COPY_LIMIT).await?;
+    let placed = place(
+        root,
+        environment,
+        agent,
+        version,
+        &file.sha256,
+        temporary.path(),
+    )
+    .await;
+    if placed.is_err() {
+        std::fs::write(failed, named)?;
+    }
+    placed
+}
+
+/// Check the file fetched into `temporary`, unpack it, hear its version and move it into place.
+async fn place(
+    root: &Path,
+    environment: &HashMap<OsString, OsString>,
+    agent: &AgentKind,
+    version: &str,
+    sha256: &str,
+    temporary: &Path,
+) -> Result<()> {
+    let got = temporary.join("download");
     ensure!(
-        protocol::hash::sha256_file_hex(&got)? == file.sha256,
+        protocol::hash::sha256_file_hex(&got)? == sha256,
         "the file is not the one the list names"
     );
-    let copy = temporary.path().join(version);
+    let copy = temporary.join(version);
     std::fs::create_dir(&copy)?;
     let program = match agent {
         AgentKind::Codex => {

@@ -219,8 +219,8 @@ async fn a_list_that_is_not_ours_or_is_behind_is_refused() {
     }
 }
 
-/// A file that is not the one the list names, and one that says another version, change nothing and are fetched again
-/// at the next read; neither holds the other agent back.
+/// A file that is not the one the list names, and one that says another version, change nothing; neither holds the
+/// other agent back.
 #[tokio::test]
 async fn a_fetch_that_fails_changes_nothing_and_is_tried_again() {
     let rig = Rig::new();
@@ -248,6 +248,40 @@ async fn a_fetch_that_fails_changes_nothing_and_is_tried_again() {
     rig.list(4, &[(&AgentKind::Claude, right)]);
     rig.refresh(&[]).await.unwrap();
     assert_eq!(rig.state(&AgentKind::Claude), at("2.1.402", &["2.1.402"]));
+}
+
+/// A file that did not install is not fetched again while the list names it, read after read; a download that did not
+/// arrive is, and so is a version the list names another file for.
+#[tokio::test]
+async fn a_file_that_did_not_install_is_not_fetched_again() {
+    let rig = Rig::new();
+    let claude = AgentKind::Claude;
+    let fetches = || {
+        let fetched = rig.fetched.lock().unwrap();
+        fetched
+            .iter()
+            .filter(|url| url.as_str() != LIST_URL)
+            .count()
+    };
+    let broken = rig.release(&claude, "2.1.401", "2.1.9");
+    let url = vendor_url(&claude, "2.1.401");
+    let file = rig.published.lock().unwrap().remove(&url).unwrap();
+    rig.list(1, &[(&claude, broken)]);
+    for _ in 0..2 {
+        rig.refresh(&[]).await.unwrap();
+    }
+    assert_eq!(fetches(), 2, "a download that failed is tried again");
+    rig.published.lock().unwrap().insert(url, file);
+    for _ in 0..3 {
+        rig.refresh(&[]).await.unwrap();
+    }
+    assert_eq!(fetches(), 3, "its file did not install");
+    assert_eq!(rig.state(&claude), (None, Vec::new()));
+
+    let fixed = rig.release(&claude, "2.1.401", "2.1.401");
+    rig.list(2, &[(&claude, fixed)]);
+    rig.refresh(&[]).await.unwrap();
+    assert_eq!(rig.state(&claude), at("2.1.401", &["2.1.401"]));
 }
 
 /// A copy is kept while its version is approved or a live run runs it, and removed otherwise; a list that goes back
