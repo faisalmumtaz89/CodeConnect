@@ -3551,6 +3551,29 @@ impl Store {
         Ok(())
     }
 
+    /// Keep how the Codex run `session_uid`'s thread keeps its history, or that Codex did not say.
+    pub fn keep_history_mode(&self, session_uid: &str, mode: Option<&str>) -> Result<()> {
+        let conn = self.write();
+        conn.execute(
+            "UPDATE run_hosts SET history_mode = ?2 WHERE session_uid = ?1",
+            params![session_uid, mode],
+        )?;
+        Ok(())
+    }
+
+    /// The history mode kept of the run `session_uid`.
+    pub fn history_mode(&self, session_uid: &str) -> Result<Option<String>> {
+        let conn = self.read();
+        let mode = conn
+            .query_row(
+                "SELECT history_mode FROM run_hosts WHERE session_uid = ?1",
+                [session_uid],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(mode.flatten())
+    }
+
     /// The versions the processes of the runs that have one now run: a Codex run's as its launch read it, a Claude
     /// run's as its start's answer named it.
     pub fn running_agent_versions(&self) -> Result<HashSet<String>> {
@@ -9042,6 +9065,8 @@ const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
     ("run_hosts", "agent_version", "TEXT"),
     // What the person picked for a run whose process is older than a start's ([`crate::upgrade`]).
     ("run_hosts", "pick", "TEXT"),
+    // How a Codex run's thread keeps its history, as Codex named it.
+    ("run_hosts", "history_mode", "TEXT"),
     // Where a sent message stands in its session's log (minor 74).
     ("mail_sent", "taken", "INTEGER NOT NULL DEFAULT 0"),
     ("mail_sent", "noticed", "TEXT"),

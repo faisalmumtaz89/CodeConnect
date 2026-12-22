@@ -10511,14 +10511,18 @@ mod tests {
         );
     }
 
-    /// **Edit Message on a stopped Codex run resumes it, then reverts it and sends the edited message, each once**.
-    /// Opening the edit starts nothing, and a run that could not start again stays as it was, its edit still offered.
+    /// **Edit Message on a stopped Codex run resumes it, then reverts it and sends the edited message, each once**. It is
+    /// offered by a ccd that started while the run was stopped. Opening the edit starts nothing, and a run that could not
+    /// start again stays as it was, its edit still offered.
     #[tokio::test]
     async fn an_edit_of_a_stopped_codex_run_resumes_it_and_sends_one_message() {
         use protocol::rewind::RewindResult;
         let _env = crate::ProcessEnvRead::take();
         let rig = rig();
         let (uid, mut ws) = engine_run(&rig, "req-edited", "thr-edited", "turn-1").await;
+        let paginated = json!({"id": "thr-edited", "historyMode": "paginated", "turns": [],
+            "status": {"type": "idle"}});
+        rig.daemon.codex_history_mode(&uid, &paginated).await;
         for turn in ["turn-1", "turn-2"] {
             turn_over(&rig.daemon, &uid, &mut ws, "thr-edited", turn, &[]).await;
         }
@@ -10529,10 +10533,8 @@ mod tests {
             .await;
         drop(ws);
         link_gone(&rig.daemon, &uid).await;
+        // A new ccd on the same store, as after an update: the run has not been woken.
         let daemon = relauncher(&rig);
-        let paginated = json!({"id": "thr-edited", "historyMode": "paginated", "turns": [],
-            "status": {"type": "idle"}});
-        daemon.codex_history_mode(&uid, &paginated).await;
         let stopped = summary_of(&daemon, &uid).await;
         let [_, second] = stopped.rewind.prompts[..] else {
             panic!("{:?}", stopped.rewind);

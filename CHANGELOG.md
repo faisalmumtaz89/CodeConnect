@@ -8,6 +8,7 @@ User-facing changes, newest first. Mac releases are cut per
 - CodeConnect keeps its own copy of the Claude Code and Codex versions it has tested, and starts sessions on it when your own install is older, so new models arrive without you updating anything. Your own installs are never changed, and it leaves them alone if you turned their updates off or pointed CodeConnect at a particular one.
 - A session that is already running lists the newer version's models. Pick one and it starts again on the same conversation with your next message. While something it started is still going, a model only the newer version has is refused and the app says why.
 - A Codex session that used a subagent can be stopped for being idle, and take a new model, once the subagent is done.
+- A sleeping Codex session still offers Edit Message after an update or a restart of your Mac.
 - The model lists are asked for again every six hours.
 
 ## CodeConnect 0.19.79

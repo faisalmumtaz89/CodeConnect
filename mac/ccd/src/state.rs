@@ -390,7 +390,6 @@ struct Inner {
     /// Settings sent to a run's agent host and waiting for its outcome, by the line's uuid
     /// ([`crate::claude_host::set_setting`]). Kept past the app's wait, so an outcome that
     /// comes late still files the effort it set; dropped when the run's link ends.
-    paginated_threads: HashSet<String>,
     checkpoints: HashMap<
         (String, String),
         tokio::sync::oneshot::Sender<Result<protocol::host::FileCheckpoint, String>>,
@@ -5148,17 +5147,17 @@ impl Daemon {
         }
     }
 
+    /// Keep the history mode Codex names for the run `uid`'s thread, which a stopped run's offer to edit reads.
     pub(crate) async fn codex_history_mode(&self, uid: &str, thread: &serde_json::Value) {
-        let mut inner = self.inner.lock().await;
-        if thread["historyMode"] == "paginated" {
-            inner.paginated_threads.insert(uid.into());
-        } else {
-            inner.paginated_threads.remove(uid);
+        let mode = thread["historyMode"].as_str().map(str::to_string);
+        if let Err(err) = self.db.keep_history_mode(uid.to_string(), mode).await {
+            crate::log_error!("{uid}: could not keep its thread's history mode: {err:#}");
         }
     }
 
     pub(crate) async fn codex_has_paginated_history(&self, uid: &str) -> bool {
-        self.inner.lock().await.paginated_threads.contains(uid)
+        let mode = self.db.history_mode(uid.to_string()).await;
+        mode.ok().flatten().as_deref() == Some("paginated")
     }
 
     pub(crate) async fn claude_checkpoint(

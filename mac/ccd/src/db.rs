@@ -730,6 +730,16 @@ impl Db {
             .await
     }
 
+    pub async fn keep_history_mode(&self, session_uid: String, mode: Option<String>) -> Result<()> {
+        self.run(move |store| store.keep_history_mode(&session_uid, mode.as_deref()))
+            .await
+    }
+
+    pub async fn history_mode(&self, session_uid: String) -> Result<Option<String>> {
+        self.run(move |store| store.history_mode(&session_uid))
+            .await
+    }
+
     pub async fn running_agent_versions(&self) -> Result<std::collections::HashSet<String>> {
         self.run(|store| store.running_agent_versions()).await
     }
