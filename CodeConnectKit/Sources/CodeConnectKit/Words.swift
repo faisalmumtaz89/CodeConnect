@@ -43,7 +43,7 @@ public struct AskWords: Sendable, Hashable {
 }
 
 /// The fleet list: its title, the way to start a run, the empty states and the
-/// questions asked before a run ends or goes.
+/// questions asked before a run is archived or removed.
 public enum FleetWords {
     public static let newSession = "New Session"
     public static let settings = "Settings"
@@ -76,26 +76,8 @@ public enum FleetWords {
     public static let runsComeFrom = "Start one here or from your iPhone; sessions started at a computer show up on their own."
     public static let noComputersYet = "No computers yet"
 
-    /// Ending run `name` (its whole `RunLabel.inline`, which tells it from another run in the same project), whose agent
-    /// is `agent`: it stops, goes where `then` says (the iPhone's Ended; on the Mac, `joinsEarlier`), and its folder is
-    /// left as it is.
-    public static func endAsk(
-        _ name: String, agent: String, then: String = "The session moves to \(FleetStatus.ended.label)"
-    ) -> AskWords {
-        AskWords(
-            title: "End “\(name)”?",
-            items: [
-                .init(mark: "stop", words: "\(agent) stops"),
-                .init(mark: "arrow.right", words: then),
-            ],
-            note: "Its folder stays as it is.", cancel: "Cancel", confirm: "End Session")
-    }
-
-    /// Where an ended session goes on the Mac, whose list has no Ended section: under its project's "N earlier ›".
-    public static let joinsEarlier = "It joins its project’s earlier sessions"
-
-    /// Archiving run `name` (artboard n-11): it removes the worktree, deletes the local branch and ends `agent`’s
-    /// session, and says first that files git ignores there go too, so a person keeping secrets in it is told before
+    /// Archiving run `name` (artboard n-11): it removes the worktree, deletes the local branch and stops `agent`,
+    /// and says first that files git ignores there go too, so a person keeping secrets in it is told before
     /// pressing.
     public static func archiveAsk(_ name: String, agent: String, mergedPR: UInt64? = nil) -> AskWords {
         AskWords(
@@ -103,52 +85,34 @@ public enum FleetWords {
             items: [
                 .init(mark: "folder", words: "Removes the worktree"),
                 .init(mark: "arrow.triangle.branch", words: "Deletes the local branch"),
-                .init(mark: "terminal", words: "Ends the \(agent) session"),
+                .init(mark: "stop", words: "\(agent) stops"),
             ],
             note: mergedPR.map { "PR #\($0) is merged. Ignored files like .env are deleted." }
                 ?? "Files git ignores in it, like .env, are deleted too.", cancel: "Cancel", confirm: "Archive")
     }
-    /// A project's menu's way to archive its ended sessions in worktrees of their own, `count` of them (artboard 48).
-    public static func archiveEnded(_ count: Int) -> String {
-        count == 1 ? "Archive 1 Ended Session" : "Archive \(count) Ended Sessions"
-    }
-
-    /// Archiving `count` of `project`'s ended sessions (nil: the whole list's, from the Sessions menu), on `computers`
-    /// (by name), one by one as Archive Session does; the note names each that stays (`staying`) and why.
-    public static func archiveEndedAsk(project: String?, count: Int, computers: [String], staying: [String]) -> AskWords {
-        let worktrees = count == 1 ? "1 worktree is" : "\(count) worktrees are"
-        let from = computers.count == 1 ? computers[0] : "their computers"
-        return AskWords(
-            title: "Archive \(count) ended \(count == 1 ? "session" : "sessions")\(project.map { " in \($0)" } ?? "")?",
-            items: [
-                .init(mark: "archivebox", words: "They leave the list; Search still finds them"),
-                .init(mark: "folder", words: "\(worktrees) removed from \(from)"),
-                .init(mark: "arrow.triangle.branch", words: "Their branches are deleted; their commits are already on the base"),
-            ],
-            note: staying.joined(separator: " "), cancel: "Cancel", confirm: "Archive \(count)")
-    }
-
-    /// When none of them can go: the notice's title; its message is what stays, and why.
-    public static let archiveEndedNone = "Nothing to archive"
-
-    /// Why one of them stays.
+    /// Why a session cannot be archived: the notice's title, then its reason.
+    public static let nothingToArchive = "Nothing to archive"
     public static func staysUncommitted(_ title: String) -> String { "“\(title)” has uncommitted changes, so it stays." }
     public static func staysOffBase(_ title: String) -> String { "“\(title)” has commits not on its base, so it stays." }
-    /// One going that was resumed between the card and its turn: not archived.
-    public static let archiveSkippedResumed = "It was resumed, so it stays."
     public static func staysNoBase(_ title: String) -> String { "“\(title)” has no base branch known, so it stays." }
     public static func staysUnread(_ title: String) -> String { "“\(title)”’s repository couldn’t be read, so it stays." }
 
     /// An archived run's conversation ends with this (its `archived` notice).
     public static let archived = "Archived · worktree and branch removed"
 
-    public static func removeTitle(_ project: String) -> String { "Remove \(project)?" }
-    public static func removeKeeps(_ agent: String) -> String { "\(agent)’s own transcript stays on the computer." }
+    /// Why a session chosen with others was not removed: it is no longer finished, or no longer on its computer.
+    static let changedSinceChosen = "Changed since you chose it"
+
+    /// Removing a session of `project`'s: `agent` stops when it is `working`, and its own transcript stays.
+    public static func removeAsk(_ project: String, agent: String, working: Bool) -> AskWords {
+        AskWords(
+            title: "Remove \(project)?", items: working ? [.init(mark: "stop", words: "\(agent) stops")] : [],
+            note: "\(agent)’s own transcript stays on the computer.", cancel: "Cancel", confirm: "Remove")
+    }
     public static func removeManyTitle(_ count: Int) -> String { "Remove \(count) sessions?" }
     public static let removeManyKeeps = "Their own transcripts stay on the computer."
 
-    /// The notices after an end or a removal that did not happen: what happened, then why, in a sentence.
-    public static let endFailedTitle = "Couldn’t end the session"
+    /// The notice after a removal that did not happen: what happened, then why, in a sentence.
     public static let removeFailedTitle = "Couldn’t remove the session"
     /// An answer this build does not know: refused, with nothing quoted.
     public static var refusedPlainly: String { "\(HostDevice.current.computer("The computer")) refused." }
@@ -157,7 +121,7 @@ public enum FleetWords {
         let computer = HostDevice.current.computer("The computer")
         switch result {
         case .deleted, .notFound: return nil
-        case .stillRunning: return "It’s still running. End it first, then remove it."
+        case .stillRunning: return "It’s still running, so \(HostDevice.current.computer("the computer")) keeps it."
         case .notExited: return "\(computer) doesn’t know whether it has stopped, so it keeps the session."
         case .failed: return "\(computer) couldn’t remove it."
         case .unknown: return refusedPlainly
@@ -310,15 +274,9 @@ public enum SessionWords {
     }
     public static let catchingUpMessage = "This session’s conversation appears here once it has arrived."
     /// In the reply box's place on a run that takes no reply (`SessionSummary.takesNoReply`).
-    public static let runEnded = "This session has ended"
-    /// The conversation's end of a run the person ended (End Session), and, in a worktree of its own, that its worktree
-    /// and branch are kept; else `runEnded`.
-    public static func ended(byPerson: Bool, inWorktree: Bool) -> String {
-        guard byPerson else { return runEnded }
-        return inWorktree ? "You ended this session · its worktree and branch are kept" : "You ended this session"
-    }
-    /// A conversation with nothing in it: "yet" only while the run can still record something, not on one that has
-    /// ended and takes no reply (`SessionSummary.takesNoReply`).
+    public static let cannotResume = "This conversation can’t be resumed here"
+    /// A conversation with nothing in it: "yet" only while the run can still record something, not on one that
+    /// takes no reply (`SessionSummary.takesNoReply`).
     public static func nothingRecorded(endedRun: Bool) -> String {
         endedRun ? "Nothing recorded" : "Nothing recorded yet"
     }
@@ -513,7 +471,7 @@ public enum StartAskWords {
     public static func briefFrom(_ title: String?) -> String { "From \(title.map { "“\($0)”" } ?? "another session")" }
     /// A started session's header, before where it runs.
     public static func startedByHeader(_ title: String) -> String { "Started by “\(title)”" }
-    /// A main's title where a started session names it (its header, its brief, its End card; boards 49, 52, 53), as
+    /// A main's title where a started session names it (its header, its brief; boards 49, 52), as
     /// ccd writes it in the brief (`starts::short_title`, the shared `fixtures/wire/short-titles.json`): trimmed, whole
     /// at 16 characters or fewer; longer, its whole words while they fit in 16, else its first word's first 16.
     public static func shortTitle(_ title: String) -> String {
@@ -1129,35 +1087,8 @@ public enum PeerWords {
     public static let add = "Add"
 }
 
-/// A session that started sessions, and a session another one started (board 53, r3-rules' "Ending and archiving"):
-/// the End and Archive cards that name them. Titles are whole, as every card's are.
+/// Archiving a session that started sessions (board 53): the card that names them. Titles are whole, as every card's are.
 public enum StartedSessionWords {
-    /// Ending `name`, a session `main` started (board 53): `agent` stops, it moves to Ended (it stays under `main` in the
-    /// list, never among its project's earlier sessions), `main` gets its report while it has a last message `main`
-    /// hasn't been sent (`reports`), and its branch and worktree stay for `main` to merge.
-    public static func endAsk(_ name: String, agent: String, main: String, reports: Bool) -> AskWords {
-        AskWords(
-            title: "End “\(name)”?",
-            items: [
-                .init(mark: "stop", words: "\(agent) stops"),
-                .init(mark: "arrow.right", words: "The session moves to \(FleetStatus.ended.label)"),
-            ] + (reports ? [.init(mark: "envelope", words: "“\(main)” gets its report")] : []),
-            note: "Its branch and worktree stay, uncommitted changes included. “\(main)” merges the work when it chooses.",
-            cancel: "Cancel", confirm: "End Session")
-    }
-
-    /// Ending `name`, whose started sessions `open` (their titles) have not ended: the shipped card, with a line that
-    /// they end too (the one End ends them).
-    public static func endMainAsk(_ name: String, agent: String, open: [String], then: String = FleetWords.joinsEarlier) -> AskWords {
-        let shipped = FleetWords.endAsk(name, agent: agent, then: then)
-        guard !open.isEmpty else { return shipped }
-        let titles = open.map { "“\($0)”" }.joined(separator: ", ")
-        let line = open.count == 1 ? "Its started session ends too: \(titles)" : "Its started sessions end too: \(titles)"
-        return AskWords(
-            title: shipped.title, items: shipped.items + [.init(mark: "stop", words: line)], note: shipped.note,
-            cancel: shipped.cancel, confirm: shipped.confirm)
-    }
-
     /// Archiving `name`, which started sessions: the shipped card, with a line when some go with it (those already
     /// merged into `branch`), and under its note one line for each that stays (`plan.staying`).
     public static func archiveMainAsk(_ name: String, agent: String, plan: StartedArchive, branch: String, mergedPR: UInt64? = nil) -> AskWords {

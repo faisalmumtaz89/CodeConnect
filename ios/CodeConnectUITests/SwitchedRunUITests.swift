@@ -2,15 +2,15 @@ import XCTest
 
 /// A run moved to another account on the Mac, as the phone shows it, from the daemon's own recordings of a move
 /// (`-CC_SWITCH`, `SwitchFixtures`): a run its message is moving stays in the live list exactly as before, with its
-/// reply box and its settings, and draws no row for the move; a move that could not start reads Ended with one warning
-/// row and keeps its box; End run on a run due to move ends it, with no box; a move onto a plan without the run's model
+/// reply box and its settings, and draws no row for the move; a move that could not start draws one warning
+/// row and keeps its box; a run stopped at an older computer while due to move keeps its box too; a move onto a plan without the run's model
 /// says, in one quiet row, which model it is now on.
 final class SwitchedRunUITests: XCTestCase {
 
     private static let claude = "01M89G4WF7VPP746TMY6Y404JB"
     private static let codex = "01M89T5Z50QTD00VMHHYNBVR4C"
     private static let failed = "01M89T5Z4ZAC3JWB35FH06S29P"
-    private static let ended = "01M89G4WF8XNPTVJRGNRVE69DY"
+    private static let ended = "01MACZRYMDD1FGDBYC3KJWNHVV"
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -44,7 +44,7 @@ final class SwitchedRunUITests: XCTestCase {
         { $0.textViews.firstMatch.exists || $0.textFields.firstMatch.exists }
     }
 
-    /// The row's status words; "Ended" is the Ended band's.
+    /// The row, whose label carries its status words.
     private func row(_ app: XCUIApplication, _ uid: String) -> XCUIElement {
         let row = app.buttons["session-\(uid)"]
         XCTAssertTrue(row.waitForExistence(timeout: 25), "the run's row")
@@ -91,9 +91,9 @@ final class SwitchedRunUITests: XCTestCase {
         XCTAssertEqual(rows(app, beginningWith: "Couldn’t move to"), 1, "one warning row")
         XCTAssertTrue(replyBox(app), "its reply box: the next message starts it")
         app.navigationBars.buttons.firstMatch.tap()
-        let ended = app.buttons["session-\(Self.failed)"]
-        XCTAssertTrue(ended.waitForExistence(timeout: 10), "the session is back on the home")
-        XCTAssertTrue(ended.label.contains(", Ended,"), ended.label)
+        let session = app.buttons["session-\(Self.failed)"]
+        XCTAssertTrue(session.waitForExistence(timeout: 10), "the session is back on the home")
+        XCTAssertTrue(session.label.contains(", Done,"), session.label)
     }
 
     func testAMoveOntoAPlanWithoutTheModelNamesTheModelItIsNowOn() {
@@ -110,13 +110,12 @@ final class SwitchedRunUITests: XCTestCase {
         XCTAssertTrue(replyBox(app), "its reply box")
     }
 
-    func testEndRunOnADueRunEndsTheRunWithNoReplyBox() {
+    func testARunStoppedWhileDueKeepsItsReplyBoxAndSaysNothingOfItsEnd() {
         let app = open("switch-then-end-claude", session: Self.ended)
-        XCTAssertTrue(
-            app.descendants(matching: .any).matching(identifier: "session-ended-line").firstMatch
-                .waitForExistence(timeout: 25), "the ended line")
+        XCTAssertTrue(replyBox(app), "its reply box: the next message starts it")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "session-ended-line").firstMatch.exists)
         XCTAssertEqual(rows(app, beginningWith: "Switched to"), 0, "no move")
-        XCTAssertTrue(texts(app, beginningWith: "Session ended").firstMatch.exists, "Session ended")
-        XCTAssertFalse(replyBox(app), "no reply box")
+        XCTAssertFalse(texts(app, beginningWith: "Session ended").firstMatch.exists)
+        XCTAssertFalse(texts(app, beginningWith: "You ended").firstMatch.exists)
     }
 }

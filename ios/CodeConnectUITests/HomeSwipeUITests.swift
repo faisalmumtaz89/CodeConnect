@@ -100,7 +100,7 @@ final class HomeSwipeUITests: SwipeToRemoveUITestsBase {
         XCTAssertTrue(cell.waitForExistence(timeout: 20))
         cell.press(forDuration: 1)
         XCTAssertTrue(app.buttons["Archive"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["End Session"].exists, "Archive replaces End Session")
+        XCTAssertTrue(app.buttons["Remove from CodeConnect"].exists, "Remove stands under Archive")
     }
 
     func testAFailedWorktreeHasNoSwipe() {

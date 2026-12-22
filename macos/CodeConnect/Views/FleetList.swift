@@ -65,28 +65,18 @@ struct FleetList: View {
     @FocusedValue(\.windowCovered) private var covered
     /// The agents are on screen (not under Settings).
     @Environment(\.agentsShown) private var agentsShown
-    /// The session End Session is asking about, and what its computer said when it did not end.
-    @State private var ending: FleetRow?
-    @State private var endNote: String?
     /// The session the Move item asks about, with the card's words, and what went wrong when it could not begin.
     @State private var moving: FleetRow?
-    @State private var endingInSandbox: FleetRow?
-    /// The session Remove is asking about, and what its computer said when it was not removed.
-    @State private var removing: FleetRow?
+    /// The session Remove is asking about, with the card's words, and why it was not removed.
+    @State private var removing: RemoveAsk?
     @State private var removeNote: String?
-    /// Choosing ended sessions to remove together (⌘-click on one): what is chosen, the batch asked about, whether it
+    /// Choosing finished sessions to remove together (⌘-click on one): what is chosen, the batch asked about, whether it
     /// is on its way, and what the last batch did not remove, by session, with the computer's reason.
     @State private var selecting = false
     @State private var chosen: Set<String> = []
     @State private var removingMany: [String]?
     @State private var batchRunning = false
     @State private var batchRefused: [String: String] = [:]
-    /// What the last batch did to the sessions it did: "removed" or "archived", for what it did not.
-    @State private var batchDid = "removed"
-    /// Archive N Ended Sessions asking about a project's, or the whole list's, once each one's repository has been
-    /// read; and, when none of them can go, why each stays.
-    @State private var archiving: ArchiveAsk?
-    @State private var archiveNone: String?
 
     /// The machine id the list is narrowed to.
     private var computer: String? {
@@ -113,7 +103,7 @@ struct FleetList: View {
         }
         let selectable = rows.filter(removable).map(\.id)
         let picked = selectable.filter(chosen.contains)
-        let context = MenuContext(list: list, keys: SessionList.keys(machines.fleet))
+        let keys = SessionList.keys(machines.fleet)
         VStack(spacing: 0) {
             // The title row: the window's buttons, and the list's toggle at its end (the window's own overlay).
             Color.clear.frame(height: Theme.titleRowHeight)
@@ -156,7 +146,7 @@ struct FleetList: View {
             if found == nil, machines.fleet.allSatisfy(\.summary.archived) {
                 // Before any session: the Sessions heading and one quiet line (S14e).
                 VStack(alignment: .leading, spacing: 0) {
-                    sessionsHeading(top: 4, archivable: [])
+                    sessionsHeading(top: 4)
                     NoAgentsYet()
                         .padding(.horizontal, Theme.size(20))
                         .padding(.top, Theme.size(6))
@@ -164,7 +154,7 @@ struct FleetList: View {
                 .padding(.top, Theme.size(2))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                listView(list, found: found, shown: shown, rows: rows, context: context, selectable: selectable)
+                listView(list, found: found, shown: shown, rows: rows, keys: keys, selectable: selectable)
             }
 
             // While choosing: how many are chosen and Done; every removable session at once, and what is chosen
@@ -211,7 +201,7 @@ struct FleetList: View {
         }
         // A new Group by places the open session afresh: it holds that place while it stays open.
         .onChange(of: layout.grouping) { hold(opened) }
-        // Archiving a session unpins it; ending it does not.
+        // Archiving a session unpins it.
         .onChange(of: machines.fleet.filter { $0.summary.archived && layout.pinned.contains($0.id) }.map(\.id)) {
             _, archived in layout.pinned.removeAll { archived.contains($0) }
         }
@@ -221,9 +211,7 @@ struct FleetList: View {
             .task(id: rows.first?.id) {
                 guard let row = rows.first else { return }
                 switch RenderWindow.confirm {
-                case "endRun": askEnd(opened.flatMap { key in rows.first { $0.id == key } } ?? row)
-                case "endNote": endNote = "It is still starting; end it once it has started."
-                case "remove": removing = row
+                case "remove": removing = machines.removeAsk(for: opened.flatMap { key in rows.first { $0.id == key } } ?? row)
                 case "removeNote": removeNote = FleetWords.removalRefused(.stillRunning)
                 default: break
                 }
@@ -247,61 +235,23 @@ struct FleetList: View {
                 }
             }
         #endif
-        // Ending a session cannot be undone: it asks once (the approved words), then says only what went wrong. A
-        // started session's card reads whether a report is pending from the list, asked for afresh as it opens.
-        .onChange(of: ending?.id) {
-            guard let row = ending, row.summary.startedBy != nil else { return }
-            machines.model(forSession: row.id)?.refreshFleet()
-        }
-        .confirmation($ending) { row in
-            Confirmation(
-                endAsk(row),
-                cancelID: "endRun.cancel",
-                confirmID: "endRun.confirm"
-            ) { endRun(row) }
-        }
-        // Archiving a project's ended sessions asks once, itemised (artboard 48), naming those that stay.
-        .confirmation($archiving) { ask in
-            Confirmation(
-                FleetWords.archiveEndedAsk(
-                    project: ask.project, count: ask.plan.going.count, computers: ask.computers,
-                    staying: ask.plan.staying),
-                cancelID: "archiveEnded.cancel", confirmID: "archiveEnded.confirm"
-            ) { archive(ask.plan) }
-        }
-        .confirmation($archiveNone) { note in
-            Confirmation(
-                title: FleetWords.archiveEndedNone, message: note,
-                answers: [.init(title: "OK", kind: .ok, id: "archiveEnded.ok")])
-        }
-        // Moving a session between a computer and a sandbox, and ending one in a sandbox, ask once, itemised (C8, C11,
-        // C12); the steps then show in the session's own timeline.
+        // Moving a session between a computer and a sandbox asks once, itemised (C8, C11); the steps then show in the
+        // session's own timeline.
         .movesSession($moving, providers: providers) { opened = $0.id }
-        .endsSandboxSession($endingInSandbox)
-        .confirmation($endNote) { note in
-            Confirmation(
-                title: FleetWords.endFailedTitle, message: note, answers: [.init(title: "OK", kind: .ok, id: "endRun.ok")])
-        }
-        // Removing forgets CodeConnect's own record of a session, never the agent's transcript: it asks once, in the
-        // iPhone's words, then says only what went wrong.
-        .confirmation($removing) { row in
-            Confirmation(
-                title: FleetWords.removeTitle(row.label.project),
-                message: FleetWords.removeKeeps(row.summary.agent.displayName),
-                answers: [
-                    .init(title: "Cancel", kind: .cancel, id: "remove.cancel"),
-                    .init(title: "Remove", kind: .destructive, id: "remove.confirm") { remove(row) },
-                ])
+        // Removing forgets CodeConnect's own record of a session, never the agent's transcript, and deletes the sandbox of
+        // one that is in it: it asks once, then says only what went wrong.
+        .confirmation($removing) { ask in
+            Confirmation(ask.words, cancelID: "remove.cancel", confirmID: "remove.confirm") { remove(ask) }
         }
         // One ask for the whole choice: for one session, its own words; for several, the iPhone's.
-        .confirmation($removingMany) { keys in
-            let one = keys.count == 1 ? rows.first { $0.id == keys[0] } : nil
+        .confirmation($removingMany) { chosen in
+            let one = chosen.count == 1 ? rows.first { $0.id == chosen[0] }.map(machines.removeAsk) : nil
             return Confirmation(
-                title: one.map { FleetWords.removeTitle($0.label.project) } ?? FleetWords.removeManyTitle(keys.count),
-                message: one.map { FleetWords.removeKeeps($0.summary.agent.displayName) } ?? FleetWords.removeManyKeeps,
+                title: one?.words.title ?? FleetWords.removeManyTitle(chosen.count),
+                message: one?.words.note ?? FleetWords.removeManyKeeps,
                 answers: [
                     .init(title: "Cancel", kind: .cancel, id: "removeMany.cancel"),
-                    .init(title: "Remove", kind: .destructive, id: "removeMany.confirm") { removeChosen(keys) },
+                    .init(title: "Remove", kind: .destructive, id: "removeMany.confirm") { removeChosen(chosen) },
                 ])
         }
         .confirmation($removeNote) { note in
@@ -313,14 +263,14 @@ struct FleetList: View {
     /// The list, scrolled on its own, and over it, while words are searched for, what they found; one stop for the
     /// keyboard.
     private func listView(
-        _ list: SessionList, found: SessionList?, shown: SessionList, rows: [FleetRow], context: MenuContext,
+        _ list: SessionList, found: SessionList?, shown: SessionList, rows: [FleetRow], keys: [String: String],
         selectable: [String]
     ) -> some View {
         // The list stays beneath what search found, as it was left, scrolled where it was, for Esc to bring back.
         ZStack {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                sessionRows(list, context: context, selectable: selectable)
+                sessionRows(list, keys: keys, selectable: selectable)
                 if list.groups.isEmpty, list.pinned.isEmpty, let narrowedName {
                     Text(RunListWords.noneOn(narrowedName)).font(Theme.ui(12.5)).foregroundStyle(Theme.text3)
                         .padding(.horizontal, Theme.size(20))
@@ -344,7 +294,7 @@ struct FleetList: View {
         .accessibilityHidden(found != nil)
         // Out of sight under search: nothing in it moves.
         .environment(\.agentsShown, agentsShown && found == nil)
-        if let found { results(found, context: context, selectable: selectable) }
+        if let found { results(found, keys: keys, selectable: selectable) }
         }
         .clipped()
         // One stop for the keyboard: ↑ and ↓ move the open session through the sessions as the list shows
@@ -369,24 +319,17 @@ struct FleetList: View {
         }
     }
 
-    /// What a row's menu reads about its project: the list as it stands (each project's ended sessions to archive) and
-    /// every session's project key. Read once a pass, not once a row.
-    struct MenuContext {
-        let list: SessionList
-        let keys: [String: String]
-    }
-
     /// Pinned, when anything is, then Sessions with its menu, then each group: Group by Status's label over it, its
     /// rows, and its "N more" line; 8 pt between groups. Search's results are the groups alone, their matches lit.
     @ViewBuilder private func sessionRows(
-        _ list: SessionList, context: MenuContext, selectable: [String], highlight: String? = nil
+        _ list: SessionList, keys: [String: String], selectable: [String], highlight: String? = nil
     ) -> some View {
         if highlight == nil {
             if !list.pinned.isEmpty {
                 heading(RunListWords.pinned, top: 4)
                 // Dragged onto another pinned session, a pinned session takes its place: the pin order is the person's.
                 ForEach(list.pinned) { entry in
-                    VStack(spacing: 0) { entryRows(entry, context: context, selectable: selectable) }
+                    VStack(spacing: 0) { entryRows(entry, keys: keys, selectable: selectable) }
                         .draggable(PinnedDrag(id: entry.id))
                         .dropDestination(for: PinnedDrag.self) { dropped, _ in
                             guard let moved = dropped.first?.id, moved != entry.id,
@@ -399,7 +342,7 @@ struct FleetList: View {
                 }
             }
             // 16 from Pinned's last row, which keeps 2 of them below itself.
-            sessionsHeading(top: list.pinned.isEmpty ? 4 : 14, archivable: list.archivable)
+            sessionsHeading(top: list.pinned.isEmpty ? 4 : 14)
         }
         ForEach(Array(list.groups.enumerated()), id: \.element.id) { index, group in
             if let bucket = group.bucket {
@@ -412,7 +355,7 @@ struct FleetList: View {
                 Color.clear.frame(height: Theme.size(8))
             }
             ForEach(group.entries) { entry in
-                entryRows(entry, context: context, selectable: selectable, highlight: highlight,
+                entryRows(entry, keys: keys, selectable: selectable, highlight: highlight,
                           computerFirst: layout.grouping == .computer && highlight == nil)
             }
             more(group)
@@ -421,16 +364,16 @@ struct FleetList: View {
 
     /// A session's row, and under it, unfolded, the sessions it started, on its guide line.
     @ViewBuilder private func entryRows(
-        _ entry: SessionList.Entry, context: MenuContext, selectable: [String], highlight: String? = nil,
+        _ entry: SessionList.Entry, keys: [String: String], selectable: [String], highlight: String? = nil,
         computerFirst: Bool = false
     ) -> some View {
-        runRow(entry.row, entry: entry, computerFirst: computerFirst, context: context,
+        runRow(entry.row, entry: entry, computerFirst: computerFirst, keys: keys,
                choosable: selectable.contains(entry.row.id), highlight: highlight)
         if entry.open {
             ForEach(Array(entry.children.enumerated()), id: \.element.id) { index, child in
                 runRow(
                     child, guide: .init(first: index == 0, more: index + 1 < entry.children.count),
-                    context: context,
+                    keys: keys,
                     choosable: selectable.contains(child.id), highlight: highlight)
             }
         }
@@ -449,16 +392,13 @@ struct FleetList: View {
     }
 
     /// Sessions, with the list's own menu at its end, its "…" over the ages (S14f).
-    private func sessionsHeading(top: CGFloat, archivable: [FleetRow]) -> some View {
-        let archiving = archivable.filter { machines.model(forSession: $0.id)?.archivesRuns == true }
-        return HStack(spacing: Theme.size(7)) {
+    private func sessionsHeading(top: CGFloat) -> some View {
+        HStack(spacing: Theme.size(7)) {
             Text(RunListWords.sessions).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text).fadingLine()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
-            SessionsMenu(
-                grouping: $layout.grouping, sort: $layout.sort, hidden: $layout.hidden, archive: archiving.count
-            ) { prepareArchive(nil, archiving) }
-            .padding(.trailing, Theme.size(2))
+            SessionsMenu(grouping: $layout.grouping, sort: $layout.sort, hidden: $layout.hidden)
+                .padding(.trailing, Theme.size(2))
         }
         .padding(.leading, Theme.size(12))
         .padding(.trailing, Theme.size(4))
@@ -591,16 +531,11 @@ struct FleetList: View {
     /// left gutter that unfolds them; a sub-session sits on its parent's `guide` line.
     private func runRow(
         _ row: FleetRow, entry: SessionList.Entry? = nil, guide: FleetLine.Guide? = nil,
-        computerFirst: Bool = false, context: MenuContext,
+        computerFirst: Bool = false, keys: [String: String],
         choosable: Bool, highlight: String? = nil
     ) -> some View {
         let selected = opened == row.id
         let model = machines.model(forSession: row.id)
-        let endable = row.summary.sandboxProvider != nil
-            ? row.summary.lifecycle == .live || machines.canEndStart(row) : model?.canEndRun(row.summary) == true
-        // The iPhone's rule for its Remove: ended (or adopted), on a computer whose ccd removes runs. Never with End
-        // run: a run CodeConnect started is removable only once it has ended.
-        let removable = row.summary.isRemovable && model?.daemonProfile.removesSessions == true
         let standing = machines.standing(session: row.id)
         // Its computer not reached: nothing of it moves, its age as it was. A paused sandbox is not offline: it keeps its
         // own status, and its standing says where it is (C10).
@@ -620,7 +555,6 @@ struct FleetList: View {
             opened = selected ? nil : row.id
             keepListFocus()
         }
-        let act = { if endable { askEnd(row) } else { removing = row } }
         return Button(action: activate) {
             FleetLine(
                 row: row, project: SessionList.projectName(row),
@@ -642,14 +576,14 @@ struct FleetList: View {
         // The session's "…" (decisions 185 and 217, board 46): on hover, its panel; for VoiceOver, which does not
         // hover, the same as the row's own actions that are not dimmed.
         .accessibilityActions {
-            ForEach(rowMenu(row, context: context, endable: endable, removable: removable, perform: act).filter(\.enabled)) { item in
+            ForEach(rowMenu(row, keys: keys).filter(\.enabled)) { item in
                 Button(item.title, action: item.perform).accessibilityIdentifier("\(item.id)Action")
             }
         }
         // In its age's place on the first line.
         .overlay(alignment: .topTrailing) {
             if more && !selecting {
-                RunMore(id: "fleet.row.\(row.id).more", items: rowMenu(row, context: context, endable: endable, removable: removable, perform: act))
+                RunMore(id: "fleet.row.\(row.id).more", items: rowMenu(row, keys: keys))
                     .padding(.trailing, Theme.size(10))
                     .padding(.top, FleetLine.firstLineMiddle - Theme.size(11))
             }
@@ -659,7 +593,7 @@ struct FleetList: View {
             guard !selecting else { return }
             menu.toggle(
                 CGRect(origin: point, size: .zero), owner: "fleet.row.\(row.id).more",
-                items: rowMenu(row, context: context, endable: endable, removable: removable, perform: act))
+                items: rowMenu(row, keys: keys))
         }
         .onHover { hovered = $0 ? row.id : (hovered == row.id ? nil : hovered) }
         .modifier(FleetLine.Branch(guide: guide))
@@ -693,19 +627,14 @@ struct FleetList: View {
     }
 
     /// A session's menu (boards 14, 46 and C7): Copy Working Directory, Copy Branch Name while it is on a branch, Pin to
-    /// Top or Unpin unless it is archived; End Session while it is live or Remove once it has ended, apart and last, as
-    /// every menu's red item stands; then for its project New Session in <project>, Archive N Ended Sessions while it has
-    /// any, and Hide <project>.
-    private func rowMenu(
-        _ row: FleetRow, context: MenuContext, endable: Bool, removable: Bool, perform: @escaping () -> Void
-    ) -> [RowMenu.Item] {
+    /// Top or Unpin unless it is archived; Remove, apart and last, as every menu's red item stands; then for its project New
+    /// Session in <project> and Hide <project>.
+    private func rowMenu(_ row: FleetRow, keys: [String: String]) -> [RowMenu.Item] {
         let id = "fleet.row.\(row.id).more"
         let pinned = layout.pinned.contains(row.id)
         let name = SessionList.projectName(row)
-        let key = context.keys[row.id] ?? SessionList.key(row)
-        let archivable = context.list.archivable(project: key)
-            .filter { machines.model(forSession: $0.id)?.archivesRuns == true }
-        let action: RunMore.Action? = endable ? .endRun : removable ? .remove : nil
+        let key = keys[row.id] ?? SessionList.key(row)
+        let blocked = machines.removeBlocked(row)
         let sandbox = sandboxItems(row, id: id)
         return sandbox + [
             RowMenu.Item(id: "\(id).copyWorkingDirectory", title: "Copy Working Directory", symbol: PanelSymbol.copy,
@@ -720,22 +649,17 @@ struct FleetList: View {
                 layout.pinned.removeAll { $0 == row.id }
                 if !pinned { layout.pinned.insert(row.id, at: 0) }
             },
-            action.map { action in
-                let blocked = action == .endRun ? machines.endBlocked(row) : nil
-                return RowMenu.Item(id: "\(id).\(action.id)", title: action.title, symbol: action.symbol, destructive: true,
-                                    enabled: blocked == nil, detail: blocked, perform: perform)
-            },
+            !machines.canRemove(row) ? nil : RowMenu.Item(
+                id: "\(id).remove", title: "Remove", symbol: PanelSymbol.remove, destructive: true,
+                enabled: blocked == nil, detail: blocked) { removing = machines.removeAsk(for: row) },
             RowMenu.Item(id: "\(id).newSessionIn", title: RunListWords.newSession(in: name), symbol: "plus",
                          destructive: false, apart: true) { newSessionIn(row.machineID, SessionList.home(row)) },
-            archivable.isEmpty ? nil : RowMenu.Item(
-                id: "\(id).archiveEnded", title: FleetWords.archiveEnded(archivable.count), symbol: "archivebox",
-                destructive: false) { prepareArchive(name, archivable) },
             RowMenu.Item(id: "\(id).hide", title: RunListWords.hide(project: name), symbol: "eye.slash",
                          destructive: false) { layout.hidden[key] = name },
         ].compactMap { $0 }
     }
 
-    /// A live session's sandbox block (board C7): in a sandbox, where it runs and the way home; on a computer, the way
+    /// A session's sandbox block (board C7): in a sandbox, where it runs and the way home; on a computer, the way
     /// to the Default provider.
     private func sandboxItems(_ row: FleetRow, id: String) -> [RowMenu.Item] {
         guard let block = machines.sandboxBlock(for: row, providers: providers) else { return [] }
@@ -749,10 +673,10 @@ struct FleetList: View {
 
     /// What search found, in the list's place: the matching sessions in the list's own rows, kept together by project,
     /// the matched words lit; then what search covers.
-    private func results(_ found: SessionList, context: MenuContext, selectable: [String]) -> some View {
+    private func results(_ found: SessionList, keys: [String: String], selectable: [String]) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                sessionRows(found, context: context, selectable: selectable, highlight: layout.search)
+                sessionRows(found, keys: keys, selectable: selectable, highlight: layout.search)
                 Text(RunListWords.searchCovers).font(Theme.ui(12)).foregroundStyle(Theme.text3).lineSpacing(Theme.size(2.5))
                     .padding(.leading, Theme.size(20))
                     .padding(.trailing, Theme.size(20.5))
@@ -835,51 +759,6 @@ struct FleetList: View {
         keepListFocus()
     }
 
-    /// Reads each of `rows`' repositories afresh on its computer, then asks about those that can go, naming those that
-    /// stay; when none can, says why each stays.
-    private func prepareArchive(_ project: String?, _ rows: [FleetRow]) {
-        Task {
-            var gits: [String: RunGit] = [:]
-            for row in rows {
-                if let git = await machines.model(forSession: row.id)?.readRunGit(key: row.id) { gits[row.id] = git }
-            }
-            let plan = ArchiveEnded(rows, gits: gits)
-            let computers = Set(plan.going.compactMap { going in rows.first { $0.id == going.key }?.machineName })
-            if plan.going.isEmpty {
-                archiveNone = plan.staying.joined(separator: " ")
-            } else {
-                archiving = ArchiveAsk(project: project, computers: computers.sorted(), plan: plan)
-            }
-        }
-    }
-
-    /// Archives each that can go in turn, as Archive Session does, and only while it is still ended and needs nothing
-    /// (one resumed since the card was read stays); what was not archived is named under the list's head, with the
-    /// computer's reason.
-    private func archive(_ plan: ArchiveEnded) {
-        batchDid = "archived"
-        batchRunning = true
-        batchRefused = [:]
-        Task {
-            var refused: [String: String] = [:]
-            for going in plan.going {
-                guard let model = machines.model(forSession: going.key) else { continue }
-                // Read just before its turn: one resumed since the card was read stays, and says so.
-                guard machines.fleet.first(where: { $0.id == going.key })
-                    .map({ $0.status == .ended && !SessionList.needsYou($0) && !$0.summary.archived }) == true
-                else {
-                    refused[going.key] = FleetWords.archiveSkippedResumed
-                    continue
-                }
-                if let why = await model.archive(key: going.key, branch: going.branch, headOID: going.headOID) {
-                    refused[going.key] = why
-                }
-            }
-            batchRunning = false
-            batchRefused = refused
-        }
-    }
-
     /// Gives the list the keyboard, and gives it again once the window has laid out the run that opened: the new pane
     /// beside the list otherwise hands the keyboard to the first control left in the window.
     private func keepListFocus() {
@@ -887,44 +766,14 @@ struct FleetList: View {
         DispatchQueue.main.async { listFocused = true }
     }
 
-    /// The End card for `row` (board 53): a session another one started says that one gets its report, while it has a
-    /// last message not yet sent (read live: the list is asked for as the card opens), and merges its work; a session
-    /// whose started sessions are still open says they end too; any other, the shipped card.
-    private func endAsk(_ row: FleetRow) -> AskWords {
-        let agent = row.summary.agent.displayName
-        let fleet = machines.fleet
-        if let by = (fleet.first { $0.id == row.id } ?? row).summary.startedBy,
-            let main = fleet.first(where: { $0.summary.sessionUID == by.sessionUID })
-        {
-            return StartedSessionWords.endAsk(
-                row.title, agent: agent, main: StartAskWords.shortTitle(main.title), reports: by.reportPending)
-        }
-        let open = fleet.filter {
-            $0.summary.startedBy?.sessionUID == row.summary.sessionUID && $0.summary.lifecycle != .exited
-                && !$0.summary.archived
-        }
-        return StartedSessionWords.endMainAsk(row.title, agent: agent, open: open.map(\.title))
+    private func remove(_ ask: RemoveAsk) {
+        Task { removeNote = await machines.remove(ask) }
     }
 
-    /// The End card: the shipped one, or for a session in a sandbox the one that brings its work home first (C12).
-    private func askEnd(_ row: FleetRow) {
-        if row.summary.sandboxProvider != nil { endingInSandbox = row } else { ending = row }
-    }
-
-    private func endRun(_ row: FleetRow) {
-        guard let model = machines.model(forSession: row.id) else { return }
-        Task { endNote = await model.endRun(row.summary) }
-    }
-
-    private func remove(_ row: FleetRow) {
-        guard let model = machines.model(forSession: row.id) else { return }
-        Task { removeNote = FleetWords.removalRefused(await model.removeSession(row.summary)) }
-    }
-
-    /// Ended, on a computer that removes runs.
+    /// Finished, on a computer that removes runs: not one in a sandbox, whose removal is asked about on its own.
     private func removable(_ row: FleetRow) -> Bool {
-        row.status == .ended && !row.summary.atLimit && row.summary.isRemovable
-            && machines.model(forSession: row.id)?.daemonProfile.removesSessions == true
+        SessionList.bucket(row) == .done && row.summary.sandboxProvider == nil && machines.canRemove(row)
+            && machines.removeBlocked(row) == nil
     }
 
     private func startSelection() {
@@ -941,7 +790,6 @@ struct FleetList: View {
 
     /// Removes each chosen run in turn; whatever was not removed stays chosen, with its reason on its row.
     private func removeChosen(_ keys: [String]) {
-        batchDid = "removed"
         batchRunning = true
         batchRefused = [:]
         Task {
@@ -959,19 +807,10 @@ struct FleetList: View {
 
     /// What the last batch did not remove, among these rows, as the iPhone says it.
     private func batchNote(_ rows: [FleetRow]) -> (title: String, reasons: String)? {
-        // After an archive, one archived since says nothing more; a removal's refusals stand, archived or not.
-        let kept = rows.filter { batchDid != "archived" || !$0.summary.archived }.compactMap { batchRefused[$0.id] }
+        let kept = rows.compactMap { batchRefused[$0.id] }
         guard !kept.isEmpty else { return nil }
-        return ("\(kept.count) not \(batchDid)", Set(kept).sorted().joined(separator: " · "))
+        return ("\(kept.count) not removed", Set(kept).sorted().joined(separator: " · "))
     }
-}
-
-/// Archive N Ended Sessions's question: the project (none for the whole list's), the computers whose worktrees go,
-/// and which go and stay.
-private struct ArchiveAsk {
-    let project: String?
-    let computers: [String]
-    let plan: ArchiveEnded
 }
 
 /// A pinned session dragged within Pinned: its id, as a type only Pinned takes, so a drop anywhere else does nothing.
@@ -993,9 +832,6 @@ private struct SessionsMenu: View {
     @Binding var sort: SessionList.Sort
     /// The hidden projects, by key, with their names.
     @Binding var hidden: [String: String]
-    /// How many of the list's ended sessions can be archived.
-    let archive: Int
-    let archiveEnded: () -> Void
     @Environment(RowMenu.self) private var menu
     @State private var frame: CGRect = .zero
 
@@ -1029,23 +865,20 @@ private struct SessionsMenu: View {
 
     private func toggle() {
         let menu = menu
-        menu.toggle(frame, owner: Self.id, below: true) { [grouping = $grouping, sort = $sort, hidden = $hidden, archive, archiveEnded] _ in
+        menu.toggle(frame, owner: Self.id, below: true) { [grouping = $grouping, sort = $sort, hidden = $hidden] _ in
             AnyView(SessionsMenuPanel(
-                grouping: grouping, sort: sort, hidden: hidden, archive: archive, archiveEnded: archiveEnded,
-                close: { menu.close() }))
+                grouping: grouping, sort: sort, hidden: hidden, close: { menu.close() }))
         }
     }
 }
 
 /// Sessions' menu: Group by (Project, Computer, Status, None) and Sort by (Latest activity, Created), the choice ticked;
 /// then Hidden Projects while any project is hidden, which shows them in the menu's place, a click on one bringing it
-/// back; and Archive N Ended Sessions while the list has any.
+/// back.
 struct SessionsMenuPanel: View {
     @Binding var grouping: SessionList.Grouping
     @Binding var sort: SessionList.Sort
     @Binding var hidden: [String: String]
-    let archive: Int
-    let archiveEnded: () -> Void
     let close: () -> Void
     @State private var showsHidden = false
 
@@ -1085,16 +918,11 @@ struct SessionsMenuPanel: View {
                         title: RunListWords.sort(choice)
                     ) { sort = choice }
                 }
-                if !hidden.isEmpty || archive > 0 {
-                    divider
-                }
                 if !hidden.isEmpty {
+                    divider
                     item(6, id: "fleet.sessions.hiddenProjects", chosen: nil, title: RunListWords.showHiddenProjects, closes: false) {
                         showsHidden = true
                     }
-                }
-                if archive > 0 {
-                    item(7, id: "fleet.sessions.archiveEnded", chosen: nil, title: FleetWords.archiveEnded(archive), action: archiveEnded)
                 }
             }
         }
@@ -1849,17 +1677,9 @@ private struct SweepBand: NSViewRepresentable {
 }
 
 /// A session's "…", in its age's place on hover: it opens the window's row menu (`RowMenu`) below itself, holding the
-/// session's menu (`FleetList.rowMenu`), whose End Session and Remove ask before anything is sent. A right-click on
-/// the row opens the same menu at the pointer. `Action` names the act on the session itself.
+/// session's menu (`FleetList.rowMenu`), whose Remove asks before anything is sent. A right-click on the row opens the
+/// same menu at the pointer.
 struct RunMore: View {
-    enum Action {
-        case endRun, remove
-
-        var title: String { self == .endRun ? "End Session" : "Remove" }
-        var id: String { self == .endRun ? "endRun" : "remove" }
-        var symbol: String { self == .endRun ? PanelSymbol.endRun : PanelSymbol.remove }
-    }
-
     static var width: CGFloat { Theme.size(26) }
     let id: String
     /// The session's menu (`FleetList.rowMenu`).
@@ -1964,7 +1784,7 @@ struct StateIcon: View {
 
     @ViewBuilder private var statusMark: some View {
         ZStack {
-            switch offline && status != .ended ? .stopping : status {
+            switch offline ? .stopping : status {
             case .blocked:
                 Circle().strokeBorder(Theme.amber, lineWidth: 1.5)
                 Circle().fill(Theme.amber).frame(width: Theme.size(5), height: Theme.size(5))
@@ -1985,9 +1805,6 @@ struct StateIcon: View {
                 Image(systemName: "checkmark").font(.system(size: Theme.size(6.5), weight: .heavy)).foregroundStyle(Theme.text3)
             case .idle:
                 Circle().strokeBorder(Theme.text3, style: StrokeStyle(lineWidth: 1.5, dash: [2, 2]))
-            case .ended:
-                Circle().fill(Theme.text3)
-                Image(systemName: "checkmark").font(.system(size: Theme.size(6.5), weight: .heavy)).foregroundStyle(Theme.window)
             }
         }
     }

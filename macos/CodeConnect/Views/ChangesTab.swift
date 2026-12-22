@@ -28,7 +28,9 @@ struct ChangesPanel: View {
 
     /// The run's computer is offline: the panel keeps what it last read, says so and how old it is, and asks nothing
     /// until the computer is back.
-    private var offline: Bool { model.linkHealth.level == .offline }
+    private var offline: Bool { model.linkHealth.level == .offline || paused != nil }
+    /// The run's sandbox, while it is paused: what was last read stays, with its age, under Resume.
+    private var paused: SandboxStanding? { machines.standing(session: key).flatMap { $0.offersResume ? $0 : nil } }
     private var computer: String { model.githubHome?.name ?? model.machineName ?? "your computer" }
     /// A session in a sandbox takes its GitHub from its home: while that computer is away, Create PR, Push and Merge wait
     /// for it, and what the panel last read of GitHub stays.
@@ -79,8 +81,8 @@ struct ChangesPanel: View {
                         : ChangesWords.state(git, conflicts: compared, started: row.summary.startedBy != nil),
                     delta: nil, read: ISO8601.parse(git.readAt), merged: git.pullRequest,
                     besideAction: proposable, followingField: (reviewed && commitWait(git) == nil) || (proposable && git.gh == .signedOut),
-                    unreachable: offline ? computer : nil,
-                    note: reviewed
+                    unreachable: offline && paused == nil ? computer : nil,
+                    note: paused != nil ? nil : reviewed
                         ? commitWait(git) ?? ChangesWords.commitReady
                         : proposable
                             ? pullRequestWait(git) ?? target
@@ -127,6 +129,7 @@ struct ChangesPanel: View {
                     tab: $tab, checks: checks, cut: diff.map { $0.raw.truncated || $0.raw.filesTruncated } ?? false,
                     back: back)
             }
+            if let paused, checks != nil || diff != nil { PausedChanges(row: row, standing: paused, fills: false) }
             if let checks, tab == .checks {
                 ChecksList(
                     checks: checks, complete: git?.pullRequest?.checksComplete != false, model: model, key: key)
@@ -208,6 +211,19 @@ struct ChangesPanel: View {
     @ViewBuilder
     private func unread(_ state: DiffState) -> some View {
         backBand
+        if let paused {
+            if model.runGit(for: key)?.git.flatMap(Self.checks) == nil {
+                PausedChanges(row: row, standing: paused, fills: true)
+            } else {
+                Spacer(minLength: 0)
+            }
+        } else {
+            unanswered(state)
+        }
+    }
+
+    @ViewBuilder
+    private func unanswered(_ state: DiffState) -> some View {
         switch state {
         case .failed(.app(let reason)) where offline:
             Message(
@@ -272,7 +288,7 @@ struct ChangesPanel: View {
                 StateLine(
                     text: "\(ChangesWords.files(files.count)) changed",
                     delta: (files.reduce(0) { $0 + ($1.added ?? 0) }, files.reduce(0) { $0 + ($1.removed ?? 0) }),
-                    read: raw.capturedDate ?? fetchedAt, unreachable: offline ? computer : nil, note: nil)
+                    read: raw.capturedDate ?? fetchedAt, unreachable: offline && paused == nil ? computer : nil, note: nil)
                 .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
             }
             if banded { Band(count: files.count, cut: raw.truncated || raw.filesTruncated, back: back) }
@@ -1167,6 +1183,37 @@ private struct Band: View {
         .padding(.trailing, back == nil ? Theme.size(20) : Theme.size(12))
         .frame(height: Theme.size(38))
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
+    }
+}
+
+/// A paused sandbox's changes: where the session is, what to do and Resume, which the open terminal holds instead. It fills
+/// the panel (`fills`) where nothing was read, and stands over what was.
+private struct PausedChanges: View {
+    let row: FleetRow
+    let standing: SandboxStanding
+    let fills: Bool
+
+    var body: some View {
+        VStack(spacing: Theme.size(10)) {
+            VStack(spacing: Theme.size(6)) {
+                Text(standing.place ?? "").font(Theme.ui(13, .medium)).foregroundStyle(Theme.text)
+                Text(SandboxStateWords.resumeForChanges).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
+            }
+            if !Shells.shared.open.contains(row.summary.sessionUID) {
+                ResumeButton(session: row.id, standing: standing)
+                if let cost = standing.resumeCost {
+                    Text(cost).font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                }
+            }
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: Theme.size(460))
+        .padding(Theme.size(fills ? 28 : 14))
+        .frame(maxWidth: .infinity, maxHeight: fills ? .infinity : nil)
+        .overlay(alignment: .bottom) { if !fills { Rectangle().fill(Theme.hairline).frame(height: 1) } }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("changes.paused")
     }
 }
 

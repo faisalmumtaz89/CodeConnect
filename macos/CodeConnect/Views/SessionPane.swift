@@ -117,7 +117,7 @@ struct SessionPane: View {
         if let flow = machines.flows[row.id], flow.kind != .signInAgain {
             SandboxMoveRows(flow: flow) { machines.dismissFlow(session: row.id) }
         }
-        SandboxStandingBand(row: row)
+        SandboxStandingBand(row: row, panelOpen: changesOpen)
         LimitBand(model: model, key: row.id)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { limitHeight = $0 }
         StoppedCardsStrip(
@@ -236,7 +236,7 @@ private struct Band: View {
         let starter = row.summary.startedBy.flatMap { machines.title(ofSession: $0.sessionUID) }
         return HStack(spacing: Theme.size(5)) {
             if let starter, let main = row.summary.startedBy?.sessionUID {
-                // Its title in the short form the brief and the End card use (`shortTitle`), whole; where the session
+                // Its title in the short form the brief uses (`shortTitle`), whole; where the session
                 // runs has the rest. A click opens the session it names. A control of its own, beside the line read as
                 // one.
                 Button { openSession(main) } label: {

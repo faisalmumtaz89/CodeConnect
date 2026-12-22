@@ -989,11 +989,6 @@ struct SessionDetailView: View {
     @State private var screenHeight: CGFloat = 0
     @State private var showDiff = false
     @State private var showLinkDetail = false
-    @State private var confirmingEndRun = false
-    /// Why End run did not go through, in the computer's words: said once.
-    @State private var endRunNote: String?
-    /// The session in a sandbox whose End is being asked about.
-    @State private var endingInSandbox: FleetRow?
     /// The sent message being edited: non-nil dims it and what follows and puts `MessageEditor` in the reply box's place.
     @State private var rewindTarget: RewindTarget?
     @State private var appearedAt = Date()
@@ -1080,15 +1075,15 @@ struct SessionDetailView: View {
                 if machines.standing(session: key) != nil, let row = machines.fleet.first(where: { $0.id == key }) {
                     SandboxStandingBand(row: row)
                 }
-                // An edit takes the reply box's place, and the ended line's: ccd rewinds a hosted Claude run that has
-                // ended. One editor per message: Edit on another message starts from that message's words.
+                // An edit takes the reply box's place, and that line's: ccd rewinds a hosted Claude run whose process
+                // is gone. One editor per message: Edit on another message starts from that message's words.
                 if let target = rewindTarget {
                     MessageEditor(
                         model: model, key: key, seq: target.seq, onClose: { rewindTarget = nil }, text: AttachedFiles.split(target.text).words, attachments: AttachedFiles.split(target.text).paths)
                         .id(target.seq)
                 } else if summary?.takesNoReply == true {
                     // A session that takes no reply has no reply box, as on the Mac: one quiet line in its place says
-                    // it has ended, and on what model, which the Mac names in its pane heading.
+                    // it cannot be resumed here, and what model it ran on, which the Mac names in its pane heading.
                     EndedLine(model: model, key: key)
                 } else {
                     if let palette = paletteContent {
@@ -1159,21 +1154,6 @@ struct SessionDetailView: View {
                     },
                 ])
         }
-        .ccConfirmation(isPresented: $confirmingEndRun) {
-            let ask = model.endAsk(key: key, title: label.inline)
-            return CCConfirmation(
-                title: ask.title, message: ask.message,
-                answers: [
-                    .init(title: ask.cancel, kind: .cancel, id: "endRun.cancel"),
-                    .init(title: ask.confirm, kind: .destructive, id: "endRun.confirm") { endRun() },
-                ])
-        }
-        .endsSandboxSession($endingInSandbox)
-        .ccConfirmation($endRunNote) { note in
-            CCConfirmation(
-                title: FleetWords.endFailedTitle, message: note,
-                answers: [.init(title: "OK", kind: .ok, id: "endRun.ok")])
-        }
         .sheet(item: $openApproval) { approval in
             // `openApproval` is only the sheet's IDENTITY (and a last-known
             // display). `DecisionCardView` re-derives the authoritative, live
@@ -1189,6 +1169,7 @@ struct SessionDetailView: View {
         .sheet(isPresented: $showDiff) {
             DiffSheet(key: key)
                 .environment(model)
+                .environment(machines)
         }
         .sheet(isPresented: $showLinkDetail) { LinkHealthSheet() }
         .onAppear {
@@ -1320,14 +1301,8 @@ struct SessionDetailView: View {
         .accessibilityIdentifier("session-changes")
     }
 
-    /// The run as it was when End run was confirmed; the row reads Stopping once ccd takes it.
-    private func endRun() {
-        guard let summary else { return }
-        Task { endRunNote = await model.endRun(summary) }
-    }
-
-    /// **Everything the bar does not show, one tap away**: Compact and Clear where the agent has them, the link's
-    /// health (the computer is named in the title), and last, on a live run CodeConnect started, End run.
+    /// **Everything the bar does not show, one tap away**: Compact and Clear where the agent has them, and the
+    /// link's health (the computer is named in the title).
     private var moreMenu: some View {
         return Menu {
             // A hosted Claude or ACP run takes its agent's Compact when supported, and Claude's takes Clear.
@@ -1355,28 +1330,6 @@ struct SessionDetailView: View {
                     showLinkDetail = true
                 } label: {
                     Label("Link health", image: "desktop")
-                }
-            }
-            // Ending a run cannot be undone, so it is last, and asks first.
-            if let summary, summary.sandboxProvider != nil, let row = machines.fleet.first(where: { $0.id == key }),
-                summary.lifecycle == .live || machines.canEndStart(row)
-            {
-                // A session in a sandbox brings its work home first (C12).
-                let blocked = machines.endBlocked(row)
-                Button(role: .destructive) {
-                    endingInSandbox = row
-                } label: {
-                    Label("End session", image: "power")
-                }
-                .disabled(blocked != nil)
-                if let blocked { Text(blocked) }
-            } else if let summary, model.canEndRun(summary) {
-                // iOS draws a menu's destructive item in its own red and draws
-                // a coloured label in plain white, so this red is the system's.
-                Button(role: .destructive) {
-                    confirmingEndRun = true
-                } label: {
-                    Label("End session", image: "power")
                 }
             }
         } label: {
@@ -2711,8 +2664,8 @@ extension ComposeProse.Tone {
     }
 }
 
-/// In an ended session's reply box's place: a hairline, then one line: the agent's mark, the session's end said
-/// quietly (`SessionWords.runEnded`), and the model it ran on with its effort.
+/// In the reply box's place for a session no message can bring back: a hairline, then one line: the agent's mark, that it
+/// cannot be resumed here (`SessionWords.cannotResume`), and the model it ran on with its effort.
 private struct EndedLine: View {
     let model: AppModel
     let key: String
@@ -2735,7 +2688,7 @@ private struct EndedLine: View {
                 if let agent = model.shownSummary(for: key)?.agent {
                     CCAgentMark(agent: agent).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
                 }
-                Text(SessionWords.runEnded)
+                Text(SessionWords.cannotResume)
                     .ccType(CC.type.footnote)
                     .foregroundStyle(CC.text.secondary)
                     .ccFade()

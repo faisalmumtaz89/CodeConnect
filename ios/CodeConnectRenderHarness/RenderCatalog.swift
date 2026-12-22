@@ -733,7 +733,7 @@ enum RenderCatalog {
         // computer's removal. A new folder's name is `start2-b6-new-folder`.
         RenderScenario(
             name: "confirm-remove-run",
-            purpose: "an ended run's Remove asks in the app's card",
+            purpose: "a finished session's Remove asks in the app's card",
             arguments: ["-CC_FIXTURE", "ended"],
             reach: { app, driver in
                 let show = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", " more in Done")).firstMatch
@@ -746,12 +746,12 @@ enum RenderCatalog {
                 drag("session-fx-1", 0, -260)
                 show.tap()
                 drag("session-fx-1", 0, -260)
-                let ended = app.descendants(matching: .any).matching(identifier: "session-01K1B3XQ8ZC0DE5FGH7JKMNP00")
+                let finished = app.descendants(matching: .any).matching(identifier: "session-01K1B3XQ8ZC0DE5FGH7JKMNP00")
                     .firstMatch
-                try driver.requireExists(ended, "an ended run's row")
+                try driver.requireExists(finished, "a finished session's row")
                 // The revealed Remove sits at the row's trailing edge, fixed on
                 // the screen while the row's content slides away from it.
-                let block = CGVector(dx: ended.frame.maxX - 40, dy: ended.frame.midY)
+                let block = CGVector(dx: finished.frame.maxX - 40, dy: finished.frame.midY)
                 drag("session-01K1B3XQ8ZC0DE5FGH7JKMNP00", -112, 0)
                 app.coordinate(withNormalizedOffset: .zero).withOffset(block).tap()
                 try driver.requireExists(app.buttons["remove.confirm"], "the card's Remove")
@@ -784,31 +784,50 @@ enum RenderCatalog {
                 try driver.require(app.buttons["Remove this computer"], "Remove this computer").tap()
                 try driver.requireExists(app.buttons["computer.remove.confirm"], "the card's Remove")
             }),
-        // **An ended run takes no reply**: no reply box, one quiet line in its
+        // A session's own menu: Remove on a live one too.
+        RenderScenario(
+            name: "home-row-menu",
+            purpose: "a long press on a live session: its actions, Remove last of its own",
+            arguments: ["-CC_FIXTURE", "deck", "-CC_FIXTURE_TITLES", "YES"],
+            reach: { app, driver in
+                try driver.requireExists(app.buttons["session-fx-1"], "a live session's row").press(forDuration: 1)
+                try driver.requireExists(app.buttons["Remove from CodeConnect"], "Remove")
+            }),
+        RenderScenario(
+            name: "confirm-remove-live-run",
+            purpose: "Remove on a session waiting on a card asks in the app's card and says its agent stops",
+            arguments: ["-CC_FIXTURE", "deck"],
+            reach: { app, driver in
+                try driver.requireExists(app.buttons["session-fx-1"], "a live session's row").press(forDuration: 1)
+                try driver.requireExists(app.buttons["Remove from CodeConnect"], "Remove").tap()
+                try driver.requireExists(app.buttons["remove.confirm"], "the card's Remove")
+                try driver.requireExists(driver.text(containing: "Claude stops", in: app), "that its agent stops")
+            }),
+        // **A run no message can bring back takes no reply**: no reply box, one quiet line in its
         // place, as on the Mac. A run the next message relaunches keeps its box.
         RenderScenario(
             name: "session-ended-line",
-            purpose: "an ended run: the quiet line where the reply box was",
+            purpose: "a run no message can bring back: the quiet line where the reply box was",
             arguments: ["-CC_FIXTURE", "ended", "-CC_DEEPLINK", "codeconnect://session/01K1B3XQ8ZC0DE5FGH7JKMNP00"],
             reach: { app, driver in
                 try driver.requireExists(
                     app.descendants(matching: .any).matching(identifier: "session-ended-line").firstMatch,
-                    "the ended line")
+                    "the quiet line")
             }),
         RenderScenario(
             name: "session-ended-relaunchable",
-            purpose: "an ended run the next message relaunches keeps its reply box",
+            purpose: "a quiet session whose process is gone looks as any session, its reply box and settings kept",
             arguments: ["-CC_FIXTURE", "ended", "-CC_DEEPLINK", "codeconnect://session/01K1B3XQ8ZC0DE5FGH7JKMNP07"],
             reach: { app, driver in
                 try driver.require(app.buttons["session-more"], "the session detail")
                 if app.descendants(matching: .any).matching(identifier: "session-ended-line").firstMatch.exists {
-                    throw RenderFailure.unreachable("the reply box, not the ended line")
+                    throw RenderFailure.unreachable("the reply box, not the quiet line")
                 }
             }),
         // **A run moved to another account** (decision 306; decision 311 v4), from the daemon's own recordings
         // (`SwitchFixtures`): a run the person's message is moving stays live exactly as before, with its reply box and
-        // settings and no row for the move; a failed move reads Ended with one warning row and keeps its box; End run on
-        // a run due to move ends it.
+        // settings and no row for the move; a failed move draws one warning row and keeps its box; one stopped at an
+        // older computer while due to move keeps its box too.
         RenderScenario(
             name: "switch-claude-moving-fleet",
             purpose: "a Claude run its message is moving to another account, in the fleet's live list",
@@ -848,7 +867,7 @@ enum RenderCatalog {
             }),
         RenderScenario(
             name: "switch-failed-session",
-            purpose: "a move that could not start: Ended, one warning row, its reply box kept",
+            purpose: "a move that could not start: one warning row, its reply box kept",
             arguments: [
                 "-CC_SWITCH", "switch-failed-then-recovered-claude", "-CC_SWITCH_STEP", "6",
                 "-CC_DEEPLINK", "codeconnect://session/01M89T5Z4ZAC3JWB35FH06S29P",
@@ -876,15 +895,14 @@ enum RenderCatalog {
             }),
         RenderScenario(
             name: "switch-then-end-session",
-            purpose: "End run on a run due to move: Session ended, and no reply box",
+            purpose: "a run stopped at an older computer while due to move: nothing says it ended, its reply box kept",
             arguments: [
                 "-CC_SWITCH", "switch-then-end-claude",
-                "-CC_DEEPLINK", "codeconnect://session/01M89G4WF8XNPTVJRGNRVE69DY",
+                "-CC_DEEPLINK", "codeconnect://session/01MACZRYMDD1FGDBYC3KJWNHVV",
             ],
             reach: { app, driver in
                 try driver.requireExists(
-                    app.descendants(matching: .any).matching(identifier: "session-ended-line").firstMatch,
-                    "the ended line")
+                    app.staticTexts.matching(identifier: "session.composer.model").firstMatch, "its reply box's model")
             }),
         // The header's one line, when the computer's name is longer than it.
         RenderScenario(

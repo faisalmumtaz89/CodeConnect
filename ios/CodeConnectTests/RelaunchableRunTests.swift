@@ -5,8 +5,8 @@ import XCTest
 
 /// **Decision 210 (Kit half): a run the next message relaunches opens its composer.** A run whose agent's
 /// process died without anyone stopping it reads `exited`, but the daemon says the next message brings it
-/// back — so its composer opens and the "Observe only" verdict falls away, as for a run ended by End run, which
-/// the next message relaunches too. Driven off the daemon-emitted `compose-stop-wire.json`. Codex's source for now is
+/// back — so its composer opens and the "Observe only" verdict falls away, and so do they for a run a person stopped at an older
+/// computer. Driven off the daemon-emitted `compose-stop-wire.json`. Codex's source for now is
 /// `codexLink == .boundNotStarted`; machine's optional `relaunchable` field (protocol minor 41) joins the same
 /// one read for Claude without a second code path.
 @MainActor
@@ -32,7 +32,7 @@ final class RelaunchableRunTests: XCTestCase {
     func testTheSummaryStatesWhichRunsRelaunch() throws {
         XCTAssertTrue(try summary("session_summary_relaunchable").relaunchesOnMessage)
         XCTAssertTrue(
-            try summary("session_summary_ended_by_end_run").relaunchesOnMessage, "End run's end is relaunched")
+            try summary("session_summary_ended_by_end_run").relaunchesOnMessage, "one a person stopped is too")
         XCTAssertFalse(try summary("session_summary").relaunchesOnMessage, "a live run is not relaunchable")
     }
 
@@ -44,14 +44,14 @@ final class RelaunchableRunTests: XCTestCase {
         XCTAssertNil(badge.bandNote, "the Observe only band note falls away")
     }
 
-    func testARunEndedByEndRunOpensItsComposer() throws {
+    func testARunAPersonStoppedOpensItsComposer() throws {
         let badge = FleetStatusRule.capability(
             summary: try summary("session_summary_ended_by_end_run"), capabilities: try caps())
         XCTAssertTrue(badge.canAct)
         XCTAssertNil(badge.reason)
     }
 
-    /// **An empty conversation says "yet" while the run can still record something.** A run ended by End run and a
+    /// **An empty conversation says "yet" while the run can still record something.** A run a person stopped and a
     /// relaunchable run take a reply, as a live one does, so each says "yet".
     func testAnEmptyConversationThatCanStillRecordSaysYet() throws {
         func title(_ name: String) throws -> String {

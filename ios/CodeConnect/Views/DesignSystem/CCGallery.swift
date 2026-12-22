@@ -613,16 +613,16 @@ import SwiftUI
                         // Never `.opacity`: dimming a whole row is forbidden.
                         CCRow(
                             "infra-terraform",
-                            subtitle: "Run ended",
+                            subtitle: "Can’t be resumed here",
                             titleTruncation: .tail,
                             subtitleLineLimit: 1,
                             showsChevron: false,
                             separator: false,
                             density: .comfortable,
                             isDimmed: true,
-                            action: { lastAction = "ended row" }
+                            action: { lastAction = "dimmed row" }
                         ) {
-                            CCStatusDot(status: .ended)
+                            CCStatusDot(status: .done)
                         } trailing: {
                             Text("4d")
                                 .ccType(CC.type.monoSmall)
@@ -720,7 +720,7 @@ import SwiftUI
                     CCSectionHeader(
                         "Idle", count: 4, note: "Observe only",
                         noteAction: { lastAction = "observe note" })
-                    CCSectionHeader("Ended", count: 4, note: "Not tappable")
+                    CCSectionHeader("Done", count: 4, note: "Not tappable")
                     CCSectionHeader(
                         "Since you looked", actionTitle: "Show all",
                         action: { lastAction = "show all" })

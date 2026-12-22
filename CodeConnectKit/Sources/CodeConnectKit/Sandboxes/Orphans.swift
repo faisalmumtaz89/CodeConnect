@@ -18,7 +18,7 @@ extension Machines {
     /// the list it sends on it says where the sessions are. Not while this device is making a sandbox, whose session
     /// the list does not name until it is claimed; the next list tries again.
     /// The sweep never gives up a claim: one left by a device that stopped for good before it finished stays, and its
-    /// sandbox with it, until the person ends the session.
+    /// sandbox with it, until the person removes the session.
     @MainActor
     func sweepOrphans(after model: AppModel) {
         starts.removeAll { $0.outcome != .running }

@@ -329,8 +329,7 @@ public enum CodexProse {
                 let article = name.first.map { "AEIOUaeiou".contains($0) } == true ? "an" : "a"
                 return "\(HostDevice.current.computer("This computer"))’s CodeConnect is too old to stop \(article) \(name) turn. Update it."
             }
-            guard isLive else { return "This session has ended, so there is no turn to stop." }
-            guard runningTurn != nil else { return "Nothing is running to stop." }
+            guard isLive, runningTurn != nil else { return "Nothing is running to stop." }
             // The interrupt rides ccd's own link to the host; when that link has dropped the daemon
             // buffers for re-attach and cannot deliver the Stop, so it is not offered. A detached run
             // stays live with its turn still running, so "live + a turn" do not catch it — the

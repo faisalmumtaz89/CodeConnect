@@ -1,8 +1,8 @@
 import XCTest
 
-/// An ended session names the model it ran on, which the Mac names in its pane heading: one that takes no reply names
-/// it, with its effort, on the line that says it has ended; one the next message relaunches names it in its reply box's
-/// chip, read only.
+/// A session whose process is gone, listed without its menus as an older computer lists it, names the model it ran on:
+/// one that takes no reply names it, with its effort, on the line that says it cannot be resumed here; one the next
+/// message relaunches names it in its reply box's chip, read only.
 final class EndedRunModelUITests: XCTestCase {
 
     override func setUpWithError() throws {
@@ -29,20 +29,20 @@ final class EndedRunModelUITests: XCTestCase {
         add(shot)
     }
 
-    func testARunThatTakesNoReplyNamesItsModelOnTheEndedLine() {
+    func testARunThatTakesNoReplyNamesItsModelOnItsLine() {
         let app = open("01K1B3XQ8ZC0DE5FGH7JKMNP00")
 
         let ended = app.descendants(matching: .any).matching(identifier: "session-ended-line").firstMatch
-        XCTAssertTrue(ended.waitForExistence(timeout: 25), "a run that takes no reply: the ended line")
+        XCTAssertTrue(ended.waitForExistence(timeout: 25), "a run that takes no reply: its line")
         attach(app, "ended-not-relaunchable")
         let line = app.staticTexts.matching(identifier: "session.composer.model").firstMatch
         XCTAssertTrue(line.waitForExistence(timeout: 5), "its model, read only")
         XCTAssertEqual(line.label, "Sonnet 5.5 · High")
-        XCTAssertFalse(app.buttons["session.composer.settings"].exists, "nothing to change on a run that has ended")
-        XCTAssertTrue(ended.frame.contains(CGPoint(x: line.frame.midX, y: line.frame.midY)), "on the ended line")
+        XCTAssertFalse(app.buttons["session.composer.settings"].exists, "nothing to change on a run that cannot go on")
+        XCTAssertTrue(ended.frame.contains(CGPoint(x: line.frame.midX, y: line.frame.midY)), "on its line")
     }
 
-    /// An ended session the next message relaunches keeps its reply box, its model in the box's chip.
+    /// A session the next message relaunches keeps its reply box, its model in the box's chip.
     func testARelaunchableRunNamesItsModelOverItsReplyBox() {
         let app = open("01K1B3XQ8ZC0DE5FGH7JKMNP07")
         let line = app.staticTexts.matching(identifier: "session.composer.model").firstMatch

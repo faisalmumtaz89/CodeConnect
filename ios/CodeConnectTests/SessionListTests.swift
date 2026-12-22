@@ -3,7 +3,7 @@ import XCTest
 @testable import CodeConnectKit
 
 /// The Mac's session list (Release 8, S14a–h): grouping, order, up to three rows and "N more", Pinned, the computer
-/// filter, Hide, sub-sessions, the open session held in place, search and Archive N Ended Sessions.
+/// filter, Hide, sub-sessions, the open session held in place and search.
 final class SessionListTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
@@ -228,11 +228,11 @@ final class SessionListTests: XCTestCase {
             [
                 row("main", .running, minutes: 9), row("card", .blocked, minutes: 1, startedBy: "main"),
                 row("works", .running, minutes: 5), row("stops", .stopping, minutes: 6),
-                row("ended", .ended, minutes: 3.5, lifecycle: "exited"),
+                row("quiet", .done, minutes: 3.5, lifecycle: "exited"),
             ] + (0..<5).map { done("d\($0)", minutes: Double($0)) }, grouping: .status)
         XCTAssertEqual(list.groups.map(\.bucket), [.needsYou, .running, .done])
         XCTAssertEqual(list.groups.map(\.name), ["Needs you", "Running", "Done"])
-        XCTAssertEqual(ids(list), [["main"], ["stops", "works"], ["d4", "ended", "d3"]])
+        XCTAssertEqual(ids(list), [["main"], ["stops", "works"], ["d4", "quiet", "d3"]])
         XCTAssertEqual(list.groups.map(\.count), [2, 2, 6])
         XCTAssertEqual(list.groups[2].more, 3)
         XCTAssertEqual(list.groups[0].entries[0].markOf.id, "card")
@@ -245,7 +245,7 @@ final class SessionListTests: XCTestCase {
             [row("asks", .blocked, cwd: "/a/one"), row("works", .running, cwd: "/b/two"), done("did", cwd: "/c/three", minutes: 0)],
             grouping: .status)
         XCTAssertEqual(ids(three), [["asks"], ["works"], ["did"]])
-        let states: [FleetStatus] = [.blocked, .idle, .failed, .running, .stopping, .done, .doneUnreviewed, .ended]
+        let states: [FleetStatus] = [.blocked, .idle, .failed, .running, .stopping, .done, .doneUnreviewed]
         for seed in 0..<200 {
             let rows = (0..<12).map { (index: Int) -> FleetRow in
                 let state: FleetStatus = states[(seed * 7 + index * 3) % states.count]
@@ -282,12 +282,12 @@ final class SessionListTests: XCTestCase {
 
     // MARK: Pinned, the filter, Hide
 
-    /// Pins are per session, in the order pinned; a pinned session shows only there; an archived one leaves, an ended
-    /// one stays; another computer's is hidden under the filter unless it needs the person.
+    /// Pins are per session, in the order pinned; a pinned session shows only there; an archived one leaves, one
+    /// whose process is gone stays; another computer's is hidden under the filter unless it needs the person.
     func testPinnedSessions() {
         let rows = [
-            row("a", .running, minutes: 1), row("b", .ended, minutes: 2, lifecycle: "exited"),
-            row("gone", .ended, minutes: 3, lifecycle: "exited", archived: true),
+            row("a", .running, minutes: 1), row("b", .done, minutes: 2, lifecycle: "exited"),
+            row("gone", .done, minutes: 3, lifecycle: "exited", archived: true),
             row("far", .running, on: "m2", minutes: 4), row("asks", .blocked, on: "m2", minutes: 5),
             row("free", .running, minutes: 6),
         ]
@@ -489,22 +489,6 @@ final class SessionListTests: XCTestCase {
         let docs = SessionList(many, revealed: [SessionList.key(many[0]): 1], search: "doc")
         XCTAssertEqual(docs.found, 6)
         XCTAssertFalse(docs.groups[0].showsFewer)
-    }
-
-    /// Ended sessions in worktrees of their own that need nothing, under the computer filter: list-wide and by project.
-    func testArchiveEndedCountsUnderTheFilter() {
-        let rows = [
-            row("a", .ended, lifecycle: "exited", worktree: true),
-            row("b", .ended, cwd: "/work/api", lifecycle: "exited", worktree: true),
-            row("c", .ended, on: "m2", lifecycle: "exited", worktree: true),
-            row("d", .ended, lifecycle: "exited"),
-            row("e", .ended, lifecycle: "exited", archived: true, worktree: true),
-            row("f", .done, worktree: true),
-        ]
-        XCTAssertEqual(SessionList(rows).archivable.map(\.id), ["a", "b", "c"])
-        let narrowed = SessionList(rows, computer: "m1")
-        XCTAssertEqual(narrowed.archivable.map(\.id), ["a", "b"])
-        XCTAssertEqual(narrowed.archivable(project: SessionList.key(rows[0])).map(\.id), ["a"])
     }
 
     // MARK: Words

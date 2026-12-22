@@ -1,7 +1,7 @@
 import XCTest
 
 extension RenderCatalog {
-    /// A session in a sandbox that is paused, at its provider's cap or has its agent's sign-in refused, and its End card. A
+    /// A session in a sandbox that is paused, at its provider's cap or has its agent's sign-in refused, and its Remove card. A
     /// pass of these alone is `testRendersSandboxStatesAtLarge`.
     static let sandboxStates: [RenderScenario] = {
         // Each session titled, as one in a sandbox always is: it began with a message.
@@ -23,6 +23,7 @@ extension RenderCatalog {
                 arguments: standing("paused")
             ) { app, driver in
                 try driver.requireExists(driver.text(containing: "Paused after 5 quiet minutes", in: app), "when it paused")
+                try driver.requireExists(app.buttons["session-standing-resume"], "Resume")
             },
             RenderScenario(
                 name: "sandbox-state-paused-reopened",
@@ -45,6 +46,7 @@ extension RenderCatalog {
             ) { app, driver in
                 try driver.requireExists(driver.text(containing: "E2B monthly cap reached", in: app), "the cap")
                 try driver.requireExists(app.buttons["session-standing-raise-cap"], "Raise Cap")
+                XCTAssertFalse(app.buttons["session-standing-resume"].isEnabled, "nothing wakes at the cap")
             },
             RenderScenario(
                 name: "sandbox-state-sign-in", purpose: "A session whose agent's sandbox sign-in was refused: Sign In Again",
@@ -83,36 +85,25 @@ extension RenderCatalog {
                 XCTAssertFalse(signIn.isEnabled, "Sign In waits for a code")
             },
             RenderScenario(
-                name: "sandbox-state-end-card", purpose: "The End card of a session in a sandbox: its work comes home first",
-                arguments: ["-CC_FIXTURE", "deck", "-CC_END_ASK", "plain"]
+                name: "sandbox-state-waking", purpose: "A sandbox being woken: Resuming, off", arguments: standing("waking")
             ) { app, driver in
-                try driver.requireExists(app.buttons["endRun.confirm"], "End Session")
+                let resume = try driver.requireExists(app.buttons["session-standing-resume"], "Resume")
+                XCTAssertFalse(resume.isEnabled, "Resuming cannot be pressed")
             },
             RenderScenario(
-                name: "sandbox-state-end-card-stash", purpose: "The End card with a stash left in the sandbox named",
-                arguments: ["-CC_FIXTURE", "deck", "-CC_END_ASK", "stash"]
+                name: "sandbox-state-changes", purpose: "Changes of a paused session: Resume, and what it costs",
+                arguments: standing("paused")
             ) { app, driver in
-                try driver.requireExists(app.buttons["endRun.confirm"], "End Session")
+                try driver.openChanges(app)
+                try driver.requireExists(driver.text(containing: "Resume the sandbox to see its changes", in: app), "what to do")
+                try driver.requireExists(app.buttons["session-standing-resume"].firstMatch, "Resume")
             },
             RenderScenario(
-                name: "sandbox-state-end-card-lost", purpose: "The End card of a session whose work cannot come home: one more row",
-                arguments: ["-CC_FIXTURE", "deck", "-CC_END_ASK", "lost"]
+                name: "sandbox-state-remove-card", purpose: "The Remove card of a session in a sandbox: what is lost, and how to keep it",
+                arguments: standing("paused", deepLink: false) + ["-CC_REMOVE_ASK", "YES"]
             ) { app, driver in
-                try driver.requireExists(app.buttons["endRun.confirm"], "End Session")
-            },
-            RenderScenario(
-                name: "sandbox-state-end-card-start", purpose: "The End card of a start another device began: nothing ran there",
-                arguments: ["-CC_FIXTURE", "deck", "-CC_END_ASK", "start"]
-            ) { app, driver in
-                try driver.requireExists(app.buttons["endRun.confirm"], "End Session")
-                try driver.requireExists(driver.text(containing: "Nothing ran there", in: app), "the start's note")
-            },
-            RenderScenario(
-                name: "sandbox-state-ending", purpose: "A session being ended: the work comes home, then the sandbox is deleted",
-                arguments: ["-CC_FIXTURE", "deck", "-CC_DEEPLINK", "codeconnect://session/fx-1", "-CC_SANDBOX_MOVE", "end",
-                            "-CC_SANDBOX_MOVE_SESSION", "fx-1"]
-            ) { app, driver in
-                try driver.requireExists(driver.text(containing: "Bringing back the code", in: app), "the step under way")
+                try driver.requireExists(app.buttons["remove.confirm"], "Remove")
+                try driver.requireExists(driver.text(containing: "Work that hasn’t come home is lost", in: app), "what is lost")
             },
         ]
     }()

@@ -2,8 +2,8 @@
 @testable import CodeConnectKit
 import XCTest
 
-/// The phone's rows (`PhoneRows.drawn`): an End's report that was never mailed (`mailed: false`, no text, "you ended
-/// it") draws nothing on the main, never a received box, whether or not the main has read other messages.
+/// The phone's rows (`PhoneRows.drawn`): the report of a session a person stopped at an older computer, which was
+/// never mailed (`mailed: false`, no text), draws nothing on the main, never a received box, whether or not the main has read other messages.
 final class PhoneRowsTests: XCTestCase {
     private let uid = "01M8HNA10Z5QM6XNW42GFNC0Q7"
     private var seq: Int64 = 0
@@ -23,7 +23,7 @@ final class PhoneRowsTests: XCTestCase {
         try notice(
             "report",
             [
-                "from_uid": .string("01M8HNA4KC4YBV951C1Q2CWV81"), "outcome": .string("you ended it"),
+                "from_uid": .string("01M8HNA4KC4YBV951C1Q2CWV81"), "outcome": .string("stopped"),
                 "at": .string("2026-11-29T16:14:00.000Z"), "text": .string(""), "commits": .int(0),
                 "branch": .string("cc/settings-alpha"), "uncommitted": .bool(false), "mailed": .bool(false),
             ])

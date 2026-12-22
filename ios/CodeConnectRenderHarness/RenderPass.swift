@@ -122,7 +122,7 @@ final class RenderPass: XCTestCase {
         try render(at: .ax5, RenderCatalog.all.filter { $0.name.hasPrefix("session-hosted-settings") })
     }
 
-    /// The settings line over the reply box: under a long reply, read-only on an ended run, and beside a live
+    /// The settings line over the reply box: under a long reply, on a quiet run whose process is gone, and beside a live
     /// Codex turn's Stop.
     private static let settingsLine = RenderCatalog.all.filter {
         ["session-settings-over-a-long-reply", "session-ended-relaunchable", "codex-stop-offered-session"]

@@ -288,7 +288,7 @@ up new binaries without rewriting the plist. A daemon too old to answer
 `daemon_info` is identified through `lsof` on its socket rather than guessed at.
 
 `codeconnect daemon uninstall` first asks ccd to end each run it started whose host still
-runs, a Claude run's agent host or a Codex run's app-server, as an app's `stop_run` ends
+runs, a Claude run's agent host or a Codex run's app-server, as an older app's `stop_run` stops
 one, since a host outlives ccd by design and would run on with no daemon; it prints how
 many it ended. When ccd is not running, it names the hosts still running by pid instead:
 an agent host from its `host.json`, a Codex run's app-server from its `as.pid`. It removes the plist only
@@ -875,7 +875,7 @@ tools is running reaches Claude with that tool's result; one sent at any other t
 turn runs as Claude's next turn. A retry with the same request id is answered from its
 first send, so nothing is sent twice.
 A run whose claude ended without anyone stopping it (its end reads "Stopped: its process
-ended", after a crash or a Mac restart alike), or ended by End run, is relaunched by the person's next message,
+ended", after a crash or a Mac restart alike), or was stopped by an older app's `stop_run`, is relaunched by the person's next message,
 never at ccd's start; its summary says so (`relaunchable`, minor 42). A
 start that failed, an archived run (`archived`, minor 67), and a run claude never named a session for (one started without a first
 message whose claude ended before any, with nothing to resume) stay ended ("This session isn't
@@ -1077,7 +1077,7 @@ ccd decides that from the card it stored, and refuses the answer on a card that 
 it, nothing sent. A command claude's own rule cannot match (one with arithmetic expansion or a
 redirect, for example) is asked about again, as when claude runs directly. The answer goes to
 claude through the host, and the card closes as answered once the host has written it into
-claude's input; a request claude stops waiting on (End run, or claude's end) closes with
+claude's input; a request claude stops waiting on (its process ending) closes with
 nobody having answered. A card stays answerable across a ccd restart, and an answer sent just before one
 is never sent twice: the host's replay says whether it reached claude. A request whose card
 would be too large for an app to show is refused at once, and claude is told why. A question
@@ -1088,7 +1088,7 @@ turn but not a subagent's; nothing about how the terminal would draw its text ke
 the apps, and an allow, an option or a reason on it is refused. Once the host confirms either
 answer, the card reads answered or declined. A shell command that only reads raises no card:
 claude runs it without asking, as it does when run directly.
-An app ends a live Claude run with `stop_run`: the run becomes `stopping` and its host, if its link
+Apps before 0.19.78 stop a live Claude run with `stop_run`, which no current app sends: the run becomes `stopping` and its host, if its link
 is attached, is sent `stop`, which interrupts claude, ends its input and closes the query;
 claude's end then ends the run `exited`, "Stopped", with no exit code, since the person asked
 for it. A host that has not exited 10 s after the stop, told or not, has its group stopped by
@@ -1166,7 +1166,7 @@ listen, or does not take the first message within 80 s, before or after the answ
 later only while members remain, under the same warrant. A `live` run whose app-server
 dies ends `exited`, "Stopped: its process ended", as a Claude run does.
 The person's next message relaunches such a run (it crashed, or the Mac restarted), never
-ccd's own start; a run ended by End run is relaunched the same way, and a start that failed is not. The
+ccd's own start; a run an older app's `stop_run` stopped is relaunched the same way, and a start that failed is not. The
 message moves the run to `starting` and clears its recorded app-server in one write, so a
 second message meanwhile waits for it, then goes to the run, and only one relaunch runs. Once the old app-server's
 process group has no member (after a Mac restart the group is not asked: nothing of it survived,
@@ -1186,15 +1186,15 @@ is a known limit below. Each end of a hosted run is filed under its launch
 found for a launch the run no longer has, an app-server a relaunch has replaced, changes
 nothing. A relaunched app-server numbers its requests from 0 again, so a card's id names the
 launch that asked (its leader's start) and never an earlier launch's card.
-An app ends a live Codex run with `stop_run` as it ends a Claude run: the run becomes
+An older app's `stop_run` stops a live Codex run as it does a Claude run: the run becomes
 `stopping`, and its link interrupts the turn Codex is running and sends the app-server's
 process group SIGTERM, so Codex finishes and exits, and the run ends `exited`, "Stopped".
 An app-server that has not exited 10 s later gets the same ladder (a second SIGTERM, then
 SIGKILL 5 s later while members remain), and a ccd restart starts that 10 s again for a run
 still stopping. Codex runs each command in a process group of its own, which outlives the
 app-server, so the run's link records those groups: when it attaches, every second while a
-turn runs, at each turn's end, and before End run's SIGTERM. Once ccd sees that the
-app-server has exited, whether by End run or by dying, it sends SIGKILL to each recorded
+turn runs, at each turn's end, and before a stop's SIGTERM. Once ccd sees that the
+app-server has exited, whether stopped or by dying, it sends SIGKILL to each recorded
 group that still has members, under the warrant every other group signal uses (the same
 boot, and the group's leader either gone or still the process recorded).
 An app's Stop (`interrupt`) stops the turn it names through the same link,
@@ -1206,10 +1206,10 @@ Both apps offer Stop and the composer on the run's `codex_link` in the fleet. Fo
 started on the engine it reads `subscribed` while the run's link is attached and the run is
 `live`; `bound_not_started` once its app-server died without ccd stopping it, so the apps
 offer the composer, whose message relaunches the run, and not Stop; and `none` otherwise:
-before its reconnect, after one that failed, while it is stopping, and once End run has ended
-it. A run started from an app, of either agent, files a `link_state` fact when its link
+before its reconnect, after one that failed, while it is stopping, and on a run that
+cannot be relaunched. A run started from an app, of either agent, files a `link_state` fact when its link
 attaches (`attached`, "agent host linked"), once the link is in place, and when its link ends
-while the run is live (`detached`, "agent host disconnected"); End run and a ccd restart
+while the run is live (`detached`, "agent host disconnected"); stopping the run and a ccd restart
 file no `detached` fact.
 An app's message (`compose`) goes through the same link as `turn/start`, under a uuid named
 from the run and the request id, as a Claude run's message is. Codex runs it as a new turn
@@ -1656,8 +1656,8 @@ to probe credentials.
   checkout's worktree is refused so, and so is one whose file listing passes 64 MB or
   whose status warns, as for a folder git cannot open), and the branch may go: `head_oid` is on the base, or its pull request
   merged with `head_oid` as its head (`branch_has_commits`; GitHub unreadable is
-  `github_unavailable`). Then End Session, and `exited` within 30 s (`still_running`,
-  End Session's reason as detail when it refused); the run still ended (a message from
+  `github_unavailable`). Then the run's process is stopped, and `exited` within 30 s (`still_running`,
+  with the reason as detail when the stop was refused); the run still ended (a message from
   another device may have relaunched it: `still_running`) and the same checks again; the run
   recorded archived in one transaction, only while it is still ended (else `still_running`), so a
   message from here on is refused; `git -C <main>
@@ -1947,8 +1947,8 @@ shared `/tmp` is not yours to change.
   could not read the request: Codex does not make the change, and no card appears. A
   command asked then does get a card.
 * **On a Codex run started from an app, a command ccd did not record can go on running
-  after Codex's app-server has gone.** ccd ends the commands it recorded (see End run
-  above). It misses one started since its last check that the app-server's death cuts off,
+  after Codex's app-server has gone.** ccd ends the commands it recorded, as
+  above. It misses one started since its last check that the app-server's death cuts off,
   one that leaves its process group itself, and every command of an app-server that dies
   while ccd has no link to the run: while ccd restarts, or after a reconnect that failed.
 * **On a Codex run started from an app, a trusted folder's own approval policy and sandbox
@@ -1958,9 +1958,9 @@ shared `/tmp` is not yours to change.
   runs there directly.
 * **On a Codex run started from an app, a trusted folder's hooks run only once you have
   approved them in Codex itself.** CodeConnect does not approve them.
-* **On a Codex run started from an app, End run can show "stopping" for up to a minute
+* **On a Codex run started from an app, a run being stopped can show "stopping" for up to a minute
   after Codex has gone, when ccd has no connection to the run.** That happens when ccd
-  restarts while the run is stopping, or when End run follows a reconnect that failed.
+  restarts while the run is stopping, or when the stop follows a reconnect that failed.
   Codex is still ended by force, and the run reads ended at ccd's next check of its runs,
   every 60 s by default.
 * **On a Codex run started from an app, a ccd restart that lands just as Codex closes the
@@ -2009,19 +2009,18 @@ shared `/tmp` is not yours to change.
   outcome, at, commits, branch, uncommitted, text}`, `text` being the message's words after its
   header, for the apps to show (an ended session gets the notice alone); the message wakes it as
   any message does. How it
-  ended is `finished`, `you stopped it`, `failed`, `at its <5-hour, weekly…> limit`, or `you
-  ended it`, a limit's with ", resets <h:mm AM/PM>" when its account's window says when. The reply is
-  the turn's newest agent message with words. Turns report until one finishes; after that only the person's End does, and a turn
+  ended is `finished`, `you stopped it`, `failed` or `at its <5-hour, weekly…> limit`, or an outcome of its
+  own when an older app's `stop_run` stopped it, which current apps show as `stopped`; a limit's with ", resets <h:mm AM/PM>" when its account's window says when. The reply is
+  the turn's newest agent message with words. Turns report until one finishes; after that only an older app's `stop_run` does, and a turn
   that read a message from the session that started it, which `msg_read` hands over with
   "Answer in your last message; it goes back to “<title>”" (the mail switch on). A report never
-  expires. An account switch's end files none, and archiving a live started run files one as the
-  person's End (an accepted miss).
-* **Ending or archiving a session takes the sessions it started with it** (`>= 73`): its
-  `stop_run` also stops the sessions it started that are still running (only the person's End
-  does; Archive's own stop of a session stops that session alone). Its `archive`, once its own
+  expires. An account switch's end files none, and archiving a live started run files one as
+  `stop_run` does (an accepted miss).
+* **Archiving a session takes the merged sessions it started with it** (`>= 73`): its `archive`, once its own
   checks hold, archives each session it started whose branch its branch has merged, by that
   session's own Archive, so one that is working or has changes stays; one with commits its
-  branch lacks stays too. A refusal of its own archives none.
+  branch lacks stays too. A refusal of its own archives none. An older app's `stop_run` also stops the
+  sessions it started that are still running; no other stop does.
 * **Each session's log says what it sent and read** (`>= 74`): `mail_sent` when a message is
   kept (or refused before, or its send card not allowed: `card:<request_id>`), then `mail_state`
   at each change, in five states (not yet sent, sent, delivered, not sent, not delivered); and

@@ -439,12 +439,11 @@ public enum TimelineBuilder {
     }
 
     /// `accountName` names an account by its id as this app's account book knows it, or nil
-    /// when it does not; a failed switch's row reads it, else the label its event carries. `keepsWorktree`: the run
-    /// works in a worktree of its own that stays (`SessionSummary.inWorktree`), which the end the person asked for
-    /// says. `sandbox` names the provider and the agent of a session in a sandbox, whose daemon's notices of its cap and of
-    /// its agent's refused sign-in read in their words.
+    /// when it does not; a failed switch's row reads it, else the label its event carries. `sandbox` names the provider
+    /// and the agent of a session in a sandbox, whose daemon's notices of its cap and of its agent's refused sign-in read
+    /// in their words.
     static func build(
-        _ events: [Event], accountName: (String?) -> String? = { _ in nil }, keepsWorktree: Bool = false,
+        _ events: [Event], accountName: (String?) -> String? = { _ in nil },
         sandbox: (provider: String, agent: String)? = nil
     ) -> [TimelineItem] {
         guard !events.isEmpty else { return [] }
@@ -522,19 +521,17 @@ public enum TimelineBuilder {
         /// `attached` is the agent host registering at spawn, which says
         /// nothing to the reader; after it, `attached` is the recovery.
         var linkWasDown = false
-        /// Whether the run has ended. Its agent host's link coming and going
-        /// around the end — it lets go of the daemon to say the run is over —
-        /// is the ending itself, which the end's own row already says; until a
-        /// new start, the link says nothing about anything still running.
+        /// Whether the run's process is gone. Its agent host's link coming and
+        /// going around the end — it lets go of the daemon to say the run is
+        /// over — is the ending itself; until a new start, the link says nothing
+        /// about anything still running.
         var runEnded = false
         let opening = openingEvent(in: events)?.seq
         /// The model Codex's settings named last: a Codex start names none of its own, and its settings come first.
         var codexModel: String?
-        /// The run was moved to another account and has not started again yet: the start that follows is that
-        /// restart, which says nothing to the reader.
-        var switched = false
-        // The conversation went on in another agent's session: the stop that followed was the computer's, not the person's.
-        var continuedAway = false
+        /// The run's process is gone with nothing to say of it, and has not started again yet: the start that follows
+        /// carries the same session on, which says nothing to the reader.
+        var endedQuietly = false
         var stoppedTurns: Set<String> = []
         // Older Claude transcripts can carry an interrupt marker without a turn id.
         var unmatchedMarker: Event?
@@ -817,7 +814,6 @@ public enum TimelineBuilder {
                 guard let notice = notice(for: event, accountName: accountName, sandbox: sandbox) else {
                     break
                 }
-                if notice.continuation != nil, event.payload["direction"]?.stringValue == "to" { continuedAway = true }
                 items.append(event.item(.notice(notice)))
 
             case .sessionEnd:
@@ -825,17 +821,20 @@ public enum TimelineBuilder {
                 while case .notice(let notice)? = items.last?.content, notice.kind == .link {
                     items.removeLast()
                 }
-                // A switch of account is no end: the run reads live throughout and nothing is drawn for it; its link
-                // letting go and coming back, and its next process's start, are the switch itself. The person's message
-                // that moved it is its one row. Nor is a move to another place: the run carries on there.
-                if event.switchedToLabel != nil || event.endedForMove || event.payload["rewinding"]?.boolValue == true {
-                    switched = true
-                    linkWasDown = false
-                    break
-                }
-                switched = false
+                // Only an end that failed is a row. Any other says nothing: the session goes on at its next message, or
+                // where a switch of account or a move took it.
                 runEnded = true
-                items.append(event.item(.notice(endNotice(for: event, keepsWorktree: keepsWorktree, continuedAway: continuedAway))))
+                endedQuietly = true
+                linkWasDown = false
+                if let code = event.failedExit {
+                    endedQuietly = false
+                    items.append(
+                        event.item(
+                            .notice(
+                                NoticeItem(
+                                    kind: .sessionEnded, symbol: "warning-octagon", title: "Session ended (exit \(code))",
+                                    detail: nil, severity: .failure))))
+                }
 
             case .turnComplete:
                 defer { unmatchedMarker = nil }
@@ -845,7 +844,7 @@ public enum TimelineBuilder {
                     items.append(event.item(.notice(.stopped)))
                     break
                 }
-                var end = endNotice(for: event)
+                var end = turnEndNotice(event)
                 end.failureMessage = event.turnFailure?.message?.displaySafe
                 end.endsCommand = event.endedCommand != nil
                 items.append(event.item(.notice(end)))
@@ -853,8 +852,8 @@ public enum TimelineBuilder {
             case .sessionStart:
                 unmatchedMarker = nil
                 runEnded = false
-                if switched {
-                    switched = false
+                if endedQuietly {
+                    endedQuietly = false
                     break
                 }
                 if event.seq != opening, let start = startItem(event, model: event.modelName ?? codexModel) {
@@ -1183,9 +1182,11 @@ public enum TimelineBuilder {
     /// A started session's report on its main (51): its title is the fleet's, so the row is named where it is drawn; the
     /// notice's own title names no one. Nil for one missing its fields, which is drawn as any other notice.
     private static func reportNotice(_ event: Event) -> NoticeItem? {
-        guard let uid = event.payload["from_uid"]?.stringValue, let outcome = event.payload["outcome"]?.stringValue,
+        guard let uid = event.payload["from_uid"]?.stringValue, let said = event.payload["outcome"]?.stringValue,
             let at = event.payload["at"]?.stringValue.flatMap(ISO8601.parse)
         else { return nil }
+        // What an older computer filed for a session a person stopped.
+        let outcome = said == "you ended it" ? SessionWords.stopped.lowercased() : said
         var notice = NoticeItem(
             kind: .other, symbol: "chat-text", title: StartAskWords.report(from: nil, outcome: outcome, at: nil),
             detail: event.payload["text"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }, severity: .info)
@@ -1468,14 +1469,8 @@ public enum TimelineBuilder {
         }
     }
 
-    private static func endNotice(for event: Event, keepsWorktree: Bool = false, continuedAway: Bool = false)
-        -> NoticeItem
-    {
-        if event.endedByPerson, !continuedAway {
-            return NoticeItem(
-                kind: .sessionEnded, symbol: "power",
-                title: SessionWords.ended(byPerson: true, inWorktree: keepsWorktree), detail: nil, severity: .info)
-        }
+    /// How a turn ended.
+    private static func turnEndNotice(_ event: Event) -> NoticeItem {
         if let failure = event.turnFailure {
             // As artboard 04 says it: what stopped the run, then when, and that a message carries on.
             let at = Format.clock(event.date, now: event.date)
@@ -1489,32 +1484,19 @@ public enum TimelineBuilder {
                     ? "Anthropic’s API was overloaded at \(at). \(carryOn)" : "It stopped at \(at). \(carryOn)",
                 severity: .failure)
         }
-        if event.isTurnComplete {
-            return NoticeItem(
-                kind: .turnComplete,
-                symbol: "check-circle",
-                title: "Turn complete",
-                // A boundary, not a bearer: the hook's copy of the message
-                // rendered here, clamped, directly above the transcript's own
-                // message row — the same words twice, which read as a
-                // duplicated render. The transcript row is the record
-                // (`event.rs` calls transcripts authoritative and slightly
-                // lagging), and a briefly content-less boundary is honest
-                // where an adjacency fallback would flicker.
-                detail: nil,
-                severity: .success)
-        }
-        if let code = event.exitCode {
-            return NoticeItem(
-                kind: .sessionEnded,
-                symbol: code == 0 ? "power" : "warning-octagon",
-                title: code == 0 ? "Session ended" : "Session ended (exit \(code))",
-                detail: nil,
-                severity: code == 0 ? .info : .failure)
-        }
         return NoticeItem(
-            kind: .sessionEnded, symbol: "power", title: "Session ended", detail: nil,
-            severity: .info)
+            kind: .turnComplete,
+            symbol: "check-circle",
+            title: "Turn complete",
+            // A boundary, not a bearer: the hook's copy of the message
+            // rendered here, clamped, directly above the transcript's own
+            // message row — the same words twice, which read as a
+            // duplicated render. The transcript row is the record
+            // (`event.rs` calls transcripts authoritative and slightly
+            // lagging), and a briefly content-less boundary is honest
+            // where an adjacency fallback would flicker.
+            detail: nil,
+            severity: .success)
     }
 }
 

@@ -1008,9 +1008,8 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     /// it.
     public var isCopy: Bool { place?.here == false }
 
-    /// **The daemon says the next message relaunches this ended run** (decision 210): its agent's
-    /// process died without anyone stopping it, or End run ended it, so a message brings it back and
-    /// continues the conversation — unlike a failed start, which stays ended. One
+    /// **The daemon says the next message relaunches this run** (decision 210): its agent's process is
+    /// gone, so a message brings it back and continues the conversation — unlike a failed start. One
     /// agent-neutral read for both agents: the daemon's own `relaunchable` field (protocol minor 42)
     /// answers it. A daemon predating the field sends nothing, so the read falls back to the Codex-only
     /// `codexLink` signal — a thread bound but not yet run, on a run that has exited.
@@ -1018,13 +1017,13 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
         relaunchable ?? (lifecycle == .exited && codexLink == .boundNotStarted)
     }
 
-    /// **The run takes no reply**: it has ended (or never started) and the next message would not relaunch it, so
-    /// both apps show it no reply box, only that it has ended (`SessionWords.runEnded`).
+    /// **The run takes no reply**: its process is gone (or never started) and the next message would not relaunch it, so
+    /// both apps show it no reply box, only that it cannot be resumed here (`SessionWords.cannotResume`).
     public var takesNoReply: Bool {
         (lifecycle == .exited || lifecycle == .failed) && !relaunchesOnMessage
     }
 
-    /// The `claude --resume` session id to offer at the computer for an ended run, or nil. **Not offered
+    /// The `claude --resume` session id to offer at the computer for a run whose process is gone, or nil. **Not offered
     /// for a run the next message relaunches**: that run is picked up in the app by sending it a
     /// message, so the manual command would be a second, worse path beside the open composer. Also nil for
     /// a run still running, or one the daemon recorded no session id for.
@@ -1039,20 +1038,6 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     /// what it sends when it has to name the run on the wire. See
     /// `Event.sessionKey` for why it is read off the data rather than off a flag.
     public var sessionKey: String { sessionUID.isEmpty ? sessionID : sessionUID }
-
-    /// An adopted run: Claude Code reported it through its hooks, but nothing on
-    /// the computer started or hosts it. ccd's own test is the session id's
-    /// `claude:` prefix, which the hook mints for a session CodeConnect did not
-    /// launch.
-    var isAdopted: Bool { sessionID.hasPrefix("claude:") }
-
-    /// Whether the phone may offer to remove this run: ccd's own rule.
-    ///
-    /// A run must have ended — `lifecycle` `exited` or `failed`, never the
-    /// derived Ended status. An adopted run is offered at any lifecycle, because
-    /// no probe can ever prove it ended and a row awaiting an unobtainable proof
-    /// would be immortal.
-    public var isRemovable: Bool { lifecycle == .exited || lifecycle == .failed || isAdopted }
 
     public var id: String { sessionKey }
     public var updatedDate: Date { ISO8601.parse(updatedAt) ?? .distantPast }
@@ -1488,9 +1473,6 @@ public struct Capabilities: Codable, Sendable, Hashable {
     /// phone that sent one would wait on a typed reply that is never coming.
     /// Hiding the button is not the same thing as not transmitting.
     public var codexCompose: Bool { advertises(["codex_compose"]) }
-    /// This daemon ends a run it started (`stop_run`, minor 35). An older one
-    /// answers `stop_run` with `bad_request`, so the frame is sent only when this is set.
-    public var endsRuns: Bool { advertises(["stop_run"]) }
     /// This daemon files a stopped send's card as done (`settle_not_sent`, minor 75). Without it a card could never go,
     /// so none is shown, and nothing is sent.
     public var settlesNotSent: Bool { advertises(["settle_not_sent"]) }
@@ -2007,7 +1989,6 @@ public enum CodexResolution: Decodable, Sendable, Hashable {
     }
 }
 
-/// What became of one `stop_run` (minor 35).
 /// What became of one `put_file` chunk (minor 50).
 public enum PutFileResult: Decodable, Sendable, Hashable {
     /// Written: the bytes held so far, the next chunk's offset, or the file's size once it is complete.
@@ -2125,33 +2106,6 @@ public enum GitActionResult: Decodable, Sendable, Hashable {
             self = .refused(
                 code: try c.decode(String.self, forKey: .code),
                 detail: try c.decodeIfPresent(String.self, forKey: .detail))
-        default: self = .unknown(status: status)
-        }
-    }
-}
-
-public enum StopRunResult: Decodable, Sendable, Hashable {
-    /// The stop is accepted: the run is `stopping`, and reads ended once it has exited.
-    case stopping
-    /// The run had ended; nothing was done.
-    case alreadyEnded
-    /// Nothing was done, and `reason` says why, written to be shown verbatim.
-    case refused(reason: String)
-    /// A status this build has never seen: it claims neither that the run is stopping
-    /// nor that it is not.
-    case unknown(status: String)
-
-    private enum CodingKeys: String, CodingKey {
-        case status, reason
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let status = try c.decode(String.self, forKey: .status)
-        switch status {
-        case "stopping": self = .stopping
-        case "already_ended": self = .alreadyEnded
-        case "refused": self = .refused(reason: try c.decode(String.self, forKey: .reason))
         default: self = .unknown(status: status)
         }
     }
@@ -3036,9 +2990,6 @@ public enum ClientMessage: Sendable {
     /// own spelling), so alternating spellings under one request id is a
     /// self-inflicted `stale payload_hash`.
     case interrupt(session: String, requestID: String, turnID: String, payloadHash: String)
-    /// **End a run CodeConnect started**, Claude's or Codex's. Minor 35, sent only when
-    /// `Capabilities.endsRuns`. `session` is the run's `session_uid`.
-    case stopRun(session: String, requestID: String)
     /// **A stopped send's card is done with** (minor 75, sent only when `Capabilities.settlesNotSent`): `requestID` is the
     /// one its `send_not_sent {stopped}` notice carries, `session` the run's `session_uid`. Answered by the
     /// `send_not_sent_settled` event the daemon files once per card (`StoppedCards`), or `bad_request`.
@@ -3528,10 +3479,6 @@ extension ClientMessage: Encodable {
             try c.encode(requestID, forKey: .requestID)
             try c.encode(turnID, forKey: .turnID)
             try c.encode(payloadHash, forKey: .payloadHash)
-        case .stopRun(let session, let requestID):
-            try c.encode("stop_run", forKey: .type)
-            try c.encode(session, forKey: .sessionID)
-            try c.encode(requestID, forKey: .requestID)
         case .settleNotSent(let session, let requestID, let how):
             try c.encode("settle_not_sent", forKey: .type)
             try c.encode(session, forKey: .sessionID)
@@ -4054,8 +4001,6 @@ public enum ServerMessage: Sendable {
     /// back as the phone sent them, so correlation is exact-string on the id
     /// this end minted.
     case interruptResult(sessionID: String, requestID: String, result: InterruptResult)
-    /// The answer to one `stop_run`, same correlation.
-    case stopRunResult(sessionID: String, requestID: String, result: StopRunResult)
     /// The answer to a `commit` (`git_action`), by its request.
     case gitActionResult(requestID: String, sessionUID: String, result: GitActionResult)
     /// The answer to one `compose`, same correlation.
@@ -4299,11 +4244,6 @@ extension ServerMessage: Decodable {
                 requestID: try c.decode(String.self, forKey: .requestID),
                 sessionUID: try c.decode(String.self, forKey: .sessionUID),
                 result: try c.decode(GitActionResult.self, forKey: .result))
-        case "stop_run_result":
-            self = .stopRunResult(
-                sessionID: try c.decode(String.self, forKey: .sessionID),
-                requestID: try c.decode(String.self, forKey: .requestID),
-                result: try c.decode(StopRunResult.self, forKey: .result))
         case "compose_result":
             self = .composeResult(
                 sessionID: try c.decode(String.self, forKey: .sessionID),

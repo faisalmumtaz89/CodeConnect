@@ -30,7 +30,7 @@ final class ReportNoticeTests: XCTestCase {
             "From “Devices pane” · finished · \(report.at.formatted(.dateTime.hour().minute()))")
     }
 
-    /// An End whose last message had already come back (`mailed` false): the notice brings the main's block row up to
+    /// A session a person stopped at an older computer, whose last message had already come back (`mailed` false): the notice brings the main's block row up to
     /// date and draws no row on the Mac; a mailed one, or one that doesn't say, keeps its row.
     func testAReportNeverMailedDrawsNoRowButCounts() throws {
         var notice = try XCTUnwrap(try json("r3-report")["report_notice"]?.objectValue)
@@ -41,7 +41,7 @@ final class ReportNoticeTests: XCTestCase {
         notice["payload"] = .object(payload)
         let items = TimelineBuilder.build([try event(.object(notice))])
         XCTAssertEqual(TimelineBuilder.withoutReportWakes(TimelineBuilder.drawn(items)).count, 0, "no row on the Mac")
-        XCTAssertEqual(TimelineBuilder.latestReports(items)["01K1B3XQ8ZC0DE5FGH7JKMR3B1"]?.outcome, "you ended it")
+        XCTAssertEqual(TimelineBuilder.latestReports(items)["01K1B3XQ8ZC0DE5FGH7JKMR3B1"]?.outcome, "stopped")
         let mailed = TimelineBuilder.build([try event(try XCTUnwrap(try json("r3-report")["report_notice"]))])
         XCTAssertEqual(TimelineBuilder.withoutReportWakes(TimelineBuilder.drawn(mailed)).count, 1, "a mailed report's row")
     }
@@ -148,7 +148,7 @@ final class ReportNoticeTests: XCTestCase {
         var payload = try XCTUnwrap(later["payload"]?.objectValue)
         payload["outcome"] = .string("you ended it"); later["payload"] = .object(payload); later["seq"] = .int(40)
         let items = TimelineBuilder.build([try event(e[10]!), try event(.object(later))])
-        XCTAssertEqual(TimelineBuilder.latestReports(items)[Self.alpha]?.outcome, "you ended it")
+        XCTAssertEqual(TimelineBuilder.latestReports(items)[Self.alpha]?.outcome, "stopped")
     }
 }
 

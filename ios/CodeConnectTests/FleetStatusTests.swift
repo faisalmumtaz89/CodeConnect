@@ -97,7 +97,7 @@ final class FleetStatusTests: XCTestCase {
     /// message, so the false verdict never expired.
     func testAFailedToolDoesNotPermanentlyBrandAnEndedSession() async {
         let result = await status(lifecycle: "exited", events: failedTool(1))
-        XCTAssertEqual(result, .ended, "the run ended; nothing observed says it ended badly")
+        XCTAssertEqual(result, .doneUnreviewed, "its work is over; nothing observed says it ended badly")
     }
 
     /// Pressing Esc is a choice, not a failure.
@@ -135,20 +135,20 @@ final class FleetStatusTests: XCTestCase {
         XCTAssertEqual(result, .failed)
     }
 
-    func testAZeroExitIsEndedNotFailed() async {
+    func testAZeroExitIsNotFailed() async {
         let result = await status(
-            lifecycle: "exited", events: [event(1, "session_end", #"{"exit_code":0}"#)])
-        XCTAssertEqual(result, .ended)
+            lifecycle: "exited", events: [event(1, "turn_complete", "{}"), event(2, "session_end", #"{"exit_code":0}"#)])
+        XCTAssertEqual(result, .doneUnreviewed)
     }
 
     /// The case that is true on every real machine today: nobody watched the run
     /// end, so there is no status. Unknown must not be promoted to failure. The
     /// daemon's own comment calls inventing a zero a lie, and inventing a failure
     /// is the same lie pointed the other way.
-    func testAnUnknownExitIsEndedNotFailed() async {
+    func testAnUnknownExitIsNotFailed() async {
         let result = await status(
-            lifecycle: "exited", events: [event(1, "session_end", #"{"exit_code":null}"#)])
-        XCTAssertEqual(result, .ended)
+            lifecycle: "exited", events: [event(1, "turn_complete", "{}"), event(2, "session_end", #"{"exit_code":null}"#)])
+        XCTAssertEqual(result, .doneUnreviewed)
     }
 
     // MARK: The states that must keep working
@@ -283,8 +283,8 @@ final class FleetStatusTests: XCTestCase {
         XCTAssertEqual(CapabilityBadge.observe(reason: "detached").bandNote, "Observe only")
     }
 
-    /// An ended run is said to have ended — not to be answerable at the Mac,
-    /// which no ended run is — whatever its link reads, and only once the daemon
+    /// A run no message can bring back is said to be so — not to be answerable at the Mac,
+    /// which no such run is — whatever its link reads, and only once the daemon
     /// has answered, like every other verdict.
     func testAnEndedSessionSaysItHasEnded() throws {
         let caps = try JSONDecoder().decode(
@@ -296,7 +296,7 @@ final class FleetStatusTests: XCTestCase {
             let badge = FleetStatusRule.capability(
                 summary: summary(lifecycle: "exited", link: link), capabilities: caps)
             XCTAssertFalse(badge.canAct, link)
-            XCTAssertEqual(badge.reason, "This session has ended.", link)
+            XCTAssertEqual(badge.reason, "This conversation can’t be resumed here.", link)
         }
         guard case .unknown = FleetStatusRule.capability(
             summary: summary(lifecycle: "exited", link: "detached"), capabilities: nil)

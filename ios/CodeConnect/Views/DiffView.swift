@@ -35,6 +35,7 @@ struct DiffSheet: View {
     let key: String
 
     @Environment(AppModel.self) private var model
+    @Environment(Machines.self) private var machines
     @Environment(\.dismiss) private var dismiss
 
     /// When this presentation asked. The elapsed counter every wait owes the
@@ -109,8 +110,31 @@ struct DiffSheet: View {
             DiffDocumentView(
                 key: key, raw: sample.raw, diff: sample.parsed, fetchedAt: Date(),
                 refresh: { start() })
+        } else if let paused {
+            pausedContent(paused)
         } else {
             liveContent
+        }
+    }
+
+    /// The session's sandbox, while it is paused.
+    private var paused: SandboxStanding? { machines.standing(session: key).flatMap { $0.offersResume ? $0 : nil } }
+
+    /// A paused sandbox's changes: where the session is, what to do and Resume, over the diff last read, with its age.
+    @ViewBuilder
+    private func pausedContent(_ standing: SandboxStanding) -> some View {
+        let notice = CCEmptyState(
+            glyph: "info", title: standing.place ?? "", message: SandboxStateWords.resumeForChanges
+        ) {
+            ResumeControl(session: key, standing: standing, alignment: .center)
+        }
+        if case .loaded(let raw, let parsed, let fetchedAt) = model.displayedDiff(for: key) {
+            VStack(spacing: 0) {
+                notice.fixedSize(horizontal: false, vertical: true)
+                DiffDocumentView(key: key, raw: raw, diff: parsed, fetchedAt: fetchedAt, refresh: { start() })
+            }
+        } else {
+            notice
         }
     }
 

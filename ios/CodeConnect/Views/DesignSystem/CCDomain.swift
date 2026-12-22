@@ -23,7 +23,6 @@ extension FleetStatus {
         case .running, .stopping: return .neutral
         // Seen: as quiet as a run with nothing to show yet.
         case .done, .idle: return .neutral
-        case .ended: return .neutral
         }
     }
 
@@ -40,7 +39,6 @@ extension FleetStatus {
         // On its way to ended: the row's line says Stopping
         case .stopping: return CC.text.tertiary
         case .done, .idle: return CC.text.tertiary
-        case .ended: return CC.text.disabled
         }
     }
 

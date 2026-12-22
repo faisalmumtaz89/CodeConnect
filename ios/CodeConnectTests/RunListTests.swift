@@ -28,14 +28,14 @@ final class RunListTests: XCTestCase {
     private lazy var fleet = [
         row("approval", .blocked, on: "m1"), row("working", .running, on: "m1"), row("failed", .failed, on: "m2"),
         row("unseen", .doneUnreviewed, on: "m2"), row("idle", .idle, on: "m1"), row("ending", .stopping, on: "m2"),
-        row("seen", .done, on: "m1"), row("over", .ended, on: "m2"), row("question", .blocked, on: "m2"),
-        row("over-too", .ended, on: "m1"),
+        row("seen", .done, on: "m1"), row("over", .done, on: "m2", lifecycle: "exited"), row("question", .blocked, on: "m2"),
+        row("over-too", .done, on: "m1", lifecycle: "exited"),
     ]
 
     private func ids(_ rows: [FleetRow]) -> [String] { rows.map(\.summary.sessionKey) }
 
     /// A session still starting, nothing drawn yet, is working; one whose start failed before its agent existed is
-    /// Failed, and needs the person: from the daemon's lifecycle, never with the ended ones.
+    /// Failed, and needs the person: from the daemon's lifecycle, never with the finished ones.
     @MainActor func testAStartingRunWorksAndOneThatFailedToStartNeedsYou() throws {
         func summary(_ id: String, _ lifecycle: String) throws -> SessionSummary {
             let json = """
@@ -56,11 +56,11 @@ final class RunListTests: XCTestCase {
     }
 
     /// W1-2: a session at its usage limit waits on the person, whatever its last turn's status, and is counted among its
-    /// computer's sessions; one that has ended for good does not.
+    /// computer's sessions; one no message can bring back does not.
     func testARunAtItsLimitNeedsYou() {
         let capped = row("capped", .doneUnreviewed, on: "m2", limited: true)
-        let over = row("capped-over", .ended, on: "m2", limited: true, lifecycle: "exited")
-        let stopped = row("capped-stopped", .ended, on: "m2", limited: true, lifecycle: "exited", relaunchable: true)
+        let over = row("capped-over", .done, on: "m2", limited: true, lifecycle: "exited")
+        let stopped = row("capped-stopped", .done, on: "m2", limited: true, lifecycle: "exited", relaunchable: true)
         XCTAssertEqual(
             ids((fleet + [capped, over, stopped]).filter(SessionList.needsYou)),
             ["approval", "failed", "idle", "question", "capped", "capped-stopped"])
@@ -68,8 +68,8 @@ final class RunListTests: XCTestCase {
         XCTAssertEqual(RunList.activeCount(fleet + [capped, over, stopped], on: nil), 10, "every computer's")
     }
 
-    /// The head's menu counts a computer's runs that have not ended, the ones the list shows of it.
-    func testAComputersCountIsItsRunsNotEnded() {
+    /// The head's menu counts a computer's sessions that can go on.
+    func testAComputersCountIsItsSessionsThatCanGoOn() {
         XCTAssertEqual(RunList.activeCount(fleet, on: "m1"), 4)
         XCTAssertEqual(RunList.activeCount(fleet, on: "m2"), 4)
         XCTAssertEqual(RunList.activeCount(fleet, on: "m3"), 0)

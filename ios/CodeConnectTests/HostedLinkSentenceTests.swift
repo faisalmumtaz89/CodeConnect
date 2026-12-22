@@ -19,14 +19,14 @@ final class HostedLinkSentenceTests: XCTestCase {
             .control)
     }
 
-    /// A run whose start failed never started, and ccd counts it as ended. Its link can still read attached until its
+    /// A run whose start failed never started, so no message carries it on. Its link can still read attached until its
     /// host exits. A derived input: the hosted summary with its lifecycle set to `failed`, the value ccd writes for a
     /// refused start (`Lifecycle::Failed`), with each link a failed run carries.
-    func testAFailedRunReadsEnded() throws {
+    func testAFailedStartCannotBeResumed() throws {
         for link in ["attached", "detached"] {
             XCTAssertEqual(
                 reason(try summary("session_hosted_detached", setting: ["lifecycle": "failed", "link": link])),
-                "This session has ended.", "link \(link)")
+                "This conversation can’t be resumed here.", "link \(link)")
         }
     }
 

@@ -68,9 +68,9 @@ final class SessionSandboxTests: XCTestCase {
         XCTAssertNil(block(try summary(agent: "codex"))?.move.unavailable)
     }
 
-    /// **Live sessions only (Q11), and no block where no provider is added.** The way home from a sandbox is dimmed only
+    /// **Only a session that can go on, and no block where no provider is added.** The way home from a sandbox is dimmed only
     /// while home is away.
-    func testOnlyLiveSessionsHaveASandboxBlock() throws {
+    func testOnlyASessionThatCanGoOnHasASandboxBlock() throws {
         XCTAssertNil(block(try summary(lifecycle: "exited")))
         XCTAssertNil(block(try summary(place: "E2B", lifecycle: "exited")))
         XCTAssertNil(block(try summary(archived: true)))

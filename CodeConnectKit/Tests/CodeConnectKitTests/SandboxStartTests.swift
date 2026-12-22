@@ -439,8 +439,8 @@ final class SandboxStartTests: XCTestCase {
             (MoveState(moveID: "m", stage: .cancelled), there, true), (MoveState(moveID: "m", stage: .unknown), [], false),
             (MoveState(moveID: "m", stage: .unknown), there, true),
         ] {
-            let log = SandboxEndTests.Log()
-            var provider = SandboxEndTests.Provider(log: log)
+            let log = SandboxRemoveTests.Log()
+            var provider = SandboxRemoveTests.Provider(log: log)
             provider.rows = rows
             let move = SandboxMove(
                 provider: .e2b, client: provider, records: .init(save: { _ in }, remove: { log.add("record removed \($0)") }),

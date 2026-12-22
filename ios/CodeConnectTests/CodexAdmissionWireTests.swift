@@ -21,7 +21,6 @@ final class CodexAdmissionWireTests: XCTestCase {
     private struct Offered: Equatable {
         var compose: Bool
         var stop: Bool
-        var endRun: Bool
     }
 
     private final class Sent {
@@ -32,18 +31,18 @@ final class CodexAdmissionWireTests: XCTestCase {
     }
 
     /// The run's whole life: the composer takes a message while its link is subscribed, Stop is offered while a turn
-    /// runs, End run while it is live, nothing while it is ending, and the composer again once it has ended, as its
-    /// next message relaunches it.
+    /// runs, nothing while it is stopping, and the composer again once its process is gone, as its next message relaunches
+    /// it.
     func testWhatEachStepOfACodexRunOffers() async throws {
         let (model, sent) = try model()
         let steps = try fleetOverARun()
         let expected: [(String, Offered)] = [
-            ("started", Offered(compose: false, stop: false, endRun: false)),
-            ("first message taken", Offered(compose: true, stop: true, endRun: true)),
-            ("ccd restarted, before its reconnect", Offered(compose: false, stop: false, endRun: true)),
-            ("reconnected", Offered(compose: true, stop: false, endRun: true)),
-            ("End run", Offered(compose: false, stop: false, endRun: false)),
-            ("ended", Offered(compose: true, stop: false, endRun: false)),
+            ("started", Offered(compose: false, stop: false)),
+            ("first message taken", Offered(compose: true, stop: true)),
+            ("ccd restarted, before its reconnect", Offered(compose: false, stop: false)),
+            ("reconnected", Offered(compose: true, stop: false)),
+            ("End run", Offered(compose: false, stop: false)),
+            ("ended", Offered(compose: true, stop: false)),
         ]
         XCTAssertEqual(steps.map { $0["step"] as? String }, expected.map(\.0), "the fixture's steps")
         // The first list answers a request, as every list does.
@@ -176,11 +175,10 @@ final class CodexAdmissionWireTests: XCTestCase {
 
     /// What the run offers as drawn.
     private func offered(_ model: AppModel) throws -> Offered {
-        let summary = try XCTUnwrap(model.shownSummary(for: key))
+        XCTAssertNotNil(model.shownSummary(for: key))
         return Offered(
             compose: model.composeUnavailable(for: key) == nil,
-            stop: model.stopUnavailable(for: key) == nil,
-            endRun: model.canEndRun(summary))
+            stop: model.stopUnavailable(for: key) == nil)
     }
 
     private func until(_ what: String, _ done: () -> Bool) async throws {

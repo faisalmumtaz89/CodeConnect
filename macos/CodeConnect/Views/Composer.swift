@@ -27,8 +27,8 @@ struct ComposerBar: View {
     }
 }
 
-/// In an ended run's reply box's place: the pane's foot band, under its hairline, the one 34 pt line that says the run
-/// has ended (artboard 13); the mark and words on the conversation's notice columns.
+/// In the reply box's place for a run no message can bring back: the pane's foot band, under its hairline, the one 34 pt
+/// line that says so (artboard 13); the mark and words on the conversation's notice columns.
 private struct EndedLine: View {
     var body: some View {
         VStack(spacing: 0) {
@@ -39,7 +39,7 @@ private struct EndedLine: View {
                     .frame(width: Theme.size(13), height: Theme.size(13))
                     .frame(width: Theme.size(14))
                     .accessibilityHidden(true)
-                Text(SessionWords.runEnded).font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                Text(SessionWords.cannotResume).font(Theme.ui(12)).foregroundStyle(Theme.text3)
                     .padding(.vertical, Theme.size(8))
             }
             .padding(.horizontal, Theme.size(28))

@@ -1,8 +1,8 @@
 import CodeConnectKit
 import SwiftUI
 
-/// What a session in a sandbox says over its reply box while it waits (C10, C13, C14), as the Mac's band does: that it paused
-/// for being quiet; at the provider's monthly cap, the cap and what to do (the cap is raised on a Mac, or the session moves
+/// What a session in a sandbox says over its reply box while it waits (C10, C13, C14), as the Mac's band does: that it is
+/// paused, with Resume; at the provider's monthly cap, the cap and what to do (the cap is raised on a Mac, or the session moves
 /// home); or, when its agent's sign-in was refused, Sign In Again, which shows the sign-in step here, on any device. A
 /// session another device is starting in a sandbox shows its sign-in step here (C5).
 struct SandboxStandingBand: View {
@@ -17,19 +17,8 @@ struct SandboxStandingBand: View {
             VStack(alignment: .leading, spacing: CC.space.sm) {
                 if let band = standing.band {
                     fix(band, standing)
-                } else if let at = standing.quietAt, standing.paused, !standing.waking {
-                    // As the Mac says it, with the info mark, and as the timeline's notices stand: the mark in the
-                    // gutter, the words on the content column.
-                    HStack(alignment: .firstTextBaseline, spacing: TimelineSpine.gap) {
-                        CCIcon("info", size: TimelineSpine.mark, weight: .medium, maxSize: CCColumn.markMaxSize)
-                            .foregroundStyle(CC.text.tertiary)
-                            .ccGutterMark()
-                            .ccMark(beside: CC.type.footnote)
-                        Text(SandboxStateWords.pausedQuiet(at: at)).ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("session-standing-paused")
+                } else if standing.paused {
+                    pause(standing)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -42,6 +31,19 @@ struct SandboxStandingBand: View {
                     answers: [.init(title: "OK", kind: .ok, id: "session-standing-ok")])
             }
         }
+    }
+
+    /// The pause, then what resuming costs, then Resume, on the title's column.
+    @ViewBuilder
+    private func pause(_ standing: SandboxStanding) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            CCIcon("info", size: 14, weight: .medium).foregroundStyle(CC.text.secondary).frame(width: 14, height: 14)
+            Text(standing.pauseLine).ccType(CC.type.footnote).fontWeight(.semibold).foregroundStyle(CC.text.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("session-standing-paused")
+        ResumeControl(session: row.id, standing: standing).padding(.leading, 22)
     }
 
     @ViewBuilder
@@ -66,6 +68,10 @@ struct SandboxStandingBand: View {
             )
             .ccType(CC.type.footnote).fontWeight(.semibold).foregroundStyle(CC.text.primary)
                 .fixedSize(horizontal: false, vertical: true)
+            if standing.offersResume {
+                Spacer(minLength: CC.space.sm)
+                ResumeControl(session: row.id, standing: standing).fixedSize()
+            }
         }
         if band == .cap {
             Text(SandboxStateWords.capUse(SandboxBudget.current(for: standing.provider), resets: SandboxStateWords.monthEnd()))
@@ -107,6 +113,30 @@ struct SandboxStandingBand: View {
                 }
             }
             .padding(.leading, 22)
+        }
+    }
+}
+
+/// What resuming a paused sandbox costs, and Resume, which wakes it with nothing sent: busy, as "Resuming", while it wakes,
+/// and off at the provider's monthly cap, whose band says why.
+struct ResumeControl: View {
+    let session: String
+    let standing: SandboxStanding
+    var alignment: HorizontalAlignment = .leading
+    @Environment(Machines.self) private var machines
+
+    var body: some View {
+        VStack(alignment: alignment, spacing: CC.space.sm) {
+            if let cost = standing.resumeCost {
+                Text(cost).ccType(CC.type.footnote).foregroundStyle(CC.text.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            CCButton(standing.resumeTitle, variant: .secondary, size: .sm, isLoading: standing.waking) {
+                machines.resume(session: session)
+            }
+            .disabled(standing.waking || standing.capped)
+            .accessibilityHint(standing.resumeHelp)
+            .accessibilityIdentifier("session-standing-resume")
         }
     }
 }

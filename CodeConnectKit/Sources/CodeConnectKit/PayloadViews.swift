@@ -277,8 +277,14 @@ extension Event {
     var switchedToLabel: String? { payload["switched_to"]?["label"]?.stringValue }
     /// A run's end its session's move filed (`moved`): the run carries on where the move took it, at its next message.
     var endedForMove: Bool { kind == .sessionEnd && payload["moved"]?.boolValue == true }
-    /// A run's end the person asked for (End Session, Archive): the daemon says so (`ended_by`, minor 69).
-    var endedByPerson: Bool { kind == .sessionEnd && payload["ended_by"]?.stringValue == "person" }
+    /// The code a run's process failed with. Nil for every end that says nothing went wrong, and for one a switch of
+    /// account, a move or a rewind made, whatever its code: the session carries on.
+    var failedExit: Int? {
+        guard kind == .sessionEnd, let code = exitCode, code != 0, switchedToLabel == nil, !endedForMove,
+            payload["rewinding"]?.boolValue != true
+        else { return nil }
+        return code
+    }
     /// The destination account ID on a switch event.
     var switchedToID: String? { payload["switched_to"]?["account_id"]?.stringValue }
     var lastAssistantMessage: String? { payload["last_assistant_message"]?.stringValue }

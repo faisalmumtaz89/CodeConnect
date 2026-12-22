@@ -31,7 +31,7 @@ public enum HomeLine {
             }
             // With no tool under way it says its state: the row's last line may be the person's own words.
             return (FleetStatus.running.label, .quiet)
-        case .done, .doneUnreviewed, .ended: return nil
+        case .done, .doneUnreviewed: return nil
         }
     }
 

@@ -53,7 +53,7 @@ extension Machines {
         let flow: SandboxFlow
         if row.summary.sandboxProvider != nil {
             guard let record = try SandboxRecords.load(row.id) else {
-                throw SandboxMove.Failure.refused("This \(HostDevice.current.name) holds no key to the sandbox the session is in.")
+                throw SandboxMove.Failure.refused(SandboxMoveWords.noKeyToSandbox)
             }
             flow = SandboxFlow(
                 provider: record.provider, agent: agent, folder: row.label.project, home: home.machineName ?? "your computer",
@@ -249,7 +249,7 @@ extension Array {
                     ran: SandboxMoveWords.ranInAll(vcpuMS: 5_400_000, cpus: 2), stashes: kind == "stash" ? 1 : 0)
         }
 
-        /// `-CC_SANDBOX_MOVE claude|codex|sending|home|end|again|folded|failed` with `-CC_SANDBOX_MOVE_SESSION <key>`: that session
+        /// `-CC_SANDBOX_MOVE claude|codex|sending|home|again|folded|failed` with `-CC_SANDBOX_MOVE_SESSION <key>`: that session
         /// shown at that point of a move, for the renders; nothing is made.
         func applyFixtureMove() {
             let defaults = UserDefaults.standard
@@ -267,7 +267,6 @@ extension Array {
             case "codex": .fixture(agent: .codex, step: .signingIn, signIn: codex, job: out, took: took)
             case "sending": .fixture(step: .sending, email: "fm@example.test", job: out, took: took)
             case "home": .fixture(step: .sending, job: .moveHome(record))
-            case "end": .fixture(step: .sending, job: .end(record, withoutHome: false))
             case "again": .fixture(step: .signingIn, signIn: claude, job: .signInAgain(record))
             case "folded": .fixture(step: .opening, outcome: .opened(session: key), job: out)
             case "failed": .fixture(step: .sending, outcome: .failed("E2B did not answer in time."), job: out)

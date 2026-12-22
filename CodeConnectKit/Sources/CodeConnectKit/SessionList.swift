@@ -84,12 +84,8 @@ public struct SessionList: Sendable, Equatable {
     /// Pin to Top's sessions, in the order pinned. Never while searching.
     public let pinned: [Entry]
     public let groups: [Group]
-    /// Every ended session in a worktree of its own that needs nothing, under the computer filter: what the Sessions
-    /// menu's Archive N Ended Sessions offers.
-    public let archivable: [FleetRow]
     /// While searching, how many sessions match: "N found".
     public let found: Int?
-    private let archivableProjects: [String]
 
     /// How many finished rows a reveal adds.
     public static let page = 25
@@ -241,21 +237,9 @@ public struct SessionList: Sendable, Equatable {
             groups.insert(group, at: min(held.groupIndex, groups.count))
         }
 
-        let archivable = rows.filter {
-            !$0.summary.archived && (computer == nil || $0.machineID == computer) && $0.status == .ended
-                && !Self.needsYou($0) && $0.summary.inWorktree
-        }
-        let keys = Self.keys(rows.filter { !$0.summary.archived })
         self.pinned = pins
         self.groups = groups
-        self.archivable = archivable
-        self.archivableProjects = archivable.map { keys[$0.id]! }
         self.found = searching ? pool.count(where: shown) : nil
-    }
-
-    /// A project's share of `archivable`: what a session's right-click offers as Archive N Ended Sessions.
-    public func archivable(project: String) -> [FleetRow] {
-        zip(archivable, archivableProjects).filter { $0.1 == project }.map(\.0)
     }
 
     /// Where `session` stands in the list, for `held` when it is opened. One the list does not draw (from search: an
@@ -280,7 +264,7 @@ public struct SessionList: Sendable, Equatable {
         [.blocked, .failed, .idle].contains(row.status) || row.summary.atLimit
     }
 
-    /// Needs you; running (running, stopping); done (done, ended).
+    /// Needs you; running (running, stopping); done.
     public static func bucket(_ row: FleetRow) -> Bucket {
         if needsYou(row) { return .needsYou }
         return [.running, .stopping].contains(row.status) ? .running : .done

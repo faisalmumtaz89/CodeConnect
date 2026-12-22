@@ -50,8 +50,6 @@ public final class Machines {
     var sweptOn: [ObjectIdentifier: Int] = [:]
     /// The provider clients the orphan sweep reads, one for each provider whose key this device holds.
     @ObservationIgnored var sweepClients: () async -> [(SandboxProvider, any SandboxClient)] = Machines.keyedClients
-    /// The sessions whose End failed because their work cannot come home: the next End asks without home.
-    var cannotComeHome: Set<String> = []
     /// A pairing with an address no machine has, until its daemon answers it.
     private(set) var candidate: AppModel?
     /// The owner's computers a daemon listed that this device holds no pairing
@@ -322,10 +320,14 @@ public final class Machines {
 
     /// Removes each session on its own machine, and returns why each one still
     /// in the fleet was not removed, by key. A machine whose link has gone stops
-    /// asking for its own sessions only.
+    /// asking for its own sessions only. One that has moved to a sandbox since it
+    /// was chosen stays: its sandbox goes only by its own card.
     public func removeSessions(keys: [String]) async -> [String: String] {
         var refused: [String: String] = [:]
-        for model in models + sandboxes {
+        for key in keys where sandboxes.contains(where: { $0 === model(forSession: key) }) {
+            refused[key] = FleetWords.changedSinceChosen
+        }
+        for model in models {
             let own = keys.filter { self.model(forSession: $0) === model }
             guard !own.isEmpty else { continue }
             refused.merge(await model.removeSessions(keys: own)) { $1 }
@@ -374,9 +376,9 @@ public final class Machines {
         fleet.filter { $0.machineID == machineID && $0.summary.sandboxProvider != nil }.count
     }
 
-    /// The session `session` came home from its sandbox by this device's move or End: `home` is asked for its list, and
-    /// the sandbox's link is let go once home writes the session (or after five seconds without), so the session has a
-    /// model throughout (L12).
+    /// The session `session` came home from its sandbox by this device's move, or its sandbox is gone: `home` is asked
+    /// for its list, and the sandbox's link is let go once home writes the session (or after five seconds without), so
+    /// the session has a model throughout (L12).
     func handedHome(_ session: String, to home: AppModel) async {
         home.refreshFleet()
         for _ in 0..<50 where !home.writes(session) { try? await Task.sleep(for: .milliseconds(100)) }
