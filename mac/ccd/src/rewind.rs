@@ -67,6 +67,10 @@ const CODEX_AT_HOME: &str = "A Codex message is edited at home. Move this sessio
 const HOSTED_RECOVER_SETTLE_WAIT: Duration = Duration::from_secs(5);
 const STOP_POLL: Duration = Duration::from_millis(50);
 
+/// The refusal for a rewind of a Claude run whose process is neither up nor stopped.
+const CHANGING: &str =
+    "Wait for this Claude session to finish starting or stopping before rewinding.";
+
 /// The refusal for a rewind while the session is working or waiting on the person.
 const BUSY: &str =
     "Wait for the current turn to finish and every open card to be answered before rewinding.";
@@ -642,8 +646,32 @@ impl Daemon {
             && matches!(told.await, Ok(SettingResult::Applied { .. }))
     }
 
+    /// **Resume the stopped Claude run `uid`, whose files only its claude can read and put back**, on its session with
+    /// no prompt. Under the run's move gate, so a message that comes meanwhile waits and then goes to it, and a run a
+    /// message resumed first is left as it is. The caller holds the run's control gate.
+    async fn resume_for_rewind(self: &Arc<Self>, uid: &str) -> Result<(), String> {
+        let gate = self.move_gate(uid).await;
+        let _moving = gate.lock().await;
+        let row = self.db.get_session(uid.to_string()).await;
+        if !matches!(row, Ok(Some(row)) if row.lifecycle == Lifecycle::Exited) {
+            return Ok(());
+        }
+        if !matches!(self.db.mail_resumes(uid.to_string()).await, Ok(true)) {
+            return Err(CHANGING.into());
+        }
+        let request_id = format!(
+            "rewind-resume-{}",
+            protocol::uid::new().map_err(|err| err.to_string())?
+        );
+        match claude_host::resume_without_prompt(self, uid, request_id).await {
+            SendTextResult::Sent { .. } => Ok(()),
+            SendTextResult::Refused { reason } => Err(reason),
+            _ => Err(CHANGING.into()),
+        }
+    }
+
     pub async fn preview_rewind(
-        &self,
+        self: &Arc<Self>,
         session_ref: &str,
         prompt_seq: u64,
         epoch: u64,
@@ -655,7 +683,7 @@ impl Daemon {
     }
 
     async fn preview_prompt(
-        &self,
+        self: &Arc<Self>,
         session_ref: &str,
         seq: u64,
         epoch: u64,
@@ -726,6 +754,13 @@ impl Daemon {
         let Some(anchor) = cp.claude_user_uuid.or(cp.request_uuid) else {
             return Ok(RewindFiles::default());
         };
+        if row.lifecycle == Lifecycle::Exited {
+            self.resume_for_rewind(&uid).await?;
+            let row = self.resolve(&uid).await.map_err(|e| e.to_string())?;
+            if self.is_busy_for_rewind(&row).await {
+                return Err(BUSY.into());
+            }
+        }
         let mut files = self.checkpoint_preview(&uid, &anchor).await?;
         if !files.paths.is_empty() {
             files = tokio::task::spawn_blocking(move || {
@@ -966,6 +1001,11 @@ impl Daemon {
         }
 
         let prepared_provider = if row.agent == AgentKind::Claude {
+            if row.lifecycle == Lifecycle::Exited {
+                if let Err(reason) = self.resume_for_rewind(&uid).await {
+                    return refuse(reason);
+                }
+            }
             let info = match self.db.hosted_rewind_info(uid.clone()).await {
                 Ok(Some(info)) => info,
                 Ok(None) => {
@@ -979,10 +1019,7 @@ impl Daemon {
                 }
             };
             if info.lifecycle != Lifecycle::Live || !self.host_attached(&uid).await {
-                return refuse(
-                    "Wait for this Claude session to finish starting or stopping before rewinding."
-                        .into(),
-                );
+                return refuse(CHANGING.into());
             }
             if self.relaunch_from.get().is_none() {
                 return refuse(
@@ -1967,13 +2004,21 @@ impl Daemon {
     /// unknown). A rewind is refused while it is, and the fleet listing offers none
     /// ([`protocol::event::SessionSummary::rewind`]).
     pub(crate) async fn is_busy_for_rewind(&self, row: &SessionRow) -> bool {
+        // A stopped Claude run, or one resumed that has had no turn since.
+        let resting = row.agent == AgentKind::Claude
+            && self
+                .db
+                .no_turn_begun(row.session_uid.clone())
+                .await
+                .unwrap_or(false);
         if self.has_pending_cards(&row.session_uid).await
             || self.replaying(&row.session_uid).await
-            || !self
-                .db
-                .certainly_quiet(row.session_uid.clone(), String::new())
-                .await
-                .unwrap_or(false)
+            || !resting
+                && !self
+                    .db
+                    .certainly_quiet(row.session_uid.clone(), String::new())
+                    .await
+                    .unwrap_or(false)
         {
             return true;
         }
@@ -1994,20 +2039,23 @@ impl Daemon {
                     .codex_turn_running(row.session_uid.clone())
                     .await
                     .unwrap_or(true),
-                AgentKind::Claude => self
-                    .db
-                    .turn_running(row.session_uid.clone())
-                    .await
-                    .unwrap_or(true),
+                AgentKind::Claude => {
+                    !resting
+                        && self
+                            .db
+                            .turn_running(row.session_uid.clone())
+                            .await
+                            .unwrap_or(true)
+                }
                 AgentKind::Acp(_) | AgentKind::Unsupported(_) => true,
             },
             Lifecycle::Exited | Lifecycle::Failed => false,
         }
     }
 
-    /// Whether the run `row` can be rewound now: a hosted Claude run that is live or exited, or a
-    /// live Codex run with its link attached, with a visible prompt to return to, not archived,
-    /// and not busy ([`Self::is_busy_for_rewind`]).
+    /// Whether the run `row` can be rewound now: a hosted Claude run that is live, or stopped and resumed by its next
+    /// message ([`Self::resume_for_rewind`]), or a live Codex run with its link attached, with a visible prompt to
+    /// return to, not archived, and not busy ([`Self::is_busy_for_rewind`]).
     pub(crate) async fn rewind_available(
         &self,
         row: &SessionRow,
@@ -2018,8 +2066,15 @@ impl Daemon {
             && match row.agent {
                 AgentKind::Claude => {
                     hosted
-                        && row.lifecycle == Lifecycle::Live
-                        && self.host_attached(&row.session_uid).await
+                        && match row.lifecycle {
+                            Lifecycle::Live => self.host_attached(&row.session_uid).await,
+                            Lifecycle::Exited => self
+                                .db
+                                .mail_resumes(row.session_uid.clone())
+                                .await
+                                .unwrap_or(false),
+                            _ => false,
+                        }
                 }
                 // A Codex rewind writes a rollout file that home's Codex would not resume from, so one in a
                 // sandbox is never offered.

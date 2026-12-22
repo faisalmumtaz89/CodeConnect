@@ -2042,7 +2042,8 @@ shared `/tmp` is not yours to change.
   hosted Claude run is relaunched as a fork at the prompt before it (`--resume-session-at`,
   `--fork-session`), or fresh for its first prompt; a live Codex run is reverted in place
   (`thread/revert`). The ordinary rewind leaves files alone. Both providers require an online,
-  live, quiet app-hosted session with no outstanding card, wake, or live child. The prompt
+  quiet app-hosted session with no outstanding card, wake, or live child; a Codex one must be
+  live, and a stopped Claude one that a message resumes is offered the same prompts. The prompt
   must start a turn after the last clear. Codex also requires paginated thread history.
   Antigravity, Copilot, Grok, Hermes, OMP, OpenCode and Qwen Code offer no Edit.
   The session summary supplies `rewind {available, prompts}` with the eligible prompt sequences.
@@ -2053,7 +2054,8 @@ shared `/tmp` is not yours to change.
 * **Hosted Claude sessions can also restore their file checkpoint** (minor 79, `rewind_files`).
   Opening Edit sends `preview_rewind {session_id, request_id, prompt_seq, expected_epoch}`.
   The result has status `preview` and `files {paths, insertions, deletions}` from Claude's
-  dry run. From minor 81 it also carries `fingerprints`, an opaque confirmation for each path. Paths are absolute and counts cover the whole restore. Sending that exact object
+  dry run; a stopped session is resumed first, with no prompt, as it is for an edit sent
+  without a preview. From minor 81 it also carries `fingerprints`, an opaque confirmation for each path. Paths are absolute and counts cover the whole restore. Sending that exact object
   as `rewind.restore_files` confirms the code-and-conversation choice. Omitting it requests
   conversation only, including for older clients and sessions without a file checkpoint.
   The daemon checks each path beneath the session folder and matches its current content hash

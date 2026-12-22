@@ -3662,10 +3662,10 @@ pub(crate) async fn relaunch_for_rewind(
     }
 }
 
-/// Resume the ended run `uid` for the mail that waits for it: [`relaunch`] with no prompt, so claude sits idle on its
-/// session for the wake that follows. `request_id` is claimed as a message's is, so a relaunch that is refused, or that
+/// Resume the ended run `uid` for the mail that waits for it, or for an edit of one of its messages: [`relaunch`] with
+/// no prompt, so claude sits idle on its session for what follows. `request_id` is claimed as a message's is, so a relaunch that is refused, or that
 /// a ccd restart interrupts, ends as a message's does.
-pub(crate) async fn resume_for_mail(
+pub(crate) async fn resume_without_prompt(
     daemon: &Arc<Daemon>,
     uid: &str,
     request_id: String,
@@ -18744,6 +18744,239 @@ mod tests {
             stop(&played.dir);
         }
         assert_eq!(stopped, Vec::<&str>::new());
+    }
+
+    /// A run whose first message can be edited, stopped for being idle: what it offered to edit while it ran, its
+    /// folder and its host's pid.
+    async fn stopped_editable_run() -> (
+        Rig,
+        String,
+        protocol::rewind::SessionRewindState,
+        PathBuf,
+        i32,
+    ) {
+        let rig = relaunch_rig();
+        let mut played = live_run_on(&rig, &rig.root.join("stub-host")).await;
+        let (uid, prompt) = (played.uid.clone(), played.start_uuid());
+        sdk(&mut played.write, 3, init_in(&rig.root)).await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+        let over = serde_json::json!({"type": "result", "subtype": "success", "uuid": "turn-end",
+            "session_id": "fixture", "user_message_uuids": [prompt]});
+        sdk(&mut played.write, 4, over).await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 4 }));
+        let offered = summary(&rig.daemon, &uid).await.rewind;
+        assert!(offered.available);
+        let t = std::time::Instant::now();
+        rig.daemon.stop_idle_runs(t).await;
+        let (_, (dir, old)) = tokio::join!(
+            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            host_stops(played, 5)
+        );
+        (rig, uid, offered, dir, old)
+    }
+
+    /// The host answers the next checkpoint request, the edited prompt's, with `result`: whether it was a preview.
+    async fn answers_checkpoint(host: &mut Played, seq: u64, result: serde_json::Value) -> bool {
+        let (uuid, dry_run) = match next(&mut host.lines).await {
+            Some(ToHost::RewindFiles { uuid, dry_run, .. }) => (uuid, dry_run),
+            other => panic!("expected a checkpoint request: {other:?}"),
+        };
+        say(
+            &mut host.write,
+            serde_json::json!({"type": "file_checkpoint", "uuid": uuid, "seq": seq, "result": {"Ok": result}}),
+        )
+        .await;
+        assert_eq!(next(&mut host.lines).await, Some(ToHost::Ack { seq }));
+        dry_run
+    }
+
+    /// **A run stopped for being idle offers the edits it had while it ran**, and the listing resumes nothing; an
+    /// archived one, or one whose next message does not resume it, offers none.
+    #[tokio::test]
+    async fn a_stopped_run_offers_the_edits_it_had() {
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, uid, offered, ..) = stopped_editable_run().await;
+        assert_eq!(summary(&rig.daemon, &uid).await.rewind, offered);
+        assert_eq!(kept(&rig, &uid).0, "exited");
+        let sql = |sql: &str| {
+            rusqlite::Connection::open(rig.root.join("events.db"))
+                .unwrap()
+                .execute(sql, [&uid])
+                .unwrap()
+        };
+        for (gone, back) in [
+            (
+                "INSERT INTO archived_runs(session_uid) VALUES(?1)",
+                "DELETE FROM archived_runs WHERE session_uid = ?1",
+            ),
+            (
+                "UPDATE run_hosts SET switching = 1 WHERE session_uid = ?1",
+                "UPDATE run_hosts SET switching = NULL WHERE session_uid = ?1",
+            ),
+        ] {
+            assert_eq!(sql(gone), 1);
+            let now = summary(&rig.daemon, &uid).await.rewind;
+            assert!(!now.available, "{gone}");
+            assert_eq!(sql(back), 1);
+        }
+    }
+
+    /// **Editing a message of a stopped run resumes it once and then goes as on a run that runs**: the preview, or the
+    /// edit sent without one, starts its host again with file checkpoints on; the files are put back, and the edited
+    /// message is sent from there. A run resumed only for a preview idles out again.
+    #[tokio::test]
+    async fn an_edit_of_a_stopped_run_resumes_it_once() {
+        use protocol::rewind::RewindResult;
+        let _env = crate::ProcessEnvRead::take();
+        for previewed in [true, false] {
+            let (rig, uid, offered, dir, old) = stopped_editable_run().await;
+            let seq = offered.prompts[0];
+            let edited = rig.root.join("edited");
+            std::fs::write(&edited, "later\n").unwrap();
+            let files = serde_json::json!({"canRewind": true, "filesChanged": [&edited],
+                "insertions": 1, "deletions": 1});
+            let (mut again, confirmed, mut at) = if previewed {
+                let (shown, again) = tokio::join!(rig.daemon.preview_rewind(&uid, seq, 0), async {
+                    let (options, mut again) = relaunched_host(&dir, old).await;
+                    assert!(options.enable_file_checkpointing);
+                    assert!(options.resume.is_some());
+                    assert!(answers_checkpoint(&mut again, 3, files.clone()).await);
+                    again
+                });
+                let RewindResult::Preview { files } = shown else {
+                    panic!("{shown:?}")
+                };
+                assert_eq!(files.paths, [edited.display().to_string()]);
+                assert!(rig.daemon.store.idle_stoppable(&uid).unwrap());
+                (Some(again), Some(files), 4)
+            } else {
+                (None, None, 3)
+            };
+            let (result, ()) = tokio::join!(
+                rig.daemon
+                    .execute_rewind(&uid, "edit", seq, 0, "edited prompt".into(), confirmed),
+                async {
+                    let mut again = match again.take() {
+                        Some(again) => again,
+                        None => relaunched_host(&dir, old).await.1,
+                    };
+                    if previewed {
+                        assert!(answers_checkpoint(&mut again, at, files.clone()).await);
+                        assert!(!answers_checkpoint(&mut again, at + 1, files.clone()).await);
+                        at += 2;
+                    }
+                    let (dir, old) = host_stops(again, at).await;
+                    let (options, mut rewound) = relaunched_host(&dir, old).await;
+                    assert!(options.resume.is_none(), "its first message: a fresh start");
+                    let (_, text) = host_takes(&mut rewound, 3, "done").await;
+                    assert_eq!(text, "edited prompt");
+                    stop(&rewound.dir);
+                }
+            );
+            let RewindResult::Applied {
+                edited_prompt_sent,
+                restored_files,
+                ..
+            } = result
+            else {
+                panic!("{result:?}")
+            };
+            assert!(edited_prompt_sent);
+            assert_eq!(restored_files, u64::from(previewed));
+        }
+    }
+
+    /// **A stopped run that does not start again keeps what an edit found**: the preview and the edit are refused with
+    /// claude's words, nothing is cut, and its next message still resumes it.
+    #[tokio::test]
+    async fn a_refused_resume_leaves_a_stopped_run_and_its_edits_as_they_were() {
+        use protocol::rewind::RewindResult;
+        let _env = crate::ProcessEnvRead::take();
+        for previewed in [true, false] {
+            let (rig, uid, offered, dir, old) = stopped_editable_run().await;
+            let seq = offered.prompts[0];
+            let (result, ()) = tokio::join!(
+                async {
+                    if previewed {
+                        rig.daemon.preview_rewind(&uid, seq, 0).await
+                    } else {
+                        rig.daemon
+                            .execute_rewind(&uid, "edit", seq, 0, "edited prompt".into(), None)
+                            .await
+                    }
+                },
+                async {
+                    let mut again = play_relaunched(&dir, old).await;
+                    let ToHost::Start { uuid, .. } = again.start.clone() else {
+                        panic!("expected a start");
+                    };
+                    say(
+                        &mut again.write,
+                        serde_json::json!({"type": "outcome", "seq": 2, "uuid": uuid,
+                                           "status": "refused", "detail": "not today"}),
+                    )
+                    .await;
+                    assert_eq!(next(&mut again.lines).await, Some(ToHost::Ack { seq: 2 }));
+                    stop(&again.dir);
+                }
+            );
+            assert!(
+                matches!(&result, RewindResult::Refused { reason } if reason.contains("not today")),
+                "{result:?}"
+            );
+            let now = summary(&rig.daemon, &uid).await;
+            assert_eq!(
+                (now.lifecycle, now.relaunchable, now.rewind),
+                (Lifecycle::Exited, true, offered)
+            );
+            assert_eq!(rig.daemon.store.rewind_epoch(&uid).unwrap(), 0);
+        }
+    }
+
+    /// **A message that comes while a preview resumes its run starts it no second time**, and arrives once.
+    #[tokio::test]
+    async fn a_message_during_a_previews_resume_goes_to_the_same_host() {
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, uid, offered, dir, old) = stopped_editable_run().await;
+        let seq = offered.prompts[0];
+        let (_, sent, ()) = tokio::join!(
+            rig.daemon.preview_rewind(&uid, seq, 0),
+            async {
+                while kept(&rig, &uid).0 != "starting" {
+                    tokio::time::sleep(POLL).await;
+                }
+                send_as_app(&rig.daemon, &uid, "r-again", "carry on").await
+            },
+            async {
+                let (_, mut again) = relaunched_host(&dir, old).await;
+                let mut said = Vec::new();
+                for seq in 3..5 {
+                    match next(&mut again.lines).await {
+                        Some(ToHost::Say { uuid, text }) => {
+                            said.push(text);
+                            say(
+                                &mut again.write,
+                                serde_json::json!({"type": "outcome", "seq": seq, "uuid": uuid, "status": "done"}),
+                            )
+                            .await;
+                        }
+                        Some(ToHost::RewindFiles { uuid, .. }) => {
+                            say(
+                                &mut again.write,
+                                serde_json::json!({"type": "file_checkpoint", "uuid": uuid, "seq": seq,
+                                                   "result": {"Ok": {"canRewind": false}}}),
+                            )
+                            .await;
+                        }
+                        other => panic!("{other:?}"),
+                    }
+                    assert_eq!(next(&mut again.lines).await, Some(ToHost::Ack { seq }));
+                }
+                assert_eq!(said, ["carry on"]);
+                stop(&again.dir);
+            }
+        );
+        assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
     }
 
     /// **A report nobody can take holds no run**: once the session that started it is removed, or has ended for good,

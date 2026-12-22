@@ -3803,6 +3803,25 @@ impl Store {
         Ok(true)
     }
 
+    /// Whether nothing has begun since the Claude run `session_uid`'s newest end: it is stopped, or its process was
+    /// resumed with no prompt and has had no turn; and no message or mail wake of it is outstanding.
+    pub fn no_turn_begun(&self, session_uid: &str) -> Result<bool> {
+        let conn = self.read();
+        let begun: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events
+                            WHERE session_uid = ?1 AND kind IN (?3, ?4)
+                              AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE session_uid = ?1 AND kind = ?2), 0))",
+            params![
+                session_uid,
+                EventKind::SessionEnd.as_str(),
+                EventKind::UserMessage.as_str(),
+                EventKind::SessionStart.as_str()
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(!begun && !message_outstanding(&conn, session_uid, "")?)
+    }
+
     /// Whether what ccd has filed of the live run `session_uid` lets the idle stop end its process
     /// ([`crate::idle`]): it stays here and has a conversation its next message resumes; no message, mail or rewind of
     /// it is outstanding; no session it started runs, is in another place or owes it a report; its own report, when

@@ -1185,7 +1185,7 @@ impl Daemon {
         };
         let request_id = format!("mail-wake-{id}");
         let refused = if claude {
-            match crate::claude_host::resume_for_mail(self, run_uid, request_id).await {
+            match crate::claude_host::resume_without_prompt(self, run_uid, request_id).await {
                 protocol::ws::SendTextResult::Sent { .. } => return true,
                 other => format!("{other:?}"),
             }

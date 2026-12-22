@@ -10340,6 +10340,9 @@ mod tests {
                 end.payload,
                 json!({"exit_code": null, "reason": crate::claude_host::PROCESS_ENDED})
             );
+            let listed = rig.daemon.sessions().await.unwrap();
+            let listed = listed.iter().find(|s| s.session_uid == uid).unwrap();
+            assert!(listed.relaunchable && !listed.rewind.available);
             let (_daemon, ws, resumed) = relaunched(&rig, &uid, "thr-idle", "turn-2").await;
             assert_eq!(resumed["params"]["threadId"], "thr-idle");
             drop(ws);
