@@ -4203,6 +4203,14 @@ impl Store {
         either_relaunchable_in(&self.read(), session_uid)
     }
 
+    /// Whether the last end the run `session_uid` filed is one its next message relaunches it from ([`ended_to_resume`]).
+    pub(crate) fn ended_to_resume(&self, session_uid: &str) -> Result<bool> {
+        let sql = format!("SELECT {}", ended_to_resume("?1"));
+        Ok(self
+            .read()
+            .query_row(&sql, [session_uid], |row| row.get(0))?)
+    }
+
     /// The hosted Claude run `session_uid` as a message relaunches it, when it is one to
     /// relaunch ([`claude_relaunchable_in`]); `None` otherwise.
     pub fn claude_relaunch(&self, session_uid: &str) -> Result<Option<ClaudeRelaunch>> {

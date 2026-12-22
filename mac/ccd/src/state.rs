@@ -4391,13 +4391,22 @@ impl Daemon {
                 protocol::agent::AgentKind::Unsupported(_) => {}
             }
         }
-        // A run a move stopped, and not started since: it carries on where the move took it.
+        // A run a move stopped, and not started since, or one already stopped that moved: it carries on where the move
+        // took it.
         let mut moved: HashSet<String> = HashSet::new();
         for row in &rows {
             let uid = row.session_uid.clone();
+            let Some(place) = places.get(&uid) else {
+                continue;
+            };
+            let here = place.here;
             if row.lifecycle == Lifecycle::Exited
-                && places.contains_key(&uid)
-                && self.db.run(move |store| store.ended_by_move(&uid)).await?
+                && self
+                    .db
+                    .run(move |store| {
+                        Ok(store.ended_by_move(&uid)? || !here && store.ended_to_resume(&uid)?)
+                    })
+                    .await?
             {
                 moved.insert(row.session_uid.clone());
             }

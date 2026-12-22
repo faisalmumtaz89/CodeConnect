@@ -19229,6 +19229,19 @@ pub(crate) mod tests {
             "relaunchable: {}",
             listed.relaunchable
         );
+        assert!(!listed.relaunchable, "no message at home resumes it");
+        // Its sandbox lost: at home again, it is the stopped session it was.
+        let (replies, _heard) = tokio::sync::mpsc::unbounded_channel();
+        let lose = protocol::ws::ClientMessage::LoseMove {
+            move_id: "m-lost".into(),
+            session_id: uid.clone(),
+        };
+        crate::moves::handle(&rig.daemon, &lose, &replies).await;
+        let listed = summary(&rig.daemon, &uid).await;
+        assert_eq!(
+            (listed.lifecycle, listed.relaunchable),
+            (Lifecycle::Exited, true)
+        );
     }
 
     /// **A message sent while an idle run's process is being stopped is delivered once, by the relaunch**: it waits
