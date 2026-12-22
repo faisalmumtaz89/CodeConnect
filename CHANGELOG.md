@@ -3,7 +3,7 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
-## CodeConnect 0.19.79
+## CodeConnect 0.19.79, with the iPhone app 1.1.61
 
 - A quiet session resumes on the account it was on, as long as that account is still signed in. Use for New Sessions no longer moves it; clicking another account still does, with your next message.
 - Archive no longer deletes a worktree another session goes on in, also when that session has gone quiet. It says so and leaves everything as it is; Remove the other session first to archive this one.
@@ -12,6 +12,7 @@ User-facing changes, newest first. Mac releases are cut per
 - A session that went quiet and then moved to a sandbox reads as carrying on there, instead of as ended.
 - A session whose starting session was removed or archived can move to a sandbox.
 - Removing an account that sessions still use now says how to move them off it.
+- While a session starts in a sandbox, its own page shows the steps and the sign-in, on the Mac and the iPhone, instead of only that it is working.
 
 ## CodeConnect 0.19.78, with the iPhone app 1.1.61
 
