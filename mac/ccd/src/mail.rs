@@ -470,9 +470,7 @@ impl Daemon {
             }
         };
         let Some((target, _)) = runs.into_iter().find(|(row, _)| row.session_uid == run) else {
-            return refuse(format!(
-                "{run} is not a running session: it has ended, or never ran here"
-            ));
+            return refuse(format!("no session here takes messages at {run}"));
         };
         let label = display(&target.session_id);
         // As `msg_sessions` leaves the asker out.
@@ -513,7 +511,7 @@ impl Daemon {
                 display(&from.label),
                 LIMITS.per_pair_per_hour
             )),
-            Ok(MailTaken::NoSession) => refuse(format!("{label} is not a running session")),
+            Ok(MailTaken::NoSession) => refuse(format!("{label} stopped taking messages")),
             Err(err) => {
                 crate::log_error!("agent message to {run}: could not keep it: {err:#}");
                 refuse("CodeConnect could not keep the message".into())

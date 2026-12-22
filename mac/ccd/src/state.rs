@@ -18683,7 +18683,7 @@ mod tests {
                 .send_agent_message_on(reading, &a, &format!("{ended}@this.computer"), "x", None)
                 .await;
             assert!(
-                refusal(status).contains("not a running session"),
+                refusal(status).contains("no session here takes messages at"),
                 "{reading:?}"
             );
         }
@@ -18892,9 +18892,8 @@ mod tests {
             );
         }
         let never = protocol::uid::new().unwrap();
-        assert!(
-            refusal(send(format!("{never}@studio"), hi()).await).contains("not a running session")
-        );
+        assert!(refusal(send(format!("{never}@studio"), hi()).await)
+            .contains("no session here takes messages at"));
         assert!(
             refusal(send(format!("{sender}@STUDIO"), hi()).await).contains("own address"),
             "its own address, whatever the case of the computer's name"
@@ -19032,7 +19031,9 @@ mod tests {
         let replacement = protocol::uid::new().unwrap();
         seed_session(&daemon, &replacement, "cc-1", Lifecycle::Live);
         daemon.mail_run_live(&replacement).await;
-        assert!(refusal(send(&first, "too late").await).contains("not a running session"));
+        assert!(
+            refusal(send(&first, "too late").await).contains("no session here takes messages at")
+        );
         assert!(
             texts(&replacement).is_empty(),
             "nothing of the old run's reaches the new one"
@@ -19207,7 +19208,7 @@ mod tests {
         assert!(
             state(serve(desktop, message(&m2, &remote, "api", &remote, "hi")).await)
                 .1
-                .contains("not a running session")
+                .contains("no session here takes messages at")
         );
         assert!(
             state(serve(desktop, message(&m3, &remote, "api", &codex, "a\u{1b}[2Jb")).await)

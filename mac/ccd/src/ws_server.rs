@@ -4405,7 +4405,7 @@ mod tests {
                 && refused
                     .reason
                     .as_deref()
-                    .is_some_and(|r| r.contains("not a running session")),
+                    .is_some_and(|r| r.contains("no session here takes messages at")),
             "{refused:?}"
         );
 

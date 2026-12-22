@@ -266,7 +266,7 @@ fn call(
                         differing(&you.label, &you.address, " (", ")")
                     )];
                     if agents.is_empty() && unreachable.is_empty() {
-                        lines.push("No other sessions are running.".into());
+                        lines.push("There is no other session to message.".into());
                     }
                     lines.extend(agents.iter().map(|a| {
                         format!(
@@ -384,7 +384,7 @@ fn status_sentence(status: &MailStatus, to: &str) -> String {
         MailState::Read => format!("Message {id} was already read by {to}."),
         MailState::Refused => format!("Message {id} was refused: {reason}"),
         MailState::Expired => format!("Message {id} expired unread."),
-        MailState::Ended => format!("Message {id} was not read: {to} ended."),
+        MailState::Ended => format!("Message {id} was not read: {to} stopped taking messages."),
     }
 }
 
@@ -445,7 +445,9 @@ fn mail_text(
                 update.reason.as_deref().unwrap_or("")
             ),
             MailState::Expired => format!("Your message {id} to {to} expired unread."),
-            MailState::Ended => format!("Your message {id} to {to} was not read: it ended."),
+            MailState::Ended => {
+                format!("Your message {id} to {to} was not read: it stopped taking messages.")
+            }
         }
     }));
     if more_pending {
@@ -537,6 +539,28 @@ mod tests {
 
     fn no_daemon(_: &ClientFrame) -> Result<DaemonFrame> {
         bail!("cannot reach the CodeConnect daemon")
+    }
+
+    /// **An unread message's end says what is true of every cause**: its session was stopped, removed or archived.
+    #[test]
+    fn a_message_never_read_says_its_session_stopped_taking_messages() {
+        let status = MailStatus {
+            message_id: "m-1".into(),
+            state: MailState::Ended,
+            reason: None,
+        };
+        assert_eq!(
+            status_sentence(&status, "a@studio"),
+            "Message m-1 was not read: a@studio stopped taking messages."
+        );
+        let update = MailUpdate {
+            message_id: "m-1".into(),
+            to: "a@studio".into(),
+            state: MailState::Ended,
+            reason: None,
+        };
+        assert!(mail_text(&[], &[update], false, true)
+            .ends_with("Your message m-1 to a@studio was not read: it stopped taking messages."));
     }
 
     /// A config copied from an earlier run names that run. The session is the one
@@ -805,7 +829,7 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(said.contains("desktop (no answer in 3 s)"), "{said}");
-        assert!(!said.contains("No other sessions are running"), "{said}");
+        assert!(!said.contains("no other session"), "{said}");
     }
 
     /// **What `msg_read` tells the agent**: each message in the measured
@@ -1265,7 +1289,7 @@ mod tests {
         assert!(alone["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
-            .ends_with("No other sessions are running."));
+            .ends_with("There is no other session to message."));
         let apart = reply(call, |_: &ClientFrame| {
             Ok(DaemonFrame::Agents {
                 you: me(),

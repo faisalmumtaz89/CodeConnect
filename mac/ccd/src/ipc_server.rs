@@ -300,7 +300,7 @@ async fn read_loop(
                     // "nothing needed removing" and "the delete failed" must
                     // not print the same way.
                     Err(err) => DaemonFrame::Error {
-                        message: format!("could not prune ended sessions: {err:#}"),
+                        message: format!("could not remove stopped sessions: {err:#}"),
                     },
                 };
                 let _ = tx.send(frame).await;

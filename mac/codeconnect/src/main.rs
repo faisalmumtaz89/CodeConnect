@@ -118,8 +118,8 @@ fn usage_text() -> &'static str {
     "\
 codeconnect — host coding agents your iPhone can see and answer
 
-  codeconnect sessions            list every session the daemon knows, live or ended
-  codeconnect sessions prune      remove ended sessions and their history (--dry-run first;
+  codeconnect sessions            list every session the daemon knows, running or not
+  codeconnect sessions prune      remove stopped sessions and their history (--dry-run first;
                                   --all: also those your next message resumes)
 
   codeconnect msg-act on|off      let your sessions act on each other's CodeConnect messages, or not
@@ -453,6 +453,7 @@ mod tests {
             usage_text()
         );
         assert!(!usage_text().contains("mail-trust"), "{}", usage_text());
+        assert!(!usage_text().contains("ended"), "{}", usage_text());
     }
 
     /// The diversion is surgical: every command that still exists runs.

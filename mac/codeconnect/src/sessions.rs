@@ -133,24 +133,24 @@ fn report(
 ) {
     let events: u64 = removed.iter().map(|row| row.events).sum();
     if removed.is_empty() {
-        // "None had ended" and "some had ended and were held back" are not the
+        // "None had stopped" and "some had stopped and were held back" are not the
         // same answer, and printing the first for the second sent an operator
-        // to `codeconnect sessions`, where the ended runs were plainly listed, with no
+        // to `codeconnect sessions`, where the stopped sessions were plainly listed, with no
         // way to find out why they had survived.
         if kept_held + kept_resumable > 0 {
-            println!("no ended sessions were removed");
+            println!("no stopped sessions were removed");
         } else {
-            println!("no ended sessions to remove");
+            println!("no stopped sessions to remove");
         }
     } else {
         println!(
-            "{} {} ended session(s) and {events} event(s):",
+            "{} {} stopped session(s) and {events} event(s):",
             if dry_run { "would remove" } else { "removed" },
             removed.len()
         );
         for row in removed {
             println!(
-                "  {:<12} {:<28} {:>7} events  ended {}  {}",
+                "  {:<12} {:<28} {:>7} events  stopped {}  {}",
                 row.session_id, row.session_uid, row.events, row.updated_at, row.cwd
             );
         }
@@ -161,13 +161,13 @@ fn report(
     println!("kept {kept_live} still running, {kept_unknown} whose state could not be established");
     if kept_resumable > 0 {
         println!(
-            "  {kept_resumable} ended session(s) were kept because your next message resumes them; \
+            "  {kept_resumable} stopped session(s) were kept because your next message resumes them; \
              add --all to remove them too"
         );
     }
     if kept_held > 0 {
         println!(
-            "  {kept_held} ended run(s) were held back: the daemon still has live state for them \
+            "  {kept_held} stopped session(s) were held back: the daemon still has live state for them \
              — an approval still open. Deleting the record while it \
              holds the state would strand it. They are released once the approval ages out \
              (15 minutes), so run this again shortly."

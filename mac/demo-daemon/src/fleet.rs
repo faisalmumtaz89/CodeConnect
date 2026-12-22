@@ -451,7 +451,7 @@ impl Fleet {
         };
         if run.lifecycle != Lifecycle::Live {
             return SendTextResult::Refused {
-                reason: "that run has ended; there is nothing left to type into".into(),
+                reason: "This session isn’t running, so nothing was sent.".into(),
             };
         }
         if let Some((request_id, hash)) = &identity {
