@@ -1,0 +1,252 @@
+use super::*;
+use std::sync::Mutex;
+
+/// The private half of [`TEST_AGENTS_KEY`].
+const TEST_SEED: &[u8; 32] = b"codeconnect agent list TEST key!";
+
+/// A vendor's files and a signed list, in a temporary root of their own, and what was fetched.
+struct Rig {
+    dir: tempfile::TempDir,
+    published: Mutex<HashMap<String, PathBuf>>,
+    fetched: Mutex<Vec<String>>,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir(dir.path().join("vendor")).unwrap();
+        std::fs::create_dir(dir.path().join("home")).unwrap();
+        Rig {
+            dir,
+            published: Mutex::default(),
+            fetched: Mutex::default(),
+        }
+    }
+
+    fn root(&self) -> PathBuf {
+        self.dir.path().join("root")
+    }
+
+    fn environment(&self) -> HashMap<OsString, OsString> {
+        [
+            ("HOME", self.dir.path().join("home").into_os_string()),
+            ("SHELL", "/bin/sh".into()),
+            ("PATH", "/usr/bin:/bin".into()),
+        ]
+        .into_iter()
+        .map(|(name, value)| (OsString::from(name), value))
+        .collect()
+    }
+
+    /// Publish the vendor's file of `agent` at `version`, a program saying `says`, and return its release as the
+    /// list names it.
+    fn release(&self, agent: &AgentKind, version: &str, says: &str) -> serde_json::Value {
+        let script = format!("#!/bin/sh\necho '{says} (stand-in)'\n");
+        let vendor = self.dir.path().join("vendor");
+        let file = vendor.join(format!("{}-{version}", agent.as_str()));
+        if *agent == AgentKind::Codex {
+            let package = vendor.join(format!("package-{version}"));
+            std::fs::create_dir_all(package.join("bin")).unwrap();
+            executable(&package.join("bin").join("codex"), &script);
+            let mut tar = std::process::Command::new(TAR);
+            tar.arg("-czf")
+                .arg(&file)
+                .arg("-C")
+                .arg(&package)
+                .arg("bin");
+            assert!(crate::spawn::output_std(&mut tar).unwrap().status.success());
+        } else {
+            std::fs::write(&file, script).unwrap();
+        }
+        let sha256 = protocol::hash::sha256_file_hex(&file).unwrap();
+        self.published
+            .lock()
+            .unwrap()
+            .insert(vendor_url(agent, version), file);
+        serde_json::json!({ "version": version, "files": { PLATFORM.0: { "sha256": sha256 } } })
+    }
+
+    /// Publish the list `payload`, signed with `seed`.
+    fn publish(&self, seed: &[u8; 32], payload: serde_json::Value) {
+        let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(seed).unwrap();
+        let payload = serde_json::to_vec(&payload).unwrap();
+        let base64 = base64::engine::general_purpose::STANDARD;
+        let envelope = serde_json::json!({
+            "payload": base64.encode(&payload),
+            "signature": base64.encode(pair.sign(&payload)),
+        });
+        let file = self.dir.path().join("vendor").join("approved.json");
+        std::fs::write(&file, envelope.to_string()).unwrap();
+        self.published
+            .lock()
+            .unwrap()
+            .insert(LIST_URL.to_string(), file);
+    }
+
+    fn list(&self, serial: u64, agents: &[(&AgentKind, serde_json::Value)]) {
+        let agents: serde_json::Map<_, _> = agents
+            .iter()
+            .map(|(agent, release)| (agent.as_str().to_string(), release.clone()))
+            .collect();
+        self.publish(
+            TEST_SEED,
+            serde_json::json!({ "serial": serial, "ccd": "0.0.1", "agents": agents }),
+        );
+    }
+
+    async fn refresh(&self, running: &[&str]) -> Result<()> {
+        let fetch = |url: String, into: PathBuf, _: u64| {
+            self.fetched.lock().unwrap().push(url.clone());
+            let file = self.published.lock().unwrap().get(&url).cloned();
+            async move {
+                std::fs::copy(file.context("not published")?, into)?;
+                Ok(())
+            }
+        };
+        let running = running.iter().map(|version| version.to_string()).collect();
+        refresh(
+            &self.root(),
+            &self.environment(),
+            &TEST_AGENTS_KEY,
+            fetch,
+            &running,
+        )
+        .await
+    }
+
+    /// The version of `agent` in force, and the copies on disk.
+    fn state(&self, agent: &AgentKind) -> (Option<String>, Vec<String>) {
+        let mut copies: Vec<String> = std::fs::read_dir(folder(&self.root(), agent))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        copies.sort();
+        (approved(&self.root(), agent), copies)
+    }
+}
+
+fn executable(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn at(version: &str, copies: &[&str]) -> (Option<String>, Vec<String>) {
+    (
+        Some(version.to_string()),
+        copies.iter().map(|copy| copy.to_string()).collect(),
+    )
+}
+
+/// The key the test signs with is the one the constant names.
+#[test]
+fn the_test_key_is_the_public_half_of_the_tests_seed() {
+    use ring::signature::KeyPair;
+    let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(TEST_SEED).unwrap();
+    assert_eq!(pair.public_key().as_ref(), TEST_AGENTS_KEY);
+}
+
+/// A signed list's versions are fetched from the vendors, unpacked and put in force, both agents'.
+#[tokio::test]
+async fn the_approved_versions_are_fetched_and_put_in_force() {
+    let rig = Rig::new();
+    let claude = rig.release(&AgentKind::Claude, "2.1.400", "2.1.400");
+    let codex = rig.release(&AgentKind::Codex, "0.200.0", "codex-cli 0.200.0");
+    rig.list(
+        1,
+        &[(&AgentKind::Claude, claude), (&AgentKind::Codex, codex)],
+    );
+    rig.refresh(&[]).await.unwrap();
+    assert_eq!(rig.state(&AgentKind::Claude), at("2.1.400", &["2.1.400"]));
+    assert_eq!(rig.state(&AgentKind::Codex), at("0.200.0", &["0.200.0"]));
+    for (agent, version) in [
+        (AgentKind::Claude, "2.1.400"),
+        (AgentKind::Codex, "0.200.0"),
+    ] {
+        let program = program(&rig.root(), &agent, version);
+        assert!(protocol::claude_bin::is_executable_file(&program));
+    }
+    assert_eq!(rig.fetched.lock().unwrap().len(), 3);
+}
+
+/// A list another key signed, one older than the last taken and one for a newer ccd change nothing.
+#[tokio::test]
+async fn a_list_that_is_not_ours_or_is_behind_is_refused() {
+    let rig = Rig::new();
+    let first = rig.release(&AgentKind::Claude, "2.1.400", "2.1.400");
+    let second = rig.release(&AgentKind::Claude, "2.1.401", "2.1.401");
+    rig.list(5, &[(&AgentKind::Claude, first)]);
+    rig.refresh(&[]).await.unwrap();
+    let kept = at("2.1.400", &["2.1.400"]);
+
+    let payload = |serial: u64, ccd: &str| serde_json::json!({ "serial": serial, "ccd": ccd, "agents": { "claude": second.clone() } });
+    for (seed, serial, ccd, why) in [
+        (b"another key, not the list's key!", 6, "0.0.1", "signature"),
+        (TEST_SEED, 4, "0.0.1", "serial 4"),
+        (TEST_SEED, 6, "999.0.0", "999.0.0"),
+    ] {
+        rig.publish(seed, payload(serial, ccd));
+        let refused = format!("{:#}", rig.refresh(&[]).await.unwrap_err());
+        assert!(refused.contains(why), "{refused}");
+        assert_eq!(rig.state(&AgentKind::Claude), kept, "{why}");
+    }
+}
+
+/// A file that is not the one the list names, and one that says another version, change nothing and are fetched again
+/// at the next read; neither holds the other agent back.
+#[tokio::test]
+async fn a_fetch_that_fails_changes_nothing_and_is_tried_again() {
+    let rig = Rig::new();
+    let first = rig.release(&AgentKind::Claude, "2.1.400", "2.1.400");
+    rig.list(1, &[(&AgentKind::Claude, first)]);
+    rig.refresh(&[]).await.unwrap();
+
+    let mut wrong_hash = rig.release(&AgentKind::Claude, "2.1.401", "2.1.401");
+    wrong_hash["files"][PLATFORM.0]["sha256"] = "0".repeat(64).into();
+    let codex = rig.release(&AgentKind::Codex, "0.200.0", "codex-cli 0.200.0");
+    rig.list(
+        2,
+        &[(&AgentKind::Claude, wrong_hash), (&AgentKind::Codex, codex)],
+    );
+    rig.refresh(&[]).await.unwrap();
+    assert_eq!(rig.state(&AgentKind::Claude), at("2.1.400", &["2.1.400"]));
+    assert_eq!(rig.state(&AgentKind::Codex), at("0.200.0", &["0.200.0"]));
+
+    let lies = rig.release(&AgentKind::Claude, "2.1.402", "2.1.9");
+    rig.list(3, &[(&AgentKind::Claude, lies)]);
+    rig.refresh(&[]).await.unwrap();
+    assert_eq!(rig.state(&AgentKind::Claude), at("2.1.400", &["2.1.400"]));
+
+    let right = rig.release(&AgentKind::Claude, "2.1.402", "2.1.402");
+    rig.list(4, &[(&AgentKind::Claude, right)]);
+    rig.refresh(&[]).await.unwrap();
+    assert_eq!(rig.state(&AgentKind::Claude), at("2.1.402", &["2.1.402"]));
+}
+
+/// A copy is kept while its version is approved or a live run runs it, and removed otherwise; a list that goes back
+/// takes effect even before the older version is there.
+#[tokio::test]
+async fn copies_nothing_needs_are_removed_and_a_withdrawal_takes_effect_at_once() {
+    let rig = Rig::new();
+    for (serial, version, running) in [
+        (1, "2.1.400", &[][..]),
+        (2, "2.1.401", &["2.1.400"][..]),
+        (3, "2.1.402", &["2.1.400"][..]),
+    ] {
+        let release = rig.release(&AgentKind::Claude, version, version);
+        rig.list(serial, &[(&AgentKind::Claude, release)]);
+        rig.refresh(running).await.unwrap();
+    }
+    assert_eq!(
+        rig.state(&AgentKind::Claude),
+        at("2.1.402", &["2.1.400", "2.1.402"])
+    );
+
+    let mut back = rig.release(&AgentKind::Claude, "2.1.399", "2.1.399");
+    back["files"][PLATFORM.0]["sha256"] = "0".repeat(64).into();
+    rig.list(4, &[(&AgentKind::Claude, back)]);
+    rig.refresh(&[]).await.unwrap();
+    assert_eq!(rig.state(&AgentKind::Claude), at("2.1.399", &[]));
+}

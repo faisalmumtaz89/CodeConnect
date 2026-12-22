@@ -50,6 +50,7 @@
 //! because that is what a blocking pool wants to call, and because the tests
 //! below — and the sync `codeconnect`-facing paths — have no runtime to defer to.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -3538,6 +3539,39 @@ impl Store {
             params![session_uid, serde_json::to_string(models)?],
         )?;
         Ok(())
+    }
+
+    /// Keep the version of Codex the run `session_uid`'s app-server was launched as.
+    pub fn keep_agent_version(&self, session_uid: &str, version: &str) -> Result<()> {
+        let conn = self.write();
+        conn.execute(
+            "UPDATE run_hosts SET agent_version = ?2 WHERE session_uid = ?1",
+            params![session_uid, version],
+        )?;
+        Ok(())
+    }
+
+    /// The versions the processes of the runs that have one now run: a Codex run's as its launch read it, a Claude
+    /// run's as its start's answer named it.
+    pub fn running_agent_versions(&self) -> Result<HashSet<String>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare(
+            "SELECT coalesce(h.agent_version, json_extract(h.initialize, '$.claude_code_version'))
+               FROM run_hosts AS h JOIN all_sessions AS s USING(session_uid)
+              WHERE s.lifecycle IN (?1, ?2, ?3)",
+        )?;
+        let versions = stmt
+            .query_map(
+                params![
+                    lifecycle_str(Lifecycle::Starting),
+                    lifecycle_str(Lifecycle::Live),
+                    lifecycle_str(Lifecycle::Stopping)
+                ],
+                |row| row.get::<_, Option<String>>(0),
+            )?
+            .filter_map(|version| version.transpose())
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(versions)
     }
 
     /// The models of the hosted run `session_uid`: a Claude run's start's answer's, each as
@@ -8930,6 +8964,8 @@ const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
     // The usage limit a run stopped at (minor 65): its wire word, and when.
     ("run_hosts", "limit_which", "TEXT"),
     ("run_hosts", "limit_at", "TEXT"),
+    // The version of Codex a run's app-server runs, as its launch read it.
+    ("run_hosts", "agent_version", "TEXT"),
     // Where a sent message stands in its session's log (minor 74).
     ("mail_sent", "taken", "INTEGER NOT NULL DEFAULT 0"),
     ("mail_sent", "noticed", "TEXT"),

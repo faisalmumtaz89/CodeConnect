@@ -1368,7 +1368,7 @@ async fn codex_start(
     .await
     .map(|offer| offer.menu)
     .unwrap_or_default();
-    crate::codex_host::start(
+    let launched = crate::codex_host::start(
         daemon,
         crate::codex_host::Run {
             root,
@@ -1389,7 +1389,17 @@ async fn codex_start(
             settings: started.map(Started::settings).unwrap_or_default(),
         },
     )
-    .await
+    .await;
+    if let StartSessionResult::Started { session_uid, .. } = &launched {
+        if let Err(err) = daemon
+            .db
+            .keep_agent_version(session_uid.clone(), ready.version.clone())
+            .await
+        {
+            crate::log_error!("{session_uid}: could not keep its Codex version: {err:#}");
+        }
+    }
+    launched
 }
 
 /// The refusals a start gets before anything is run: a first message past the limit,
@@ -2843,7 +2853,7 @@ pub(crate) fn auth_status_object(stdout: &[u8]) -> Option<serde_json::Value> {
 }
 
 /// The first `X.Y.Z` in what `--version` printed, as numbers and as written.
-fn version_in(line: &str) -> Option<((u32, u32, u32), String)> {
+pub(crate) fn version_in(line: &str) -> Option<((u32, u32, u32), String)> {
     line.split_whitespace().find_map(|word| {
         let mut parts = word.split('.').map(|part| part.parse::<u32>().ok());
         match (parts.next()??, parts.next()??, parts.next()??, parts.next()) {

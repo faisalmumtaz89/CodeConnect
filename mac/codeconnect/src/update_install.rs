@@ -134,31 +134,9 @@ fn signed_by(key: &[u8], message: &[u8], signature: &[u8]) -> bool {
         .is_ok()
 }
 
-/// Fetch one file, refusing anything that is not plain https or is larger than
-/// it said it would be.
-///
-/// `-q` first, always: without it curl reads `~/.curlrc`, which can add URLs,
-/// attach headers or redirect output — and an update is not something a dotfile
-/// gets to redirect. `--proto '=https'` and `--proto-redir` keep every hop on
-/// https, so a redirect cannot walk the download down to plaintext.
+/// Fetch one file ([`protocol::download`]).
 pub fn download(url: &str, into: &Path, max_bytes: u64) -> Result<()> {
-    let status = std::process::Command::new("/usr/bin/curl")
-        .args([
-            "-q",
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--max-time",
-            "300",
-            "--max-filesize",
-        ])
-        .arg(max_bytes.to_string())
-        .arg("-o")
-        .arg(into)
-        .arg(url)
-        .stdin(std::process::Stdio::null())
+    let status = protocol::download::command(url, into, max_bytes, 300)
         .status()
         .with_context(|| format!("fetching {url}"))?;
     if !status.success() {

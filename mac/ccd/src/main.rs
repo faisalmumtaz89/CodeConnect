@@ -12,6 +12,7 @@
 
 mod accounts;
 mod acp_probe;
+mod agent_copies;
 mod agent_record;
 mod apns;
 mod apns_sender;
@@ -384,6 +385,14 @@ async fn run(sandbox: Option<sandbox::Sandbox>) -> Result<()> {
             }
         }
     });
+    // Its own copies of Claude Code and Codex, fetched beside everything else so no start waits for one. A daemon
+    // started by hand, a test's or a rig's, fetches nothing.
+    if managed || daemon.sandbox.get().is_some() {
+        tokio::spawn(agent_copies::keep_current(
+            Arc::clone(&daemon),
+            root.clone(),
+        ));
+    }
     // An update swaps the binaries and leaves the restart to this daemon
     // (`DaemonInfo::restarts_when_idle`).
     let binary_watch = tokio::spawn(watch_own_binary(Arc::clone(&daemon), managed));

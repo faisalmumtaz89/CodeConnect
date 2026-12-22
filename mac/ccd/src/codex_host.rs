@@ -3239,6 +3239,13 @@ async fn launch_again(
     let recorded = daemon.store.run_account_id(uid).ok().flatten();
     let other_account = recorded != account.map(|account| account.id().to_string());
     let client = bring_up(daemon, uid, &launch, &folders, log, deadline, launched).await?;
+    if let Err(err) = daemon
+        .db
+        .keep_agent_version(uid.clone(), codex.version.clone())
+        .await
+    {
+        crate::log_error!("{uid}: could not keep its Codex version: {err:#}");
+    }
     // On another account the run's menu becomes its plan's, and a model the plan lacks gives way to its default.
     let spreading = daemon.store.destination(uid).ok().flatten().is_some();
     let mut changed_model = None;

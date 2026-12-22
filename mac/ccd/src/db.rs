@@ -723,6 +723,15 @@ impl Db {
             .await
     }
 
+    pub async fn keep_agent_version(&self, session_uid: String, version: String) -> Result<()> {
+        self.run(move |store| store.keep_agent_version(&session_uid, &version))
+            .await
+    }
+
+    pub async fn running_agent_versions(&self) -> Result<std::collections::HashSet<String>> {
+        self.run(|store| store.running_agent_versions()).await
+    }
+
     pub async fn keep_hosted_models(
         &self,
         session_uid: String,
