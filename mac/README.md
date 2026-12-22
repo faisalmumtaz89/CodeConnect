@@ -926,11 +926,14 @@ after it, and however the run ended, if the person's next message would relaunch
 conversation and wakes it to read its mail, once for mail and a person's message that come together. When it does not
 start, the mail waits, and the sender is told so, until the run next starts or takes other mail, ccd restarts, or the
 mail expires. An archived or moved run refuses mail, and one due to change account keeps what it has for the person's
-next message. A session in a sandbox is not stopped: its sandbox pauses.
+next message.
+
 Three limits are accepted: a ccd restart in the middle of an idle stop can file the agent's exit code with the end,
 and the run still resumes; while a session is being stopped for being idle or removed, another request for it waits,
 and so does the rest of that request's connection, up to about 30 seconds; and the report of a removed session can be
-lost to the session that started it, when an unrelated start holds it past the removal's wait. Some runs keep their process though they may be idle, because nothing
+lost to the session that started it, when an unrelated start holds it past the removal's wait.
+
+A session in a sandbox is not stopped for being idle: its sandbox pauses. Some runs keep their process though they may be idle, because nothing
 says that what they began is over: an Antigravity run whose last turn ran a command (agy names no end of one it left
 in the background), a Codex run that has spawned a subagent, and a Claude run that has scheduled a prompt, each until
 its process ends or, for Antigravity, until a turn that runs no command.
