@@ -195,6 +195,18 @@ extension Machines {
         return row
     }
 
+    /// The flow the session `key` shows, on its row and its page: this device's move of it or sign-in again, else its
+    /// start of it while that runs.
+    public func flow(session key: String) -> SandboxFlow? {
+        flows[key] ?? starts.first { $0.session == key && $0.outcome == .running }
+    }
+
+    /// Whether the sandbox of the session `key` waits on the person or the cap: a step of this device's flow, or the band
+    /// over its reply box. Its conversation then says neither that it is working nor that nothing is recorded.
+    public func sandboxAsks(session key: String) -> Bool {
+        flow(session: key)?.needsYou == true || standing(session: key)?.band != nil
+    }
+
     /// Wakes the sandbox of the session `key`, as a reply does, with nothing sent.
     @MainActor
     public func resume(session key: String) {
@@ -240,10 +252,10 @@ extension Machines {
     }
 
     /// "Working" at the foot of the conversation of `key` in `model` while it works (`WorkingLine`): not while its
-    /// sandbox's band waits on the person or the cap, which its row says instead.
+    /// sandbox waits on the person or the cap (`sandboxAsks`), which its row says instead.
     @MainActor
     public func workingLine(session key: String, in model: AppModel) -> WorkingLine? {
-        guard standing(session: key)?.band == nil, let summary = model.shownSummary(for: key) else { return nil }
+        guard !sandboxAsks(session: key), let summary = model.shownSummary(for: key) else { return nil }
         return WorkingLine.of(
             summary: summary, shown: model.shown(for: key), stopping: model.codexStop(for: key) == .inFlight,
             connected: model.connection.phase.isConnected)

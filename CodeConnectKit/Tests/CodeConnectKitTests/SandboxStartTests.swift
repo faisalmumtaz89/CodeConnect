@@ -322,9 +322,8 @@ final class SandboxStartTests: XCTestCase {
         XCTAssertEqual(machines.sandboxWait(for: key), "Moving to E2B. You can reply once it’s there.", "a reply still waits")
     }
 
-    /// **A session this device is starting shows its sign-in on its own page too**: its row waits on the person and its
-    /// reply box on the start, so the page they open to has the step that ends the wait, as a move's session does.
-    func testASessionThisDeviceIsStartingShowsItsSignInOnItsOwnPage() async throws {
+    /// A device starting the session home lists as claimed, its start at Claude's sign-in.
+    private func startingAtSignIn() async throws -> (Machines, SandboxFlow, String) {
         let claimed = try wire("claimed")
         let key = claimed.sessionUID
         let answers = [
@@ -336,14 +335,59 @@ final class SandboxStartTests: XCTestCase {
         starting.starts = [flow]
         flow.begin()
         await settle(flow, until: { $0.signIn != nil })
+        return (starting, flow, key)
+    }
+
+    /// **A session this device is starting shows its sign-in on its own page too**: its row waits on the person and its
+    /// reply box on the start, so the page they open to has the step that ends the wait, as a move's session does. The
+    /// page shows the start only while it runs.
+    func testASessionThisDeviceIsStartingShowsItsSignInOnItsOwnPage() async throws {
+        let (starting, flow, key) = try await startingAtSignIn()
         XCTAssertEqual(starting.fleet.first { $0.id == key }?.status, .blocked, "its row waits on the person")
         XCTAssertEqual(starting.sandboxPrompt(session: key), "Moving to E2B. You can reply once it’s there.", "its reply box")
-        let working = starting.workingLine(session: key, in: try XCTUnwrap(starting.models.first)) != nil
-        XCTAssertTrue(
-            starting.flows[key]?.needsYou == true || starting.startSignIn(session: key, record: { _ in nil }) != nil,
-            "its page has no step to sign in at, only its reply box's wait\(working ? " and Working" : "")")
+        XCTAssertTrue(starting.flow(session: key) === flow, "its page has the start")
+        XCTAssertEqual(starting.flow(session: key)?.needsYou, true, "with the step to sign in at")
         flow.cancel()
         await settle(flow)
+        XCTAssertNil(starting.flow(session: key), "a start that is over is not on the page")
+    }
+
+    /// **A start knows its session from the claim**, before its sandbox is made, so the session's page has its steps from
+    /// the first one.
+    func testAStartKnowsItsSessionFromTheClaim() async {
+        let log = SandboxMoveTests.Log()
+        let claimed = MoveState(moveID: "m", stage: .claimed, sessionUID: "UID1", root: "/Users/me/.codeconnect", cwd: "/w/local-ai")
+        let flow = SandboxFlow(
+            provider: .e2b, agent: .claude, folder: "local-ai", home: "lumen5090", message: "go",
+            doing: .init(
+                client: { SandboxChildrenTests.Provider(inner: .init(log: log), refuse: "No room.") }, home: { _ in claimed },
+                records: .init(save: { _ in }, remove: { _ in }),
+                job: .start(SandboxStart(cwd: "/w/local-ai", agent: "claude")),
+                link: { _ in fatalError("no sandbox was made") }, open: { _, _ in }))
+        flow.begin()
+        await settle(flow)
+        XCTAssertEqual(flow.session, "UID1", "claimed, though no sandbox was made or recorded")
+    }
+
+    /// **A start's page says it is starting**, never that the session moves from, or stays on, the computer.
+    func testAStartOnItsSessionsPageSaysItIsStarting() async throws {
+        let (starting, flow, key) = try await startingAtSignIn()
+        XCTAssertEqual(SandboxMoveWords.header(try XCTUnwrap(starting.flow(session: key))), "Starting in E2B")
+        XCTAssertEqual(SandboxMoveWords.folded(flow), "Started in E2B")
+        XCTAssertEqual(SandboxMoveWords.failed(flow, "No room."), "Couldn’t start in E2B · No room.")
+        flow.cancel()
+        await settle(flow)
+    }
+
+    /// **A session this device is starting is not Working while its sign-in waits on the person**, as its row says.
+    func testAStartThisDeviceMakesIsNotWorkingWhileItsSignInWaits() async throws {
+        let (starting, flow, key) = try await startingAtSignIn()
+        let home = try XCTUnwrap(starting.models.first)
+        XCTAssertNil(starting.workingLine(session: key, in: home), "not Working beside the step")
+        XCTAssertTrue(starting.sandboxAsks(session: key), "nor empty: the step stands on its page")
+        flow.cancel()
+        await settle(flow)
+        XCTAssertNotNil(starting.workingLine(session: key, in: home), "Working again once nothing waits on the person")
     }
 
     /// **A start given up on another device stops here** (C5). When home no longer lists the session this device is

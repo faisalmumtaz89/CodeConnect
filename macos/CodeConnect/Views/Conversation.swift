@@ -45,9 +45,9 @@ struct Conversation: View {
             metricsVersion: store.metricsVersion, agentsShown: agentsShown,
             isDark: store.activeIsDark, increasedContrast: store.effectiveIncreasedContrast)
             .overlay {
-                // Said only of a conversation with nothing else on it: not beside Working, nor beside the band over
-                // the reply box that its sandbox waits on.
-                if rows.isEmpty, working == nil, machines.standing(session: key)?.band == nil {
+                // Said only of a conversation with nothing else on it: not beside Working, nor while its sandbox waits
+                // on the person or the cap.
+                if rows.isEmpty, working == nil, !machines.sandboxAsks(session: key) {
                     NothingRecorded(model: model, key: key)
                 }
             }

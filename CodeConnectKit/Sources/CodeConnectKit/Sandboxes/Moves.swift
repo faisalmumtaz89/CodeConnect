@@ -81,8 +81,8 @@ public enum SandboxMoveWords {
         switch flow.kind {
         case .moveHome: "Moving to \(flow.home) · you asked at \(time(flow.asked))"
         case .signInAgain: "Signing in to \(flow.agent.shortName) · \(flow.provider.displayName)"
-        case .child: "Starting in \(flow.provider.displayName)"
-        case .start, .moveOut: "Moving to \(flow.provider.displayName) · you asked at \(time(flow.asked))"
+        case .start, .child: "Starting in \(flow.provider.displayName)"
+        case .moveOut: "Moving to \(flow.provider.displayName) · you asked at \(time(flow.asked))"
         }
     }
 
@@ -91,8 +91,8 @@ public enum SandboxMoveWords {
         switch flow.kind {
         case .moveHome: "Moved to \(flow.home)"
         case .signInAgain: ""
-        case .child: "Started in \(flow.provider.displayName)"
-        case .start, .moveOut: "Moved to \(flow.provider.displayName)"
+        case .start, .child: "Started in \(flow.provider.displayName)"
+        case .moveOut: "Moved to \(flow.provider.displayName)"
         }
     }
 
@@ -101,8 +101,8 @@ public enum SandboxMoveWords {
         switch flow.kind {
         case .moveHome: "Couldn’t move to \(flow.home) · \(words) The session is still on \(flow.provider.displayName); nothing was lost."
         case .signInAgain: "Couldn’t sign in again · \(words)"
-        case .child: "Couldn’t start in \(flow.provider.displayName) · \(words)"
-        case .start, .moveOut: "Couldn’t move to \(flow.provider.displayName) · \(words) The session is still on \(flow.home); nothing was lost."
+        case .start, .child: "Couldn’t start in \(flow.provider.displayName) · \(words)"
+        case .moveOut: "Couldn’t move to \(flow.provider.displayName) · \(words) The session is still on \(flow.home); nothing was lost."
         }
     }
 

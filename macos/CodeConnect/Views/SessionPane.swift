@@ -114,7 +114,7 @@ struct SessionPane: View {
     /// The limit band, the messages a Stop kept from the agent, what waits on you and the reply box, under the
     /// conversation. The stopped cards stay while a request takes the reply box's place.
     @ViewBuilder private var foot: some View {
-        if let flow = machines.flows[row.id], flow.kind != .signInAgain {
+        if let flow = machines.flow(session: row.id), flow.kind != .signInAgain {
             SandboxMoveRows(flow: flow) { machines.dismissFlow(session: row.id) }
         }
         SandboxStandingBand(row: row, panelOpen: changesOpen)
