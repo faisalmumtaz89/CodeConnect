@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://codeconnect.sh">
-    <img src=".github/assets/hero.jpg" width="100%" alt="The CodeConnect Mac app, with sessions grouped by project and Claude asking to run git push, next to the iPhone app's Projects screen showing 5 sessions waiting">
+    <img src=".github/assets/hero.jpg" width="100%" alt="The CodeConnect Mac app, with its list of sessions and Claude asking to run git push, next to the iPhone app's Sessions screen showing 5 sessions that need you">
   </a>
 </p>
 
