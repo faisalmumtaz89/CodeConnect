@@ -11111,8 +11111,15 @@ mod tests {
             .keep_agent_version(uid.clone(), "0.167.0".into())
             .await
             .unwrap();
-        daemon.set_next_start(AgentKind::Codex, newer_codex()).await;
-        picks(&daemon, &uid, Some("gpt-6.2-sol"), None).await;
+        let own = recorded_models()[0].clone();
+        let own_model = own["model"].as_str().unwrap().to_string();
+        daemon
+            .store
+            .keep_hosted_models(&uid, &json!({ "models": [own.clone()] }))
+            .unwrap();
+        let mut newer = newer_codex();
+        newer.models.push(own);
+        daemon.set_next_start(AgentKind::Codex, newer).await;
         let pid: i32 = loop {
             let written = std::fs::read_to_string(&server).unwrap_or_default();
             if let Ok(pid) = written.trim().parse() {
@@ -11126,6 +11133,28 @@ mod tests {
         while unsafe { libc::kill(shell, 0) } == 0 {
             tokio::time::sleep(POLL).await;
         }
+        let setting = |model: &str| crate::claude_host::Setting::Model {
+            model: Some(model.into()),
+            effort: None,
+        };
+        let refused = daemon.set_setting(&uid, setting("gpt-6.2-sol")).await;
+        assert!(
+            matches!(refused, SettingResult::Refused { .. }),
+            "{refused:?}"
+        );
+        assert_eq!(pick_of(&daemon, &uid), None);
+        // The process offers its own model, so it is told at once.
+        let picking = Arc::clone(&daemon);
+        let (run, offered) = (uid.clone(), setting(&own_model));
+        let picked = tokio::spawn(async move { picking.set_setting(&run, offered).await });
+        let update = asked(&mut ws, "thread/settings/update").await;
+        assert_eq!(update["params"]["model"], own_model.as_str(), "{update}");
+        answer(&mut ws, &update, json!({})).await;
+        let picked = picked.await.unwrap();
+        assert!(
+            matches!(picked, SettingResult::Applied { .. }),
+            "{picked:?}"
+        );
         let said = saying(&daemon, &uid, "say-server", "leave it running");
         let sent = asked(&mut ws, "turn/start").await;
         answer(&mut ws, &sent, json!({"turn": {"id": "turn-2"}})).await;
@@ -11136,12 +11165,76 @@ mod tests {
         unsafe { libc::kill(pid, libc::SIGKILL) };
         assert!(alive, "the command left running survived the message");
         assert_eq!(launches(&rig), 1);
-        assert_eq!(
-            pick_of(&daemon, &uid),
-            Some((Some("gpt-6.2-sol".into()), None))
-        );
+        assert_eq!(pick_of(&daemon, &uid), Some((Some(own_model), None)));
         drop(ws);
         end_run(&rig, &uid).await;
+    }
+
+    /// **A Codex run is held while a subagent of it is at work, and no longer**: by Codex's own word that it
+    /// completed, or by the end of its thread's turn when it failed. A wait for one, which names no subagent, holds
+    /// nothing. While it is at work a model only the newer version offers is refused.
+    #[tokio::test]
+    async fn a_codex_subagent_holds_a_run_only_while_it_is_at_work() {
+        let _env = crate::ProcessEnvRead::take();
+        let item = |item: Value| {
+            json!({"method": "item/completed", "params": {"threadId": "thr-sub", "turnId": "turn-1",
+                "item": item}})
+        };
+        let activity = |id: &str, kind: &str| {
+            item(
+                json!({"type": "subAgentActivity", "id": id, "kind": kind, "agentThreadId": "thr-kid"}),
+            )
+        };
+        let mut wrong = Vec::new();
+        for case in ["working", "completed", "failed", "waited for"] {
+            let rig = rig();
+            let (uid, mut ws) = engine_run(&rig, "req-sub", "thr-sub", "turn-1").await;
+            let mut items = vec![activity("call-1", "started")];
+            match case {
+                "completed" => items.push(activity("done-1", "completed")),
+                "waited for" => {
+                    items = vec![item(json!({"type": "collabAgentToolCall", "id": "call-2",
+                        "tool": "wait", "status": "completed", "receiverThreadIds": []}))]
+                }
+                _ => {}
+            }
+            turn_over(&rig.daemon, &uid, &mut ws, "thr-sub", "turn-1", &items).await;
+            if case == "failed" {
+                let ended = json!({"method": "turn/completed", "params": {"threadId": "thr-kid",
+                    "turn": {"id": "turn-kid", "status": "failed"}}});
+                tell(&mut ws, &ended).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            if case == "working" {
+                let daemon = &rig.daemon;
+                daemon
+                    .db
+                    .keep_agent_version(uid.clone(), "0.167.0".into())
+                    .await
+                    .unwrap();
+                daemon.set_next_start(AgentKind::Codex, newer_codex()).await;
+                let setting = crate::claude_host::Setting::Model {
+                    model: Some("gpt-6.2-sol".into()),
+                    effort: None,
+                };
+                let refused = daemon.set_setting(&uid, setting).await;
+                if !matches!(refused, SettingResult::Refused { .. }) {
+                    wrong.push("a pick while working");
+                }
+            }
+            let leader = leader_of(&rig.daemon, &uid).await;
+            let t = std::time::Instant::now();
+            rig.daemon.stop_idle_runs(t).await;
+            rig.daemon
+                .stop_idle_runs(t + Duration::from_secs(30 * 60))
+                .await;
+            if group_alive(leader) != (case == "working") {
+                wrong.push(case);
+            }
+            drop(ws);
+            end_run(&rig, &uid).await;
+        }
+        assert_eq!(wrong, Vec::<&str>::new());
     }
 
     /// **A Codex run stopped for being idle, or found by a restarted ccd, starts again with its newest pick.**

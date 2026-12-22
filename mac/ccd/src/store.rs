@@ -3910,6 +3910,14 @@ impl Store {
         Ok(!begun && !message_outstanding(&conn, session_uid, "")?)
     }
 
+    /// Whether something the run `session_uid`'s process started is at work beyond its turn: a Claude Code background
+    /// command or subagent, or a Codex subagent.
+    pub fn at_work(&self, session_uid: &str) -> Result<bool> {
+        let conn = self.read();
+        Ok(background_task_open(&process_events(&conn, session_uid)?)
+            || codex_subagent_at_work(&conn, session_uid)?)
+    }
+
     /// Whether what ccd has filed of the live run `session_uid` lets the idle stop end its process
     /// ([`crate::idle`]): it stays here and has a conversation its next message resumes; no message, mail or rewind of
     /// it is outstanding; no session it started runs, is in another place or owes it a report; its own report, when
@@ -3917,8 +3925,8 @@ impl Store {
     /// and its process left nothing going. That last is read as
     /// [`Self::certainly_quiet`] reads it, but for a command its last turn ran: a Claude run's background commands and
     /// a Codex command without its result are filed, so one that is over holds nothing. An ACP agent files no end of a
-    /// command it left in the background, so its run is held while its last turn ran one; a Codex run is held once it
-    /// spawned a subagent, whose end Codex does not file.
+    /// command it left in the background, so its run is held while its last turn ran one; a Codex run is held while a
+    /// subagent of it is at work.
     pub fn idle_stoppable(&self, session_uid: &str, sending: &str) -> Result<bool> {
         if let Some(start) = self.started_session(session_uid)? {
             let taken = match self.get_session(&start.main_uid)? {
@@ -3972,15 +3980,13 @@ impl Store {
             AgentKind::Codex => {
                 let mut running = std::collections::HashSet::new();
                 for (kind, _, _, item) in process_events(&conn, session_uid)? {
-                    if kind == "codex_collabAgentToolCall" {
-                        return Ok(false);
-                    } else if kind == EventKind::ToolCall.as_str() {
+                    if kind == EventKind::ToolCall.as_str() {
                         running.insert(item);
                     } else if kind == EventKind::ToolResult.as_str() {
                         running.remove(&item);
                     }
                 }
-                Ok(running.is_empty())
+                Ok(running.is_empty() && !codex_subagent_at_work(&conn, session_uid)?)
             }
             AgentKind::Claude => {
                 let events = process_events(&conn, session_uid)?;
@@ -10041,6 +10047,37 @@ fn background_task_open(events: &[ProcessEvent]) -> bool {
         }
     }
     !open.is_empty()
+}
+
+/// Whether a subagent of the Codex run `session_uid`'s is at work: its app-server named it as started or spoken to,
+/// and since has neither named it completed or interrupted nor completed a turn of its thread. One spawned by a call
+/// that names no activity holds until the process ends.
+fn codex_subagent_at_work(conn: &Connection, session_uid: &str) -> Result<bool> {
+    let mut stmt = conn.prepare(
+        "SELECT kind, source_event_id, payload FROM events
+          WHERE session_uid = ?1
+            AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE session_uid = ?1 AND kind = ?2), 0)
+          ORDER BY seq",
+    )?;
+    let mut rows = stmt.query(params![session_uid, EventKind::SessionEnd.as_str()])?;
+    let mut working = std::collections::HashSet::new();
+    while let Some(row) = rows.next()? {
+        let (kind, source): (String, Option<String>) = (row.get(0)?, row.get(1)?);
+        let item: serde_json::Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+        let thread = item["agentThreadId"].as_str().unwrap_or_default();
+        if kind == "codex_subAgentActivity" {
+            match item["kind"].as_str() {
+                Some("completed" | "interrupted") => working.remove(thread),
+                _ => working.insert(thread.to_string()),
+            };
+        } else if kind == "codex_collabAgentToolCall" && item["tool"] == "spawnAgent" {
+            working.insert(thread.to_string());
+        } else if kind == EventKind::TurnComplete.as_str() {
+            let ended = source.as_deref().and_then(|id| id.split_once(":turn:"));
+            ended.map(|(thread, _)| working.remove(thread));
+        }
+    }
+    Ok(!working.is_empty())
 }
 
 /// The names of the tools claude's message `payload` uses.

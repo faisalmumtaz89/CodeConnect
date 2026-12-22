@@ -18322,8 +18322,116 @@ pub(crate) mod tests {
         }
     }
 
-    /// **A pick while a turn runs, or while a command the run left running is alive, never ends the process**: the
-    /// message goes to it as it is and the pick stays; the first message to find it idle starts it again.
+    /// The stand-in host relays the start or the end (`subtype`) of a background task of claude's, as message `seq`.
+    async fn background(played: &mut Played, seq: u64, subtype: &str) {
+        sdk(
+            &mut played.write,
+            seq,
+            serde_json::json!({"type": "system", "subtype": subtype, "task_id": "bg-1",
+                "uuid": format!("9d1f0000-0000-4000-8000-0000000006{seq:02}"),
+                "session_id": "5f0c1e2a-0000-4000-8000-000000000001"}),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq }));
+    }
+
+    /// The person's pick of `model` for the run `uid`, as it is answered.
+    async fn picking(daemon: &Daemon, uid: &str, model: &str) -> SettingResult {
+        let setting = Setting::Model {
+            model: Some(model.into()),
+            effort: None,
+        };
+        daemon.set_setting(uid, setting).await
+    }
+
+    /// **A pick the run's own process offers is sent to it at once**, also while the run cannot start again, and is
+    /// kept: the newer Claude Code is started with it once it can.
+    #[tokio::test]
+    async fn a_pick_the_older_process_offers_reaches_it_at_once() {
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, mut played) = idle_run().await;
+        let uid = played.uid.clone();
+        rig.daemon
+            .set_next_start(AgentKind::Claude, newer_claude())
+            .await;
+        background(&mut played, 6, "task_started").await;
+        let (answer, sent) = tokio::join!(picking(&rig.daemon, &uid, "sonnet"), async {
+            let read = host_hears(&mut played).await;
+            let Some(ToHost::SetModel { uuid, model, .. }) = read else {
+                panic!("the process was not told: {read:?}");
+            };
+            let done =
+                serde_json::json!({"type": "outcome", "seq": 7, "uuid": uuid, "status": "done"});
+            say(&mut played.write, done).await;
+            assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 7 }));
+            model
+        });
+        assert_eq!(sent.as_deref(), Some("sonnet"));
+        assert_eq!(
+            answer,
+            SettingResult::Applied {
+                applies: Applies::Now
+            }
+        );
+        assert_eq!(pick_of(&rig, &uid), Some((Some("sonnet".into()), None)));
+        let (sent, (_, said)) = tokio::join!(
+            send_as_app(&rig.daemon, &uid, "r-held", "go on"),
+            host_takes(&mut played, 8, "done")
+        );
+        assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+        assert_eq!(said, "go on");
+        assert_eq!(pick_of(&rig, &uid), Some((Some("sonnet".into()), None)));
+        turn_ends(&mut played, 9).await;
+        background(&mut played, 10, "task_notification").await;
+        let (sent, (options, again)) =
+            tokio::join!(send_as_app(&rig.daemon, &uid, "r-free", "and now"), async {
+                let (dir, old) = host_stops(played, 11).await;
+                started_again(&dir, old).await
+            });
+        assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+        assert_eq!(options.model.as_deref(), Some("sonnet"));
+        stop(&again.dir);
+    }
+
+    /// **A pick only the newer version offers is refused while the run cannot start again**, so it never reads as
+    /// chosen; picking it again once that is over keeps it. One kept before, and held by the time a message comes, is
+    /// dropped: the message goes to the process as it is and the list no longer shows the pick.
+    #[tokio::test]
+    async fn a_pick_the_run_cannot_start_again_for_is_not_shown_as_chosen() {
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, mut played) = idle_run().await;
+        let uid = played.uid.clone();
+        rig.daemon
+            .set_next_start(AgentKind::Claude, newer_claude())
+            .await;
+        let before = shown(&rig.daemon, &uid).await;
+        background(&mut played, 6, "task_started").await;
+        let refused = picking(&rig.daemon, &uid, "fable").await;
+        assert!(
+            matches!(&refused, SettingResult::Refused { reason } if reason.contains("still going")),
+            "{refused:?}"
+        );
+        assert_eq!(pick_of(&rig, &uid), None);
+        assert_eq!(shown(&rig.daemon, &uid).await, before);
+        assert_eq!(host_hears(&mut played).await, None, "nothing was sent");
+
+        background(&mut played, 7, "task_notification").await;
+        picks(&rig.daemon, &uid, Some("fable"), None).await;
+        background(&mut played, 8, "task_started").await;
+        let (sent, (_, said)) = tokio::join!(
+            send_as_app(&rig.daemon, &uid, "r-held", "go on"),
+            host_takes(&mut played, 9, "done")
+        );
+        assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+        assert_eq!(said, "go on");
+        assert_eq!(pick_of(&rig, &uid), None, "dropped");
+        assert_eq!(shown(&rig.daemon, &uid).await.1, before.1);
+        stop(&played.dir);
+    }
+
+    /// **A pick while a turn runs, or while a command the run left running is alive, never ends the process.** During a
+    /// turn it is kept, and the first message to find the run idle starts it again; while the command is alive a model
+    /// only the newer version offers is refused.
     #[tokio::test]
     async fn a_pick_waits_for_a_run_at_work() {
         let _env = crate::ProcessEnvRead::take();
@@ -18374,7 +18482,11 @@ pub(crate) mod tests {
         rig.daemon
             .set_next_start(AgentKind::Claude, newer_claude())
             .await;
-        picks(&rig.daemon, &uid, Some("fable"), None).await;
+        let refused = picking(&rig.daemon, &uid, "fable").await;
+        assert!(
+            matches!(refused, SettingResult::Refused { .. }),
+            "{refused:?}"
+        );
         let (sent, _) = tokio::join!(
             send_as_app(&rig.daemon, &uid, "r-server", "leave it running"),
             host_takes(&mut played, 5, "done")
@@ -18385,7 +18497,7 @@ pub(crate) mod tests {
         unsafe { libc::kill(left, libc::SIGKILL) };
         assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
         assert!(alive, "the command left running survived the message");
-        assert_eq!(pick_of(&rig, &uid), Some((Some("fable".into()), None)));
+        assert_eq!(pick_of(&rig, &uid), None);
         stop(&played.dir);
     }
 

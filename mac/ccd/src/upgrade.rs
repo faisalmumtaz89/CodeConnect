@@ -1,7 +1,9 @@
 //! **A run on an older Claude Code or Codex than a start would now run.** A process offers the models its version
 //! knows, so while one does, the session's list shows the newer version's and a model picked from it is kept as the
-//! run's pick, sent to nothing. The next message that finds the run idle ends its process as the idle stop does and
-//! starts it again, on the newer version, with the pick; any other relaunch takes the pick too.
+//! run's pick, sent to the process too when it takes it. One it does not take is kept only while the run can start
+//! again, so what the list shows as chosen is what the next message uses. The next message that finds the run idle ends
+//! its process as the idle stop does and starts it again, on the newer version, with the pick; any other relaunch takes
+//! the pick too.
 
 use std::sync::Arc;
 
@@ -24,6 +26,8 @@ pub(crate) struct Next {
 pub(crate) struct Pick {
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
+    /// Whether the run's process took it: it runs on it, and the next version is started with it too.
+    pub(crate) sent: bool,
 }
 
 /// A hosted run's uid, the version its process runs and its pick.
@@ -145,23 +149,69 @@ impl Daemon {
             ));
         }
         // A model picked replaces the pick; an effort alone changes the pick's.
-        let pick = Pick {
+        let mut pick = Pick {
             model: model
                 .map(str::to_string)
                 .or_else(|| kept.as_ref()?.model.clone()),
             effort: effort
                 .map(str::to_string)
                 .or_else(|| kept.filter(|_| model.is_none())?.effort),
+            sent: false,
         };
+        // A process that takes the pick takes it at once, as a current one does; any other has it once it has started
+        // again.
+        let live = crate::claude_host::takes_settings(self, uid).await == Ok(true);
+        let mut told = SettingResult::Applied {
+            applies: Applies::NextTurn,
+        };
+        if live {
+            let setting = crate::claude_host::Setting::Model {
+                model: pick.model.clone(),
+                effort: pick.effort.clone(),
+            };
+            let answer = if *agent == AgentKind::Codex {
+                let commands = self.codex_commands(uid).await;
+                crate::codex_host::set_setting(self, uid, setting, commands).await
+            } else {
+                crate::claude_host::set_setting(self, uid, setting).await
+            };
+            match answer {
+                SettingResult::Refused { .. } if self.stays(uid, "").await => {
+                    return refused(&format!(
+                        "This session can’t start again on the newer {name} while something it started is still \
+                         going (a command or server, a timer, a subagent or another session) or a terminal is open \
+                         in it. Pick it again once that is over; nothing was changed."
+                    ));
+                }
+                SettingResult::Refused { .. } => {}
+                answer => {
+                    pick.sent = matches!(answer, SettingResult::Applied { .. });
+                    told = answer;
+                }
+            }
+        }
         match self.db.keep_pick(uid.to_string(), Some(pick)).await {
-            Ok(()) => Some(SettingResult::Applied {
-                applies: Applies::NextTurn,
-            }),
+            Ok(()) => Some(told),
             Err(err) => {
                 crate::log_error!("{uid}: could not keep what was picked for it: {err:#}");
                 refused("This computer could not keep the change, so nothing was changed.")
             }
         }
+    }
+
+    /// Whether something that outlasts a turn in progress keeps the run `uid` from starting again: something it
+    /// started is at work, or, with no turn running, anything that keeps the idle stop off it.
+    async fn stays(&self, uid: &str, sending: &str) -> bool {
+        if self.db.at_work(uid.to_string()).await.unwrap_or(false) {
+            return true;
+        }
+        let Ok(Some(row)) = self.db.get_session(uid.to_string()).await else {
+            return false;
+        };
+        self.has_host_link(uid).await
+            && !self.replaying(uid).await
+            && !self.may_be_working(&row).await
+            && self.idle_at(&row, sending).await.is_none()
     }
 
     /// The models of the version a start of `agent` runs now, when the run `uid`'s process runs another.
@@ -174,20 +224,24 @@ impl Daemon {
     }
 
     /// End the process of the run `uid`, which has a pick, if it is idle: for the message `sending`, under the run's
-    /// move gate, which it holds.
+    /// move gate, which it holds. A pick its process did not take is dropped when something keeps the run from starting
+    /// again, so the list no longer shows it as chosen.
     pub(crate) async fn restart_for_pick(
         self: &Arc<Self>,
         uid: &str,
         sending: &str,
         deadline: tokio::time::Instant,
     ) -> Restart {
-        if self.pick(uid).await.is_none() {
+        let Some(pick) = self.pick(uid).await else {
             return Restart::No;
-        }
+        };
         let Ok(Some(row)) = self.db.get_session(uid.to_string()).await else {
             return Restart::No;
         };
         if self.idle_at(&row, sending).await.is_none() {
+            if !pick.sent && self.stays(uid, sending).await {
+                self.pick_taken(uid).await;
+            }
             return Restart::No;
         }
         match self.stop_marked(uid, deadline).await {

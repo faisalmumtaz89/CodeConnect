@@ -133,6 +133,8 @@ db_ops! {
     fn undo_unfinished_archives() -> usize;
     /// Whether a run's process has begun no turn ([`Store::no_turn_begun`]).
     fn no_turn_begun(session_uid: String) -> bool;
+    /// Whether something a run's process started is at work beyond its turn ([`Store::at_work`]).
+    fn at_work(session_uid: String) -> bool;
     /// Whether what is filed of a live run lets the idle stop end its process ([`Store::idle_stoppable`]).
     fn idle_stoppable(session_uid: String, sending: String) -> bool;
     /// Keep a run's repository ([`Store::keep_run_repo`]).
