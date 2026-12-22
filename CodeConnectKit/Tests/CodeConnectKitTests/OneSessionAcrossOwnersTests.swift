@@ -1092,7 +1092,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
                 return .deleted(events: 1)
             }
             let row = try XCTUnwrap(machines.fleet.first { $0.id == uid })
-            let ask = machines.removeAsk(for: row)
+            let ask = machines.removeAsk(for: row, record: { _ in sandboxRecord("sbx-1") })
             XCTAssertEqual(ask.words.items.map(\.words).suffix(2), ["Deletes the sandbox", "Work that hasn’t come home is lost"])
             XCTAssertEqual(ask.words.confirm, "Remove")
             // A turn under way, or held on a card, stops with it.
@@ -1101,8 +1101,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
                 turn.status = status
                 XCTAssertEqual(machines.removeAsk(for: turn).words.items.first?.words == "Claude stops", stops, "\(status)")
             }
-            let record = SandboxRecord(
-                provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: uid, home: "Studio", secret: "s")
+            let record = sandboxRecord("sbx-1")
             let why = await machines.remove(ask, record: { _ in record }, move: { record, _ in
                 SandboxMove(provider: record.provider, client: provider, records: .init(save: { _ in }, remove: { _ in })) { message in
                     log.add("home takes it back")
@@ -1134,6 +1133,25 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
             let why = await remove(ask, machines, log)
             XCTAssertEqual(why, "This session has moved since you asked, so it stays.")
             XCTAssertEqual(log.steps, [])
+        }
+    }
+
+    /// **A Remove card deletes only the sandbox the session was in as it opened**: one that went home and out again since,
+    /// to the same provider, or whose sandbox this device learns of only after the card opened, stays, and its sandbox is
+    /// asked nothing. Must-fail: the sandbox recorded as Remove is confirmed goes, with work the card never named.
+    func testARemoveCardNeverReachesASandboxMadeSince() async throws {
+        for opened in ["sbx-X", nil] {
+            let (machines, _) = machines()
+            let home = machines.models[0]
+            live(home, minor: Wire.sandboxStartMinor)
+            home.connection.injectForTesting(listing(out, lastSeq: 0))
+            let log = SandboxRemoveTests.Log()
+            home.connection.deleteStub = { log.add("home delete \($0)"); return .deleted(events: 1) }
+            let ask = machines.removeAsk(
+                for: try XCTUnwrap(rows(machines).first), record: { _ in opened.map(sandboxRecord) })
+            let why = await remove(ask, machines, log, id: "sbx-Y")
+            XCTAssertEqual(why, "This session has moved since you asked, so it stays.", "opened on \(opened ?? "none")")
+            XCTAssertEqual(log.steps, [], "opened on \(opened ?? "none")")
         }
     }
 
@@ -1182,21 +1200,29 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
                 }
                 let row = try XCTUnwrap(rows(machines).first)
                 XCTAssertNil(machines.removeBlocked(row))
-                let why = await remove(machines.removeAsk(for: row), machines, log, recorded: place == returning)
+                let ask = machines.removeAsk(for: row, record: { _ in place == returning ? sandboxRecord("sbx-1") : nil })
+                let why = await remove(ask, machines, log, recorded: place == returning)
                 XCTAssertEqual(why, running ? "This session is moving." : nil)
                 XCTAssertEqual(log.steps, running ? [taken[0]] : taken)
             }
         }
     }
 
-    /// Removes the session as `ask` says, its sandbox `sbx-1` recorded on this device when `recorded`, over a stand-in
+    private func sandboxRecord(_ id: String) -> SandboxRecord {
+        SandboxRecord(provider: .e2b, id: id, size: SandboxSize(), sessionID: uid, home: "Studio", secret: "s")
+    }
+
+    /// Removes the session as `ask` says, its sandbox `id` recorded on this device when `recorded`, over a stand-in
     /// provider that logs to `log`.
-    private func remove(_ ask: RemoveAsk, _ machines: Machines, _ log: SandboxRemoveTests.Log, recorded: Bool = true) async -> String? {
-        let record = SandboxRecord(provider: .e2b, id: "sbx-1", size: SandboxSize(), sessionID: uid, home: "Studio", secret: "s")
+    private func remove(
+        _ ask: RemoveAsk, _ machines: Machines, _ log: SandboxRemoveTests.Log, recorded: Bool = true, id: String = "sbx-1"
+    ) async -> String? {
+        let record = sandboxRecord(id)
+        var provider = SandboxRemoveTests.Provider(log: log)
+        provider.rows = [SandboxListing(id: id, name: "cc-UID1", state: "running")]
         return await machines.remove(ask, record: { _ in recorded ? record : nil }, move: { record, _ in
             SandboxMove(
-                provider: record.provider, client: SandboxRemoveTests.Provider(log: log),
-                records: .init(save: { _ in }, remove: { _ in })
+                provider: record.provider, client: provider, records: .init(save: { _ in }, remove: { _ in })
             ) { _ in
                 log.add("home takes it back")
                 return MoveState(moveID: "m", stage: .home)
