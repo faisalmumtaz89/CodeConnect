@@ -10350,6 +10350,38 @@ mod tests {
         }
     }
 
+    /// **A Codex run stopped as idle keeps offering its messages to edit**, as a stopped Claude run does: what it offered
+    /// while its app-server ran it offers after.
+    #[tokio::test]
+    async fn an_idle_stopped_codex_run_still_offers_edit_message() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let (uid, mut ws) = engine_run(&rig, "req-edit", "thr-edit", "turn-1").await;
+        rig.daemon
+            .codex_history_mode(&uid, &json!({"historyMode": "paginated"}))
+            .await;
+        turn_over(&rig.daemon, &uid, &mut ws, "thr-edit", "turn-1", &[]).await;
+        let live = summary_of(&rig.daemon, &uid).await;
+        let t = std::time::Instant::now();
+        rig.daemon.stop_idle_runs(t).await;
+        rig.daemon
+            .stop_idle_runs(t + Duration::from_secs(30 * 60))
+            .await;
+        drop(ws);
+        link_gone(&rig.daemon, &uid).await;
+        let stopped = summary_of(&rig.daemon, &uid).await;
+        assert!(live.rewind.available, "the premise: offered while it runs");
+        assert_eq!(
+            (stopped.lifecycle, stopped.relaunchable),
+            (Lifecycle::Exited, true),
+            "the premise: stopped as idle"
+        );
+        assert_eq!(
+            stopped.rewind, live.rewind,
+            "what the stopped run offers to edit"
+        );
+    }
+
     /// **A server a Codex run's command left running holds the run**, whichever turn started it: stopping its app-server
     /// would end it. Once it is over the run is stopped, though a program whose own process still leads its group, as an
     /// MCP server's does for as long as the app-server runs, is there all along.
@@ -10466,6 +10498,76 @@ mod tests {
         assert_eq!(launches(&rig), 2);
         drop(ws);
         end_run(&rig, &uid).await;
+    }
+
+    /// **A Codex run that mail resumed is woken by its next mail too**: once the turn that read the first is over, no wake
+    /// is outstanding, and mail that comes while it runs goes on Codex's queue.
+    #[tokio::test]
+    async fn a_codex_run_that_mail_resumed_is_woken_by_its_next_mail() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let (uid, mut ws) = engine_run(&rig, "req-mails", "thr-mails", "turn-1").await;
+        let (codex, queued) = (rig.root.join("stand-in-codex"), rig.root.join("queued"));
+        let queues = format!(
+            "#!/bin/sh\n[ \"$1\" = queue ] && {{ echo queue >> '{}'; exit 0; }}",
+            queued.display()
+        );
+        let script = std::fs::read_to_string(&codex).unwrap();
+        std::fs::write(&codex, script.replacen("#!/bin/sh", &queues, 1)).unwrap();
+        turn_over(&rig.daemon, &uid, &mut ws, "thr-mails", "turn-1", &[]).await;
+        let t = std::time::Instant::now();
+        rig.daemon.stop_idle_runs(t).await;
+        rig.daemon
+            .stop_idle_runs(t + Duration::from_secs(30 * 60))
+            .await;
+        drop(ws);
+        link_gone(&rig.daemon, &uid).await;
+        let daemon = relauncher(&rig);
+        let other = protocol::uid::new().unwrap();
+        let row = SessionRow {
+            session_uid: other.clone(),
+            session_id: other.clone(),
+            codex_thread_id: None,
+            ..daemon.store.get_session(&uid).unwrap().unwrap()
+        };
+        daemon.store.begin_run(&row, &other, None, None).unwrap();
+        let to = format!("{uid}@this.computer");
+        daemon
+            .send_agent_message_on(None, &other, &to, "first", None)
+            .await;
+        let resume = json!({"thread": {"id": "thr-mails", "turns": []}});
+        let (mut ws, _) = relaunch_served(&rig, 2, resume).await;
+        let woken = asked(&mut ws, "turn/start").await;
+        answer(&mut ws, &woken, json!({"turn": {"id": "turn-2"}})).await;
+        // Codex echoes the message under the id ccd gave it.
+        tell(
+            &mut ws,
+            &json!({"method": "item/completed", "params": {"threadId": "thr-mails", "turnId": "turn-2",
+                "item": {"type": "userMessage", "id": "um-wake",
+                    "clientId": woken["params"]["clientUserMessageId"],
+                    "content": woken["params"]["input"]}}}),
+        )
+        .await;
+        let (offer, mail) = daemon.offer_agent_messages(&uid).await.unwrap();
+        assert_eq!(mail.messages.len(), 1, "the premise: the turn reads it");
+        daemon.store.read_mail(&offer).unwrap();
+        turn_over(&daemon, &uid, &mut ws, "thr-mails", "turn-2", &[]).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let sent = daemon
+            .send_agent_message_on(None, &other, &to, "second", None)
+            .await;
+        assert_eq!(sent.state, protocol::ipc::MailState::Waiting, "{sent:?}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !queued.exists() && Instant::now() < deadline {
+            tokio::time::sleep(POLL).await;
+        }
+        let outstanding = wake_row(&rig, &uid).0;
+        drop(ws);
+        end_run(&rig, &uid).await;
+        assert!(
+            queued.exists(),
+            "the second message woke nothing; wakes outstanding: {outstanding}"
+        );
     }
 
     /// **A message's relaunch of a Codex run that a ccd restart interrupts leaves the run ended, for the next message to

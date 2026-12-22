@@ -11124,6 +11124,55 @@ mod tests {
         );
     }
 
+    /// **An account that open sessions keep in use is refused its removal in steps a person can take**: with another
+    /// chosen for new sessions only, no message moves them, and no app ends a session.
+    #[tokio::test]
+    async fn removing_an_account_in_use_asks_for_no_step_the_apps_lack() {
+        let _env = crate::ProcessEnvRead::take();
+        let (store, _path) = temp_store();
+        let store = std::sync::Arc::new(store);
+        let daemon = crate::state::Daemon::new(
+            Default::default(),
+            store.clone(),
+            std::sync::Arc::new(crate::apns::LoggingPushSender::new()),
+            crate::state::Endpoint {
+                host: "localhost".into(),
+                port: 8787,
+                tls: false,
+            },
+        );
+        let a = store.add_account("codex", "A").unwrap();
+        let b = store.add_account("codex", "B").unwrap();
+        assert!(store.activate_account("codex", &a.id).unwrap());
+        let run = key("CC", "cx-9");
+        store
+            .begin_run(
+                &codex_session_row(&run),
+                &run.uid,
+                None,
+                Some((&a.id, &a.slot_id)),
+            )
+            .unwrap();
+        store.set_lifecycle(&run.uid, Lifecycle::Live).unwrap();
+        assert!(store.select_account("codex", &b.id).unwrap());
+        assert_eq!(store.switch_state(&run.uid).unwrap(), None, "it stays on A");
+        let refused = crate::start_session::account_change(
+            &daemon,
+            protocol::ws::ClientMessage::RemoveAccount {
+                request_id: "r1".into(),
+                account_id: a.id.clone(),
+            },
+            None,
+        )
+        .await;
+        let refused = serde_json::to_value(refused).unwrap();
+        let words = refused["message"].as_str().unwrap();
+        assert!(
+            !words.contains("end them") && !words.contains("send to them"),
+            "{words}"
+        );
+    }
+
     /// **Choosing an account for new sessions leaves running ones where they are**: the choice is made as a click's is
     /// (new starts use it), but no live run of the agent is marked due to move; a click's choice still marks them.
     #[test]

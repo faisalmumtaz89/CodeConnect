@@ -19053,6 +19053,104 @@ mod tests {
         );
     }
 
+    /// **A choice for new sessions only leaves an open session on its account after an idle stop too**: the person ended
+    /// nothing and moved nothing, so the message that resumes it goes on where the one before went.
+    #[tokio::test]
+    async fn a_choice_for_new_sessions_only_leaves_an_idle_stopped_run_on_its_account() {
+        let _env = crate::ProcessEnvRead::take();
+        let mut rig = relaunch_rig();
+        let b = on_a_with_b(&mut rig);
+        let mut played = live_run_on(&rig, &rig.root.join("stub-host")).await;
+        sdk(&mut played.write, 3, init_in(&rig.root)).await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+        turn_ends(&mut played, 4).await;
+        let uid = played.uid.clone();
+        let before = rig.daemon.store.run_account(&uid).unwrap().unwrap();
+        let told = crate::start_session::answer(
+            &rig.daemon,
+            0,
+            protocol::ws::ClientMessage::ActivateAccount {
+                request_id: "new-only".into(),
+                agent: AgentKind::Claude,
+                account_id: b.id.clone(),
+                new_sessions_only: true,
+            },
+        )
+        .await;
+        assert!(
+            matches!(told, protocol::ws::ServerMessage::Accounts { .. }),
+            "{told:?}"
+        );
+        let t = std::time::Instant::now();
+        rig.daemon.stop_idle_runs(t).await;
+        let (_, (dir, old)) = tokio::join!(
+            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            host_stops(played, 5)
+        );
+        let (sent, (_, relaunched)) = tokio::join!(
+            send_as_app(&rig.daemon, &uid, "r-again", "carry on"),
+            relaunched_host(&dir, old)
+        );
+        assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+        let after = rig.daemon.store.run_account(&uid).unwrap().unwrap();
+        stop(&relaunched.dir);
+        assert_eq!(
+            after.label, before.label,
+            "the account the session goes on with"
+        );
+    }
+
+    /// **A session stopped as idle and then moved to a sandbox is listed as one moved while its agent ran**: live there,
+    /// so a device that has only home's list offers the way home.
+    #[tokio::test]
+    async fn an_idle_stopped_session_that_moved_to_a_sandbox_is_listed_live() {
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, played) = idle_run().await;
+        let (uid, t) = (played.uid.clone(), std::time::Instant::now());
+        rig.daemon.stop_idle_runs(t).await;
+        tokio::join!(
+            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            host_stops(played, 6)
+        );
+        let claimed = crate::moves::claim(
+            &rig.daemon,
+            "m-out",
+            protocol::ws::MoveDirection::Out,
+            Some(&uid),
+            None,
+            "E2B",
+        )
+        .await;
+        assert!(
+            matches!(
+                claimed,
+                protocol::ws::ServerMessage::MoveState {
+                    stage: protocol::ws::MoveStage::Claimed,
+                    ..
+                }
+            ),
+            "{claimed:?}"
+        );
+        rig.daemon.store.freeze_out(&uid, "m-out", None).unwrap();
+        assert!(matches!(
+            rig.daemon.store.flip_out(&uid, "m-out").unwrap(),
+            crate::store_move::Flip::Done(_)
+        ));
+        rig.daemon.store.end_move(&uid, "m-out", "moved").unwrap();
+        let listed = summary(&rig.daemon, &uid).await;
+        assert_eq!(
+            listed.place.as_ref().map(|place| place.here),
+            Some(false),
+            "the premise: the sandbox writes it"
+        );
+        assert_eq!(
+            listed.lifecycle,
+            Lifecycle::Live,
+            "relaunchable: {}",
+            listed.relaunchable
+        );
+    }
+
     /// **A message sent while an idle run's process is being stopped is delivered once, by the relaunch**: it waits
     /// for that end, and the old host never reads it.
     #[tokio::test]

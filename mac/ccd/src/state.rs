@@ -14787,6 +14787,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(main);
     }
 
+    /// **Archive keeps a worktree a stopped session goes on in**: another session there whose next message resumes it
+    /// needs the folder, though its process is gone, as one whose process runs does.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn archive_keeps_a_worktree_a_stopped_session_goes_on_in() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (uid, other) = ("01K1B3XQ8ZC0DE5FGH7JKMNA78", "01K1B3XQ8ZC0DE5FGH7JKMNA79");
+        let (main, worktree) = archivable_run(&daemon, uid, "worktree-x", Lifecycle::Exited);
+        let now = protocol::time::now_rfc3339();
+        let row = SessionRow {
+            session_uid: other.into(),
+            session_id: other.into(),
+            cwd: worktree.to_str().unwrap().into(),
+            claude_session_id: None,
+            transcript_path: None,
+            lifecycle: Lifecycle::Starting,
+            created_at: now.clone(),
+            updated_at: now,
+            agent: protocol::agent::AgentKind::Codex,
+            codex_thread_id: None,
+        };
+        daemon.store.begin_run(&row, other, None, None).unwrap();
+        assert!(daemon
+            .store
+            .record_hosted_thread(other, "thr-other")
+            .unwrap());
+        // Its process ended, as an idle stop files it.
+        daemon
+            .ingest(PendingEvent::new(
+                &SessionKey::new(other, other),
+                EventKind::SessionEnd,
+                json!({"exit_code": null, "reason": crate::claude_host::PROCESS_ENDED}),
+                Source::Daemon,
+            ))
+            .await
+            .unwrap();
+        daemon
+            .store
+            .set_lifecycle(other, Lifecycle::Exited)
+            .unwrap();
+        assert!(
+            summary_of(&daemon, other).await.relaunchable,
+            "the premise: its next message resumes it"
+        );
+        let head = git_in(&worktree, &["rev-parse", "HEAD"]).trim().to_string();
+        let archived = daemon
+            .git_action(uid, "a-1", &archive("worktree-x", &head))
+            .await;
+        let kept = worktree.exists();
+        let _ = std::fs::remove_dir_all(main);
+        assert!(
+            kept,
+            "the folder the other session goes on in was deleted: {archived:?}"
+        );
+    }
+
     /// **A large worktree is archived, and no fsmonitor of the person's is run**: a clean
     /// worktree whose file listing is over a megabyte goes as a small one does, and a configured
     /// fsmonitor program is never started by Archive's reads.
@@ -24004,6 +24061,44 @@ mod tests {
         let (at, _) = stage(&claim(main_uid, "m-parent-2").await);
         assert_eq!(at, protocol::ws::MoveStage::Claimed);
         let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A session whose starter was removed moves out exactly when it is listed as nobody's**: the apps offer Move by
+    /// that listing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_whose_starter_was_removed_moves_as_it_is_listed() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        daemon
+            .store
+            .set_lifecycle(main_uid, Lifecycle::Exited)
+            .unwrap();
+        let removed = daemon.remove_session(main_uid).await.unwrap();
+        assert!(
+            matches!(removed, protocol::ws::DeleteSessionResult::Deleted { .. }),
+            "{removed:?}"
+        );
+        let nobodys = summary_of(&daemon, child).await.started_by.is_none();
+        let said = crate::moves::claim(
+            &daemon,
+            "m-child",
+            protocol::ws::MoveDirection::Out,
+            Some(child),
+            None,
+            "E2B",
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&main);
+        let protocol::ws::ServerMessage::MoveState { stage, reason, .. } = said else {
+            panic!("{said:?}");
+        };
+        assert_eq!(
+            nobodys,
+            stage == protocol::ws::MoveStage::Claimed,
+            "listed as nobody's: {nobodys}; its move: {stage:?}, {reason:?}"
+        );
     }
 
     /// **A device that saw the child's turn finish in its sandbox has the session noted as coming home, once**
