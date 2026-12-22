@@ -18869,7 +18869,7 @@ pub(crate) mod tests {
                 host_stops(played, 6)
             );
             let starting = || async {
-                while kept(&rig, &uid).0 != "starting" {
+                while kept(&rig, &uid).0 == "exited" {
                     tokio::time::sleep(POLL).await;
                 }
             };
@@ -19533,7 +19533,7 @@ pub(crate) mod tests {
         let (_, sent, ()) = tokio::join!(
             rig.daemon.preview_rewind(&uid, seq, 0),
             async {
-                while kept(&rig, &uid).0 != "starting" {
+                while kept(&rig, &uid).0 == "exited" {
                     tokio::time::sleep(POLL).await;
                 }
                 send_as_app(&rig.daemon, &uid, "r-again", "carry on").await
