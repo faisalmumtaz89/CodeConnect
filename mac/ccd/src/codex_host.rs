@@ -811,6 +811,9 @@ pub(crate) struct ComposeAsk {
     pub(crate) request_id: String,
     pub(crate) text: String,
     pub(crate) claimed_hash: String,
+    /// `text` is a mail wake ([`crate::mail::nudge`]), not the person's words: Codex is sent it as it stands, without
+    /// the commits, which wait for the person's next message, and files it itself, as it does a queued wake.
+    pub(crate) wake: bool,
     pub(crate) reply: tokio::sync::oneshot::Sender<ComposeReport>,
 }
 
@@ -1794,7 +1797,11 @@ async fn compose(
     let uuid = crate::claude_host::send_uuid(uid, &ask.request_id);
     // Codex has no commands of its own: every message tells the agent of the commits made from
     // the panel since it was last told. The person's row keeps their words.
-    let (said, told) = daemon.with_commit_note(uid, &ask.text).await;
+    let (said, told) = if ask.wake {
+        (ask.text.clone(), None)
+    } else {
+        daemon.with_commit_note(uid, &ask.text).await
+    };
     let params = json!({
         "threadId": thread,
         "input": [{"type": "text", "text": said}],
@@ -1853,9 +1860,12 @@ async fn compose(
         crate::store::COMPOSE_ROUTE_START
     };
     daemon.commits_told(uid, &ask.request_id, told).await;
-    let words = crate::claude_host::person_row(uid, &uuid, &ask.text, Some(&ask.request_id), None)
-        .with_turn_id(Some(turn.to_string()));
-    file(daemon, uid, vec![words]).await;
+    if !ask.wake {
+        let words =
+            crate::claude_host::person_row(uid, &uuid, &ask.text, Some(&ask.request_id), None)
+                .with_turn_id(Some(turn.to_string()));
+        file(daemon, uid, vec![words]).await;
+    }
     let send = WaitingSend {
         request_id: ask.request_id.clone(),
         claimed_hash: ask.claimed_hash.clone(),
@@ -2927,10 +2937,10 @@ async fn new_thread(
     Ok((adapter, None, HashMap::new()))
 }
 
-/// **The person's message `ask` to the engine run `uid`, relaunching it when its app-server
-/// ended without ccd stopping it, or the person ended it** (P3 R4): a run `exited` "Stopped:
+/// **The engine run `uid` relaunched when its app-server ended without ccd stopping it, or the person ended it**
+/// (P3 R4), for `first`, the person's message or a mail wake, or, with none, for a rewind: a run `exited` "Stopped:
 /// its process ended" ([`crate::claude_host::PROCESS_ENDED`]), or by End run (its end's
-/// [`protocol::event::ENDED_BY`] `person`), on a message only, never at ccd start; not a
+/// [`protocol::event::ENDED_BY`] `person`), never at ccd start; not a
 /// failed start. In one write the run moves to `starting` with its recorded
 /// app-server cleared ([`crate::store::Store::begin_relaunch`]), so a second message meets
 /// `starting` and is refused, and the watch never reads the old app-server as this launch's.
@@ -2942,18 +2952,18 @@ async fn new_thread(
 /// reconnect resumes it ([`resume_thread`]), from the run's newest settings, Full Access included, Plan put
 /// back before the message is sent: a run never gains permissions by restarting, beyond the settings the person
 /// chose for it. The run is then `live`, before its link is in
-/// place, its start is filed under this launch so the apps' timeline reopens, and its [`link`]
-/// takes `ask` as its first command.
+/// place, its start is filed under this launch so the apps' timeline reopens (not with no `first`: no turn follows),
+/// and its [`link`] takes `first` as its first command.
 ///
 /// Whether the run was one to relaunch; when it was not, nothing was done. Any failure before
 /// the link runs the ladder on what was launched, puts the run back to `exited`
 /// ([`crate::store::Store::undo_relaunch`]), also when the watch found the new app-server gone
-/// first and failed the run for it, and answers `ask` that the run could not start again
+/// first and failed the run for it, and answers `first` that the run could not start again
 /// ([`crate::codex_refusals::RELAUNCH_FAILED`]), with nothing claimed or sent; why is logged here.
 pub(crate) async fn relaunch(
     daemon: &Arc<Daemon>,
     uid: &str,
-    ask: ComposeAsk,
+    first: Option<ComposeAsk>,
     deadline: tokio::time::Instant,
 ) -> bool {
     let Some((root, launcher)) = daemon.relaunch_from.get() else {
@@ -2997,7 +3007,6 @@ pub(crate) async fn relaunch(
             root,
             launcher,
             &mut run,
-            &ask,
             account.as_ref(),
             &mut launched,
         ),
@@ -3031,7 +3040,7 @@ pub(crate) async fn relaunch(
             );
             // A relaunch by a message files the thread's resume; a switch's is the switch itself and files none, so no
             // page of the conversation draws one.
-            if !switching {
+            if !switching && first.is_some() {
                 let start = PendingEvent::new(
                     &SessionKey::new(uid, uid),
                     EventKind::SessionStart,
@@ -3049,7 +3058,7 @@ pub(crate) async fn relaunch(
                 adapter,
                 owed,
                 cards,
-                Some(ask),
+                first,
             ));
         }
         Err(why) => {
@@ -3069,9 +3078,11 @@ pub(crate) async fn relaunch(
             if switching {
                 crate::switch::relaunch_failed(daemon, uid, why).await;
             }
-            let _ = ask.reply.send(ComposeReport::NotApplied(
-                crate::codex_refusals::RELAUNCH_FAILED.into(),
-            ));
+            if let Some(ask) = first {
+                let _ = ask.reply.send(ComposeReport::NotApplied(
+                    crate::codex_refusals::RELAUNCH_FAILED.into(),
+                ));
+            }
         }
     }
     true
@@ -3154,7 +3165,6 @@ async fn launch_again(
     root: &Path,
     launcher: &Result<PathBuf, String>,
     run: &mut LiveCodexRun,
-    ask: &ComposeAsk,
     account: Option<&crate::accounts::AccountEnv>,
     launched: &mut Option<(ProcessIdentity, Option<BootIdentity>)>,
 ) -> Result<(Client, CodexAdapter, Option<Owed>, HashMap<String, Card>), String> {
@@ -3207,9 +3217,10 @@ async fn launch_again(
         .map_err(|err| format!("could not open its host.log: {err}"))?;
     let launch = Run {
         root,
-        request_id: &ask.request_id,
+        // Neither is read here: the link sends what the thread is resumed for.
+        request_id: "",
         cwd: &run.cwd,
-        prompt: &ask.text,
+        prompt: "",
         model: None,
         // The run keeps the models its start kept.
         models: &[],
@@ -10382,6 +10393,110 @@ mod tests {
         );
     }
 
+    /// **Edit Message on a stopped Codex run resumes it, then reverts it and sends the edited message, each once**.
+    /// Opening the edit starts nothing, and a run that could not start again stays as it was, its edit still offered.
+    #[tokio::test]
+    async fn an_edit_of_a_stopped_codex_run_resumes_it_and_sends_one_message() {
+        use protocol::rewind::RewindResult;
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let (uid, mut ws) = engine_run(&rig, "req-edited", "thr-edited", "turn-1").await;
+        for turn in ["turn-1", "turn-2"] {
+            turn_over(&rig.daemon, &uid, &mut ws, "thr-edited", turn, &[]).await;
+        }
+        let t = std::time::Instant::now();
+        rig.daemon.stop_idle_runs(t).await;
+        rig.daemon
+            .stop_idle_runs(t + Duration::from_secs(30 * 60))
+            .await;
+        drop(ws);
+        link_gone(&rig.daemon, &uid).await;
+        let daemon = relauncher(&rig);
+        let paginated = json!({"id": "thr-edited", "historyMode": "paginated", "turns": [],
+            "status": {"type": "idle"}});
+        daemon.codex_history_mode(&uid, &paginated).await;
+        let stopped = summary_of(&daemon, &uid).await;
+        let [_, second] = stopped.rewind.prompts[..] else {
+            panic!("{:?}", stopped.rewind);
+        };
+        let previewed = daemon.preview_rewind(&uid, second, 0).await;
+        assert!(
+            matches!(previewed, RewindResult::Preview { .. }),
+            "{previewed:?}"
+        );
+        assert_eq!(launches(&rig), 1, "opening the edit starts nothing");
+
+        let (codex, away) = (rig.root.join("stand-in-codex"), rig.root.join("away"));
+        std::fs::rename(&codex, &away).unwrap();
+        let refused = daemon
+            .execute_rewind(&uid, "r-none", second, 0, "better".into(), None)
+            .await;
+        assert!(
+            matches!(&refused, RewindResult::Refused { reason }
+                if reason == crate::codex_refusals::RELAUNCH_FAILED),
+            "{refused:?}"
+        );
+        let kept = summary_of(&daemon, &uid).await;
+        assert_eq!(
+            (kept.lifecycle, kept.relaunchable, &kept.rewind),
+            (Lifecycle::Exited, true, &stopped.rewind),
+            "nothing was cut"
+        );
+        std::fs::rename(&away, &codex).unwrap();
+
+        let edit = tokio::spawn({
+            let (daemon, uid) = (Arc::clone(&daemon), uid.clone());
+            async move {
+                daemon
+                    .execute_rewind(&uid, "r-edit", second, 0, "better".into(), None)
+                    .await
+            }
+        });
+        let (mut ws, _) = relaunch_served(&rig, 2, json!({"thread": paginated})).await;
+        let mut reverted = Vec::new();
+        let mut sent = Vec::new();
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_secs(2), next_frame(&mut ws)).await
+        {
+            let params = &frame["params"];
+            let told = match frame["method"].as_str() {
+                Some("thread/read") => json!({"thread": paginated}),
+                Some("thread/turns/list") => json!({"data": [{"id": "turn-2"}, {"id": "turn-1"}],
+                    "nextCursor": null}),
+                Some("thread/revert") => {
+                    reverted.push(params["beforeTurnId"].clone());
+                    json!({"thread": {"id": "thr-edited"}})
+                }
+                Some("turn/start") => {
+                    sent.push(params["input"][0]["text"].clone());
+                    json!({"turn": {"id": "turn-3"}})
+                }
+                _ => json!({}),
+            };
+            if frame.get("id").is_some() {
+                answer(&mut ws, &frame, told).await;
+            }
+        }
+        let applied = edit.await.unwrap();
+        drop(ws);
+        end_run(&rig, &uid).await;
+        assert!(
+            matches!(
+                applied,
+                RewindResult::Applied {
+                    edited_prompt_sent: true,
+                    ..
+                }
+            ),
+            "{applied:?}"
+        );
+        assert_eq!(
+            (reverted, sent),
+            (vec![json!("turn-2")], vec![json!("better")])
+        );
+        assert_eq!(launches(&rig), 2);
+    }
+
     /// **A server a Codex run's command left running holds the run**, whichever turn started it: stopping its app-server
     /// would end it. Once it is over the run is stopped, though a program whose own process still leads its group, as an
     /// MCP server's does for as long as the app-server runs, is there all along.
@@ -10501,46 +10616,57 @@ mod tests {
     }
 
     /// **A Codex run that mail resumed is woken by its next mail too**: once the turn that read the first is over, no wake
-    /// is outstanding, and mail that comes while it runs goes on Codex's queue.
+    /// is outstanding, so it can idle again, and mail that comes while it runs goes on Codex's queue. The wake is no message of the person's: a commit they made
+    /// meanwhile is told to Codex with their next one.
     #[tokio::test]
     async fn a_codex_run_that_mail_resumed_is_woken_by_its_next_mail() {
         let _env = crate::ProcessEnvRead::take();
-        let rig = rig();
-        let (uid, mut ws) = engine_run(&rig, "req-mails", "thr-mails", "turn-1").await;
-        let (codex, queued) = (rig.root.join("stand-in-codex"), rig.root.join("queued"));
-        let queues = format!(
-            "#!/bin/sh\n[ \"$1\" = queue ] && {{ echo queue >> '{}'; exit 0; }}",
-            queued.display()
-        );
-        let script = std::fs::read_to_string(&codex).unwrap();
-        std::fs::write(&codex, script.replacen("#!/bin/sh", &queues, 1)).unwrap();
-        turn_over(&rig.daemon, &uid, &mut ws, "thr-mails", "turn-1", &[]).await;
-        let t = std::time::Instant::now();
-        rig.daemon.stop_idle_runs(t).await;
-        rig.daemon
-            .stop_idle_runs(t + Duration::from_secs(30 * 60))
-            .await;
-        drop(ws);
-        link_gone(&rig.daemon, &uid).await;
-        let daemon = relauncher(&rig);
-        let other = protocol::uid::new().unwrap();
-        let row = SessionRow {
-            session_uid: other.clone(),
-            session_id: other.clone(),
-            codex_thread_id: None,
-            ..daemon.store.get_session(&uid).unwrap().unwrap()
-        };
-        daemon.store.begin_run(&row, &other, None, None).unwrap();
-        let to = format!("{uid}@this.computer");
-        daemon
-            .send_agent_message_on(None, &other, &to, "first", None)
-            .await;
-        let resume = json!({"thread": {"id": "thr-mails", "turns": []}});
-        let (mut ws, _) = relaunch_served(&rig, 2, resume).await;
-        let woken = asked(&mut ws, "turn/start").await;
-        answer(&mut ws, &woken, json!({"turn": {"id": "turn-2"}})).await;
-        // Codex echoes the message under the id ccd gave it.
-        tell(
+        for committed in [false, true] {
+            let rig = rig();
+            let (uid, mut ws) = engine_run(&rig, "req-mails", "thr-mails", "turn-1").await;
+            let (codex, queued) = (rig.root.join("stand-in-codex"), rig.root.join("queued"));
+            let queues = format!(
+                "#!/bin/sh\n[ \"$1\" = queue ] && {{ echo queue >> '{}'; exit 0; }}",
+                queued.display()
+            );
+            let script = std::fs::read_to_string(&codex).unwrap();
+            std::fs::write(&codex, script.replacen("#!/bin/sh", &queues, 1)).unwrap();
+            turn_over(&rig.daemon, &uid, &mut ws, "thr-mails", "turn-1", &[]).await;
+            let t = std::time::Instant::now();
+            rig.daemon.stop_idle_runs(t).await;
+            rig.daemon
+                .stop_idle_runs(t + Duration::from_secs(30 * 60))
+                .await;
+            drop(ws);
+            link_gone(&rig.daemon, &uid).await;
+            let daemon = relauncher(&rig);
+            if committed {
+                let notice = json!({"notification_type": protocol::event::notice::COMMITTED,
+                "oid": "abcdef1234", "files": 1});
+                let key = SessionKey::new(&uid, &uid);
+                let notice =
+                    PendingEvent::new(&key, EventKind::Notification, notice, Source::Daemon);
+                daemon.ingest(notice).await.unwrap();
+            }
+            let other = protocol::uid::new().unwrap();
+            let row = SessionRow {
+                session_uid: other.clone(),
+                session_id: other.clone(),
+                codex_thread_id: None,
+                ..daemon.store.get_session(&uid).unwrap().unwrap()
+            };
+            daemon.store.begin_run(&row, &other, None, None).unwrap();
+            let to = format!("{uid}@this.computer");
+            daemon
+                .send_agent_message_on(None, &other, &to, "first", None)
+                .await;
+            let resume = json!({"thread": {"id": "thr-mails", "turns": []}});
+            let (mut ws, _) = relaunch_served(&rig, 2, resume).await;
+            let woken = asked(&mut ws, "turn/start").await;
+            answer(&mut ws, &woken, json!({"turn": {"id": "turn-2"}})).await;
+            assert_eq!(woken["params"]["input"][0]["text"], crate::mail::nudge());
+            // Codex echoes the message under the id ccd gave it.
+            tell(
             &mut ws,
             &json!({"method": "item/completed", "params": {"threadId": "thr-mails", "turnId": "turn-2",
                 "item": {"type": "userMessage", "id": "um-wake",
@@ -10548,26 +10674,55 @@ mod tests {
                     "content": woken["params"]["input"]}}}),
         )
         .await;
-        let (offer, mail) = daemon.offer_agent_messages(&uid).await.unwrap();
-        assert_eq!(mail.messages.len(), 1, "the premise: the turn reads it");
-        daemon.store.read_mail(&offer).unwrap();
-        turn_over(&daemon, &uid, &mut ws, "thr-mails", "turn-2", &[]).await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let sent = daemon
-            .send_agent_message_on(None, &other, &to, "second", None)
-            .await;
-        assert_eq!(sent.state, protocol::ipc::MailState::Waiting, "{sent:?}");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !queued.exists() && Instant::now() < deadline {
-            tokio::time::sleep(POLL).await;
+            let (offer, mail) = daemon.offer_agent_messages(&uid).await.unwrap();
+            assert_eq!(mail.messages.len(), 1, "the premise: the turn reads it");
+            daemon.store.read_mail(&offer).unwrap();
+            turn_over(&daemon, &uid, &mut ws, "thr-mails", "turn-2", &[]).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(daemon.store.idle_stoppable(&uid).unwrap(), "it can idle");
+            let wakes: Vec<_> = daemon
+                .db
+                .events_after(uid.clone(), 0, 10_000)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|event| event.payload["text"] == crate::mail::nudge())
+                .map(|event| event.source)
+                .collect();
+            assert_eq!(
+                wakes,
+                [Source::Codex],
+                "Codex's own record of the wake alone"
+            );
+            let sent = daemon
+                .send_agent_message_on(None, &other, &to, "second", None)
+                .await;
+            assert_eq!(sent.state, protocol::ipc::MailState::Waiting, "{sent:?}");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !queued.exists() && Instant::now() < deadline {
+                tokio::time::sleep(POLL).await;
+            }
+            let outstanding = wake_row(&rig, &uid).0;
+            let said = saying(&daemon, &uid, "r-next", "and now");
+            let next = asked(&mut ws, "turn/start").await;
+            answer(&mut ws, &next, json!({"turn": {"id": "turn-3"}})).await;
+            said.await.unwrap();
+            drop(ws);
+            end_run(&rig, &uid).await;
+            assert!(
+                queued.exists(),
+                "the second message woke nothing; wakes outstanding: {outstanding}"
+            );
+            let told = next["params"]["input"][0]["text"].as_str().unwrap();
+            assert_eq!(
+                (
+                    told.contains("You committed 1 file"),
+                    told.contains("and now")
+                ),
+                (committed, true),
+                "{told}"
+            );
         }
-        let outstanding = wake_row(&rig, &uid).0;
-        drop(ws);
-        end_run(&rig, &uid).await;
-        assert!(
-            queued.exists(),
-            "the second message woke nothing; wakes outstanding: {outstanding}"
-        );
     }
 
     /// **A message's relaunch of a Codex run that a ccd restart interrupts leaves the run ended, for the next message to

@@ -3803,7 +3803,7 @@ impl Store {
         Ok(true)
     }
 
-    /// Whether nothing has begun since the Claude run `session_uid`'s newest end: it is stopped, or its process was
+    /// Whether nothing has begun since the Claude or Codex run `session_uid`'s newest end: it is stopped, or its process was
     /// resumed with no prompt and has had no turn; and no message or mail wake of it is outstanding.
     pub fn no_turn_begun(&self, session_uid: &str) -> Result<bool> {
         let conn = self.read();

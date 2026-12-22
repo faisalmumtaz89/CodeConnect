@@ -646,18 +646,27 @@ impl Daemon {
             && matches!(told.await, Ok(SettingResult::Applied { .. }))
     }
 
-    /// **Resume the stopped Claude run `uid`, whose files only its claude can read and put back**, on its session with
-    /// no prompt. Under the run's move gate, so a message that comes meanwhile waits and then goes to it, and a run a
+    /// **Resume the stopped run `uid`, which only its own agent can rewind**, on its session with no prompt. Under the run's move gate, so a message that comes meanwhile waits and then goes to it, and a run a
     /// message resumed first is left as it is. The caller holds the run's control gate.
     async fn resume_for_rewind(self: &Arc<Self>, uid: &str) -> Result<(), String> {
         let gate = self.move_gate(uid).await;
         let _moving = gate.lock().await;
         let row = self.db.get_session(uid.to_string()).await;
-        if !matches!(row, Ok(Some(row)) if row.lifecycle == Lifecycle::Exited) {
+        if !matches!(&row, Ok(Some(row)) if row.lifecycle == Lifecycle::Exited) {
             return Ok(());
         }
         if !matches!(self.db.mail_resumes(uid.to_string()).await, Ok(true)) {
             return Err(CHANGING.into());
+        }
+        if matches!(&row, Ok(Some(row)) if row.agent == AgentKind::Codex) {
+            let deadline = Instant::now() + claude_host::RELAUNCH_WAIT;
+            return if crate::codex_host::relaunch(self, uid, None, deadline).await
+                && self.wait_for_codex_link(uid, deadline).await.is_some()
+            {
+                Ok(())
+            } else {
+                Err(crate::codex_refusals::RELAUNCH_FAILED.into())
+            };
         }
         let request_id = format!(
             "rewind-resume-{}",
@@ -1000,12 +1009,12 @@ impl Daemon {
             },
         }
 
-        let prepared_provider = if row.agent == AgentKind::Claude {
-            if row.lifecycle == Lifecycle::Exited {
-                if let Err(reason) = self.resume_for_rewind(&uid).await {
-                    return refuse(reason);
-                }
+        if row.lifecycle == Lifecycle::Exited {
+            if let Err(reason) = self.resume_for_rewind(&uid).await {
+                return refuse(reason);
             }
+        }
+        let prepared_provider = if row.agent == AgentKind::Claude {
             let info = match self.db.hosted_rewind_info(uid.clone()).await {
                 Ok(Some(info)) => info,
                 Ok(None) => {
@@ -1035,11 +1044,6 @@ impl Daemon {
                 prior_start: info.start,
             }
         } else {
-            if row.lifecycle != Lifecycle::Live {
-                return refuse(
-                    "Codex sessions can only be rewound while live and connected.".into(),
-                );
-            }
             let Some(turn_id) = checkpoint.codex_turn_id.as_deref() else {
                 return refuse(
                     "This prompt cannot be rewound because Codex did not record a turn id for it."
@@ -1462,7 +1466,7 @@ impl Daemon {
                 }) => {
                     let attach_deadline = Instant::now() + CODEX_RECOVER_ATTACH_WAIT;
                     let commands = self
-                        .wait_for_codex_link_on_recovery(&op.session_uid, attach_deadline)
+                        .wait_for_codex_link(&op.session_uid, attach_deadline)
                         .await;
                     let Some(commands) = commands else {
                         self.mark_rewind_failed(
@@ -1545,7 +1549,7 @@ impl Daemon {
             };
             let deadline = Instant::now() + CODEX_RECOVER_ATTACH_WAIT;
             if row.agent == AgentKind::Codex {
-                self.wait_for_codex_link_on_recovery(&uid, deadline).await;
+                self.wait_for_codex_link(&uid, deadline).await;
             } else {
                 while !self.has_host_link(&uid).await && Instant::now() < deadline {
                     tokio::time::sleep(STOP_POLL).await;
@@ -1979,7 +1983,7 @@ impl Daemon {
         }
     }
 
-    async fn wait_for_codex_link_on_recovery(
+    async fn wait_for_codex_link(
         &self,
         uid: &str,
         deadline: Instant,
@@ -2004,8 +2008,8 @@ impl Daemon {
     /// unknown). A rewind is refused while it is, and the fleet listing offers none
     /// ([`protocol::event::SessionSummary::rewind`]).
     pub(crate) async fn is_busy_for_rewind(&self, row: &SessionRow) -> bool {
-        // A stopped Claude run, or one resumed that has had no turn since.
-        let resting = row.agent == AgentKind::Claude
+        // A stopped run, or one resumed that has had no turn since.
+        let resting = matches!(row.agent, AgentKind::Claude | AgentKind::Codex)
             && self
                 .db
                 .no_turn_begun(row.session_uid.clone())
@@ -2053,38 +2057,34 @@ impl Daemon {
         }
     }
 
-    /// Whether the run `row` can be rewound now: a hosted Claude run that is live, or stopped and resumed by its next
-    /// message ([`Self::resume_for_rewind`]), or a live Codex run with its link attached, with a visible prompt to
-    /// return to, not archived, and not busy ([`Self::is_busy_for_rewind`]).
+    /// Whether the run `row` can be rewound now: a hosted Claude run, or a Codex run at home whose history is known to
+    /// be paginated, that is live and linked, or stopped and resumed by its next message
+    /// ([`Self::resume_for_rewind`]), with a visible prompt to return to, not archived, and not busy
+    /// ([`Self::is_busy_for_rewind`]).
     pub(crate) async fn rewind_available(
         &self,
         row: &SessionRow,
         archived: bool,
         hosted: bool,
     ) -> bool {
+        let uid = &row.session_uid;
         let offered = !archived
             && match row.agent {
-                AgentKind::Claude => {
-                    hosted
-                        && match row.lifecycle {
-                            Lifecycle::Live => self.host_attached(&row.session_uid).await,
-                            Lifecycle::Exited => self
-                                .db
-                                .mail_resumes(row.session_uid.clone())
-                                .await
-                                .unwrap_or(false),
-                            _ => false,
-                        }
-                }
+                AgentKind::Claude => hosted,
                 // A Codex rewind writes a rollout file that home's Codex would not resume from, so one in a
                 // sandbox is never offered.
                 AgentKind::Codex => {
-                    self.sandbox.get().is_none()
-                        && row.lifecycle == Lifecycle::Live
-                        && self.codex_has_paginated_history(&row.session_uid).await
-                        && self.codex_commands(&row.session_uid).await.is_some()
+                    self.sandbox.get().is_none() && self.codex_has_paginated_history(uid).await
                 }
                 AgentKind::Acp(_) | AgentKind::Unsupported(_) => false,
+            }
+            && match row.lifecycle {
+                Lifecycle::Live if row.agent == AgentKind::Codex => {
+                    self.codex_commands(uid).await.is_some()
+                }
+                Lifecycle::Live => self.host_attached(uid).await,
+                Lifecycle::Exited => self.db.mail_resumes(uid.clone()).await.unwrap_or(false),
+                _ => false,
             };
         offered && !self.is_busy_for_rewind(row).await
     }

@@ -2042,9 +2042,10 @@ shared `/tmp` is not yours to change.
   hosted Claude run is relaunched as a fork at the prompt before it (`--resume-session-at`,
   `--fork-session`), or fresh for its first prompt; a live Codex run is reverted in place
   (`thread/revert`). The ordinary rewind leaves files alone. Both providers require an online,
-  quiet app-hosted session with no outstanding card, wake, or live child; a Codex one must be
-  live, and a stopped Claude one that a message resumes is offered the same prompts. The prompt
-  must start a turn after the last clear. Codex also requires paginated thread history.
+  quiet app-hosted session with no outstanding card, wake, or live child; a stopped one that a message
+  resumes is offered the same prompts and is resumed first, with no prompt. The prompt
+  must start a turn after the last clear. Codex also requires paginated thread history, which
+  a stopped run is known to have only while the ccd that ran it goes on.
   Antigravity, Copilot, Grok, Hermes, OMP, OpenCode and Qwen Code offer no Edit.
   The session summary supplies `rewind {available, prompts}` with the eligible prompt sequences.
   The epoch fences concurrent edits. An applied result carries `op_id`, `session_uid`,

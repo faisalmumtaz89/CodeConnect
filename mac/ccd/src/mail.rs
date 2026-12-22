@@ -1195,10 +1195,11 @@ impl Daemon {
                 claimed_hash: protocol::hash::compose_hash(run_uid, nudge()),
                 request_id,
                 text: nudge().to_string(),
+                wake: true,
                 reply,
             };
             let deadline = tokio::time::Instant::now() + crate::start_session::START_TIMEOUT;
-            if !crate::codex_host::relaunch(self, run_uid, ask, deadline).await {
+            if !crate::codex_host::relaunch(self, run_uid, Some(ask), deadline).await {
                 return false;
             }
             match told.await {

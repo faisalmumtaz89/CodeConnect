@@ -3271,13 +3271,14 @@ impl Daemon {
             request_id: request_id.to_string(),
             text,
             claimed_hash,
+            wake: false,
             reply,
         };
         // A run its switch ended, moved or failed: its relaunch has the move's deadline, from the message's arrival.
         if crate::switch::switched(self, &session.uid).await {
             deadline = arrived + crate::claude_host::RELAUNCH_WAIT;
         }
-        if crate::codex_host::relaunch(self, &session.uid, ask, deadline).await {
+        if crate::codex_host::relaunch(self, &session.uid, Some(ask), deadline).await {
             return Daemon::compose_result(
                 self.engine_report(&session.uid, request_id, told).await,
             );
@@ -3303,6 +3304,7 @@ impl Daemon {
                 request_id: request_id.to_string(),
                 text,
                 claimed_hash,
+                wake: false,
                 reply,
             },
         ));
