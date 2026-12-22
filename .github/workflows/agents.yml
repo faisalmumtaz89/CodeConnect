@@ -1,0 +1,119 @@
+# Keeps the list of Claude Code and Codex versions that CodeConnect runs its own
+# copy of: `approved.json` on the branch `agents`, signed with a key ccd pins.
+#
+# Hourly, `check` compares the vendors' newest versions with the list. Only a
+# newer one is tested: the vendor's CLI runs through the latest released
+# CodeConnect against a stub model API, on a Mac and on Linux, in jobs that hold
+# no secret and may write nothing. `sign` then runs on its own runner, the only
+# job with the signing key; it never runs vendor code. A version that fails
+# leaves its entry as it was and fails the run, which is the alert.
+#
+# `sign` needs the secret AGENTS_SIGNING_KEY: the Ed25519 private key, PEM, whose
+# public half is AGENTS_KEY in mac/ccd/src/agent_copies.rs.
+#
+# To withdraw a version, run the workflow by hand with the agent and an older
+# version: it is tested and listed under a higher serial.
+name: Agents
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      agent:
+        description: "Only to withdraw a version: claude or codex"
+        type: string
+      version:
+        description: "Only to withdraw a version: the version to list instead"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agents
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Compare the vendors' versions with the list
+    runs-on: ubuntu-latest
+    outputs:
+      ccd: ${{ steps.check.outputs.ccd }}
+      claude: ${{ steps.check.outputs.claude }}
+      claude_previous: ${{ steps.check.outputs.claude_previous }}
+      codex: ${{ steps.check.outputs.codex }}
+      codex_previous: ${{ steps.check.outputs.codex_previous }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AGENT: ${{ inputs.agent }}
+          VERSION: ${{ inputs.version }}
+        run: bash .github/workflows/agents.sh check
+
+  # One job an agent, so that `sign` can tell which of the two passed on both systems.
+  claude:
+    name: Claude Code on ${{ matrix.runner }}
+    needs: check
+    if: needs.check.outputs.claude != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, ubuntu-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          CANDIDATE: ${{ needs.check.outputs.claude }}
+          PREVIOUS: ${{ needs.check.outputs.claude_previous }}
+          CCD: ${{ needs.check.outputs.ccd }}
+        run: bash .github/workflows/agents.sh test claude "$CANDIDATE" "$PREVIOUS" "$CCD"
+
+  codex:
+    name: Codex on ${{ matrix.runner }}
+    needs: check
+    if: needs.check.outputs.codex != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, ubuntu-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          CANDIDATE: ${{ needs.check.outputs.codex }}
+          PREVIOUS: ${{ needs.check.outputs.codex_previous }}
+          CCD: ${{ needs.check.outputs.ccd }}
+        run: bash .github/workflows/agents.sh test codex "$CANDIDATE" "$PREVIOUS" "$CCD"
+
+  sign:
+    name: Sign and publish the list
+    needs: [check, claude, codex]
+    if: ${{ !cancelled() && (needs.claude.result == 'success' || needs.codex.result == 'success') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sign with the key ccd pins
+        env:
+          AGENTS_SIGNING_KEY: ${{ secrets.AGENTS_SIGNING_KEY }}
+          CLAUDE: ${{ needs.claude.result == 'success' && needs.check.outputs.claude || '' }}
+          CODEX: ${{ needs.codex.result == 'success' && needs.check.outputs.codex || '' }}
+          CCD: ${{ needs.check.outputs.ccd }}
+          GIT_AUTHOR_NAME: "github-actions[bot]"
+          GIT_AUTHOR_EMAIL: "41898282+github-actions[bot]@users.noreply.github.com"
+          GIT_COMMITTER_NAME: "github-actions[bot]"
+          GIT_COMMITTER_EMAIL: "41898282+github-actions[bot]@users.noreply.github.com"
+        run: |
+          key="$(mktemp "$RUNNER_TEMP/key.XXXXXX")"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$AGENTS_SIGNING_KEY" > "$key"
+          bash .github/workflows/agents.sh sign "$key" mac/ccd/src/agent_copies.rs
