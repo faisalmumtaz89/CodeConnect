@@ -31,7 +31,7 @@ it, through the login shell, and talks to it over that server's socket.
 
 Both kinds of session get one MCP server of CodeConnect's own, `codeconnect`
 (claude's `--mcp-config` for Claude Code; `mcp_servers.codeconnect` in the
-config of a Codex run's thread), with which an agent lists the other running sessions, sends one a
+config of a Codex run's thread), with which an agent lists the other sessions, stopped ones that a message resumes among them, sends one a
 message, and reads its own. `ccd` keeps a message until the receiving session reads it, on
 this computer or, carried over Tailscale to that computer's `ccd`, on another of the same
 Tailscale user's computers. See

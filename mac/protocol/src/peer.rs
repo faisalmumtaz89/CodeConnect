@@ -19,7 +19,7 @@ use crate::ipc::{AgentEntry, MailState};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PeerRequest {
-    /// The agents running on the receiving computer.
+    /// The agents on the receiving computer that can be sent a message.
     PeerListAgents,
     /// A message from one of the asking computer's agents to one of the
     /// receiver's. The sender's computer is the receiver's own reading of where

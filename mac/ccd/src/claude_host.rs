@@ -18365,6 +18365,79 @@ mod tests {
         assert_eq!(refused.state, MailState::Refused);
     }
 
+    /// The sessions `asker` is told it can message, and those a session on another computer is.
+    async fn listed(rig: &Rig, asker: &str) -> [Vec<protocol::ipc::AgentEntry>; 2] {
+        let tailnet = protocol::tailnet::Tailnet::parse(include_str!(
+            "../../../fixtures/tailscale/status-six-nodes.json"
+        ))
+        .unwrap();
+        let here = rig
+            .daemon
+            .list_agents_on(Some(&tailnet), asker, Vec::new())
+            .await;
+        let laptop = "100.64.0.6".parse().unwrap();
+        let ask = protocol::peer::PeerRequest::PeerListAgents;
+        let there = rig.daemon.serve_peer_on(Some(&tailnet), laptop, ask).await;
+        let protocol::peer::PeerReply::PeerAgents { mut agents } = there else {
+            panic!("no list: {there:?}");
+        };
+        agents.retain(|agent| !agent.address.starts_with(asker));
+        [here.unwrap().1, agents]
+    }
+
+    /// **A stopped session is listed for the other sessions as a quiet running one is**, on this computer and to
+    /// another, when mail resumes it, and only then: what is listed can be sent to, and nothing else can.
+    #[tokio::test]
+    async fn a_stopped_session_is_listed_while_mail_resumes_it() {
+        use protocol::ipc::MailState;
+        let _env = crate::ProcessEnvRead::take();
+        for (case, sql) in [
+            ("stopped", ""),
+            ("archived", "INSERT INTO archived_runs(session_uid) VALUES('$uid')"),
+            (
+                "in a sandbox",
+                "INSERT INTO session_place(session_uid, here, at, epoch, arrived_seq, frozen_seq)
+                   VALUES('$uid', 0, 'vercel', 1, 0, 0)",
+            ),
+            (
+                "failed",
+                "UPDATE sessions SET lifecycle = 'failed' WHERE session_uid = '$uid'",
+            ),
+            (
+                "ended for good",
+                "UPDATE events SET payload = '{}' WHERE session_uid = '$uid' AND kind = 'session_end'",
+            ),
+            ("removed", "DELETE FROM sessions WHERE session_uid = '$uid'"),
+        ] {
+            let (rig, played) = idle_run().await;
+            let uid = played.uid.clone();
+            let other = with_mail_to(&rig, &uid);
+            let quiet = listed(&rig, &other).await;
+            assert!(quiet.iter().all(|agents| agents.len() == 1), "{quiet:?}");
+            let t = std::time::Instant::now();
+            rig.daemon.stop_idle_runs(t).await;
+            tokio::join!(
+                rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+                host_stops(played, 6)
+            );
+            rusqlite::Connection::open(rig.root.join("events.db"))
+                .unwrap()
+                .execute_batch(&sql.replace("$uid", &uid))
+                .unwrap();
+            // Nothing starts it again while the test looks.
+            let claude = PathBuf::from(rig.daemon.config.claude_bin.clone().unwrap());
+            std::fs::rename(&claude, claude.with_extension("away")).unwrap();
+            let (expected, taken) = if case == "stopped" {
+                (quiet, MailState::Waiting)
+            } else {
+                ([Vec::new(), Vec::new()], MailState::Refused)
+            };
+            assert_eq!(listed(&rig, &other).await, expected, "{case}");
+            let sent = mails(&rig, &other, &uid, "hello", None).await;
+            assert_eq!(sent.state, taken, "{case}: {sent:?}");
+        }
+    }
+
     /// **A message's relaunch that a ccd restart interrupts leaves the run ended, for the next message to relaunch**:
     /// one with no host recorded, whose message never left ccd and is sent by its retry; and one whose host is gone,
     /// whose message may have reached claude, so its retry is told so and sends nothing.

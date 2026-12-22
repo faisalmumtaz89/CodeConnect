@@ -6890,9 +6890,15 @@ impl Store {
         Ok(())
     }
 
-    /// **Every run that has not ended**, with the protocol minor kept for it
-    /// ([`Store::note_mail_minor`]): the runs mail can be for, whether or not their
-    /// link is attached at this moment. A run its switch is moving reads live, its process ended or not.
+    /// Whether mail resumes the ended run `session_uid`: one the person's next message relaunches, except one its switch
+    /// of account is moving, which waits for that message.
+    pub fn mail_resumes(&self, session_uid: &str) -> Result<bool> {
+        Ok(self.switch_state(session_uid)?.is_none() && self.relaunchable(session_uid)?)
+    }
+
+    /// **Every run mail can be for**, with the protocol minor kept for it ([`Store::note_mail_minor`]): one that has not
+    /// ended, whether or not its link is attached at this moment, and an ended one that mail resumes
+    /// ([`Store::mail_resumes`]). A run its switch is moving reads live, its process ended or not.
     pub fn mail_runs(&self) -> Result<Vec<(SessionRow, u32)>> {
         let minors: std::collections::HashMap<String, u32> = {
             let conn = self.read();
@@ -6906,15 +6912,22 @@ impl Store {
             .filter(|(_, state)| *state != Store::SWITCH_FAILED)
             .map(|(uid, _)| uid)
             .collect();
-        Ok(self
-            .list_sessions()?
-            .into_iter()
-            .filter(|row| row.lifecycle != Lifecycle::Exited || moving.contains(&row.session_uid))
-            .filter_map(|row| {
-                let minor = *minors.get(&row.session_uid)?;
-                Some((row, minor))
-            })
-            .collect())
+        let mut runs = Vec::new();
+        for row in self.list_sessions()? {
+            let Some(minor) = minors.get(&row.session_uid) else {
+                continue;
+            };
+            let takes_mail = moving.contains(&row.session_uid)
+                || match row.lifecycle {
+                    Lifecycle::Exited => self.mail_resumes(&row.session_uid)?,
+                    Lifecycle::Failed => false,
+                    _ => true,
+                };
+            if takes_mail {
+                runs.push((row, *minor));
+            }
+        }
+        Ok(runs)
     }
 
     /// Every run with unread mail.

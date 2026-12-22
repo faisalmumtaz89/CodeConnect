@@ -201,6 +201,7 @@ db_ops! {
     fn untold_mail() -> Vec<crate::store::UntoldMail>;
     fn release_mail_wake(session_uid: String) -> ();
     fn mail_runs() -> Vec<(SessionRow, u32)>;
+    fn mail_resumes(session_uid: String) -> bool;
     fn orphan_event_count() -> u64;
 }
 

@@ -9,7 +9,7 @@
 //! `cc-N@<computer>` is its label, for reading only: another run, later, can carry
 //! the same one. Only a run CodeConnect started is listed and sent to, from the moment
 //! it goes live ([`Daemon::mail_run_live`]); any other is neither listed nor sent to. An ended one is
-//! not listed.
+//! listed and sent to while mail resumes it.
 //! The receiving computer's daemon keeps each
 //! message (`mail` in [`crate::store`]) until that session reads it, the session
 //! ends, or a day passes. A message to an ended session that the person's next message
@@ -469,16 +469,7 @@ impl Daemon {
                 return refuse("CodeConnect could not read its sessions".into());
             }
         };
-        let running = runs.into_iter().find(|(row, _)| row.session_uid == run);
-        let target = match running {
-            Some((row, _)) => Some(row),
-            // Stopped, and one its next message resumes: mail resumes it too ([`Daemon::resume_for_mail`]).
-            None if self.mail_resumes(run).await => {
-                self.db.get_session(run.to_string()).await.ok().flatten()
-            }
-            None => None,
-        };
-        let Some(target) = target else {
+        let Some((target, _)) = runs.into_iter().find(|(row, _)| row.session_uid == run) else {
             return refuse(format!(
                 "{run} is not a running session: it has ended, or never ran here"
             ));
@@ -846,8 +837,8 @@ impl Daemon {
         }
     }
 
-    /// **The agents `from_uid` can message**: the other running sessions on this
-    /// computer and on the owner's other computers, one per name, after the
+    /// **The agents `from_uid` can message**: the other sessions on this
+    /// computer and on the owner's other computers, stopped ones that mail resumes among them, one per name, after the
     /// asker's own address. `Err` says why there is no list.
     pub async fn list_agents(
         &self,
@@ -936,7 +927,7 @@ impl Daemon {
         Ok((you, agents))
     }
 
-    /// This computer's runs that have not ended and were launched with mail, each
+    /// This computer's runs that mail can be for ([`crate::store::Store::mail_runs`]), each
     /// run its own entry, leaving out `except_uid`.
     async fn local_agents(
         &self,
@@ -1114,7 +1105,7 @@ impl Daemon {
         };
         let ended = row.lifecycle == protocol::event::Lifecycle::Exited;
         if ended {
-            if !self.mail_resumes(run_uid).await {
+            if !matches!(self.db.mail_resumes(run_uid.to_string()).await, Ok(true)) {
                 return;
             }
             // Its process took any turn and any wake with it.
@@ -1187,14 +1178,7 @@ impl Daemon {
         }
     }
 
-    /// Whether mail resumes the ended run `run_uid`: one the person's next message relaunches, except one its switch of
-    /// account is moving, which waits for that message.
-    async fn mail_resumes(&self, run_uid: &str) -> bool {
-        matches!(self.db.switch_state(run_uid.to_string()).await, Ok(None))
-            && matches!(self.db.relaunchable(run_uid.to_string()).await, Ok(true))
-    }
-
-    /// **Resume the ended run `run_uid` for the mail that waits for it** ([`Self::mail_resumes`]), as the person's next
+    /// **Resume the ended run `run_uid` for the mail that waits for it** ([`crate::store::Store::mail_resumes`]), as the person's next
     /// message resumes it: a Claude or ACP run with no prompt, for its wake to follow, and a Codex run with the wake's
     /// line as its first turn. Whether it runs again. The caller holds the run's move gate.
     async fn resume_for_mail(self: &Arc<Self>, run_uid: &str, claude: bool) -> bool {
