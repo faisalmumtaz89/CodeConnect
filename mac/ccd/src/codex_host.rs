@@ -10766,15 +10766,8 @@ mod tests {
                 {"type": "commandExecution", "id": "cmd-1", "command": "npm run dev &", "cwd": "/work", "status": status,
                  "commandActions": [], "aggregatedOutput": "", "exitCode": 0, "durationMs": 1}}})
         };
-        let ran = [
-            command("item/started", "inProgress"),
-            command("item/completed", "completed"),
-        ];
-        turn_over(&rig.daemon, &uid, &mut ws, "thr-bg", "turn-1", &ran).await;
-        // The command's shell ends, its server goes on, and another turn runs no command.
-        std::fs::write(at("over"), "").unwrap();
-        turn_over(&rig.daemon, &uid, &mut ws, "thr-bg", "turn-2", &[]).await;
-        // The stand-in writes each file after it starts, in its own time.
+        // A command's group is recorded only once its perl has set it, so both are waited for before the turn. The
+        // server's pid is written from inside its group; the MCP server's by the app-server, which may be first.
         let pid = |name: &str| {
             let file = at(name);
             async move {
@@ -10794,6 +10787,22 @@ mod tests {
         let (server, mcp) = (pid("server.pid").await, pid("mcp.pid").await);
         // SAFETY: getpgid(2) only reads.
         let group = |pid: i32| unsafe { libc::getpgid(pid) };
+        let grouped = Instant::now() + Duration::from_secs(10);
+        while group(mcp) != mcp {
+            assert!(
+                Instant::now() < grouped,
+                "the MCP server has no group of its own"
+            );
+            tokio::time::sleep(POLL).await;
+        }
+        let ran = [
+            command("item/started", "inProgress"),
+            command("item/completed", "completed"),
+        ];
+        turn_over(&rig.daemon, &uid, &mut ws, "thr-bg", "turn-1", &ran).await;
+        // The command's shell ends, its server goes on, and another turn runs no command.
+        std::fs::write(at("over"), "").unwrap();
+        turn_over(&rig.daemon, &uid, &mut ws, "thr-bg", "turn-2", &[]).await;
         let shell = group(server);
         assert_ne!(
             shell,
