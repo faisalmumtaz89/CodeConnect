@@ -18114,17 +18114,18 @@ pub(crate) mod tests {
         start + Duration::from_secs(minutes * 60)
     }
 
-    /// The idle sweeps of the quiet run `uid`, from `minutes` after `t`, until one stops it. A sweep leaves a run whose
+    /// The idle sweeps of the quiet run `uid`, from `minutes` after `t`, until one stops it, at most 40. A sweep leaves a run whose
     /// gates are held, as a mail wake holds them while it decides, or whose standing has just changed, for a later one,
     /// as the daemon's own sweeps do.
     async fn swept_until_stopped(rig: &Rig, uid: &str, t: std::time::Instant, minutes: u64) {
-        for at in (minutes..).step_by(30) {
+        for at in (minutes..).step_by(30).take(40) {
             rig.daemon.stop_idle_runs(minutes_after(t, at)).await;
             if kept(rig, uid).0 != "live" {
                 return;
             }
             tokio::time::sleep(POLL).await;
         }
+        panic!("{uid} was not stopped");
     }
 
     /// A live run that relaunches, idle: its claude's session named, its one turn over, a command of that turn too.
