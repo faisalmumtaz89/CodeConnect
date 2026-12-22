@@ -1999,7 +1999,8 @@ shared `/tmp` is not yours to change.
   call returns when every row is answered, or when the device's connection closes first ("The device that started it
   went offline"); a row not made leaves no child. The sign-in, the code and the child's start in its sandbox follow, and
   never hold the call or `start_gate`. A session in a sandbox is not offered `sessions_start`, and a session another
-  session started, or one with children still open, does not move out. A device that sees a started session's turn
+  session started, while that one is still listed (not removed or archived), or one with children still open, does not
+  move out. A device that sees a started session's turn
   finish in its sandbox says `child_finished {session_id}`: home files one `coming_home {from_uid, at}` notice on the
   session that started it, once, and the first device online moves the session home. When it lands, home files its report
   once, from the log that came with it (a sandbox's own daemon files none).

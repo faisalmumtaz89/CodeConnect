@@ -24103,42 +24103,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&main);
     }
 
-    /// **A session whose starter was removed moves out exactly when it is listed as nobody's**: the apps offer Move by
-    /// that listing.
+    /// **A session whose starter was removed or archived moves out exactly when it is listed as nobody's**: the apps
+    /// offer Move by that listing. One whose starter is still listed, stopped or not, stays.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_session_whose_starter_was_removed_moves_as_it_is_listed() {
         let _env = crate::ProcessEnvRead::take();
-        let daemon = daemon_on(shared_store(), Config::default());
-        let (main_uid, child, main) = reporting_runs(&daemon).await;
-        daemon
-            .store
-            .set_lifecycle(main_uid, Lifecycle::Exited)
-            .unwrap();
-        let removed = daemon.remove_session(main_uid).await.unwrap();
-        assert!(
-            matches!(removed, protocol::ws::DeleteSessionResult::Deleted { .. }),
-            "{removed:?}"
-        );
-        let nobodys = summary_of(&daemon, child).await.started_by.is_none();
-        let said = crate::moves::claim(
-            &daemon,
-            "m-child",
-            protocol::ws::MoveDirection::Out,
-            Some(child),
-            None,
-            "E2B",
-        )
-        .await;
-        let _ = std::fs::remove_dir_all(&main);
-        let protocol::ws::ServerMessage::MoveState { stage, reason, .. } = said else {
-            panic!("{said:?}");
-        };
-        assert_eq!(
-            nobodys,
-            stage == protocol::ws::MoveStage::Claimed,
-            "listed as nobody's: {nobodys}; its move: {stage:?}, {reason:?}"
-        );
+        for (starter, moves) in [("removed", true), ("archived", true), ("stopped", false)] {
+            let daemon = daemon_on(shared_store(), Config::default());
+            let (main_uid, child, main) = reporting_runs(&daemon).await;
+            daemon
+                .store
+                .set_lifecycle(main_uid, Lifecycle::Exited)
+                .unwrap();
+            if starter == "removed" {
+                let removed = daemon.remove_session(main_uid).await.unwrap();
+                assert!(
+                    matches!(removed, protocol::ws::DeleteSessionResult::Deleted { .. }),
+                    "{removed:?}"
+                );
+            }
+            if starter == "archived" {
+                assert!(daemon.store.begin_archive(main_uid).unwrap());
+            }
+            let nobodys = summary_of(&daemon, child).await.started_by.is_none();
+            assert_eq!(nobodys, moves, "{starter}");
+            let said = crate::moves::claim(
+                &daemon,
+                "m-child",
+                protocol::ws::MoveDirection::Out,
+                Some(child),
+                None,
+                "E2B",
+            )
+            .await;
+            let _ = std::fs::remove_dir_all(&main);
+            let protocol::ws::ServerMessage::MoveState { stage, reason, .. } = said else {
+                panic!("{said:?}");
+            };
+            assert_eq!(
+                nobodys,
+                stage == protocol::ws::MoveStage::Claimed,
+                "listed as nobody's: {nobodys}; its move: {stage:?}, {reason:?}"
+            );
+        }
     }
 
     /// **A device that saw the child's turn finish in its sandbox has the session noted as coming home, once**
