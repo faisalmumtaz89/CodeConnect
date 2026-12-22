@@ -78,7 +78,7 @@ struct SessionGrantCaption: View {
 struct ApprovalDockSlot<Compose: View>: View {
     let approvals: [ApprovalItem]
     let agent: AgentKind?
-    /// The screen's height: the call takes at most a third of it.
+    /// The conversation's height over the dock: the call takes at most a third of it.
     let screenHeight: CGFloat
     let onReview: (ApprovalItem) -> Void
     @ViewBuilder let compose: Compose
@@ -94,7 +94,7 @@ struct ApprovalDockSlot<Compose: View>: View {
     var body: some View {
         if let first = queue.first {
             ApprovalDock(
-                approval: first, more: queue.count - 1, agent: agent, callHeight: screenHeight / 3,
+                approval: first, more: queue.count - 1, agent: agent, screenHeight: screenHeight,
                 onReview: { onReview(first) }
             )
             // A request of its own: the next one starts with its own measure of its call.
@@ -111,9 +111,8 @@ private struct ApprovalDock: View {
     let approval: ApprovalItem
     let more: Int
     let agent: AgentKind?
-    let callHeight: CGFloat
+    let screenHeight: CGFloat
     let onReview: () -> Void
-    @State private var measured: CGFloat = 0
     @Environment(AppModel.self) private var model
 
     private var agentName: String { agent?.displayName ?? "The agent" }
@@ -131,10 +130,7 @@ private struct ApprovalDock: View {
                     Text("\(more) more waiting").ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary)
                 }
             }
-            DockCall(text: call, maxHeight: callHeight, measured: $measured)
-            ApprovalAnswers(
-                approval: approval, agent: agent, call: call,
-                wholeCallShown: measured > 0 && measured <= callHeight, onReview: onReview)
+            ApprovalAnswers(approval: approval, agent: agent, call: call, screenHeight: screenHeight, onReview: onReview)
             if let attempt = model.lastAttempt(for: approval) {
                 Text(DecisionCard.resultBanner(for: attempt, agent: agent ?? .claude).message)
                     .ccType(CC.type.footnote).foregroundStyle(CC.color.danger)
@@ -205,15 +201,23 @@ extension AppModel {
     }
 }
 
-/// Deny and Allow for a waiting call, and the turn's Stop, quiet, while it can be stopped, as the reply box has it;
+/// The waiting call, Deny and Allow for it, and the turn's Stop, quiet, while it can be stopped, as the reply box has it;
 /// Review where `ApprovalDockRule` withholds Allow.
 private struct ApprovalAnswers: View {
     let approval: ApprovalItem
     let agent: AgentKind?
     let call: String
-    let wholeCallShown: Bool
+    let screenHeight: CGFloat
     let onReview: () -> Void
+    @State private var measured: CGFloat = 0
+    @State private var callAndGrant: CGFloat = 0
     @Environment(AppModel.self) private var model
+
+    /// A third of the conversation left over the dock, which is a quarter of it with the call and the grant taken out of
+    /// the dock. Neither moves that sum, so what this decides, the call's lines and whether the grant shows, never
+    /// changes it.
+    private var callHeight: CGFloat { (screenHeight + callAndGrant) / 4 }
+    private var wholeCallShown: Bool { measured > 0 && measured <= callHeight }
 
     private var blocked: String? { model.answerBlockedReason(for: approval, inFlight: model.isAnswering(approval)) }
 
@@ -223,17 +227,21 @@ private struct ApprovalAnswers: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CC.space.sm) {
-            if ApprovalDockRule.offersAllowForSession(
-                grantOffered: model.answerSurface(for: approval).offersSessionGrant, card: approval.card, agent: agent,
-                call: call, wholeCallShown: wholeCallShown)
-            {
-                SessionGrantCaption(card: approval.card, color: CC.text.secondary)
-                CCButton(
-                    CardWords.allowForSession, variant: .secondary, size: .md, fullWidth: true,
-                    disabledReason: CCDisabledReason(blocked)
-                ) { answer(.optionId("acceptForSession")) }
-                .accessibilityIdentifier("approval-dock-allow-for-session")
+            VStack(alignment: .leading, spacing: CC.space.sm) {
+                DockCall(text: call, maxHeight: callHeight, measured: $measured)
+                if ApprovalDockRule.offersAllowForSession(
+                    grantOffered: model.answerSurface(for: approval).offersSessionGrant, card: approval.card, agent: agent,
+                    call: call, wholeCallShown: wholeCallShown)
+                {
+                    SessionGrantCaption(card: approval.card, color: CC.text.secondary)
+                    CCButton(
+                        CardWords.allowForSession, variant: .secondary, size: .md, fullWidth: true,
+                        disabledReason: CCDisabledReason(blocked)
+                    ) { answer(.optionId("acceptForSession")) }
+                    .accessibilityIdentifier("approval-dock-allow-for-session")
+                }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { callAndGrant = $0 }
             let offersAllow = ApprovalDockRule.offersAllow(
                 card: approval.card, agent: agent, call: call, wholeCallShown: wholeCallShown)
             // Top-aligned, so a reason under one button moves neither.

@@ -985,7 +985,7 @@ struct SessionDetailView: View {
     /// the screen goes; never on a miss.
     @State private var wantedRequestID: String?
     @State private var barWidth: CGFloat?
-    /// The screen's height: the dock's call takes at most a third of it.
+    /// The conversation's height over the bottom block: the dock's call takes at most a third of it.
     @State private var screenHeight: CGFloat = 0
     @State private var showDiff = false
     @State private var showLinkDetail = false
