@@ -11050,9 +11050,8 @@ mod tests {
 
     /// A Codex run.
     /// **An account a live run is on is not removed** (306 Slice D, minor 2): with a live Codex run recorded on A,
-    /// removing A is refused with the sentence a person reads, and nothing is removed: while A is chosen, to choose
-    /// another; once another is chosen, that its sessions move with their next message. Once the run has exited, the
-    /// account is no longer in use.
+    /// removing A is refused with the sentence a person reads, the same whether A or another is chosen, and nothing
+    /// is removed. Once the run has exited, the account is no longer in use.
     #[tokio::test]
     async fn an_account_a_live_run_is_on_is_not_removed() {
         let _env = crate::ProcessEnvRead::take();
@@ -11098,20 +11097,19 @@ mod tests {
         store.set_lifecycle(&run.uid, Lifecycle::Live).unwrap();
         assert!(store.account_in_use(&a.id).unwrap());
         let other = store.add_account("codex", "Other").unwrap();
-        for (chosen, words) in [
-            (
-                a.id.as_str(),
-                "Sessions are running on this account. Choose another account first.",
-            ),
-            (
-                other.id.as_str(),
-                "Open sessions started on A move with their next message; end them or send to them first.",
-            ),
-        ] {
+        let words = "Sessions are still using this account. To move them, turn off Spread usage, click another \
+                     signed-in account, then message each session when it’s idle.";
+        for chosen in [a.id.as_str(), other.id.as_str()] {
             assert!(store.activate_account("codex", chosen).unwrap());
             let refused = serde_json::to_value(
-                crate::start_session::account_change(&daemon,
-                    protocol::ws::ClientMessage::RemoveAccount { request_id: "r1".into(), account_id: a.id.clone() }, None)
+                crate::start_session::account_change(
+                    &daemon,
+                    protocol::ws::ClientMessage::RemoveAccount {
+                        request_id: "r1".into(),
+                        account_id: a.id.clone(),
+                    },
+                    None,
+                )
                 .await,
             )
             .unwrap();
@@ -11121,11 +11119,25 @@ mod tests {
                     refused["code"].as_str(),
                     refused["message"].as_str()
                 ),
-                (Some("accounts_refused"), Some("accounts_in_use"), Some(words)),
+                (
+                    Some("accounts_refused"),
+                    Some("accounts_in_use"),
+                    Some(words)
+                ),
                 "{refused}"
             );
-            let listing = serde_json::to_value(daemon.account_facts.told(crate::accounts::listing(&store, None))).unwrap();
-            let row = listing["accounts"].as_array().unwrap().iter().find(|r| r["id"] == a.id).unwrap();
+            let listing = serde_json::to_value(
+                daemon
+                    .account_facts
+                    .told(crate::accounts::listing(&store, None)),
+            )
+            .unwrap();
+            let row = listing["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == a.id)
+                .unwrap();
             assert_eq!(row["facts"]["windows"][0]["used_percent"], 40, "{row}");
             assert_eq!(row["signed_in"], true);
             assert!(row.get("facts_pending").is_none());
@@ -11184,6 +11196,12 @@ mod tests {
         assert!(
             !words.contains("end them") && !words.contains("send to them"),
             "{words}"
+        );
+        // The step it does ask for: a click on the account already chosen marks the session to move.
+        assert!(store.activate_account("codex", &b.id).unwrap());
+        assert_eq!(
+            store.switch_state(&run.uid).unwrap(),
+            Some(Store::SWITCH_WAITING)
         );
     }
 

@@ -1675,20 +1675,11 @@ pub(crate) async fn remove_with(
     match store.account_in_use(&account.id) {
         Ok(false) => {}
         Ok(true) => {
-            let chosen = store
-                .active_account(&account.agent)
-                .ok()
-                .flatten()
-                .is_some_and(|active| active.id == account.id);
-            // Once another account is chosen, its open sessions move with their next message ([`crate::switch`]).
-            let words = if chosen {
-                "Sessions are running on this account. Choose another account first.".to_string()
-            } else {
-                format!(
-                    "Open sessions started on {} move with their next message; end them or send to them first.",
-                    account.label
-                )
-            };
+            // A click moves no session while Spread usage is on, and a session clicked away moves with a message it takes
+            // while idle ([`crate::switch::moves`]).
+            let words = "Sessions are still using this account. To move them, turn off Spread usage, click another \
+                         signed-in account, then message each session when it’s idle."
+                .into();
             return refused_as(request_id, "accounts_in_use", words);
         }
         Err(err) => return unavailable(request_id, "read the account's sessions", err),
