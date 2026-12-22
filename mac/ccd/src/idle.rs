@@ -1,7 +1,7 @@
 //! The idle stop: a run on this computer whose agent has had nothing to do for [`QUIET`] has its process ended, so
 //! that its memory is free. The run reads as one whose process ended ([`crate::claude_host::PROCESS_ENDED`]): the
-//! person's next message relaunches it on the same conversation. A sandbox pauses itself instead
-//! ([`crate::sandbox`]).
+//! person's next message, or one from another session, relaunches it on the same conversation. A sandbox pauses itself
+//! instead ([`crate::sandbox`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};

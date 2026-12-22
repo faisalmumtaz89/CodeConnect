@@ -1262,8 +1262,9 @@ impl Daemon {
 
     /// The run `session_uid`'s move gate, held while the run has a switch, read under it: a person's message to such a
     /// run is decided and sent under it ([`crate::switch::moves`]), and a settings change, an interrupt or a Stop to it
-    /// is delivered under it, so no move ends the process it is on its way to. `None`, the gate let go, for a run
-    /// with none, which is sent to as before, a message at a time no more than before.
+    /// is delivered under it, so no move ends the process it is on its way to. Held for an ended run too: a message
+    /// relaunches it under the gate, and one that comes meanwhile, or its mail's wake, waits and then goes to the run as
+    /// it is. `None`, the gate let go, for any other run, whose messages do not wait for each other.
     pub(crate) async fn move_guard(
         &self,
         session_uid: &str,
@@ -1272,7 +1273,9 @@ impl Daemon {
         (matches!(
             self.db.switch_state(session_uid.to_string()).await,
             Ok(Some(_))
-        ) || self.store.spread_enabled(session_uid))
+        ) || self.store.spread_enabled(session_uid)
+            || matches!(self.db.get_session(session_uid.to_string()).await,
+                        Ok(Some(row)) if row.lifecycle == Lifecycle::Exited))
         .then_some(guard)
     }
 
@@ -4135,7 +4138,7 @@ impl Daemon {
         if for_rewind {
             return Ok(true);
         }
-        // Mail taken while the idle stop was under way waits for the run's next message.
+        // Mail taken while the idle stop was under way resumes the run once it is over.
         if !self.idle.stops(session_uid) {
             self.end_mail(session_uid).await;
         }

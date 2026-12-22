@@ -10416,6 +10416,45 @@ mod tests {
         );
     }
 
+    /// **Mail resumes a stopped Codex run on its thread**: its first turn there is the line that wakes a run for its
+    /// mail, which it then reads once.
+    #[tokio::test]
+    async fn mail_resumes_a_stopped_codex_run() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        // Its app-server ends in the middle of its turn, which nothing ends.
+        let (uid, ws) = engine_run(&rig, "req-mail", "thr-mail", "turn-1").await;
+        app_server_ended(&rig, &uid, ws).await;
+        let daemon = relauncher(&rig);
+        let other = protocol::uid::new().unwrap();
+        let row = SessionRow {
+            session_uid: other.clone(),
+            session_id: other.clone(),
+            codex_thread_id: None,
+            ..daemon.store.get_session(&uid).unwrap().unwrap()
+        };
+        daemon.store.begin_run(&row, &other, None, None).unwrap();
+        let to = format!("{uid}@this.computer");
+        let sent = daemon
+            .send_agent_message_on(None, &other, &to, "hello", None)
+            .await;
+        assert_eq!(sent.state, protocol::ipc::MailState::Waiting, "{sent:?}");
+        let resume = json!({"thread": {"id": "thr-mail", "turns": []}});
+        let (mut ws, resumed) = relaunch_served(&rig, 2, resume).await;
+        assert_eq!(resumed["params"]["threadId"], "thr-mail");
+        let woken = asked(&mut ws, "turn/start").await;
+        assert_eq!(woken["params"]["input"][0]["text"], crate::mail::nudge());
+        answer(&mut ws, &woken, json!({"turn": {"id": "turn-2"}})).await;
+        let (offer, mail) = daemon.offer_agent_messages(&uid).await.unwrap();
+        assert_eq!(mail.messages.len(), 1);
+        daemon.store.read_mail(&offer).unwrap();
+        let (_, mail) = daemon.offer_agent_messages(&uid).await.unwrap();
+        assert_eq!(mail.messages.len(), 0, "once");
+        assert_eq!(launches(&rig), 2);
+        drop(ws);
+        end_run(&rig, &uid).await;
+    }
+
     /// **A message's relaunch of a Codex run that a ccd restart interrupts leaves the run ended, for the next message to
     /// relaunch**, and the app-server that relaunch had recorded, if any, is stopped.
     #[tokio::test]

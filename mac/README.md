@@ -883,7 +883,7 @@ running, so nothing was sent."). Before anything is launched, the run's old host
 and its process group empty (for a run its account switch ended, what is left in that group is
 stopped first, once), unless it was recorded before this Mac last started ("This
 session is still ending; nothing was sent. Try again in a moment."), and a start's own checks
-must pass. The run then reads `starting`, so a second message meanwhile is refused, and a new
+must pass. The run then reads `starting`, a second message meanwhile waits and then goes to the run, and a new
 host in the run's folder resumes claude's session in the folder claude ran in, with the
 message as its first words: the run's model as its menu marks it chosen, the folder answer it
 started with (lowered if the folder has since been answered not trusted), and the mode the
@@ -918,11 +918,18 @@ anything its shell prints, and a ccd restart. A run is idle while it is `live` w
 conversation to resume, and nothing holds it: a turn, an open card, a message, mail, setting, move, rewind, handoff or
 switch of account under way, a background task or a prompt claude scheduled, a server or anything else a Codex command
 left running after its own shell ended (stopping the app-server would end it, below), a viewer or a program in its shell, a
-session it started that has not ended, is in a sandbox or owes it a report, mail it sent in the last day that has no
-answer yet (an answer names the message it answers, `reply_to`), and, when another session started it, its
-own report. A message that comes while its process is being stopped waits for that end and relaunches it. Mail from
-another session that comes then waits for the next message too; mail that comes once the run has ended is refused. A session in
-a sandbox is not stopped: its sandbox pauses. Some runs keep their process though they may be idle, because nothing
+session it started that has not ended, is in a sandbox or owes it a report, and, when another session started it, its
+own report. A message that comes while its process is being stopped waits for that end and relaunches it.
+**A message from another session resumes a stopped run as the person's does**, whether it comes during the stop or
+after it, and however the run ended, if the person's next message would relaunch it: ccd starts it again on its
+conversation and wakes it to read its mail, once for mail and a person's message that come together. When it does not
+start, the mail waits, and the sender is told so, until the run next starts or takes other mail, ccd restarts, or the
+mail expires. An archived or moved run refuses mail, and one due to change account keeps what it has for the person's
+next message. A session in a sandbox is not stopped: its sandbox pauses.
+Three limits are accepted: a ccd restart in the middle of an idle stop can file the agent's exit code with the end,
+and the run still resumes; while a session is being stopped for being idle or removed, another request for it waits,
+and so does the rest of that request's connection, up to about 30 seconds; and the report of a removed session can be
+lost to the session that started it, when an unrelated start holds it past the removal's wait. Some runs keep their process though they may be idle, because nothing
 says that what they began is over: an Antigravity run whose last turn ran a command (agy names no end of one it left
 in the background), a Codex run that has spawned a subagent, and a Claude run that has scheduled a prompt, each until
 its process ends or, for Antigravity, until a turn that runs no command.
@@ -1157,7 +1164,7 @@ dies ends `exited`, "Stopped: its process ended", as a Claude run does.
 The person's next message relaunches such a run (it crashed, or the Mac restarted), never
 ccd's own start; a run ended by End run is relaunched the same way, and a start that failed is not. The
 message moves the run to `starting` and clears its recorded app-server in one write, so a
-second message meanwhile is refused and only one relaunch runs. Once the old app-server's
+second message meanwhile waits for it, then goes to the run, and only one relaunch runs. Once the old app-server's
 process group has no member (after a Mac restart the group is not asked: nothing of it survived,
 and another process may hold its number now), ccd removes the run's `as.pid` and `as.sock`,
 launches the codex
@@ -1404,8 +1411,8 @@ See `protocol/src/lib.rs` for the authoritative ledger.
 **`delete_session` is the only verb that removes a run's record.** It names the run
 by `session_uid` and never by `session_id`. A run CodeConnect started that still runs on
 this computer has its agent stopped first, as `stop_run` stops it, even one still
-starting; the answer comes when it is gone, and the connection answers everything else
-meanwhile. A run whose agent does not end within 30 seconds is refused (`still_running`),
+starting; the answer comes when it is gone, and another request for that session waits until then,
+with the rest of its connection. A run whose agent does not end within 30 seconds is refused (`still_running`),
 and one in a rewind, moving, or in another place is refused with nothing stopped.
 A refusal is a `delete_session_result`, not an error. It deletes the daemon's own record only:
 Claude Code's transcripts live under `~/.claude/projects` and are untouched, so

@@ -3805,8 +3805,7 @@ impl Store {
 
     /// Whether what ccd has filed of the live run `session_uid` lets the idle stop end its process
     /// ([`crate::idle`]): it stays here and has a conversation its next message resumes; no message, mail or rewind of
-    /// it is outstanding, nor an answer to mail it sent, for as long as mail is kept (`in_reply_to` names what an
-    /// answer answers); no session it started runs, is in another place or owes it a report; its own report, when
+    /// it is outstanding; no session it started runs, is in another place or owes it a report; its own report, when
     /// another session started it, is made; and its process left nothing going. That last is read as
     /// [`Self::certainly_quiet`] reads it, but for a command its last turn ran: a Claude run's background commands and
     /// a Codex command without its result are filed, so one that is over holds nothing. An ACP agent files no end of a
@@ -3824,12 +3823,6 @@ impl Store {
                                     WHERE h.session_uid = ?1 AND h.host_pid IS NOT NULL AND h.switching IS NOT ?4)
                         AND NOT EXISTS(SELECT 1 FROM mail
                                         WHERE session_uid = ?1 AND state IN ('waiting', 'offered'))
-                        AND NOT EXISTS(SELECT 1 FROM mail_sent AS m
-                                        WHERE m.session_uid = ?1 AND m.state IN ('sent', 'waiting', 'read')
-                                          AND m.created_ms > ?7
-                                          AND NOT EXISTS(SELECT 1 FROM mail AS a
-                                                          WHERE a.session_uid = ?1
-                                                            AND a.in_reply_to = m.message_id))
                         AND NOT EXISTS(SELECT 1 FROM rewind_ops
                                         WHERE session_uid = ?1 AND state IN ('prepared', 'provider_rewound'))
                         AND NOT EXISTS(SELECT 1 FROM started_sessions
@@ -3847,7 +3840,6 @@ impl Store {
                     Store::SWITCH_MOVED,
                     lifecycle_str(Lifecycle::Exited),
                     lifecycle_str(Lifecycle::Failed),
-                    protocol::time::now_unix_ms() - crate::mail::LIMITS.unread_ms,
                 ],
                 |row| row.get(0),
             )
@@ -7116,9 +7108,8 @@ impl Store {
 
     /// **Settle what time and ended sessions decide:** unread messages past their
     /// expiry are expired, those for a run that has ended are ended (a run its switch of
-    /// account ended keeps its waiting mail for its next process until it is ended for good, and so does one whose
-    /// process ended without the person ending it, as the idle stop ends it: [`Store::end_mail`] has ended the mail
-    /// of any other such run), a sent
+    /// account ended keeps its waiting mail for its next process until it is ended for good, and so does one its next
+    /// message relaunches, which that mail resumes), a sent
     /// message no computer took within the unread time is expired, one taken whose
     /// answer never came is expired once the receiver's unread time for it has
     /// surely run out, and settled rows older than [`MailLimits::settled_ms`] are
@@ -7134,20 +7125,18 @@ impl Store {
         )?;
         settle_mail(
             &tx,
-            "state IN ('waiting', 'offered')
+            &format!(
+                "state IN ('waiting', 'offered')
              AND session_uid IN (SELECT session_uid FROM all_sessions WHERE lifecycle = ?1)
              AND NOT (state = 'waiting'
-                      AND (session_uid IN (SELECT session_uid FROM run_hosts WHERE switching IS NOT NULL)
-                           OR (SELECT json_extract(payload, '$.reason') = ?3
-                                      AND json_extract(payload, '$.ended_by') IS NULL
-                                 FROM events
-                                WHERE events.session_uid = mail.session_uid AND kind = ?2
-                                ORDER BY events.seq DESC LIMIT 1) IS TRUE))",
-            params![
-                lifecycle_str(Lifecycle::Exited),
-                EventKind::SessionEnd.as_str(),
-                crate::claude_host::PROCESS_ENDED
-            ],
+                      AND session_uid IN (SELECT h.session_uid FROM run_hosts AS h
+                                           WHERE h.switching IS NOT NULL
+                                              OR ({ended} AND {stays}
+                                                  AND h.session_uid NOT IN (SELECT session_uid FROM archived_runs))))",
+                ended = ended_to_resume("h.session_uid"),
+                stays = crate::store_move::stays_here("h")
+            ),
+            params![lifecycle_str(Lifecycle::Exited)],
             "ended",
         )?;
         // A receiver takes a message up to one unread time after it was written, and

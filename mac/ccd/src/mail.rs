@@ -8,10 +8,13 @@
 //! `msg_send` and reads its own with `msg_read`. A session's
 //! `cc-N@<computer>` is its label, for reading only: another run, later, can carry
 //! the same one. Only a run CodeConnect started is listed and sent to, from the moment
-//! it goes live ([`Daemon::mail_run_live`]); any other is neither listed nor sent to.
+//! it goes live ([`Daemon::mail_run_live`]); any other is neither listed nor sent to. An ended one is
+//! not listed.
 //! The receiving computer's daemon keeps each
 //! message (`mail` in [`crate::store`]) until that session reads it, the session
-//! ends (one stopped for being idle, [`crate::idle`], keeps what came during the stop), or a day passes; the sending computer's daemon keeps what its agent sent
+//! ends, or a day passes. A message to an ended session that the person's next message
+//! would resume resumes it too ([`Daemon::wake_if_due`]), and so does one taken while it was
+//! being stopped for being idle ([`crate::idle`]). The sending computer's daemon keeps what its agent sent
 //! (`mail_sent`), written before the message goes anywhere, and what that agent has
 //! been told of it.
 //!
@@ -444,7 +447,8 @@ impl Daemon {
 
     /// **Take one message for the run `run` on this computer**: the same for a
     /// sender here and for one on another computer. Only that run, running now and
-    /// launched with mail, takes it; never another run under the same label.
+    /// launched with mail, or ended and one its next message relaunches, takes it; never another run under the same
+    /// label.
     async fn take(
         &self,
         from: &Sender,
@@ -465,7 +469,16 @@ impl Daemon {
                 return refuse("CodeConnect could not read its sessions".into());
             }
         };
-        let Some((target, _)) = runs.into_iter().find(|(row, _)| row.session_uid == run) else {
+        let running = runs.into_iter().find(|(row, _)| row.session_uid == run);
+        let target = match running {
+            Some((row, _)) => Some(row),
+            // Stopped, and one its next message resumes: mail resumes it too ([`Daemon::resume_for_mail`]).
+            None if self.mail_resumes(run).await => {
+                self.db.get_session(run.to_string()).await.ok().flatten()
+            }
+            None => None,
+        };
+        let Some(target) = target else {
             return refuse(format!(
                 "{run} is not a running session: it has ended, or never ran here"
             ));
@@ -1085,33 +1098,46 @@ impl Daemon {
     /// store transaction, then issued (Codex's turn read from its own events first). A wake that cannot be issued
     /// is released, and the next trigger decides again; nothing else ever reaches
     /// the agent. The wake carries nothing of any message. Decided and issued under the run's move gate
-    /// ([`Daemon::move_gate`]), so no wake reaches a process a person's message is moving.
+    /// ([`Daemon::move_gate`]), so no wake reaches a process a person's message is moving, and a person's message that
+    /// comes while a wake resumes an ended run ([`Daemon::resume_for_mail`]) waits and then goes to it.
     pub(crate) async fn wake_if_due(self: &Arc<Self>, run_uid: &str) {
         let _control = self.session_control_gate(run_uid).await.read_owned().await;
         let gate = self.move_gate(run_uid).await;
         let _moving = gate.lock().await;
-        let claude = match self.db.get_session(run_uid.to_string()).await {
-            Ok(Some(row)) => match row.agent {
-                // A hosted run: its agent host takes the wake (when the provider supports the MCP bridge).
-                AgentKind::Claude => true,
-                AgentKind::Acp(p) => {
-                    if !p.spec().capabilities.supports_mcp_bridge {
-                        return;
-                    }
-                    true
-                }
-                AgentKind::Codex => false,
-                AgentKind::Unsupported(_) => return,
-            },
+        let row = match self.db.get_session(run_uid.to_string()).await {
+            Ok(Some(row)) => row,
             Ok(None) => return,
             Err(err) => {
                 crate::log_error!("mail for {run_uid}: session lookup failed: {err:#}");
                 return;
             }
         };
+        let ended = row.lifecycle == protocol::event::Lifecycle::Exited;
+        if ended {
+            if !self.mail_resumes(run_uid).await {
+                return;
+            }
+            // Its process took any turn and any wake with it.
+            if let Err(err) = self.db.release_mail_wake(run_uid.to_string()).await {
+                crate::log_error!("mail for {run_uid}: could not release the wake: {err:#}");
+                return;
+            }
+        }
+        let claude = match row.agent {
+            // A hosted run: its agent host takes the wake (when the provider supports the MCP bridge).
+            AgentKind::Claude => true,
+            AgentKind::Acp(p) => {
+                if !p.spec().capabilities.supports_mcp_bridge {
+                    return;
+                }
+                true
+            }
+            AgentKind::Codex => false,
+            AgentKind::Unsupported(_) => return,
+        };
         // A wake put on Codex's queue during a turn runs after it even when that turn
         // read the mail itself (R-10): its turn's end decides instead.
-        if !claude {
+        if !claude && !ended {
             match self.db.codex_turn_running(run_uid.to_string()).await {
                 Ok(false) => {}
                 Ok(true) => return,
@@ -1123,7 +1149,11 @@ impl Daemon {
         }
         match self
             .db
-            .claim_mail_wake(run_uid.to_string(), protocol::time::now_unix_ms(), claude)
+            .claim_mail_wake(
+                run_uid.to_string(),
+                protocol::time::now_unix_ms(),
+                claude && !ended,
+            )
             .await
         {
             Ok(true) => {}
@@ -1134,8 +1164,13 @@ impl Daemon {
             }
         }
         // A Claude or Antigravity run CodeConnect started is woken through its agent host's link.
-        let issued = if claude {
+        let issued = if ended && !self.resume_for_mail(run_uid, claude).await {
+            false
+        } else if claude {
             crate::claude_host::wake(self, run_uid, nudge()).await
+        } else if ended {
+            // Its first turn is the wake.
+            true
         } else {
             match crate::codex_wake::wake_codex(self, run_uid).await {
                 Ok(()) => true,
@@ -1150,6 +1185,47 @@ impl Daemon {
                 crate::log_error!("mail for {run_uid}: could not release the wake: {err:#}");
             }
         }
+    }
+
+    /// Whether mail resumes the ended run `run_uid`: one the person's next message relaunches, except one its switch of
+    /// account is moving, which waits for that message.
+    async fn mail_resumes(&self, run_uid: &str) -> bool {
+        matches!(self.db.switch_state(run_uid.to_string()).await, Ok(None))
+            && matches!(self.db.relaunchable(run_uid.to_string()).await, Ok(true))
+    }
+
+    /// **Resume the ended run `run_uid` for the mail that waits for it** ([`Self::mail_resumes`]), as the person's next
+    /// message resumes it: a Claude or ACP run with no prompt, for its wake to follow, and a Codex run with the wake's
+    /// line as its first turn. Whether it runs again. The caller holds the run's move gate.
+    async fn resume_for_mail(self: &Arc<Self>, run_uid: &str, claude: bool) -> bool {
+        let Ok(id) = protocol::uid::new() else {
+            return false;
+        };
+        let request_id = format!("mail-wake-{id}");
+        let refused = if claude {
+            match crate::claude_host::resume_for_mail(self, run_uid, request_id).await {
+                protocol::ws::SendTextResult::Sent { .. } => return true,
+                other => format!("{other:?}"),
+            }
+        } else {
+            let (reply, told) = tokio::sync::oneshot::channel();
+            let ask = crate::codex_host::ComposeAsk {
+                claimed_hash: protocol::hash::compose_hash(run_uid, nudge()),
+                request_id,
+                text: nudge().to_string(),
+                reply,
+            };
+            let deadline = tokio::time::Instant::now() + crate::start_session::START_TIMEOUT;
+            if !crate::codex_host::relaunch(self, run_uid, ask, deadline).await {
+                return false;
+            }
+            match told.await {
+                Ok(crate::codex_host::ComposeReport::Started { .. }) => return true,
+                other => format!("{other:?}"),
+            }
+        };
+        crate::log_warn!("mail for {run_uid}: it did not start again: {refused}");
+        false
     }
 
     /// Every run with unread mail, as the daemon starts.

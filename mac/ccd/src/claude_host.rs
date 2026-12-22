@@ -3662,6 +3662,32 @@ pub(crate) async fn relaunch_for_rewind(
     }
 }
 
+/// Resume the ended run `uid` for the mail that waits for it: [`relaunch`] with no prompt, so claude sits idle on its
+/// session for the wake that follows. `request_id` is claimed as a message's is, so a relaunch that is refused, or that
+/// a ccd restart interrupts, ends as a message's does.
+pub(crate) async fn resume_for_mail(
+    daemon: &Arc<Daemon>,
+    uid: &str,
+    request_id: String,
+) -> SendTextResult {
+    let claimed = daemon
+        .db
+        .claim_text_mutation(
+            uid.to_string(),
+            request_id.clone(),
+            protocol::hash::send_text_hash(uid, "", true),
+            Some(String::new()),
+            protocol::time::now_rfc3339(),
+        )
+        .await;
+    if !matches!(claimed, Ok(TextClaim::Claimed)) {
+        return SendTextResult::Refused {
+            reason: "could not record that it is being resumed".into(),
+        };
+    }
+    relaunch(daemon, uid, &request_id, "", Instant::now() + RELAUNCH_WAIT).await
+}
+
 /// A relaunch refused before anything was sent: its claim dropped, so a retry is a fresh
 /// attempt.
 async fn refuse_relaunch(
@@ -18171,106 +18197,172 @@ mod tests {
             .await
     }
 
-    /// **Mail taken while a run is being stopped for being idle waits for its next message**, also past a sweep, and is
-    /// then given once, after that message's turn. Mail to the run once it has ended is refused, as to any ended run.
-    #[tokio::test]
-    async fn mail_during_an_idle_stop_waits_for_the_runs_next_message() {
-        use protocol::ipc::MailState;
-        let _env = crate::ProcessEnvRead::take();
-        let (rig, mut played) = idle_run().await;
-        let uid = played.uid.clone();
-        let other = with_mail_to(&rig, &uid);
-        let t = std::time::Instant::now();
-        rig.daemon.stop_idle_runs(t).await;
-        let (_, (sent, (dir, old))) =
-            tokio::join!(rig.daemon.stop_idle_runs(minutes_after(t, 30)), async {
-                let read = next(&mut played.lines).await;
-                assert!(matches!(read, Some(ToHost::Stop { .. })), "{read:?}");
-                let sent = mails(&rig, &other, &uid, "hello", None).await;
-                (sent, host_exits(played, 6).await)
-            });
-        assert_eq!(sent.state, MailState::Waiting);
-        assert_eq!(
-            mails(&rig, &other, &uid, "too late", None).await.state,
-            MailState::Refused
-        );
-        rig.daemon.sweep_mail_on(None).await;
-        let (said, (_, mut again)) = tokio::join!(
-            send_as_app(&rig.daemon, &uid, "r-again", "carry on"),
-            relaunched_host(&dir, old)
-        );
-        assert!(matches!(said, SendTextResult::Sent { .. }), "{said:?}");
-        sdk(&mut again.write, 3, init_in(&rig.root)).await;
-        assert_eq!(next(&mut again.lines).await, Some(ToHost::Ack { seq: 3 }));
-        assert_eq!(host_hears(&mut again).await, None, "not in its turn");
-        turn_ends(&mut again, 4).await;
-        let woken = next(&mut again.lines).await;
-        assert!(matches!(woken, Some(ToHost::Wake { .. })), "{woken:?}");
-        let (offer, mail) = rig.daemon.offer_agent_messages(&uid).await.unwrap();
-        let texts: Vec<_> = mail
-            .messages
-            .iter()
-            .map(|mail| mail.text.as_str())
-            .collect();
-        assert_eq!(texts, ["hello"]);
-        rig.daemon.store.read_mail(&offer).unwrap();
-        let (_, mail) = rig.daemon.offer_agent_messages(&uid).await.unwrap();
-        assert_eq!(mail.messages.len(), 0, "once");
-        stop(&again.dir);
+    /// The session the run `uid`'s claude named.
+    fn claude_session(rig: &Rig, uid: &str) -> String {
+        let row = rig.daemon.store.get_session(uid).unwrap().unwrap();
+        row.claude_session_id.unwrap()
     }
 
-    /// **A run waiting for an answer to mail it sent is not idle**, until the answer comes and is read, no answer can come,
-    /// or a day has passed, as long as mail is kept.
-    #[tokio::test]
-    async fn a_run_whose_mail_is_unanswered_is_not_idle() {
-        let _env = crate::ProcessEnvRead::take();
-        let (rig, mut played) = idle_run().await;
-        let uid = played.uid.clone();
-        let other = with_mail_to(&rig, &uid);
-        let idle = || rig.daemon.store.idle_stoppable(&uid).unwrap();
-        let read = |run: String| {
-            let daemon = Arc::clone(&rig.daemon);
-            async move {
-                let (offer, _) = daemon.offer_agent_messages(&run).await.unwrap();
-                daemon.store.read_mail(&offer).unwrap();
-            }
+    /// How many messages to the run `uid` ccd has claimed.
+    async fn kept_sends(rig: &Rig, uid: &str) -> usize {
+        let claimed = rig.daemon.db.send_request_ids(uid.to_string()).await;
+        claimed.unwrap().len()
+    }
+
+    /// The host mail relaunched the run in `dir` on: claude's session resumed with no prompt, then woken for its mail.
+    async fn woken_for_mail(dir: &Path, old: i32, session: &str) -> Played {
+        let (options, mut played) = relaunched_host(dir, old).await;
+        assert_eq!(options.resume.as_deref(), Some(session));
+        let ToHost::Start { prompt, .. } = &played.start else {
+            panic!("not a start: {:?}", played.start);
         };
-        assert!(idle());
-        let asked = mails(&rig, &uid, &other, "please review", None).await;
-        assert!(!idle(), "waiting to be read");
-        read(other.clone()).await;
-        assert!(!idle(), "read, not answered");
-        let t = std::time::Instant::now();
-        rig.daemon.stop_idle_runs(t).await;
-        rig.daemon.stop_idle_runs(minutes_after(t, 30)).await;
-        assert_eq!(host_hears(&mut played).await, None, "it was stopped");
-        let answer = mails(&rig, &other, &uid, "2 bugs", Some(&asked.message_id)).await;
-        assert_eq!(answer.state, protocol::ipc::MailState::Waiting);
+        assert_eq!(prompt, "", "nothing is said for the person");
         let woken = next(&mut played.lines).await;
         assert!(matches!(woken, Some(ToHost::Wake { .. })), "{woken:?}");
-        read(uid.clone()).await;
-        turn_begins(&mut played, 6, "9d1f0000-0000-4000-8000-000000000341").await;
-        turn_ends(&mut played, 7).await;
-        assert!(idle(), "answered, and the answer read");
-        for settled in ["refused", "expired", "ended"] {
-            let more = mails(&rig, &uid, &other, "and this?", None).await;
-            assert!(!idle());
-            let events = rusqlite::Connection::open(rig.root.join("events.db")).unwrap();
-            let set = "UPDATE mail_sent SET state = ?2 WHERE message_id = ?1";
-            events
-                .execute(set, rusqlite::params![more.message_id, settled])
-                .unwrap();
-            assert!(idle(), "{settled}: no answer comes");
+        played
+    }
+
+    /// **Mail to a run stopped for being idle resumes it**, as the person's message does: sent once it has ended, or
+    /// while it is being stopped, past a sweep. The run is woken for it and reads it once. An answer to mail the run
+    /// sent before it was stopped comes the same way.
+    #[tokio::test]
+    async fn mail_resumes_a_run_stopped_for_being_idle() {
+        use protocol::ipc::MailState;
+        let _env = crate::ProcessEnvRead::take();
+        for during in [false, true] {
+            let (rig, mut played) = idle_run().await;
+            let uid = played.uid.clone();
+            let other = with_mail_to(&rig, &uid);
+            let session = claude_session(&rig, &uid);
+            let asked = mails(&rig, &uid, &other, "please review", None).await;
+            assert_eq!(reads(&rig.daemon, &other).await, ["please review"]);
+            let t = std::time::Instant::now();
+            rig.daemon.stop_idle_runs(t).await;
+            let answer = || mails(&rig, &other, &uid, "2 bugs", Some(&asked.message_id));
+            let (_, (sent, (dir, old))) =
+                tokio::join!(rig.daemon.stop_idle_runs(minutes_after(t, 30)), async {
+                    let read = next(&mut played.lines).await;
+                    assert!(matches!(read, Some(ToHost::Stop { .. })), "{read:?}");
+                    let sent = if during { Some(answer().await) } else { None };
+                    (sent, host_exits(played, 6).await)
+                });
+            let sent = match sent {
+                Some(sent) => sent,
+                None => answer().await,
+            };
+            assert_eq!(sent.state, MailState::Waiting, "{sent:?}");
+            rig.daemon.sweep_mail_on(None).await;
+            let mut again = woken_for_mail(&dir, old, &session).await;
+            assert_eq!(kept(&rig, &uid).0, "live");
+            assert_eq!(reads(&rig.daemon, &uid).await, ["2 bugs"]);
+            assert!(reads(&rig.daemon, &uid).await.is_empty(), "once");
+            assert_eq!(host_hears(&mut again).await, None, "woken once");
+            stop(&again.dir);
         }
-        mails(&rig, &uid, &other, "whenever", None).await;
-        assert!(!idle());
-        let day = crate::mail::LIMITS.unread_ms;
-        rusqlite::Connection::open(rig.root.join("events.db"))
-            .unwrap()
-            .execute("UPDATE mail_sent SET created_ms = created_ms - ?1", [day])
-            .unwrap();
-        assert!(idle(), "a day later");
-        stop(&played.dir);
+    }
+
+    /// **Mail and the person's message that come to a stopped run together start it again once**, whichever is first,
+    /// and each arrives once.
+    #[tokio::test]
+    async fn mail_and_a_message_together_resume_a_run_once() {
+        let _env = crate::ProcessEnvRead::take();
+        for mail_first in [true, false] {
+            let (rig, played) = idle_run().await;
+            let uid = played.uid.clone();
+            let other = with_mail_to(&rig, &uid);
+            let session = claude_session(&rig, &uid);
+            let t = std::time::Instant::now();
+            rig.daemon.stop_idle_runs(t).await;
+            let (_, (dir, old)) = tokio::join!(
+                rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+                host_stops(played, 6)
+            );
+            let starting = || async {
+                while kept(&rig, &uid).0 != "starting" {
+                    tokio::time::sleep(POLL).await;
+                }
+            };
+            let said = async {
+                if mail_first {
+                    starting().await;
+                }
+                send_as_app(&rig.daemon, &uid, "r-again", "carry on").await
+            };
+            let sent = async {
+                // The person's message is taken, and its relaunch not begun.
+                while !mail_first && kept_sends(&rig, &uid).await == 0 {
+                    tokio::task::yield_now().await;
+                }
+                mails(&rig, &other, &uid, "hello", None).await
+            };
+            let host = async {
+                let mut again = if mail_first {
+                    let mut again = woken_for_mail(&dir, old, &session).await;
+                    let (_, text) = host_takes(&mut again, 3, "done").await;
+                    assert_eq!(text, "carry on");
+                    again
+                } else {
+                    let (_, mut again) = relaunched_host(&dir, old).await;
+                    assert!(
+                        matches!(&again.start, ToHost::Start { prompt, .. } if prompt == "carry on")
+                    );
+                    sdk(&mut again.write, 3, init_in(&rig.root)).await;
+                    // The person's turn is told once of the mail that waits, as in any run.
+                    let both = [next(&mut again.lines).await, next(&mut again.lines).await];
+                    let wakes = both
+                        .iter()
+                        .filter(|line| matches!(line, Some(ToHost::Wake { .. })));
+                    assert_eq!(wakes.count(), 1, "{both:?}");
+                    assert!(both.contains(&Some(ToHost::Ack { seq: 3 })), "{both:?}");
+                    again
+                };
+                assert_eq!(host_hears(&mut again).await, None, "nothing twice");
+                again
+            };
+            let (said, sent, again) = tokio::join!(said, sent, host);
+            assert!(matches!(said, SendTextResult::Sent { .. }), "{said:?}");
+            assert_eq!(sent.state, protocol::ipc::MailState::Waiting);
+            assert_eq!(pid_in(&again.dir, "stub.pid"), again.record.host_pid);
+            assert_eq!(reads(&rig.daemon, &uid).await, ["hello"]);
+            assert!(reads(&rig.daemon, &uid).await.is_empty(), "once");
+            stop(&again.dir);
+        }
+    }
+
+    /// **Mail resumes no run its next message would not**: one archived, or that never ran, refuses it. When a run it
+    /// may resume does not start again, its sender is told it waits, never that it was read, and the run is ended as
+    /// before, its mail kept for its next start.
+    #[tokio::test]
+    async fn mail_resumes_no_archived_run_and_waits_when_a_run_does_not_start() {
+        use protocol::ipc::MailState;
+        let _env = crate::ProcessEnvRead::take();
+        let (rig, played) = idle_run().await;
+        let uid = played.uid.clone();
+        let other = with_mail_to(&rig, &uid);
+        let t = std::time::Instant::now();
+        rig.daemon.stop_idle_runs(t).await;
+        tokio::join!(
+            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            host_stops(played, 6)
+        );
+        let claude = PathBuf::from(rig.daemon.config.claude_bin.clone().unwrap());
+        std::fs::rename(&claude, claude.with_extension("away")).unwrap();
+        let sent = mails(&rig, &other, &uid, "hello", None).await;
+        assert_eq!(sent.state, MailState::Waiting);
+        // Its try, taken and over.
+        rig.daemon.wake_if_due(&uid).await;
+        rig.daemon.sweep_mail_on(None).await;
+        assert_eq!(kept(&rig, &uid).0, "exited");
+        let (_, mail) = rig.daemon.offer_agent_messages(&other).await.unwrap();
+        assert!(mail.updates.is_empty(), "told of no change: {mail:?}");
+        assert!(rig.daemon.store.begin_archive(&uid).unwrap());
+        let refused = mails(&rig, &other, &uid, "too late", None).await;
+        assert_eq!(refused.state, MailState::Refused);
+        rig.daemon.sweep_mail_on(None).await;
+        assert!(reads(&rig.daemon, &uid).await.is_empty(), "ended with it");
+        let none = protocol::uid::new().unwrap();
+        let refused = mails(&rig, &other, &none, "anyone?", None).await;
+        assert_eq!(refused.state, MailState::Refused);
     }
 
     /// **A message's relaunch that a ccd restart interrupts leaves the run ended, for the next message to relaunch**:
@@ -18900,6 +18992,64 @@ mod tests {
             );
             stop(&relaunched.dir);
         }
+    }
+
+    /// **Mail resumes a stopped Antigravity run too**, on its own session, and is read once.
+    #[tokio::test]
+    async fn mail_resumes_a_stopped_antigravity_run() {
+        let _env = crate::ProcessEnvRead::take();
+        let mut rig = rig();
+        let (claude, _) = crate::start_session::test_claude(&rig.root);
+        let agy = rig.root.join("bin/agy");
+        std::fs::write(&agy, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
+        rig.daemon = daemon_with(
+            &rig.root,
+            Config {
+                claude_bin: Some(claude.display().to_string()),
+                agy_bin: Some(agy.display().to_string()),
+                agent_host_bin: Some(host.display().to_string()),
+                ..Default::default()
+            },
+        );
+        rig.daemon
+            .relaunch_from
+            .set((rig.root.clone(), Ok(rig.root.join("codeconnect"))))
+            .unwrap();
+        let (uid, mut played) = antigravity_run(&rig).await;
+        let turn = played.start_uuid();
+        for (seq, message) in [
+            (
+                3,
+                serde_json::json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess-7",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done."}}}}),
+            ),
+            (
+                4,
+                serde_json::json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}),
+            ),
+        ] {
+            let line =
+                serde_json::json!({"type": "acp", "seq": seq, "turn": turn, "message": message});
+            say(&mut played.write, line).await;
+        }
+        for seq in 3..=4 {
+            assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq }));
+        }
+        let other = with_mail_to(&rig, &uid);
+        let t = std::time::Instant::now();
+        rig.daemon.stop_idle_runs(t).await;
+        let (_, (dir, old)) = tokio::join!(
+            rig.daemon.stop_idle_runs(minutes_after(t, 30)),
+            host_stops(played, 5)
+        );
+        let sent = mails(&rig, &other, &uid, "hello", None).await;
+        assert_eq!(sent.state, protocol::ipc::MailState::Waiting, "{sent:?}");
+        let again = woken_for_mail(&dir, old, "sess-7").await;
+        assert_eq!(reads(&rig.daemon, &uid).await, ["hello"]);
+        assert!(reads(&rig.daemon, &uid).await.is_empty(), "once");
+        stop(&again.dir);
     }
 
     /// **An Antigravity relaunch names the effort the run was on only when the model it starts on has it**: agy refuses a
@@ -22421,10 +22571,10 @@ mod tests {
         stop(&played.dir);
     }
 
-    /// **Decision 210: a second message while a relaunch runs is refused**, so a run is
-    /// relaunched exactly once.
+    /// **A second message while a relaunch runs waits for it and is then sent to the run**, so a run is relaunched
+    /// exactly once.
     #[tokio::test]
-    async fn a_second_message_meets_the_relaunch_starting() {
+    async fn a_second_message_waits_for_the_relaunch() {
         let _env = crate::ProcessEnvRead::take();
         let rig = relaunch_rig();
         let ended = ended_on_its_own(&rig).await;
@@ -22432,7 +22582,11 @@ mod tests {
         let old = pid_in(&ended.dir, "stub.pid");
         let (first, second) = tokio::join!(send_as_app(&rig.daemon, &uid, "r-a", "one"), async {
             let mut played = play_relaunched(&ended.dir, old).await;
-            let second = send_as_app(&rig.daemon, &uid, "r-b", "two").await;
+            let second = {
+                let (daemon, uid) = (Arc::clone(&rig.daemon), uid.clone());
+                tokio::spawn(async move { send_as_app(&daemon, &uid, "r-b", "two").await })
+            };
+            assert_eq!(host_hears(&mut played).await, None, "it waits");
             let uuid = played.start_uuid();
             say(
                 &mut played.write,
@@ -22441,16 +22595,12 @@ mod tests {
             )
             .await;
             assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 2 }));
+            assert_eq!(host_takes(&mut played, 3, "done").await.1, "two");
             stop(&played.dir);
-            second
+            second.await.unwrap()
         });
         assert!(matches!(first, SendTextResult::Sent { .. }), "{first:?}");
-        assert_eq!(
-            second,
-            SendTextResult::Refused {
-                reason: "This session isn’t running, so nothing was sent.".into()
-            }
-        );
+        assert!(matches!(second, SendTextResult::Sent { .. }), "{second:?}");
     }
 
     /// **Decision 210 G6: a real claude killed with a card open is relaunched by the person's
