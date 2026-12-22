@@ -697,18 +697,22 @@ service, or in a sandbox, reads the list when it starts and every hour, without 
 with CodeConnect's signature, with a serial no older than the last one it took, and only if ccd is at least the version
 the list names. A copy comes from the vendor's own address (`downloads.claude.ai`, or Codex's GitHub release), and is
 kept in `agents/` under the CodeConnect folder once its sha256 is the list's and its `--version` is the approved one. A
-download that fails changes nothing and is tried at the next read. Only the approved version and the versions live runs
+download that fails changes nothing and is tried at the next read; a file that arrived and did not install is not
+fetched again while the list names the same version and file. Only the approved version and the versions live runs
 use are kept, and your own installs are never changed.
 
 A start runs, in order: `claude_bin` or `codex_bin` when set; your own install when it is as new as the approved version
 or newer; our approved copy; your own install. Our copy stands in only for a vendor's install that is older (native, npm
 or Homebrew) and only while you have not turned its updates off (`DISABLE_UPDATES`, `DISABLE_AUTOUPDATER` or
-`autoUpdatesChannel: "stable"` in Claude Code's settings; `check_for_update_on_startup = false` in Codex's), and it is
-downloaded only where it would be run.
+`autoUpdatesChannel: "stable"` in Claude Code's settings, or either variable in your login shell;
+`check_for_update_on_startup = false` in Codex's), and it is downloaded only where it would be run.
 
 A running session keeps its version until its process ends. While a start would now run another version, the session's
-model list is that version's, and a model or effort picked from it is kept with the run, sent to nothing, and shown as
-chosen (`set_model` answers `applied` `next_turn`). The next message that finds the run idle, as the idle stop reads
+model list is that version's, and a model or effort picked from it is kept with the run and shown as chosen. One the
+session's own menu offers is also sent to it at once, and `set_model` answers as for any session; any other is taken
+with the next message (`applied` `next_turn`), or refused while the session cannot start again because something it
+started is still going or a terminal is open in it. A pick kept that way is dropped by a message that finds the run
+held. The next message that finds the run idle, as the idle stop reads
 it (below), stops its process and starts it again on the same conversation with the pick; a run at work takes the
 message as it is, and keeps the pick. A run started again for another reason (after the idle stop, for mail, on another
 account, or a stopped run resumed to be rewound) starts with the pick too; a live Claude Code run that a rewind starts
@@ -959,8 +963,8 @@ lost to the session that started it, when an unrelated start holds it past the r
 
 A session in a sandbox is not stopped for being idle: its sandbox pauses. Some runs keep their process though they may be idle, because nothing
 says that what they began is over: an Antigravity run whose last turn ran a command (agy names no end of one it left
-in the background), a Codex run that has spawned a subagent, and a Claude run that has scheduled a prompt, each until
-its process ends or, for Antigravity, until a turn that runs no command.
+in the background), and a Claude run that has scheduled a prompt, each until its process ends or, for Antigravity,
+until a turn that runs no command. A Codex run keeps its process while a subagent of it is at work.
 For such a run the Model and Effort screens are refused, as a sheet's typed confirmation or
 typed alone (`/model`, `/effort`) ("/model’s screen isn’t available in this session;
 nothing was changed.", the same for the effort: the sheets set them with `set_model`), and so is `/status`, which claude does not offer such a run ("Claude
