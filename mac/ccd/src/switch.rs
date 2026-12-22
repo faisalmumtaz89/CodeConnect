@@ -182,7 +182,7 @@ pub(crate) async fn ended_for_move(
             if watch.lifecycle == protocol::event::Lifecycle::Exited && gone {
                 let earlier_boot = watch
                     .boot
-                    .is_some_and(|boot| protocol::proc_identity::boot_is_over(&watch.host, boot));
+                    .is_some_and(protocol::proc_identity::boot_is_over);
                 if earlier_boot || !protocol::proc_identity::group_has_members(watch.host.pid) {
                     return true;
                 }

@@ -1700,7 +1700,53 @@ impl Store {
             temp: None,
         };
         store.migrate()?;
+        store.adopt_boot_time_records()?;
         Ok(store)
+    }
+
+    /// An older ccd recorded the boot time where this one records the boot's id. Each record it wrote in this boot is
+    /// given this boot's as the store is opened, before anything is reconnected or signalled, so its group is warranted
+    /// as any other is.
+    fn adopt_boot_time_records(&self) -> Result<()> {
+        use protocol::proc_identity::{boot_identity, recorded_by_boot_time};
+        let Some(now) = boot_identity() else {
+            return Ok(());
+        };
+        let older = |process: &ProcessIdentity, boot: BootIdentity| {
+            boot != now && recorded_by_boot_time(process, boot)
+        };
+        let conn = self.write();
+        let hosts = conn
+            .prepare(
+                "SELECT session_uid, 'live', host_pid, host_start_sec, host_start_usec, boot_sec, boot_usec
+                   FROM run_hosts WHERE host_pid IS NOT NULL",
+            )?
+            .query_map([], watched_host_from)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for host in hosts {
+            if host.boot.is_some_and(|boot| older(&host.host, boot)) {
+                conn.execute(
+                    "UPDATE run_hosts SET boot_sec = ?2, boot_usec = ?3 WHERE session_uid = ?1",
+                    params![host.session_uid, now.boot_sec, now.boot_usec],
+                )?;
+            }
+        }
+        let logins = conn
+            .prepare("SELECT slot_id, process FROM account_cleanup WHERE process IS NOT NULL")?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (slot, login) in logins {
+            let (process, boot): (ProcessIdentity, BootIdentity) = serde_json::from_str(&login)?;
+            if older(&process, boot) {
+                conn.execute(
+                    "UPDATE account_cleanup SET process = ?2 WHERE slot_id = ?1",
+                    (slot, serde_json::to_string(&(process, now))?),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// A store on a fresh test database named after `prefix` (see
@@ -10206,6 +10252,38 @@ mod tests {
         let mut event = PendingEvent::new(session, kind, json!({"x": 1}), Source::Hook);
         event.source_event_id = id.map(|s| s.to_string());
         event
+    }
+
+    /// A sign-in an older ccd left running is recorded in this boot when the store is opened, so it can be ended.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_sign_in_an_older_ccd_recorded_is_taken_as_this_boots() {
+        let store = Store::open_temp("ccd-older-login");
+        store.stage_slot("claude", "slot").unwrap();
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        store
+            .record_login_process("slot", Some(child.id()))
+            .unwrap();
+        let (process, now) = store.login_process("slot").unwrap().unwrap();
+        let older = BootIdentity {
+            boot_sec: 1_700_000_000,
+            boot_usec: 136_932,
+        };
+        store
+            .write()
+            .execute(
+                "UPDATE account_cleanup SET process = ?1",
+                [serde_json::to_string(&(process, older)).unwrap()],
+            )
+            .unwrap();
+        let reopened = Store::open(store.temp_db().path()).unwrap();
+        let taken = reopened.login_process("slot").unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(taken, Some((process, now)));
     }
 
     #[test]

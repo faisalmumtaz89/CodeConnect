@@ -3199,9 +3199,7 @@ async fn launch_again(
     let uid = &run.session_uid;
     // None recorded is a relaunch a restart put back before it recorded one.
     if let Some(old) = &run.host {
-        let restarted = old
-            .boot
-            .is_some_and(|boot| protocol::proc_identity::boot_is_over(&old.host, boot));
+        let restarted = old.boot.is_some_and(protocol::proc_identity::boot_is_over);
         let old = old.host.pid;
         if !restarted && group_has_members(old) {
             return Err(format!("its app-server's group {old} still has a member"));
@@ -10492,7 +10490,57 @@ mod tests {
             .record_host(uid.to_string(), host, Some(older))
             .await
             .unwrap();
+        // As the new ccd's start reads it.
+        Store::open(&rig.root.join("events.db")).unwrap();
         host.pid
+    }
+
+    /// **End run ends a server a Codex command left running, though an older ccd recorded the run**: its shell, which
+    /// led its group, is gone.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn ending_a_codex_run_an_older_ccd_recorded_ends_its_commands_server() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let at = |name: &str| rig.root.join(name);
+        let script = format!(
+            "perl -e 'setpgrp(0, 0); exec @ARGV' sh -c \"sleep 300 & echo \\$! > '{server}'; \
+             while [ ! -e '{over}' ]; do sleep 0.1; done\" &\nexec sleep 300",
+            server = at("server.pid").display(),
+            over = at("over").display(),
+        );
+        let (uid, mut ws) = engine_run_on(&rig, "req-srv", "thr-srv", "turn-1", &script).await;
+        let leader = recorded_by_an_older_ccd(&rig, &uid).await;
+        let command = |method: &str, status: &str| {
+            json!({"method": method, "params": {"threadId": "thr-srv", "turnId": "turn-1", "item":
+                {"type": "commandExecution", "id": "cmd-1", "command": "npm run dev &", "cwd": "/work", "status": status,
+                 "commandActions": [], "aggregatedOutput": "", "exitCode": 0, "durationMs": 1}}})
+        };
+        let ran = [
+            command("item/started", "inProgress"),
+            command("item/completed", "completed"),
+        ];
+        turn_over(&rig.daemon, &uid, &mut ws, "thr-srv", "turn-1", &ran).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let server: i32 = loop {
+            let written = std::fs::read_to_string(at("server.pid")).unwrap_or_default();
+            if let Some(pid) = written.strip_suffix('\n') {
+                break pid.parse().unwrap();
+            }
+            assert!(Instant::now() < deadline, "no server");
+            tokio::time::sleep(POLL).await;
+        };
+        // SAFETY: getpgid(2) only reads.
+        let shell = unsafe { libc::getpgid(server) };
+        std::fs::write(at("over"), "").unwrap();
+        rig.daemon.stop_run(&uid).await;
+        let app_server_ended = group_ends(leader).await;
+        drop(ws);
+        let server_ended = group_ends(shell).await;
+        // SAFETY: kill(2) of the server this test's stand-in started.
+        unsafe { libc::kill(server, libc::SIGKILL) };
+        assert!(app_server_ended, "its app-server was not stopped");
+        assert!(server_ended, "the command's server outlived End run");
     }
 
     /// **A Codex run an older ccd recorded is stopped as idle and resumed**, its app-server known by its pid and birth.

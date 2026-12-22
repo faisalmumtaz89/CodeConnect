@@ -1927,9 +1927,7 @@ impl Daemon {
     async fn watched_host_is_gone(&self, uid: &str) -> bool {
         match self.db.watched_host(uid.to_string()).await {
             Ok(Some(watch)) => {
-                let earlier_boot = watch
-                    .boot
-                    .is_some_and(|boot| boot_is_over(&watch.host, boot));
+                let earlier_boot = watch.boot.is_some_and(boot_is_over);
                 earlier_boot || liveness(&watch.host) == Liveness::Gone
             }
             Ok(None) => true,
@@ -1972,9 +1970,7 @@ impl Daemon {
         }
         match self.db.watched_host(uid.to_string()).await {
             Ok(Some(watch)) => {
-                let earlier_boot = watch
-                    .boot
-                    .is_some_and(|boot| boot_is_over(&watch.host, boot));
+                let earlier_boot = watch.boot.is_some_and(boot_is_over);
                 !earlier_boot && liveness(&watch.host) == Liveness::Alive
             }
             _ => false,

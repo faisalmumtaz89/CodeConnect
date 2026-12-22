@@ -3094,9 +3094,7 @@ async fn relaunch(
     // A move waits for what the old process left in its group, which may still write what the move carries; a run going
     // on where it was starts beside it.
     if let Some(old) = &old {
-        let earlier_boot = old
-            .boot
-            .is_some_and(|boot| protocol::proc_identity::boot_is_over(&old.host, boot));
+        let earlier_boot = old.boot.is_some_and(protocol::proc_identity::boot_is_over);
         if !earlier_boot
             && (liveness(&old.host) != Liveness::Gone
                 || (switching || moving) && group_has_members(old.host.pid))
@@ -3486,7 +3484,7 @@ pub(crate) async fn relaunch_for_rewind(
     if let Some(old_watch) = &old {
         let earlier_boot = old_watch
             .boot
-            .is_some_and(|boot| protocol::proc_identity::boot_is_over(&old_watch.host, boot));
+            .is_some_and(protocol::proc_identity::boot_is_over);
         if !earlier_boot {
             loop {
                 if liveness(&old_watch.host) == Liveness::Gone {
@@ -7398,6 +7396,39 @@ pub(crate) mod tests {
             ends[0]["payload"]["reason"],
             serde_json::json!("Stopped: its process ended")
         );
+    }
+
+    /// **End run ends the whole group of a run an older ccd recorded**: its host ends on SIGTERM, a child that ignores
+    /// it does not, and the ladder's SIGKILL is warranted with the leader gone.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn ending_a_run_an_older_ccd_recorded_leaves_nothing_of_its_group() {
+        let rig = rig();
+        let host = stub_host_with_child(&rig);
+        let played = live_run_on(&rig, &host).await;
+        let child = pid_in(&played.dir, "child.pid");
+        rusqlite::Connection::open(rig.root.join("events.db"))
+            .unwrap()
+            .execute(
+                "UPDATE run_hosts SET boot_sec = 1700000000, boot_usec = 136932 WHERE session_uid = ?1",
+                [&played.uid],
+            )
+            .unwrap();
+        // As the new ccd's start reads it.
+        Store::open(&rig.root.join("events.db")).unwrap();
+        rig.daemon.stop_run(&played.uid).await;
+        for _ in 0..200 {
+            if !running(child) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let child_ran = running(child);
+        if child_ran {
+            // SAFETY: kill(2) of the child this test's stand-in started, by its pid.
+            unsafe { libc::kill(child, libc::SIGKILL) };
+        }
+        assert!(!child_ran, "the host's group outlived End run");
     }
 
     /// A live run whose link has ended with its host still running: the host sent a
@@ -15170,6 +15201,8 @@ pub(crate) mod tests {
             boot_usec: boot.boot_usec,
         };
         record_as_host(&rig, &uid, host, elsewhere);
+        // A start gives the record no boot it did not have: its leader is gone and the value is not the boot time.
+        Store::open(&rig.root.join("events.db")).unwrap();
         rig.daemon.watch_hosted_runs().await;
         until_ended(&rig, &uid, "exited", None).await;
         let member_ran = running(member);

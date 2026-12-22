@@ -259,18 +259,51 @@ fn boot_from_uuid(id: &str) -> Option<BootIdentity> {
     })
 }
 
-/// Whether `identity` is known by its pid and birth alone to be the recorded
-/// process, whatever boot value its record holds (an older ccd wrote the boot
-/// time): a macOS birth is a wall-clock instant to the microsecond. Never on
-/// Linux, whose births are counted from boot.
-fn known_by_birth(identity: &ProcessIdentity) -> bool {
-    cfg!(target_os = "macos") && liveness(identity) == Liveness::Alive
+/// Whether a record holding another boot value than this boot's was written in
+/// this boot all the same, by a ccd that recorded the boot time: its process is
+/// still alive by pid and birth, or the value is the boot time as the kernel
+/// tells it now.
+#[cfg(target_os = "macos")]
+pub fn recorded_by_boot_time(identity: &ProcessIdentity, recorded_boot: BootIdentity) -> bool {
+    liveness(identity) == Liveness::Alive || boot_time() == Some(recorded_boot)
 }
 
-/// Whether the record of `identity` is from a boot that is over, so that nothing
-/// it names can still be running.
-pub fn boot_is_over(identity: &ProcessIdentity, recorded_boot: BootIdentity) -> bool {
-    matches!(boot_identity(), Some(now) if now != recorded_boot) && !known_by_birth(identity)
+/// The wall-clock instant the kernel says it booted, which a clock step moves.
+#[cfg(target_os = "macos")]
+fn boot_time() -> Option<BootIdentity> {
+    // SAFETY: fixed MIB, single `timeval` out-param.
+    unsafe {
+        let mut mib: [libc::c_int; 2] = [libc::CTL_KERN, libc::KERN_BOOTTIME];
+        let mut tv: libc::timeval = std::mem::zeroed();
+        let mut size = std::mem::size_of::<libc::timeval>();
+        let rc = libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            &mut tv as *mut _ as *mut libc::c_void,
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        );
+        if rc != 0 || size == 0 {
+            return None;
+        }
+        Some(BootIdentity {
+            boot_sec: tv.tv_sec as i64,
+            boot_usec: tv.tv_usec as i64,
+        })
+    }
+}
+
+/// Linux has never recorded a boot time.
+#[cfg(target_os = "linux")]
+pub fn recorded_by_boot_time(_: &ProcessIdentity, _: BootIdentity) -> bool {
+    false
+}
+
+/// Whether a record is from a boot that is over, so that nothing it names can
+/// still be running.
+pub fn boot_is_over(recorded_boot: BootIdentity) -> bool {
+    matches!(boot_identity(), Some(now) if now != recorded_boot)
 }
 
 /// The fields of `/proc/<pid>/stat` after the command name — the one field
@@ -402,8 +435,7 @@ pub enum GroupWarrant {
 /// pgid — is scoped to the boot it was written under.
 ///
 /// So the warrant takes the record's [`BootIdentity`] and refuses when the current
-/// boot differs, unless the leader is known by its birth ([`known_by_birth`]): a
-/// process recorded by an older ccd, still running. This costs nothing real: no process recorded before a
+/// boot differs. This costs nothing real: no process recorded before a
 /// reboot can still be running after it, so there is never anything of ours on the
 /// other side of that comparison to reach. It is the one place in this residual where
 /// fail-closed is free. An UNREADABLE current boot also refuses — the same rule
@@ -428,11 +460,10 @@ pub fn group_warrant(identity: &ProcessIdentity, recorded_boot: BootIdentity) ->
     // answer the kernel gives about that pid can be about our process.
     match boot_identity() {
         Some(now) if now == recorded_boot => {}
-        _ if known_by_birth(identity) => return GroupWarrant::Warranted,
         Some(_) => {
             return GroupWarrant::Refused(
-                "its record's boot is not this one (a reboot, or an older ccd's record), \
-                 so the recorded pgid may name a group that is not this launch's"
+                "the machine has rebooted since this launch was recorded, so the recorded \
+                 pgid names a process group from a boot that no longer exists"
                     .to_string(),
             )
         }
@@ -727,6 +758,38 @@ mod tests {
         let said = String::from_utf8(said.stdout).unwrap();
         assert_eq!(boot_identity(), boot_from_uuid(&said));
         assert!(boot_identity().is_some());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_record_by_the_boot_time_is_this_boots() {
+        let older = BootIdentity {
+            boot_sec: 1_700_000_000,
+            boot_usec: 136_932,
+        };
+        let me = current_identity().unwrap();
+        assert!(
+            recorded_by_boot_time(&me, older),
+            "alive, the clock stepped"
+        );
+        // The same pid and birth second, another process.
+        let mut reused = me;
+        reused.birth.start_usec ^= 1;
+        assert!(!recorded_by_boot_time(&reused, older), "a pid reused");
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        let gone = ProcessIdentity {
+            pid,
+            birth: read_birth_identity(pid).unwrap(),
+        };
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!recorded_by_boot_time(&gone, older), "gone, another boot");
+        let now = boot_time().unwrap();
+        assert!(recorded_by_boot_time(&gone, now), "gone while ccd was down");
     }
 
     #[test]
