@@ -1,1 +1,1 @@
-In a sandbox session that paused, Retry on a file that didn't arrive now wakes the sandbox and sends the file again, and Send says what the file needs instead of doing nothing. Raising the E2B monthly cap now lets a session paused at the cap carry on, without restarting the app.
+Sessions no longer need ending: a session quiet for 30 minutes gives its computer's memory back by itself, and your next message carries on the same conversation. Remove works on any session, and a paused sandbox session has a Resume button.
