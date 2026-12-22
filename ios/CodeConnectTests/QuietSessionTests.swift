@@ -99,14 +99,18 @@ final class QuietSessionTests: XCTestCase {
         XCTAssertEqual(FleetStatusRule.status(summary: try summary(), shown: carriedOn.shown, reviewedSeq: 9), .done)
     }
 
-    /// A child's report an older daemon filed never says the person ended it.
+    /// A child's report says it was stopped or removed, in the daemon's words, and one an older daemon filed never says
+    /// the person ended it.
     func testAChildsReportNeverSaysThePersonEndedIt() throws {
-        let notice = try event(
-            1, "notification",
-            #"{"notification_type":"report","message":"m","from_uid":"c","outcome":"you ended it","at":"2026-12-20T10:00:00.000Z","text":"","commits":2,"branch":"b"}"#)
-        guard case .notice(let drawn)? = TimelineBuilder.build([notice]).first?.content else { return XCTFail("no notice") }
-        XCTAssertEqual(try XCTUnwrap(drawn.report).outcome, "stopped")
-        XCTAssertFalse(drawn.title.contains("you ended it"), drawn.title)
+        for (filed, drawnAs) in [("you ended it", "stopped"), ("stopped", "stopped"), ("removed", "removed")] {
+            let notice = try event(
+                1, "notification",
+                #"{"notification_type":"report","message":"m","from_uid":"c","outcome":"\#(filed)","at":"2026-12-20T10:00:00.000Z","text":"","commits":2,"branch":"b"}"#)
+            guard case .notice(let drawn)? = TimelineBuilder.build([notice]).first?.content else { return XCTFail("no notice") }
+            XCTAssertEqual(drawn.title, "From a started session · \(drawnAs)")
+            let report = try XCTUnwrap(drawn.report)
+            XCTAssertEqual(StartAskWords.left(report), "\(drawnAs.capitalized) · 2 commits on b")
+        }
     }
 
     /// Its sandbox item stays: a quiet session moves as any session does.

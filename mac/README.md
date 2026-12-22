@@ -2009,13 +2009,13 @@ shared `/tmp` is not yours to change.
   outcome, at, commits, branch, uncommitted, text}`, `text` being the message's words after its
   header, for the apps to show (a session mail cannot resume gets the notice alone); the message wakes it as
   any message does. How it
-  ended is `finished`, `you stopped it`, `failed` or `at its <5-hour, weekly…> limit`, or an outcome of its
-  own when an older app's `stop_run` stopped it, which current apps show as `stopped`; a limit's with ", resets <h:mm AM/PM>" when its account's window says when. The reply is
-  the turn's newest agent message with words. Turns report until one finishes; after that only an older app's `stop_run` does, and a turn
+  ended is `finished`, `you stopped it`, `failed`, `at its <5-hour, weekly…> limit`, `removed` when the
+  person removed it, or `stopped` when anything else stopped it on purpose; a limit's with ", resets <h:mm AM/PM>" when its account's window says when. The reply is
+  the turn's newest agent message with words. Turns report until one finishes; after that only a stop on purpose or a removal does, and a turn
   that read a message from the session that started it, which `msg_read` hands over with
   "Answer in your last message; it goes back to “<title>”" (the mail switch on). A report never
-  expires. An account switch's end files none, and archiving a live started run files one as
-  `stop_run` does (an accepted miss).
+  expires. An account switch's end files none, and archiving a live started run files one
+  (an accepted miss).
 * **Archiving a session takes the merged sessions it started with it** (`>= 73`): its `archive`, once its own
   checks hold, archives each session it started whose branch its branch has merged, by that
   session's own Archive, so one that is working or has changes stays; one with commits its

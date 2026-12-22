@@ -18711,9 +18711,11 @@ mod tests {
 
     /// **Removing a session stops its agent first, then removes it**, whether the run is live, waiting on a card, due to
     /// move to another account, still starting, or already stopping: its host is told to stop and is gone, nothing of the run is left,
-    /// and nothing is filed for it afterwards. A session that started it hears that it is over.
+    /// and nothing is filed for it afterwards. The session that started it is told, in its mail and its notice, that it was
+    /// removed.
     #[tokio::test]
     async fn removing_a_running_session_stops_its_agent_first() {
+        const STARTER: &str = "01K1B3XQ8ZC0DE5FGH7JKMR3B0";
         let _env = crate::ProcessEnvRead::take();
         for case in ["live", "card open", "due to move", "stopping", "starting"] {
             let rig = rig();
@@ -18741,11 +18743,23 @@ mod tests {
                     .unwrap()
                     .execute_batch(&format!(
                         "INSERT INTO sessions(session_uid, session_id, cwd, lifecycle, created_at, updated_at, agent)
-                           SELECT '01MAIN', '01MAIN', cwd, 'exited', created_at, updated_at, agent
+                           SELECT '{STARTER}', '{STARTER}', cwd, 'live', created_at, updated_at, agent
                              FROM sessions WHERE session_uid = '{uid}';
                          INSERT INTO started_sessions(session_uid, main_uid, branch, finished, owed)
-                           VALUES('{uid}', '01MAIN', 'b', 0, 0);"
+                           VALUES('{uid}', '{STARTER}', 'b', 0, 0);
+                         INSERT INTO mail_runs(session_uid, minor) VALUES('{STARTER}', {minor});",
+                        minor = protocol::PROTOCOL_MINOR
                     ))
+                    .unwrap();
+                let words = serde_json::json!({"message": {"content": [{"type": "text", "text": "Half way there."}]}});
+                rig.daemon
+                    .ingest(PendingEvent::new(
+                        &SessionKey::new(&uid, "cc-1"),
+                        EventKind::AgentMessage,
+                        words,
+                        Source::Daemon,
+                    ))
+                    .await
                     .unwrap();
                 let mut exit_seq = 3;
                 if case == "card open" {
@@ -18773,7 +18787,7 @@ mod tests {
                 let reports: Vec<_> = rig
                     .daemon
                     .store
-                    .events_after("01MAIN", 0, 100)
+                    .events_after(STARTER, 0, 100)
                     .unwrap()
                     .into_iter()
                     .filter(|event| {
@@ -18781,7 +18795,16 @@ mod tests {
                     })
                     .map(|event| event.payload["outcome"].clone())
                     .collect();
-                assert_eq!(reports, ["you ended it"], "{case}");
+                assert_eq!(reports, ["removed"], "{case}");
+                let now = protocol::time::now_unix_ms();
+                let mail = rig.daemon.store.offer_mail(STARTER, "o-1", now).unwrap();
+                let mail: Vec<_> = mail.messages.iter().map(|mail| &mail.text).collect();
+                assert!(
+                    mail.len() == 1
+                        && mail[0].contains("” · removed · ")
+                        && mail[0].ends_with("Half way there."),
+                    "{case}: {mail:?}"
+                );
                 (uid, dir, removed)
             };
             assert!(

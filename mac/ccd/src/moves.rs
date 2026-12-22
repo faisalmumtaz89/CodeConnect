@@ -1252,8 +1252,8 @@ async fn lose(daemon: &Arc<Daemon>, lose_id: &str, reference: &str) -> ServerMes
             crate::log_info!(
                 "{uid}: its sandbox could not give it back; home's record names home again"
             );
-            // A session another one started is ended as one that came home stopped is: its starter hears it.
-            crate::starts::report(daemon, &uid, crate::starts::Ending::Ended, None).await;
+            // Remove asks for this: the session that started it hears that it was removed.
+            crate::starts::report(daemon, &uid, crate::starts::Ending::Removed, None).await;
             with_reason(
                 state(lose_id, MoveStage::Home, Some(&uid)),
                 "Work only in the sandbox is lost.",

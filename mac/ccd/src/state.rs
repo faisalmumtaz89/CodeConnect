@@ -252,6 +252,8 @@ pub struct Daemon {
     pub(crate) moves: crate::moves::Moves,
     /// The live runs' quiet, and the idle stops under way ([`crate::idle`]).
     pub(crate) idle: crate::idle::Idle,
+    /// The runs being stopped to be removed ([`Daemon::remove_session`]): what the reports of their ends say.
+    pub(crate) removing: Mutex<HashSet<String>>,
     /// Files sent for runs' agents, by upload id ([`crate::uploads`]).
     pub(crate) uploads: crate::uploads::Uploads,
     /// The runs' shells (`run_terminal`).
@@ -720,6 +722,7 @@ impl Daemon {
             handoffs: crate::handoff::Handoffs::default(),
             moves: crate::moves::Moves::default(),
             idle: crate::idle::Idle::default(),
+            removing: Mutex::default(),
             uploads: crate::uploads::Uploads::default(),
             terminals: crate::terminal::Terminals::default(),
             agents: Arc::default(),
@@ -6248,7 +6251,9 @@ impl Daemon {
             .iter()
             .any(|op| op.session_uid == session_uid);
         if !rewinding && crate::moves::refusal(self, session_uid).is_none() {
+            self.removing.lock().await.insert(session_uid.to_string());
             self.stop_to_remove(session_uid).await;
+            self.removing.lock().await.remove(session_uid);
         }
         self.delete_exited_session(session_uid).await
     }
@@ -13692,7 +13697,7 @@ mod tests {
             .unwrap();
         crate::starts::report_end(&daemon, child).await;
         assert_eq!(reports(&daemon).len(), 3, "the person's End reports");
-        assert_eq!(reports(&daemon)[2]["outcome"], "you ended it");
+        assert_eq!(reports(&daemon)[2]["outcome"], "stopped");
         let _ = std::fs::remove_dir_all(&main);
     }
 
@@ -13865,7 +13870,7 @@ mod tests {
                 &reports[1]["uncommitted"],
             ),
             (
-                &json!("you ended it"),
+                &json!("stopped"),
                 &json!(false),
                 &json!(""),
                 &json!(1),
@@ -13917,7 +13922,7 @@ mod tests {
                 &reports[1]["mailed"]
             ),
             (
-                &json!("you ended it"),
+                &json!("stopped"),
                 &json!("Half the next pane."),
                 &json!(true)
             )
@@ -24117,13 +24122,13 @@ mod tests {
         }
         let filed = report_notices(&daemon, main_uid);
         assert_eq!(filed.len(), 1, "{filed:?}");
-        assert_eq!(filed[0]["outcome"], "you ended it");
+        assert_eq!(filed[0]["outcome"], "stopped");
         assert_eq!(filed[0]["text"], "Half way there.");
         let _ = std::fs::remove_dir_all(&main);
     }
 
-    /// **A child whose sandbox is lost is reported as ended, as one that came home is** (PB-13, review): End's last resort
-    /// takes the session back as it froze, with no log to land, and its starter would wait for ever for a report.
+    /// **A child whose sandbox is deleted is reported as removed** (PB-13, review): Remove has its home take the session
+    /// back as it froze, with no log to land, and its starter would wait for ever for a report.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_child_whose_sandbox_is_lost_is_reported_to_its_starter() {
@@ -24163,7 +24168,7 @@ mod tests {
         }
         let filed = report_notices(&daemon, main_uid);
         assert_eq!(filed.len(), 1, "{filed:?}");
-        assert_eq!(filed[0]["outcome"], "you ended it");
+        assert_eq!(filed[0]["outcome"], "removed");
         let _ = std::fs::remove_dir_all(&main);
     }
 

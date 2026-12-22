@@ -861,8 +861,8 @@ pub(crate) async fn landed(daemon: &Arc<Daemon>, uid: &str) {
         .rev()
         .find(|event| event.kind == EventKind::TurnComplete);
     if let Some(end) = end {
-        // A turn that came home stopped is a session the person ended (its End brings it home, then ends it: no agent runs
-        // at home to file its end), so it is reported as ended.
+        // No agent runs at home to file the end of a session that came home stopped, so its stopped turn is reported as
+        // that end.
         let ending = match ending_of(&end.payload) {
             Ending::Stopped => Ending::Ended,
             other => other,
@@ -922,8 +922,11 @@ pub(crate) enum Ending {
     Stopped,
     /// The turn, or the run, failed.
     Failed,
-    /// The person ended the run.
+    /// The run was stopped on purpose: by an older app's `stop_run`, Archive or a handoff, or in a sandbox it came home
+    /// from.
     Ended,
+    /// The person removed the run.
+    Removed,
     /// The run ended any other way: a failure, when no turn of it had finished.
     Died,
 }
@@ -954,9 +957,9 @@ const REPORT_BYTES: usize = protocol::ipc::MAIL_TEXT_BYTES;
 /// File the report of the run `uid`, when another session started it: how its turn (or it) ended, its commits on its
 /// branch and whether it left changes uncommitted, then its last reply, as mail to the session that started it, which
 /// wakes it as any message does, and as a `report` notice on that session. Turns report until one finishes; after
-/// that only a turn that read a message from that session does. The person's End mails only a last message that
+/// that only a turn that read a message from that session does. A stop or a removal mails only a last message that
 /// session does not have yet, and quotes it; with none, it files the notice alone, unmailed and with no words, so that
-/// session's apps still see how the run ended. A turn that ends because the person ends the run files nothing: its
+/// session's apps still see how the run ended. A turn that ends because the run is stopped files nothing: its
 /// end does.
 pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end: Option<u64>) {
     // One at a time per run, so a turn's report and its run's end, or two turns, never both decide on the same flags.
@@ -973,26 +976,25 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
     let Ok(Some(started)) = daemon.db.started_session(uid.to_string()).await else {
         return;
     };
-    if ending != Ending::Ended && started.finished && !started.owed
-        || ending == Ending::Died && started.finished
-    {
+    let stopped = matches!(ending, Ending::Ended | Ending::Removed);
+    if !stopped && started.finished && !started.owed || ending == Ending::Died && started.finished {
         return;
     }
     let Ok(Some(row)) = daemon.db.get_session(uid.to_string()).await else {
         return;
     };
-    // A turn ended by the person's End files nothing (its end does); a stopped turn of a run no longer live is that.
-    if ending != Ending::Ended && row.lifecycle == protocol::event::Lifecycle::Stopping
+    // A turn ended by its run's stop files nothing (its end does); a stopped turn of a run no longer live is that.
+    if !stopped && row.lifecycle == protocol::event::Lifecycle::Stopping
         || ending == Ending::Stopped && row.lifecycle != protocol::event::Lifecycle::Live
     {
         return;
     }
-    let reply = if ending == Ending::Ended {
+    let reply = if stopped {
         last_message(daemon, uid, end).await
     } else {
         last_reply(daemon, uid, end).await
     };
-    let quiet = ending == Ending::Ended
+    let quiet = stopped
         && reply
             .as_ref()
             .is_none_or(|(seq, _)| *seq <= started.reported);
@@ -1004,7 +1006,8 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
         .and_then(|limits| limits.into_iter().find(|(run, _)| run == uid))
         .map(|(_, limit)| limit.which);
     let outcome = match (ending, limit) {
-        (Ending::Ended, _) => "you ended it".to_string(),
+        (Ending::Ended, _) => "stopped".to_string(),
+        (Ending::Removed, _) => "removed".to_string(),
         (_, Some(which)) => match resets_at(daemon, uid, which).await {
             Some(at) => format!("at its {} limit, resets {}", limit_name(which), clock(at)),
             None => format!("at its {} limit", limit_name(which)),
@@ -1099,8 +1102,8 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
     }
 }
 
-/// The run `uid` ended: when another session started it, its report says the person ended it, or that it failed when
-/// it ended any other way before a turn of it finished. A run an account switch moved has not ended, and files none.
+/// The run `uid` ended: when another session started it, its report says it was stopped, or removed, or that it failed
+/// when it ended any other way before a turn of it finished. A run an account switch moved has not ended, and files none.
 pub(crate) async fn report_end(daemon: &Arc<Daemon>, uid: &str) {
     let Ok(newest) = daemon.db.max_seq(uid.to_string()).await else {
         return;
@@ -1119,7 +1122,9 @@ pub(crate) async fn report_end(daemon: &Arc<Daemon>, uid: &str) {
         return;
     }
     // Read back from this end, so a relaunch's turn done meanwhile is not quoted.
-    let ending = if end.payload[protocol::event::ENDED_BY] == protocol::event::ENDED_BY_PERSON {
+    let ending = if daemon.removing.lock().await.contains(uid) {
+        Ending::Removed
+    } else if end.payload[protocol::event::ENDED_BY] == protocol::event::ENDED_BY_PERSON {
         Ending::Ended
     } else {
         Ending::Died
