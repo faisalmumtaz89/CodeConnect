@@ -31,6 +31,8 @@ pub(crate) struct File {
     /// Its path under `base`, relative, with no `..`.
     pub path: String,
     pub mode: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    modified: Option<std::time::SystemTime>,
     /// Its bytes, base64.
     pub data: String,
 }
@@ -153,6 +155,10 @@ pub(crate) fn read_uploads(root: &Path, uid: &str) -> Result<Vec<File>> {
     Ok(files)
 }
 
+fn is_memory(path: &Path) -> bool {
+    path.starts_with("projects") && path.iter().nth(2) == Some(OsStr::new("memory"))
+}
+
 /// Write `files` of the session `uid`, whose agent's record is `record`, under the agent's home `home` and the state
 /// root `root`, each as carried: a file replaced whole, by rename; the goal store's thread written into the one there.
 pub(crate) fn write_files(
@@ -196,9 +202,21 @@ pub(crate) fn write_files(
             merge_goal(&target, &bytes, thread)?;
             continue;
         }
+        let modified = file.modified.filter(|_| is_memory(relative));
+        // Keep simultaneous landings from both comparing against the same old note.
+        static MEMORY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = modified.map(|_| MEMORY.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Some(time) = modified {
+            if target.try_exists()? && target.metadata()?.modified()? >= time {
+                continue;
+            }
+        }
         // Named for the session: two of one project may write its memory at once.
         let temp = target.with_file_name(format!(".{uid}.move"));
         std::fs::write(&temp, &bytes)?;
+        if let Some(time) = modified {
+            std::fs::File::open(&temp)?.set_modified(time)?;
+        }
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(file.mode & 0o777))?;
         std::fs::rename(&temp, &target)?;
@@ -296,11 +314,13 @@ fn read_under(base: &Path, which: Base, relative: &Path, files: &mut Vec<File>) 
     use std::os::unix::fs::PermissionsExt;
     for path in tree(base, relative)? {
         let full = base.join(&path);
+        let meta = full.metadata()?;
         let data = std::fs::read(&full).with_context(|| format!("reading {}", full.display()))?;
         files.push(File {
             base: which,
+            modified: is_memory(&path).then(|| meta.modified()).transpose()?,
             path: path.to_string_lossy().into_owned(),
-            mode: std::fs::metadata(&full)?.permissions().mode() & 0o777,
+            mode: meta.permissions().mode() & 0o777,
             data: base64::engine::general_purpose::STANDARD.encode(data),
         });
     }
@@ -332,6 +352,7 @@ fn goal_of(store: &Path, thread: &str) -> Result<File> {
             base: Base::Agent,
             path: GOALS.to_string(),
             mode: 0o600,
+            modified: None,
             data: base64::engine::general_purpose::STANDARD.encode(std::fs::read(&copy)?),
         })
     })();
@@ -448,8 +469,44 @@ mod tests {
             base,
             path: path.into(),
             mode: 0o600,
+            modified: None,
             data: base64::engine::general_purpose::STANDARD.encode("x"),
         }
+    }
+
+    #[test]
+    fn only_a_dated_memory_file_defers_to_an_equal_time() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let sessions = BTreeSet::from(["s".to_owned()]);
+        let record = Record::Claude {
+            sessions: &sessions,
+        };
+        let path = "projects/-p/memory/sub/note.md";
+        let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let mut results = Vec::new();
+        for (name, dated) in [(path, true), (path, false), ("projects/-p/s.jsonl", true)] {
+            let target = home.join(name);
+            std::fs::create_dir_all(target.parent().unwrap())?;
+            std::fs::write(&target, "local")?;
+            std::fs::File::open(&target)?.set_modified(when)?;
+            let mut wire = serde_json::to_value(file(Base::Agent, name))?;
+            if dated {
+                wire["modified"] = serde_json::to_value(when)?;
+            } else {
+                wire.as_object_mut().unwrap().remove("modified");
+            }
+            write_files(
+                Some(home),
+                home,
+                &[serde_json::from_value(wire)?],
+                "uid",
+                &record,
+            )?;
+            results.push(std::fs::read_to_string(target)?);
+        }
+        assert_eq!(results, ["local", "x", "x"]);
+        Ok(())
     }
 
     /// **Two sessions of one project can land at once**: each writes the project's memory through its own temporary
