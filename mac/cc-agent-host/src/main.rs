@@ -359,7 +359,11 @@ fn apply_line(
     };
 
     let instructions = match &msg {
-        ToHost::SandboxStart { instructions, .. } => Some(instructions.clone()),
+        ToHost::SandboxStart {
+            instructions,
+            workspace,
+            ..
+        } => Some((instructions.clone(), workspace.clone())),
         _ => None,
     };
     match msg {
@@ -574,7 +578,7 @@ mod tests {
     use super::*;
     use protocol::host::{McpCommand, StartOptions, Trust};
 
-    fn start_opts(agent: AgentKind) -> StartOptions {
+    pub(crate) fn start_opts(agent: AgentKind) -> StartOptions {
         StartOptions {
             agent,
             cwd: "/tmp".into(),

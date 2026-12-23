@@ -69,6 +69,8 @@ pub enum ToHost {
         options: StartOptions,
         prompt: String,
         instructions: String,
+        #[serde(default)]
+        workspace: std::path::PathBuf,
     },
     /// One message into Claude's input, stamped with `uuid`, so the echo,
     /// `command_lifecycle` and `user_message_uuids` name the command itself.
@@ -496,6 +498,7 @@ mod tests {
                 },
                 prompt: "read the file".into(),
                 instructions: "Working directory: /project".into(),
+                workspace: "/project".into(),
             }),
             to(ToHost::Start {
                 uuid: "c-continue".into(),

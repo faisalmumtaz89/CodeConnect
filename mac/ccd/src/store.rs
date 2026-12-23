@@ -870,7 +870,7 @@ pub struct ClaudeRelaunch {
 /// ([`crate::claude_host::PROCESS_ENDED`]), so its claude ended without ccd stopping it, or "Switched to …"
 /// ([`crate::switch::SWITCHED`]), so ccd stopped it to move it to another account, or it carries
 /// [`protocol::event::ENDED_BY`] `person`, so the person ended it (End run), and either
-/// claude named its session (which `--resume` needs) or the run's last start was an empty-prompt
+/// a remote host ended before init, claude named its session (which `--resume` needs), or the run's last start was an empty-prompt
 /// rewind (`rewind:*`) that still carries its rewind launch options. A recorded host is not
 /// required: one an earlier relaunch never recorded left no claude. A start that failed is not
 /// one.
@@ -882,7 +882,9 @@ fn claude_relaunch_sql() -> String {
            FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
           WHERE h.session_uid = ?1 AND s.lifecycle = ?2
             AND ((h.request_id = 'remote:' || ?1 AND s.agent = 'claude'
-                  AND NOT EXISTS (SELECT 1 FROM events WHERE session_uid = ?1))
+                  AND (NOT EXISTS (SELECT 1 FROM events WHERE session_uid = ?1)
+                       OR (s.claude_session_id IS NULL AND {ended} AND EXISTS
+                           (SELECT 1 FROM session_place WHERE session_uid = ?1 AND here = 1 AND at != 'home'))))
                 OR (h.start IS NOT NULL AND {ended} AND (s.claude_session_id IS NOT NULL
                  OR json_extract(h.start, '$.uuid') LIKE 'rewind:%'
                  OR EXISTS (SELECT 1 FROM rewind_ops r

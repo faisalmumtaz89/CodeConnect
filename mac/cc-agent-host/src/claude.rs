@@ -136,8 +136,7 @@ pub struct ClaudeDriver {
     start_uuid: String,
     start_prompt: String,
     options: StartOptions,
-    sandbox: Option<String>,
-    plan: Option<String>,
+    sandbox: Option<(String, std::path::PathBuf)>,
     phase: Phase,
     exiting: bool,
     stop_requested: bool,
@@ -484,14 +483,13 @@ impl ClaudeDriver {
         start_uuid: String,
         start_prompt: String,
         options: StartOptions,
-        sandbox: Option<String>,
+        sandbox: Option<(String, std::path::PathBuf)>,
     ) -> Self {
         Self {
             start_uuid,
             start_prompt,
             options,
             sandbox,
-            plan: None,
             phase: Phase::PendingSpawn,
             exiting: false,
             stop_requested: false,
@@ -826,7 +824,7 @@ pub fn spawn_claude(state_rc: Rc<RefCell<HostState>>) {
             )
         };
 
-        let args = build_claude_args(&options, sandbox.as_deref());
+        let args = build_claude_args(&options, sandbox.as_ref().map(|(s, _)| s.as_str()));
         let mut cmd = Command::new(&options.claude_path);
         cmd.args(&args)
             .current_dir(&options.cwd)
@@ -1456,17 +1454,17 @@ fn handle_claude_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
                     let mut options = build_permission_options(req);
                     let mut immediate = (tool_name == SESSION_START_TOOL).then_some("allow");
                     let mut tool_name = tool_name;
-                    if drv.sandbox.is_some() {
-                        options["suppressAlwaysAllowRule"] = json!(true);
-                        if tool_name == "ExitPlanMode" {
-                            if let Some(path) = &drv.plan {
-                                input["planFilePath"] = json!(path);
-                            }
-                        }
+                    if let Some((_, project)) = &drv.sandbox {
                         if let Some(name) = sandbox_name(&tool_name) {
+                            options["suppressAlwaysAllowRule"] = json!(true);
                             let mode = facts.permission_mode.as_deref();
                             let path =
                                 std::path::Path::new(input["file_path"].as_str().unwrap_or(""));
+                            let inside = !path.as_os_str().is_empty()
+                                && !path.starts_with("~")
+                                && (path.is_relative()
+                                    || project.is_absolute() && path.starts_with(project))
+                                && !path.iter().any(|part| part == ".." || part == ".git");
                             let plan = matches!(name, "Read" | "Write" | "Edit")
                                 && path
                                     .parent()
@@ -1478,9 +1476,6 @@ fn handle_claude_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
                                     path.file_name().unwrap().to_string_lossy()
                                 );
                                 input["file_path"] = json!(remote);
-                                if name != "Read" {
-                                    drv.plan = Some(remote);
-                                }
                             }
                             immediate = match mode {
                                 Some("plan") if !plan && matches!(name, "Edit" | "Write") => {
@@ -1489,7 +1484,7 @@ fn handle_claude_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
                                 _ if asks(name) => None,
                                 Some("bypassPermissions") => Some("allow"),
                                 Some("acceptEdits") if matches!(name, "Edit" | "Write") => {
-                                    Some("allow")
+                                    inside.then_some("allow")
                                 }
                                 _ if name == "Read" || plan => Some("allow"),
                                 _ => None,
@@ -1663,6 +1658,67 @@ mod tests {
     use super::*;
     use protocol::agent::AgentKind;
     use protocol::host::McpCommand;
+
+    fn remote_card(name: &str, path: &str) -> Option<PermissionRequest> {
+        let state = Rc::new(RefCell::new(HostState {
+            link: crate::link::Link::new(),
+            facts: Facts {
+                permission_mode: Some("acceptEdits".into()),
+                ..Default::default()
+            },
+            driver: crate::Driver::Claude(ClaudeDriver::new(
+                "start".into(),
+                "go".into(),
+                crate::tests::start_opts(AgentKind::Claude),
+                Some(("instructions".into(), "/work/project".into())),
+            )),
+        }));
+        handle_claude_line(&state, &json!({"type":"control_request","request_id":"r","request":{
+            "subtype":"can_use_tool","tool_use_id":"t","tool_name":name,"input":{"file_path":path},
+            "permission_suggestions":[{"type":"addRules","behavior":"allow","rules":[{"toolName":name}]}]
+        }}).to_string());
+        let crate::Driver::Claude(drv) = &state.borrow().driver else {
+            unreachable!()
+        };
+        drv.open_perms.get("t").map(|p| p.request.clone())
+    }
+
+    #[test]
+    fn remote_claude_accepts_only_project_edits() {
+        for name in ["mcp__sbx__Edit", "mcp__sbx__Write"] {
+            for path in [
+                "../out",
+                "a/../out",
+                ".git/config",
+                "a/.git/config",
+                "/work/project/.git/config",
+                "/work/project2/file",
+                "/tmp/file",
+                "~/.config/x",
+                "",
+            ] {
+                assert!(
+                    remote_card(name, path).is_some(),
+                    "{name} silently allowed {path}"
+                );
+            }
+            for path in ["src/a", "./.gitignore", "/work/project/file"] {
+                assert!(remote_card(name, path).is_none(), "{name} asked for {path}");
+            }
+        }
+        assert!(remote_card("mcp__sbx__Read", "../file").is_none());
+    }
+
+    #[test]
+    fn remote_claude_personal_mcp_keeps_session_allow() {
+        let personal = remote_card("mcp__personal__send", "").unwrap();
+        assert_ne!(personal.options["suppressAlwaysAllowRule"], true);
+        assert_eq!(personal.options["suggestions"][0]["behavior"], "allow");
+        assert_eq!(
+            remote_card("mcp__sbx__Bash", "").unwrap().options["suppressAlwaysAllowRule"],
+            true
+        );
+    }
 
     #[test]
     fn initialize_answer_strips_email_org_and_connector_commands() {
