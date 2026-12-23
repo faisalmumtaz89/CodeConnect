@@ -53,14 +53,11 @@ final class SandboxStartTests: XCTestCase {
             "lumen5090 has an older CodeConnect that cannot start a session in a sandbox. Update CodeConnect on it, then try again.")
     }
 
-    /// **The line under the rows names the folder, the home and the agent.**
     func testTheLineSaysWhatWillHappen() {
-        XCTAssertEqual(
-            StartSandboxWords.line(folder: "local-ai", home: "lumen5090", agent: .claude, device: .mac),
-            "Sends local-ai from lumen5090; once you approve Claude’s sign-in there, it works without asking and keeps going "
-                + "with this Mac closed. Files git ignores, like .env, stay on lumen5090.")
-        XCTAssertTrue(StartSandboxWords.line(folder: nil, home: "h", agent: .codex, device: .iPhone).hasPrefix("Sends the folder from h;"))
-        XCTAssertTrue(StartSandboxWords.line(folder: "f", home: "h", agent: .codex, device: .iPhone).contains("Codex’s sign-in"))
+        for device in [HostDevice.mac, .iPhone] {
+            XCTAssertEqual(StartSandboxWords.line(folder: "local-ai", home: "Studio", agent: .claude, device: device),
+                           "Copies your code to the sandbox, except files git ignores")
+        }
     }
 
     // MARK: The start
@@ -126,6 +123,115 @@ final class SandboxStartTests: XCTestCase {
 
     private func settle(_ flow: SandboxFlow, until done: @MainActor (SandboxFlow) -> Bool = { $0.outcome != .running }) async {
         for _ in 0..<200 where !done(flow) { try? await Task.sleep(for: .milliseconds(25)) }
+    }
+
+    private func computerFlow(_ log: SandboxMoveTests.Log, fail: String = "") -> SandboxFlow {
+        let doing = SandboxFlow.Doing(
+            client: { SandboxMoveTests.Provider(log: log) },
+            home: { frame in
+                let step: String
+                switch frame {
+                case .workspaceMove(_, let uid, .out, let folder, let path, let reach):
+                    step = "send"
+                    XCTAssertEqual(folder, "/w/local-ai")
+                    XCTAssertEqual(path, log.kept[uid]?.workspaceCWD)
+                    XCTAssertTrue(path.hasSuffix("/local-ai"))
+                    XCTAssertEqual(reach.secret, log.kept[uid]?.secret)
+                case .sandboxReach(_, let uid, let agent, let provider, let reach):
+                    step = "reach"
+                    XCTAssertEqual([agent, provider], ["claude", "E2B"])
+                    XCTAssertEqual(reach.secret, log.kept[uid]?.secret)
+                case .workspaceControl(_, _, let action): step = action
+                default: step = "claim"
+                }
+                log.add(step)
+                return MoveState(moveID: "m", stage: step == fail || step == "claim" ? .failed : .moved, reason: "refused")
+            },
+            records: .init(save: { log.keep($0) }, remove: { log.drop($0) }),
+            job: .computer(SandboxStart(cwd: "/w/local-ai", agent: "claude"), folderID: "F", agentID: "A",
+                           remove: { _ in log.add("remove") }),
+            link: { _ in XCTFail("sandbox sign-in"); return Link(Said(), script: []) },
+            open: { _, _ in
+                log.add("open")
+                if fail == "open" { throw SandboxMove.Failure.refused("refused") }
+            })
+        return SandboxFlow(provider: .e2b, agent: .claude, folder: "local-ai", home: "Folder", message: "go", doing: doing)
+    }
+
+    func testCancelThenStartOnASignedInComputer() async throws {
+        for device in [HostDevice.mac, .iPhone] {
+            let log = SandboxMoveTests.Log()
+            let saved = AgentPlace.computer("gone", "Office")
+            let live = AgentPlace.computer("A", "Studio")
+            let pairing = PairingStore(ephemeral: true)
+            for (id, name) in [("A", "Studio"), ("F", "Folder"), ("out", "Desk"), ("gone", "Office")] {
+                pairing.save(DaemonEndpoint(host: name + ".example", port: 8787, credential: .token(id), useTLS: false), id: id)
+                pairing.noteMachine(name: name, os: "macos", daemonID: id, id: id)
+            }
+            let machines = Machines(pairing: pairing)
+            defer { for model in machines.models { model.leave() } }
+            let caps = Capabilities(extra: ["start_session": .bool(true)])
+            for model in machines.models {
+                model.connection.sendStub = { _ in log.add("frame") }
+                if model.machineID != "gone" { model.connection.simulateConnectedForTesting() }
+                model.connection.simulateCapabilitiesForTesting(caps, minor: Wire.workspaceMinor)
+                let signed = model.machineID != "out"
+                model.starter.receive(projects: [], agents: [
+                    StartAgentStatus(agent: .claude, available: true, detail: signed ? nil : "Signed out", models: [], signedIn: signed)
+                ])
+            }
+            let computers = machines.agentComputers
+            let context = try XCTUnwrap(machines.computer(.computer("F", "Folder")))
+            XCTAssertEqual(try JSONDecoder().decode(AgentPlace.self, from: JSONEncoder().encode(saved)), saved)
+            XCTAssertEqual(AgentPlaceWords.title(saved), "Office")
+            XCTAssertFalse(computers.contains(saved))
+            XCTAssertEqual(saved.start(for: .opencode, computers: computers), .sandbox)
+            XCTAssertEqual(live.start(for: .codex, computers: computers), live)
+            XCTAssertEqual(AgentPlace.sandbox.start(for: .claude, computers: computers), .sandbox)
+            let answers = machines.answers(saved, on: context, for: .claude)
+            XCTAssertEqual(answers.first { $0.place == saved }?.problem, "Office is offline")
+            XCTAssertEqual(answers.first { $0.place == .computer("out", "Desk") }?.problem, "Signed out")
+            XCTAssertTrue(answers.contains { $0.place == live && $0.problem == nil })
+            let message = device == .mac ? "go" : ""
+            for place in [saved, .ask] {
+                XCTAssertNil(try machines.sandboxStart(.e2b, on: context, folder: folder, agent: .claude, message: message, place: place))
+            }
+            XCTAssertTrue(machines.starts.isEmpty)
+            let host = try XCTUnwrap(machines.computer(live))
+            host.model.connection.simulateCapabilitiesForTesting(caps, minor: Wire.workspaceMinor - 1)
+            XCTAssertEqual(host.computerProblem(.claude, folder: context), StartSandboxWords.olderHome("Studio"))
+            host.model.connection.simulateCapabilitiesForTesting(caps, minor: Wire.workspaceMinor)
+            XCTAssertNil(host.computerProblem(.claude, folder: context))
+            XCTAssertNotNil(host.computerProblem(.codex, folder: context))
+            let flow = computerFlow(log)
+            XCTAssertTrue(log.steps.isEmpty, "Cancel on \(device) must leave no claim or sandbox")
+            flow.begin()
+            await settle(flow)
+            XCTAssertFalse(log.steps.contains("claim"))
+            XCTAssertEqual(log.steps.filter { $0.hasPrefix("make ") }.count, 1)
+            XCTAssertFalse(flow.lines.contains { $0.id == .signingIn })
+            XCTAssertEqual(log.steps.suffix(3), ["send", "reach", "open"])
+            let record = try XCTUnwrap(log.kept.values.first)
+            XCTAssertEqual(flow.outcome, .opened(session: record.sessionID))
+            XCTAssertEqual(record.folderComputerID, "F")
+            XCTAssertEqual(record.agentComputerID, "A")
+            XCTAssertNotNil(record.sessionID.range(of: "^[0-7][0-9A-HJKMNP-TV-Z]{25}$", options: .regularExpression))
+        }
+    }
+
+    func testAComputerStartRollsBackEveryHandoffFailure() async {
+        for step in ["send", "reach", "open"] {
+            let log = SandboxMoveTests.Log()
+            let flow = computerFlow(log, fail: step)
+            flow.begin()
+            await settle(flow)
+            XCTAssertEqual(flow.outcome, .failed("refused"))
+            XCTAssertTrue(log.steps.contains("forget"), step)
+            XCTAssertTrue(log.steps.contains("delete sbx-1"), step)
+            XCTAssertTrue(log.kept.isEmpty)
+            if step != "send" { XCTAssertTrue(log.steps.contains("remove")) }
+            XCTAssertFalse(log.steps.contains("claim"))
+        }
     }
 
     /// **The steps go in the engine's order and tick off; the account shows once approved (Q8).** The sandbox is made, the

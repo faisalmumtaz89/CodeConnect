@@ -19,11 +19,9 @@ public enum StartSandboxWords {
         "\(computer) has an older CodeConnect that cannot start a session in a sandbox. Update CodeConnect on it, then try again."
     }
 
-    /// Under the rows: what will happen to the folder, and what the sandbox does once the agent is signed in.
+    /// Under the rows, the same whatever is chosen: what goes to the sandbox.
     public static func line(folder: String?, home: String, agent: StartAgent?, device: HostDevice = .current) -> String {
-        let agent = agent?.shortName ?? "the agent"
-        return "Sends \(folder ?? "the folder") from \(home); once you approve \(agent)’s sign-in there, it works without "
-            + "asking and keeps going with this \(device.name) closed. Files git ignores, like .env, stay on \(home)."
+        "Copies your code to the sandbox, except files git ignores"
     }
 }
 

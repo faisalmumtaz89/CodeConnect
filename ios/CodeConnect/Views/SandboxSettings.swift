@@ -207,3 +207,51 @@ struct KeySheetView: View {
         }
     }
 }
+
+/// Settings › Integrations › Where agents run: one choice for every agent, from a menu of Ask me, the sandbox and each
+/// connected computer.
+struct AgentPlaceGroup: View {
+    @Environment(Machines.self) private var machines
+    let providers: SandboxProviders
+    private var place: AgentPlace { providers.agentPlace }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CC.rhythm.textSurface) {
+            CCSectionHeader(AgentPlaceWords.group)
+            Text(AgentPlaceWords.groupLine).ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+            CCCard(padding: 0) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Menu {
+                        choice(.ask)
+                        choice(.sandbox)
+                        Divider()
+                        ForEach(machines.agentComputers) { choice($0) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: CC.space.xs) {
+                            HStack(spacing: CC.space.xs) {
+                                Text(AgentPlaceWords.row).ccType(CC.type.headline).foregroundStyle(CC.text.primary)
+                                Spacer(minLength: CC.space.sm)
+                                Text(AgentPlaceWords.title(place)).ccType(CC.type.footnote).foregroundStyle(CC.text.primary)
+                                CCIcon("caret-down", size: 14).foregroundStyle(CC.text.tertiary)
+                            }
+                            Text(AgentPlaceWords.line).ccType(CC.type.footnote).foregroundStyle(CC.text.secondary)
+                                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(CC.space.md)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings.agentPlace")
+                }
+            }
+        }
+    }
+
+    private func choice(_ each: AgentPlace) -> some View {
+        Toggle(isOn: Binding(get: { each.id == place.id }, set: { _ in try? providers.choose(each) })) {
+            Text(AgentPlaceWords.title(each))
+            Text(AgentPlaceWords.detail(each))
+        }
+    }
+}

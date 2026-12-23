@@ -42,7 +42,7 @@ struct StartStepsSheet: View {
     /// back retraces the way in; nil is the home folder, which the computer
     /// names.
     enum Screen: Hashable {
-        case computer, folder, browse(String?), agent, account, branch, newWorktree, destination, start, trust
+        case computer, folder, browse(String?), agent, account, branch, newWorktree, destination, start, trust, agentPlace
     }
 
     @State private var trail: [Screen] = [.computer]
@@ -208,7 +208,7 @@ struct StartStepsSheet: View {
         case .newWorktree: return StartWords.newWorktree
         case .destination: return StartSandboxWords.place
         case .start: return "Ready to start"
-        case .trust: return FleetWords.startAnAgent
+        case .trust, .agentPlace: return FleetWords.startAnAgent
         }
     }
 
@@ -217,7 +217,7 @@ struct StartStepsSheet: View {
     private var subtitle: String? {
         switch screen {
         case .computer, .start: return nil
-        case .folder, .browse, .trust: return chosen?.machineName
+        case .folder, .browse, .trust, .agentPlace: return chosen?.machineName
         case .account: return agent?.displayName
         case .agent, .branch, .newWorktree, .destination: return project?.name
         }
@@ -245,6 +245,14 @@ struct StartStepsSheet: View {
                 choose: { sandbox = $0; revisit(.start) }, openSettings: { showsIntegrations = true })
         case .start: startStep
         case .trust: trustStep
+        case .agentPlace:
+            if let project, let agent, let sandbox {
+                ScrollView {
+                    AgentPlaceCard(agent: agent.displayName, computers: machines.answers(providers.agentPlace, on: context, for: agent),
+                                   provider: sandbox.displayName) { start(project, agent, at: $0) }
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(CC.space.md)
+                }
+            }
         }
     }
 
@@ -798,15 +806,18 @@ struct StartStepsSheet: View {
         }
     }
 
-    private func start(_ project: StartProject, _ agent: StartAgent) {
+    private func start(_ project: StartProject, _ agent: StartAgent, at answer: AgentPlace? = nil) {
         guard canStart(agent) else { go(.account); return }
         if let sandbox {
+            if screen == .agentPlace { revisit(.start) }
             let chosen = pick(agent)
             do {
-                onSandboxStarted(
-                    try machines.sandboxStart(
-                        sandbox, on: context, folder: project, agent: agent, message: "", model: chosen?.model,
-                        effort: chosen?.listed(effort)))
+                if let flow = try machines.sandboxStart(
+                    sandbox, on: context, folder: project, agent: agent, message: "", model: chosen?.model,
+                    effort: chosen?.listed(effort), place: answer ?? providers.agentPlace)
+                {
+                    onSandboxStarted(flow)
+                } else { go(.agentPlace) }
             } catch {
                 sandboxRefusal = error.localizedDescription
             }
@@ -1022,5 +1033,41 @@ struct TrustFolderCard: View {
         }
         .buttonStyle(StartRowStyle())
         .accessibilityIdentifier(id)
+    }
+}
+
+/// Where a sandbox session's agent runs, asked as the folder question is: a tap on an answer starts it.
+struct AgentPlaceCard: View {
+    let agent: String
+    let computers: [(place: AgentPlace, problem: String?)]
+    let provider: String
+    let start: (AgentPlace) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CC.space.lg) {
+            Text(AgentPlaceWords.question(agent)).ccType(CC.type.title).foregroundStyle(CC.text.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            CCProse(AgentPlaceWords.body(provider), style: CC.type.body, color: CC.text.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            CCCard(padding: 0) {
+                VStack(spacing: 0) {
+                    answer(.sandbox)
+                    ForEach(computers, id: \.place.id) { item in
+                        CCHairline().padding(.leading, CC.space.md)
+                        answer(item.place, problem: item.problem)
+                    }
+                }
+            }
+            Text(AgentPlaceWords.footnote).ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func answer(_ place: AgentPlace, problem: String? = nil) -> some View {
+        Button { start(place) } label: {
+            StartStepRow(title: AgentPlaceWords.title(place), detail: problem ?? AgentPlaceWords.detail(place, agent: agent))
+        }
+        .disabled(problem != nil)
+        .buttonStyle(StartRowStyle())
     }
 }
