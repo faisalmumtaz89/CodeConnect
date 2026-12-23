@@ -10,6 +10,7 @@ final class SandboxProvidersTests: XCTestCase {
         private var caps: [SandboxProvider: Double] = [:]
         private var chosen: SandboxProvider?
         private var place: AgentPlace?
+        var locked = false
         var refused: Set<String> = []
         var held: [SandboxProvider: Int] = [:]
 
@@ -21,7 +22,7 @@ final class SandboxProvidersTests: XCTestCase {
                 setCap: { p, cap in self.lock.withLock { self.caps[p] = cap } },
                 chosen: { self.lock.withLock { self.chosen } },
                 choose: { p in self.lock.withLock { self.chosen = p } },
-                place: { self.lock.withLock { self.place } }, setPlace: { p in self.lock.withLock { self.place = p } })
+                place: { self.lock.withLock { self.locked ? nil : self.place } }, setPlace: { p in self.lock.withLock { self.place = p } })
         }
 
         var provider: SandboxProviders.Provider {
@@ -65,6 +66,9 @@ final class SandboxProvidersTests: XCTestCase {
         phone.reload()
         XCTAssertEqual(phone.agentPlace, .computer("d1", "Studio"))
         XCTAssertEqual(Memory().providers().agentPlace, .ask, "another store")
+        memory.locked = true
+        phone.reload()
+        XCTAssertEqual(phone.agentPlace, .computer("d1", "Studio"), "a keychain that cannot be read changes nothing")
     }
 
     func testAKeyTheProviderRefusesIsNotKept() async {

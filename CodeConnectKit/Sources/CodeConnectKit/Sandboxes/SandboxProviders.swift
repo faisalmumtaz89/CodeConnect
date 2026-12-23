@@ -232,7 +232,7 @@ public final class SandboxProviders {
 
     /// Reads the store again: another device may have written it.
     public func reload() {
-        agentPlace = store.place() ?? .ask
+        agentPlace = store.place() ?? agentPlace
         let chosen = store.chosen()
         rows = SandboxProvider.allCases.sorted { $0.listName < $1.listName }.map { provider in
             let added = store.key(provider) != nil
