@@ -88,7 +88,7 @@ public struct SandboxMove: Sendable {
         let secret = Self.secret()
         let box: ActiveSandbox
         do {
-            box = try await client.make(sessionID: uid, secret: secret, size: size)
+            box = try await client.make(name: SandboxRecord.name(uid), sessionID: uid, secret: secret, size: size)
         } catch {
             _ = try? await home(.cancelMove(moveID: moveID))
             throw error

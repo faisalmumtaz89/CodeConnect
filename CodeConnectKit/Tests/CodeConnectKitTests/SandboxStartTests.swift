@@ -216,6 +216,7 @@ final class SandboxStartTests: XCTestCase {
             XCTAssertFalse(flow.lines.contains { $0.id == .signingIn })
             XCTAssertEqual(log.steps.suffix(3), ["send", "reach", "open"])
             let record = try XCTUnwrap(log.kept.values.first)
+            XCTAssertTrue(log.steps.contains("make ccw-" + record.sessionID))
             XCTAssertEqual(flow.outcome, .opened(session: record.sessionID))
             XCTAssertEqual(record.folderComputerID, "F")
             XCTAssertEqual(record.agentComputerID, "A")
@@ -632,7 +633,7 @@ final class SandboxStartTests: XCTestCase {
         var paused = false
         let release = SandboxRelease(version: "0.19.70", image: "image", installer: Data(), versions: Data())
         func checkKey() async throws {}
-        func make(sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox { fatalError() }
+        func make(name: String, sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox { fatalError() }
         func wake(_ id: String) async throws -> ActiveSandbox {
             said.add("wake")
             return ActiveSandbox(id: id, address: URL(string: "https://8787-sbx-1.example")!, headers: [:],

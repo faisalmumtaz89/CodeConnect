@@ -51,7 +51,7 @@ public struct SandboxCleanup: Sendable {
     }
 
     static func inventory(of client: any SandboxClient) async throws -> [SandboxListing] {
-        try await client.list().filter { $0.name.hasPrefix("cc-") }
+        try await client.list().filter { $0.sessionID != nil }
     }
 
     /// Delete what no session needs, and say what was.
@@ -59,7 +59,7 @@ public struct SandboxCleanup: Sendable {
     public func sweep() async throws -> [SandboxListing] {
         var deleted: [SandboxListing] = []
         for row in try await inventory() {
-            let uid = String(row.name.dropFirst(3))
+            guard let uid = row.sessionID else { continue }
             switch await standing(uid) {
             case .atHome: move.signedOut(await SandboxSignOut.run(client: client, id: row.id, box: nil))
             case .workspaceHome: break

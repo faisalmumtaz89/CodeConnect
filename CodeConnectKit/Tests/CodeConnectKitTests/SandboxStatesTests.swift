@@ -106,7 +106,7 @@ final class SandboxStatesTests: XCTestCase {
         let said: Said
         let release = SandboxRelease(version: "0.19.70", image: "image", installer: Data(), versions: Data())
         func checkKey() async throws {}
-        func make(sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox { fatalError() }
+        func make(name: String, sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox { fatalError() }
         func wake(_ id: String) async throws -> ActiveSandbox {
             said.add("wake")
             return ActiveSandbox(id: id, address: URL(string: "https://8787-sbx-1.example")!, headers: [:],

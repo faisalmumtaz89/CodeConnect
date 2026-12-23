@@ -31,7 +31,7 @@ final class SandboxRemoveTests: XCTestCase {
                                 commandURL: URL(string: "https://command.example")!, commandHeaders: [:], timerSeconds: 3600)
 
         func checkKey() async throws {}
-        func make(sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox { box }
+        func make(name: String, sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox { box }
         func wake(_ id: String) async throws -> ActiveSandbox {
             log.add("wake \(id)")
             if let wakeFailure { throw wakeFailure }
@@ -180,6 +180,20 @@ final class SandboxRemoveTests: XCTestCase {
         XCTAssertEqual(log.steps, ["wake sbx-0", "sign out", "delete sbx-0"], "home is told nothing")
     }
 
+    /// **The sandbox of an agent on a computer has a name an app before 0.19.81 does not sweep**: that app reads the
+    /// session as at home, and deletes a sandbox named `cc-<session>` with the work in it. This app sweeps both names.
+    func testAWorkspaceIsNamedApartAndSweptByItsSession() async throws {
+        var record = SandboxRecord(provider: .e2b, id: "sbx-0", size: .init(cpus: 2, memoryMB: 4096), sessionID: "A", home: nil, secret: "s")
+        XCTAssertEqual(record.name, "cc-A")
+        record.workspaceCWD = "/work/app"
+        XCTAssertFalse(record.name.hasPrefix("cc-"))
+        let log = Log()
+        var provider = Provider(log: log)
+        provider.rows = rows([record.name])
+        let swept = try await cleanup(log, provider, ["A": .workspaceHome]).sweep()
+        XCTAssertEqual(swept.map(\.name), [record.name])
+    }
+
     /// **A record that names another sandbox than the one deleted is not the deleted sandbox's, and stays.** A device moved
     /// the session out again while this one deleted the old sandbox.
     /// Must-fail: removing the record by the session alone takes the replacement sandbox's connection secret with it.
@@ -276,9 +290,10 @@ final class SandboxRemoveTests: XCTestCase {
         let log = Log()
         var provider = Provider(log: log)
         provider.rows = [SandboxListing(id: "1", name: "cc-A", state: "paused"), SandboxListing(id: "2", name: "cc-B", state: "error"),
-                         SandboxListing(id: "3", name: "cc-C", state: "running"), SandboxListing(id: "4", name: "mine", state: "running")]
+                         SandboxListing(id: "3", name: "cc-C", state: "running"), SandboxListing(id: "4", name: "mine", state: "running"),
+                         SandboxListing(id: "5", name: "ccw-D", state: "paused")]
         let found = try await cleanup(log, provider, [:]).inventory()
-        XCTAssertEqual(found.map(\.name), ["cc-A", "cc-B", "cc-C"])
+        XCTAssertEqual(found.map(\.name), ["cc-A", "cc-B", "cc-C", "ccw-D"])
         provider.rows = []
         let none = try await cleanup(log, provider, [:]).inventory()
         XCTAssertTrue(none.isEmpty)
@@ -320,7 +335,7 @@ final class SandboxWakeOnReplyTests: XCTestCase {
         let said: Said
         let release = SandboxRelease(version: "0.19.70", image: "image", installer: Data(), versions: Data())
         func checkKey() async throws {}
-        func make(sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox { fatalError() }
+        func make(name: String, sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox { fatalError() }
         func wake(_ id: String) async throws -> ActiveSandbox {
             said.add("wake")
             return ActiveSandbox(id: id, address: URL(string: "https://8787-sbx-1.example")!, headers: [:],

@@ -26,8 +26,8 @@ final class SandboxMoveTests: XCTestCase {
         }
 
         func checkKey() async throws {}
-        func make(sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox {
-            log.add("make \(sessionID)")
+        func make(name: String, sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox {
+            log.add("make \(name)")
             return box
         }
         func wake(_ id: String) async throws -> ActiveSandbox {
@@ -83,7 +83,7 @@ final class SandboxMoveTests: XCTestCase {
             .out(session: "UID1", place: "E2B", size: SandboxSize(), homeName: "Mac", moveID: "m")
         let steps = log.steps
         XCTAssertEqual(steps.first, "home claim_move")
-        XCTAssertEqual(steps[1], "make UID1")
+        XCTAssertEqual(steps[1], "make cc-UID1")
         XCTAssertTrue(steps[2].hasPrefix("command ") && steps[2].contains("'/Users/me/.codeconnect'")
                       && steps[2].contains("'/Users/me/code'"), steps[2])
         XCTAssertEqual(steps[3], "start UID1 root=/Users/me/.codeconnect")
@@ -114,7 +114,7 @@ final class SandboxMoveTests: XCTestCase {
         let steps = log.steps.map { $0.contains("auth logout") ? "sign out" : $0 }
         XCTAssertEqual(steps.count, 7, "\(steps)")
         XCTAssertEqual([steps[0], steps[1], steps[3], steps[4], steps[5], steps[6]],
-                       ["home claim_move", "make UID1", "start UID1 root=/Users/me/.codeconnect", "home cancel_move",
+                       ["home claim_move", "make cc-UID1", "start UID1 root=/Users/me/.codeconnect", "home cancel_move",
                         "sign out", "delete sbx-1"])
         XCTAssertEqual(told.all, ["sbx-1 UID1"])
         XCTAssertNil(log.kept["UID1"], "the record is dropped with the sandbox")

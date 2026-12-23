@@ -21,7 +21,7 @@ final class SandboxSignOutTests: XCTestCase {
                                 commandURL: URL(string: "https://command.example")!, commandHeaders: [:], timerSeconds: 3600)
 
         func checkKey() async throws {}
-        func make(sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox { box }
+        func make(name: String, sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox { box }
         func wake(_ id: String) async throws -> ActiveSandbox { log.add("wake \(id)"); return box }
         func pause(_ id: String) async throws {}
         func setTimer(_ box: ActiveSandbox) async throws {}

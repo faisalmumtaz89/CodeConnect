@@ -36,7 +36,13 @@ public struct SandboxRecord: Codable, Equatable, Sendable {
     /// device and the next launch to say; nil once it is woken or paused at the cap, and on a record made before.
     public var quietAt: Date?
 
-    public var name: String { "cc-" + sessionID }
+    public var name: String { Self.name(sessionID, agentOnComputer: workspaceCWD != nil) }
+
+    /// What this app names a session's sandbox. One whose agent runs on a computer is named apart: an app before 0.19.81
+    /// reads such a session as at home, and deletes a sandbox named `cc-<session>` with the work in it.
+    static func name(_ sessionID: String, agentOnComputer: Bool = false) -> String {
+        (agentOnComputer ? "ccw-" : "cc-") + sessionID
+    }
 
     public init(provider: SandboxProvider, id: String, project: SandboxProject? = nil,
                 size: SandboxSize, sessionID: String, home: String?, secret: String, root: String? = nil) {

@@ -247,7 +247,7 @@ public final class SandboxFlow: SandboxSignInApproval {
             guard move.budget.seconds(cpus: size.cpus) > 0 else { throw SandboxMove.Failure.refused("The monthly cap has been reached.") }
             let uid = Self.sessionID(), secret = SandboxMove.secret(), id = SandboxMove.newID()
             let path = "/work/" + (start.cwd as NSString).lastPathComponent
-            let box = try await client.make(sessionID: uid, secret: secret, size: size)
+            let box = try await client.make(name: SandboxRecord.name(uid, agentOnComputer: true), sessionID: uid, secret: secret, size: size)
             var workspace = SandboxRecord(provider: provider, id: box.id, project: client.project, size: size, sessionID: uid,
                                           home: home, secret: secret, root: "/cc")
             workspace.folderComputerID = folderID

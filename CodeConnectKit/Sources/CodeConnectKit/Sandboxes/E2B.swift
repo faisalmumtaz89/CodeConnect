@@ -93,8 +93,8 @@ struct E2B: SandboxClient {
                              "Content-Type": "application/connect+json", "Connect-Protocol-Version": "1"], timerSeconds: timeout)
     }
 
-    func make(sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox {
-        let (row, timeout) = try await start("/v2/sandboxes", ["templateID": template(size), "metadata": ["name": "cc-" + sessionID],
+    func make(name: String, sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox {
+        let (row, timeout) = try await start("/v2/sandboxes", ["templateID": template(size), "metadata": ["name": name],
             "autoPause": true, "autoResume": ["enabled": false], "network": ["allowPublicTraffic": false]])
         return try await finishMaking(row.string("sandboxID")) {
             let box = try active(row, timeout: timeout)

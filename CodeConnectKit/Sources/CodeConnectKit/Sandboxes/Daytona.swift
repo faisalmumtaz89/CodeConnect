@@ -24,9 +24,9 @@ struct Daytona: SandboxClient {
         return result
     }
 
-    func make(sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox {
+    func make(name: String, sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox {
         let row = try await api("POST", "", [
-            "name": "cc-" + sessionID, "public": false, "autoStopInterval": 240,
+            "name": name, "public": false, "autoStopInterval": 240,
             "buildInfo": ["dockerfileContent": "FROM " + release.image + "\n"],
             "cpu": size.cpus, "memory": size.memoryMB / 1024, "disk": size.diskGB,
             "env": sandboxEnvironment(sessionID, secret),

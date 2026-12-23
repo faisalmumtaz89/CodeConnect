@@ -12,7 +12,7 @@ final class SandboxChildrenTests: XCTestCase {
         var release: SandboxRelease { inner.release }
 
         func checkKey() async throws {}
-        func make(sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox {
+        func make(name: String, sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox {
             inner.log.add("make \(sessionID) \(size.cpus)/\(size.memoryMB)/\(size.diskGB)")
             if let refuse { throw SandboxError.refused(402, refuse) }
             return inner.box

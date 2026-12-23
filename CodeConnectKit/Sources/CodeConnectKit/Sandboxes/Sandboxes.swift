@@ -61,6 +61,11 @@ public struct SandboxListing: Sendable {
     public let id: String
     public let name: String
     public let state: String
+
+    /// The session CodeConnect made it for (`SandboxRecord.name`), or nil when something else made it.
+    var sessionID: String? {
+        ["cc-", "ccw-"].first(where: name.hasPrefix).map { String(name.dropFirst($0.count)) }
+    }
 }
 
 /// Connection credentials belong only to this start. Only the record goes to Keychain.
@@ -77,7 +82,7 @@ public protocol SandboxClient: Sendable {
     var release: SandboxRelease { get }
     var project: SandboxProject? { get }
     func checkKey() async throws
-    func make(sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox
+    func make(name: String, sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox
     func wake(_ id: String) async throws -> ActiveSandbox
     func pause(_ id: String) async throws
     func setTimer(_ box: ActiveSandbox) async throws

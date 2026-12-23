@@ -246,7 +246,7 @@ final class SandboxGithubTests: XCTestCase {
         }
 
         func checkKey() async throws {}
-        func make(sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox { fatalError() }
+        func make(name: String, sessionID: String, secret: String, size: SandboxSize) async throws -> ActiveSandbox { fatalError() }
         func wake(_ id: String) async throws -> ActiveSandbox {
             log.woken += 1
             return ActiveSandbox(
