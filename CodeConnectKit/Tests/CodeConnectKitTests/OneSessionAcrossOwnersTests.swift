@@ -34,6 +34,21 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(block?.move.title, "Move to Studio")
     }
 
+    /// The agent on a computer has an empty folder of its own there; what is shown is where its files are.
+    func testAWorkspaceSessionShowsTheSandboxsFolder() throws {
+        func shown(_ place: String?, _ cwd: String) throws -> SessionSummary {
+            var rows: [SessionSummary] = []
+            if case .sessions(let listed) = listing(place, lastSeq: 1, cwd: cwd) { rows = listed }
+            return try XCTUnwrap(rows.first)
+        }
+        let own = "/Users/x/.codeconnect/remote/\(uid)/app"
+        XCTAssertEqual(try shown(inSandbox, own).shownCwd, "/work/app")
+        XCTAssertEqual(try shown(inSandbox, own).cwd, own)
+        XCTAssertEqual(try shown(inSandbox, "/Users/x/app").shownCwd, "/Users/x/app", "its agent runs in the sandbox, at its home's path")
+        XCTAssertEqual(try shown(out, "/Users/x/app").shownCwd, "/Users/x/app")
+        XCTAssertEqual(try shown(nil, "/Users/x/app").shownCwd, "/Users/x/app")
+    }
+
     func testWorkspaceLinksWithoutACopy() throws {
         let (machines, _) = machines()
         let agent = machines.current
@@ -345,7 +360,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
     /// permission mode `mode` when one is filed, run by `agent`.
     private func listing(
         _ place: String?, lastSeq: UInt64, session: String? = nil, title: String? = nil, mode: String? = nil,
-        agent: String = "claude", codexLink: String = "none", blocked: Bool = false
+        agent: String = "claude", codexLink: String = "none", blocked: Bool = false, cwd: String = "/work/app"
     ) -> ServerMessage {
         let session = session ?? uid
         let placed = (place.map { #","place":\#($0)"# } ?? "")
@@ -356,7 +371,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
             SessionSummary.self,
             from: Data(
                 """
-                {"session_uid":"\(session)","session_id":"\(session)","cwd":"/work/app","project_label":"app",
+                {"session_uid":"\(session)","session_id":"\(session)","cwd":"\(cwd)","project_label":"app",
                  "lifecycle":"live","link":"attached","last_seq":\(lastSeq),"created_at":"2026-12-14T10:00:00Z",
                  "updated_at":"2026-12-14T10:00:00Z","blocked_on":\(blocked ? #"["ask"]"# : "[]"),"codex_link":"\(codexLink)","agent":"\(agent)"\(placed)\(titled)}
                 """.utf8))

@@ -106,8 +106,12 @@ extension RunLabel {
 
 extension SessionSummary {
     /// The run's working directory as the screen draws it. `cwd` keeps the
-    /// daemon's bytes, for copying.
-    public var shownCwd: String { cwd.displaySafe }
+    /// daemon's bytes, for copying. An agent on a computer whose files are in a sandbox has an empty folder of its own,
+    /// `remote/<session>/<project>`: the sandbox's folder of that name (`SandboxFlow`) is drawn.
+    public var shownCwd: String {
+        guard !sessionUID.isEmpty, let own = cwd.range(of: "/remote/\(sessionUID)/") else { return cwd.displaySafe }
+        return "/work/" + String(cwd[own.upperBound...]).displaySafe
+    }
 
     /// The command that picks an ended run's conversation up at the computer, or nil where there is none
     /// (`resumeSessionID`, and a folder to run it from; an archived run has no folder left). Quoted, because a person copies and runs it: the folder
@@ -115,7 +119,7 @@ extension SessionSummary {
     /// anything shell-special would run as syntax. `cd` first because Claude Code keeps a session's record under
     /// its project folder, so `--resume` is run from there.
     public var resumeCommand: String? {
-        guard !archived, let id = resumeSessionID, !shownCwd.isEmpty else { return nil }
-        return "cd \(Shell.quoted(shownCwd)) && claude --resume \(Shell.quoted(id))"
+        guard !archived, let id = resumeSessionID, !cwd.isEmpty else { return nil }
+        return "cd \(Shell.quoted(cwd.displaySafe)) && claude --resume \(Shell.quoted(id))"
     }
 }

@@ -383,9 +383,12 @@ public final class DaemonConnection {
 
     @ObservationIgnored var workspaceStatus: () -> FleetStatus? = { nil }
     func workspaceBusy() -> Bool { workspaceStatus() == .running }
+    /// The way to the sandbox a message's turn works in, whose agent runs on a computer. Asked before each message, it
+    /// tells the sandbox a turn starts, as `send` does where the agent runs there.
     func workspaceReach() async throws -> SandboxReach {
         try await wakeSandboxIfPaused()
         guard let sandbox, let box = sandbox.box, !sandboxAtCap, phase.isConnected else { throw ConnectionError.notConnected }
+        if let socket { try? await sandbox.refresh(socket, starting: false, startsTurn: true, renew: false) }
         return SandboxReach(address: box.address, headers: box.headers, secret: sandbox.record.secret)
     }
 
