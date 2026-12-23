@@ -42,6 +42,7 @@ rustls-native-certs = { workspace = true }
 libc = { workspace = true }
 # An upload's chunks arrive base64 (`put_file`); the tests also write PEM certificates.
 base64 = { workspace = true }
+similar = "2.7"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 xattr = "1"

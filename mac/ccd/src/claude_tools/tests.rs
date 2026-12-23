@@ -1,0 +1,156 @@
+use serde_json::{json, Value};
+use std::{fs, os::unix::fs::MetadataExt, path::Path, time::Duration};
+use tokio::io::{duplex, split, AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+use tokio::time::{sleep, timeout};
+
+type Client = BufReader<DuplexStream>;
+
+fn connect(cwd: &Path) -> Client {
+    let (client, server) = duplex(4096);
+    let (input, output) = split(server);
+    let cwd = cwd.to_owned();
+    tokio::spawn(async move { super::serve(&cwd, "test", input, output).await.unwrap() });
+    BufReader::new(client)
+}
+
+async fn send(c: &mut Client, message: Value) {
+    let line = format!("{message}\n");
+    c.write_all(line.as_bytes()).await.unwrap();
+}
+
+fn request(name: &str, args: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":"call","method":"tools/call","params":{"name":name,"arguments":args}})
+}
+
+async fn reply(c: &mut Client) -> Value {
+    let mut line = String::new();
+    let read = timeout(Duration::from_secs(5), c.read_line(&mut line));
+    read.await.unwrap().unwrap();
+    let msg: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(msg["id"], "call");
+    msg["result"].clone()
+}
+
+async fn call(c: &mut Client, name: &str, args: Value) -> Value {
+    send(c, request(name, args)).await;
+    reply(c).await
+}
+
+fn text(r: &Value) -> &str {
+    r["content"][0]["text"].as_str().unwrap()
+}
+
+#[tokio::test]
+async fn edits_keep_other_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = &mut connect(dir.path());
+    let p = dir.path().join("file");
+    let write = json!({"file_path":p, "content":"one\ntwo\ntwo\n"});
+    let edit = json!({"file_path":p,"old_string":"one","new_string":"ONE"});
+    let details = "codeconnect/details";
+    let r = call(c, "Write", write.clone()).await;
+    assert_eq!(r["_meta"][details]["type"], "create");
+    let r = call(c, "Read", json!({"file_path":p,"offset":2,"limit":1})).await;
+    assert_eq!(text(&r), "2\ttwo");
+    let lines = json!({"numLines":1,"totalLines":3,"startLine":2});
+    assert_eq!(r["_meta"][details]["file"], lines);
+    let ambiguous = json!({"file_path":p,"old_string":"two","new_string":"2"});
+    assert!(text(&call(c, "Edit", ambiguous).await).contains("2 matches"));
+    let bg = json!({"command":"echo more >> file; echo done > ready; sleep 10","run_in_background":true});
+    call(c, "Bash", bg).await;
+    until(|| dir.path().join("ready").exists()).await;
+    assert!(text(&call(c, "Edit", edit.clone()).await).contains("BashStop"));
+    call(c, "BashStop", json!({"id":"bash_1"})).await;
+    assert!(text(&call(c, "Write", write.clone()).await).contains("modified since read"));
+    let before = fs::metadata(&p).unwrap().ino();
+    let r = call(c, "Edit", edit.clone()).await;
+    assert!(text(&r).contains("also holds changes"));
+    let hunk = json!({"oldStart":1,"oldLines":4,"newStart":1,"newLines":4,
+        "lines":["-one","+ONE"," two"," two"," more"]});
+    assert_eq!(r["_meta"][details]["structuredPatch"], json!([hunk]));
+    assert_ne!(before, fs::metadata(&p).unwrap().ino());
+    assert_eq!(fs::read_to_string(&p).unwrap(), "ONE\ntwo\ntwo\nmore\n");
+    fs::write(&p, "changed").unwrap();
+    assert!(text(&call(c, "Edit", edit.clone()).await).contains("changed since"));
+    let fresh = &mut connect(dir.path());
+    for (tool, args) in [("Write", write), ("Edit", edit)] {
+        let r = call(fresh, tool, args).await;
+        assert!(text(&r).contains("Read it first"), "{tool} without Read");
+    }
+}
+
+#[tokio::test]
+async fn reads_are_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = &mut connect(dir.path());
+    let p = dir.path().join("image");
+    let read = json!({"file_path":p});
+    for path in [dir.path(), &p] {
+        let r = call(c, "Read", json!({"file_path":path})).await;
+        assert_eq!(r["isError"], true);
+    }
+    fs::write(&p, b"\x89PNG\0").unwrap();
+    let png = json!({"type":"image","mimeType":"image/png","data":"iVBORwA="});
+    assert_eq!(call(c, "Read", read.clone()).await["content"][0], png);
+    fs::write(&p, b"\xff").unwrap();
+    assert_eq!(text(&call(c, "Read", read.clone()).await), "1\t�");
+    fs::write(&p, b"a\0b").unwrap();
+    assert!(text(&call(c, "Read", read.clone()).await).contains("binary"));
+    fs::write(&p, vec![b'a'; 100001]).unwrap();
+    assert!(text(&call(c, "Read", read.clone()).await).contains("Use offset and limit"));
+    let mut f = fs::File::create(&p).unwrap();
+    std::io::Write::write_all(&mut f, b"\x89PNG").unwrap();
+    f.set_len(9 << 20).unwrap();
+    let r = call(c, "Read", read).await;
+    assert_eq!(r["isError"], true, "unbounded image");
+}
+
+async fn until(done: impl Fn() -> bool) {
+    timeout(Duration::from_secs(3), async {
+        while !done() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn bash_reaps_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = &mut connect(dir.path());
+    let r = call(c, "Bash", json!({"command":"printf %040000d 1"})).await;
+    assert_eq!(text(&r).len(), 30000);
+    let r = call(c, "BashStop", json!({"id":"absent"})).await;
+    assert_eq!(r["isError"], true);
+    for end in ["timeout", "cancel", "stop", "exit", "close"] {
+        let bg = matches!(end, "stop" | "close");
+        let wait = if end == "exit" { "" } else { "wait" };
+        let cmd = format!("set -m; trap '' TERM; sleep 10 & echo $! > {end}; {wait}");
+        let args = json!({"command":cmd,"run_in_background":bg,"timeout":if end=="timeout"{500}else{120000}});
+        send(c, request("Bash", args)).await;
+        let path = dir.path().join(end);
+        until(|| fs::metadata(&path).is_ok_and(|m| m.len() > 0)).await;
+        let pid = fs::read_to_string(path).unwrap();
+        let pid = pid.trim().parse::<i32>().unwrap();
+        if bg {
+            assert!(text(&reply(c).await).contains("bash_"));
+        }
+        match end {
+            "cancel" => {
+                let cancel =
+                    json!({"method":"notifications/cancelled","params":{"requestId":"call"}});
+                send(c, cancel).await;
+                assert_eq!(reply(c).await["isError"], true);
+            }
+            "stop" => {
+                let r = call(c, "BashStop", json!({"id":"bash_1"})).await;
+                assert_eq!(text(&r), "stopped");
+            }
+            "timeout" => assert!(text(&reply(c).await).contains("timed out")),
+            "close" => c.shutdown().await.unwrap(),
+            _ => assert_eq!(text(&reply(c).await), ""),
+        }
+        until(|| unsafe { libc::kill(pid, 0) } != 0).await;
+    }
+}

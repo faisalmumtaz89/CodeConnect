@@ -17,6 +17,7 @@ mod agent_record;
 mod apns;
 mod apns_sender;
 mod claude_host;
+mod claude_tools;
 mod codex_adapter;
 mod codex_approval;
 mod codex_client;

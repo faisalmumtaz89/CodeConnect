@@ -1,0 +1,371 @@
+use anyhow::{bail, ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::{json, Value};
+use std::fs::{self, File, Metadata, Permissions};
+use std::io::{Read, Write};
+use std::os::unix::prelude::*;
+use std::path::{Path, PathBuf};
+use std::{collections::HashMap, time::Duration};
+use tokio::io::{self, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::oneshot;
+
+#[cfg(test)]
+mod tests;
+
+fn list() -> Value {
+    let ty = |t: &str| json!({"type":t});
+    let (s, n, b) = (ty("string"), ty("number"), ty("boolean"));
+    let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
+        json!({
+            "name":name, "description":description,
+            "inputSchema":{"type":"object","properties":properties,"required":required},
+            "annotations":{"readOnlyHint":name=="Read"},
+            "_meta":{"anthropic/alwaysLoad":true,"anthropic/maxResultSizeChars":200000}
+        })
+    };
+    json!({"tools":[
+        tool("Read", "Reads a file. file_path must be an absolute path. Returns up to 2000 lines from the start of the file, each with its line number and a tab before it; use offset and limit for other parts of a long file. Images (PNG, JPG, GIF) are shown to you as pictures. To list a folder, use Bash.",
+            json!({"file_path":s,"offset":n,"limit":n}), &["file_path"]),
+        tool("Edit", "Replaces exact text in a file. Read the file first, so that you know its exact text. old_string must match the file exactly, indentation included, without the line numbers Read adds, and must occur once: give more surrounding text to make it unique, or set replace_all to change every occurrence.",
+            json!({"file_path":s,"old_string":s,"new_string":s,"replace_all":b}), &["file_path", "old_string", "new_string"]),
+        tool("Write", "Writes a whole file, replacing what is there. file_path must be an absolute path. Read an existing file before you replace it; the write is refused if the file changed since you read it. For a change to part of a file, prefer Edit.",
+            json!({"file_path":s,"content":s}), &["file_path", "content"]),
+        tool("Bash", "Runs a bash command and returns its output, stdout and stderr together. The working directory is kept between calls; other shell state is not. timeout is in milliseconds, 120000 unless given. Use it to search (grep, find), run tests, use git and so on; use Read, Edit and Write for file contents. With run_in_background the command keeps running and you get its ID and the file its output goes to; you are not told when it ends, so look at that file.",
+            json!({"command":s,"description":s,"timeout":n,"run_in_background":b}), &["command"]),
+        tool("BashStop", "Stops a command started with run_in_background, by its ID.",
+            json!({"id":s}), &["id"]),
+    ]})
+}
+
+fn text(body: impl AsRef<str>) -> Value {
+    json!({"content":[{"type":"text","text":body.as_ref()}]})
+}
+
+fn patch(old: &str, new: &str) -> Value {
+    if old.lines().chain(new.lines()).nth(600_000).is_some() {
+        return json!([]);
+    }
+    let [a, b] = [old, new].map(|s| s.lines().collect::<Vec<_>>());
+    let diff = similar::TextDiff::configure()
+        .timeout(Duration::from_millis(200))
+        .diff_slices(&a, &b);
+    let (mut hunks, mut size) = (vec![], 0);
+    for group in diff.grouped_ops(3) {
+        let (i, k) = (group[0].old_range().start, group[0].new_range().start);
+        let last = group.last().unwrap();
+        let mut lines = vec![];
+        for line in group.iter().flat_map(|op| diff.iter_changes(op)) {
+            size += line.value().len() + 4;
+            if size > 200_000 {
+                return json!([]);
+            }
+            lines.push(format!("{}{}", line.tag(), line.value()));
+        }
+        hunks.push(json!({"oldStart":i+1,"oldLines":last.old_range().end-i,
+            "newStart":k+1,"newLines":last.new_range().end-k,"lines":lines}));
+    }
+    json!(hunks)
+}
+
+const MAX: usize = 8 << 20;
+const STALE: &str = "File has been modified since read, either by the user or by a linter. Read it again before attempting to write it.";
+
+fn read(data: &[u8], args: &Value) -> Result<Value> {
+    for (magic, mime) in [
+        (b"\x89PNG".as_slice(), "image/png"),
+        (b"\xff\xd8\xff", "image/jpeg"),
+        (b"GIF8", "image/gif"),
+    ] {
+        if data.starts_with(magic) {
+            ensure!(data.len() <= 4 << 20, "Image too large. Resize it first.");
+            let data = STANDARD.encode(data);
+            return Ok(json!({"content":[{"type":"image","mimeType":mime,"data":data}]}));
+        }
+    }
+    let binary = data.iter().take(8000).any(|&b| b == 0);
+    ensure!(!binary, "This tool cannot read binary files.");
+    let offset = args["offset"].as_u64().unwrap_or(1).max(1);
+    let limit = args["limit"].as_u64().unwrap_or(2000);
+    let (mut total, mut count, mut body) = (0, 0, String::new());
+    let (size, mut chars) = (data.len(), 0);
+    for line in String::from_utf8_lossy(data).lines() {
+        total += 1;
+        if total >= offset && count < limit {
+            let row = format!("{total}\t{line}\n");
+            chars += row.chars().count();
+            if chars > 100001 {
+                bail!("File content ({size} bytes) exceeds the limit. Use offset and limit.");
+            }
+            body.push_str(&row);
+            count += 1;
+        }
+    }
+    body.pop();
+    let file = json!({"numLines":count,"startLine":offset,"totalLines":total});
+    let mut r = text(body);
+    r["_meta"]["codeconnect/details"] = json!({"file":file});
+    Ok(r)
+}
+
+// Bash can change any path. Hold a shared lock on the workspace for its lifetime
+// and exclude it through the final check and rename, including across streams.
+fn lock(root: &Path, mode: i32) -> Result<File> {
+    let f = File::open(root)?;
+    if unsafe { libc::flock(f.as_raw_fd(), mode | libc::LOCK_NB) } != 0 {
+        bail!("Wait for the other command to finish or stop it with BashStop, then retry.");
+    }
+    Ok(f)
+}
+
+type Stamp = (u64, i64, i64, [u8; 32]);
+fn stamp(m: &Metadata, bytes: &[u8]) -> Stamp {
+    let hash = protocol::hash::sha256_bytes(bytes);
+    (m.ino(), m.mtime(), m.mtime_nsec(), hash)
+}
+
+fn load(path: &Path) -> Result<(Vec<u8>, Metadata)> {
+    let mut opts = File::options();
+    let f = opts.read(true).custom_flags(libc::O_NONBLOCK).open(path)?;
+    let m = f.metadata()?;
+    let name = path.display();
+    ensure!(!m.is_dir(), "[Errno 21] Is a directory: '{name}'");
+    ensure!(m.is_file(), "Use a regular file.");
+    let mut data = Vec::new();
+    f.take(MAX as u64 + 1).read_to_end(&mut data)?;
+    ensure!(data.len() <= MAX, "Too large. Read a slice with Bash.");
+    Ok((data, m))
+}
+
+type Seen = HashMap<PathBuf, Stamp>;
+const UNREAD: &str = "File has not been read yet. Read it first before writing to it.";
+fn file(root: &Path, cwd: &Path, seen: &mut Seen, name: &str, a: &Value) -> Result<Value> {
+    let p = a["file_path"].as_str().context("Missing file_path")?;
+    let path = cwd.join(p);
+    let exists = path.try_exists()?;
+    let (data, mode, prior, target) = if exists {
+        let target = path.canonicalize()?;
+        let (bytes, m) = load(&target)?;
+        let before = stamp(&m, &bytes);
+        if name == "Read" {
+            let r = read(&bytes, a)?;
+            seen.insert(path, before);
+            return Ok(r);
+        }
+        ensure!(seen.contains_key(&path), "{UNREAD}");
+        (bytes, m.mode() & 0o777, Some(before), target)
+    } else {
+        let missing = format!("[Errno 2] No such file or directory: '{p}'");
+        ensure!(name == "Write", "{missing}");
+        (vec![], 0o644, None, path.clone())
+    };
+    let changed = seen.get(&path) != prior.as_ref();
+    let old = std::str::from_utf8(&data)?;
+    ensure!(!old.contains('\0'), "This tool cannot edit binary files.");
+    let mut details = json!({"structuredPatch":[]});
+    let (new, mut result) = if name == "Write" {
+        ensure!(!changed, "{STALE}");
+        let create = ("create", "File created successfully at: ");
+        let update = ("update", "The file has been updated: ");
+        let (kind, msg) = if exists { update } else { create };
+        details["type"] = json!(kind);
+        let content = a["content"].as_str().context("Missing content")?;
+        (content.to_owned(), text(format!("{msg}{p}")))
+    } else {
+        let from = a["old_string"].as_str().context("Missing old_string")?;
+        let to = a["new_string"].as_str().context("Missing new_string")?;
+        let n = old.matches(from).count();
+        const MISSING: &str = "String to replace not found in file.";
+        if n == 0 && changed {
+            bail!("{MISSING} The file has changed since you last read it.");
+        }
+        ensure!(n > 0, "{MISSING}");
+        if n > 1 && a["replace_all"] != true {
+            bail!("Found {n} matches of the string to replace, but replace_all is false.");
+        }
+        let len = old.len() - n * from.len() + n * to.len();
+        ensure!(len <= MAX, "Replacement too large.");
+        const NOTE: &str = " It also holds changes made since you last read it: read it again before an edit that depends on them.";
+        let note = if changed { NOTE } else { "" };
+        let msg = format!("The file {p} has been updated successfully.{note}");
+        (old.replace(from, to), text(msg))
+    };
+    ensure!(new.len() <= MAX, "File too large.");
+    let parent = target.parent().context("Missing folder")?;
+    fs::create_dir_all(parent)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(new.as_bytes())?;
+    let f = tmp.as_file();
+    f.set_permissions(Permissions::from_mode(mode))?;
+    f.sync_all()?;
+    let saved = stamp(&f.metadata()?, new.as_bytes());
+    if let Some(before) = prior {
+        let guard = lock(root, libc::LOCK_EX)?;
+        let (now, m) = load(&path)?;
+        let same = stamp(&m, &now) == before && path.canonicalize()? == target;
+        ensure!(same, "{STALE}");
+        tmp.persist(target)?;
+        drop(guard);
+        details["structuredPatch"] = patch(old, &new);
+    } else {
+        tmp.persist_noclobber(target)?;
+    }
+    seen.insert(path, saved);
+    result["_meta"]["codeconnect/details"] = details;
+    Ok(result)
+}
+
+struct Group(i32);
+
+// With job control on, signal the jobs before they lose their parent.
+fn signal(group: i32, sig: i32) {
+    for job in protocol::proc_identity::tool_groups(group) {
+        unsafe { libc::killpg(job.pid, libc::SIGKILL) };
+    }
+    unsafe { libc::killpg(group, sig) };
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        signal(self.0, libc::SIGKILL);
+    }
+}
+
+async fn bash(
+    mut child: tokio::process::Child,
+    group: Group,
+    pipe: OwnedFd,
+    log: Option<File>,
+    timeout: u64,
+    cancel: oneshot::Receiver<()>,
+) -> Result<Value> {
+    let (mut bytes, mut late) = (vec![], "");
+    let capture = async {
+        let mut pipe = tokio::net::unix::pipe::Receiver::from_owned_fd(pipe)?;
+        if let Some(log) = log {
+            let mut out = tokio::fs::File::from_std(log);
+            io::copy(&mut (&mut pipe).take(MAX as u64), &mut out).await?;
+        } else {
+            (&mut pipe).take(120000).read_to_end(&mut bytes).await?;
+        }
+        io::copy(&mut pipe, &mut io::sink()).await
+    };
+    let wait = async {
+        tokio::select! {
+            status = child.wait() => { drop(group); return status; }
+            _ = tokio::time::sleep(Duration::from_millis(timeout)) => late="\nCommand timed out",
+            _ = cancel => late="\nCommand cancelled",
+        }
+        signal(group.0, libc::SIGTERM);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        drop(group);
+        child.wait().await
+    };
+    let (status, _) = tokio::try_join!(wait, capture)?;
+    let output = String::from_utf8_lossy(&bytes);
+    let s: String = output.chars().take(30000).collect();
+    let code = status.code().unwrap_or(-status.signal().unwrap_or(1));
+    ensure!(code == 0 && late.is_empty(), "Exit code {code}\n{s}{late}");
+    Ok(text(s))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) async fn serve(
+    cwd: impl AsRef<Path>,
+    _uid: &str,
+    input: impl io::AsyncRead + Unpin,
+    mut output: impl io::AsyncWrite + Unpin,
+) -> Result<()> {
+    let root = cwd.as_ref();
+    let (mut cwd, mut seen) = (root.to_owned(), Seen::new());
+    let logs = tempfile::tempdir()?;
+    let (mut jobs, mut next) = (tokio::task::JoinSet::new(), 0u64);
+    let (mut running, mut stops) = (HashMap::new(), HashMap::new());
+    let mut lines = BufReader::new(input).take(MAX as u64).lines();
+    loop {
+        let (id, result): (Value, Result<Value>) = tokio::select! {
+            Some(done) = jobs.join_next() => {
+                let (key, result, pwd): (Value, _, tempfile::NamedTempFile) = done?;
+                running.remove(&key);
+                if key.is_array() {
+                    let Some(id) = stops.remove(&key) else { continue };
+                    (id, Ok(text("stopped")))
+                } else {
+                    let mut dir = String::new();
+                    if pwd.as_file().take(4096).read_to_string(&mut dir).is_ok() && !dir.trim().is_empty() {
+                        cwd = dir.trim().into();
+                    }
+                    (key, result)
+                }
+            }
+            line = lines.next_line() => {
+                let Some(line) = line? else { break };
+                ensure!(lines.get_mut().limit() > 0, "MCP request too large");
+                lines.get_mut().set_limit(MAX as u64);
+                let msg: Value = serde_json::from_str(&line)?;
+                let p = &msg["params"];
+                let method = msg["method"].as_str().unwrap_or("");
+                if method == "notifications/cancelled" { running.remove(&p["requestId"]); }
+                let Some(id) = msg.get("id") else { continue };
+                let a = &p["arguments"];
+                let name = p["name"].as_str().unwrap_or("");
+                let result: Result<Option<Value>> = (|| Ok(Some(match method {
+                    "initialize" => json!({"protocolVersion":p["protocolVersion"],"capabilities":{"tools":{}},
+                        "serverInfo":{"name":"sbx","version":"1"}}),
+                    "tools/list" => list(),
+                    "tools/call" => match name {
+                        "Read" | "Edit" | "Write" => file(root, &cwd, &mut seen, name, a)?,
+                        "BashStop" => {
+                            let label = a["id"].as_str().context("Missing id")?;
+                            let n = label.strip_prefix("bash_").and_then(|s| s.parse::<u64>().ok());
+                            ensure!(n.is_some_and(|i| (1..=next).contains(&i)), "'{label}'");
+                            let key = json!([label]);
+                            if running.remove(&key).is_some() {
+                                stops.insert(key, id.clone());
+                                return Ok(None);
+                            }
+                            text("stopped")
+                        }
+                        "Bash" => {
+                            let guard = lock(root, libc::LOCK_SH)?;
+                            let pwd = tempfile::NamedTempFile::new_in(logs.path())?;
+                            let command = a["command"].as_str().context("Missing command")?;
+                            let mut cmd = tokio::process::Command::new("bash");
+                            let cleanup = r#"trap 'if [[ $- == *m* ]]; then for p in $(jobs -p); do kill -KILL -- -"$p" 2>/dev/null || :; done; fi' EXIT"#;
+                            let script = format!("{cleanup}\n{command}\n__rc=$?; pwd -P > \"$CC_PWD\"; exit $__rc");
+                            cmd.args(["-c", &script]).current_dir(&cwd).env("CC_PWD", pwd.path());
+                            let bg = a["run_in_background"] == true;
+                            let label = format!("bash_{}", next + 1);
+                            let path = logs.path().join(format!("{label}.out"));
+                            let log = if bg { Some(File::create(&path)?) } else { None };
+                            let (pipe, _, child) = crate::spawn::spawn_login(cmd)?;
+                            let group = Group(child.id().unwrap() as i32);
+                            let key = if bg { json!([label]) } else { id.clone() };
+                            let (tx, rx) = oneshot::channel();
+                            running.insert(key.clone(), tx);
+                            let ms = a["timeout"].as_u64().unwrap_or(if bg { u64::MAX } else { 120000 });
+                            jobs.spawn(async move {
+                                let _guard = guard;
+                                (key, bash(child, group, pipe, log, ms, rx).await, pwd)
+                            });
+                            if !bg { return Ok(None) }
+                            next += 1;
+                            text(format!("Command running in background with ID: {label}. Output is being written to: {}", path.display()))
+                        }
+                        _ => bail!("Unknown tool: {name}"),
+                    },
+                    _ => json!({}),
+                })))();
+                let Some(result) = result.transpose() else { continue };
+                (id.clone(), result)
+            }
+        };
+        let result = result.unwrap_or_else(
+            |e| json!({"isError":true,"content":[{"type":"text","text":e.to_string()}]}),
+        );
+        let reply = json!({"jsonrpc":"2.0","id":id,"result":result});
+        output.write_all(format!("{reply}\n").as_bytes()).await?;
+        output.flush().await?;
+    }
+    jobs.shutdown().await;
+    Ok(())
+}
