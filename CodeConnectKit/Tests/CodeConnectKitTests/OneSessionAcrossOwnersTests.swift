@@ -256,6 +256,28 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertFalse(box.connection.workspaceBusy())
     }
 
+    /// The sandbox's daemon lists no session while its agent is on a computer: its list takes nothing from the changes
+    /// read there.
+    func testAWorkspacesListKeepsTheChangesOnScreen() async throws {
+        let (pair, a, _) = try twoComputers()
+        a.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        let box = try XCTUnwrap(pair.holdSandbox(session: uid, sandboxID: remote.id, record: remote))
+        live(box, minor: Wire.workspaceMinor)
+        let session = uid
+        box.connection.sendStub = { [weak box] frame in
+            guard case .getDiff = frame else { return }
+            box?.connection.injectForTesting(
+                .diff(SessionDiff(sessionID: session, unified: "", truncated: false, capturedAt: "", note: nil)))
+        }
+        box.connection.injectForTesting(.sessions([]))
+        box.loadDiff(key: uid)
+        func shown() -> Bool { if case .loaded = box.diffState(for: session) { true } else { false } }
+        await until { shown() }
+        XCTAssertTrue(shown(), "read once")
+        box.connection.injectForTesting(.sessions([]))
+        XCTAssertTrue(shown(), "and still there after the next list")
+    }
+
     func testWorkspaceBusyNeedsCurrentWork() async throws {
         let (pair, a, _) = try twoComputers()
         let sent = written(a)

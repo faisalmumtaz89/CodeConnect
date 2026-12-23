@@ -2474,6 +2474,12 @@ public final class AppModel {
         #endif
     }
 
+    /// Whether this model shows `key`'s changes: a session its daemon lists, or the one whose files its sandbox holds
+    /// while the agent runs on a computer, which that daemon never lists.
+    private func serves(_ key: String) -> Bool {
+        states[key] != nil || workspaceOwner != nil && key == sandboxSession
+    }
+
     private func commitList() {
         // A run that left the Mac takes its review mark and its unsent reply
         // with it as its row leaves the screen, not before: a row drawn as
@@ -2483,12 +2489,12 @@ public final class AppModel {
             forgetKept(for: key)
         }
         departedMarks.removeAll()
-        if reviews.contains(where: { states[$0.key] == nil }) {
-            reviews = reviews.filter { states[$0.key] != nil }
+        if reviews.contains(where: { !serves($0.key) }) {
+            reviews = reviews.filter { serves($0.key) }
         }
-        if runConflicts.contains(where: { states[$0.key] == nil }) {
-            runConflicts = runConflicts.filter { states[$0.key] != nil }
-            conflictHunks = conflictHunks.filter { states[$0.key] != nil }
+        if runConflicts.contains(where: { !serves($0.key) }) {
+            runConflicts = runConflicts.filter { serves($0.key) }
+            conflictHunks = conflictHunks.filter { serves($0.key) }
         }
         // Each assigned only when it differs: `@Observable` fires on the
         // assignment, and an equal list redraws every row for nothing.
