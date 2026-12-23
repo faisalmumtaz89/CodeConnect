@@ -227,18 +227,19 @@ impl Daemon {
         let target = self.sandbox_target(uid).await?;
         let (mut link, cwd) = Link::workspace(&target).await?;
         let uid = uid.to_owned();
+        let (version, wait) = match &helper {
+            ToolHelper::CodexExecServer { version } => {
+                (Some(version.clone()), Duration::from_secs(70))
+            }
+            ToolHelper::ClaudeTools => (None, CONNECT_WAIT),
+        };
         link.send(&ClientMessage::OpenToolStream { uid, helper })
             .await?;
-        let reply = tokio::time::timeout(CONNECT_WAIT, link.next()).await??;
+        let reply = tokio::time::timeout(wait, link.next()).await??;
         let ServerMessage::ToolStreamOpened { codex_version } = reply else {
             bail!("The sandbox refused the tool stream.");
         };
-        if matches!(helper, ToolHelper::CodexExecServer) {
-            anyhow::ensure!(
-                codex_version.as_deref() == Some(crate::codex_remote::VERSION),
-                crate::codex_remote::MISMATCH
-            );
-        }
+        anyhow::ensure!(codex_version == version, crate::codex_remote::INSTALL);
         let (client, io) = io::duplex(65536);
         tokio::spawn(pump(link.socket, io));
         Ok((client, cwd))
@@ -293,8 +294,14 @@ struct Exec(tokio::process::Child);
 impl Drop for Exec {
     fn drop(&mut self) {
         if let Some(pid) = self.0.id() {
+            // Find Codex's separate command groups while their parent still exists.
+            let tools = protocol::proc_identity::tool_groups(pid as i32);
             // SAFETY: the unreaped child leads the process group we created for this stream.
             unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+            if !tools.is_empty() {
+                let boot = protocol::proc_identity::boot_identity();
+                crate::codex_host::end_tools("exec-server", &tools, boot);
+            }
         }
     }
 }

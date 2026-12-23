@@ -750,10 +750,8 @@ where
                     if matches!(helper, protocol::ws::ToolHelper::ClaudeTools) {
                         anyhow::bail!("Claude tools are unavailable.");
                     }
-                    let codex = if matches!(helper, protocol::ws::ToolHelper::CodexExecServer) {
-                        let bin = daemon.config.agent_bin(&protocol::agent::AgentKind::Codex);
-                        let env = crate::start_session::phone_environment();
-                        crate::start_session::codex_probe(&env, bin).await.ok()
+                    let codex = if let protocol::ws::ToolHelper::CodexExecServer { version } = &helper {
+                        crate::codex_remote::executor(&daemon, version).await
                     } else { None };
                     let codex_version = codex.as_ref().map(|c| c.version.clone());
                     send(&mut sink, &ServerMessage::ToolStreamOpened { codex_version }).await?;
@@ -766,7 +764,6 @@ where
                             return crate::claude_tools::serve(cwd.as_ref(), &session_uid, input, output).await;
                         }
                         let codex = codex.context("Missing Codex")?;
-                        anyhow::ensure!(codex.version == crate::codex_remote::VERSION, "Wrong Codex version");
                         crate::sandbox_link::serve(codex.path, &cwd, io).await
                     };
                     return tokio::select! {
@@ -1197,6 +1194,22 @@ where
                     continue;
                 }
 
+                if let ClientMessage::Compose { session_id, request_id, text, payload_hash, attachments } = parsed {
+                    // A first remote message can wait for a Codex installation.
+                    let remote = daemon.remote_run(&session_id);
+                    let (daemon, id) = (daemon.clone(), connection.id);
+                    let answer = async move {
+                        let result = daemon.compose(&session_id, &request_id, text, &payload_hash, id, &attachments).await;
+                        ServerMessage::ComposeResult { session_id, request_id, result }
+                    };
+                    if remote {
+                        let replies = replies_tx.clone();
+                        tokio::spawn(async move { let _ = replies.send(answer.await); });
+                    } else {
+                        send(&mut sink, &answer.await).await?;
+                    }
+                    continue;
+                }
                 handle_message(
                     &daemon,
                     &mut sink,
@@ -1657,6 +1670,7 @@ where
         | ClientMessage::ClaimMove { .. }
         | ClientMessage::WorkspaceMove(_)
         | ClientMessage::SandboxReach(_)
+        | ClientMessage::Compose { .. }
         | ClientMessage::OpenToolStream { .. }
         | ClientMessage::RunMove { .. }
         | ClientMessage::GetMove { .. }
@@ -2041,38 +2055,6 @@ where
                 Err(reason) => protocol::ws::PutFileResult::Refused { reason },
             };
             send(sink, &ServerMessage::PutFileResult { upload_id, result }).await?;
-        }
-        // Say something to a Codex session. Every refusal is a typed `Rejected` naming
-        // the reason, so a mutation result is never a silence, and a Claude session is
-        // refused by the agent branch inside — the daemon is the one place that knows
-        // which agent a run is hosting, and `send_text` is where a Claude session's free
-        // text goes.
-        ClientMessage::Compose {
-            session_id,
-            request_id,
-            text,
-            payload_hash,
-            attachments,
-        } => {
-            let result = daemon
-                .compose(
-                    &session_id,
-                    &request_id,
-                    text,
-                    &payload_hash,
-                    connection,
-                    &attachments,
-                )
-                .await;
-            send(
-                sink,
-                &ServerMessage::ComposeResult {
-                    session_id,
-                    request_id,
-                    result,
-                },
-            )
-            .await?;
         }
         ClientMessage::PreviewRewind {
             session_id,
@@ -10041,7 +10023,15 @@ pub(crate) mod tests {
             .tool_stream("other", ClaudeTools)
             .await
             .is_err());
-        for (helper, data) in [(ClaudeTools, b"{}\n"), (CodexExecServer, b"\0\xff\x01")] {
+        for (helper, data) in [
+            (ClaudeTools, b"{}\n"),
+            (
+                CodexExecServer {
+                    version: "0.179.0".into(),
+                },
+                b"\0\xff\x01",
+            ),
+        ] {
             let (mut tools, _) = agent.daemon.tool_stream(&uid, helper).await?;
             tools.write_all(data).await?;
             let mut line = [0; 3];

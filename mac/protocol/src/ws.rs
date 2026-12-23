@@ -1450,11 +1450,11 @@ impl ServerMessage {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolHelper {
     ClaudeTools,
-    CodexExecServer,
+    CodexExecServer { version: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

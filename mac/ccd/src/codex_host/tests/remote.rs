@@ -10,11 +10,11 @@ async fn reach(r: &Rig, target: &SandboxReach) {
     assert!(r.daemon.remote_run(&target.session_uid));
 }
 
-async fn setup(version: &str) -> (Rig, impl Drop, SandboxReach) {
+async fn setup(computer: &str, version: &str) -> (Rig, impl Drop, SandboxReach) {
     let mut r = rig();
     let bin = stand_in(&r, "exec /bin/sleep 45");
     let script = fs::read_to_string(&bin).unwrap();
-    fs::write(bin, script.replace("0.167.0", "0.179.0")).unwrap();
+    fs::write(bin, script.replace("0.167.0", computer)).unwrap();
     let exec = r.root.join("sandbox-codex");
     fs::write(
         &exec,
@@ -104,21 +104,102 @@ async fn tools(add: &Value) -> tokio_tungstenite::WebSocketStream<tokio::net::Tc
 }
 
 #[tokio::test]
-async fn remote_codex_refuses_different_versions() {
+async fn remote_codex_refuses_old_computer() {
     let _env = crate::ProcessEnvRead::take();
-    let (r, _server, target) = setup("0.178.0").await;
+    let (r, _server, target) = setup("0.178.0", "0.179.0").await;
     let reply = said_now(&r.daemon, &target.session_uid, "wrong").await;
     assert!(
-        matches!(&reply, ComposeResult::Rejected { reason } if reason.contains("0.179.0")),
+        matches!(&reply, ComposeResult::Rejected { reason } if reason.contains("0.179.0") && reason.contains("Update Codex")),
         "{reply:?}"
     );
     assert_eq!(launches(&r), 0);
 }
 
 #[tokio::test]
+async fn remote_codex_matches_newer_versions_and_reuses_the_install() {
+    let _env = crate::ProcessEnvRead::take();
+    let Some(folder) = std::env::var_os("TEST_NPM_DIR") else {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("npm");
+        fs::write(
+            &bin,
+            r#"#!/bin/sh
+echo "$@" >> "$TEST_NPM_DIR/calls"
+while [ "$1" != "--prefix" ]; do [ "$#" -gt 0 ] || exit 1; shift; done
+mkdir -p "$2/node_modules/.bin"
+cp "$TEST_NPM_DIR/copy" "$2/node_modules/.bin/codex"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+        let status = crate::spawn::spawn_std(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("remote_codex_matches_newer_versions_and_reuses_the_install")
+                .arg("--nocapture")
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+                .env("TEST_NPM_DIR", dir.path())
+                .env("CODECONNECT_HOME", dir.path().join("cc")),
+        )
+        .unwrap()
+        .wait()
+        .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let dir = Path::new(&folder);
+    let (r, _server, target) = setup("0.180.1", "0.179.0").await;
+    let uid = &target.session_uid;
+    for bad in [
+        "0.178.0",
+        "0.180.1 --global",
+        "01.2.3",
+        "+1.2.3",
+        "0.180.1/../",
+        "1.2.3-beta",
+    ] {
+        let helper = protocol::ws::ToolHelper::CodexExecServer {
+            version: bad.into(),
+        };
+        assert!(r.daemon.tool_stream(uid, helper).await.is_err(), "{bad}");
+    }
+    assert!(!dir.join("calls").exists());
+    let no_copy = said_now(&r.daemon, uid, "unavailable").await;
+    assert!(
+        matches!(&no_copy, ComposeResult::Rejected { reason } if reason.contains("sandbox") && reason.contains("install")),
+        "{no_copy:?}"
+    );
+    assert_eq!(launches(&r), 0);
+    fs::copy(r.root.join("sandbox-codex"), dir.join("copy")).unwrap();
+    let wrong = said_now(&r.daemon, uid, "wrong package").await;
+    assert!(matches!(wrong, ComposeResult::Rejected { .. }));
+    assert_eq!(launches(&r), 0);
+    let script = fs::read_to_string(r.root.join("sandbox-codex")).unwrap();
+    fs::write(dir.join("copy"), script.replace("0.179.0", "0.180.1")).unwrap();
+    fs::set_permissions(dir.join("copy"), fs::Permissions::from_mode(0o700)).unwrap();
+    let mut sent = saying(&r.daemon, uid, "retry", "hello");
+    let (mut ws, add) = tokio::select! {
+        result = &mut sent => panic!("retry did not launch: {result:?}"),
+        pair = connect(&r, 1) => pair,
+    };
+    let (_, turn) = thread(&mut ws, &r, false, true).await;
+    let call = asked(&mut ws, "turn/start").await;
+    answer(&mut ws, &call, json!({"turn":{"id":turn}})).await;
+    assert!(matches!(sent.await.unwrap(), ComposeResult::Started { .. }));
+    for _ in 0..2 {
+        let mut pipe = tools(&add).await;
+        pipe.send(Message::text("hello")).await.unwrap();
+        assert_eq!(pipe.next().await.unwrap().unwrap(), Message::text("hello"));
+    }
+    let calls = fs::read_to_string(dir.join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 3, "{calls}");
+    assert!(calls.lines().all(|l| l.contains("@openai/codex@0.180.1")));
+    app_server_ended(&r, uid, ws).await;
+}
+
+#[tokio::test]
 async fn remote_codex_proves_each_launch_including_mail() {
     let _env = crate::ProcessEnvRead::take();
-    let (mut r, _server, target) = setup("0.179.0").await;
+    let (mut r, _server, target) = setup("0.179.0", "0.179.0").await;
     let uid = target.session_uid.as_str();
     for (n, proof) in [(1, false), (2, true), (3, false), (4, true)] {
         let sent = if n < 4 {
@@ -179,9 +260,9 @@ async fn remote_codex_proves_each_launch_including_mail() {
 }
 
 #[tokio::test]
-async fn remote_codex_approves_only_the_sandbox_and_cleans_its_terminals() {
+async fn remote_codex_interrupt_preserves_servers_until_session_stop() {
     let _env = crate::ProcessEnvRead::take();
-    let (r, _server, target) = setup("0.179.0").await;
+    let (r, _server, target) = setup("0.179.0", "0.179.0").await;
     let uid = target.session_uid.as_str();
     let sent = saying(&r.daemon, uid, "first", "hello");
     let (mut ws, add) = connect(&r, 1).await;
@@ -218,20 +299,26 @@ async fn remote_codex_approves_only_the_sandbox_and_cleans_its_terminals() {
     let stop = stopping(&r.daemon, uid, "stop", &turn);
     let interrupt = asked(&mut ws, "turn/interrupt").await;
     answer(&mut ws, &interrupt, json!({})).await;
+    tell(&mut ws, &its_turn_ended("interrupted")).await;
+    tokio::select! {
+        result = stop => assert!(matches!(result.unwrap(), protocol::ws::InterruptResult::Aborted { .. })),
+        call = next_frame(&mut ws) => panic!("unexpected request on interrupt: {call:?}"),
+    }
+    assert!(!protocol::proc_identity::exited(pid));
+    assert_eq!(
+        r.daemon.stop_run(uid).await,
+        protocol::ws::StopRunResult::Stopping
+    );
     let clean = asked(&mut ws, "thread/backgroundTerminals/clean").await;
     assert_eq!(clean["params"]["threadId"], id);
     pipe.send(Message::text("clean")).await.unwrap();
     assert_eq!(pipe.next().await.unwrap().unwrap(), Message::text("clean"));
     answer(&mut ws, &clean, json!({})).await;
-    tell(&mut ws, &its_turn_ended("interrupted")).await;
-    assert!(matches!(
-        stop.await.unwrap(),
-        protocol::ws::InterruptResult::Aborted { .. }
-    ));
     assert!(protocol::proc_identity::exited(pid));
     assert_eq!(
         fs::read_to_string(Path::new(&r.project).join("calls")).unwrap(),
         "executed\n"
     );
-    app_server_ended(&r, uid, ws).await;
+    drop(ws);
+    row_once(&r, uid, Lifecycle::Exited).await;
 }

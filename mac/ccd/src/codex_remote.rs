@@ -1,5 +1,6 @@
 //! One authenticated loopback endpoint per app-server. Each connection gets a fresh
 //! sandbox stream. Nothing from a broken connection is replayed.
+use crate::start_session::{agent_output, codex_probe, phone_environment, ReadyCodex};
 use crate::{codex_client::Client, state::Daemon};
 use anyhow::{ensure, Result};
 use futures_util::{SinkExt, StreamExt};
@@ -11,10 +12,70 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio_tungstenite::tungstenite::{handshake::server::Request, Message};
 
-pub(crate) const VERSION: &str = "0.179.0";
-pub(crate) const MISMATCH: &str = "Codex 0.179.0 is needed on this computer and in the sandbox.";
+pub(crate) const UPDATE: &str =
+    "Update Codex on this computer to 0.179.0 or later to work in the sandbox.";
+pub(crate) const INSTALL: &str =
+    "The sandbox could not install the same version of Codex as this computer. Nothing was sent.";
 pub(crate) const UNPROVEN: &str =
     "Codex could not confirm that it would work only in the sandbox. Nothing was sent.";
+
+fn supported(version: &str) -> bool {
+    crate::start_session::version_in(version)
+        .is_some_and(|((a, b, c), _)| (a, b, c) >= (0, 179, 0) && version == format!("{a}.{b}.{c}"))
+}
+
+pub(crate) async fn executor(daemon: &Daemon, version: &str) -> Option<ReadyCodex> {
+    use std::process::Stdio;
+    if !supported(version) {
+        return None;
+    }
+    let env = phone_environment();
+    let configured = daemon.config.agent_bin(&protocol::agent::AgentKind::Codex);
+    if let Ok(own) = codex_probe(&env, configured).await {
+        if own.version == version {
+            return Some(own);
+        }
+    }
+    // One workspace per sandbox. A reconnect can arrive while npm is still unpacking.
+    static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = INSTALLING.lock().await;
+    let root = protocol::root_dir().join("exec-server");
+    let dir = root.join(version);
+    let staging = if dir.exists() {
+        None
+    } else {
+        protocol::fsperm::private_dir(&root).ok()?;
+        let tmp = tempfile::tempdir_in(&root).ok()?;
+        let mut npm = tokio::process::Command::new("npm");
+        npm.current_dir(tmp.path())
+            .args(["install", "--prefix"])
+            .arg(tmp.path())
+            .args(["--ignore-scripts", "--no-audit", "--no-fund"])
+            .arg(format!("@openai/codex@{version}"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .kill_on_drop(true);
+        let installed = agent_output(npm, Duration::from_secs(60)).await?;
+        if !installed.status.success() {
+            return None;
+        }
+        Some(tmp)
+    };
+    let prefix = staging.as_ref().map_or(dir.as_path(), |tmp| tmp.path());
+    let program = "node_modules/.bin/codex";
+    let bin = prefix.join(program);
+    let mut copy = codex_probe(&env, Some(bin.to_str()?)).await.ok()?;
+    if copy.version != version || copy.path != bin {
+        return None;
+    }
+    if let Some(tmp) = staging {
+        std::fs::rename(tmp.path(), &dir).ok()?;
+        copy.path = dir.join(program);
+    }
+    Some(copy)
+}
 
 pub(crate) struct Remote {
     add: Value,
@@ -23,8 +84,12 @@ pub(crate) struct Remote {
 }
 
 impl Remote {
-    pub async fn open(daemon: &Arc<Daemon>, uid: &str) -> Result<Self> {
-        let (first, cwd) = daemon.tool_stream(uid, CodexExecServer).await?;
+    pub async fn open(daemon: &Arc<Daemon>, uid: &str, version: &str) -> Result<Self> {
+        ensure!(supported(version), UPDATE);
+        let helper = CodexExecServer {
+            version: version.into(),
+        };
+        let (first, cwd) = daemon.tool_stream(uid, helper.clone()).await?;
         ensure!(cwd.is_absolute(), UNPROVEN);
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let url = format!("ws://{}", listener.local_addr()?);
@@ -64,7 +129,7 @@ impl Remote {
                 };
                 let stream = match first.take() {
                     Some(io) => io,
-                    None => match daemon.tool_stream(&uid, CodexExecServer).await {
+                    None => match daemon.tool_stream(&uid, helper.clone()).await {
                         Ok((io, path)) if path == cwd => io,
                         _ => continue,
                     },

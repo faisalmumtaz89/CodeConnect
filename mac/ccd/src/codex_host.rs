@@ -1235,7 +1235,7 @@ fn left_running(tools: &[ProcessIdentity]) -> bool {
 /// member, under B3's warrant on the leader recorded for it (the same boot; the leader's pid
 /// unoccupied or still its recorded birth). Nothing else is signalled, and a group the warrant
 /// refuses says why in the log, as does a record that holds none.
-fn end_tools(uid: &str, tools: &[ProcessIdentity], boot: Option<BootIdentity>) {
+pub(crate) fn end_tools(uid: &str, tools: &[ProcessIdentity], boot: Option<BootIdentity>) {
     if tools.is_empty() {
         crate::log_info!("{uid}: its app-server is gone; no group of its commands was recorded");
         return;
@@ -1648,11 +1648,6 @@ async fn interrupt_turn(
     match asked {
         Ok(Ok(_)) => {
             *running = None;
-            if !clean_terminals(client, &thread).await {
-                return Some(InterruptReport::Unknown(
-                    "Codex did not confirm that the sandbox commands stopped.".into(),
-                ));
-            }
             None
         }
         Ok(Err(CallError::Rpc { code, message })) => {
@@ -1674,21 +1669,6 @@ async fn interrupt_turn(
             says::interrupt_settled_unknown(says::INTERRUPT_CONNECTION_ENDED),
         )),
     }
-}
-
-async fn clean_terminals(client: &Client, thread: &str) -> bool {
-    client.remote.is_none()
-        || matches!(
-            tokio::time::timeout(
-                SETTING_WAIT,
-                client.call(
-                    "thread/backgroundTerminals/clean",
-                    json!({"threadId":thread})
-                )
-            )
-            .await,
-            Ok(Ok(_))
-        )
 }
 
 /// What became of a phone's Stop that Codex took, settled from its turn's end: a turn that
@@ -2031,7 +2011,11 @@ async fn stop_gracefully(
             crate::log_info!("{uid}: its turn {turn} was not interrupted before its stop");
         }
     }
-    clean_terminals(client, thread).await;
+    if client.remote.is_some() {
+        let params = json!({"threadId":thread});
+        let clean = client.call("thread/backgroundTerminals/clean", params);
+        let _ = tokio::time::timeout(SETTING_WAIT, clean).await;
+    }
     match daemon.db.watched_host(uid.to_string()).await {
         Ok(Some(watch)) => match watch.boot {
             Some(boot) => {
@@ -3176,7 +3160,9 @@ pub(crate) async fn relaunch(
             }
             if let Some(ask) = first {
                 let reason = match why.as_str() {
-                    crate::codex_remote::MISMATCH | crate::codex_remote::UNPROVEN => &why,
+                    crate::codex_remote::UPDATE
+                    | crate::codex_remote::INSTALL
+                    | crate::codex_remote::UNPROVEN => &why,
                     _ => crate::codex_refusals::RELAUNCH_FAILED,
                 };
                 let _ = ask.reply.send(ComposeReport::NotApplied(reason.into()));
@@ -3307,16 +3293,15 @@ async fn launch_again(
     } else {
         daemon.config.codex_bin.as_deref()
     };
-    let codex = crate::start_session::codex_probe(&environment, bin)
-        .await
-        .map_err(|(_, why)| why)?;
+    let codex = match crate::start_session::codex_probe(&environment, bin).await {
+        Ok(ready) => ready,
+        Err(_) if remote => return Err(crate::codex_remote::UPDATE.into()),
+        Err((_, why)) => return Err(why),
+    };
     let sandbox = if remote {
-        if codex.version != crate::codex_remote::VERSION {
-            return Err(crate::codex_remote::MISMATCH.into());
-        }
         run.trust = Trust::Trusted;
         Some(
-            crate::codex_remote::Remote::open(daemon, uid)
+            crate::codex_remote::Remote::open(daemon, uid, &codex.version)
                 .await
                 .map_err(|e| e.to_string())?,
         )
