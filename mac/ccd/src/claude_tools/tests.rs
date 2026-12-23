@@ -118,19 +118,32 @@ async fn server_lives_until_stream_close() {
     let dir = tempfile::tempdir().unwrap();
     let c = &mut connect(dir.path());
     fs::write(dir.path().join("index"), "served").unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let command = format!("python3 -m http.server {port} --bind 127.0.0.1 & echo $!");
-    let r = call(c, "Bash", json!({"command":command})).await;
-    let pid = text(&r).trim().parse::<i32>().unwrap();
-    let get=format!("for i in {{1..40}}; do curl -fs --noproxy '*' http://127.0.0.1:{port}/index && exit 0; sleep .05; done; exit 1");
-    let r = call(c, "Bash", json!({"command":get})).await;
-    assert_eq!(text(&r), "served");
+    let detached = json!({"command":"sleep 10 3>&- 4<&- & disown; echo $!"});
+    let r = call(c, "Bash", detached).await;
+    let mut pids = vec![text(&r).trim().parse::<i32>().unwrap()];
+    let mut replies = vec![];
+    for (prefix, suffix) in [
+        ("", "echo $!"),
+        ("nohup ", "disown; echo $!"),
+        ("(", "echo $!)"),
+    ] {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let server = format!("python3 -m http.server {port} --bind 127.0.0.1");
+        let command = format!("{prefix}{server} & {suffix}");
+        let r = call(c, "Bash", json!({"command":command})).await;
+        pids.push(text(&r).trim().parse().unwrap());
+        let get = format!("for i in {{1..40}}; do curl -fs --noproxy '*' http://127.0.0.1:{port}/index && exit 0; sleep .05; done; exit 1");
+        let r = call(c, "Bash", json!({"command":get})).await;
+        replies.push(text(&r).to_owned());
+    }
+    assert!(pids.iter().all(|&pid| unsafe { libc::kill(pid, 0) } == 0));
     c.shutdown().await.unwrap();
-    until(|| unsafe { libc::kill(pid, 0) } != 0).await;
+    until(|| pids.iter().all(|&pid| unsafe { libc::kill(pid, 0) } != 0)).await;
+    assert_eq!(replies, ["served"; 3]);
 }
 
 #[tokio::test]

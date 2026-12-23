@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::{collections::HashMap, time::Duration};
 use tokio::io::{self, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Child;
 use tokio::sync::{mpsc, oneshot};
 
 #[cfg(test)]
@@ -203,10 +204,12 @@ fn file(cwd: &Path, seen: &mut Seen, name: &str, a: &Value) -> Result<Value> {
     Ok(result)
 }
 
-struct Group(i32);
+struct Group(Child);
 
 // With job control on, signal the jobs before they lose their parent.
-fn signal(group: i32, sig: i32) {
+fn signal(child: &Child, sig: i32) {
+    let Some(pid) = child.id() else { return };
+    let group = pid as i32;
     for job in protocol::proc_identity::tool_groups(group) {
         unsafe { libc::killpg(job.pid, libc::SIGKILL) };
     }
@@ -215,13 +218,13 @@ fn signal(group: i32, sig: i32) {
 
 impl Drop for Group {
     fn drop(&mut self) {
-        signal(self.0, libc::SIGKILL);
+        signal(&self.0, libc::SIGKILL);
     }
 }
 
 async fn bash(
-    child: &mut tokio::process::Child,
-    group: &Group,
+    child: &mut Child,
+    reply: oneshot::Receiver<String>,
     log: File,
     timeout: u64,
     cancel: oneshot::Receiver<()>,
@@ -234,18 +237,16 @@ async fn bash(
         ensure!(code == 0 && late.is_empty(), "Exit code {code}\n{s}{late}");
         Ok(text(s))
     };
-    let status = child.stdout.take().unwrap();
-    let mut reply = BufReader::new(status).take(16).lines();
     let exit = |s: ExitStatus| s.code().unwrap_or(-s.signal().unwrap_or(1));
     let late = tokio::select! {
         status = child.wait() => return output(exit(status?), ""),
-        Ok(Some(code)) = reply.next_line() => return output(code.parse()?, ""),
+        Ok(code) = reply => return output(code.parse()?, ""),
         _ = tokio::time::sleep(Duration::from_millis(timeout)) => "\nCommand timed out",
         _ = cancel => "\nCommand cancelled",
     };
-    signal(group.0, libc::SIGTERM);
+    signal(child, libc::SIGTERM);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    signal(group.0, libc::SIGKILL);
+    signal(child, libc::SIGKILL);
     output(exit(child.wait().await?), late)
 }
 
@@ -315,15 +316,14 @@ pub(crate) async fn serve(
                             let label = format!("bash_{}", next + 1);
                             let path = logs.path().join(format!("{label}.out"));
                             let log = if bg { File::create_new(&path)? } else { tempfile::tempfile()? };
-                            // Report the foreground status before waiting for any servers started with &.
-                            let finish = if bg { "wait" } else { "echo $? >&3; wait" };
-                            let script = format!("exec 3>&1 >&2\ntrap '{finish}' EXIT\n{command}\n__rc=$?; pwd -P > \"$CC_PWD\"; exit $__rc");
+                            // Bash pins the group number on fd 4 until its last server exits.
+                            let report = if bg { "" } else { "echo $? >&3;" };
+                            let script = format!("exec 3>&1 >&2 4<&0 </dev/null\ntrap '{report} wait; exec 3>&-; read -r <&4' EXIT\n{command}\n__rc=$?; pwd -P > \"$CC_PWD\"; exit $__rc");
                             cmd.args(["-c", &script]).current_dir(&cwd).env("CC_PWD", pwd.path()).process_group(0)
-                                .stdin(Stdio::null()).stdout(Stdio::piped())
+                                .stdin(Stdio::piped()).stdout(Stdio::piped())
                                 .stderr(if bg { Stdio::piped() } else { log.try_clone()?.into() });
-                            let mut child = crate::spawn::spawn(&mut cmd)?;
-                            let group = Group(child.id().unwrap() as i32);
-                            if let Some(mut pipe) = child.stderr.take() {
+                            let mut group = Group(crate::spawn::spawn(&mut cmd)?);
+                            if let Some(mut pipe) = group.0.stderr.take() {
                                 let mut out = tokio::fs::File::from_std(log.try_clone()?);
                                 jobs.spawn(async move {
                                     let _ = io::copy(&mut (&mut pipe).take(MAX as u64), &mut out).await;
@@ -335,10 +335,21 @@ pub(crate) async fn serve(
                             running.insert(key.clone(), tx);
                             let ms = a["timeout"].as_u64().unwrap_or(if bg { u64::MAX } else { 120000 });
                             let finished = finished.clone();
+                            let (report, reply) = oneshot::channel();
+                            let (pid, hold) = (group.0.id().unwrap() as i32, group.0.stdin.take());
+                            let mut status = BufReader::new(group.0.stdout.take().unwrap()).take(16).lines();
                             jobs.spawn(async move {
-                                let result = bash(&mut child, &group, log, ms, rx).await;
+                                if let Ok(Some(code)) = status.next_line().await { let _ = report.send(code); }
+                                let _ = status.next_line().await;
+                                while protocol::proc_identity::group_has_others(pid) {
+                                    tokio::time::sleep(Duration::from_secs(1)).await;
+                                }
+                                drop(hold);
+                            });
+                            jobs.spawn(async move {
+                                let result = bash(&mut group.0, reply, log, ms, rx).await;
                                 let _ = finished.send((key, result, pwd)).await;
-                                let _ = child.wait().await;
+                                let _ = group.0.wait().await;
                             });
                             if !bg { return Ok(None) }
                             next += 1;
