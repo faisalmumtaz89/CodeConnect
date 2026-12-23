@@ -132,11 +132,14 @@ public final class SandboxProviders {
         var setCap: @Sendable (SandboxProvider, Double?) throws -> Void
         var chosen: @Sendable () -> SandboxProvider?
         var choose: @Sendable (SandboxProvider?) throws -> Void
+        var place: @Sendable () -> AgentPlace?
+        var setPlace: @Sendable (AgentPlace) throws -> Void
 
         public static let synced = Store(
             key: { SandboxRecords.key(for: $0) }, setKey: { try SandboxRecords.setKey($1, for: $0) },
             budget: { .current(for: $0) }, setCap: { try SandboxBudget.setCap($1, for: $0) },
-            chosen: { SandboxRecords.chosenProvider() }, choose: { try SandboxRecords.choose($0) })
+            chosen: { SandboxRecords.chosenProvider() }, choose: { try SandboxRecords.choose($0) },
+            place: { SandboxRecords.agentPlace() }, setPlace: { try SandboxRecords.setAgentPlace($0) })
 
         public init(
             key: @escaping @Sendable (SandboxProvider) -> String?,
@@ -144,7 +147,9 @@ public final class SandboxProviders {
             budget: @escaping @Sendable (SandboxProvider) -> SandboxBudget,
             setCap: @escaping @Sendable (SandboxProvider, Double?) throws -> Void,
             chosen: @escaping @Sendable () -> SandboxProvider?,
-            choose: @escaping @Sendable (SandboxProvider?) throws -> Void
+            choose: @escaping @Sendable (SandboxProvider?) throws -> Void,
+            place: @escaping @Sendable () -> AgentPlace? = { nil },
+            setPlace: @escaping @Sendable (AgentPlace) throws -> Void = { _ in }
         ) {
             self.key = key
             self.setKey = setKey
@@ -152,6 +157,8 @@ public final class SandboxProviders {
             self.setCap = setCap
             self.chosen = chosen
             self.choose = choose
+            self.place = place
+            self.setPlace = setPlace
         }
     }
 
@@ -204,7 +211,7 @@ public final class SandboxProviders {
     public private(set) var agentPlace = AgentPlace.ask
 
     public func choose(_ place: AgentPlace) throws {
-        try SyncedKeychain.set(JSONEncoder().encode(place), for: "provider.agentPlace")
+        try store.setPlace(place)
         agentPlace = place
     }
 
@@ -225,9 +232,7 @@ public final class SandboxProviders {
 
     /// Reads the store again: another device may have written it.
     public func reload() {
-        if case .value(let data) = SyncedKeychain.entry("provider.agentPlace") {
-            agentPlace = (try? JSONDecoder().decode(AgentPlace.self, from: data)) ?? .ask
-        }
+        agentPlace = store.place() ?? .ask
         let chosen = store.chosen()
         rows = SandboxProvider.allCases.sorted { $0.listName < $1.listName }.map { provider in
             let added = store.key(provider) != nil
@@ -314,6 +319,7 @@ extension SandboxProvider {
             private var keys: [SandboxProvider: String] = [.daytona: "daytona-key", .e2b: "e2b-key"]
             private var caps: [SandboxProvider: Double] = [.daytona: 500, .e2b: 500]
             private var chosen: SandboxProvider? = .e2b
+            private var place: AgentPlace?
 
             func read<T>(_ body: (Memory) -> T) -> T { lock.withLock { body(self) } }
             func write(_ body: (Memory) -> Void) { lock.withLock { body(self) } }
@@ -323,7 +329,8 @@ extension SandboxProvider {
                     key: { p in self.read { $0.keys[p] } }, setKey: { p, key in self.write { $0.keys[p] = key } },
                     budget: { p in self.read { SandboxBudget(cap: $0.caps[p] ?? 500, used: p == .e2b ? 38.4 : 0) } },
                     setCap: { p, cap in self.write { $0.caps[p] = cap } },
-                    chosen: { self.read { $0.chosen } }, choose: { p in self.write { $0.chosen = p } })
+                    chosen: { self.read { $0.chosen } }, choose: { p in self.write { $0.chosen = p } },
+                    place: { self.read { $0.place } }, setPlace: { p in self.write { $0.place = p } })
             }
         }
 

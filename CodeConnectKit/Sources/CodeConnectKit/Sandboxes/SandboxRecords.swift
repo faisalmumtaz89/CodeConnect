@@ -100,6 +100,16 @@ public enum SandboxRecords {
         }
     }
 
+    /// Where the agents of sessions started in a sandbox run, once the person has chosen; nil until then.
+    static func agentPlace() -> AgentPlace? {
+        guard case .value(let data) = SyncedKeychain.entry("provider.agentPlace") else { return nil }
+        return try? JSONDecoder().decode(AgentPlace.self, from: data)
+    }
+
+    static func setAgentPlace(_ place: AgentPlace) throws {
+        try SyncedKeychain.set(JSONEncoder().encode(place), for: "provider.agentPlace")
+    }
+
     /// The project CodeConnect made in the team a Vercel token reaches, made once when the key is added.
     public static func project(for provider: SandboxProvider) -> SandboxProject? {
         guard case .value(let data) = SyncedKeychain.entry("project." + provider.rawValue) else { return nil }

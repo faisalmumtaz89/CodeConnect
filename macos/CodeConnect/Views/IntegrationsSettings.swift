@@ -105,8 +105,9 @@ struct AgentPlaceGroup: View {
                 .accessibilityIdentifier("settings.agentPlace")
                 .fixedSize()
                 .overlay(alignment: .bottomTrailing) {
-                    if open { menu.fixedSize().offset(y: -Theme.size(34)) }
+                    if open { menu.fixedSize().openPanel().offset(y: -Theme.size(34)) }
                 }
+                .closesPanel($open)
             }
         }
         .zIndex(1)

@@ -9,6 +9,7 @@ final class SandboxProvidersTests: XCTestCase {
         private var keys: [SandboxProvider: String] = [:]
         private var caps: [SandboxProvider: Double] = [:]
         private var chosen: SandboxProvider?
+        private var place: AgentPlace?
         var refused: Set<String> = []
         var held: [SandboxProvider: Int] = [:]
 
@@ -19,7 +20,8 @@ final class SandboxProvidersTests: XCTestCase {
                 budget: { p in self.lock.withLock { SandboxBudget(cap: self.caps[p] ?? 500, used: 38) } },
                 setCap: { p, cap in self.lock.withLock { self.caps[p] = cap } },
                 chosen: { self.lock.withLock { self.chosen } },
-                choose: { p in self.lock.withLock { self.chosen = p } })
+                choose: { p in self.lock.withLock { self.chosen = p } },
+                place: { self.lock.withLock { self.place } }, setPlace: { p in self.lock.withLock { self.place = p } })
         }
 
         var provider: SandboxProviders.Provider {
@@ -53,6 +55,16 @@ final class SandboxProvidersTests: XCTestCase {
         try providers.makeDefault(.daytona)
         XCTAssertTrue(row(providers, .daytona).isDefault)
         XCTAssertFalse(row(providers, .e2b).isDefault)
+    }
+
+    func testWhereAgentsRunIsAskedUntilChosenAndEveryDeviceOfTheStoreReadsIt() throws {
+        let memory = Memory()
+        let (mac, phone) = (memory.providers(), memory.providers())
+        XCTAssertEqual(mac.agentPlace, .ask)
+        try mac.choose(.computer("d1", "Studio"))
+        phone.reload()
+        XCTAssertEqual(phone.agentPlace, .computer("d1", "Studio"))
+        XCTAssertEqual(Memory().providers().agentPlace, .ask, "another store")
     }
 
     func testAKeyTheProviderRefusesIsNotKept() async {
