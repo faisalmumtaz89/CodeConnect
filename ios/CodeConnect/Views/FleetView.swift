@@ -356,10 +356,12 @@ struct FleetView: View {
     }
 
     private func presentations(_ list: some View, _ screen: FleetScreen) -> some View {
-        list
+        // Read here, so the sheet opens with the seed set just before it.
+        let seed = startSeed
+        return list
             .sheet(isPresented: $startOpen, onDismiss: openStarted) {
                 StartStepsSheet(
-                    contexts: startContexts, seed: startSeed, onStarted: started, onSandboxStarted: startedInSandbox,
+                    contexts: startContexts, seed: seed, onStarted: started, onSandboxStarted: startedInSandbox,
                     onClose: { startOpen = false })
                 .ccConfirmationHost()
                 .ccTallSheet()
