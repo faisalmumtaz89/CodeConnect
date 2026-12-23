@@ -115,9 +115,7 @@ async fn remote_codex_refuses_old_computer() {
     assert_eq!(launches(&r), 0);
 }
 
-#[tokio::test]
-async fn remote_codex_matches_newer_versions_and_reuses_the_install() {
-    let _env = crate::ProcessEnvRead::take();
+fn with_npm(test: &str) -> Option<std::path::PathBuf> {
     let Some(folder) = std::env::var_os("TEST_NPM_DIR") else {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("npm");
@@ -125,6 +123,9 @@ async fn remote_codex_matches_newer_versions_and_reuses_the_install() {
             &bin,
             r#"#!/bin/sh
 echo "$@" >> "$TEST_NPM_DIR/calls"
+if [ -f "$TEST_NPM_DIR/delay" ]; then
+    while [ -d "$TEST_NPM_DIR" ] && [ ! -f "$TEST_NPM_DIR/ready" ]; do sleep 0.05; done
+fi
 while [ "$1" != "--prefix" ]; do [ "$#" -gt 0 ] || exit 1; shift; done
 mkdir -p "$2/node_modules/.bin"
 cp "$TEST_NPM_DIR/copy" "$2/node_modules/.bin/codex"
@@ -134,7 +135,7 @@ cp "$TEST_NPM_DIR/copy" "$2/node_modules/.bin/codex"
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
         let status = crate::spawn::spawn_std(
             std::process::Command::new(std::env::current_exe().unwrap())
-                .arg("remote_codex_matches_newer_versions_and_reuses_the_install")
+                .arg(test)
                 .arg("--nocapture")
                 .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
                 .env("TEST_NPM_DIR", dir.path())
@@ -144,9 +145,17 @@ cp "$TEST_NPM_DIR/copy" "$2/node_modules/.bin/codex"
         .wait()
         .unwrap();
         assert!(status.success());
+        return None;
+    };
+    Some(folder.into())
+}
+
+#[tokio::test]
+async fn remote_codex_matches_newer_versions_and_reuses_the_install() {
+    let _env = crate::ProcessEnvRead::take();
+    let Some(dir) = with_npm("remote_codex_matches_newer_versions_and_reuses_the_install") else {
         return;
     };
-    let dir = Path::new(&folder);
     let (r, _server, target) = setup("0.180.1", "0.179.0").await;
     let uid = &target.session_uid;
     for bad in [
@@ -321,4 +330,144 @@ async fn remote_codex_interrupt_preserves_servers_until_session_stop() {
     );
     drop(ws);
     row_once(&r, uid, Lifecycle::Exited).await;
+}
+
+async fn first_message(r: &Rig, uid: &str) -> Socket {
+    let mut sent = saying(&r.daemon, uid, "first", "hello");
+    let (mut ws, _) = tokio::select! {
+        result = &mut sent => panic!("first launch: {result:?}"),
+        pair = connect(r, 1) => pair,
+    };
+    let (id, turn) = thread(&mut ws, r, false, true).await;
+    let call = asked(&mut ws, "turn/start").await;
+    answer(&mut ws, &call, json!({"turn":{"id":turn}})).await;
+    assert!(matches!(sent.await.unwrap(), ComposeResult::Started { .. }));
+    turn_begun(&r.daemon, uid, &mut ws, &id, &turn).await;
+    ws
+}
+
+#[tokio::test]
+async fn remote_codex_subagent_edits_and_questions_raise_cards() {
+    let _env = crate::ProcessEnvRead::take();
+    let (r, _server, target) = setup("0.179.0", "0.179.0").await;
+    let uid = &target.session_uid;
+    let mut ws = first_message(&r, uid).await;
+    let file = frames_of(FILE_FRAMES);
+    let mut command = frames_of(LIVE_FRAMES)[17].clone();
+    command["params"]["threadId"] = file[19]["params"]["threadId"].clone();
+    let mut local = file[19].clone();
+    local["params"]["environmentId"] = json!("local");
+    for bad in [command, local] {
+        tell(&mut ws, &bad).await;
+        assert_eq!(next_frame(&mut ws).await.unwrap()["error"]["code"], -32602);
+    }
+    tell(&mut ws, &file[17]).await;
+    tell(&mut ws, &file[19]).await;
+    let (mut question, _, _) = plan_question();
+    question["id"] = json!(1);
+    tell(&mut ws, &question).await;
+    let cards = tokio::select! {
+        response = next_frame(&mut ws) => panic!("refused child: {response:?}"),
+        cards = cards_of(&r.daemon, uid, 2) => cards,
+    };
+    assert!(cards.iter().any(|c| c.tool_name == "request_user_input"));
+    assert!(cards
+        .iter()
+        .any(|c| c.tool_input["changes"][0]["diff"].is_string()));
+    app_server_ended(&r, uid, ws).await;
+}
+
+#[tokio::test]
+async fn remote_codex_first_launch_can_resume_after_ccd_restarts() {
+    let _env = crate::ProcessEnvRead::take();
+    let (mut r, _server, target) = setup("0.179.0", "0.179.0").await;
+    let uid = &target.session_uid;
+    assert!(r.daemon.store.begin_relaunch(uid, None).unwrap().is_some());
+    r.daemon.store.fail_unhosted_starts().unwrap();
+    r.daemon.store.fail_codex_starts().unwrap();
+    r.daemon.store.recover_moves().unwrap();
+    r.daemon = relauncher(&r);
+    r.daemon
+        .recover_codex_runs(&r.root, Ok(CODECONNECT.into()))
+        .await;
+    assert_eq!(
+        r.daemon.store.get_session(uid).unwrap().unwrap().lifecycle,
+        Lifecycle::Exited
+    );
+    reach(&r, &target).await;
+    let ws = first_message(&r, uid).await;
+    app_server_ended(&r, uid, ws).await;
+}
+
+#[tokio::test]
+async fn remote_codex_pick_allows_a_slow_sandbox_install() {
+    let _env = crate::ProcessEnvRead::take();
+    let Some(dir) = with_npm("remote_codex_pick_allows_a_slow_sandbox_install") else {
+        return;
+    };
+    let (r, _server, target) = setup("0.179.0", "0.179.0").await;
+    let uid = &target.session_uid;
+    let mut ws = first_message(&r, uid).await;
+    tell(&mut ws, &its_turn_ended("completed")).await;
+    let until = Instant::now() + Duration::from_secs(10);
+    while !r
+        .daemon
+        .store
+        .events_after(uid, 0, 500)
+        .unwrap()
+        .iter()
+        .any(|e| e.kind == protocol::event::EventKind::TurnComplete)
+    {
+        assert!(Instant::now() < until);
+        tokio::time::sleep(POLL).await;
+    }
+    let bin = r.root.join("stand-in-codex");
+    for (source, dest) in [
+        (bin.clone(), bin),
+        (r.root.join("sandbox-codex"), dir.join("copy")),
+    ] {
+        fs::write(
+            &dest,
+            fs::read_to_string(source)
+                .unwrap()
+                .replace("0.179.0", "0.180.0"),
+        )
+        .unwrap();
+        fs::set_permissions(dest, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::write(dir.join("delay"), "").unwrap();
+    r.daemon
+        .db
+        .keep_pick(
+            uid.clone(),
+            Some(crate::upgrade::Pick {
+                model: Some("gpt-5.4".into()),
+                effort: None,
+                sent: false,
+            }),
+        )
+        .await
+        .unwrap();
+    let mut sent = saying(&r.daemon, uid, "second", "after the update");
+    let until = Instant::now() + Duration::from_secs(15);
+    while !dir.join("calls").exists() {
+        assert!(
+            Instant::now() < until && !sent.is_finished(),
+            "install never began"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(21)).await;
+    tokio::time::resume();
+    fs::write(dir.join("ready"), "").unwrap();
+    let (mut ws, _) = tokio::select! {
+        result = &mut sent => panic!("relaunch during install: {result:?}"),
+        pair = connect(&r, 2) => pair,
+    };
+    let (_, turn) = thread(&mut ws, &r, true, true).await;
+    let call = asked(&mut ws, "turn/start").await;
+    answer(&mut ws, &call, json!({"turn":{"id":turn}})).await;
+    assert!(matches!(sent.await.unwrap(), ComposeResult::Started { .. }));
+    app_server_ended(&r, uid, ws).await;
 }

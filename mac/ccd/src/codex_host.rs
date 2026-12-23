@@ -939,12 +939,6 @@ async fn link(
                         && !remote.selected(&params["threadSettings"]) {
                         break;
                     }
-                    if let Some(id) = frame.get("id") {
-                        if params["threadId"] != thread && params["environmentId"] != "sbx" {
-                            let _ = client.refuse(id, -32602, "The request is outside this sandbox.").await;
-                            continue;
-                        }
-                    }
                 }
                 if frame.get("id").is_some() {
                     request(&daemon, &session, &client, &adapter, &mut cards, &frame, launch).await;
