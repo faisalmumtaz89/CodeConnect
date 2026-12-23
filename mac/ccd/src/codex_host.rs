@@ -933,6 +933,19 @@ async fn link(
             _ = scan.tick(), if running.is_some() => record_tools(host.as_ref(), &mut tools),
             frame = client.server_frame() => {
                 let Some(frame) = frame else { break };
+                if let Some(remote) = &client.remote {
+                    let params = &frame["params"];
+                    if frame["method"] == "thread/settings/updated" && params["threadId"] == thread
+                        && !remote.selected(&params["threadSettings"]) {
+                        break;
+                    }
+                    if let Some(id) = frame.get("id") {
+                        if params["threadId"] != thread && params["environmentId"] != "sbx" {
+                            let _ = client.refuse(id, -32602, "The request is outside this sandbox.").await;
+                            continue;
+                        }
+                    }
+                }
                 if frame.get("id").is_some() {
                     request(&daemon, &session, &client, &adapter, &mut cards, &frame, launch).await;
                     continue;
@@ -1092,7 +1105,7 @@ async fn link(
                 }
                 LinkCommand::Stop => {
                     record_tools(host.as_ref(), &mut tools);
-                    stop_gracefully(&daemon, &uid, &client, &mut running).await;
+                    stop_gracefully(&daemon, &uid, &thread, &client, &mut running).await;
                 }
                 LinkCommand::TurnRunning(reply) => {
                     let _ = reply.send(running.is_some() || !stops.is_empty());
@@ -1173,6 +1186,9 @@ async fn link(
     }
     daemon.host_link_detached(&uid).await;
     if let Ok(Some(watch)) = daemon.db.watched_host(uid.clone()).await {
+        if client.remote.is_some() && liveness(&watch.host) == Liveness::Alive {
+            stop(&uid, watch.host, watch.boot).await;
+        }
         let deadline = Instant::now() + EXIT_WAIT;
         // Until proven gone. A dying process can read `Unknown` just before and just after it
         // reads `Gone`, so the reading that proved it gone is the one acted on.
@@ -1339,6 +1355,12 @@ async fn request(
             .await;
         return;
     };
+    if Approval::check_environment(family, params, client.remote.is_some()).is_err() {
+        let _ = client
+            .refuse(wire, -32602, "The request names a different environment.")
+            .await;
+        return;
+    }
     if let Some(card) = cards.get_mut(&id) {
         card.wire = wire.clone();
         resend(daemon, session, client, &id, card).await;
@@ -1351,7 +1373,7 @@ async fn request(
             item,
         )
     });
-    let mut approval = match Approval::read(family, params, started) {
+    let mut approval = match Approval::read_checked(family, params, started) {
         Ok(approval) => approval,
         Err(why) => {
             crate::log_info!(
@@ -1626,6 +1648,11 @@ async fn interrupt_turn(
     match asked {
         Ok(Ok(_)) => {
             *running = None;
+            if !clean_terminals(client, &thread).await {
+                return Some(InterruptReport::Unknown(
+                    "Codex did not confirm that the sandbox commands stopped.".into(),
+                ));
+            }
             None
         }
         Ok(Err(CallError::Rpc { code, message })) => {
@@ -1647,6 +1674,21 @@ async fn interrupt_turn(
             says::interrupt_settled_unknown(says::INTERRUPT_CONNECTION_ENDED),
         )),
     }
+}
+
+async fn clean_terminals(client: &Client, thread: &str) -> bool {
+    client.remote.is_none()
+        || matches!(
+            tokio::time::timeout(
+                SETTING_WAIT,
+                client.call(
+                    "thread/backgroundTerminals/clean",
+                    json!({"threadId":thread})
+                )
+            )
+            .await,
+            Ok(Ok(_))
+        )
 }
 
 /// What became of a phone's Stop that Codex took, settled from its turn's end: a turn that
@@ -1802,11 +1844,14 @@ async fn compose(
     } else {
         daemon.with_commit_note(uid, &ask.text).await
     };
-    let params = json!({
+    let mut params = json!({
         "threadId": thread,
         "input": [{"type": "text", "text": said}],
         "clientUserMessageId": uuid,
     });
+    if let Some(remote) = &client.remote {
+        params["environments"] = remote.environments.clone();
+    }
     let asked = tokio::time::timeout(
         crate::start_session::START_TIMEOUT,
         client.call("turn/start", params),
@@ -1967,6 +2012,7 @@ async fn heard(daemon: &Daemon, uid: &str, sends: &mut Vec<WaitingSend>, frame: 
 async fn stop_gracefully(
     daemon: &Daemon,
     uid: &str,
+    thread: &str,
     client: &Client,
     running: &mut Option<(String, String)>,
 ) {
@@ -1985,6 +2031,7 @@ async fn stop_gracefully(
             crate::log_info!("{uid}: its turn {turn} was not interrupted before its stop");
         }
     }
+    clean_terminals(client, thread).await;
     match daemon.db.watched_host(uid.to_string()).await {
         Ok(Some(watch)) => match watch.boot {
             Some(boot) => {
@@ -2723,6 +2770,12 @@ async fn resume_thread(
     chosen: bool,
 ) -> Result<(CodexAdapter, Option<Owed>, HashMap<String, Card>), String> {
     let uid = &run.session_uid.clone();
+    if daemon.remote_run(uid) != client.remote.is_some() {
+        return Err(crate::codex_remote::UNPROVEN.into());
+    }
+    if let Some(remote) = &client.remote {
+        remote.register(client).await?;
+    }
     let folders = folders(&run.cwd, daemon.config.git_bin.as_deref()).await?;
     let skills = client
         .call(
@@ -2768,6 +2821,20 @@ async fn resume_thread(
             .ok_or("The session’s model provider is unknown.")?;
         params["modelProvider"] = provider.into();
     }
+    if let Some(remote) = &client.remote {
+        if run.thread.is_empty() {
+            return new_thread(
+                daemon,
+                client,
+                run,
+                params["config"].take(),
+                kept,
+                model.as_deref(),
+            )
+            .await;
+        }
+        params["environments"] = remote.environments.clone();
+    }
     let answer = match client.call("thread/resume", params.clone()).await {
         Ok(answer) => answer,
         Err(CallError::Rpc { ref message, .. })
@@ -2789,6 +2856,12 @@ async fn resume_thread(
         }
         Err(err) => return Err(format!("Codex did not resume the thread: {err}")),
     };
+    if let Some(remote) = &client.remote {
+        if answer["thread"]["id"] != run.thread {
+            return Err(crate::codex_remote::UNPROVEN.into());
+        }
+        remote.restore(client, &run.thread).await?;
+    }
     let mut adapter = CodexAdapter::new(SessionKey::new(uid, uid));
     if spreading {
         if model.as_deref() != answer["model"].as_str()
@@ -2828,6 +2901,9 @@ async fn resume_thread(
         run.thread,
         running.len()
     );
+    if client.remote.is_some() && !running.is_empty() {
+        return Err("The sandbox session is still working. Try again when it finishes.".into());
+    }
     let cards = standing_cards(daemon, &SessionKey::new(uid, uid), &running).await;
     let owed = running.into_iter().next().map(|turn| Owed {
         thread: run.thread.clone(),
@@ -2868,10 +2944,20 @@ async fn new_thread(
         keep_settings(&mut params, kept);
     }
     params["config"] = config;
+    if let Some(remote) = &client.remote {
+        params["environments"] = remote.environments.clone();
+    }
     let started = client
         .call("thread/start", params)
         .await
         .map_err(|err| format!("Codex did not start a thread: {err}"))?;
+    if client
+        .remote
+        .as_ref()
+        .is_some_and(|r| !r.selected(&started["thread"]))
+    {
+        return Err(crate::codex_remote::UNPROVEN.into());
+    }
     daemon.codex_history_mode(&uid, &started["thread"]).await;
     let thread = started["thread"]["id"]
         .as_str()
@@ -2966,7 +3052,8 @@ pub(crate) async fn relaunch(
     first: Option<ComposeAsk>,
     deadline: tokio::time::Instant,
 ) -> bool {
-    if daemon.remote_run(uid) {
+    let remote = daemon.remote_run(uid);
+    if remote && (first.is_none() || daemon.sandbox_target(uid).await.is_err()) {
         return false;
     }
     let Some((root, launcher)) = daemon.relaunch_from.get() else {
@@ -3032,6 +3119,9 @@ pub(crate) async fn relaunch(
     };
     match live {
         Ok((client, adapter, owed, cards)) => {
+            if remote {
+                daemon.mail_run_live(uid).await;
+            }
             // Live on it: the run's account is the one this launch was given. A switch is over once its link is in
             // place ([`link`]).
             let recorded = account.as_ref().map(|account| account.id().to_string());
@@ -3082,12 +3172,14 @@ pub(crate) async fn relaunch(
             }
             // Said once the run is back to ended, so no listing reads it failed while it still reads starting.
             if switching {
-                crate::switch::relaunch_failed(daemon, uid, why).await;
+                crate::switch::relaunch_failed(daemon, uid, why.clone()).await;
             }
             if let Some(ask) = first {
-                let _ = ask.reply.send(ComposeReport::NotApplied(
-                    crate::codex_refusals::RELAUNCH_FAILED.into(),
-                ));
+                let reason = match why.as_str() {
+                    crate::codex_remote::MISMATCH | crate::codex_remote::UNPROVEN => &why,
+                    _ => crate::codex_refusals::RELAUNCH_FAILED,
+                };
+                let _ = ask.reply.send(ComposeReport::NotApplied(reason.into()));
             }
         }
     }
@@ -3209,25 +3301,46 @@ async fn launch_again(
         }
     }
     let environment = crate::start_session::phone_environment();
-    let codex = crate::start_session::codex_probe(&environment, daemon.config.codex_bin.as_deref())
+    let remote = daemon.remote_run(uid);
+    let bin = if remote {
+        daemon.config.agent_bin(&AgentKind::Codex)
+    } else {
+        daemon.config.codex_bin.as_deref()
+    };
+    let codex = crate::start_session::codex_probe(&environment, bin)
         .await
         .map_err(|(_, why)| why)?;
+    let sandbox = if remote {
+        if codex.version != crate::codex_remote::VERSION {
+            return Err(crate::codex_remote::MISMATCH.into());
+        }
+        run.trust = Trust::Trusted;
+        Some(
+            crate::codex_remote::Remote::open(daemon, uid)
+                .await
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
     let previous =
         crate::accounts::AccountEnv::for_session(&daemon.store, root, &AgentKind::Codex, uid)
             .map_err(|e| format!("its account could not be read: {e}"))?;
-    crate::accounts::carry_transcript(
-        previous.as_ref(),
-        account,
-        crate::accounts::Transcript {
-            agent: &AgentKind::Codex,
-            id: &run.thread,
-            program: &codex.path,
-            cwd: Path::new(&run.cwd),
-        },
-        &environment,
-    )
-    .await
-    .map_err(|e| format!("its conversation could not be moved: {e}"))?;
+    if !run.thread.is_empty() {
+        crate::accounts::carry_transcript(
+            previous.as_ref(),
+            account,
+            crate::accounts::Transcript {
+                agent: &AgentKind::Codex,
+                id: &run.thread,
+                program: &codex.path,
+                cwd: Path::new(&run.cwd),
+            },
+            &environment,
+        )
+        .await
+        .map_err(|e| format!("its conversation could not be moved: {e}"))?;
+    }
     let dir = crate::claude_host::run_dir(root, uid);
     for name in ["as.pid", "as.sock"] {
         match std::fs::remove_file(dir.join(name)) {
@@ -3239,10 +3352,14 @@ async fn launch_again(
     let codeconnect = launcher.clone()?;
     let git_bin = daemon.config.git_bin.as_deref();
     let folders = folders(&run.cwd, git_bin).await?;
-    let log = std::fs::OpenOptions::new()
-        .append(true)
-        .open(dir.join("host.log"))
-        .map_err(|err| format!("could not open its host.log: {err}"))?;
+    let log = if remote && !dir.exists() {
+        crate::start_session::make_run_dir(root, &dir)
+    } else {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("host.log"))
+    }
+    .map_err(|err| format!("could not open its host.log: {err}"))?;
     let launch = Run {
         root,
         // Neither is read here: the link sends what the thread is resumed for.
@@ -3284,7 +3401,8 @@ async fn launch_again(
     // Started on another account than the run last ran on, whose plan may not offer the thread's model.
     let recorded = daemon.store.run_account_id(uid).ok().flatten();
     let other_account = recorded != account.map(|account| account.id().to_string());
-    let client = bring_up(daemon, uid, &launch, &folders, log, deadline, launched).await?;
+    let mut client = bring_up(daemon, uid, &launch, &folders, log, deadline, launched).await?;
+    client.remote = sandbox;
     if let Err(err) = daemon
         .db
         .keep_agent_version(uid.clone(), codex.version.clone())
@@ -3747,6 +3865,9 @@ async fn update_settings(
         };
     };
     params["threadId"] = thread.into();
+    if let Some(remote) = &client.remote {
+        params["environments"] = remote.environments.clone();
+    }
     let call = client.call("thread/settings/update", params.clone());
     match tokio::time::timeout(SETTING_WAIT, call).await {
         Ok(Ok(_)) => {
@@ -4168,6 +4289,7 @@ fn launch_projects(folders: &[PathBuf], trust: Trust) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod remote;
     use super::*;
     use crate::state::Endpoint;
     use crate::store::Store;
@@ -9722,7 +9844,19 @@ mod tests {
         n: usize,
         answer_for: impl FnOnce(&serde_json::Value) -> serde_json::Value,
     ) -> (Socket, serde_json::Value) {
-        let dir = run_folder(rig).await;
+        let mut ws = accept_launch(rig, n).await;
+        let skills = asked(&mut ws, "skills/list").await;
+        answer(&mut ws, &skills, json!({"data": []})).await;
+        let resumed = asked(&mut ws, "thread/resume").await;
+        let resume_answer = answer_for(&resumed);
+        answer(&mut ws, &resumed, resume_answer).await;
+        (ws, resumed)
+    }
+
+    async fn accept_launch(rig: &Rig, n: usize) -> Socket {
+        let dir = tokio::time::timeout(Duration::from_secs(20), run_folder(rig))
+            .await
+            .unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         while launches(rig) < n {
             assert!(Instant::now() < deadline, "codex was not launched again");
@@ -9735,13 +9869,9 @@ mod tests {
             .unwrap();
         let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
         let init = asked(&mut ws, "initialize").await;
+        assert_eq!(init["params"]["capabilities"]["experimentalApi"], true);
         answer(&mut ws, &init, json!({"userAgent": "stand-in"})).await;
-        let skills = asked(&mut ws, "skills/list").await;
-        answer(&mut ws, &skills, json!({"data": []})).await;
-        let resumed = asked(&mut ws, "thread/resume").await;
-        let resume_answer = answer_for(&resumed);
-        answer(&mut ws, &resumed, resume_answer).await;
-        (ws, resumed)
+        ws
     }
 
     /// A phone's message to the run `uid` on `daemon`, answered within 20 s.

@@ -1416,7 +1416,10 @@ pub enum ServerMessage {
         capped: bool,
         vcpu_ms: u64,
     },
-    ToolStreamOpened,
+    ToolStreamOpened {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        codex_version: Option<String>,
+    },
     Pong,
 }
 

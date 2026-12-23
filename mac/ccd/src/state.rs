@@ -5090,6 +5090,18 @@ impl Daemon {
         // A run its switch was ending has its app-server's stop finished, not its link again: its end is the switch's.
         let mut moving = Vec::new();
         for run in &live {
+            // A restarted daemon has neither the old relay nor fresh sandbox reach.
+            if self.remote_run(&run.session_uid) {
+                if let Some(watch) = &run.host {
+                    if protocol::proc_identity::liveness(&watch.host)
+                        == protocol::proc_identity::Liveness::Alive
+                    {
+                        crate::codex_host::stop(&watch.session_uid, watch.host, watch.boot).await;
+                    }
+                    crate::claude_host::end_if_host_gone(self, &watch.session_uid).await;
+                }
+                continue;
+            }
             if let Ok(Some(crate::store::Store::SWITCH_MOVED)) =
                 self.db.switch_state(run.session_uid.clone()).await
             {

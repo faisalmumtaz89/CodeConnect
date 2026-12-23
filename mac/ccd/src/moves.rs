@@ -270,7 +270,7 @@ fn dormant(uid: String, agent: AgentKind, cwd: String) -> crate::store::SessionR
     }
 }
 
-async fn reach(daemon: &Daemon, m: &protocol::ws::SandboxReach) -> Result<ServerMessage> {
+async fn reach(daemon: &Arc<Daemon>, m: &protocol::ws::SandboxReach) -> Result<ServerMessage> {
     let (uid, store, reach) = (&m.session_uid, &daemon.store, &daemon.moves.reach);
     if daemon.sandbox.get().is_some()
         || !protocol::uid::is_well_formed(uid)
@@ -309,6 +309,9 @@ async fn reach(daemon: &Daemon, m: &protocol::ws::SandboxReach) -> Result<Server
         anyhow::ensure!(existing.is_none(), "This session already exists.");
     }
     reach.lock().await.insert(uid.clone(), Arc::new(target));
+    if m.agent == AgentKind::Codex {
+        crate::mail::waiter_registered(daemon, uid);
+    }
     Ok(state(&m.move_id, MoveStage::Moved, Some(uid)))
 }
 
@@ -1638,7 +1641,7 @@ pub(crate) async fn mode_from(
         return filed;
     };
     let since = place.arrived_seq;
-    if sandbox {
+    if sandbox || (*agent == AgentKind::Codex && place.here && place.at != HOME) {
         return Some(
             filed
                 .filter(|(_, seq)| *seq > since)
@@ -1663,7 +1666,7 @@ pub(crate) async fn mode_from(
 /// home, for a session back from a sandbox, the mode home keeps for it from then on ([`mode_from`]), as of its log's
 /// newest event; a Codex run's Plan with the approval policy and sandbox it goes on in.
 pub(crate) async fn chosen_at_home(daemon: &Daemon, uid: &str, agent: &AgentKind, chosen: &str) {
-    if daemon.sandbox.get().is_some() {
+    if daemon.sandbox.get().is_some() || (*agent == AgentKind::Codex && daemon.remote_run(uid)) {
         return;
     }
     let mode = match agent {

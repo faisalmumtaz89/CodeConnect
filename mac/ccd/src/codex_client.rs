@@ -94,6 +94,7 @@ type OpenCalls = Arc<Mutex<Option<HashMap<i64, oneshot::Sender<Result<Value, Cal
 
 /// One connection to an app-server.
 pub(crate) struct Client {
+    pub(crate) remote: Option<crate::codex_remote::Remote>,
     sink: tokio::sync::Mutex<SplitSink<Socket, Message>>,
     open: OpenCalls,
     next_id: AtomicI64,
@@ -118,6 +119,7 @@ impl Client {
         let open: OpenCalls = Arc::new(Mutex::new(Some(HashMap::new())));
         let (forwarded, server_frames) = mpsc::unbounded_channel();
         Client {
+            remote: None,
             sink: tokio::sync::Mutex::new(sink),
             reader: tokio::spawn(read(stream, Arc::clone(&open), forwarded)),
             open,

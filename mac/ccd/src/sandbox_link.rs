@@ -219,20 +219,29 @@ impl Daemon {
         target.context("Reconnect to the sandbox.")
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) async fn tool_stream(&self, uid: &str, helper: ToolHelper) -> Result<DuplexStream> {
+    pub(crate) async fn tool_stream(
+        &self,
+        uid: &str,
+        helper: ToolHelper,
+    ) -> Result<(DuplexStream, PathBuf)> {
         let target = self.sandbox_target(uid).await?;
-        let (mut link, _) = Link::workspace(&target).await?;
+        let (mut link, cwd) = Link::workspace(&target).await?;
         let uid = uid.to_owned();
         link.send(&ClientMessage::OpenToolStream { uid, helper })
             .await?;
         let reply = tokio::time::timeout(CONNECT_WAIT, link.next()).await??;
-        if !matches!(reply, ServerMessage::ToolStreamOpened) {
+        let ServerMessage::ToolStreamOpened { codex_version } = reply else {
             bail!("The sandbox refused the tool stream.");
+        };
+        if matches!(helper, ToolHelper::CodexExecServer) {
+            anyhow::ensure!(
+                codex_version.as_deref() == Some(crate::codex_remote::VERSION),
+                crate::codex_remote::MISMATCH
+            );
         }
         let (client, io) = io::duplex(65536);
         tokio::spawn(pump(link.socket, io));
-        Ok(client)
+        Ok((client, cwd))
     }
 }
 
@@ -264,11 +273,8 @@ where
     }
 }
 
-pub(crate) async fn serve(bin: Option<&str>, cwd: &str, io: DuplexStream) -> Result<()> {
+pub(crate) async fn serve(bin: PathBuf, cwd: &str, io: DuplexStream) -> Result<()> {
     let (mut input, mut output) = io::split(io);
-    use crate::start_session::{codex_path, phone_environment};
-    let env = phone_environment();
-    let bin = codex_path(&env, bin).await.context("Missing Codex")?;
     let mut cmd = tokio::process::Command::new(bin);
     cmd.current_dir(cwd).process_group(0);
     cmd.args(["exec-server", "--listen", "stdio"]);
