@@ -273,8 +273,11 @@ impl Remote {
         let data = STANDARD.encode(tokio::fs::read(path).await?);
         let body = serde_json::to_vec(&(id, name, data))?;
         let c = client()?;
-        let reply = self.request(&c, uid, "attachment", body.into()).await?;
-        Ok(PathBuf::from(std::str::from_utf8(&limited(reply).await?)?))
+        let send = async { limited(self.request(&c, uid, "attachment", body.into()).await?).await };
+        let path = tokio::time::timeout(Duration::from_secs(60), send)
+            .await
+            .context("The sandbox did not answer.")??;
+        Ok(PathBuf::from(std::str::from_utf8(&path)?))
     }
     async fn request(&self, c: &Client, id: &str, action: &str, data: Bytes) -> Result<Incoming> {
         let mut req = Request::post(format!(

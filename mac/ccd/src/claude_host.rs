@@ -3023,9 +3023,7 @@ async fn relaunch(
     deadline: Instant,
 ) -> SendTextResult {
     if daemon.remote_run(uid) {
-        return SendTextResult::Refused {
-            reason: "This run needs its sandbox.".into(),
-        };
+        return refuse_relaunch(daemon, uid, request_id, "This run needs its sandbox.").await;
     }
     let not_running = "This session isn’t running, so nothing was sent.";
     let ended = match daemon.db.claude_relaunch(uid.to_string()).await {

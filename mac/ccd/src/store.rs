@@ -5547,6 +5547,8 @@ impl Store {
                                     WHERE r.session_uid = a.session_uid
                                       AND r.state IN ('prepared', 'provider_rewound'))
                     AND {stays}
+                    AND NOT EXISTS(SELECT 1 FROM session_place AS p
+                                    WHERE p.session_uid = a.session_uid AND p.at != 'home')
                   ORDER BY created_at ASC, session_uid ASC"
                     .replace("{stays}", &crate::store_move::stays_here("a")),
             )?;
