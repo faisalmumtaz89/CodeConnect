@@ -241,12 +241,16 @@ impl Daemon {
         };
         anyhow::ensure!(codex_version == version, crate::codex_remote::INSTALL);
         let (client, io) = io::duplex(65536);
-        tokio::spawn(pump(link.socket, io));
+        tokio::spawn(pump(link.socket, io, || {}));
         Ok((client, cwd))
     }
 }
 
-pub(crate) async fn pump<S>(ws: WebSocketStream<S>, io: DuplexStream) -> Result<()>
+pub(crate) async fn pump<S>(
+    ws: WebSocketStream<S>,
+    io: DuplexStream,
+    touch: impl Fn(),
+) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -257,7 +261,7 @@ where
         r = async {
             while let Some(frame) = rx.next().await {
                 match frame? {
-                    Message::Binary(data) => write.write_all(&data).await?,
+                    Message::Binary(data) => { touch(); write.write_all(&data).await?; }
                     Message::Ping(_) | Message::Pong(_) => (),
                     _ => break,
                 }
@@ -268,6 +272,7 @@ where
             loop {
                 let n = read.read(&mut buf).await?;
                 if n == 0 { return Ok(()); }
+                touch();
                 tx.send(Message::Binary(buf[..n].into())).await?;
             }
         } => r,

@@ -160,6 +160,12 @@ struct SessionPane: View {
             if let workspace = machines.workspaceModel(forSession: row.id) {
                 ChangesPanel(row: row, model: workspace, back: inPlace ? { changesOpen = false } : nil)
                     .id(ObjectIdentifier(workspace))
+            } else {
+                VStack {
+                    if inPlace { Button("Back") { changesOpen = false } }
+                    Text(SandboxMoveWords.noKeyToSandbox).padding()
+                }
+                .frame(maxWidth: .infinity)
             }
         }
         .frame(width: inPlace ? nil : Self.panelWidth)

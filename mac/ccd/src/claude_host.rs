@@ -18399,6 +18399,7 @@ pub(crate) mod tests {
         assert_eq!(asked(), "", "no run");
 
         let (rig, played) = idle_run_on(rig).await;
+        rig.daemon.title_written(&played.uid).await;
         std::fs::write(beside("version"), "2.1.322 (Claude Code)\n").unwrap();
         std::fs::remove_file(beside("argv")).ok();
         rig.daemon

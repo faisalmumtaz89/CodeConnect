@@ -147,6 +147,7 @@ extension Machines {
         sandboxes.compactMap { model in
             guard let uid = model.sandboxSession else { return nil }
             let cameHome = model.lists(uid) && !model.writes(uid) && !model.sends(uid)
+            if models.contains(where: { $0.summary(for: uid)?.returningWorkspace == true }) { return nil }
             let homeHasIt = models.contains { $0.writes(uid) && ($0.summary(for: uid) ?? $0.shownSummary(for: uid))?.sandboxProvider == nil }
             let left = model.sandboxID.map { id in record(uid).map { $0.id != id } ?? false } ?? false
             return cameHome || homeHasIt || left || !models.contains(where: { $0.lists(uid) }) ? uid : nil

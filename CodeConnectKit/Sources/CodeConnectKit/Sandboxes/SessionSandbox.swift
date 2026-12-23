@@ -1,6 +1,10 @@
 import Foundation
 
 extension SessionSummary {
+    var returningWorkspace: Bool {
+        isCopy && place?.moving == .home && place?.moveID == SandboxMove.homeID(sessionKey)
+    }
+
     /// The sandbox provider the session runs in, as it names itself ("E2B"); nil while it runs at home.
     public var sandboxProvider: String? {
         guard let at = place?.at, at != "home" else { return nil }
@@ -31,7 +35,7 @@ public struct SessionSandbox: Equatable, Sendable {
         _ summary: SessionSummary, home: String, homeMinor: UInt32, homeOffline: Bool, startedOpen: Bool,
         record: SandboxRecord?, paused: Bool, vcpuMS: UInt64, chosen: SandboxProvider?
     ) -> SessionSandbox? {
-        guard summary.lifecycle == .live || summary.relaunchesOnMessage, !summary.archived else { return nil }
+        guard summary.returningWorkspace || summary.lifecycle == .live || summary.relaunchesOnMessage, !summary.archived else { return nil }
         let reason = unavailable(summary, home: home, homeMinor: homeMinor, homeOffline: homeOffline, startedOpen: startedOpen)
         if let provider = summary.sandboxProvider {
             let size = record?.size ?? SandboxSize()

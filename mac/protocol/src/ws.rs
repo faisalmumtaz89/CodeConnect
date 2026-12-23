@@ -957,6 +957,8 @@ pub struct SandboxUsage {
 pub struct SandboxTimer {
     #[serde(default)]
     pub starts_turn: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waiting: bool,
     #[serde(default)]
     pub resumed: bool,
     #[serde(default)]

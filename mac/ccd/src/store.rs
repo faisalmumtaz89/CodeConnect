@@ -5337,6 +5337,14 @@ impl Store {
     /// the caller. A phone asking to delete a running session is refused by the
     /// statement itself, whatever the phone believed.
     pub fn delete_exited_session(&self, session_uid: &str) -> Result<DeleteOutcome> {
+        self.delete_ended(session_uid, None)
+    }
+
+    pub(crate) fn delete_ended(
+        &self,
+        session_uid: &str,
+        release: Option<&str>,
+    ) -> Result<DeleteOutcome> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
@@ -5386,10 +5394,12 @@ impl Store {
         // A session moving, or written in another place, is that move's or that place's.
         let placed: bool = tx.query_row(
             &format!(
-                "SELECT NOT EXISTS(SELECT 1 FROM all_sessions AS s WHERE s.session_uid = ?1 AND {})",
+                "SELECT NOT EXISTS(SELECT 1 FROM all_sessions AS s WHERE s.session_uid = ?1 AND
+                 ((?2 IS NULL AND {}) OR EXISTS (SELECT 1 FROM session_place WHERE session_uid=?1
+                    AND move_id=?2 AND direction='home' AND here=0 AND at!='home')))",
                 crate::store_move::stays_here("s")
             ),
-            params![session_uid],
+            params![session_uid, release],
             |row| row.get(0),
         )?;
         if placed {

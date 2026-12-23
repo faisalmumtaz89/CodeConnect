@@ -384,6 +384,8 @@ struct FleetView: View {
                     DiffSheet(key: route.key)
                         .environment(model)
                         .environment(machines)
+                } else {
+                    Text(SandboxMoveWords.noKeyToSandbox).padding()
                 }
             }
             // Moving a session between a computer and a sandbox asks once (C8, C11); the steps then show in the session.

@@ -249,10 +249,12 @@ extension Machines {
     /// route. A move out an older daemon names no sandbox for yet is none. It is `starting` while home lists the session
     /// `starting` on its way out, as it lists a start and no move.
     private func listedMove(_ key: String) -> (goingTo: String, starting: Bool, route: SandboxRoute?)? {
-        guard let place = model(forSession: key)?.summary(for: key)?.place, place.moving != nil || !place.here,
-            let home = models.first(where: { $0.lists(key) }), let listed = home.summary(for: key)
+        guard let owner = model(forSession: key), let place = owner.summary(for: key)?.place, place.moving != nil || !place.here,
+            let home = owner.sandboxSession == nil ? owner : models.first(where: { $0.lists(key) }),
+            let listed = home.summary(for: key)
         else { return nil }
-        let name = home.machineName ?? "your computer"
+        let folder = listed.returningWorkspace ? workspaceModel(forSession: key)?.githubHome?.name : nil
+        let name = folder ?? home.machineName ?? "your computer"
         let homeward = place.moving == .home || place.moving == nil && place.at == "home"
         let sandbox = listed.place?.goingTo ?? listed.sandboxProvider
         guard let goingTo = homeward ? name : sandbox else { return nil }

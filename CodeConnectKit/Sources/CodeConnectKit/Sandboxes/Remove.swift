@@ -8,8 +8,9 @@ extension SandboxMove {
     /// cause's words and keeps the session, its sandbox and the record.
     public func remove(_ record: SandboxRecord, moveID: String = SandboxMove.newID()) async throws {
         if record.workspaceCWD != nil {
-            let stopped = try await home(.workspaceControl(moveID, record.sessionID, "stop"))
-            guard stopped.stage == .frozen else { throw Failure.refused(stopped.reason ?? FleetWords.refusedPlainly) }
+            let frozen = moveID == Self.homeID(record.sessionID)
+            let stopped = try await home(.workspaceControl(moveID, record.sessionID, frozen ? "release" : "stop"))
+            guard stopped.stage == (frozen ? .released : .frozen) else { throw Failure.refused(stopped.reason ?? FleetWords.refusedPlainly) }
         }
         do {
             let listed = try await existing(record)
@@ -106,7 +107,7 @@ extension Machines {
                 row.summary.place?.epoch ?? 0 == ask.row.summary.place?.epoch ?? 0
             else { return SandboxMoveWords.movedSince }
             // Home gives a move up until the session changes place.
-            if let place = row.summary.place, place.here ? place.moving == .out : place.moving == .home {
+            if !row.summary.returningWorkspace, let place = row.summary.place, place.here ? place.moving == .out : place.moving == .home {
                 try await giveUpMove(of: row, from: home, record: record, move: move)
             }
             if row.summary.sandboxProvider != nil {
@@ -122,7 +123,12 @@ extension Machines {
                     if case .workspaceControl(_, _, "forget") = frame { return try await folder.connection.move(frame) }
                     return try await home.connection.move(frame)
                 }
-                try await removal.remove(record)
+                if row.summary.returningWorkspace, let id = row.summary.place?.moveID {
+                    try await removal.remove(record, moveID: id)
+                    if folder !== home, let why = FleetWords.removalRefused(await folder.removeSession(row.summary)) { return why }
+                } else {
+                    try await removal.remove(record)
+                }
                 if record.workspaceCWD != nil {
                     if let why = FleetWords.removalRefused(await home.removeSession(row.summary)) { return why }
                     try removal.records.remove(row.id)
@@ -187,5 +193,5 @@ extension SandboxMoveWords {
 
     static let isMoving = "This session is moving"
     static let movedSince = "This session has moved since you asked, so it stays."
-    static var noKeyToSandbox: String { "This \(HostDevice.current.name) holds no key to the sandbox the session is in." }
+    public static var noKeyToSandbox: String { "This \(HostDevice.current.name) holds no key to the sandbox the session is in." }
 }

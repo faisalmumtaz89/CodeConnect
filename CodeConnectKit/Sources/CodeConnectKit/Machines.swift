@@ -48,6 +48,7 @@ public final class Machines {
     var starts: [SandboxFlow] = []
     /// The link generation of each computer's model that the orphan sweep last ran on.
     var sweptOn: [ObjectIdentifier: Int] = [:]
+    var sweepScheduled = false
     /// The provider clients the orphan sweep reads, one for each provider whose key this device holds.
     @ObservationIgnored var sweepClients: () async -> [(SandboxProvider, any SandboxClient)] = Machines.keyedClients
     /// A pairing with an address no machine has, until its daemon answers it.
@@ -192,7 +193,9 @@ public final class Machines {
     /// from the sandbox that writes it, once this app holds that sandbox and it lists the session, and from the
     /// copy until then; either way its row names the computer, its home.
     private var rows: [FleetRow] {
-        models.flatMap(\.fleet).map { row in
+        let rows = models.flatMap(\.fleet)
+        let returning = Set(rows.filter { $0.summary.returningWorkspace }.map(\.id))
+        return rows.filter { !returning.contains($0.id) || $0.summary.returningWorkspace }.map { row in
             var row = row
             if row.summary.isCopy, let owner = model(forSession: row.id),
                 var owned = owner.fleet.first(where: { $0.id == row.id })
@@ -256,7 +259,8 @@ public final class Machines {
     /// nothing, and is the model of its session all the same. Nil when none this app holds does: a session its computer
     /// lists as a copy, in a sandbox this app holds no link to, is acted on nowhere.
     public func model(forSession key: String) -> AppModel? {
-        (models + sandboxes).first { $0.writes(key) }
+        models.first { $0.summary(for: key)?.returningWorkspace == true }
+            ?? (models + sandboxes).first { $0.writes(key) }
             ?? (models + sandboxes).first { $0.sends(key) }
             ?? sandboxes.first { $0.sandboxSession == key && ($0.connection.sandboxPaused || $0.connection.sandboxWaking) }
     }
@@ -350,7 +354,7 @@ public final class Machines {
     @discardableResult
     public func holdSandbox(session: String, sandboxID: String? = nil, record: SandboxRecord? = nil) -> AppModel? {
         if let held = sandboxes.first(where: { $0.sandboxSession == session }) { return held }
-        guard let home = models.first(where: { $0.lists(session) }) else { return nil }
+        guard let home = record?.agentComputerID.flatMap({ self.model(daemonID: $0) }) ?? models.first(where: { $0.lists(session) }) else { return nil }
         let model = AppModel(
             sandboxSession: session, pairing: pairing, cache: home.cache, settings: settings,
             relayEnrollment: relayEnrollment, codexSpentLedger: codexSpentLedger, draftsBook: draftsBook)
@@ -359,11 +363,15 @@ public final class Machines {
             if let folder { return self?.model(daemonID: folder) }
             return home
         }
-        if let row = home.summary(for: session), !row.isCopy, row.sandboxProvider != nil, row.place?.moving == nil {
+        if let row = home.summary(for: session), row.sandboxProvider != nil,
+            record?.workspaceCWD != nil || row.returningWorkspace || !row.isCopy && row.place?.moving == nil
+        {
             model.workspaceOwner = home
-            model.connection.workspaceBusy = { [weak home] in
-                guard let home, !home.linkOffline, let row = home.fleet.first(where: { $0.id == session }) else { return true }
-                return row.status == .running || row.status == .blocked
+            model.connection.workspaceStatus = { [weak home] in
+                guard let home, !home.linkOffline, !home.isCatchingUp,
+                    let current = home.liveSummaries.first(where: { $0.sessionKey == session }), !current.isCopy,
+                    home.hasArrived(current, on: home.connection.generation) else { return nil }
+                return home.fleet.first { $0.id == session }?.status
             }
         }
         model.sandboxGithub = SandboxGithub(

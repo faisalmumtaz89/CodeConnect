@@ -82,6 +82,177 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertTrue(log.steps.isEmpty)
     }
 
+    private var returning: String {
+        #"{"at":"E2B","here":false,"moving":"home","move_id":"home-\#(uid)","epoch":1}"#
+    }
+
+    private func twoComputers() throws -> (Machines, AppModel, AppModel) {
+        let first = machines()
+        let pairing = first.0.pairing
+        let id = try XCTUnwrap(pairing.machines.first?.id)
+        pairing.noteMachine(name: "Agent", os: "linux", daemonID: "A", id: id)
+        pairing.save(DaemonEndpoint(host: "folder.tail1234.ts.net", port: 8787, credential: .token("folder"), useTLS: false), id: "folder")
+        pairing.noteMachine(name: "Studio", os: "macos", daemonID: "F", id: "folder")
+        let (pair, _) = machines(after: first)
+        let a = try XCTUnwrap(pair.model(daemonID: "A"))
+        let f = try XCTUnwrap(pair.model(daemonID: "F"))
+        live(a, minor: Wire.workspaceMinor)
+        live(f, minor: Wire.workspaceMinor)
+        return (pair, a, f)
+    }
+
+    func testWorkspaceFrozenMoveCanBeRemoved() async throws {
+        let (pair, a, f) = try twoComputers()
+        a.connection.injectForTesting(listing(returning, lastSeq: 0))
+        f.connection.injectForTesting(.sessions([]))
+        XCTAssertTrue(pair.screenModel(forSession: uid) === a)
+        let wait = try XCTUnwrap(pair.sandboxWait(for: uid))
+        XCTAssertEqual(a.sendBlockedReason(for: uid, draft: "wait"), wait)
+        let blocked = await a.wakeSandbox(for: uid)
+        XCTAssertEqual(blocked, wait)
+        let row = try XCTUnwrap(rows(pair).first)
+        let log = SandboxRemoveTests.Log()
+        let record = remote
+        let provider = SandboxRemoveTests.Provider(log: log, rows: [.init(id: record.id, name: record.name, state: "running")])
+        a.connection.sendStub = { [weak a] frame in
+            if case .cancelMove(let id) = frame {
+                log.add("cancel")
+                a?.connection.injectForTesting(.moveState(MoveState(moveID: id, stage: .cancelled)))
+            }
+            if case .workspaceControl(let id, _, let step) = frame {
+                log.add(step)
+                a?.connection.injectForTesting(.moveState(MoveState(moveID: id, stage: step == "release" ? .released : .frozen)))
+            }
+        }
+        a.connection.deleteStub = { _ in .notFound }
+        f.connection.deleteStub = { _ in log.add("folder delete"); return .notFound }
+        f.connection.sendStub = { [weak f] frame in
+            if case .workspaceControl(let id, _, "forget") = frame {
+                f?.connection.injectForTesting(.moveState(MoveState(moveID: id, stage: .home)))
+            }
+        }
+        let why = await pair.remove(pair.removeAsk(for: row), record: { _ in record }) { _, home in
+            SandboxMove(provider: .e2b, client: provider, records: .init(save: { _ in }, remove: { _ in }), home: home)
+        }
+        XCTAssertNil(why)
+        XCTAssertTrue(log.steps.contains("folder delete"), "The landing may precede its listing")
+        XCTAssertFalse(log.steps.contains("cancel"))
+        XCTAssertTrue(log.steps.contains("release"))
+        XCTAssertTrue(log.steps.contains("delete sbx-1"))
+    }
+
+    func testWorkspaceLandedMoveRecoversOnce() async throws {
+        let (pair, a, f) = try twoComputers()
+        let log = SandboxRemoveTests.Log()
+        let frozen = listing(returning, lastSeq: 0)
+        let landed = listing(#"{"at":"home","here":true,"epoch":2}"#, lastSeq: 0)
+        let provider = SandboxRemoveTests.Provider(log: log, rows: [.init(id: remote.id, name: remote.name, state: "running")])
+        var released = false
+        a.connection.sendStub = { [weak a] frame in
+            if case .workspaceControl(let id, _, "release") = frame {
+                log.add("release")
+                released = true
+                a?.connection.injectForTesting(.moveState(MoveState(moveID: id, stage: .released)))
+            }
+            if case .sessions = frame { a?.connection.injectForTesting(released ? .sessions([]) : frozen) }
+        }
+        f.connection.sendStub = { [weak f] frame in
+            if case .sessions = frame { f?.connection.injectForTesting(landed) }
+        }
+        pair.sweepClients = { [(.e2b, provider)] }
+        a.connection.injectForTesting(frozen)
+        _ = pair.holdSandbox(session: uid, sandboxID: remote.id, record: remote)
+        f.connection.injectForTesting(landed)
+        XCTAssertEqual(rows(pair).count, 1)
+        XCTAssertEqual(rows(pair).first?.summary.sandboxProvider, "E2B")
+        XCTAssertEqual(pair.sandboxWait(for: uid), SandboxMoveWords.replyWait(movingTo: "Studio"))
+        XCTAssertFalse(pair.sandboxes.isEmpty)
+        await until { log.steps.contains("delete sbx-1") }
+        XCTAssertEqual(log.steps, ["release", "delete sbx-1"])
+        XCTAssertTrue(pair.screenModel(forSession: uid) === f)
+    }
+
+    func testWorkspaceRefusedMoveRoutesChangesAndPausesOffline() async throws {
+        let (pair, a, _) = try twoComputers()
+        let sent = written(a)
+        a.connection.injectForTesting(listing(returning, lastSeq: 0))
+        let box = try XCTUnwrap(pair.holdSandbox(session: uid, sandboxID: remote.id, record: remote))
+        a.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        await until { sent.subscribed }
+        a.connection.injectForTesting(message(1, "work"))
+        await until { a.fleet.first?.status == .running }
+        XCTAssertTrue(pair.workspaceModel(forSession: uid)?.conversation === a)
+        XCTAssertTrue(box.connection.workspaceBusy())
+        a.connection.setPhaseForTesting(.waiting(until: Date().addingTimeInterval(30), reason: "offline"))
+        XCTAssertFalse(box.connection.workspaceBusy())
+    }
+
+    func testWorkspaceBusyNeedsCurrentWork() async throws {
+        let (pair, a, _) = try twoComputers()
+        let sent = written(a)
+        a.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        let box = try XCTUnwrap(pair.holdSandbox(session: uid, sandboxID: remote.id, record: remote))
+        await until { sent.subscribed }
+        a.connection.injectForTesting(message(1, "work"))
+        await until { box.connection.workspaceBusy() }
+        XCTAssertTrue(box.connection.workspaceBusy())
+        a.connection.injectForTesting(listing(inSandbox, lastSeq: 2))
+        XCTAssertFalse(box.connection.workspaceBusy())
+        a.connection.injectForTesting(message(2, "work"))
+        a.connection.injectForTesting(listing(inSandbox, lastSeq: 2, blocked: true))
+        await until { a.fleet.first?.status == .blocked }
+        XCTAssertEqual(box.connection.workspaceStatus(), .blocked)
+        XCTAssertFalse(box.connection.workspaceBusy())
+        a.connection.setPhaseForTesting(.waiting(until: Date().addingTimeInterval(30), reason: "offline"))
+        XCTAssertFalse(box.connection.workspaceBusy())
+    }
+
+    func testWorkspaceDisconnectLeavesAgentFrozen() async throws {
+        let log = SandboxRemoveTests.Log()
+        let record = remote
+        let provider = SandboxRemoveTests.Provider(log: log, rows: [.init(id: record.id, name: record.name, state: "running")])
+        let frozen = try JSONDecoder().decode(MoveState.self, from: Data(#"{"move_id":"home","stage":"frozen","parts":1,"digest":"abc"}"#.utf8))
+        let move = SandboxMove(provider: .e2b, client: provider) { frame in
+            if case .workspaceControl(_, _, let step) = frame { log.add(step); return frozen }
+            throw URLError(.networkConnectionLost)
+        }
+        do { try await move.home(record); XCTFail("expected disconnect") } catch {}
+        XCTAssertEqual(log.steps, ["wake sbx-1", "freeze"])
+
+        let id = "home-" + uid
+        let records = SandboxMove.Records(save: { _ in }, remove: { _ in })
+        for answer in [MoveStage.failed, .home, .released] {
+            let retry = SandboxMove(provider: .e2b, client: provider, records: records) { frame in
+                switch frame {
+                case .workspaceControl(let key, _, let step):
+                    XCTAssertEqual(key, id)
+                    log.add(step)
+                    if step == "freeze", answer != .released { return frozen }
+                    if step == "release", answer == .home { throw URLError(.networkConnectionLost) }
+                    return MoveState(moveID: key, stage: step == "resume" ? .active : .released)
+                case .fetchMove(let key, _): return MoveState(moveID: key, stage: .frozen, data: "abc")
+                case .stageMove(let key, _, _, _, _, _): return MoveState(moveID: key, stage: .staged)
+                case .workspaceMove(let key, _, _, _, _, _):
+                    XCTAssertEqual(key, id)
+                    log.add("land")
+                    return MoveState(moveID: key, stage: answer == .failed ? .failed : .home)
+                default: throw SandboxError.invalidResponse
+                }
+            }
+            do {
+                try await retry.home(record)
+                XCTAssertEqual(answer, .released)
+            } catch {
+                XCTAssertNotEqual(answer, .released)
+            }
+        }
+        XCTAssertEqual(Array(log.steps.dropFirst(2)), [
+            "wake sbx-1", "freeze", "land", "resume",
+            "wake sbx-1", "freeze", "land", "release",
+            "wake sbx-1", "freeze", "land", "release", "delete sbx-1",
+        ])
+    }
+
     // MARK: - The rig
 
     /// The home computer paired, over a cache and settings of their own; or the pairing and cache of `earlier`, as the
@@ -136,7 +307,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
     /// permission mode `mode` when one is filed, run by `agent`.
     private func listing(
         _ place: String?, lastSeq: UInt64, session: String? = nil, title: String? = nil, mode: String? = nil,
-        agent: String = "claude", codexLink: String = "none"
+        agent: String = "claude", codexLink: String = "none", blocked: Bool = false
     ) -> ServerMessage {
         let session = session ?? uid
         let placed = (place.map { #","place":\#($0)"# } ?? "")
@@ -149,7 +320,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
                 """
                 {"session_uid":"\(session)","session_id":"\(session)","cwd":"/work/app","project_label":"app",
                  "lifecycle":"live","link":"attached","last_seq":\(lastSeq),"created_at":"2026-12-14T10:00:00Z",
-                 "updated_at":"2026-12-14T10:00:00Z","blocked_on":[],"codex_link":"\(codexLink)","agent":"\(agent)"\(placed)\(titled)}
+                 "updated_at":"2026-12-14T10:00:00Z","blocked_on":\(blocked ? #"["ask"]"# : "[]"),"codex_link":"\(codexLink)","agent":"\(agent)"\(placed)\(titled)}
                 """.utf8))
         return .sessions([summary])
     }

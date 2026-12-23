@@ -1171,6 +1171,8 @@ struct SessionDetailView: View {
                 DiffSheet(key: key)
                     .environment(workspace)
                     .environment(machines)
+            } else {
+                Text(SandboxMoveWords.noKeyToSandbox).padding()
             }
         }
         .sheet(isPresented: $showLinkDetail) { LinkHealthSheet() }

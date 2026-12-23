@@ -289,7 +289,6 @@ async fn reach(daemon: &Arc<Daemon>, m: &protocol::ws::SandboxReach) -> Result<S
         bail!("This computer cannot host that session.");
     }
     let _gate = daemon.move_gate(uid).await.lock_owned().await;
-    reach.lock().await.remove(uid);
     let target = Target {
         address: m.address.clone(),
         headers: m.headers.clone(),
@@ -394,6 +393,18 @@ async fn workspace_control(
             .execute("DELETE FROM remote_baselines WHERE session_uid=?1", [uid])?;
         return Ok(reply(Home));
     }
+    if step == "release" {
+        d.delete_ended(uid, Some(id)).await?;
+        ensure!(
+            store.get_session(uid)?.is_none(),
+            "The session is still running."
+        );
+        d.moves.frozen.lock().await.remove(id);
+        return Ok(reply(Released));
+    }
+    if step == "freeze" && store.get_session(uid)?.is_none() {
+        return Ok(reply(Released));
+    }
     let place = store.place(uid)?.context("Unknown session")?;
     ensure!(
         place.at != HOME && (place.here || place.move_id.as_deref() == Some(id)),
@@ -404,50 +415,44 @@ async fn workspace_control(
         d.moves.reach.lock().await.remove(uid);
         return Ok(reply(Frozen));
     }
-    if step == "resume" || step == "release" {
-        ensure!(store.unfreeze(uid, id)?, "The session is not moving.");
-        d.moves.frozen.lock().await.remove(id);
-        if step == "resume" {
-            return Ok(reply(Active));
-        }
-        d.delete_exited_session(uid).await?;
+    if step == "resume" {
         ensure!(
-            store.get_session(uid)?.is_none(),
-            "The session is still running."
+            place.here || store.unfreeze(uid, id)?,
+            "The session is not moving."
         );
-        return Ok(reply(Released));
+        d.moves.frozen.lock().await.remove(id);
+        return Ok(reply(Active));
     }
     ensure!(step == "freeze", "Unknown move");
-    until_quiet(d, uid).await;
-    stop_agent(d, uid).await?;
-    d.title_written(uid).await;
-    store.freeze_here(uid, id)?;
+    if place.here {
+        until_quiet(d, uid).await;
+        stop_agent(d, uid).await?;
+        d.title_written(uid).await;
+        store.freeze_here(uid, id)?;
+    } else if let Some(Some(bytes)) = d.moves.frozen.lock().await.get(id) {
+        return Ok(frozen_reply(id, uid, bytes));
+    }
     let packed = async {
-        let pkg = store.package_home(uid, id)?;
+        let mut pkg = store.package_home(uid, id)?;
         let row = store.get_session(uid)?.context("No session")?;
-        let pkg = if row.claude_session_id.is_none()
-            && row.codex_thread_id.is_none()
-            && pkg.events.is_empty()
-        {
-            pkg
+        if row.claude_session_id.is_none() && row.codex_thread_id.is_none() {
+            pkg.files = agent_record::read_uploads(&protocol::root_dir(), uid)?;
         } else {
-            with_files(d, uid, &row, pkg).await?
-        };
+            pkg = with_files(d, uid, &row, pkg).await?;
+        }
         Ok::<_, anyhow::Error>(serde_json::to_vec(&pkg)?)
     }
     .await;
     let bytes = match packed {
         Ok(bytes) => bytes,
         Err(e) => {
-            store.unfreeze(uid, id)?;
+            if place.here {
+                store.unfreeze(uid, id)?;
+            }
             return Err(e);
         }
     };
-    let mut r = reply(Frozen);
-    if let ServerMessage::MoveState { digest, parts, .. } = &mut r {
-        *digest = Some(protocol::hash::sha256_hex(&bytes));
-        *parts = Some(bytes.len().div_ceil(PART_BYTES) as u32);
-    }
+    let r = frozen_reply(id, uid, &bytes);
     let data = Some(Arc::new(bytes));
     d.moves.frozen.lock().await.insert(id.into(), data);
     Ok(r)
@@ -618,15 +623,22 @@ async fn workspace_move(
                 uid,
                 &record,
             )?;
+            let finish = |tx: &rusqlite::Connection| -> Result<()> {
+                tx.execute("DELETE FROM remote_baselines WHERE session_uid=?1", [uid])?;
+                tx.execute(
+                    "INSERT INTO workspace_returns VALUES(?1,?2,?3,NULL)",
+                    [uid, id, &path],
+                )?;
+                crate::store_move::note_landing(tx, uid, &landing)
+            };
             if let Some(mut pkg) = package {
                 pkg.session
                     .as_mut()
                     .unwrap()
                     .insert("cwd".into(), path.clone().into());
-                store.activate(id, 2, &pkg)?;
+                store.activate_with(id, 2, &pkg, finish)?;
                 daemon.rebuild_session_facts(uid).await;
-            }
-            {
+            } else {
                 let mut conn = store.write();
                 let tx = conn.transaction()?;
                 if local.is_some() {
@@ -641,11 +653,7 @@ async fn workspace_move(
                         [uid],
                     )?;
                 }
-                tx.execute("DELETE FROM remote_baselines WHERE session_uid=?1", [uid])?;
-                tx.execute(
-                    "INSERT INTO workspace_returns VALUES(?1,?2,?3,NULL)",
-                    [uid, id, &path],
-                )?;
+                finish(&tx)?;
                 tx.commit()?;
             }
             if local.is_some() {
@@ -661,8 +669,9 @@ async fn workspace_move(
             }) = released
             {
                 let sql = "UPDATE workspace_returns SET usage=?2 WHERE session_uid=?1";
-                let total = serde_json::to_string(&usage)?;
-                store.write().execute(sql, [uid, &total])?;
+                if let Ok(total) = serde_json::to_string(&usage) {
+                    let _ = store.write().execute(sql, [uid, &total]);
+                }
                 final_usage = usage;
             }
             (MoveStage::Home, Some(path))
@@ -1766,6 +1775,9 @@ pub(crate) async fn cancel(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage
     let Ok(Some((uid, place))) = daemon.store.place_of_move(move_id) else {
         return state(move_id, MoveStage::Unknown, None);
     };
+    if !place.here && move_id == format!("home-{uid}") {
+        return state(move_id, MoveStage::Frozen, Some(&uid));
+    }
     // Only a move that waits for its agent's turn is stopped; one that sends or takes the session is never cut.
     {
         let mut running = daemon.moves.running.lock().await;
@@ -2100,6 +2112,15 @@ fn served(daemon: &Daemon) -> Option<String> {
         .map(|sandbox| sandbox.session_uid.clone())
 }
 
+fn frozen_reply(move_id: &str, uid: &str, bytes: &[u8]) -> ServerMessage {
+    let mut message = state(move_id, MoveStage::Frozen, Some(uid));
+    if let ServerMessage::MoveState { digest, parts, .. } = &mut message {
+        *digest = Some(protocol::hash::sha256_hex(bytes));
+        *parts = Some(bytes.len().div_ceil(PART_BYTES).max(1) as u32);
+    }
+    message
+}
+
 /// Where the move `move_id` stands in this sandbox.
 async fn sandbox_stage(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage {
     let Some(uid) = served(daemon) else {
@@ -2124,14 +2145,7 @@ async fn sandbox_stage(daemon: &Arc<Daemon>, move_id: &str) -> ServerMessage {
     }
     if let Some(frozen) = daemon.moves.frozen.lock().await.get(move_id) {
         return match frozen {
-            Some(bytes) => {
-                let mut message = state(move_id, MoveStage::Frozen, Some(&uid));
-                if let ServerMessage::MoveState { digest, parts, .. } = &mut message {
-                    *digest = Some(protocol::hash::sha256_hex(bytes));
-                    *parts = Some(bytes.len().div_ceil(PART_BYTES).max(1) as u32);
-                }
-                message
-            }
+            Some(bytes) => frozen_reply(move_id, &uid, bytes),
             None => state(move_id, MoveStage::Waiting, Some(&uid)),
         };
     }

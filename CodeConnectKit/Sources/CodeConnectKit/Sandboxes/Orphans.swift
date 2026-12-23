@@ -27,7 +27,10 @@ extension Machines {
             !flows.values.contains(where: { $0.outcome == .running })
         else { return }
         sweptOn[ObjectIdentifier(model)] = generation
+        guard !sweepScheduled else { return }
+        sweepScheduled = true
         Task {
+            sweepScheduled = false
             for (provider, client) in await sweepClients() {
                 let move = SandboxMove(provider: provider, client: client) { _ in throw ConnectionError.notConnected }
                 let cleanup = SandboxCleanup(move: move) { [weak self] uid in
@@ -43,10 +46,22 @@ extension Machines {
     @MainActor
     func standing(of uid: String) async -> SandboxCleanup.Standing {
         var said: [SandboxCleanup.Standing] = []
+        var frozen: AppModel?
+        let record = try? SandboxRecords.load(uid)
+        let agent = record?.agentComputerID
+        var checked = agent == nil
         for model in models where await model.listedAnew() {
-            if let summary = model.liveSummaries.first(where: { $0.sessionKey == uid }) { said.append(.init(summary.place)) }
+            if let agent, model === self.model(daemonID: agent) { checked = true }
+            guard let summary = model.liveSummaries.first(where: { $0.sessionKey == uid }) else { continue }
+            if summary.returningWorkspace { frozen = model } else { said.append(.init(summary.place)) }
         }
-        guard let first = said.first else { return .unknown }
-        return said.allSatisfy { $0 == first } ? first : .away
+        guard checked, !said.isEmpty else { return .unknown }
+        guard said.allSatisfy({ $0 == .atHome }) else { return .away }
+        if let frozen {
+            let reply = try? await frozen.connection.move(.workspaceControl(SandboxMove.homeID(uid), uid, "release"))
+            guard reply?.stage == .released else { return .away }
+            frozen.refreshFleet()
+        }
+        return frozen != nil || record?.workspaceCWD != nil ? .workspaceHome : .atHome
     }
 }

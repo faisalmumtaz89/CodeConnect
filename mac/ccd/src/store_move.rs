@@ -368,6 +368,25 @@ fn check_events(pkg: &Package) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn note_landing(
+    tx: &Connection,
+    uid: &str,
+    landing: &crate::transfer::Landing,
+) -> Result<()> {
+    if let Some(from) = &landing.renamed_from {
+        tx.execute(
+            "UPDATE pr_heads SET local_branch=?3
+                     WHERE session_uid=?1 AND COALESCE(local_branch,branch)=?2",
+            params![uid, from, landing.branch],
+        )?;
+        tx.execute(
+            "UPDATE started_sessions SET branch=?3 WHERE session_uid=?1 AND branch=?2",
+            params![uid, from, landing.branch],
+        )?;
+    }
+    Ok(())
+}
+
 impl Store {
     /// The session `uid`'s place, when it has moved or is moving.
     pub(crate) fn place(&self, uid: &str) -> Result<Option<Place>> {
@@ -666,17 +685,7 @@ impl Store {
         // Only a collision during this landing can rename the local side of a PR, or the branch a started session's
         // report names.
         if let Some(landing) = landing {
-            if let Some(from) = &landing.renamed_from {
-                tx.execute(
-                    "UPDATE pr_heads SET local_branch=?3
-                     WHERE session_uid=?1 AND COALESCE(local_branch,branch)=?2",
-                    params![uid, from, landing.branch],
-                )?;
-                tx.execute(
-                    "UPDATE started_sessions SET branch=?3 WHERE session_uid=?1 AND branch=?2",
-                    params![uid, from, landing.branch],
-                )?;
-            }
+            note_landing(&tx, uid, landing)?;
         }
         let epoch = place.epoch + 1;
         tx.execute(
@@ -761,6 +770,16 @@ impl Store {
     /// its row, its rows without home's accounts, its events as they were filed. A session that begins here brings
     /// no row, and its start makes it. Again for the same move, nothing new.
     pub(crate) fn activate(&self, move_id: &str, epoch: u64, pkg: &Package) -> Result<()> {
+        self.activate_with(move_id, epoch, pkg, |_| Ok(()))
+    }
+
+    pub(crate) fn activate_with(
+        &self,
+        move_id: &str,
+        epoch: u64,
+        pkg: &Package,
+        finish: impl FnOnce(&Connection) -> Result<()>,
+    ) -> Result<()> {
         let uid = pkg.session_uid.as_str();
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -817,6 +836,7 @@ impl Store {
              VALUES (?1, 1, ?2, ?3, ?4, ?4, ?5, 'active')",
             params![uid, pkg.at, epoch as i64, pkg.last_seq() as i64, move_id],
         )?;
+        finish(&tx)?;
         let devices = active_devices(&tx)?;
         tx.commit()?;
         self.push_gate.reseed(uid, pkg.last_seq(), devices);

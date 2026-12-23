@@ -2542,7 +2542,7 @@ public final class AppModel {
 
     private func sends(_ summary: SessionSummary) -> Bool {
         guard summary.isCopy else { return false }
-        guard sandboxSession != nil else { return summary.place?.moving == .out }
+        guard sandboxSession != nil else { return summary.place?.moving == .out || summary.returningWorkspace }
         return summary.place?.moving == .home || summary.place?.at == "home" && !sandboxHomeWrites()
     }
 
@@ -3420,7 +3420,7 @@ public final class AppModel {
 
     /// Everything the list says the session has is here, on a subscription this
     /// link has settled.
-    private func hasArrived(_ summary: SessionSummary, on generation: Int) -> Bool {
+    func hasArrived(_ summary: SessionSummary, on generation: Int) -> Bool {
         guard let state = states[summary.sessionKey] else { return false }
         return state.effectiveLastSeq >= summary.lastSeq
             && subscribedAfter[summary.sessionKey]?.generation == generation
@@ -4039,7 +4039,7 @@ public final class AppModel {
     /// A paused sandbox has no hello. Both Codex message paths need it back before checking compose support, and a file
     /// sent again needs it back before it can go.
     func wakeSandbox(for key: String) async -> String? {
-        if sandboxSession == nil, let row = summary(for: key), let provider = row.sandboxProvider, !row.isCopy {
+        if sandboxSession == nil, let row = summary(for: key), let provider = row.sandboxProvider, !row.isCopy || row.returningWorkspace {
             if let wait = sandboxWait?(key) { return wait }
             guard let box = workspace?(key), box.sandboxSession == key else { return SandboxMoveWords.noKeyToSandbox }
             do {

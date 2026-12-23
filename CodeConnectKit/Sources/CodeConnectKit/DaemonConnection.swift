@@ -381,7 +381,8 @@ public final class DaemonConnection {
     private static let handshakeTimeout: Duration = .seconds(15)
     nonisolated private static let maxBackoff: Double = 30
 
-    @ObservationIgnored var workspaceBusy: () -> Bool = { false }
+    @ObservationIgnored var workspaceStatus: () -> FleetStatus? = { nil }
+    func workspaceBusy() -> Bool { workspaceStatus() == .running }
     func workspaceReach() async throws -> SandboxReach {
         try await wakeSandboxIfPaused()
         guard let sandbox, let box = sandbox.box, !sandboxAtCap, phase.isConnected else { throw ConnectionError.notConnected }
@@ -1044,7 +1045,7 @@ public final class DaemonConnection {
                 guard ack.protocolMinor >= 95 else {
                     throw ConnectionError.incompatible(Self.differentVersion(named: nil))
                 }
-                try await sandbox.refresh(socket, starting: true, startsTurn: workspaceBusy())
+                try await sandbox.refresh(socket, starting: true, work: workspaceStatus())
             }
             handle(decoded)
         }
@@ -1091,7 +1092,7 @@ public final class DaemonConnection {
             if ticks % 3 == 0, let sandbox, self.socket === socket, phase.isConnected {
                 let renew = ticks % 6 == 0
                 Task {
-                    do { try await sandbox.refresh(socket, starting: false, startsTurn: workspaceBusy(), renew: renew) }
+                    do { try await sandbox.refresh(socket, starting: false, work: workspaceStatus(), renew: renew) }
                     catch { socket.cancel(with: .goingAway, reason: nil) }
                 }
             }

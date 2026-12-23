@@ -351,6 +351,11 @@ impl Timer {
     }
 
     #[cfg(test)]
+    pub(crate) fn idle_for_six_minutes(&mut self) {
+        self.last = Some(Instant::now() - Duration::from_secs(360));
+    }
+
+    #[cfg(test)]
     pub(crate) fn cap(&mut self) {
         self.capped = true;
     }
@@ -478,12 +483,14 @@ pub(crate) async fn refresh(daemon: &Daemon, update: protocol::ws::SandboxTimer)
         ..
     } = update;
     let uid = &daemon.sandbox.get().unwrap().session_uid;
-    let working = match daemon.db.get_session(uid.clone()).await {
-        Ok(Some(row)) => daemon.may_be_working(&row).await,
-        Ok(None) => update.starts_turn,
-        Err(_) => true,
+    let (working, waiting) = match daemon.db.get_session(uid.clone()).await {
+        Ok(Some(row)) => (
+            daemon.may_be_working(&row).await,
+            daemon.has_pending_card(uid).await,
+        ),
+        Ok(None) => (update.starts_turn, update.waiting),
+        Err(_) => (true, false),
     };
-    let waiting = daemon.has_pending_card(uid).await;
     let job = daemon.terminals.foreground_job(uid);
     let moving = daemon.move_gate(uid).await.try_lock().is_err();
     let mut timer = daemon.timer.lock().unwrap();
@@ -631,6 +638,18 @@ mod clock_tests {
             refresh(&daemon, timer).await,
             ServerMessage::SandboxTime { quiet: false, .. }
         ));
+        daemon.timer.lock().unwrap().idle_for_six_minutes();
+        let timer = serde_json::from_value(
+            serde_json::json!({"waiting":true,"deadline_ms":i64::MAX,"warning":"","cpus":2}),
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                refresh(&daemon, timer).await,
+                ServerMessage::SandboxTime { quiet: false, .. }
+            ),
+            "a card has an hour"
+        );
         // Tools that are connected and idle cost as much as a sandbox nobody uses.
         let _tools = daemon.moves.tools.subscribe();
         daemon.timer.lock().unwrap().last = Some(Instant::now() - Duration::from_secs(360));

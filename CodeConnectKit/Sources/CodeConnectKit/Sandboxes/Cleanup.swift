@@ -15,6 +15,8 @@ public struct SandboxCleanup: Sendable {
     public enum Standing: Equatable, Sendable {
         /// Home writes it, and no move is claimed or under way.
         case atHome
+        /// Home has the workspace. The agent ran on a computer, so the sandbox has no sign-in to clear.
+        case workspaceHome
         /// A sandbox writes it, or a move is claimed or under way.
         case away
         /// No computer that is connected lists it.
@@ -58,8 +60,11 @@ public struct SandboxCleanup: Sendable {
         var deleted: [SandboxListing] = []
         for row in try await inventory() {
             let uid = String(row.name.dropFirst(3))
-            guard await standing(uid) == .atHome else { continue }
-            move.signedOut(await SandboxSignOut.run(client: client, id: row.id, box: nil))
+            switch await standing(uid) {
+            case .atHome: move.signedOut(await SandboxSignOut.run(client: client, id: row.id, box: nil))
+            case .workspaceHome: break
+            case .away, .unknown: continue
+            }
             do {
                 try await client.delete(row.id)
             } catch let error as SandboxError where error.isNotFound {

@@ -769,7 +769,7 @@ where
                     };
                     return tokio::select! {
                         // The helper's end closes its side of the pipe, and the pump ends once that is empty.
-                        (r, _) = async { tokio::join!(crate::sandbox_link::pump(ws, pipe), run) } => r,
+                        (r, _) = async { tokio::join!(crate::sandbox_link::pump(ws, pipe, || daemon.timer.lock().unwrap().touch()), run) } => r,
                         _ = revoked => Ok(()),
                         _ = stop.changed() => Ok(()),
                     };
@@ -10349,6 +10349,159 @@ pub(crate) mod tests {
         m["move_id"] = json!(format!("home-{uid}"));
         m["direction"] = json!("home");
         (home, sandbox, m)
+    }
+
+    async fn remote_checkout() -> anyhow::Result<(
+        tempfile::TempDir,
+        LiveServer,
+        LiveServer,
+        LiveServer,
+        serde_json::Value,
+    )> {
+        let root = tempfile::tempdir()?;
+        let (f, s, m) = workspace(root.path()).await;
+        let (a, _) = live_server(Default::default()).await;
+        let mut reach = m.clone();
+        reach["type"] = "sandbox_reach".into();
+        reach["agent"] = "claude".into();
+        reach["place"] = "E2B".into();
+        assert_eq!(moving(&a, &reach).await["stage"], "moved");
+        Ok((root, f, a, s, m))
+    }
+
+    #[tokio::test]
+    async fn workspace_keeps_a_good_reach() -> anyhow::Result<()> {
+        let _env = crate::ProcessEnvRead::take();
+        let (_root, _f, a, _s, mut m) = remote_checkout().await?;
+        m["type"] = "sandbox_reach".into();
+        m["agent"] = "claude".into();
+        m["place"] = "E2B".into();
+        m["address"] = "http://127.0.0.1:1".into();
+        assert_eq!(moving(&a, &m).await["stage"], "failed");
+        a.daemon
+            .tool_stream(
+                m["session_uid"].as_str().unwrap(),
+                protocol::ws::ToolHelper::ClaudeTools,
+            )
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn workspace_tool_traffic_delays_pause() -> anyhow::Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let _env = crate::ProcessEnvRead::take();
+        let (_root, _f, a, s, m) = remote_checkout().await?;
+        let mut pipe = a
+            .daemon
+            .tool_stream(
+                m["session_uid"].as_str().unwrap(),
+                protocol::ws::ToolHelper::ClaudeTools,
+            )
+            .await?
+            .0;
+        s.daemon.timer.lock().unwrap().idle_for_six_minutes();
+        pipe.write_all(b"{\"id\":1,\"method\":\"tools/list\"}\n")
+            .await?;
+        pipe.read_u8().await?;
+        let timer = serde_json::from_value(
+            serde_json::json!({"deadline_ms":i64::MAX,"warning":"","cpus":2}),
+        )?;
+        let reply = crate::sandbox::refresh(&s.daemon, timer).await;
+        assert!(
+            matches!(
+                reply,
+                protocol::ws::ServerMessage::SandboxTime { quiet: false, .. }
+            ),
+            "{reply:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn workspace_moves_before_its_first_transcript() -> anyhow::Result<()> {
+        use protocol::event::{EventKind, PendingEvent, SessionKey, Source};
+        use serde_json::json;
+        let _env = crate::ProcessEnvRead::take();
+        let (_root, f, a, _s, m) = remote_checkout().await?;
+        let uid = m["session_uid"].as_str().unwrap();
+        a.store.append_event(&PendingEvent::new(
+            &SessionKey::new(uid, uid),
+            EventKind::UserMessage,
+            json!({"text":"first"}),
+            Source::Daemon,
+        ))?;
+        let freeze = json!({"type":"workspace_control","step":"freeze","session_uid":uid,"move_id":m["move_id"]});
+        let frozen = moving(&a, &freeze).await;
+        assert_eq!(frozen["stage"], "frozen", "{frozen}");
+        assert_eq!(moving(&a, &freeze).await, frozen);
+        let data = moving(
+            &a,
+            &json!({"type":"fetch_move","move_id":m["move_id"],"part":0}),
+        )
+        .await;
+        let stage = json!({"type":"stage_move","move_id":m["move_id"],"session_uid":uid,"parts":1,"part":0,"digest":frozen["digest"],"data":data["data"]});
+        assert_eq!(moving(&f, &stage).await["stage"], "staged");
+        let landed = moving(&f, &m).await;
+        assert_eq!(landed["stage"], "home", "{landed}");
+        assert_eq!(moving(&f, &stage).await["stage"], "staged");
+        assert_eq!(moving(&f, &m).await, landed);
+        assert_eq!(f.daemon.sessions().await?[0].last_seq, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn workspace_release_stays_frozen_and_replays() -> anyhow::Result<()> {
+        let _env = crate::ProcessEnvRead::take();
+        let (_root, _f, a, _s, m) = remote_checkout().await?;
+        let uid = m["session_uid"].as_str().unwrap();
+        let control = |step: &str| serde_json::json!({"type":"workspace_control","step":step,"session_uid":uid,"move_id":m["move_id"]});
+        let frozen = moving(&a, &control("freeze")).await;
+        assert_eq!(frozen["stage"], "frozen", "{frozen}");
+        a.store
+            .set_switch_state(uid, Some(crate::store::Store::SWITCH_WAITING))?;
+        assert_eq!(moving(&a, &control("release")).await["stage"], "failed");
+        assert!(!a.store.place(uid)?.unwrap().here);
+        a.store.set_switch_state(uid, None)?;
+        assert_eq!(moving(&a, &control("freeze")).await, frozen);
+        for _ in 0..2 {
+            assert_eq!(moving(&a, &control("release")).await["stage"], "released");
+        }
+        assert!(a.store.get_session(uid)?.is_none());
+        assert!(!protocol::root_dir().join("remote").join(uid).exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn workspace_keeps_the_pr_on_a_renamed_branch() -> anyhow::Result<()> {
+        let _env = crate::ProcessEnvRead::take();
+        let root = tempfile::tempdir()?;
+        let (f, _s, m) = workspace(root.path()).await;
+        let uid = m["session_uid"].as_str().unwrap();
+        f.store.remember_pr(uid, "feature", "feature")?;
+        for dir in ["project", "checkout"] {
+            assert!(std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.com",
+                    "commit",
+                    "--allow-empty",
+                    "-qm",
+                    dir
+                ])
+                .current_dir(root.path().join(dir))
+                .status()?
+                .success());
+        }
+        let landed = moving(&f, &m).await;
+        assert_eq!(landed["stage"], "home", "{landed}");
+        assert_eq!(
+            f.store.pr_head(uid, "feature-2")?.as_deref(),
+            Some("feature")
+        );
+        Ok(())
     }
 
     #[tokio::test]

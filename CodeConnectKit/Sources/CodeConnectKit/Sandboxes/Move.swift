@@ -63,6 +63,7 @@ public struct SandboxMove: Sendable {
 
     /// A new move id: letters, digits and dashes, as home takes one.
     public static func newID() -> String { UUID().uuidString.lowercased() }
+    static func homeID(_ uid: String) -> String { "home-" + uid }
 
     /// Move `session` out to a new sandbox of `size`, or begin `start` in one, named `place` at home. The record of
     /// the sandbox, kept in the synced store before anything is sent; its secret never leaves the device but to home
@@ -129,24 +130,21 @@ public struct SandboxMove: Sendable {
     public func home(_ record: SandboxRecord, moveID: String = SandboxMove.newID()) async throws {
         let listed = try await existing(record)
         if let workspace = record.workspaceCWD {
-            let (uid, id) = (record.sessionID, "home-" + record.sessionID)
+            let (uid, id) = (record.sessionID, Self.homeID(record.sessionID))
             let box = try await client.wake(record.id)
             let reach = SandboxReach(address: box.address, headers: box.headers, secret: record.secret)
             let transfer = record.agentComputerID != record.folderComputerID
             if transfer {
                 let frozen = try await home(.workspaceControl(id, uid, "freeze"))
-                guard frozen.stage == .frozen, let count = frozen.parts, let digest = frozen.digest else {
-                    throw Failure.refused(frozen.reason ?? FleetWords.refusedPlainly)
-                }
-                do {
+                if frozen.stage != .released {
+                    guard frozen.stage == .frozen, let count = frozen.parts, let digest = frozen.digest else {
+                        throw Failure.refused(frozen.reason ?? FleetWords.refusedPlainly)
+                    }
                     for i in 0..<count {
                         guard let data = try await home(.fetchMove(id, i)).data else { throw SandboxError.invalidResponse }
                         let step = try await home(.stageMove(id, uid, i, count, digest, data))
                         guard step.stage == .staging || step.stage == .staged else { throw Failure.refused(step.reason ?? FleetWords.refusedPlainly) }
                     }
-                } catch {
-                    _ = try await home(.workspaceControl(id, uid, "resume"))
-                    throw error
                 }
             }
             let landed = try await home(.workspaceMove(moveID: id, sessionUID: uid, direction: .home, cwd: "",

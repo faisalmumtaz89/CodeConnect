@@ -85,11 +85,13 @@ public struct SandboxTimer: Encodable, Sendable {
     let deadline_ms: Int64
     let allowance_seconds: Int?
     let cpus: Int
+    let waiting: Bool?
     let warning: String
 
-    init(record: SandboxRecord, box: ActiveSandbox, deadline: Date, budget: SandboxBudget?, startsTurn: Bool = false, resumed: Bool = false) {
+    init(record: SandboxRecord, box: ActiveSandbox, deadline: Date, budget: SandboxBudget?, startsTurn: Bool = false, waiting: Bool = false, resumed: Bool = false) {
         self.resumed = resumed
         observed_ms = budget?.observed(record.id) ?? 0
+        self.waiting = waiting ? true : nil
         starts_turn = startsTurn
         deadline_ms = Int64(deadline.timeIntervalSince1970 * 1000)
         cpus = record.size.cpus
@@ -172,7 +174,7 @@ final class SandboxLink {
         return quietAt
     }
 
-    func refresh(_ socket: URLSessionWebSocketTask, starting: Bool, startsTurn: Bool = false,
+    func refresh(_ socket: URLSessionWebSocketTask, starting: Bool, startsTurn: Bool = false, work: FleetStatus? = nil,
                  renew: Bool = true) async throws {
         guard let box, !pausing else { return }
         if renew { currentDeadline = try await client.deadline(box) }
@@ -180,7 +182,7 @@ final class SandboxLink {
         let period = String(Date.now.ISO8601Format().prefix(7))
         let allowance = starting || month != period ? budget() : nil
         let timer = SandboxTimer(record: record, box: box, deadline: deadline, budget: allowance,
-                                 startsTurn: startsTurn, resumed: resumed)
+                                 startsTurn: startsTurn || work == .running, waiting: work == .blocked, resumed: resumed)
         try await socket.send(.string(String(decoding: JSONEncoder().encode(timer), as: UTF8.self)))
         resumed = false
         month = period

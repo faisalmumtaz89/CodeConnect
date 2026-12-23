@@ -6417,6 +6417,14 @@ impl Daemon {
         &self,
         session_uid: &str,
     ) -> Result<protocol::ws::DeleteSessionResult> {
+        self.delete_ended(session_uid, None).await
+    }
+
+    pub(crate) async fn delete_ended(
+        &self,
+        session_uid: &str,
+        release: Option<&str>,
+    ) -> Result<protocol::ws::DeleteSessionResult> {
         {
             let inner = self.inner.lock().await;
             if inner.pending.keys().any(|(uid, _)| uid == session_uid) {
@@ -6427,8 +6435,15 @@ impl Daemon {
             }
         }
         let uid = session_uid.to_string();
-        let remote = self.remote_run(&uid);
-        let outcome = self.db.delete_exited_session(uid).await?;
+        let remote = release.is_some() || self.remote_run(&uid);
+        let outcome = if let Some(id) = release {
+            let id = id.to_owned();
+            self.db
+                .run(move |s| s.delete_ended(&uid, Some(&id)))
+                .await?
+        } else {
+            self.db.delete_exited_session(uid).await?
+        };
         Ok(match outcome {
             crate::store::DeleteOutcome::Deleted { events } => {
                 crate::log_info!("deleted session {session_uid} and {events} event(s) on request");
