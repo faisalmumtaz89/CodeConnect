@@ -638,7 +638,7 @@ struct FleetList: View {
         let sandbox = sandboxItems(row, id: id)
         return sandbox + [
             RowMenu.Item(id: "\(id).copyWorkingDirectory", title: "Copy Working Directory", symbol: PanelSymbol.copy,
-                         destructive: false, apart: !sandbox.isEmpty) { copyToPasteboard(row.summary.cwd) },
+                         destructive: false, apart: !sandbox.isEmpty) { copyToPasteboard(row.summary.workingFolder) },
             row.summary.gitBranch.map { branch in
                 RowMenu.Item(id: "\(id).copyBranchName", title: "Copy Branch Name", symbol: PanelSymbol.copy,
                              destructive: false) { copyToPasteboard(branch) }

@@ -43,7 +43,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         }
         let own = "/Users/x/.codeconnect/remote/\(uid)/app"
         XCTAssertEqual(try shown(inSandbox, own).shownCwd, "/work/app")
-        XCTAssertEqual(try shown(inSandbox, own).cwd, own)
+        XCTAssertEqual(try shown(inSandbox, own).workingFolder, "/work/app")
         XCTAssertEqual(try shown(inSandbox, "/Users/x/app").shownCwd, "/Users/x/app", "its agent runs in the sandbox, at its home's path")
         XCTAssertEqual(try shown(out, "/Users/x/app").shownCwd, "/Users/x/app")
         XCTAssertEqual(try shown(nil, "/Users/x/app").shownCwd, "/Users/x/app")
@@ -773,6 +773,9 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         home.connection.injectForTesting(message(1, "start"))
         await until { home.hasConversation(uid) }
         XCTAssertTrue(home.continuesConversation(uid), "at home")
+
+        home.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        XCTAssertFalse(home.continuesConversation(uid), "its agent here, its files in the sandbox")
 
         home.connection.injectForTesting(listing(out, lastSeq: 1))
         let sandbox = try sandbox(of: machines)

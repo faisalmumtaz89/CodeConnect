@@ -151,8 +151,9 @@ struct HostedSettingsSheet: View {
             Task { await flow.begin() }
         } else if let folder {
             dismiss()
+            let start = project.flatMap { machines.model(for: $0.machineID) }.map { StartContext(model: $0) } ?? startHere
             onStartNew(StartSeed(
-                context: startHere, project: startHere.project(at: folder), place: .folder,
+                context: start, project: start.project(at: folder), place: .folder,
                 agent: choice.agent, model: choice.model, effort: nil, trustPath: nil))
         }
     }
@@ -166,8 +167,10 @@ struct HostedSettingsSheet: View {
         }
     }
 
-    /// The folder this session runs in, which a new session starts in too.
-    private var folder: String? { model.shownSummary(for: sessionKey)?.cwd }
+    private var project: ProjectFolder? { machines.fleet.first { $0.id == sessionKey }?.projectFolder }
+
+    /// The folder a new session starts in too: this session's project's, else the one it runs in.
+    private var folder: String? { project?.path ?? model.shownSummary(for: sessionKey)?.cwd }
 
     private func scrolled<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         ScrollView {

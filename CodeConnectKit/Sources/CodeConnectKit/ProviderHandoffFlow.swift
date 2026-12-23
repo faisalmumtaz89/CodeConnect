@@ -195,7 +195,7 @@ extension AppModel {
     /// A session that runs in a sandbox never continues in place: the pick starts a new session at its home.
     public func continuesConversation(_ key: String) -> Bool {
         sandboxSession == nil && connection.capabilities?.supportsProviderHandoff == true
-            && summary(for: key)?.sessionUID.isEmpty == false && hasConversation(key)
+            && summary(for: key).map { !$0.sessionUID.isEmpty && $0.sandboxProvider == nil } == true && hasConversation(key)
     }
 
     /// A request to continue `key`'s conversation with `choice`'s agent and model, its summary on its way.

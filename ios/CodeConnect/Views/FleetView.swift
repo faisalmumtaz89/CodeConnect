@@ -804,7 +804,7 @@ struct FleetView: View {
             Divider()
         }
         Button(RunListWords.copyWorkingDirectory) {
-            CCPasteboard.copy(row.summary.cwd)
+            CCPasteboard.copy(row.summary.workingFolder)
         }
         if let branch = row.summary.gitBranch {
             Button(RunListWords.copyBranchName) { CCPasteboard.copy(branch) }

@@ -327,7 +327,7 @@ public struct SessionList: Sendable, Equatable {
 
     /// The folder a session belongs to: its repository's main checkout, else its own folder (`folder`).
     public static func home(_ row: FleetRow) -> String {
-        row.projectFolder.map { folder($0.path) } ?? row.summary.repo?.mainPath ?? folder(row.summary.cwd)
+        row.projectFolder?.path ?? row.summary.repo?.mainPath ?? folder(row.summary.cwd)
     }
 
     /// The computer that folder is on.

@@ -369,7 +369,7 @@ public final class Machines {
         {
             model.workspaceOwner = home
             if let id = destination()?.machineID, let path = record?.folderCWD {
-                model.projectFolder = ProjectFolder(machineID: id, path: path)
+                model.projectFolder = ProjectFolder(machineID: id, path: SessionList.folder(path))
             }
             model.connection.workspaceStatus = { [weak home] in
                 guard let home, !home.linkOffline, !home.isCatchingUp,

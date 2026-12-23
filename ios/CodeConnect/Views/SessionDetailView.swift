@@ -1233,7 +1233,7 @@ struct SessionDetailView: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .contentShape(Rectangle())
         .onLongPressGesture {
-            if let summary { CCPasteboard.copy(summary.cwd) }
+            if let summary { CCPasteboard.copy(summary.workingFolder) }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(

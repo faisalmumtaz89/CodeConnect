@@ -151,8 +151,8 @@ public func isCommandTool(_ tool: String) -> Bool {
 
 /// A folder on a computer (`PairedMachine.id`).
 public struct ProjectFolder: Sendable, Hashable {
-    let machineID: String
-    let path: String
+    public let machineID: String
+    public let path: String
 }
 
 public struct FleetRow: Sendable, Identifiable, Hashable {
