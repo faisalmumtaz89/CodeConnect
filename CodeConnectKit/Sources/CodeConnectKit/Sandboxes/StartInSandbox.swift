@@ -30,12 +30,16 @@ extension Machines {
         let host = computer(place)
         if case .computer(let id, let name) = place {
             guard let host, let folderID = context.daemonID else { throw SandboxMove.Failure.refused(SandboxSessionWords.offline(name)) }
-            job = .computer(start, folderID: folderID, agentID: id) { [weak self] uid in
+            job = .computer(start, folderID: folderID, agentID: id, model: model, effort: effort) { [weak self] uid in
                 let link = host.model.connection
-                _ = try? await link.move(.workspaceControl(SandboxMove.newID(), uid, "stop"))
-                _ = try? await link.deleteSession(sessionUID: uid)
+                let removed = try? await link.deleteSession(sessionUID: uid)
                 await host.model.refreshFleet()
-                await self?.dropSandbox(session: uid)
+                switch removed {
+                case .deleted, .notFound:
+                    await self?.dropSandbox(session: uid)
+                    return true
+                default: return false
+                }
             }
         } else { job = .start(start) }
         let flow = SandboxFlow(
@@ -48,7 +52,10 @@ extension Machines {
                     return try await provider.client(key: key, release: release, project: SandboxRecords.project(for: provider))
                 },
                 home: { frame in
-                    if case .sandboxReach = frame, let host { return try await host.model.connection.move(frame) }
+                    if case .sandboxReach = frame, let host {
+                        do { return try await host.model.connection.move(frame) }
+                        catch { await host.model.refreshFleet(); throw error }
+                    }
                     return try await home.move(frame)
                 }, job: job,
                 link: { SandboxDaemonLink(client: $0) },
@@ -58,17 +65,11 @@ extension Machines {
                         let uid = record.sessionID
                         host.model.refreshFleet()
                         try await self.openLinked(record, client: client)
-                        if model != nil || effort != nil {
-                            switch try await host.model.connection.setModel(session: uid, requestID: SandboxMove.newID(), model: model, effort: effort) {
-                            case .applied: break
-                            case .refused(let why), .indeterminate(let why): throw SandboxMove.Failure.refused(why)
-                            case .unknown: throw SandboxError.invalidResponse
-                            }
-                        }
                         guard !message.isEmpty else { return }
                         switch await host.model.send(text: message, to: uid) {
                         case .sent, .alreadyApplied: return
-                        case .refused(let why), .failed(let why), .indeterminate(let why): throw SandboxMove.Failure.refused(why)
+                        case .refused(let why): throw SandboxMove.Failure.refused(why)
+                        case .failed(let why), .indeterminate(let why): throw SandboxMove.Failure.stoppedShort(moveID: uid, reason: why)
                         }
                     }
                     try await self.openStarted(

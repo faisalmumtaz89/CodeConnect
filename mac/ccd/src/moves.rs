@@ -262,7 +262,7 @@ pub(crate) async fn handle(
 // Home
 // ---------------------------------------------------------------------------------------------------------------------
 
-fn dormant(uid: String, agent: AgentKind, cwd: String) -> crate::store::SessionRow {
+pub(crate) fn dormant(uid: String, agent: AgentKind, cwd: String) -> crate::store::SessionRow {
     let now = protocol::time::now_rfc3339();
     crate::store::SessionRow {
         session_uid: uid.clone(),
@@ -299,23 +299,72 @@ async fn reach(daemon: &Arc<Daemon>, m: &protocol::ws::SandboxReach) -> Result<S
     let (_, workspace) = Link::workspace(&target).await?;
     let name = workspace.file_name().context("Missing project name")?;
     let cwd = protocol::root_dir().join("remote").join(uid).join(name);
-    if let Some(row) = daemon.db.get_session(uid.clone()).await? {
+    let existing = daemon.db.get_session(uid.clone()).await?;
+    if let Some(row) = &existing {
         let place = store.place(uid)?.context("Session at home")?;
         let here = place.here && place.at == m.place && place.move_id.is_none();
         if !here || Path::new(&row.cwd) != cwd || row.agent != m.agent {
             bail!("The session moved or is moving.");
         }
     } else {
-        protocol::fsperm::private_dir(&cwd)?;
-        let empty = std::fs::read_dir(&cwd)?.next().is_none();
-        anyhow::ensure!(empty, "The session folder is not empty.");
-        let cwd = cwd.to_string_lossy().into_owned();
-        let row = dormant(uid.clone(), m.agent.clone(), cwd);
+        if cwd.try_exists()? {
+            let empty = std::fs::read_dir(&cwd)?.next().is_none();
+            anyhow::ensure!(empty, "The session folder is not empty.");
+        }
+        let row = dormant(uid.clone(), m.agent.clone(), cwd.to_string_lossy().into());
         let id = format!("remote:{uid}");
         let existing = store.record_run(&row, &id, None, None, Some(&m.place))?;
         anyhow::ensure!(existing.is_none(), "This session already exists.");
     }
     reach.lock().await.insert(uid.clone(), Arc::new(target));
+    if existing.is_none() {
+        use protocol::ws::{DeleteSessionResult, SendTextResult};
+        let start = async {
+            protocol::fsperm::private_dir(&cwd)?;
+            let pick = crate::upgrade::Pick {
+                model: m.model.clone().filter(|model| model != "default"),
+                effort: m.effort.clone(),
+                sent: false,
+            };
+            store.keep_pick(uid, Some(&pick))?;
+            if m.agent == AgentKind::Codex {
+                let deadline = tokio::time::Instant::now() + crate::start_session::START_TIMEOUT;
+                crate::codex_host::relaunch(daemon, uid, None, deadline)
+                    .await
+                    .map_err(anyhow::Error::msg)?;
+                anyhow::ensure!(
+                    daemon.wait_for_codex_link(uid, deadline).await.is_some(),
+                    crate::codex_refusals::RELAUNCH_FAILED
+                );
+            } else {
+                match crate::claude_host::resume_without_prompt(
+                    daemon,
+                    uid,
+                    format!("remote:{uid}"),
+                )
+                .await
+                {
+                    SendTextResult::Sent { .. } | SendTextResult::Duplicate { .. } => {}
+                    SendTextResult::Refused { reason }
+                    | SendTextResult::Indeterminate { reason } => bail!(reason),
+                }
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(why) = start {
+            if !matches!(
+                daemon.delete_exited_session(uid).await,
+                Ok(DeleteSessionResult::Deleted { .. } | DeleteSessionResult::NotFound)
+            ) {
+                return Ok(with_reason(
+                    state(&m.move_id, MoveStage::Unknown, Some(uid)),
+                    &why.to_string(),
+                ));
+            }
+            return Err(why);
+        }
+    }
     crate::mail::waiter_registered(daemon, uid);
     Ok(state(&m.move_id, MoveStage::Moved, Some(uid)))
 }

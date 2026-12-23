@@ -3302,7 +3302,10 @@ impl Daemon {
         if crate::switch::switched(self, &session.uid).await {
             deadline = restart_by;
         }
-        if crate::codex_host::relaunch(self, &session.uid, Some(ask), deadline).await {
+        if crate::codex_host::relaunch(self, &session.uid, Some(ask), deadline)
+            .await
+            .is_ok()
+        {
             return Daemon::compose_result(
                 self.engine_report(&session.uid, request_id, told).await,
             );

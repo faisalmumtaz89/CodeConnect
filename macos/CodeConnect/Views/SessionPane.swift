@@ -162,7 +162,10 @@ struct SessionPane: View {
                     .id(ObjectIdentifier(workspace))
             } else {
                 VStack {
-                    if inPlace { Button("Back") { changesOpen = false } }
+                    if inPlace {
+                        Button("Back") { changesOpen = false }
+                            .accessibilityIdentifier("session.changes.back")
+                    }
                     Text(SandboxMoveWords.noKeyToSandbox).padding()
                 }
                 .frame(maxWidth: .infinity)

@@ -125,7 +125,9 @@ struct StartStepsSheet: View {
         guard let chosen else { preconditionFailure("a step after the computer, before one was chosen") }
         return chosen
     }
-    private var computer: AppModel? { chosen.flatMap { context in machines.models.first { $0.starter === context.starter } } }
+    private var agentComputer: StartContext? { sandbox == nil ? nil : machines.computer(providers.agentPlace) }
+    private var modelSource: StartContext { agentComputer ?? context }
+    private var computer: AppModel? { (agentComputer ?? chosen).flatMap { context in machines.models.first { $0.starter === context.starter } } }
 
     private func canStart(_ agent: StartAgent) -> Bool {
         sandbox != nil || computer?.accountBook?.canStart(on: agent) == true
@@ -191,7 +193,7 @@ struct StartStepsSheet: View {
             providers.reload()
             for context in contexts { context.load() }
         }
-        .task(id: chosen?.id) { await computer?.loadAccounts() }
+        .task(id: (agentComputer ?? chosen)?.id) { await computer?.loadAccounts() }
     }
 
     private var title: String {
@@ -234,7 +236,7 @@ struct StartStepsSheet: View {
         case .account:
             if let computer, let agent {
                 StartAccounts(model: computer, agent: agent, signIn: { signInTarget = SignInTarget(agent: agent, row: $0) }) {
-                    if trail.contains(.start) { revisit(.start) } else { go(branchAhead ? .branch : .start) }
+                    if trail.contains(.start) { revisit(.start) } else { go(sandbox == nil && branchAhead ? .branch : .start) }
                 }
             }
         case .branch: branchStep
@@ -242,7 +244,11 @@ struct StartStepsSheet: View {
         case .destination:
             StartDestinationList(
                 home: context.machineName, homeOS: context.machineOS, offer: offer, chosen: sandbox,
-                choose: { sandbox = $0; revisit(.start) }, openSettings: { showsIntegrations = true })
+                choose: {
+                    sandbox = $0
+                    if let agent, trail.contains(.start), pick(agent) != nil { revisit(.start) }
+                    else { go(.agent) }
+                }, openSettings: { showsIntegrations = true })
         case .start: startStep
         case .trust: trustStep
         case .agentPlace:
@@ -365,7 +371,12 @@ struct StartStepsSheet: View {
         project = folder
         place = .folder
         context.askGit(folder.path)
-        go(.agent)
+        // A folder computer with no agent must still reach the sandbox choice.
+        if machines.computer(providers.agentPlace) != nil, !offer.rows.isEmpty {
+            go(.destination)
+        } else {
+            go(.agent)
+        }
     }
 
     // MARK: Browse
@@ -511,14 +522,15 @@ struct StartStepsSheet: View {
     private var agentStep: some View {
         if project != nil {
             let current = modelInForce
+            let context = modelSource
             let checking = context.startAgents.contains { context.models($0) == .checking }
             AgentModelSheet(
-                choices: context.modelChoices(inSandbox: sandbox != nil), chosen: current, effort: effortSetting(for: current),
+                choices: context.modelChoices(inSandbox: sandbox != nil && agentComputer == nil), chosen: current, effort: effortSetting(for: current),
                 addable: context.startAgents.filter(canAddAccountTo), addAccount: signIn,
                 emptyWords: checking ? context.checkingModels : context.noAgent, choose: chooseModel,
                 permission: permissionSetting(for: current)
             )
-            .disabled(computer?.accountBook == nil)
+            .disabled(agentComputer == nil && computer?.accountBook == nil)
             .ccConfirmation($confirmingMode) { mode in
                 let words = ModeConfirmation.words(
                     for: AgentKind(current?.agent ?? .claude), mode: mode.value, from: permissionSetting(for: current)?.current)
@@ -536,12 +548,12 @@ struct StartStepsSheet: View {
 
     /// The model chosen, else the Default of the agent last used in the folder, as the place chosen offers them.
     private var modelInForce: StartModelChoice? {
-        agent.flatMap(pick) ?? context.defaultChoice(for: project, inSandbox: sandbox != nil)
+        agent.flatMap(pick) ?? modelSource.defaultChoice(for: project, inSandbox: sandbox != nil && agentComputer == nil)
     }
 
     /// An agent signed out here, which this computer can add an account for.
     private func canAddAccountTo(_ agent: StartAgent) -> Bool {
-        guard case .signedOut = context.models(agent) else { return false }
+        guard case .signedOut = modelSource.models(agent) else { return false }
         return computer?.keepsAccounts(for: agent) == true && computer?.canAddAccount(agent: agent) == true
     }
 
@@ -580,10 +592,10 @@ struct StartStepsSheet: View {
         if choice != modelInForce { effort = nil }
         modelValue = choice.model
         agent = choice.agent
-        if computer?.accountBook?.accounts(for: choice.agent).isEmpty == true {
+        if agentComputer == nil, computer?.accountBook?.accounts(for: choice.agent).isEmpty == true {
             signIn(choice.agent)
         } else if canStart(choice.agent) {
-            go(branchAhead ? .branch : .start)
+            go(sandbox == nil && branchAhead ? .branch : .start)
         } else {
             go(.account)
         }
@@ -835,14 +847,14 @@ struct StartStepsSheet: View {
     /// The agent and model a start names, as the Mac's model button words them: `Codex · GPT-6-Astra · High`.
     private func agentAndModel(_ agent: StartAgent) -> String {
         guard let pick = pick(agent) else { return agent.displayName }
-        return ([context.title(pick), pick.listed(effort).map { EffortChoice($0).label }]
+        return ([modelSource.title(pick), pick.listed(effort).map { EffortChoice($0).label }]
             .compactMap { $0 }).joined(separator: " · ")
     }
 
     /// The models this agent offers here, in its order and words, for a start in the sandbox chosen when there is one
     /// (`StartContext.models`).
     private func models(_ agent: StartAgent) -> [StartModelChoice] {
-        if case .choices(let choices) = context.models(agent, inSandbox: sandbox != nil) { return choices }
+        if case .choices(let choices) = modelSource.models(agent, inSandbox: sandbox != nil && agentComputer == nil) { return choices }
         return []
     }
 

@@ -86,7 +86,7 @@ private struct GitHubRow: View {
 struct AgentPlaceGroup: View {
     @Environment(Machines.self) private var machines
     let providers: SandboxProviders
-    private var place: AgentPlace { providers.agentPlace }
+    private var place: AgentPlace { providers.agentPlace.current(in: machines.agentComputers) }
     @State private var open = false
 
     var body: some View {

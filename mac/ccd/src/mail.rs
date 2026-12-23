@@ -1216,7 +1216,10 @@ impl Daemon {
                 {
                     return false;
                 }
-            } else if !crate::codex_host::relaunch(self, run_uid, Some(ask), deadline).await {
+            } else if crate::codex_host::relaunch(self, run_uid, Some(ask), deadline)
+                .await
+                .is_err()
+            {
                 return false;
             }
             match told.await {

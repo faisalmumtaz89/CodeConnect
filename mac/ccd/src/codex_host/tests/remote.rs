@@ -11,6 +11,19 @@ async fn reach(r: &Rig, target: &SandboxReach) {
 }
 
 async fn setup(computer: &str, version: &str) -> (Rig, impl Drop, SandboxReach) {
+    let (r, server, target) = pair(computer, version).await;
+    let name = Path::new(&r.project).file_name().unwrap().to_str().unwrap();
+    crate::ws_server::tests::ended_workspace(
+        &r.daemon,
+        &target.session_uid,
+        target.agent.clone(),
+        name,
+    );
+    reach(&r, &target).await;
+    (r, server, target)
+}
+
+async fn pair(computer: &str, version: &str) -> (Rig, impl Drop, SandboxReach) {
     let mut r = rig();
     let bin = stand_in(&r, "exec /bin/sleep 45");
     let script = fs::read_to_string(&bin).unwrap();
@@ -37,7 +50,6 @@ done
     fs::set_permissions(&exec, fs::Permissions::from_mode(0o700)).unwrap();
     let (server, target) = crate::ws_server::tests::tool_sandbox(&exec, &r.project).await;
     r.daemon = relauncher(&r);
-    reach(&r, &target).await;
     (r, server, target)
 }
 
@@ -470,4 +482,48 @@ async fn remote_codex_pick_allows_a_slow_sandbox_install() {
     answer(&mut ws, &call, json!({"turn":{"id":turn}})).await;
     assert!(matches!(sent.await.unwrap(), ComposeResult::Started { .. }));
     app_server_ended(&r, uid, ws).await;
+}
+
+#[tokio::test]
+async fn remote_codex_starts_with_its_pick_before_a_message() {
+    let _env = crate::ProcessEnvRead::take();
+    let (r, _server, target) = pair("0.179.0", "0.179.0").await;
+    let uid = target.session_uid.clone();
+    let mut frame = json!(ClientMessage::SandboxReach(target));
+    frame["model"] = json!("gpt-test");
+    frame["effort"] = json!("high");
+    let message = serde_json::from_value(frame).unwrap();
+    let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+    let start = crate::moves::handle(&r.daemon, &message, &tx);
+    tokio::pin!(start);
+    let (mut ws, reply) = tokio::join!(
+        async {
+            let (mut ws, _) = connect(&r, 1).await;
+            let skills = asked(&mut ws, "skills/list").await;
+            answer(&mut ws, &skills, json!({"data":[]})).await;
+            let call = asked(&mut ws, "thread/start").await;
+            assert_eq!(call["params"]["model"], "gpt-test");
+            answer(&mut ws, &call, json!({"thread":{"id":"fresh","turns":[],"environments":call["params"]["environments"]},
+            "model":"gpt-test","reasoningEffort":"low","approvalPolicy":"never","sandbox":{"type":"dangerFullAccess"}})).await;
+            let set = asked(&mut ws, "thread/settings/update").await;
+            assert_eq!(set["params"]["effort"], "high");
+            answer(&mut ws, &set, json!({})).await;
+            ws
+        },
+        async {
+            let reply = start.await;
+            assert_eq!(
+                r.daemon.store.get_session(&uid).unwrap().unwrap().lifecycle,
+                Lifecycle::Live
+            );
+            reply
+        }
+    );
+    assert_eq!(json!(reply)["stage"], "moved");
+    assert!(summary_of(&r.daemon, &uid).await.menus.is_some());
+    let sent = saying(&r.daemon, &uid, "first", "hello");
+    let turn = asked(&mut ws, "turn/start").await;
+    answer(&mut ws, &turn, json!({"turn":{"id":"one"}})).await;
+    assert!(matches!(sent.await.unwrap(), ComposeResult::Started { .. }));
+    app_server_ended(&r, &uid, ws).await;
 }

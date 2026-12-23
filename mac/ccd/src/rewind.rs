@@ -671,7 +671,9 @@ impl Daemon {
         }
         if matches!(&row, Ok(Some(row)) if row.agent == AgentKind::Codex) {
             let deadline = Instant::now() + claude_host::RELAUNCH_WAIT;
-            return if crate::codex_host::relaunch(self, uid, None, deadline).await
+            return if crate::codex_host::relaunch(self, uid, None, deadline)
+                .await
+                .is_ok()
                 && self.wait_for_codex_link(uid, deadline).await.is_some()
             {
                 Ok(())
@@ -1988,7 +1990,7 @@ impl Daemon {
         }
     }
 
-    async fn wait_for_codex_link(
+    pub(crate) async fn wait_for_codex_link(
         &self,
         uid: &str,
         deadline: Instant,

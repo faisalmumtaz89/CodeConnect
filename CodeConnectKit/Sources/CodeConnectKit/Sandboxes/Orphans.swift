@@ -34,7 +34,7 @@ extension Machines {
             for (provider, client) in await sweepClients() {
                 let move = SandboxMove(provider: provider, client: client) { _ in throw ConnectionError.notConnected }
                 let cleanup = SandboxCleanup(move: move) { [weak self] uid in
-                    await self?.standing(of: uid) ?? .unknown
+                    await self?.standing(of: uid, record: try? SandboxRecords.load(uid)) ?? .unknown
                 }
                 _ = try? await cleanup.sweep()
             }
@@ -44,10 +44,9 @@ extension Machines {
     /// What the connected computers say of the session in a list each wrote after this call: unknown when none that
     /// answers names it, and away when they disagree.
     @MainActor
-    func standing(of uid: String) async -> SandboxCleanup.Standing {
+    func standing(of uid: String, record: SandboxRecord?) async -> SandboxCleanup.Standing {
         var said: [SandboxCleanup.Standing] = []
         var frozen: AppModel?
-        let record = try? SandboxRecords.load(uid)
         let agent = record?.agentComputerID
         var checked = agent == nil
         for model in models where await model.listedAnew() {
@@ -55,7 +54,17 @@ extension Machines {
             guard let summary = model.liveSummaries.first(where: { $0.sessionKey == uid }) else { continue }
             if summary.returningWorkspace { frozen = model } else { said.append(.init(summary.place)) }
         }
-        guard checked, !said.isEmpty else { return .unknown }
+        guard checked else { return .unknown }
+        if said.isEmpty {
+            // Another device may still be copying the folder. The first ten characters of a session id sort by time.
+            guard frozen == nil, agent != nil, record?.workspaceCWD != nil, uid.count == 26,
+                uid.prefix(10) < SandboxFlow.sessionID(at: .now.addingTimeInterval(-3600)).prefix(10),
+                let id = record?.folderComputerID, let folder = model(daemonID: id),
+                let reply = try? await folder.connection.move(.workspaceControl(SandboxMove.newID(), uid, "forget")),
+                reply.stage == .home
+            else { return .unknown }
+            return .workspaceHome
+        }
         guard said.allSatisfy({ $0 == .atHome }) else { return .away }
         if let frozen {
             let reply = try? await frozen.connection.move(.workspaceControl(SandboxMove.homeID(uid), uid, "release"))

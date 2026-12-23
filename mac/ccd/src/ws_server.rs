@@ -4581,6 +4581,8 @@ pub(crate) mod tests {
             )
             .unwrap();
         let reach = protocol::ws::SandboxReach {
+            model: None,
+            effort: None,
             session_uid: uid,
             agent: protocol::agent::AgentKind::Codex,
             place: "E2B".into(),
@@ -9981,6 +9983,21 @@ pub(crate) mod tests {
         folder
     }
 
+    pub(crate) fn ended_workspace(
+        daemon: &Daemon,
+        uid: &str,
+        agent: protocol::agent::AgentKind,
+        name: &str,
+    ) {
+        let cwd = protocol::root_dir().join("remote").join(uid).join(name);
+        protocol::fsperm::private_dir(&cwd).unwrap();
+        let row = crate::moves::dormant(uid.to_owned(), agent, cwd.to_string_lossy().into());
+        daemon
+            .store
+            .record_run(&row, &format!("remote:{uid}"), None, None, Some("E2B"))
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn a_remote_workspace_needs_fresh_reach_after_restart() -> anyhow::Result<()> {
         use protocol::ws::ToolHelper::{ClaudeTools, CodexExecServer};
@@ -10000,6 +10017,7 @@ pub(crate) mod tests {
         let (mut device, _) = agent
             .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
             .await;
+        ended_workspace(&agent.daemon, &uid, reach.agent.clone(), "Orchard");
         let reach = serde_json::to_value(ClientMessage::SandboxReach(reach))?;
         device.send(ask_frame(reach.clone())).await?;
         let reply = loop {
@@ -10173,6 +10191,12 @@ pub(crate) mod tests {
         let reach = json!({"type":"sandbox_reach","move_id":"here","session_uid":uid,
             "agent":"claude","place":"E2B","address":format!("http://{}",s.addr),
             "headers":{},"secret":s.token.as_str()});
+        ended_workspace(
+            &a.daemon,
+            &uid,
+            protocol::agent::AgentKind::Claude,
+            "project",
+        );
         assert_eq!(moving(&a, &reach).await["stage"], "moved");
         (a, s, reach)
     }
@@ -10589,6 +10613,40 @@ pub(crate) mod tests {
         (home, sandbox, m)
     }
 
+    #[tokio::test]
+    async fn a_failed_workspace_start_leaves_no_session_or_folder() -> anyhow::Result<()> {
+        let _env = crate::ProcessEnvRead::take();
+        let root = tempfile::tempdir()?;
+        let (_f, _s, mut m) = workspace(root.path()).await;
+        let a = mode_daemon(root.path(), &silent_host(root.path()), None).await;
+        a.store.fixture_account("claude");
+        m["type"] = "sandbox_reach".into();
+        m["agent"] = "claude".into();
+        m["place"] = "E2B".into();
+        let uid = m["session_uid"].as_str().unwrap();
+        let reply = moving(&a, &m).await;
+        assert_eq!(reply["stage"], "failed", "{reply}");
+        assert!(
+            reply["reason"]
+                .as_str()
+                .unwrap()
+                .contains("Update Claude Code"),
+            "{reply}"
+        );
+        assert!(a.store.get_session(uid)?.is_none());
+        assert!(!protocol::root_dir().join("remote").join(uid).exists());
+        assert!(a.daemon.sandbox_target(uid).await.is_err());
+
+        a.store.write().execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON run_hosts BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )?;
+        let reply = moving(&a, &m).await;
+        assert_eq!(reply["stage"], "failed", "{reply}");
+        assert!(a.store.get_session(uid)?.is_none());
+        assert!(!protocol::root_dir().join("remote").join(uid).exists());
+        Ok(())
+    }
+
     async fn remote_checkout() -> anyhow::Result<(
         tempfile::TempDir,
         LiveServer,
@@ -10603,6 +10661,12 @@ pub(crate) mod tests {
         reach["type"] = "sandbox_reach".into();
         reach["agent"] = "claude".into();
         reach["place"] = "E2B".into();
+        ended_workspace(
+            &a.daemon,
+            m["session_uid"].as_str().unwrap(),
+            protocol::agent::AgentKind::Claude,
+            "checkout",
+        );
         assert_eq!(moving(&a, &reach).await["stage"], "moved");
         Ok((root, f, a, s, m))
     }
@@ -10816,6 +10880,12 @@ pub(crate) mod tests {
         m["type"] = "sandbox_reach".into();
         m["agent"] = "claude".into();
         m["place"] = "E2B".into();
+        ended_workspace(
+            &f.daemon,
+            m["session_uid"].as_str().unwrap(),
+            protocol::agent::AgentKind::Claude,
+            "checkout",
+        );
         assert_eq!(moving(&f, &m).await["stage"], "moved");
         let uid = m["session_uid"].as_str().unwrap();
         f.daemon.remove_session(uid).await?;
@@ -10835,6 +10905,12 @@ pub(crate) mod tests {
         m["type"] = "sandbox_reach".into();
         m["agent"] = "claude".into();
         m["place"] = "E2B".into();
+        ended_workspace(
+            &f.daemon,
+            m["session_uid"].as_str().unwrap(),
+            protocol::agent::AgentKind::Claude,
+            "checkout",
+        );
         assert_eq!(moving(&f, &m).await["stage"], "moved");
         let uid = m["session_uid"].as_str().unwrap();
         let (mut pipe, _) = f

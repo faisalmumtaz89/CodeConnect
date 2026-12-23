@@ -101,6 +101,34 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         return (pair, a, f)
     }
 
+    func testAbandonedWorkspaceNeedsAnHourAndAFreshList() async throws {
+        let (machines, a, f) = try twoComputers()
+        var forgotten: [String] = []
+        for model in [a, f] {
+            model.connection.sendStub = { [weak model] frame in
+                switch frame {
+                case .sessions: Task { @MainActor in model?.connection.injectForTesting(.sessions([])) }
+                case .workspaceControl(let id, let uid, "forget"):
+                    XCTAssertTrue(model === f)
+                    forgotten.append(uid)
+                    model?.connection.injectForTesting(.moveState(MoveState(moveID: id, stage: .home)))
+                default: break
+                }
+            }
+        }
+        let fresh = SandboxFlow.sessionID(at: .now.addingTimeInterval(-3590))
+        let young = await machines.standing(of: fresh, record: remote)
+        XCTAssertEqual(young, .unknown)
+        XCTAssertTrue(forgotten.isEmpty)
+        let abandoned = await machines.standing(of: uid, record: remote)
+        XCTAssertEqual(abandoned, .workspaceHome)
+        XCTAssertEqual(forgotten, [uid])
+        a.connection.stop()
+        let offline = await machines.standing(of: uid, record: remote)
+        XCTAssertEqual(offline, .unknown)
+        XCTAssertEqual(forgotten, [uid])
+    }
+
     func testWorkspaceFrozenMoveCanBeRemoved() async throws {
         let (pair, a, f) = try twoComputers()
         a.connection.injectForTesting(listing(returning, lastSeq: 0))
