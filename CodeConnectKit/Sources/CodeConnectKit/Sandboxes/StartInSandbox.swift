@@ -30,17 +30,7 @@ extension Machines {
         let host = computer(place)
         if case .computer(let id, let name) = place {
             guard let host, let folderID = context.daemonID else { throw SandboxMove.Failure.refused(SandboxSessionWords.offline(name)) }
-            job = .computer(start, folderID: folderID, agentID: id, model: model, effort: effort) { [weak self] uid in
-                let link = host.model.connection
-                let removed = try? await link.deleteSession(sessionUID: uid)
-                await host.model.refreshFleet()
-                switch removed {
-                case .deleted, .notFound:
-                    await self?.dropSandbox(session: uid)
-                    return true
-                default: return false
-                }
-            }
+            job = .computer(start, folderID: folderID, agentID: id, model: model, effort: effort)
         } else { job = .start(start) }
         let flow = SandboxFlow(
             provider: provider, agent: agent, folder: folder.name, home: context.machineName, message: message,
@@ -68,8 +58,7 @@ extension Machines {
                         guard !message.isEmpty else { return }
                         switch await host.model.send(text: message, to: uid) {
                         case .sent, .alreadyApplied: return
-                        case .refused(let why): throw SandboxMove.Failure.refused(why)
-                        case .failed(let why), .indeterminate(let why): throw SandboxMove.Failure.stoppedShort(moveID: uid, reason: why)
+                        case .refused(let why), .failed(let why), .indeterminate(let why): throw SandboxMove.Failure.refused(why)
                         }
                     }
                     try await self.openStarted(

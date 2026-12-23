@@ -71,6 +71,9 @@ public struct StartSandboxes: Equatable, Sendable {
 }
 
 extension StartContext {
+    /// No agent that goes to a sandbox can start on this computer.
+    public var hasNoSandboxAgent: Bool { !modelChoices.contains { $0.agent == .claude || $0.agent == .codex } }
+
     /// The Sandboxes this computer, as home, offers for `folder` and `agent`.
     @MainActor
     public func sandboxes(folder: StartProject?, agent: StartAgent?, providers: SandboxProviders) -> StartSandboxes {

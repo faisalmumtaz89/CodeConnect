@@ -371,8 +371,8 @@ struct StartStepsSheet: View {
         project = folder
         place = .folder
         context.askGit(folder.path)
-        // A folder computer with no agent must still reach the sandbox choice.
-        if machines.computer(providers.agentPlace) != nil, !offer.rows.isEmpty {
+        // The saved computer's agents are offered once a sandbox is chosen.
+        if context.hasNoSandboxAgent, machines.computer(providers.agentPlace) != nil, !offer.rows.isEmpty {
             go(.destination)
         } else {
             go(.agent)

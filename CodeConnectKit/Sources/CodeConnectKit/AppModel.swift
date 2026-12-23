@@ -2197,7 +2197,7 @@ public final class AppModel {
         guard sessionsWritten > before else { return false }
         let mine = sessionsWritten
         for _ in 0..<50 {
-            guard connection.generation == generation else { return false }
+            guard connection.phase.isConnected, connection.generation == generation else { return false }
             if sessionsListed >= mine { return true }
             try? await Task.sleep(for: .milliseconds(100))
         }

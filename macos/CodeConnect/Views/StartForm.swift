@@ -61,8 +61,10 @@ struct StartForm: View {
 
     /// The Sandboxes the chosen computer, as home, offers for the folder and agent held.
     private var sandboxes: StartSandboxes {
-        context?.sandboxes(folder: folder, agent: pick?.agent, providers: providers)
-            ?? .none
+        guard let context else { return .none }
+        // The saved computer's agents are offered once a sandbox is chosen.
+        let offersOthers = !inSandbox && context.hasNoSandboxAgent && machines.computer(providers.agentPlace) != nil
+        return context.sandboxes(folder: folder, agent: offersOthers ? nil : pick?.agent, providers: providers)
     }
 
     /// The sandbox chosen, while it is still offered: a provider removed meanwhile is not a destination.

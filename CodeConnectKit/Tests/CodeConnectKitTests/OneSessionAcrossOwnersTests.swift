@@ -123,6 +123,16 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         let abandoned = await machines.standing(of: uid, record: remote)
         XCTAssertEqual(abandoned, .workspaceHome)
         XCTAssertEqual(forgotten, [uid])
+        a.connection.sendStub = { [weak a] frame in
+            guard case .sessions = frame else { return }
+            Task { @MainActor in
+                a?.connection.injectForTesting(.sessions([]))
+                a?.connection.simulateDisconnectForTesting()
+            }
+        }
+        let fell = await machines.standing(of: uid, record: remote)
+        XCTAssertEqual(fell, .unknown, "the link fell with the list")
+        XCTAssertEqual(forgotten, [uid])
         a.connection.stop()
         let offline = await machines.standing(of: uid, record: remote)
         XCTAssertEqual(offline, .unknown)

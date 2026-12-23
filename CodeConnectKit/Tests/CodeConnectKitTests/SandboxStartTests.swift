@@ -151,13 +151,11 @@ final class SandboxStartTests: XCTestCase {
                 return MoveState(moveID: "m", stage: step == fail || step == "claim" ? .failed : .moved, reason: "refused")
             },
             records: .init(save: { log.keep($0) }, remove: { log.drop($0) }),
-            job: .computer(SandboxStart(cwd: "/w/local-ai", agent: "claude"), folderID: "F", agentID: "A", model: "sonnet", effort: "high",
-                           remove: { _ in log.add("remove"); return fail != "stillRunning" }),
+            job: .computer(SandboxStart(cwd: "/w/local-ai", agent: "claude"), folderID: "F", agentID: "A", model: "sonnet", effort: "high"),
             link: { _ in XCTFail("sandbox sign-in"); return Link(Said(), script: []) },
             open: { _, _ in
                 log.add("open")
-                if fail == "unknown" { throw SandboxMove.Failure.stoppedShort(moveID: "m", reason: "unknown") }
-                if fail == "open" || fail == "stillRunning" { throw SandboxMove.Failure.refused("refused") }
+                if fail == "open" { throw SandboxMove.Failure.refused("refused") }
             })
         return SandboxFlow(provider: .e2b, agent: .claude, folder: "local-ai", home: "Folder", message: "go", doing: doing)
     }
@@ -224,8 +222,8 @@ final class SandboxStartTests: XCTestCase {
         }
     }
 
-    func testComputerStartKeepsAnUnansweredStartOrMessage() async {
-        for failure in ["offline", "unknown", "stillRunning"] {
+    func testAComputerStartStaysOnceItsAgentMayRun() async {
+        for failure in ["offline", "open"] {
             let log = SandboxMoveTests.Log()
             let flow = computerFlow(log, fail: failure)
             flow.begin()
@@ -233,7 +231,6 @@ final class SandboxStartTests: XCTestCase {
             guard case .failed = flow.outcome else { return XCTFail(failure) }
             XCTAssertEqual(log.kept.count, 1, failure)
             XCTAssertFalse(log.steps.contains("forget") || log.steps.contains("delete sbx-1"), failure)
-            XCTAssertEqual(log.steps.contains("remove"), failure == "stillRunning")
         }
     }
 
@@ -260,10 +257,16 @@ final class SandboxStartTests: XCTestCase {
         let source = machines.computer(saved) ?? f
         XCTAssertEqual(source.modelChoices.map(\.agent), [.claude])
         XCTAssertTrue(f.modelChoices.isEmpty)
+        f.starter.receive(projects: [], agents: [
+            StartAgentStatus(agent: .opencode, available: true, detail: nil, models: [], signedIn: true)
+        ])
+        XCTAssertFalse(f.modelChoices.isEmpty)
+        XCTAssertTrue(f.hasNoSandboxAgent, "OpenCode goes to no sandbox")
+        XCTAssertFalse(source.hasNoSandboxAgent)
     }
 
     func testAComputerStartRollsBackEveryHandoffFailure() async {
-        for step in ["send", "reach", "open"] {
+        for step in ["send", "reach"] {
             let log = SandboxMoveTests.Log()
             let flow = computerFlow(log, fail: step)
             flow.begin()
@@ -272,7 +275,6 @@ final class SandboxStartTests: XCTestCase {
             XCTAssertTrue(log.steps.contains("forget"), step)
             XCTAssertTrue(log.steps.contains("delete sbx-1"), step)
             XCTAssertTrue(log.kept.isEmpty)
-            XCTAssertEqual(log.steps.contains("remove"), step == "open")
             XCTAssertFalse(log.steps.contains("claim"))
         }
     }
