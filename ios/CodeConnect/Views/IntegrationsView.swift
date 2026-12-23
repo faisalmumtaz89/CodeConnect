@@ -30,6 +30,7 @@ struct IntegrationsView: View {
                     }
                 }
                 SandboxesGroup(providers: providers)
+                AgentPlaceGroup(providers: providers).onAppear { providers.reload() }
             }
             .padding(.horizontal, CC.space.md)
             .padding(.vertical, CC.space.lg)

@@ -13,24 +13,65 @@ public enum StartPage: Equatable, Sendable {
 
 extension Machines {
     /// A session begun in `provider`'s sandbox on the key this device holds, its home the computer `context` stands for.
-    /// Throws, in words, when this device has no key for the provider.
+    /// Nil asks where the agent should run, before a start is kept or anything is made.
     @MainActor
     public func sandboxStart(
         _ provider: SandboxProvider, on context: StartContext, folder: StartProject, agent: StartAgent, message: String,
-        model: String? = nil, effort: String? = nil, release: SandboxRelease = .app()
-    ) throws -> SandboxFlow {
+        model: String? = nil, effort: String? = nil, place preference: AgentPlace, release: SandboxRelease = .app()
+    ) throws -> SandboxFlow? {
+        let place = preference.start(for: agent, computers: agentComputers)
+        guard place != .ask else { return nil }
         guard let key = SandboxRecords.key(for: provider) else {
             throw SandboxMove.Failure.refused(StartAskWords.keyMissing(provider))
         }
         let home = context.model.connection
+        let start = SandboxStart(cwd: folder.path, agent: agent.rawValue, prompt: message)
+        let job: SandboxFlow.Job
+        let host = computer(place)
+        if case .computer(let id, let name) = place {
+            guard let host, let folderID = context.daemonID else { throw SandboxMove.Failure.refused(SandboxSessionWords.offline(name)) }
+            job = .computer(start, folderID: folderID, agentID: id) { [weak self] uid in
+                let link = host.model.connection
+                _ = try? await link.move(.workspaceControl(SandboxMove.newID(), uid, "stop"))
+                _ = try? await link.deleteSession(sessionUID: uid)
+                await host.model.refreshFleet()
+                await self?.dropSandbox(session: uid)
+            }
+        } else { job = .start(start) }
         let flow = SandboxFlow(
             provider: provider, agent: agent, folder: folder.name, home: context.machineName, message: message,
             doing: .init(
-                client: { try await provider.client(key: key, release: release, project: SandboxRecords.project(for: provider)) },
-                home: { try await home.move($0) }, job: .start(SandboxStart(cwd: folder.path, agent: agent.rawValue, prompt: message)),
+                client: {
+                    if let host, let problem = await host.computerProblem(agent, folder: context) {
+                        throw SandboxMove.Failure.refused(problem)
+                    }
+                    return try await provider.client(key: key, release: release, project: SandboxRecords.project(for: provider))
+                },
+                home: { frame in
+                    if case .sandboxReach = frame, let host { return try await host.model.connection.move(frame) }
+                    return try await home.move(frame)
+                }, job: job,
                 link: { SandboxDaemonLink(client: $0) },
                 open: { [weak self] record, client in
-                    try await self?.openStarted(
+                    guard let self else { throw CancellationError() }
+                    if let host {
+                        let uid = record.sessionID
+                        host.model.refreshFleet()
+                        try await self.openLinked(record, client: client)
+                        if model != nil || effort != nil {
+                            switch try await host.model.connection.setModel(session: uid, requestID: SandboxMove.newID(), model: model, effort: effort) {
+                            case .applied: break
+                            case .refused(let why), .indeterminate(let why): throw SandboxMove.Failure.refused(why)
+                            case .unknown: throw SandboxError.invalidResponse
+                            }
+                        }
+                        guard !message.isEmpty else { return }
+                        switch await host.model.send(text: message, to: uid) {
+                        case .sent, .alreadyApplied: return
+                        case .refused(let why), .failed(let why), .indeterminate(let why): throw SandboxMove.Failure.refused(why)
+                        }
+                    }
+                    try await self.openStarted(
                         record, client: client, folder: folder.path, agent: agent, message: message, model: model, effort: effort)
                 }))
         starts.append(flow)

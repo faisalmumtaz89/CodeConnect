@@ -40,6 +40,7 @@ struct StartForm: View {
     @Environment(\.sheetRoom) private var room
     /// The providers the person added, which the computer menu's Sandboxes list.
     @State private var providers = SandboxProviders.app()
+    @State private var asksPlace = false
     /// The folder button's panel is open.
     @State private var folderOpen = false
     /// Where the box stands in `StartForm.space`, which its panels stay inside and the drop plate stands above.
@@ -389,6 +390,12 @@ struct StartForm: View {
                 .padding(.bottom, Theme.size(24))
                 .zIndex(1)
             }
+            if asksPlace, let destination, let context, let agent = pick?.agent {
+                AgentPlaceCard(agent: agent.displayName, computers: machines.answers(providers.agentPlace, on: context, for: agent),
+                               provider: destination.displayName, cancel: { asksPlace = false }, start: { asksPlace = false; start(at: $0) })
+                    .padding(.bottom, Theme.size(24))
+                    .zIndex(1)
+            }
             if let context {
                 // Why an agent of the computer's can't start on it; a start in a sandbox signs its agent in there.
                 if destination == nil {
@@ -402,7 +409,7 @@ struct StartForm: View {
                 composer(context)
                     .alignmentGuide(.startBox) { $0[VerticalAlignment.center] }
                     // What the question asks about stays as it was asked while it is open.
-                    .disabled(asksTrust)
+                    .disabled(asksTrust || asksPlace)
                     // Its menus open over what is above and below it: the last modifier, so they draw over the rest.
                     .zIndex(folderOpen || computerMenuOpen || branchMenuOpen || menuOpen ? 1 : 0)
                 if let sentence = pick?.agent.runsWithoutAskingSentence { NoAskNotice(sentence: sentence) }
@@ -443,15 +450,17 @@ struct StartForm: View {
 
     /// Start: the withdrawn start again under its own id when the form asks exactly what it asked, else a new start
     /// (`StartDraft.send`), so one ask never runs twice.
-    private func start() {
-        guard startable, let context, let folder, let pick, let ask else { return }
+    private func start() { start(at: nil) }
+
+    private func start(at answer: AgentPlace?) {
+        guard !asksPlace, startable, let context, let folder, let pick, let ask else { return }
         if let provider = destination {
-            // `blocked` holds Start back while this device has no key for the provider, the one thing that throws.
             if let flow = try? machines.sandboxStart(
-                provider, on: context, folder: folder, agent: pick.agent, message: ask.message, model: pick.model, effort: ask.effort)
+                provider, on: context, folder: folder, agent: pick.agent, message: ask.message, model: pick.model,
+                effort: ask.effort, place: answer ?? providers.agentPlace)
             {
                 draft.begin(flow)
-            }
+            } else { asksPlace = true }
             return
         }
         switch draft.send(for: ask, outcome: sentStart?.start.outcome, computerKnown: sentStart != nil) {
@@ -1014,6 +1023,74 @@ private struct TrustCard: View {
         }
         .buttonStyle(.hover(radius: Theme.size(7), choosable: !chosen, id: "folder.\(trusts ? "trust" : "distrust")"))
         .accessibilityIdentifier("folder.\(trusts ? "trust" : "distrust")")
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+
+/// Where a sandbox session's agent runs, asked over the start form as the folder question is.
+private struct AgentPlaceCard: View {
+    let agent: String
+    let computers: [(place: AgentPlace, problem: String?)]
+    let provider: String
+    let cancel: () -> Void
+    let start: (AgentPlace) -> Void
+    @State private var place = AgentPlace.sandbox
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(AgentPlaceWords.question(agent)).font(Theme.ui(15, .semibold)).foregroundStyle(Theme.text)
+            Text(AgentPlaceWords.body(provider)).font(Theme.ui(13)).foregroundStyle(Theme.text2).lineSpacing(Theme.size(5))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, Theme.size(8))
+            VStack(alignment: .leading, spacing: Theme.size(2)) {
+                choice(.sandbox)
+                ForEach(computers, id: \.place.id) { choice($0.place, problem: $0.problem) }
+            }
+            .padding(.top, Theme.size(14))
+            HStack(spacing: Theme.size(8)) {
+                Text(AgentPlaceWords.footnote).font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Theme.size(12))
+                ActionButton(title: "Cancel", key: "Esc", prominent: false, id: "agent.place.back", action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                ActionButton(title: "Start", key: "\u{21A9}", prominent: true, id: "agent.place.start") { start(place) }
+                    .disabled(place != .sandbox && !computers.contains { $0.place == place && $0.problem == nil })
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.top, Theme.size(14))
+        }
+        .padding(.horizontal, Theme.size(19))
+        .padding(.top, Theme.size(19))
+        .padding(.bottom, Theme.size(15))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: Theme.size(12)).fill(Theme.sheet)
+                .shadow(color: Theme.palette.confirmShadowDeep, radius: Theme.size(32), y: Theme.size(24))
+        }
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(12)).strokeBorder(Theme.menuBorder))
+    }
+
+    private func choice(_ answer: AgentPlace, problem: String? = nil) -> some View {
+        let chosen = place == answer
+        return Button { place = answer } label: {
+            HStack(spacing: Theme.size(10)) {
+                ZStack {
+                    Circle().strokeBorder(chosen ? Theme.text : Theme.text3, lineWidth: Theme.size(1.5))
+                    if chosen { Circle().fill(Theme.text).padding(Theme.size(3.5)) }
+                }
+                .frame(width: Theme.size(13), height: Theme.size(13))
+                Text(AgentPlaceWords.title(answer))
+                    .font(Theme.ui(12.5)).foregroundStyle(Theme.text)
+                Text(problem ?? AgentPlaceWords.detail(answer, agent: agent)).font(Theme.ui(12))
+                    .foregroundStyle(Theme.text3).fadingLine()
+            }
+            .padding(.horizontal, Theme.size(8))
+            .padding(.vertical, Theme.size(7))
+            .contentShape(Rectangle())
+        }
+        .disabled(problem != nil)
+        .buttonStyle(.hover(radius: Theme.size(7), choosable: !chosen, id: "agent.place.\(answer.id)"))
+        .accessibilityIdentifier("agent.place.\(answer.id)")
         .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }

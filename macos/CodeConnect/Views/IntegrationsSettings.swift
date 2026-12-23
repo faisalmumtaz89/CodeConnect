@@ -16,6 +16,7 @@ struct IntegrationsSettings: View {
             ForEach(computers, id: \.machineID) { GitHubRow(computer: $0) }
         }
         SandboxesGroup(providers: providers, raisingCap: Bindable(machines).raisingCap)
+        AgentPlaceGroup(providers: providers).onAppear { providers.reload() }
     }
 }
 
@@ -77,5 +78,72 @@ private struct GitHubRow: View {
                     .accessibilityIdentifier("settings.integrations.\(id).checkAgain")
             }
         }
+    }
+}
+
+/// Settings › Integrations › Where agents run: one choice for every agent, from a menu of Ask me, the sandbox and each
+/// connected computer.
+struct AgentPlaceGroup: View {
+    @Environment(Machines.self) private var machines
+    let providers: SandboxProviders
+    private var place: AgentPlace { providers.agentPlace }
+    @State private var open = false
+
+    var body: some View {
+        SettingsGroup(title: AgentPlaceWords.group, line: AgentPlaceWords.groupLine) {
+            SettingsRow(title: AgentPlaceWords.row, line: AgentPlaceWords.line) {
+                Button { open.toggle() } label: {
+                    HStack(spacing: Theme.size(6)) {
+                        Text(AgentPlaceWords.title(place)).font(Theme.ui(13)).foregroundStyle(Theme.text)
+                        Image(systemName: "chevron.down").font(.system(size: Theme.size(9), weight: .semibold))
+                            .foregroundStyle(Theme.text2)
+                    }
+                    .padding(.horizontal, Theme.size(11)).frame(height: Theme.size(28))
+                    .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: Theme.size(7)))
+                }
+                .buttonStyle(.hover(radius: Theme.size(7), id: "settings.agentPlace"))
+                .accessibilityIdentifier("settings.agentPlace")
+                .fixedSize()
+                .overlay(alignment: .bottomTrailing) {
+                    if open { menu.fixedSize().offset(y: -Theme.size(34)) }
+                }
+            }
+        }
+        .zIndex(1)
+    }
+
+    private var menu: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            item(.ask, os: nil)
+            item(.sandbox, os: "sandbox")
+            MenuDivider().padding(.vertical, Theme.size(5))
+            ForEach(machines.agentComputers) { computer in
+                item(computer, os: machines.computer(computer)?.machineOS)
+            }
+        }
+        .frame(width: Theme.size(400))
+        .menuCard()
+    }
+
+    private func item(_ each: AgentPlace, os: String?) -> some View {
+        Button {
+            try? providers.choose(each)
+            open = false
+        } label: {
+            MenuRow(chosen: each.id == place.id) {
+                if each == .ask {
+                    Image(systemName: "questionmark.circle").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text2)
+                        .frame(width: Theme.size(11))
+                } else {
+                    ComputerMark(os: os).foregroundStyle(Theme.text2)
+                }
+                Text(AgentPlaceWords.title(each)).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
+            } second: {
+                Text(AgentPlaceWords.detail(each)).padding(.leading, Theme.size(19))
+            }
+        }
+        .buttonStyle(.panelRow)
+        .accessibilityIdentifier("settings.agentPlace.\(each.id)")
+        .accessibilityAddTraits(each.id == place.id ? .isSelected : [])
     }
 }

@@ -201,6 +201,13 @@ public final class SandboxProviders {
     /// What a provider added where the cap is not asked (the iPhone) starts at, in vCPU-hours.
     public static let startingCap = 500.0
 
+    public private(set) var agentPlace = AgentPlace.ask
+
+    public func choose(_ place: AgentPlace) throws {
+        try SyncedKeychain.set(JSONEncoder().encode(place), for: "provider.agentPlace")
+        agentPlace = place
+    }
+
     private let store: Store
     private let asks: Provider
     public private(set) var rows: [Row] = []
@@ -218,6 +225,9 @@ public final class SandboxProviders {
 
     /// Reads the store again: another device may have written it.
     public func reload() {
+        if case .value(let data) = SyncedKeychain.entry("provider.agentPlace") {
+            agentPlace = (try? JSONDecoder().decode(AgentPlace.self, from: data)) ?? .ask
+        }
         let chosen = store.chosen()
         rows = SandboxProvider.allCases.sorted { $0.listName < $1.listName }.map { provider in
             let added = store.key(provider) != nil
