@@ -219,10 +219,17 @@ impl Daemon {
         target.context("Reconnect to the sandbox.")
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn tool_stream(&self, uid: &str, helper: ToolHelper) -> Result<DuplexStream> {
+        Ok(self.workspace_stream(uid, helper).await?.0)
+    }
+
+    pub(crate) async fn workspace_stream(
+        &self,
+        uid: &str,
+        helper: ToolHelper,
+    ) -> Result<(DuplexStream, PathBuf)> {
         let target = self.sandbox_target(uid).await?;
-        let (mut link, _) = Link::workspace(&target).await?;
+        let (mut link, cwd) = Link::workspace(&target).await?;
         let uid = uid.to_owned();
         link.send(&ClientMessage::OpenToolStream { uid, helper })
             .await?;
@@ -232,7 +239,7 @@ impl Daemon {
         }
         let (client, io) = io::duplex(65536);
         tokio::spawn(pump(link.socket, io));
-        Ok(client)
+        Ok((client, cwd))
     }
 }
 

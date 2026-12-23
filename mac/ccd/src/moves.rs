@@ -1329,7 +1329,7 @@ fn current(daemon: &Daemon, uid: &str, move_id: &str) -> Result<Place, Stop> {
 
 /// The run's folder under the state root, which its agent's next start launches into: made for a session this daemon
 /// takes over without one, as a start makes it.
-fn run_folder(daemon: &Daemon, uid: &str) -> Result<()> {
+pub(crate) fn run_folder(daemon: &Daemon, uid: &str) -> Result<()> {
     let root = daemon
         .relaunch_from
         .get()
@@ -1625,15 +1625,18 @@ async fn can_start(daemon: &Daemon, uid: &str, agent: &AgentKind) -> Result<(), 
         .map_err(|err| format!("Its account's folder could not be read: {err}."))?;
     let configured = daemon.config.agent_bin(agent);
     match agent {
-        AgentKind::Claude => {
-            crate::start_session::claude_preflight(&environment, account.as_ref(), configured)
-                .await
-                .map(|_| ())
-                .map_err(|refusal| match refusal {
-                    protocol::ws::StartSessionResult::Failed { detail, .. } => detail,
-                    _ => "Claude Code cannot start here.".into(),
-                })
-        }
+        AgentKind::Claude => crate::start_session::claude_preflight(
+            &environment,
+            account.as_ref(),
+            configured,
+            false,
+        )
+        .await
+        .map(|_| ())
+        .map_err(|refusal| match refusal {
+            protocol::ws::StartSessionResult::Failed { detail, .. } => detail,
+            _ => "Claude Code cannot start here.".into(),
+        }),
         AgentKind::Codex => {
             let ready = crate::start_session::codex_probe(&environment, configured)
                 .await
@@ -1951,7 +1954,7 @@ pub(crate) async fn mode_from(
         return filed;
     };
     let since = place.arrived_seq;
-    if sandbox {
+    if sandbox || (place.at != HOME && agent.is_claude()) {
         return Some(
             filed
                 .filter(|(_, seq)| *seq > since)

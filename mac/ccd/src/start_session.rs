@@ -1617,10 +1617,12 @@ async fn hosted_start(
                 Err(refusal) => return refusal,
             }
         }
-        AgentKind::Claude => match claude_preflight(environment, account, configured_bin).await {
-            Ok(ready) => ready.path,
-            Err(refusal) => return refusal,
-        },
+        AgentKind::Claude => {
+            match claude_preflight(environment, account, configured_bin, false).await {
+                Ok(ready) => ready.path,
+                Err(refusal) => return refusal,
+            }
+        }
         other => {
             return failed(
                 StartFailure::LaunchFailed,
@@ -2456,7 +2458,8 @@ pub(crate) async fn agent_availability_in(
             .await
         }
         AgentKind::Claude => {
-            match claude_probe_in(environment, account, configured, login_path).await {
+            match claude_probe_in(environment, account, configured, login_path, CLAUDE_FLOOR).await
+            {
                 Err((_, detail)) => unavailable(detail),
                 Ok(ready) => startable(
                     agent,
@@ -2488,6 +2491,7 @@ pub(crate) async fn agent_availability_in(
 
 /// The lowest Claude Code a start runs (decision 171).
 const CLAUDE_FLOOR: (u32, u32, u32) = (2, 1, 268);
+const CLAUDE_TOOLS_FLOOR: (u32, u32, u32) = (2, 1, 356);
 
 /// The lowest Codex a start runs: the version every fact of CodeConnect's Codex
 /// engine was measured on.
@@ -2528,10 +2532,23 @@ pub(crate) async fn claude_preflight(
     environment: &HashMap<OsString, OsString>,
     account: Option<&crate::accounts::AccountEnv>,
     claude_bin: Option<&str>,
+    remote: bool,
 ) -> Result<ReadyClaude, StartSessionResult> {
-    let ready = claude_probe(environment, account, claude_bin)
-        .await
-        .map_err(|(reason, detail)| failed(reason, detail))?;
+    let floor = if remote {
+        CLAUDE_TOOLS_FLOOR
+    } else {
+        CLAUDE_FLOOR
+    };
+    let login_path = login_shell_path(environment).await;
+    let ready = claude_probe_in(
+        environment,
+        account,
+        claude_bin,
+        login_path.as_deref(),
+        floor,
+    )
+    .await
+    .map_err(|(reason, detail)| failed(reason, detail))?;
     if ready.signed_in == Some(false) {
         return Err(failed(
             StartFailure::LaunchFailed,
@@ -2579,7 +2596,14 @@ pub(crate) async fn claude_probe(
     claude_bin: Option<&str>,
 ) -> Result<ReadyClaude, (StartFailure, String)> {
     let login_path = login_shell_path(environment).await;
-    claude_probe_in(environment, account, claude_bin, login_path.as_deref()).await
+    claude_probe_in(
+        environment,
+        account,
+        claude_bin,
+        login_path.as_deref(),
+        CLAUDE_FLOOR,
+    )
+    .await
 }
 
 async fn claude_probe_in(
@@ -2587,10 +2611,11 @@ async fn claude_probe_in(
     account: Option<&crate::accounts::AccountEnv>,
     claude_bin: Option<&str>,
     login_path: Option<&str>,
+    floor: (u32, u32, u32),
 ) -> Result<ReadyClaude, (StartFailure, String)> {
     let path = claude_path_in(environment, claude_bin, login_path)
         .ok_or_else(|| missing(&AgentKind::Claude))?;
-    let version = version_at_floor(environment, &AgentKind::Claude, &path, CLAUDE_FLOOR).await?;
+    let version = version_at_floor(environment, &AgentKind::Claude, &path, floor).await?;
     let signed_in = start_signed_in(environment, account, &path).await;
     Ok(ReadyClaude {
         path,
@@ -2666,6 +2691,15 @@ async fn version_at_floor(
         .ok_or_else(unread)?;
     if number < floor {
         let (major, minor, patch) = floor;
+        if agent.is_claude() && floor == CLAUDE_TOOLS_FLOOR {
+            return Err((
+                StartFailure::LaunchFailed,
+                format!(
+                    "Update Claude Code on {} to {major}.{minor}.{patch} or later.",
+                    this_computer()
+                ),
+            ));
+        }
         return Err((
             StartFailure::LaunchFailed,
             format!(
@@ -4293,7 +4327,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let version = claude_probe_in(&rig.env, None, rig.claude.to_str(), None)
+        let version = claude_probe_in(&rig.env, None, rig.claude.to_str(), None, CLAUDE_FLOOR)
             .await
             .unwrap()
             .version;
@@ -4579,7 +4613,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let version = claude_probe_in(&rig.env, None, rig.claude.to_str(), None)
+        let version = claude_probe_in(&rig.env, None, rig.claude.to_str(), None, CLAUDE_FLOOR)
             .await
             .unwrap()
             .version;

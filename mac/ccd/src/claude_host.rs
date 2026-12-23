@@ -258,7 +258,18 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
         Err(err) => return failed(format!("could not record the session: {err:#}")),
     }
     let deadline = Instant::now() + timeout;
-    let begun = match bring_up(daemon, &uid, &start_uuid, &start, &run, deadline, false).await {
+    let begun = match bring_up(
+        daemon,
+        &uid,
+        &start_uuid,
+        &start,
+        &run,
+        deadline,
+        false,
+        None,
+    )
+    .await
+    {
         Ok(begun) => begun,
         // Before `start` no claude can exist (the host exits by itself at 30 s), so the
         // run has failed.
@@ -302,6 +313,7 @@ fn failed(detail: String) -> StartSessionResult {
 /// `deadline`: then what the link will commit of the start's outcome. A relaunch launches
 /// into the run's existing folder: the dead host's `host.json` removed, since a host makes
 /// its own exclusively (it removes a stale `host.sock` itself), and `host.log` appended to.
+#[allow(clippy::too_many_arguments)]
 async fn bring_up(
     daemon: &Arc<Daemon>,
     uid: &str,
@@ -310,8 +322,15 @@ async fn bring_up(
     run: &Run<'_>,
     deadline: Instant,
     relaunch: bool,
+    tools: Option<(tokio::io::DuplexStream, PathBuf)>,
 ) -> Result<oneshot::Receiver<Begun>, String> {
     let dir = run_dir(run.root, uid);
+    if daemon.remote_run(uid) != tools.is_some() {
+        return Err("This run needs its sandbox.".into());
+    }
+    if tools.is_some() {
+        crate::moves::run_folder(daemon, uid).map_err(|e| e.to_string())?;
+    }
     let log = if relaunch {
         match std::fs::remove_file(dir.join("host.json")) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => {
@@ -341,6 +360,32 @@ async fn bring_up(
             .await
             .map_err(|err| format!("could not prepare the Claude account: {err}"))?;
     }
+    let restricted;
+    let start = if let Some((stream, cwd)) = tools {
+        let ToHost::Start {
+            uuid,
+            options,
+            prompt,
+        } = start
+        else {
+            return Err("Expected a Claude start".into());
+        };
+        if !options.agent.is_claude() {
+            return Err("This run needs its sandbox.".into());
+        }
+        let instructions = crate::claude_bridge::open(daemon, uid, &dir, stream, &cwd)
+            .await
+            .map_err(|e| format!("This run needs its sandbox. {e}"))?;
+        restricted = ToHost::SandboxStart {
+            uuid: uuid.clone(),
+            options: options.clone(),
+            prompt: prompt.clone(),
+            instructions,
+        };
+        &restricted
+    } else {
+        start
+    };
     let mut child = crate::start_session::spawn_detached(
         run.environment,
         run.account,
@@ -1063,14 +1108,16 @@ struct Linked {
 /// The effort `start` gives claude, if it names one.
 fn start_effort(start: Option<&ToHost>) -> Option<String> {
     match start {
-        Some(ToHost::Start { options, .. }) => options.effort.clone(),
+        Some(ToHost::Start { options, .. } | ToHost::SandboxStart { options, .. }) => {
+            options.effort.clone()
+        }
         _ => None,
     }
 }
 
 /// Whether `start` resumes claude's session, as a relaunch's does.
 fn resumes(start: Option<&ToHost>) -> bool {
-    matches!(start, Some(ToHost::Start { options, .. }) if options.resume.is_some())
+    matches!(start, Some(ToHost::Start { options, .. } | ToHost::SandboxStart {options,..}) if options.resume.is_some())
 }
 
 /// The person's message whose relaunch the run's start `start_uuid` is: the run's claimed send
@@ -1289,7 +1336,9 @@ async fn link(
                 }
                 if let Some(command) = resend.take() {
                     // A start goes again only while no outcome has come.
-                    let due = !matches!(command, ToHost::Start { .. }) || (!live && !refused);
+                    let due =
+                        !matches!(command, ToHost::Start { .. } | ToHost::SandboxStart { .. })
+                            || (!live && !refused);
                     if due {
                         if let Err(why) = send(&mut write, &command).await {
                             break why;
@@ -1646,7 +1695,15 @@ async fn link(
                     break why;
                 }
             }
-            Ok(FromHost::Permission { seq, request }) if live => {
+            Ok(FromHost::Permission { seq, mut request }) if live => {
+                if request.tool_name == "ExitPlanMode" && daemon.remote_run(&uid) {
+                    if let Some(path) = request.input["planFilePath"].as_str() {
+                        let plan = crate::claude_bridge::plan(&daemon, &uid, path)
+                            .await
+                            .unwrap_or_else(|_| "The sandbox did not return the plan.".into());
+                        request.input["plan"] = plan.into();
+                    }
+                }
                 match daemon.host_card_asked(&uid, host, seq, request).await {
                     Ok(true) => {
                         if let Err(why) = send(&mut write, &ToHost::Ack { seq }).await {
@@ -3022,9 +3079,21 @@ async fn relaunch(
     text: &str,
     deadline: Instant,
 ) -> SendTextResult {
-    if daemon.remote_run(uid) {
-        return refuse_relaunch(daemon, uid, request_id, "This run needs its sandbox.").await;
-    }
+    let remote = daemon.remote_run(uid);
+    let tools = if remote {
+        match daemon
+            .workspace_stream(uid, protocol::ws::ToolHelper::ClaudeTools)
+            .await
+        {
+            Ok(stream) => Some(stream),
+            Err(_) => {
+                return refuse_relaunch(daemon, uid, request_id, "This run needs its sandbox.")
+                    .await
+            }
+        }
+    } else {
+        None
+    };
     let not_running = "This session isn’t running, so nothing was sent.";
     let ended = match daemon.db.claude_relaunch(uid.to_string()).await {
         Ok(Some(ended)) => ended,
@@ -3049,14 +3118,37 @@ async fn relaunch(
     let switching = crate::switch::switched(daemon, uid).await;
     // What was picked for it while its process was older: it starts with that.
     let pick = daemon.pick(uid).await.unwrap_or_default();
-    let Ok(ToHost::Start { options: kept, .. }) = serde_json::from_str::<ToHost>(&ended.start)
-    else {
-        let why = "its start could not be read".to_string();
-        if switching {
-            crate::switch::relaunch_failed(daemon, uid, why.clone()).await;
+    let kept = match serde_json::from_str::<ToHost>(&ended.start) {
+        Ok(ToHost::Start { options, .. }) => options,
+        _ if remote && ended.start.is_empty() => StartOptions {
+            agent: AgentKind::Claude,
+            cwd: ended.cwd.clone(),
+            trust: Trust::Trusted,
+            claude_path: String::new(),
+            permission_mode: None,
+            resume: None,
+            resume_session_at: None,
+            fork_session: false,
+            enable_file_checkpointing: false,
+            model: None,
+            model_providers: vec![],
+            served_models: vec![],
+            effort: None,
+            worktree: None,
+            additional_directories: vec![],
+            mail: McpCommand {
+                command: String::new(),
+                args: vec![],
+            },
+        },
+        _ => {
+            let why = "its start could not be read".to_string();
+            if switching {
+                crate::switch::relaunch_failed(daemon, uid, why.clone()).await;
+            }
+            let reason = format!("This session could not start again ({why}); nothing was sent.");
+            return refuse_relaunch(daemon, uid, request_id, &reason).await;
         }
-        let reason = format!("This session could not start again ({why}); nothing was sent.");
-        return refuse_relaunch(daemon, uid, request_id, &reason).await;
     };
     let environment = crate::start_session::phone_environment();
     // Its own account while that is signed in, or the one a click named for it ([`crate::store::Store::resume_home`]),
@@ -3133,6 +3225,7 @@ async fn relaunch(
                     &environment,
                     account.as_ref(),
                     configured_bin,
+                    remote,
                 )
                 .await
                 .map_err(|refusal| match refusal {
@@ -3175,7 +3268,9 @@ async fn relaunch(
                       was sent.";
         return refuse_relaunch(daemon, uid, request_id, reason).await;
     };
-    let trust = if kept.trust == Trust::Trusted
+    let trust = if remote {
+        Trust::Trusted
+    } else if kept.trust == Trust::Trusted
         && crate::start_session::declined(&daemon.db, Path::new(&ended.cwd)).await
     {
         Trust::NotTrusted
@@ -3301,6 +3396,10 @@ async fn relaunch(
     }
     options.permission_mode = mode;
     options.effort = effort;
+    if remote {
+        options.enable_file_checkpointing = false;
+        options.additional_directories.clear();
+    }
     let start = ToHost::Start {
         uuid: uuid.clone(),
         options,
@@ -3357,7 +3456,7 @@ async fn relaunch(
             return refuse_relaunch(daemon, uid, request_id, &reason).await;
         }
     }
-    let begun = match bring_up(daemon, uid, &uuid, &start, &run, deadline, true).await {
+    let begun = match bring_up(daemon, uid, &uuid, &start, &run, deadline, true, tools).await {
         Ok(begun) => begun,
         Err(why) => {
             // Nothing was sent. Any host now recorded is this launch's own.
@@ -3535,6 +3634,7 @@ pub(crate) async fn relaunch_for_rewind(
             &environment,
             account.as_ref(),
             daemon.config.claude_bin.as_deref(),
+            false,
         )
         .await
         .map_err(|refusal| match refusal {
@@ -3623,7 +3723,18 @@ pub(crate) async fn relaunch_for_rewind(
             "the session state changed before rewind relaunch could begin".into(),
         ));
     }
-    let begun = match bring_up(daemon, uid, &spec.start_uuid, &start, &run, deadline, true).await {
+    let begun = match bring_up(
+        daemon,
+        uid,
+        &spec.start_uuid,
+        &start,
+        &run,
+        deadline,
+        true,
+        None,
+    )
+    .await
+    {
         Ok(begun) => begun,
         Err(why) => {
             let launched_host = daemon

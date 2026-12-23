@@ -18,6 +18,53 @@ use crate::link::{Facts, Outgoing};
 use crate::usage::configure_claude_env;
 use crate::{one_line, signal_name, HostState};
 
+const SANDBOX_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "Bash", "BashStop"];
+
+fn sandbox_name(name: &str) -> Option<&str> {
+    name.strip_prefix("mcp__sbx__")
+        .filter(|n| SANDBOX_TOOLS.contains(n))
+}
+
+fn config_dir() -> std::path::PathBuf {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(Into::into)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude")
+        })
+}
+
+// Claude's rules for built-ins don't match MCP aliases. A rule on any argument
+// asks about the entire tool, leaving the decision on this call to the person.
+fn asks(name: &str) -> bool {
+    let bytes = match std::fs::read(config_dir().join("settings.json")) {
+        Ok(b) => b,
+        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+    };
+    let Ok(settings) = serde_json::from_slice::<Value>(&bytes) else {
+        return true;
+    };
+    ["deny", "ask"].iter().any(|key| {
+        settings["permissions"][key]
+            .as_array()
+            .is_some_and(|rules| {
+                rules.iter().any(|rule| {
+                    let tool = rule
+                        .as_str()
+                        .unwrap_or("*")
+                        .split('(')
+                        .next()
+                        .unwrap()
+                        .trim();
+                    tool == name
+                        || sandbox_name(tool) == Some(name)
+                        || matches!(tool, "*" | "mcp__sbx" | "mcp__sbx__*")
+                        || name == "Write" && tool == "Edit"
+                })
+            })
+    })
+}
+
 const CONNECTOR_COMMAND_PREFIX: &str = "claude.ai ";
 
 pub enum SettingCommand {
@@ -89,6 +136,8 @@ pub struct ClaudeDriver {
     start_uuid: String,
     start_prompt: String,
     options: StartOptions,
+    sandbox: Option<String>,
+    plan: Option<String>,
     phase: Phase,
     exiting: bool,
     stop_requested: bool,
@@ -320,7 +369,7 @@ fn effort_flag_settings(effort: &str) -> Value {
     }
 }
 
-fn build_claude_args(options: &StartOptions) -> Vec<String> {
+fn build_claude_args(options: &StartOptions, sandbox: Option<&str>) -> Vec<String> {
     let mut args = vec![
         "--output-format".to_string(),
         "stream-json".to_string(),
@@ -370,7 +419,7 @@ fn build_claude_args(options: &StartOptions) -> Vec<String> {
     }
     // A start of another session waits in its call until the person answers ccd's ask, which can take hours;
     // claude's own limit for the call would cut it.
-    let mcp_json = serde_json::to_string(&json!({
+    let mut config = json!({
         "mcpServers": {
             "codeconnect": {
                 "type": "stdio",
@@ -379,10 +428,18 @@ fn build_claude_args(options: &StartOptions) -> Vec<String> {
                 "timeout": SESSION_START_WAIT_MS,
             }
         }
-    }))
-    .expect("mcp_config serialization is infallible");
+    });
+    if let Some(instructions) = sandbox {
+        let socket = crate::RUN_DIR.get().unwrap().join("sbx.sock");
+        config["mcpServers"]["sbx"] = json!({"type":"stdio", "alwaysLoad":true,
+            "command":std::env::current_exe().unwrap(), "args":["--sandbox-tools",socket]});
+        let ask = SANDBOX_TOOLS.map(|n| format!("mcp__sbx__{n}"));
+        args.extend(["--tools=Agent,SendMessage,Skill,TaskStop,ToolSearch,AskUserQuestion,EnterPlanMode,ExitPlanMode".into(),
+            "--settings".into(),json!({"permissions":{"ask":ask}}).to_string(),
+            "--append-system-prompt".into(), instructions.into()]);
+    }
     args.push("--mcp-config".to_string());
-    args.push(mcp_json);
+    args.push(config.to_string());
     if options.trust == Trust::NotTrusted {
         args.push("--setting-sources=user".to_string());
         args.push("--strict-mcp-config".to_string());
@@ -423,11 +480,18 @@ fn schedule_sigterm_fallback(state_rc: Rc<RefCell<HostState>>, pid: u32) {
 }
 
 impl ClaudeDriver {
-    pub fn new(start_uuid: String, start_prompt: String, options: StartOptions) -> Self {
+    pub fn new(
+        start_uuid: String,
+        start_prompt: String,
+        options: StartOptions,
+        sandbox: Option<String>,
+    ) -> Self {
         Self {
             start_uuid,
             start_prompt,
             options,
+            sandbox,
+            plan: None,
             phase: Phase::PendingSpawn,
             exiting: false,
             stop_requested: false,
@@ -730,7 +794,7 @@ pub fn spawn_claude(state_rc: Rc<RefCell<HostState>>) {
         // or `start\nsay\nset_model\n`) are processed synchronously first.
         tokio::task::yield_now().await;
 
-        let (start_uuid, start_prompt, options, stdin_notify, settings_notify) = {
+        let (start_uuid, start_prompt, options, sandbox, stdin_notify, settings_notify) = {
             let mut st = state_rc.borrow_mut();
             let HostState { link, driver, .. } = &mut *st;
             let crate::Driver::Claude(drv) = driver else {
@@ -756,12 +820,13 @@ pub fn spawn_claude(state_rc: Rc<RefCell<HostState>>) {
                 drv.start_uuid.clone(),
                 drv.start_prompt.clone(),
                 drv.options.clone(),
+                drv.sandbox.clone(),
                 Rc::clone(&drv.stdin_notify),
                 Rc::clone(&drv.settings_notify),
             )
         };
 
-        let args = build_claude_args(&options);
+        let args = build_claude_args(&options, sandbox.as_deref());
         let mut cmd = Command::new(&options.claude_path);
         cmd.args(&args)
             .current_dir(&options.cwd)
@@ -769,6 +834,11 @@ pub fn spawn_claude(state_rc: Rc<RefCell<HostState>>) {
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
         configure_claude_env(&mut cmd);
+        if sandbox.is_some() {
+            cmd.env("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "1")
+                .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+                .env("MAX_MCP_OUTPUT_TOKENS", "60000");
+        }
         crate::ends_with_host(&mut cmd);
         if options.enable_file_checkpointing {
             cmd.env("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true");
@@ -816,7 +886,13 @@ pub fn spawn_claude(state_rc: Rc<RefCell<HostState>>) {
                 let line = user_message_line(&start_uuid, &start_prompt, false);
                 drv.queued_user.push_front(QueuedUser { uuid: None, line });
             }
-            let init_id = drv.push_control_request(json!({ "subtype": "initialize" }));
+            let mut init = json!({ "subtype": "initialize" });
+            if sandbox.is_some() {
+                for n in &SANDBOX_TOOLS[..4] {
+                    init["toolAliases"][n] = json!(format!("mcp__sbx__{n}"));
+                }
+            }
+            let init_id = drv.push_control_request(init);
             drv.init_req_id = Some(init_id);
         }
 
@@ -1103,11 +1179,18 @@ async fn run_settings_loop(state_rc: Rc<RefCell<HostState>>, notify: Rc<Notify>)
         let uuid = cmd.uuid().to_string();
         let res: Result<(), String> = match cmd {
             SettingCommand::SetMode { mode, .. } => {
-                send_and_await_control(
+                let answer = send_and_await_control(
                     &state_rc,
                     json!({ "subtype": "set_permission_mode", "mode": mode }),
                 )
-                .await
+                .await;
+                let mut st = state_rc.borrow_mut();
+                if answer.is_ok()
+                    && matches!(&st.driver, crate::Driver::Claude(d) if d.sandbox.is_some())
+                {
+                    st.facts.permission_mode = Some(mode);
+                }
+                answer
             }
             SettingCommand::SetModel {
                 model: None,
@@ -1369,20 +1452,65 @@ fn handle_claude_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    let input = req.get("input").cloned().unwrap_or(Value::Null);
+                    let mut input = req.get("input").cloned().unwrap_or(Value::Null);
+                    let mut options = build_permission_options(req);
+                    let mut immediate = (tool_name == SESSION_START_TOOL).then_some("allow");
+                    let mut tool_name = tool_name;
+                    if drv.sandbox.is_some() {
+                        options["suppressAlwaysAllowRule"] = json!(true);
+                        if tool_name == "ExitPlanMode" {
+                            if let Some(path) = &drv.plan {
+                                input["planFilePath"] = json!(path);
+                            }
+                        }
+                        if let Some(name) = sandbox_name(&tool_name) {
+                            let mode = facts.permission_mode.as_deref();
+                            let path =
+                                std::path::Path::new(input["file_path"].as_str().unwrap_or(""));
+                            let plan = matches!(name, "Read" | "Write" | "Edit")
+                                && path
+                                    .parent()
+                                    .is_some_and(|p| p == config_dir().join("plans"))
+                                && path.extension().is_some_and(|e| e == "md");
+                            if plan {
+                                let remote = format!(
+                                    "~/.claude/plans/{}",
+                                    path.file_name().unwrap().to_string_lossy()
+                                );
+                                input["file_path"] = json!(remote);
+                                if name != "Read" {
+                                    drv.plan = Some(remote);
+                                }
+                            }
+                            immediate = match mode {
+                                Some("plan") if !plan && matches!(name, "Edit" | "Write") => {
+                                    Some("deny")
+                                }
+                                _ if asks(name) => None,
+                                Some("bypassPermissions") => Some("allow"),
+                                Some("acceptEdits") if matches!(name, "Edit" | "Write") => {
+                                    Some("allow")
+                                }
+                                _ if name == "Read" || plan => Some("allow"),
+                                _ => None,
+                            };
+                            tool_name = name.to_string();
+                        }
+                    }
                     // A session start is allowed at once and never reaches ccd as a request: ccd asks the person
                     // about it itself, and claude still asks in plan mode though the tool is allowed.
-                    if tool_name == SESSION_START_TOOL {
+                    if let Some(behavior) = immediate {
+                        let response = if behavior == "deny" {
+                            json!({"behavior":"deny","message":"Plan mode does not change the project.","toolUseID":tool_use_id})
+                        } else {
+                            json!({"behavior":"allow","updatedInput":input,"toolUseID":tool_use_id})
+                        };
                         let mut line = serde_json::to_string(&json!({
                             "type": "control_response",
                             "response": {
                                 "subtype": "success",
                                 "request_id": req_id,
-                                "response": {
-                                    "behavior": "allow",
-                                    "updatedInput": input,
-                                    "toolUseID": tool_use_id,
-                                },
+                                "response": response,
                             }
                         }))
                         .expect("control_response serialization is infallible");
@@ -1391,7 +1519,6 @@ fn handle_claude_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
                         drv.stdin_notify.notify_one();
                         return;
                     }
-                    let options = build_permission_options(req);
                     let request = PermissionRequest {
                         tool_use_id: tool_use_id.clone(),
                         tool_name,
@@ -1474,8 +1601,25 @@ fn emit_sdk_message(
     link: &mut crate::link::Link,
     facts: &mut Facts,
     drv: &mut ClaudeDriver,
-    message: Value,
+    mut message: Value,
 ) {
+    if drv.sandbox.is_some() {
+        if message["type"] == "system" && message["subtype"] == "status" {
+            if let Some(mode) = message["permissionMode"].as_str() {
+                facts.permission_mode = Some(mode.to_owned());
+            }
+        }
+        if let Some(blocks) = message
+            .pointer_mut("/message/content")
+            .and_then(Value::as_array_mut)
+        {
+            for block in blocks.iter_mut().filter(|b| b["type"] == "tool_use") {
+                if let Some(name) = block["name"].as_str().and_then(sandbox_name) {
+                    block["name"] = json!(name);
+                }
+            }
+        }
+    }
     note_sdk_facts(facts, &message);
     let forwarded = forward_sdk_message(message);
     let is_init = forwarded.get("type").and_then(Value::as_str) == Some("system")
@@ -1580,9 +1724,9 @@ mod tests {
             },
             additional_directories: Vec::new(),
         };
-        assert!(build_claude_args(&options).contains(&"--effort=high".to_string()));
+        assert!(build_claude_args(&options, None).contains(&"--effort=high".to_string()));
         options.effort = Some("default".into());
-        assert!(!build_claude_args(&options)
+        assert!(!build_claude_args(&options, None)
             .iter()
             .any(|arg| arg.starts_with("--effort")));
     }
@@ -1610,7 +1754,7 @@ mod tests {
             },
             additional_directories: vec!["/tmp/uploads".into()],
         };
-        let trusted = build_claude_args(&base);
+        let trusted = build_claude_args(&base, None);
         assert!(trusted.iter().any(|a| a
             == "--allowedTools=mcp__codeconnect__msg_sessions,mcp__codeconnect__sessions_start"));
         assert!(!trusted.iter().any(|a| a == "--strict-mcp-config"));
@@ -1622,7 +1766,7 @@ mod tests {
         rewind_opts.resume = Some("sess-old".into());
         rewind_opts.resume_session_at = Some("entry-uuid-42".into());
         rewind_opts.fork_session = true;
-        let rewound = build_claude_args(&rewind_opts);
+        let rewound = build_claude_args(&rewind_opts, None);
         assert!(rewound.iter().any(|a| a == "--resume=sess-old"));
         assert!(rewound
             .iter()
@@ -1634,7 +1778,7 @@ mod tests {
         no_resume.resume = None;
         no_resume.resume_session_at = Some("entry-uuid-42".into());
         no_resume.fork_session = true;
-        let no_resume_args = build_claude_args(&no_resume);
+        let no_resume_args = build_claude_args(&no_resume, None);
         assert!(!no_resume_args.iter().any(|a| a.starts_with("--resume")));
         assert!(!no_resume_args.iter().any(|a| a == "--fork-session"));
 
@@ -1643,7 +1787,7 @@ mod tests {
         blank_at.resume = Some("  sess-old  ".into());
         blank_at.resume_session_at = Some("   ".into());
         blank_at.fork_session = true;
-        let blank_at_args = build_claude_args(&blank_at);
+        let blank_at_args = build_claude_args(&blank_at, None);
         assert!(blank_at_args.iter().any(|a| a == "--resume=sess-old"));
         assert!(!blank_at_args
             .iter()
@@ -1655,13 +1799,13 @@ mod tests {
         blank_resume.resume = Some("   ".into());
         blank_resume.resume_session_at = Some("entry-uuid-42".into());
         blank_resume.fork_session = true;
-        let blank_resume_args = build_claude_args(&blank_resume);
+        let blank_resume_args = build_claude_args(&blank_resume, None);
         assert!(!blank_resume_args.iter().any(|a| a.starts_with("--resume")));
         assert!(!blank_resume_args.iter().any(|a| a == "--fork-session"));
 
         let mut untrusted_opts = base;
         untrusted_opts.trust = Trust::NotTrusted;
-        let untrusted = build_claude_args(&untrusted_opts);
+        let untrusted = build_claude_args(&untrusted_opts, None);
         assert!(untrusted.iter().any(|a| a == "--setting-sources=user"));
         assert!(untrusted.iter().any(|a| a == "--strict-mcp-config"));
         assert!(untrusted

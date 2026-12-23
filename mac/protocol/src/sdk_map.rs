@@ -205,6 +205,7 @@ pub fn map(session: &SessionKey, turn: Option<&str>, message: &Value) -> Mapped 
                 if kind == EventKind::ToolResult {
                     if let Some(details) = message
                         .get("tool_use_result")
+                        .map(|r| r.pointer("/_meta/codeconnect~1details").unwrap_or(r))
                         .and_then(result_details)
                         .and_then(bounded)
                     {
@@ -898,6 +899,18 @@ mod tests {
                 "{details:?}"
             );
         }
+    }
+
+    #[test]
+    fn remote_claude_hunks_reach_the_boards() {
+        let mut message = edited(&["+text".into()]);
+        let details = message["tool_use_result"].take();
+        message["tool_use_result"] = json!({"_meta":{"codeconnect/details":details}});
+        let event = map(&session(), None, &message).events.remove(0);
+        assert_eq!(
+            event.payload["result_details"]["structuredPatch"][0]["newStart"],
+            1
+        );
     }
 
     /// A tool result of the Edit `patch` (hunk lines), as the SDK gives it.

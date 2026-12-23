@@ -877,16 +877,17 @@ pub struct ClaudeRelaunch {
 fn claude_relaunch_sql() -> String {
     let (table, _) = session_tables_for(&AgentKind::Claude);
     format!(
-        "SELECT h.start, s.claude_session_id, s.cwd
+        "SELECT COALESCE(h.start,''), s.claude_session_id, s.cwd
            FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
-          WHERE h.session_uid = ?1 AND s.lifecycle = ?2 AND h.start IS NOT NULL
-            AND (s.claude_session_id IS NOT NULL
+          WHERE h.session_uid = ?1 AND s.lifecycle = ?2
+            AND ((h.request_id = 'remote:' || ?1 AND s.agent = 'claude'
+                  AND NOT EXISTS (SELECT 1 FROM events WHERE session_uid = ?1))
+                OR (h.start IS NOT NULL AND {ended} AND (s.claude_session_id IS NOT NULL
                  OR json_extract(h.start, '$.uuid') LIKE 'rewind:%'
                  OR EXISTS (SELECT 1 FROM rewind_ops r
-                             WHERE r.session_uid = h.session_uid AND r.state = 'committed'))
+                             WHERE r.session_uid = h.session_uid AND r.state = 'committed'))))
             AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
-            AND {stays}
-            AND {ended}",
+            AND {stays}",
         ended = ended_to_resume("?1"),
         stays = crate::store_move::stays_here("h")
     )

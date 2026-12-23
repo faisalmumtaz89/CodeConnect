@@ -130,9 +130,17 @@ fn load(path: &Path) -> Result<(Vec<u8>, Metadata)> {
 
 type Seen = HashMap<PathBuf, Stamp>;
 const UNREAD: &str = "File has not been read yet. Read it first before writing to it.";
-fn file(cwd: &Path, seen: &mut Seen, name: &str, a: &Value) -> Result<Value> {
+fn file(cwd: &Path, uid: &str, seen: &mut Seen, name: &str, a: &Value) -> Result<Value> {
     let p = a["file_path"].as_str().context("Missing file_path")?;
-    let path = cwd.join(p);
+    // Claude names plans under its own account on the other computer.
+    let path = if Path::new(p).parent() == Some(Path::new("~/.claude/plans")) {
+        protocol::root_dir()
+            .join("plans")
+            .join(uid)
+            .join(Path::new(p).file_name().context("Missing plan name")?)
+    } else {
+        cwd.join(p)
+    };
     let exists = path.try_exists()?;
     let (data, mode, prior, target) = if exists {
         let target = path.canonicalize()?;
@@ -252,7 +260,7 @@ async fn bash(
 
 pub(crate) async fn serve(
     cwd: impl AsRef<Path>,
-    _uid: &str,
+    uid: &str,
     input: impl io::AsyncRead + Unpin,
     mut output: impl io::AsyncWrite + Unpin,
 ) -> Result<()> {
@@ -295,7 +303,7 @@ pub(crate) async fn serve(
                         "serverInfo":{"name":"sbx","version":"1"}}),
                     "tools/list" => list(),
                     "tools/call" => match name {
-                        "Read" | "Edit" | "Write" => file(&cwd, &mut seen, name, a)?,
+                        "Read" | "Edit" | "Write" => file(&cwd, uid, &mut seen, name, a)?,
                         "BashStop" => {
                             let label = a["id"].as_str().context("Missing id")?;
                             let n = label.strip_prefix("bash_").and_then(|s| s.parse::<u64>().ok());

@@ -111,6 +111,17 @@ pub fn ends_with_host(command: &mut tokio::process::Command) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--sandbox-tools") {
+        use std::os::unix::net::UnixStream;
+        let mut stream = UnixStream::connect(&args[2]).expect("sandbox tool socket");
+        let mut input = stream.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut input);
+            let _ = input.shutdown(std::net::Shutdown::Write);
+        });
+        let _ = std::io::copy(&mut stream, &mut std::io::stdout().lock());
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("--usage") {
         let Some(claude_path) = args.get(2) else {
             eprintln!("usage: cc-agent-host --usage <claude>");
@@ -347,6 +358,10 @@ fn apply_line(
         return;
     };
 
+    let instructions = match &msg {
+        ToHost::SandboxStart { instructions, .. } => Some(instructions.clone()),
+        _ => None,
+    };
     match msg {
         ToHost::Attach { after } => {
             let drained = {
@@ -369,6 +384,12 @@ fn apply_line(
             uuid,
             options,
             prompt,
+        }
+        | ToHost::SandboxStart {
+            uuid,
+            options,
+            prompt,
+            ..
         } => {
             let mut finish_now = false;
             let should_spawn = {
@@ -382,7 +403,12 @@ fn apply_line(
                     match options.agent {
                         AgentKind::Claude => {
                             st.facts = start_facts(&options);
-                            st.driver = Driver::Claude(ClaudeDriver::new(uuid, prompt, options));
+                            st.driver = Driver::Claude(ClaudeDriver::new(
+                                uuid,
+                                prompt,
+                                options,
+                                instructions,
+                            ));
                             Some(false)
                         }
                         AgentKind::Acp(provider) => {

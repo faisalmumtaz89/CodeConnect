@@ -10132,6 +10132,182 @@ mod tests {
         Ok(())
     }
 
+    async fn remote_claude(
+        root: &std::path::Path,
+        host: &std::path::Path,
+        version: &str,
+    ) -> (LiveServer, LiveServer, serde_json::Value) {
+        use serde_json::json;
+        let a = mode_daemon(root, host, None).await;
+        a.store.fixture_account("claude");
+        std::fs::write(root.join("claude/bin/claude.version"), version).unwrap();
+        let (s, _) = live_server(Default::default()).await;
+        let uid = sandboxed(&s);
+        let cwd = root.join("project");
+        std::fs::create_dir(&cwd).unwrap();
+        s.store
+            .write()
+            .execute(
+                "INSERT INTO sandbox_workspaces VALUES(?1,?2)",
+                [&uid, &cwd.display().to_string()],
+            )
+            .unwrap();
+        let reach = json!({"type":"sandbox_reach","move_id":"here","session_uid":uid,
+            "agent":"claude","place":"E2B","address":format!("http://{}",s.addr),
+            "headers":{},"secret":s.token.as_str()});
+        assert_eq!(moving(&a, &reach).await["stage"], "moved");
+        (a, s, reach)
+    }
+
+    async fn first_remote_message(a: &LiveServer, uid: &str) -> protocol::ws::SendTextResult {
+        let text = "@secret and rm a";
+        let hash = protocol::hash::send_text_hash(uid, text, true);
+        a.daemon
+            .send_text(uid, text.into(), Some("first"), Some(&hash), true, 7, &[])
+            .await
+    }
+
+    #[tokio::test]
+    async fn remote_claude_requires_live_tools_and_a_recent_agent() -> anyhow::Result<()> {
+        let _env = crate::ProcessEnvRead::take();
+        for (version, why) in [
+            ("2.1.355", "Update Claude Code"),
+            ("2.1.356", "sandbox"),
+            ("2.1.200", "Update Claude Code"),
+        ] {
+            let root = tempfile::tempdir()?;
+            let (a, s, reach) =
+                remote_claude(root.path(), &silent_host(root.path()), version).await;
+            let uid = reach["session_uid"].as_str().unwrap();
+            if version == "2.1.356" {
+                s.daemon.timer.lock().unwrap().cap();
+            }
+            let reply = first_remote_message(&a, uid).await;
+            assert!(
+                matches!(&reply,protocol::ws::SendTextResult::Refused{reason} if reason.contains(why)),
+                "{reply:?}"
+            );
+            assert!(!runs_folder(&a, uid).join("stub.pid").exists());
+            if version == "2.1.356" {
+                assert!(!root.path().join("claude/bin/claude.argv").exists());
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "CODECONNECT_TEST_AGENT_HOST names the built native host"]
+    async fn remote_claude_modes_cards_and_reconnect() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = crate::ProcessEnvRead::take();
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let host = root.join("host");
+        let config = root.join(".claude");
+        std::fs::create_dir(&config)?;
+        std::fs::write(
+            config.join("settings.json"),
+            r#"{"permissions":{"deny":["Bash(rm *)"]}}"#,
+        )?;
+        let native = std::env::var("CODECONNECT_TEST_AGENT_HOST")?;
+        std::fs::write(
+            &host,
+            format!(
+                "#!/bin/sh\nexport CLAUDE_CONFIG_DIR='{}'\nunset ENABLE_CLAUDEAI_MCP_SERVERS CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC DISABLE_AUTOUPDATER\nexec '{native}' \"$@\"\n",
+                config.display()
+            ),
+        )?;
+        std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o700))?;
+        let (a, s, reach) = remote_claude(root, &host, "2.1.357").await;
+        let uid = reach["session_uid"].as_str().unwrap();
+        let claude = root.join("claude/bin/claude");
+        let script =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/remote_claude.py");
+        std::fs::write(
+            &claude,
+            format!(
+                "{}\nexec /usr/bin/python3 -I -B '{}' \"$@\"\n",
+                std::fs::read_to_string(&claude)?,
+                script.display()
+            ),
+        )?;
+        std::fs::write(root.join("project/CLAUDE.md"), "sandbox instructions")?;
+        std::fs::write(root.join("project/a"), "one\n")?;
+        std::fs::write(root.join("secret"), "private")?;
+        let sent = first_remote_message(&a, uid).await;
+        assert!(
+            matches!(sent, protocol::ws::SendTextResult::Sent { .. }),
+            "{sent:?} {:?}",
+            std::fs::read_to_string(root.join("runs").join(uid).join("host.log"))
+        );
+        let wait = |file: &'static str| async move {
+            tokio::time::timeout(Duration::from_secs(12), async {
+                while !root.join(file).exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "waiting for {file}: {:?}",
+                    std::fs::read_to_string(root.join("runs").join(uid).join("host.log"))
+                )
+            });
+        };
+        wait("running").await;
+        s.daemon.moves.tools.send_replace(());
+        wait("dropped").await;
+        std::fs::write(config.join("settings.json"), "{}")?;
+        a.daemon.moves.reach.lock().await.clear();
+        assert_eq!(moving(&a, &reach).await["stage"], "moved");
+        std::fs::write(root.join("fresh"), "")?;
+        wait("finished").await;
+        let mut cards = vec![];
+        for _ in 0..100 {
+            cards = a
+                .store
+                .list_pending_approvals()?
+                .into_iter()
+                .map(|r| serde_json::from_str::<protocol::ws::ApprovalCard>(&r.card).unwrap())
+                .collect();
+            if cards.iter().any(|c| c.request_id == "plan") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let card = |id| {
+            cards
+                .iter()
+                .find(|c| c.request_id == id)
+                .unwrap_or_else(|| panic!("{cards:?}"))
+        };
+        assert_eq!(card("rm").tool_name, "Bash");
+        assert_eq!(card("rm").tool_input["command"], "rm a");
+        assert_eq!(card("cmd").tool_name, "Bash");
+        let disabled = std::fs::read_to_string(root.join("disabled"))?;
+        let search = cards.iter().any(|c| {
+            c.request_id == "search" && c.tool_name == "Bash" && c.tool_input["command"] == "ls -la"
+        });
+        assert!(
+            disabled.is_empty() && search,
+            "unexpected launch overrides [{disabled}], Plan Bash card present = {search}"
+        );
+        assert!(cards.iter().all(|c| !c.allow_for_session));
+        assert_eq!(card("plan").tool_input["plan"], "# From S\nstep");
+        assert_eq!(std::fs::read_to_string(root.join("project/a"))?, "two\n");
+        assert!(!root.join("read-secret").exists());
+        assert!(!config.join("plans/test.md").exists());
+        let events = a.store.events_after(uid, 0, 50)?;
+        assert!(events
+            .iter()
+            .any(|e| e.payload["message"]["content"][0]["name"] == "Edit"));
+        assert!(events
+            .iter()
+            .any(|e| e.payload["result_details"]["structuredPatch"][0]["newStart"] == 1));
+        a.daemon.stop_run(uid).await;
+        Ok(())
+    }
+
     async fn moving(server: &LiveServer, m: &serde_json::Value) -> serde_json::Value {
         let request = serde_json::from_value(m.clone()).unwrap();
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();

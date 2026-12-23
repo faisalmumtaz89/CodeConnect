@@ -63,6 +63,13 @@ pub enum ToHost {
         options: StartOptions,
         prompt: String,
     },
+    /// A separate message so an older host cannot start Claude with local tools.
+    SandboxStart {
+        uuid: String,
+        options: StartOptions,
+        prompt: String,
+        instructions: String,
+    },
     /// One message into Claude's input, stamped with `uuid`, so the echo,
     /// `command_lifecycle` and `user_message_uuids` name the command itself.
     Say {
@@ -363,6 +370,7 @@ mod tests {
             ToHost::Attach { .. } => "attach",
             ToHost::Ack { .. } => "ack",
             ToHost::Start { .. } => "start",
+            ToHost::SandboxStart { .. } => "sandbox_start",
             ToHost::Say { .. } => "say",
             ToHost::Wake { .. } => "wake",
             ToHost::Answer { .. } => "answer",
@@ -387,10 +395,11 @@ mod tests {
         }
     }
 
-    const TO_HOST: [&str; 11] = [
+    const TO_HOST: [&str; 12] = [
         "attach",
         "ack",
         "start",
+        "sandbox_start",
         "say",
         "wake",
         "answer",
@@ -464,6 +473,29 @@ mod tests {
                     mail: mail(),
                 },
                 prompt: "fix the tests".into(),
+            }),
+            to(ToHost::SandboxStart {
+                uuid: "c-sandbox".into(),
+                options: StartOptions {
+                    agent: AgentKind::Claude,
+                    cwd: "/remote/project".into(),
+                    claude_path: "/bin/claude".into(),
+                    permission_mode: Some("bypassPermissions".into()),
+                    trust: Trust::Trusted,
+                    resume: None,
+                    resume_session_at: None,
+                    fork_session: false,
+                    enable_file_checkpointing: false,
+                    model: None,
+                    model_providers: vec![],
+                    served_models: vec![],
+                    effort: None,
+                    worktree: None,
+                    additional_directories: vec![],
+                    mail: mail(),
+                },
+                prompt: "read the file".into(),
+                instructions: "Working directory: /project".into(),
             }),
             to(ToHost::Start {
                 uuid: "c-continue".into(),
