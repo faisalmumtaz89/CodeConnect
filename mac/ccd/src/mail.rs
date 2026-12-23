@@ -1093,9 +1093,6 @@ impl Daemon {
         let _control = self.session_control_gate(run_uid).await.read_owned().await;
         let gate = self.move_gate(run_uid).await;
         let _moving = gate.lock().await;
-        if self.remote_run(run_uid) {
-            return;
-        }
         let row = match self.db.get_session(run_uid.to_string()).await {
             Ok(Some(row)) => row,
             Ok(None) => return,
@@ -1104,6 +1101,11 @@ impl Daemon {
                 return;
             }
         };
+        let remote = self.remote_run(run_uid);
+        if remote && (row.agent != AgentKind::Codex || self.sandbox_target(run_uid).await.is_err())
+        {
+            return;
+        }
         let ended = row.lifecycle == protocol::event::Lifecycle::Exited;
         if ended {
             if !matches!(self.db.mail_resumes(run_uid.to_string()).await, Ok(true)) {
@@ -1156,12 +1158,12 @@ impl Daemon {
             }
         }
         // A Claude or Antigravity run CodeConnect started is woken through its agent host's link.
-        let issued = if ended && !self.resume_for_mail(run_uid, claude).await {
+        let issued = if (ended || remote) && !self.resume_for_mail(run_uid, claude).await {
             false
         } else if claude {
             crate::claude_host::wake(self, run_uid, nudge()).await
-        } else if ended {
-            // Its first turn is the wake.
+        } else if ended || remote {
+            // A remote wake always goes through the link that proved its environment.
             true
         } else {
             match crate::codex_wake::wake_codex(self, run_uid).await {
@@ -1202,7 +1204,18 @@ impl Daemon {
                 reply,
             };
             let deadline = tokio::time::Instant::now() + crate::start_session::START_TIMEOUT;
-            if !crate::codex_host::relaunch(self, run_uid, Some(ask), deadline).await {
+            if let Some(commands) = self
+                .codex_commands(run_uid)
+                .await
+                .filter(|_| self.remote_run(run_uid))
+            {
+                if commands
+                    .send(crate::codex_host::LinkCommand::Compose(ask))
+                    .is_err()
+                {
+                    return false;
+                }
+            } else if !crate::codex_host::relaunch(self, run_uid, Some(ask), deadline).await {
                 return false;
             }
             match told.await {

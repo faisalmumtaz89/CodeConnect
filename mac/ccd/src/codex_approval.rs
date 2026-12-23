@@ -70,24 +70,8 @@
 //! * `changes[]` (fileChange) — **semantic**: the whole content, joined from the
 //!   preceding `item/started`. Hashed, bounded, and what a bound omits it still
 //!   commits to — see [`bounded`].
-//! * `environmentId` (command) — **semantic, and pinned rather than hashed.** It
-//!   names where the command runs, so an approval for another environment is a
-//!   different question — and one this build has never measured and could not
-//!   describe on a card. It is pinned to the **literal** `"local"` and refused
-//!   otherwise ([`Refusal::UnmeasuredEnvironment`]), the rule an unmeasured
-//!   `thread/start` key meets too: an unmeasured capability is refused, not
-//!   guessed. Pinned to one value it is a constant, and a constant secures
-//!   nothing inside a hash.
-//!
-//!   **Absence is refused too, and that is the measurement talking.** The bundle
-//!   says `"default": null`, but a default in a JSON schema is a statement about
-//!   the encoding and not about where a command runs — it never says `null`
-//!   *means* local. What the captures say is unambiguous: every
-//!   `commandExecution` approval carries the string `"local"`, four for four
-//!   across 0.147 and 0.153, so a frame without it is a shape the wire has never
-//!   produced. The file-change family carries the field on neither release,
-//!   which is why the pin lives in the command arm alone rather than being a
-//!   rule about approvals in general.
+//! * `environmentId` is pinned to the run, including on redelivery. Commands must name
+//!   it. File changes normally omit it and are bound by the thread and item.
 //! * `commandActions` (command) — **non-semantic**: a parsed view *of*
 //!   `command` (measured `[{type, command}]`), and `command` is the authority
 //!   both the card and the risk class are taken from. The two disagreeing would
@@ -152,9 +136,6 @@ const MAX_TOTAL_DIFF_BYTES: usize = 128 * 1024;
 /// bounds it, and it rides the payload twice like everything else in
 /// `tool_input`; four kilobytes is far more prose than a card can show.
 const MAX_REASON_BYTES: usize = 4 * 1024;
-/// The only `environmentId` any capture has ever carried, and therefore the only
-/// one a card may describe. See the field rulings in this module's header.
-const LOCAL_ENVIRONMENT: &str = "local";
 /// The one decision whose words name what it would grant rather than what it
 /// does. See [`Family::label_for`].
 const AMENDMENT_DECISION: &str = "acceptWithExecpolicyAmendment";
@@ -653,18 +634,7 @@ pub(crate) enum Refusal {
     /// Every decision the wire offered is one this build has no words for.
     /// Offering an unlabelled button is worse than offering none.
     NoLabelledChoice,
-    /// The command would run somewhere this build has never measured.
-    ///
-    /// `environmentId` was the literal `"local"` on every captured
-    /// `commandExecution` request, on 0.147 and on 0.153 alike, and nothing in
-    /// this daemon knows how to say "this runs in *that* environment" on a card
-    /// — so an approval naming another one is a question the phone would render
-    /// as though it were the local one. **Absence is refused on the same terms
-    /// as a different value**: the bundle's `"default": null` is a statement
-    /// about the JSON, not about where a command runs, and no capture has ever
-    /// omitted the field for this family. Refused for the reason an unmeasured
-    /// `thread/start` key is refused: a capability nobody has measured is not
-    /// a capability this build may quietly exercise.
+    /// The request cannot be bound to this run's environment.
     UnmeasuredEnvironment,
     /// A question in a shape no capture holds. P1's is the one carded (cx/x7b/p/probe.out):
     /// each question with an id, its words, a header and options that each carry a label and
@@ -688,12 +658,9 @@ impl std::fmt::Display for Refusal {
             Refusal::NoLabelledChoice => {
                 write!(f, "the wire offered no decision this build can name")
             }
-            Refusal::UnmeasuredEnvironment => write!(
-                f,
-                "the request does not name environmentId {LOCAL_ENVIRONMENT:?}, which is the \
-                 only place this build has ever measured a command running and the only one \
-                 it can honestly describe on a card"
-            ),
+            Refusal::UnmeasuredEnvironment => {
+                write!(f, "the request does not name the session's environment")
+            }
             Refusal::UnmeasuredQuestion => write!(
                 f,
                 "the questions are not in the one shape this build cards: each with an id, its \
@@ -1010,6 +977,30 @@ fn choices(family: Family, params: &Value) -> Vec<Choice> {
 }
 
 impl Approval {
+    pub(crate) fn check_environment(
+        family: Family,
+        params: &Value,
+        remote: bool,
+    ) -> Result<(), Refusal> {
+        let expected = if remote { "sbx" } else { "local" };
+        if (family == Family::Command || params.get("environmentId").is_some())
+            && params["environmentId"] != expected
+        {
+            return Err(Refusal::UnmeasuredEnvironment);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read(
+        family: Family,
+        params: &Value,
+        started: Option<&Value>,
+    ) -> Result<Approval, Refusal> {
+        Self::check_environment(family, params, false)?;
+        Self::read_checked(family, params, started)
+    }
+
     /// Read one `*/requestApproval`, joining a `fileChange` against the
     /// `item/started` snapshot the caller found for its item.
     ///
@@ -1018,7 +1009,7 @@ impl Approval {
     /// self-sufficient — measured on 0.153, `command` and `cwd` ride the
     /// request itself — so it never touches the snapshot and a rebind that
     /// missed the `item/started` still cards a command perfectly well.
-    pub(crate) fn read(
+    pub(crate) fn read_checked(
         family: Family,
         params: &Value,
         started: Option<&Value>,
@@ -1038,34 +1029,15 @@ impl Approval {
             // family's `fileChange`-with-no-changes, and it gets that family's
             // answer. The bundle marks `command` nullable, so this is reachable
             // from a schema-valid frame rather than only from a malformed one.
-            Family::Command => {
-                // **Pinned to the literal, and absence is not the literal.**
-                //
-                // The bundle declares `environmentId: {"default": null}`, and a
-                // syntactic default is not a semantic one: nothing in it says
-                // `null` *means* the local environment. What is measured is
-                // stronger and simpler — every captured `commandExecution`
-                // approval on both 0.147 and 0.153 carries the string `"local"`,
-                // four for four. So the literal is the only value this build has
-                // ever seen and the only one it admits; an absent or `null`
-                // environment is a frame no capture has produced, and carding it
-                // would draw a local-looking card for an environment nobody
-                // named. (The file-change family carries the field on neither
-                // release, which is why this pin is in this arm alone.)
-                match params.get("environmentId") {
-                    Some(Value::String(id)) if id == LOCAL_ENVIRONMENT => {}
-                    _ => return Err(Refusal::UnmeasuredEnvironment),
-                }
-                Context::Command {
-                    command: optional(params, "command").ok_or(Refusal::NoContent)?,
-                    cwd: optional(params, "cwd"),
-                    reason: optional(params, "reason"),
-                    amendment: params
-                        .get("proposedExecpolicyAmendment")
-                        .filter(|value| !value.is_null())
-                        .cloned(),
-                }
-            }
+            Family::Command => Context::Command {
+                command: optional(params, "command").ok_or(Refusal::NoContent)?,
+                cwd: optional(params, "cwd"),
+                reason: optional(params, "reason"),
+                amendment: params
+                    .get("proposedExecpolicyAmendment")
+                    .filter(|value| !value.is_null())
+                    .cloned(),
+            },
             Family::FileChange => {
                 let changes: Vec<Value> = started
                     .and_then(|item| item.get("changes"))

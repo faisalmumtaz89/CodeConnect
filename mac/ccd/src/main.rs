@@ -23,6 +23,7 @@ mod codex_approval;
 mod codex_client;
 mod codex_host;
 mod codex_refusals;
+mod codex_remote;
 mod codex_wake;
 mod db;
 mod folder_access;

@@ -747,7 +747,11 @@ where
                     if !private_transport || device_id.is_none() || daemon.timer.lock().unwrap().capped() {
                         anyhow::bail!("Tool stream refused");
                     }
-                    send(&mut sink, &ServerMessage::ToolStreamOpened).await?;
+                    let codex = if let protocol::ws::ToolHelper::CodexExecServer { version } = &helper {
+                        crate::codex_remote::executor(&daemon, version).await
+                    } else { None };
+                    let codex_version = codex.as_ref().map(|c| c.version.clone());
+                    send(&mut sink, &ServerMessage::ToolStreamOpened { codex_version }).await?;
                     let ws = sink.reunite(source).ok().context("Tool stream closed")?;
                     let (io, pipe) = tokio::io::duplex(65536);
                     let run = async {
@@ -755,8 +759,8 @@ where
                             let (input, output) = tokio::io::split(io);
                             return crate::claude_tools::serve(&cwd, &session_uid, input, output).await;
                         }
-                        let bin = daemon.config.agent_bin(&protocol::agent::AgentKind::Codex);
-                        crate::sandbox_link::serve(bin, &cwd, io).await
+                        let codex = codex.context("Missing Codex")?;
+                        crate::sandbox_link::serve(codex.path, &cwd, io).await
                     };
                     let revoked = async {
                         while let Ok(id) = revocations.recv().await {
@@ -1192,6 +1196,22 @@ where
                     continue;
                 }
 
+                if let ClientMessage::Compose { session_id, request_id, text, payload_hash, attachments } = parsed {
+                    // A first remote message can wait for a Codex installation.
+                    let remote = daemon.remote_run(&session_id);
+                    let (daemon, id) = (daemon.clone(), connection.id);
+                    let answer = async move {
+                        let result = daemon.compose(&session_id, &request_id, text, &payload_hash, id, &attachments).await;
+                        ServerMessage::ComposeResult { session_id, request_id, result }
+                    };
+                    if remote {
+                        let replies = replies_tx.clone();
+                        tokio::spawn(async move { let _ = replies.send(answer.await); });
+                    } else {
+                        send(&mut sink, &answer.await).await?;
+                    }
+                    continue;
+                }
                 handle_message(
                     &daemon,
                     &mut sink,
@@ -1653,6 +1673,7 @@ where
         | ClientMessage::WorkspaceMove(_)
         | ClientMessage::SandboxReach(_)
         | ClientMessage::WorkspaceControl { .. }
+        | ClientMessage::Compose { .. }
         | ClientMessage::OpenToolStream { .. }
         | ClientMessage::RunMove { .. }
         | ClientMessage::GetMove { .. }
@@ -2037,38 +2058,6 @@ where
                 Err(reason) => protocol::ws::PutFileResult::Refused { reason },
             };
             send(sink, &ServerMessage::PutFileResult { upload_id, result }).await?;
-        }
-        // Say something to a Codex session. Every refusal is a typed `Rejected` naming
-        // the reason, so a mutation result is never a silence, and a Claude session is
-        // refused by the agent branch inside — the daemon is the one place that knows
-        // which agent a run is hosting, and `send_text` is where a Claude session's free
-        // text goes.
-        ClientMessage::Compose {
-            session_id,
-            request_id,
-            text,
-            payload_hash,
-            attachments,
-        } => {
-            let result = daemon
-                .compose(
-                    &session_id,
-                    &request_id,
-                    text,
-                    &payload_hash,
-                    connection,
-                    &attachments,
-                )
-                .await;
-            send(
-                sink,
-                &ServerMessage::ComposeResult {
-                    session_id,
-                    request_id,
-                    result,
-                },
-            )
-            .await?;
         }
         ClientMessage::PreviewRewind {
             session_id,
@@ -3447,7 +3436,7 @@ fn oversized_placeholder(message: &ServerMessage, bytes: usize) -> Result<String
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A redirected `$HOME` for the length of one test, for the same reason
@@ -3685,7 +3674,7 @@ mod tests {
     /// `handle_client`'s select loop, and a unit test of the predicate under
     /// each one would prove the predicate rather than the behaviour. This costs
     /// one ephemeral port.
-    struct LiveServer {
+    pub(crate) struct LiveServer {
         addr: SocketAddr,
         daemon: Arc<Daemon>,
         token: Arc<String>,
@@ -4572,6 +4561,36 @@ mod tests {
     }
 
     // ------------------------------------------------------------- a sandbox
+
+    pub(crate) async fn tool_sandbox(
+        bin: &std::path::Path,
+        project: &str,
+    ) -> (LiveServer, protocol::ws::SandboxReach) {
+        let mut config = protocol::config::Config::default();
+        config
+            .agent_bins
+            .insert("codex".into(), bin.display().to_string());
+        let (server, _) = live_server(config).await;
+        let uid = sandboxed(&server);
+        server
+            .store
+            .write()
+            .execute(
+                "INSERT INTO sandbox_workspaces VALUES (?1, ?2)",
+                [uid.as_str(), project],
+            )
+            .unwrap();
+        let reach = protocol::ws::SandboxReach {
+            session_uid: uid,
+            agent: protocol::agent::AgentKind::Codex,
+            place: "E2B".into(),
+            move_id: "reach".into(),
+            address: format!("http://{}", server.addr),
+            headers: Default::default(),
+            secret: server.token.to_string(),
+        };
+        (server, reach)
+    }
 
     /// Turns `server`'s daemon into a sandbox's, its secret the server's token; the session it serves.
     fn sandboxed(server: &LiveServer) -> String {
@@ -9965,7 +9984,6 @@ mod tests {
     #[tokio::test]
     async fn a_remote_workspace_needs_fresh_reach_after_restart() -> anyhow::Result<()> {
         use protocol::ws::ToolHelper::{ClaudeTools, CodexExecServer};
-        use serde_json::json;
         use std::os::unix::fs::PermissionsExt;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let _env = crate::ProcessEnvRead::take();
@@ -9973,25 +9991,16 @@ mod tests {
         let project = root.path().join("Orchard");
         std::fs::create_dir(&project)?;
         let bin = root.path().join("codex-stub");
-        std::fs::write(&bin, "#!/bin/sh\n[ \"$*\" = 'exec-server --listen stdio' ] || exit 1\necho $$ > exec.pid\n[ -e burst ] && exec /bin/dd if=/dev/zero bs=65536 count=128 2>/dev/null\n/bin/sleep 10 &\nexec /bin/cat\n")?;
+        std::fs::write(&bin, "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'codex-cli 0.179.0'; exit; }\n[ \"$*\" = 'exec-server --listen stdio' ] || exit 1\necho $$ > exec.pid\n[ -e burst ] && exec /bin/dd if=/dev/zero bs=65536 count=128 2>/dev/null\n/bin/sleep 10 &\nexec /bin/cat\n")?;
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700))?;
-        let mut config = protocol::config::Config::default();
-        config
-            .agent_bins
-            .insert("codex".into(), bin.display().to_string());
-        let (sandbox, _) = live_server(config).await;
-        let uid = sandboxed(&sandbox);
-        sandbox.store.write().execute(
-            "INSERT INTO sandbox_workspaces VALUES (?1, ?2)",
-            [&uid, &project.display().to_string()],
-        )?;
+        let (sandbox, mut reach) = tool_sandbox(&bin, project.to_str().unwrap()).await;
+        let uid = reach.session_uid.clone();
+        reach.agent = protocol::agent::AgentKind::Claude;
         let (agent, _) = live_server(Default::default()).await;
         let (mut device, _) = agent
             .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
             .await;
-        let reach = json!({"type":"sandbox_reach","move_id":"here","session_uid":uid,
-            "agent":"claude","place":"E2B","address":format!("http://{}",sandbox.addr),
-            "headers":{},"secret":sandbox.token.as_str()});
+        let reach = serde_json::to_value(ClientMessage::SandboxReach(reach))?;
         device.send(ask_frame(reach.clone())).await?;
         let reply = loop {
             let frame = next_json(&mut device).await.unwrap();
@@ -10025,9 +10034,15 @@ mod tests {
         let bytes = b"\0\xff\x01";
         for (helper, data, answer) in [
             (ClaudeTools, &ping[..], &pong[..]),
-            (CodexExecServer, bytes, bytes),
+            (
+                CodexExecServer {
+                    version: "0.179.0".into(),
+                },
+                bytes,
+                bytes,
+            ),
         ] {
-            let mut tools = agent.daemon.tool_stream(&uid, helper).await?;
+            let (mut tools, _) = agent.daemon.tool_stream(&uid, helper).await?;
             tools.write_all(data).await?;
             let mut line = vec![0; answer.len()];
             tokio::time::timeout(Duration::from_secs(3), tools.read_exact(&mut line)).await??;
@@ -10047,7 +10062,10 @@ mod tests {
         })
         .await?;
         std::fs::write(project.join("burst"), "")?;
-        let mut last = agent.daemon.tool_stream(&uid, CodexExecServer).await?;
+        let codex = CodexExecServer {
+            version: "0.179.0".into(),
+        };
+        let (mut last, _) = agent.daemon.tool_stream(&uid, codex).await?;
         let mut words = Vec::new();
         let mut part = [0; 32768];
         loop {
@@ -10252,7 +10270,7 @@ mod tests {
         m["place"] = "E2B".into();
         assert_eq!(moving(&f, &m).await["stage"], "moved");
         let uid = m["session_uid"].as_str().unwrap();
-        let mut pipe = f
+        let (mut pipe, _) = f
             .daemon
             .tool_stream(uid, protocol::ws::ToolHelper::ClaudeTools)
             .await?;
