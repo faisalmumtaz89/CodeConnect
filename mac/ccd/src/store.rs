@@ -4374,6 +4374,7 @@ impl Store {
                         lifecycle = CASE WHEN session_uid IN
                                          (SELECT session_uid FROM run_hosts WHERE switching IS NOT NULL)
                                       OR {relaunched}
+                                      OR session_uid IN (SELECT session_uid FROM session_place WHERE here = 1 AND at != 'home')
                                     THEN ?4 ELSE ?1 END
                   WHERE lifecycle = ?3 AND session_uid IN (SELECT session_uid FROM run_hosts)",
                 relaunched = relaunched_by_message(table)

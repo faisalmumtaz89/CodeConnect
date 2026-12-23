@@ -3213,10 +3213,14 @@ impl Daemon {
                 return refuse(err.to_string());
             }
         }
-        // One deadline for a message's relaunch, a move's end of the old app-server included: a move's runs from the
-        // message's arrival, within the apps' wait for an answer, so one that cannot start is refused, nothing sent,
-        // before they stop waiting.
+        // Ending the old app-server and starting the new one share a deadline. Ordinary restarts
+        // count from message arrival. A sandbox may need the full start time to install Codex.
         let mut deadline = tokio::time::Instant::now() + crate::start_session::START_TIMEOUT;
+        let restart_by = if self.remote_run(&session.uid) {
+            deadline
+        } else {
+            arrived + crate::claude_host::RELAUNCH_WAIT
+        };
         let mut engine = match self.inner.lock().await.host_links.get(&session.uid) {
             Some(HostLink::Codex(_, commands)) => Some(commands.clone()),
             _ => None,
@@ -3231,7 +3235,7 @@ impl Daemon {
                 // A message the ledger holds is answered from it, and moves nothing.
                 if !recorded && crate::switch::moves(self, &session.uid, request_id, running).await
                 {
-                    deadline = arrived + crate::claude_host::RELAUNCH_WAIT;
+                    deadline = restart_by;
                     if !crate::switch::ended_for_move(self, &session.uid, deadline).await {
                         return refuse(crate::claude_host::STILL_ENDING.into());
                     }
@@ -3244,11 +3248,13 @@ impl Daemon {
             }
         }
         if engine.is_some() && !recorded {
-            let by = arrived + crate::claude_host::RELAUNCH_WAIT;
-            match self.restart_for_pick(&session.uid, request_id, by).await {
+            match self
+                .restart_for_pick(&session.uid, request_id, restart_by)
+                .await
+            {
                 crate::upgrade::Restart::No => {}
                 crate::upgrade::Restart::Ready => {
-                    deadline = by;
+                    deadline = restart_by;
                     engine = None;
                 }
                 crate::upgrade::Restart::Ending => {
@@ -3292,9 +3298,9 @@ impl Daemon {
             wake: false,
             reply,
         };
-        // A run its switch ended, moved or failed: its relaunch has the move's deadline, from the message's arrival.
+        // A run already ended by its switch keeps the same restart deadline.
         if crate::switch::switched(self, &session.uid).await {
-            deadline = arrived + crate::claude_host::RELAUNCH_WAIT;
+            deadline = restart_by;
         }
         if crate::codex_host::relaunch(self, &session.uid, Some(ask), deadline).await {
             return Daemon::compose_result(
