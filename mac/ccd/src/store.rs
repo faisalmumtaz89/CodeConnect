@@ -830,13 +830,14 @@ fn codex_relaunch_sql() -> String {
     let (table, _) = session_tables_for(&AgentKind::Codex);
     format!(
         "SELECT h.session_uid, s.lifecycle, h.host_pid, h.host_start_sec, h.host_start_usec,
-                h.boot_sec, h.boot_usec, s.cwd, s.codex_thread_id, h.start
+                h.boot_sec, h.boot_usec, s.cwd, COALESCE(s.codex_thread_id, ''), h.start
            FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
           WHERE h.session_uid = ?1 AND s.lifecycle = ?2
-            AND s.codex_thread_id IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
             AND {stays}
-            AND {ended}",
+            AND ((s.codex_thread_id IS NOT NULL AND {ended})
+                 OR (h.request_id = 'remote:' || ?1 AND EXISTS
+                     (SELECT 1 FROM session_place WHERE session_uid = ?1 AND here = 1 AND at != 'home')))",
         ended = ended_to_resume("?1"),
         stays = crate::store_move::stays_here("h")
     )
@@ -4291,6 +4292,7 @@ impl Store {
                         lifecycle = CASE WHEN session_uid IN
                                          (SELECT session_uid FROM run_hosts WHERE switching IS NOT NULL)
                                       OR {relaunched}
+                                      OR session_uid IN (SELECT session_uid FROM session_place WHERE here = 1 AND at != 'home')
                                     THEN ?4 ELSE ?1 END
                   WHERE lifecycle = ?3 AND session_uid IN
                         (SELECT session_uid FROM run_hosts WHERE host_pid IS NULL)",

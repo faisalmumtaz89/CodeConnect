@@ -219,11 +219,7 @@ impl Daemon {
         target.context("Reconnect to the sandbox.")
     }
 
-    pub(crate) async fn tool_stream(&self, uid: &str, helper: ToolHelper) -> Result<DuplexStream> {
-        Ok(self.workspace_stream(uid, helper).await?.0)
-    }
-
-    pub(crate) async fn workspace_stream(
+    pub(crate) async fn tool_stream(
         &self,
         uid: &str,
         helper: ToolHelper,
@@ -231,12 +227,19 @@ impl Daemon {
         let target = self.sandbox_target(uid).await?;
         let (mut link, cwd) = Link::workspace(&target).await?;
         let uid = uid.to_owned();
+        let (version, wait) = match &helper {
+            ToolHelper::CodexExecServer { version } => {
+                (Some(version.clone()), Duration::from_secs(70))
+            }
+            ToolHelper::ClaudeTools => (None, CONNECT_WAIT),
+        };
         link.send(&ClientMessage::OpenToolStream { uid, helper })
             .await?;
-        let reply = tokio::time::timeout(CONNECT_WAIT, link.next()).await??;
-        if !matches!(reply, ServerMessage::ToolStreamOpened) {
+        let reply = tokio::time::timeout(wait, link.next()).await??;
+        let ServerMessage::ToolStreamOpened { codex_version } = reply else {
             bail!("The sandbox refused the tool stream.");
-        }
+        };
+        anyhow::ensure!(codex_version == version, crate::codex_remote::INSTALL);
         let (client, io) = io::duplex(65536);
         tokio::spawn(pump(link.socket, io));
         Ok((client, cwd))
@@ -271,11 +274,8 @@ where
     }
 }
 
-pub(crate) async fn serve(bin: Option<&str>, cwd: &str, io: DuplexStream) -> Result<()> {
+pub(crate) async fn serve(bin: PathBuf, cwd: &str, io: DuplexStream) -> Result<()> {
     let (mut input, mut output) = io::split(io);
-    use crate::start_session::{codex_path, phone_environment};
-    let env = phone_environment();
-    let bin = codex_path(&env, bin).await.context("Missing Codex")?;
     let mut cmd = tokio::process::Command::new(bin);
     cmd.current_dir(cwd).process_group(0);
     cmd.args(["exec-server", "--listen", "stdio"]);
@@ -294,8 +294,14 @@ struct Exec(tokio::process::Child);
 impl Drop for Exec {
     fn drop(&mut self) {
         if let Some(pid) = self.0.id() {
+            // Find Codex's separate command groups while their parent still exists.
+            let tools = protocol::proc_identity::tool_groups(pid as i32);
             // SAFETY: the unreaped child leads the process group we created for this stream.
             unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+            if !tools.is_empty() {
+                let boot = protocol::proc_identity::boot_identity();
+                crate::codex_host::end_tools("exec-server", &tools, boot);
+            }
         }
     }
 }

@@ -1421,7 +1421,10 @@ pub enum ServerMessage {
         capped: bool,
         vcpu_ms: u64,
     },
-    ToolStreamOpened,
+    ToolStreamOpened {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        codex_version: Option<String>,
+    },
     Pong,
 }
 
@@ -1452,11 +1455,11 @@ impl ServerMessage {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolHelper {
     ClaudeTools,
-    CodexExecServer,
+    CodexExecServer { version: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

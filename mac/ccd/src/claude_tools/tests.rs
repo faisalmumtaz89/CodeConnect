@@ -220,3 +220,50 @@ async fn bash_reaps_groups() {
         until(|| unsafe { libc::kill(pid, 0) } != 0).await;
     }
 }
+
+#[tokio::test]
+async fn everyday_calls_go_on_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = connect(dir.path());
+    let c = &mut c;
+    let p = dir.path().join("f.txt");
+    let bash = |command: &str| json!({ "command": command });
+
+    // A file deleted after it was read is written again.
+    fs::write(&p, "one\n").unwrap();
+    call(c, "Read", json!({"file_path":p})).await;
+    fs::remove_file(&p).unwrap();
+    let r = call(c, "Write", json!({"file_path":p,"content":"two\n"})).await;
+    assert!(r["isError"].is_null(), "{r}");
+
+    // Windows line endings: Read shows none, so an edit names none, and the file keeps them.
+    fs::write(&p, "a\r\nb\r\nc").unwrap();
+    let edit = json!({"file_path":p,"old_string":"a\nb","new_string":"x\ny"});
+    let r = call(c, "Edit", edit).await;
+    assert!(r["isError"].is_null(), "{r}");
+    assert_eq!(fs::read(&p).unwrap(), b"x\r\ny\r\nc");
+
+    // The folder a command moved to stays, also when it exits early or another call ends later.
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    send(c, request("Bash", bash("sleep 0.3"))).await;
+    send(c, request("Bash", bash("cd sub; exit 0"))).await;
+    reply(c).await;
+    reply(c).await;
+    assert!(text(&call(c, "Bash", bash("pwd")).await).ends_with("/sub\n"));
+
+    // A folder that is gone puts the next command back at the project.
+    call(c, "Bash", bash("rm -rf ../sub")).await;
+    let r = call(c, "Bash", bash("ls")).await;
+    assert_eq!(text(&r), "f.txt\n", "{r}");
+
+    // Git asks for no editor.
+    let r = call(c, "Bash", bash("printf %s \"$GIT_EDITOR\"")).await;
+    assert_eq!(text(&r), "true");
+
+    // A background command has no time limit, and its file holds everything it said.
+    let args = json!({"command":"head -c 9000000 /dev/zero; sleep 0.5; echo late",
+        "run_in_background":true,"timeout":100});
+    let r = call(c, "Bash", args).await;
+    let log = text(&r).rsplit(' ').next().unwrap().to_owned();
+    until(|| fs::read(&log).is_ok_and(|b| b.ends_with(b"late\n"))).await;
+}

@@ -3082,7 +3082,7 @@ async fn relaunch(
     let remote = daemon.remote_run(uid);
     let tools = if remote {
         match daemon
-            .workspace_stream(uid, protocol::ws::ToolHelper::ClaudeTools)
+            .tool_stream(uid, protocol::ws::ToolHelper::ClaudeTools)
             .await
         {
             Ok(stream) => Some(stream),

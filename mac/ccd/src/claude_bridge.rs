@@ -38,7 +38,7 @@ async fn read(stream: &mut DuplexStream, path: &str) -> Result<String> {
 }
 
 pub(crate) async fn plan(d: &Daemon, uid: &str, path: &str) -> Result<String> {
-    read(&mut d.tool_stream(uid, ClaudeTools).await?, path).await
+    read(&mut d.tool_stream(uid, ClaudeTools).await?.0, path).await
 }
 
 pub(crate) async fn open(
@@ -82,7 +82,7 @@ async fn relay(d: &Daemon, uid: &str, client: UnixStream, stream: DuplexStream) 
                 let msg:Value = serde_json::from_str(&line)?;
                 if let Some(id) = msg.get("id") {pending.insert(id.clone());}
                 if server.is_none() {
-                    server = d.tool_stream(uid,ClaudeTools).await.ok().map(|s|BufReader::new(s).lines());
+                    server = d.tool_stream(uid,ClaudeTools).await.ok().map(|(s,_)|BufReader::new(s).lines());
                 }
                 if let Some(lines) = &mut server {
                     if lines.get_mut().get_mut().write_all(format!("{line}\n").as_bytes()).await.is_ok() {
