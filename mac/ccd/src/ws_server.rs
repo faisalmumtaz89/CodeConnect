@@ -762,10 +762,15 @@ where
                         let bin = daemon.config.agent_bin(&protocol::agent::AgentKind::Codex);
                         crate::sandbox_link::serve(bin, &cwd, io).await
                     };
+                    let revoked = async {
+                        while let Ok(id) = revocations.recv().await {
+                            if device_id.as_deref() == Some(id.as_str()) { break }
+                        }
+                    };
                     return tokio::select! {
-                        r = crate::sandbox_link::pump(ws, pipe) => r,
-                        r = run => r,
-                        _ = revocations.recv() => Ok(()),
+                        // The helper's end closes its side of the pipe, and the pump ends once that is empty.
+                        (r, _) = async { tokio::join!(crate::sandbox_link::pump(ws, pipe), run) } => r,
+                        _ = revoked => Ok(()),
                     };
                 }
                 // A move's messages, off the loop: a move waits for a turn and sends a session.
@@ -9969,7 +9974,7 @@ mod tests {
         let project = root.path().join("Orchard");
         std::fs::create_dir(&project)?;
         let bin = root.path().join("codex-stub");
-        std::fs::write(&bin, "#!/bin/sh\n[ \"$*\" = 'exec-server --listen stdio' ] || exit 1\necho $$ > exec.pid\n/bin/sleep 10 &\nexec /bin/cat\n")?;
+        std::fs::write(&bin, "#!/bin/sh\n[ \"$*\" = 'exec-server --listen stdio' ] || exit 1\necho $$ > exec.pid\n[ -e burst ] && exec /bin/dd if=/dev/zero bs=65536 count=128 2>/dev/null\n/bin/sleep 10 &\nexec /bin/cat\n")?;
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700))?;
         let mut config = protocol::config::Config::default();
         config
@@ -10020,6 +10025,10 @@ mod tests {
             let mut line = [0; 3];
             tokio::time::timeout(Duration::from_secs(3), tools.read_exact(&mut line)).await??;
             assert_eq!(&line, data);
+            // Another device unpaired from the sandbox leaves this stream alone.
+            let _ = sandbox.daemon.revocations_tx.send("another-device".into());
+            tools.write_all(data).await?;
+            tokio::time::timeout(Duration::from_secs(3), tools.read_exact(&mut line)).await??;
         }
         let pid = std::fs::read_to_string(project.join("exec.pid"))?
             .trim()
@@ -10030,6 +10039,43 @@ mod tests {
             }
         })
         .await?;
+        std::fs::write(project.join("burst"), "")?;
+        let mut last = agent.daemon.tool_stream(&uid, CodexExecServer).await?;
+        let mut words = Vec::new();
+        let mut part = [0; 32768];
+        loop {
+            let n = tokio::time::timeout(Duration::from_secs(5), last.read(&mut part)).await??;
+            if n == 0 {
+                break;
+            }
+            words.extend_from_slice(&part[..n]);
+            tokio::time::sleep(Duration::from_millis(4)).await;
+        }
+        assert_eq!(words.len(), 8 << 20, "a helper's last output arrives");
+        let hash = protocol::hash::send_text_hash(&uid, "again", true);
+        for _ in 0..2 {
+            let refused = agent
+                .daemon
+                .send_text(
+                    &uid,
+                    "again".into(),
+                    Some("same"),
+                    Some(&hash),
+                    true,
+                    7,
+                    &[],
+                )
+                .await;
+            assert!(
+                matches!(refused, protocol::ws::SendTextResult::Refused { .. }),
+                "{refused:?}"
+            );
+        }
+        assert!(agent
+            .daemon
+            .prune_ended_sessions(false, true)
+            .await?
+            .is_empty());
         assert!(agent.store.folder_trust(&row.cwd)?.is_none());
         assert!(agent.daemon.diff(&uid, false).await.is_err());
         let edit = agent.daemon.preview_rewind(&uid, 1, 1).await;
