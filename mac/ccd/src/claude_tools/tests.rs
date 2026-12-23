@@ -59,24 +59,78 @@ async fn edits_keep_other_changes() {
     let bg = json!({"command":"echo more >> file; echo done > ready; sleep 10","run_in_background":true});
     call(c, "Bash", bg).await;
     until(|| dir.path().join("ready").exists()).await;
-    assert!(text(&call(c, "Edit", edit.clone()).await).contains("BashStop"));
-    call(c, "BashStop", json!({"id":"bash_1"})).await;
     assert!(text(&call(c, "Write", write.clone()).await).contains("modified since read"));
     let before = fs::metadata(&p).unwrap().ino();
     let r = call(c, "Edit", edit.clone()).await;
-    assert!(text(&r).contains("also holds changes"));
+    assert!(text(&r).contains("also holds changes"), "{}", text(&r));
     let hunk = json!({"oldStart":1,"oldLines":4,"newStart":1,"newLines":4,
         "lines":["-one","+ONE"," two"," two"," more"]});
     assert_eq!(r["_meta"][details]["structuredPatch"], json!([hunk]));
     assert_ne!(before, fs::metadata(&p).unwrap().ino());
     assert_eq!(fs::read_to_string(&p).unwrap(), "ONE\ntwo\ntwo\nmore\n");
+    let r = call(c, "Write", write).await;
+    assert_eq!(r["_meta"][details]["type"], "update", "{}", text(&r));
+    call(c, "BashStop", json!({"id":"bash_1"})).await;
     fs::write(&p, "changed").unwrap();
     assert!(text(&call(c, "Edit", edit.clone()).await).contains("changed since"));
-    let fresh = &mut connect(dir.path());
-    for (tool, args) in [("Write", write), ("Edit", edit)] {
-        let r = call(fresh, tool, args).await;
-        assert!(text(&r).contains("Read it first"), "{tool} without Read");
-    }
+}
+
+#[tokio::test]
+async fn edit_during_foreground_bash() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = &mut connect(dir.path());
+    let p = dir.path().join("file");
+    let write = json!({"file_path":p,"content":"one"});
+    call(c, "Write", write.clone()).await;
+    let mut slow = request("Bash", json!({"command":"touch ready; sleep 10"}));
+    slow["id"] = json!("slow");
+    send(c, slow).await;
+    until(|| dir.path().join("ready").exists()).await;
+    let edit = json!({"file_path":p,"old_string":"one","new_string":"two"});
+    let r = call(c, "Edit", edit).await;
+    assert_eq!(fs::read_to_string(&p).unwrap(), "two", "{}", text(&r));
+    let r = call(c, "Write", write).await;
+    assert_eq!(fs::read_to_string(&p).unwrap(), "one", "{}", text(&r));
+}
+
+#[tokio::test]
+async fn cat_allows_edit_but_not_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = &mut connect(dir.path());
+    let p = dir.path().join("file");
+    fs::write(&p, "before").unwrap();
+    let cat = json!({"command":"cat file"});
+    assert_eq!(text(&call(c, "Bash", cat).await), "before");
+    let write = json!({"file_path":p,"content":"after"});
+    assert!(text(&call(c, "Write", write).await).contains("Read it first"));
+    let edit = json!({"file_path":p,"old_string":"before","new_string":"after"});
+    let r = call(c, "Edit", edit).await;
+    let path = p.display();
+    assert_eq!(
+        text(&r),
+        format!("The file {path} has been updated successfully.")
+    );
+    assert_eq!(fs::read_to_string(p).unwrap(), "after");
+}
+
+#[tokio::test]
+async fn server_lives_until_stream_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = &mut connect(dir.path());
+    fs::write(dir.path().join("index"), "served").unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let command = format!("python3 -m http.server {port} --bind 127.0.0.1 & echo $!");
+    let r = call(c, "Bash", json!({"command":command})).await;
+    let pid = text(&r).trim().parse::<i32>().unwrap();
+    let get=format!("for i in {{1..40}}; do curl -fs --noproxy '*' http://127.0.0.1:{port}/index && exit 0; sleep .05; done; exit 1");
+    let r = call(c, "Bash", json!({"command":get})).await;
+    assert_eq!(text(&r), "served");
+    c.shutdown().await.unwrap();
+    until(|| unsafe { libc::kill(pid, 0) } != 0).await;
 }
 
 #[tokio::test]
@@ -123,10 +177,9 @@ async fn bash_reaps_groups() {
     assert_eq!(text(&r).len(), 30000);
     let r = call(c, "BashStop", json!({"id":"absent"})).await;
     assert_eq!(r["isError"], true);
-    for end in ["timeout", "cancel", "stop", "exit", "close"] {
+    for end in ["timeout", "cancel", "stop", "close"] {
         let bg = matches!(end, "stop" | "close");
-        let wait = if end == "exit" { "" } else { "wait" };
-        let cmd = format!("set -m; trap '' TERM; sleep 10 & echo $! > {end}; {wait}");
+        let cmd = format!("set -m; trap '' TERM; sleep 10 & echo $! > {end}; wait");
         let args = json!({"command":cmd,"run_in_background":bg,"timeout":if end=="timeout"{500}else{120000}});
         send(c, request("Bash", args)).await;
         let path = dir.path().join(end);
@@ -149,7 +202,7 @@ async fn bash_reaps_groups() {
             }
             "timeout" => assert!(text(&reply(c).await).contains("timed out")),
             "close" => c.shutdown().await.unwrap(),
-            _ => assert_eq!(text(&reply(c).await), ""),
+            _ => unreachable!(),
         }
         until(|| unsafe { libc::kill(pid, 0) } != 0).await;
     }

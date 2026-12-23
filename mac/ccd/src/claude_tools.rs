@@ -5,9 +5,10 @@ use std::fs::{self, File, Metadata, Permissions};
 use std::io::{Read, Write};
 use std::os::unix::prelude::*;
 use std::path::{Path, PathBuf};
+use std::process::{ExitStatus, Stdio};
 use std::{collections::HashMap, time::Duration};
 use tokio::io::{self, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 #[cfg(test)]
 mod tests;
@@ -107,16 +108,6 @@ fn read(data: &[u8], args: &Value) -> Result<Value> {
     Ok(r)
 }
 
-// Bash can change any path. Hold a shared lock on the workspace for its lifetime
-// and exclude it through the final check and rename, including across streams.
-fn lock(root: &Path, mode: i32) -> Result<File> {
-    let f = File::open(root)?;
-    if unsafe { libc::flock(f.as_raw_fd(), mode | libc::LOCK_NB) } != 0 {
-        bail!("Wait for the other command to finish or stop it with BashStop, then retry.");
-    }
-    Ok(f)
-}
-
 type Stamp = (u64, i64, i64, [u8; 32]);
 fn stamp(m: &Metadata, bytes: &[u8]) -> Stamp {
     let hash = protocol::hash::sha256_bytes(bytes);
@@ -138,7 +129,7 @@ fn load(path: &Path) -> Result<(Vec<u8>, Metadata)> {
 
 type Seen = HashMap<PathBuf, Stamp>;
 const UNREAD: &str = "File has not been read yet. Read it first before writing to it.";
-fn file(root: &Path, cwd: &Path, seen: &mut Seen, name: &str, a: &Value) -> Result<Value> {
+fn file(cwd: &Path, seen: &mut Seen, name: &str, a: &Value) -> Result<Value> {
     let p = a["file_path"].as_str().context("Missing file_path")?;
     let path = cwd.join(p);
     let exists = path.try_exists()?;
@@ -151,14 +142,14 @@ fn file(root: &Path, cwd: &Path, seen: &mut Seen, name: &str, a: &Value) -> Resu
             seen.insert(path, before);
             return Ok(r);
         }
-        ensure!(seen.contains_key(&path), "{UNREAD}");
+        ensure!(name != "Write" || seen.contains_key(&path), "{UNREAD}");
         (bytes, m.mode() & 0o777, Some(before), target)
     } else {
         let missing = format!("[Errno 2] No such file or directory: '{p}'");
         ensure!(name == "Write", "{missing}");
         (vec![], 0o644, None, path.clone())
     };
-    let changed = seen.get(&path) != prior.as_ref();
+    let changed = seen.get(&path).is_some_and(|s| Some(s) != prior.as_ref());
     let old = std::str::from_utf8(&data)?;
     ensure!(!old.contains('\0'), "This tool cannot edit binary files.");
     let mut details = json!({"structuredPatch":[]});
@@ -199,12 +190,10 @@ fn file(root: &Path, cwd: &Path, seen: &mut Seen, name: &str, a: &Value) -> Resu
     f.sync_all()?;
     let saved = stamp(&f.metadata()?, new.as_bytes());
     if let Some(before) = prior {
-        let guard = lock(root, libc::LOCK_EX)?;
         let (now, m) = load(&path)?;
         let same = stamp(&m, &now) == before && path.canonicalize()? == target;
         ensure!(same, "{STALE}");
         tmp.persist(target)?;
-        drop(guard);
         details["structuredPatch"] = patch(old, &new);
     } else {
         tmp.persist_noclobber(target)?;
@@ -231,41 +220,33 @@ impl Drop for Group {
 }
 
 async fn bash(
-    mut child: tokio::process::Child,
-    group: Group,
-    pipe: OwnedFd,
-    log: Option<File>,
+    child: &mut tokio::process::Child,
+    group: &Group,
+    log: File,
     timeout: u64,
     cancel: oneshot::Receiver<()>,
 ) -> Result<Value> {
-    let (mut bytes, mut late) = (vec![], "");
-    let capture = async {
-        let mut pipe = tokio::net::unix::pipe::Receiver::from_owned_fd(pipe)?;
-        if let Some(log) = log {
-            let mut out = tokio::fs::File::from_std(log);
-            io::copy(&mut (&mut pipe).take(MAX as u64), &mut out).await?;
-        } else {
-            (&mut pipe).take(120000).read_to_end(&mut bytes).await?;
-        }
-        io::copy(&mut pipe, &mut io::sink()).await
+    let output = |code: i32, late: &str| {
+        let mut bytes = vec![0; 120000];
+        let n = log.read_at(&mut bytes, 0)?;
+        let output = String::from_utf8_lossy(&bytes[..n]);
+        let s: String = output.chars().take(30000).collect();
+        ensure!(code == 0 && late.is_empty(), "Exit code {code}\n{s}{late}");
+        Ok(text(s))
     };
-    let wait = async {
-        tokio::select! {
-            status = child.wait() => { drop(group); return status; }
-            _ = tokio::time::sleep(Duration::from_millis(timeout)) => late="\nCommand timed out",
-            _ = cancel => late="\nCommand cancelled",
-        }
-        signal(group.0, libc::SIGTERM);
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        drop(group);
-        child.wait().await
+    let status = child.stdout.take().unwrap();
+    let mut reply = BufReader::new(status).take(16).lines();
+    let exit = |s: ExitStatus| s.code().unwrap_or(-s.signal().unwrap_or(1));
+    let late = tokio::select! {
+        status = child.wait() => return output(exit(status?), ""),
+        Ok(Some(code)) = reply.next_line() => return output(code.parse()?, ""),
+        _ = tokio::time::sleep(Duration::from_millis(timeout)) => "\nCommand timed out",
+        _ = cancel => "\nCommand cancelled",
     };
-    let (status, _) = tokio::try_join!(wait, capture)?;
-    let output = String::from_utf8_lossy(&bytes);
-    let s: String = output.chars().take(30000).collect();
-    let code = status.code().unwrap_or(-status.signal().unwrap_or(1));
-    ensure!(code == 0 && late.is_empty(), "Exit code {code}\n{s}{late}");
-    Ok(text(s))
+    signal(group.0, libc::SIGTERM);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    signal(group.0, libc::SIGKILL);
+    output(exit(child.wait().await?), late)
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -275,16 +256,17 @@ pub(crate) async fn serve(
     input: impl io::AsyncRead + Unpin,
     mut output: impl io::AsyncWrite + Unpin,
 ) -> Result<()> {
-    let root = cwd.as_ref();
-    let (mut cwd, mut seen) = (root.to_owned(), Seen::new());
+    let (mut cwd, mut seen) = (cwd.as_ref().to_owned(), Seen::new());
     let logs = tempfile::tempdir()?;
     let (mut jobs, mut next) = (tokio::task::JoinSet::new(), 0u64);
     let (mut running, mut stops) = (HashMap::new(), HashMap::new());
+    let (finished, mut replies) =
+        mpsc::channel::<(Value, Result<Value>, tempfile::NamedTempFile)>(8);
     let mut lines = BufReader::new(input).take(MAX as u64).lines();
     loop {
         let (id, result): (Value, Result<Value>) = tokio::select! {
-            Some(done) = jobs.join_next() => {
-                let (key, result, pwd): (Value, _, tempfile::NamedTempFile) = done?;
+            Some(done) = jobs.join_next() => { done?; continue; }
+            Some((key, result, pwd)) = replies.recv() => {
                 running.remove(&key);
                 if key.is_array() {
                     let Some(id) = stops.remove(&key) else { continue };
@@ -313,7 +295,7 @@ pub(crate) async fn serve(
                         "serverInfo":{"name":"sbx","version":"1"}}),
                     "tools/list" => list(),
                     "tools/call" => match name {
-                        "Read" | "Edit" | "Write" => file(root, &cwd, &mut seen, name, a)?,
+                        "Read" | "Edit" | "Write" => file(&cwd, &mut seen, name, a)?,
                         "BashStop" => {
                             let label = a["id"].as_str().context("Missing id")?;
                             let n = label.strip_prefix("bash_").and_then(|s| s.parse::<u64>().ok());
@@ -326,26 +308,37 @@ pub(crate) async fn serve(
                             text("stopped")
                         }
                         "Bash" => {
-                            let guard = lock(root, libc::LOCK_SH)?;
                             let pwd = tempfile::NamedTempFile::new_in(logs.path())?;
                             let command = a["command"].as_str().context("Missing command")?;
                             let mut cmd = tokio::process::Command::new("bash");
-                            let cleanup = r#"trap 'if [[ $- == *m* ]]; then for p in $(jobs -p); do kill -KILL -- -"$p" 2>/dev/null || :; done; fi' EXIT"#;
-                            let script = format!("{cleanup}\n{command}\n__rc=$?; pwd -P > \"$CC_PWD\"; exit $__rc");
-                            cmd.args(["-c", &script]).current_dir(&cwd).env("CC_PWD", pwd.path());
                             let bg = a["run_in_background"] == true;
                             let label = format!("bash_{}", next + 1);
                             let path = logs.path().join(format!("{label}.out"));
-                            let log = if bg { Some(File::create(&path)?) } else { None };
-                            let (pipe, _, child) = crate::spawn::spawn_login(cmd)?;
+                            let log = if bg { File::create_new(&path)? } else { tempfile::tempfile()? };
+                            // Report the foreground status before waiting for any servers started with &.
+                            let finish = if bg { "wait" } else { "echo $? >&3; wait" };
+                            let script = format!("exec 3>&1 >&2\ntrap '{finish}' EXIT\n{command}\n__rc=$?; pwd -P > \"$CC_PWD\"; exit $__rc");
+                            cmd.args(["-c", &script]).current_dir(&cwd).env("CC_PWD", pwd.path()).process_group(0)
+                                .stdin(Stdio::null()).stdout(Stdio::piped())
+                                .stderr(if bg { Stdio::piped() } else { log.try_clone()?.into() });
+                            let mut child = crate::spawn::spawn(&mut cmd)?;
                             let group = Group(child.id().unwrap() as i32);
+                            if let Some(mut pipe) = child.stderr.take() {
+                                let mut out = tokio::fs::File::from_std(log.try_clone()?);
+                                jobs.spawn(async move {
+                                    let _ = io::copy(&mut (&mut pipe).take(MAX as u64), &mut out).await;
+                                    let _ = io::copy(&mut pipe, &mut io::sink()).await;
+                                });
+                            }
                             let key = if bg { json!([label]) } else { id.clone() };
                             let (tx, rx) = oneshot::channel();
                             running.insert(key.clone(), tx);
                             let ms = a["timeout"].as_u64().unwrap_or(if bg { u64::MAX } else { 120000 });
+                            let finished = finished.clone();
                             jobs.spawn(async move {
-                                let _guard = guard;
-                                (key, bash(child, group, pipe, log, ms, rx).await, pwd)
+                                let result = bash(&mut child, &group, log, ms, rx).await;
+                                let _ = finished.send((key, result, pwd)).await;
+                                let _ = child.wait().await;
                             });
                             if !bg { return Ok(None) }
                             next += 1;
