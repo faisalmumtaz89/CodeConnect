@@ -299,7 +299,7 @@ public struct SessionList: Sendable, Equatable {
     /// folder it belongs to.
     public static func key(_ row: FleetRow) -> String {
         if let remote = row.summary.repo?.remote { return "\u{1F}\(remote)" }
-        return "\(row.machineID ?? "")\u{1F}\(home(row))"
+        return "\(homeMachine(row) ?? "")\u{1F}\(home(row))"
     }
 
     private static func checkoutRemotes(_ rows: [FleetRow]) -> [String: String] {
@@ -326,7 +326,12 @@ public struct SessionList: Sendable, Equatable {
     }
 
     /// The folder a session belongs to: its repository's main checkout, else its own folder (`folder`).
-    public static func home(_ row: FleetRow) -> String { row.summary.repo?.mainPath ?? folder(row.summary.cwd) }
+    public static func home(_ row: FleetRow) -> String {
+        row.projectFolder.map { folder($0.path) } ?? row.summary.repo?.mainPath ?? folder(row.summary.cwd)
+    }
+
+    /// The computer that folder is on.
+    public static func homeMachine(_ row: FleetRow) -> String? { row.projectFolder?.machineID ?? row.machineID }
 
     /// The folder a session belongs to: its own, or for a worktree of its own (`<folder>/.claude/worktrees/<name>`,
     /// that last) the folder that holds the worktree.

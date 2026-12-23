@@ -188,6 +188,7 @@ public final class AppModel {
     /// a cold launch says which sandbox kept it, and only this sandbox's is restored.
     @ObservationIgnored var sandboxID: String?
     @ObservationIgnored weak var workspaceOwner: AppModel?
+    @ObservationIgnored var projectFolder: ProjectFolder?
     public var conversation: AppModel { workspaceOwner ?? self }
     @ObservationIgnored var workspace: ((String) -> AppModel?)?
     /// Whether the home of `sandboxSession` writes the session again, for a sandbox's model.

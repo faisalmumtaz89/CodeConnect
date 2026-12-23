@@ -28,6 +28,8 @@ public struct SandboxRecord: Codable, Equatable, Sendable {
     public var folderComputerID: String?
     public var agentComputerID: String?
     public var workspaceCWD: String?
+    /// The folder its code came from, on that folder's computer.
+    public var folderCWD: String?
     public let secret: String
     /// The state root of the session's home, which its sandbox's daemon keeps (minor 94); none for a record made
     /// before moves.

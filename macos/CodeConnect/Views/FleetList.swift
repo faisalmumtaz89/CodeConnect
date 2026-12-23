@@ -653,7 +653,7 @@ struct FleetList: View {
                 id: "\(id).remove", title: "Remove", symbol: PanelSymbol.remove, destructive: true,
                 enabled: blocked == nil, detail: blocked) { removing = machines.removeAsk(for: row) },
             RowMenu.Item(id: "\(id).newSessionIn", title: RunListWords.newSession(in: name), symbol: "plus",
-                         destructive: false, apart: true) { newSessionIn(row.machineID, SessionList.home(row)) },
+                         destructive: false, apart: true) { newSessionIn(SessionList.homeMachine(row), SessionList.home(row)) },
             RowMenu.Item(id: "\(id).hide", title: RunListWords.hide(project: name), symbol: "eye.slash",
                          destructive: false) { layout.hidden[key] = name },
         ].compactMap { $0 }

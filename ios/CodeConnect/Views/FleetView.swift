@@ -841,7 +841,7 @@ struct FleetView: View {
     /// The start flow with this session's computer, project folder and agent chosen.
     private func newSession(like row: FleetRow) {
         guard let agent = StartAgent(rawValue: row.summary.agent.rawValue) else { return openStart() }
-        let context = StartContext(model: computer(of: row))
+        let context = StartContext(model: machines.model(for: SessionList.homeMachine(row)) ?? model)
         startNew(
             StartSeed(
                 context: context, project: context.project(at: SessionList.home(row)), place: .folder, agent: agent,

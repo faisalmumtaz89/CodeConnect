@@ -254,6 +254,7 @@ public final class SandboxFlow: SandboxSignInApproval {
             workspace.folderComputerID = folderID
             workspace.agentComputerID = agentID
             workspace.workspaceCWD = path
+            workspace.folderCWD = start.cwd
             record = workspace
             var mayRun = false
             do {

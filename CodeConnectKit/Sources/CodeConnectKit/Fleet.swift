@@ -149,6 +149,12 @@ public func isCommandTool(_ tool: String) -> Bool {
     ["Bash", "BashOutput", "command"].contains(tool)
 }
 
+/// A folder on a computer (`PairedMachine.id`).
+public struct ProjectFolder: Sendable, Hashable {
+    let machineID: String
+    let path: String
+}
+
 public struct FleetRow: Sendable, Identifiable, Hashable {
     public var summary: SessionSummary
     public var status: FleetStatus
@@ -175,6 +181,9 @@ public struct FleetRow: Sendable, Identifiable, Hashable {
     /// is live — `Machines.model(for: machineID)?.linkHealth`.
     public var machineID: String?
     public var machineName: String?
+    /// Where the run's project is, for one whose agent works on a computer and whose code is in a sandbox
+    /// (`SandboxRecord.folderCWD`); nil for every other, whose own folder says it.
+    public var projectFolder: ProjectFolder?
     /// The person stopped this run's last turn (`FleetStatusRule.wasStopped`): its row says "Stopped" where a finished
     /// one says done. Its status is unchanged.
     public var wasStopped = false

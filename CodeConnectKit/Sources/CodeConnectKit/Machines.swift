@@ -207,6 +207,7 @@ public final class Machines {
             // A sign-in the person has yet to approve in the sandbox waits on them, as any request does: a move's, or the
             // start's of a session this device begins there (C5).
             if flow(session: row.id)?.needsYou == true { row.status = .blocked }
+            row.projectFolder = sandboxes.first { $0.sandboxSession == row.id }?.projectFolder
             return withStanding(row)
         }
     }
@@ -367,6 +368,9 @@ public final class Machines {
             record?.workspaceCWD != nil || row.returningWorkspace || !row.isCopy && row.place?.moving == nil
         {
             model.workspaceOwner = home
+            if let id = destination()?.machineID, let path = record?.folderCWD {
+                model.projectFolder = ProjectFolder(machineID: id, path: path)
+            }
             model.connection.workspaceStatus = { [weak home] in
                 guard let home, !home.linkOffline, !home.isCatchingUp,
                     let current = home.liveSummaries.first(where: { $0.sessionKey == session }), !current.isCopy,

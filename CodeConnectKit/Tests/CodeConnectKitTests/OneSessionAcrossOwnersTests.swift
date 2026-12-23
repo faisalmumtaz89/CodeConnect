@@ -49,6 +49,22 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(try shown(nil, "/Users/x/app").shownCwd, "/Users/x/app")
     }
 
+    /// Its project is the folder its code came from, on the computer that has it, whichever computer its agent is on.
+    func testAWorkspaceSessionBelongsToItsProjectsFolder() throws {
+        let (pair, a, f) = try twoComputers()
+        let own = "/Users/x/.codeconnect/remote/\(uid)/app"
+        a.connection.injectForTesting(listing(inSandbox, lastSeq: 1, cwd: own))
+        f.connection.injectForTesting(listing(nil, lastSeq: 1, session: "01K8N0BBBBBBBBBBBBBBBBBBBB", cwd: "/Users/x/app"))
+        var record = remote
+        record.folderCWD = "/Users/x/app/.claude/worktrees/fix"
+        pair.holdSandbox(session: uid, sandboxID: remote.id, record: record)
+        let row = try XCTUnwrap(rows(pair).first { $0.id == uid })
+        XCTAssertEqual(SessionList.home(row), "/Users/x/app")
+        XCTAssertEqual(SessionList.homeMachine(row), f.machineID)
+        XCTAssertEqual(pair.fleet.count, 2)
+        XCTAssertEqual(Set(SessionList.keys(pair.fleet).values).count, 1, "one project in the list")
+    }
+
     func testWorkspaceLinksWithoutACopy() throws {
         let (machines, _) = machines()
         let agent = machines.current

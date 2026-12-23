@@ -94,7 +94,7 @@ struct MainWindow: View {
                         .environment(
                             \.startsNewSession,
                             StartsNewSession { choice in
-                                let computer = open.machineID ?? ""
+                                let computer = SessionList.homeMachine(open) ?? ""
                                 startDraft.computerID = computer
                                 startDraft.chooseFolder(SessionList.home(open), on: computer)
                                 startDraft.edit(on: computer) { $0.model = choice }
