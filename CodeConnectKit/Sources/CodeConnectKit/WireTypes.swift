@@ -3124,7 +3124,7 @@ public enum ClientMessage: Sendable {
     /// Claim a move of a session at its home before any sandbox is made (minor 94), answered `moveState`: `session` to
     /// move it, or `start` for one that begins in a sandbox; `place` is the provider's name.
     case claimMove(moveID: String, direction: MoveDirection, session: String?, start: SandboxStart?, place: String)
-    case sandboxReach(String, String, String, String, SandboxReach)
+    case sandboxReach(String, String, String, String, SandboxReach, model: String? = nil, effort: String? = nil)
     case workspaceControl(String, String, String)
     case fetchMove(String, Int)
     case stageMove(String, String, Int, Int, String, String)
@@ -3728,8 +3728,10 @@ extension ClientMessage: Encodable {
             try c.encode("cancel_handoff", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(token, forKey: .token)
-        case .sandboxReach(let id, let uid, let agent, let place, let reach):
+        case .sandboxReach(let id, let uid, let agent, let place, let reach, let model, let effort):
             try c.encode("sandbox_reach", forKey: .type)
+            try c.encodeIfPresent(model, forKey: .model)
+            try c.encodeIfPresent(effort, forKey: .effort)
             try c.encode(id, forKey: .moveID)
             try c.encode(uid, forKey: .sessionUID)
             try c.encode(agent, forKey: .agent)

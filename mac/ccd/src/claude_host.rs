@@ -3822,7 +3822,12 @@ pub(crate) async fn resume_without_prompt(
             reason: "could not record that it is being resumed".into(),
         };
     }
-    relaunch(daemon, uid, &request_id, "", Instant::now() + RELAUNCH_WAIT).await
+    let wait = if daemon.remote_run(uid) {
+        crate::start_session::START_TIMEOUT
+    } else {
+        RELAUNCH_WAIT
+    };
+    relaunch(daemon, uid, &request_id, "", Instant::now() + wait).await
 }
 
 /// A relaunch refused before anything was sent: its claim dropped, so a retry is a fresh

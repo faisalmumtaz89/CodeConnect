@@ -88,7 +88,8 @@ public final class SandboxFlow: SandboxSignInApproval {
     /// What the flow does at its engine.
     public enum Job: Sendable {
         case start(SandboxStart)
-        case computer(SandboxStart, folderID: String, agentID: String, remove: @Sendable (String) async -> Void)
+        case computer(SandboxStart, folderID: String, agentID: String, model: String?, effort: String?,
+                      remove: @Sendable (String) async -> Bool)
         /// The session `uid`, which its home holds, moved out.
         case moveOut(session: String)
         /// A child the card `requestID` started; `say` speaks to the computer that holds the card.
@@ -214,9 +215,9 @@ public final class SandboxFlow: SandboxSignInApproval {
         }
     }
 
-    private static func sessionID() -> String {
+    static func sessionID(at date: Date = .now) -> String {
         let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
-        let ms = Int(Date.now.timeIntervalSince1970 * 1000)
+        let ms = Int(date.timeIntervalSince1970 * 1000)
         return String((0..<10).reversed().map { alphabet[(ms >> ($0 * 5)) & 31] } + (0..<16).map { _ in alphabet.randomElement()! })
     }
 
@@ -242,7 +243,7 @@ public final class SandboxFlow: SandboxSignInApproval {
         let signIn: @Sendable (ActiveSandbox, SandboxRecord) async throws -> Void = { _, record in try await self.signIn(record) }
         let record: SandboxRecord
         switch doing.job {
-        case .computer(let start, let folderID, let agentID, let remove):
+        case .computer(let start, let folderID, let agentID, let model, let effort, let remove):
             guard move.budget.seconds(cpus: size.cpus) > 0 else { throw SandboxMove.Failure.refused("The monthly cap has been reached.") }
             let uid = Self.sessionID(), secret = SandboxMove.secret(), id = SandboxMove.newID()
             let path = "/work/" + (start.cwd as NSString).lastPathComponent
@@ -253,6 +254,7 @@ public final class SandboxFlow: SandboxSignInApproval {
             workspace.agentComputerID = agentID
             workspace.workspaceCWD = path
             record = workspace
+            var answer: MoveStage?
             do {
                 try doing.records.save(record)
                 advance(.configuring)
@@ -266,13 +268,18 @@ public final class SandboxFlow: SandboxSignInApproval {
                 guard sent.stage == .moved else { throw SandboxMove.Failure.refused(sent.reason ?? FleetWords.refusedPlainly) }
                 advance(.opening)
                 claimed = uid
-                let reply = try await ask(.sandboxReach(id, uid, start.agent, provider.displayName, reach))
+                let reply = try await ask(.sandboxReach(id, uid, start.agent, provider.displayName, reach, model: model, effort: effort))
+                answer = reply.stage
                 guard reply.stage == .moved else { throw SandboxMove.Failure.refused(reply.reason ?? FleetWords.refusedPlainly) }
                 try await doing.open(record, client)
                 opened(uid)
             } catch {
                 await Task {
-                    if claimed != nil { await remove(uid) }
+                    if claimed != nil, answer != .failed {
+                        guard answer == .moved else { return }
+                        if case SandboxMove.Failure.stoppedShort = error { return }
+                        guard await remove(uid) else { return }
+                    }
                     _ = try? await ask(.workspaceControl(id, uid, "forget"))
                     await move.delete(record)
                 }.value

@@ -1467,6 +1467,10 @@ pub enum ToolHelper {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SandboxReach {
     pub move_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub session_uid: String,
     pub place: String,
     pub agent: crate::agent::AgentKind,

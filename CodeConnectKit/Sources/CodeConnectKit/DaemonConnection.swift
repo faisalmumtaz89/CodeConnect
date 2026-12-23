@@ -1832,23 +1832,25 @@ public final class DaemonConnection {
     public func move(_ message: ClientMessage) async throws -> MoveState {
         let id: String
         var running = false
+        var timeout = Self.requestTimeout
         switch message {
         case .claimMove(let moveID, _, _, _, _), .getMove(let moveID), .cancelMove(let moveID),
              .loseMove(let moveID, _): id = moveID
         case .runMove(let moveID, _, _, _, _, _): (id, running) = (moveID, true)
         case .workspaceControl(let moveID, _, _), .fetchMove(let moveID, _), .stageMove(let moveID, _, _, _, _, _),
-             .sandboxReach(let moveID, _, _, _, _), .workspaceMove(let moveID, _, _, _, _, _):
+             .sandboxReach(let moveID, _, _, _, _, _, _), .workspaceMove(let moveID, _, _, _, _, _):
             guard profile.protocolMinor >= Wire.workspaceMinor else {
                 throw ConnectionError.incompatible(Self.differentVersion(named: nil))
             }
             id = moveID
+            if case .sandboxReach = message { timeout = Self.handoffTimeout }
             if case .workspaceMove = message { running = true }
             if case .workspaceControl(_, _, "freeze") = message { running = true }
         default: throw ConnectionError.transport("Not a move")
         }
         if running { movesRunning.insert(id) }
         defer { movesRunning.remove(id) }
-        return try await request(key: id, store: \.moveWaiters, send: message, timeout: running ? nil : Self.requestTimeout)
+        return try await request(key: id, store: \.moveWaiters, send: message, timeout: running ? nil : timeout)
     }
 
     /// Say what became of one child's sandbox to the computer that holds the `sessions_start` card `requestID` (minor

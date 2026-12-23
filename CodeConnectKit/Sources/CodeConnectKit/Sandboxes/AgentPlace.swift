@@ -12,6 +12,10 @@ public enum AgentPlace: Hashable, Codable, Sendable, Identifiable {
         return computers.first { $0.id == id } ?? .ask
     }
 
+    public func current(in computers: [Self]) -> Self {
+        computers.first { $0.id == id } ?? self
+    }
+
     public var id: String {
         switch self {
         case .ask: "ask"
@@ -70,7 +74,7 @@ extension StartContext {
         switch models(agent) {
         case .checking: return checkingModels
         case .missing(let why), .signedOut(let why): return why
-        case .choices: return starter.agents.first { $0.agent == agent }?.signedIn == true ? nil : checkingModels
+        case .choices: return nil
         }
     }
 }

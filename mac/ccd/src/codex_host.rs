@@ -3002,7 +3002,7 @@ async fn new_thread(
 }
 
 /// **The engine run `uid` relaunched when its app-server ended without ccd stopping it, or the person ended it**
-/// (P3 R4), for `first`, the person's message or a mail wake, or, with none, for a rewind: a run `exited` "Stopped:
+/// (P3 R4), for `first`, the person's message or a mail wake, or, with none, for a rewind or a new sandbox: a run `exited` "Stopped:
 /// its process ended" ([`crate::claude_host::PROCESS_ENDED`]), or by End run (its end's
 /// [`protocol::event::ENDED_BY`] `person`), never at ccd start; not a
 /// failed start. In one write the run moves to `starting` with its recorded
@@ -3019,7 +3019,8 @@ async fn new_thread(
 /// place, its start is filed under this launch so the apps' timeline reopens (not with no `first`: no turn follows),
 /// and its [`link`] takes `first` as its first command.
 ///
-/// Whether the run was one to relaunch; when it was not, nothing was done. Any failure before
+/// With a first message, a launch failure is answered through that message. Without one, the
+/// caller gets the refusal directly. Any failure before
 /// the link runs the ladder on what was launched, puts the run back to `exited`
 /// ([`crate::store::Store::undo_relaunch`]), also when the watch found the new app-server gone
 /// first and failed the run for it, and answers `first` that the run could not start again
@@ -3029,13 +3030,14 @@ pub(crate) async fn relaunch(
     uid: &str,
     first: Option<ComposeAsk>,
     deadline: tokio::time::Instant,
-) -> bool {
+) -> Result<(), String> {
+    use crate::codex_refusals::RELAUNCH_FAILED;
     let remote = daemon.remote_run(uid);
-    if remote && (first.is_none() || daemon.sandbox_target(uid).await.is_err()) {
-        return false;
+    if remote && daemon.sandbox_target(uid).await.is_err() {
+        return Err(RELAUNCH_FAILED.into());
     }
     let Some((root, launcher)) = daemon.relaunch_from.get() else {
-        return false;
+        return Err(RELAUNCH_FAILED.into());
     };
     // Its own account while that is signed in, or the one a click named for it ([`crate::store::Store::resume_home`]),
     // and it records the one it goes on. The run's own transcript follows it between account folders.
@@ -3052,7 +3054,7 @@ pub(crate) async fn relaunch(
             Ok(account) => account,
             Err(err) => {
                 crate::log_error!("{uid}: could not read its account to relaunch it: {err:#}");
-                return false;
+                return Err(RELAUNCH_FAILED.into());
             }
         };
     // A run moved by a switch of account keeps its mode, and a start that cannot go through says so (306 S9).
@@ -3063,10 +3065,10 @@ pub(crate) async fn relaunch(
         .await
     {
         Ok(Some(run)) => run,
-        Ok(None) => return false,
+        Ok(None) => return Err(RELAUNCH_FAILED.into()),
         Err(err) => {
             crate::log_error!("{uid}: could not begin its relaunch: {err:#}");
-            return false;
+            return Err(RELAUNCH_FAILED.into());
         }
     };
     let mut launched = None;
@@ -3152,18 +3154,20 @@ pub(crate) async fn relaunch(
             if switching {
                 crate::switch::relaunch_failed(daemon, uid, why.clone()).await;
             }
+            let reason = match why.as_str() {
+                crate::codex_remote::UPDATE
+                | crate::codex_remote::INSTALL
+                | crate::codex_remote::UNPROVEN => &why,
+                _ => crate::codex_refusals::RELAUNCH_FAILED,
+            };
             if let Some(ask) = first {
-                let reason = match why.as_str() {
-                    crate::codex_remote::UPDATE
-                    | crate::codex_remote::INSTALL
-                    | crate::codex_remote::UNPROVEN => &why,
-                    _ => crate::codex_refusals::RELAUNCH_FAILED,
-                };
                 let _ = ask.reply.send(ComposeReport::NotApplied(reason.into()));
+            } else {
+                return Err(reason.into());
             }
         }
     }
-    true
+    Ok(())
 }
 
 /// The model a thread on `model` resumes on with the app-server `client` (its account's plan): none when the plan
@@ -3376,7 +3380,8 @@ async fn launch_again(
                 .and_then(|newest| newest["model"].as_str())
                 .map(str::to_string)
         });
-    let mut kept = newest;
+    // A new sandbox thread has no earlier settings to hold its first effort.
+    let mut kept = newest.or_else(|| run.thread.is_empty().then(|| json!({})));
     // Started on another account than the run last ran on, whose plan may not offer the thread's model.
     let recorded = daemon.store.run_account_id(uid).ok().flatten();
     let other_account = recorded != account.map(|account| account.id().to_string());

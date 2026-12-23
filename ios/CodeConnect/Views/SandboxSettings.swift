@@ -213,7 +213,7 @@ struct KeySheetView: View {
 struct AgentPlaceGroup: View {
     @Environment(Machines.self) private var machines
     let providers: SandboxProviders
-    private var place: AgentPlace { providers.agentPlace }
+    private var place: AgentPlace { providers.agentPlace.current(in: machines.agentComputers) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: CC.rhythm.textSurface) {

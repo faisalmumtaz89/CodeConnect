@@ -68,7 +68,7 @@ struct StartForm: View {
     /// The sandbox chosen, while it is still offered: a provider removed meanwhile is not a destination.
     private var destination: SandboxProvider? { sandboxes.row(draft.sandbox)?.provider }
 
-    /// A sandbox is the destination, whatever the agent: its agent picks its own default (`StartContext.models`).
+    /// Whether the destination is a sandbox, before choosing an agent.
     private var inSandbox: Bool {
         context?.sandboxes(folder: folder, agent: nil, providers: providers).row(draft.sandbox) != nil
     }
@@ -86,6 +86,8 @@ struct StartForm: View {
         contexts.first { $0.id == draft.computerID }
             ?? contexts.max { ($0.lastUsed ?? .distantPast) < ($1.lastUsed ?? .distantPast) }
     }
+
+    private var agentComputer: StartContext? { inSandbox ? machines.computer(providers.agentPlace) : nil }
 
     private var computer: AppModel? {
         context.flatMap { context in machines.models.first { $0.starter === context.starter } }
@@ -147,18 +149,18 @@ struct StartForm: View {
     /// The chosen model while the computer still offers it, else Kit's Default for the folder, as the place chosen
     /// offers them.
     private var pick: StartModelChoice? {
-        guard let context else { return nil }
-        let offered = context.modelChoices(inSandbox: inSandbox)
+        guard let context = agentComputer ?? context else { return nil }
+        let offered = context.modelChoices(inSandbox: inSandbox && agentComputer == nil)
         if let chosen = choices.model,
             let held = offered.first(where: { $0.agent == chosen.agent && $0.model == chosen.model })
         {
             return held
         }
-        return context.defaultChoice(for: folder, inSandbox: inSandbox)
+        return context.defaultChoice(for: folder, inSandbox: inSandbox && agentComputer == nil)
     }
 
     /// The effort chosen, while the model held lists it and this computer starts at one (`takesStartEffort`).
-    private var effort: String? { context?.takesStartEffort == true ? pick?.listed(choices.effort) : nil }
+    private var effort: String? { (agentComputer ?? context)?.takesStartEffort == true ? pick?.listed(choices.effort) : nil }
 
     /// The modes the agent held offers a start on this computer: none from a computer that would ignore the choice, and
     /// for an agent that has not said.
@@ -178,8 +180,9 @@ struct StartForm: View {
     /// Why Start can't be pressed yet, or nil when it can.
     private var blocked: String? {
         guard let context else { return "Choose a computer." }
-        if context.startAgents.contains(where: { context.models($0) == .checking }) { return context.checkingModels }
-        guard let pick else { return context.noAgent }
+        let source = agentComputer ?? context
+        if source.startAgents.contains(where: { source.models($0) == .checking }) { return source.checkingModels }
+        guard let pick else { return source.noAgent }
         if let provider = destination {
             if let reason = sandboxes.row(provider)?.unavailable { return reason }
             if SandboxRecords.key(for: provider) == nil { return StartAskWords.keyMissing(provider) }
@@ -751,7 +754,8 @@ struct StartForm: View {
             }
         } trailing: {
             ModelButton(
-                context: context, pick: pick, inSandbox: inSandbox, effort: effort, open: $menuOpen,
+                context: agentComputer ?? context, pick: pick, inSandbox: inSandbox && agentComputer == nil,
+                effort: effort, open: $menuOpen,
                 choose: { choice(\.model).wrappedValue = $0 }, chooseEffort: { choice(\.effort).wrappedValue = $0 })
                 .yields(3).zIndex(menuOpen ? 1 : 0)
             if !modes.isEmpty, destination == nil {
