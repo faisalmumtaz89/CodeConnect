@@ -6537,16 +6537,26 @@ impl Daemon {
         }
     }
 
-    /// The base the run `row` compares with while the session that started it is listed and not archived: that
+    pub(crate) fn workspace_cwd(&self, uid: &str) -> Result<Option<String>> {
+        if self.sandbox.get().is_some_and(|s| s.session_uid == uid) {
+            return self.store.workspace_cwd(uid);
+        }
+        Ok(None)
+    }
+
+    async fn checkout(&self, reference: &str) -> Result<Checkout> {
+        if let Some(cwd) = self.workspace_cwd(reference)? {
+            return Ok(Checkout::new(reference, &cwd));
+        }
+        let row = self.resolve(reference).await?;
+        Ok(Checkout::new(&row.session_uid, &row.cwd))
+    }
+
+    /// The base the run `uid` compares with while the session that started it is listed and not archived: that
     /// session's branch, local ([`crate::git::started_base`]). `None` for every other run, which compares with its
     /// remotes' default branch.
-    pub(crate) async fn started_base(&self, row: &SessionRow) -> Option<protocol::ws::RunGitBase> {
-        let (main_uid, _) = self
-            .db
-            .started_sessions()
-            .await
-            .ok()?
-            .remove(&row.session_uid)?;
+    pub(crate) async fn started_base(&self, uid: &str) -> Option<protocol::ws::RunGitBase> {
+        let (main_uid, _) = self.db.started_sessions().await.ok()?.remove(uid)?;
         if self.db.archived_runs().await.ok()?.contains(&main_uid) {
             return None;
         }
@@ -6566,8 +6576,8 @@ impl Daemon {
     /// own registry, so no request can aim this at an arbitrary place on the
     /// filesystem.
     pub async fn diff(&self, session_ref: &str, from_base: bool) -> Result<crate::git::Diff> {
-        let row = self.resolve(session_ref).await?;
-        let started = self.started_base(&row).await;
+        let row = self.checkout(session_ref).await?;
+        let started = self.started_base(&row.session_uid).await;
         let gate = self.git_gate(&row.cwd).await;
         let _one_at_a_time = gate.lock().await;
         Ok(crate::git::collect(
@@ -6589,10 +6599,10 @@ impl Daemon {
         &self,
         session_ref: &str,
     ) -> Result<(Option<protocol::ws::RunConflicts>, Option<String>)> {
-        let row = self.resolve(session_ref).await?;
+        let row = self.checkout(session_ref).await?;
         let timeout = Duration::from_millis(self.config.diff_timeout_ms);
         let git_bin = self.config.git_bin.as_deref();
-        let started = self.started_base(&row).await;
+        let started = self.started_base(&row.session_uid).await;
         let ends =
             match crate::git::conflict_ends(&row.cwd, git_bin, started.as_ref(), timeout).await {
                 Ok(ends) => ends,
@@ -6698,7 +6708,7 @@ impl Daemon {
         if !is_oid(head_oid) || !is_oid(base_oid) {
             return Ok(Err("not a commit id".into()));
         }
-        let row = self.resolve(session_ref).await?;
+        let row = self.checkout(session_ref).await?;
         let read = crate::git::conflict_hunks(
             &row.cwd,
             self.config.git_bin.as_deref(),
@@ -6743,8 +6753,8 @@ impl Daemon {
         match (action, request_id) {
             (None, None) => {
                 let result = async {
-                    let row = self.resolve(&uid).await?;
-                    let started = self.started_base(&row).await;
+                    let row = Checkout::new(&uid, &baseline.home.to_string_lossy());
+                    let started = self.started_base(&row.session_uid).await;
                     let facts = remote.github(&baseline, started.as_ref(), None).await?;
                     self.repository(row, Some(facts))
                         .await?
@@ -6794,13 +6804,13 @@ impl Daemon {
         &self,
         session_ref: &str,
     ) -> Result<std::result::Result<protocol::ws::RunGit, String>> {
-        self.repository(self.resolve(session_ref).await?, None)
+        self.repository(self.checkout(session_ref).await?, None)
             .await
     }
 
     async fn repository(
         &self,
-        row: SessionRow,
+        row: Checkout,
         sandbox: Option<protocol::ws::RunGit>,
     ) -> Result<std::result::Result<protocol::ws::RunGit, String>> {
         let timeout = Duration::from_millis(self.config.diff_timeout_ms);
@@ -6808,7 +6818,7 @@ impl Daemon {
         let read = if let Some(facts) = sandbox {
             Ok(facts)
         } else {
-            let started = self.started_base(&row).await;
+            let started = self.started_base(&row.session_uid).await;
             let gate = self.git_gate(&row.cwd).await;
             let _one_at_a_time = gate.lock().await;
             crate::git::run_git(&row.cwd, git_bin, started.as_ref(), timeout).await
@@ -7027,10 +7037,18 @@ impl Daemon {
         if request_id.is_empty() {
             return refused(code::BAD_REQUEST, None);
         }
-        let row = match self.db.get_session(session_uid.to_string()).await {
-            Ok(Some(row)) => row,
-            Ok(None) => return refused(code::UNKNOWN_SESSION, None),
+        let session = match self.db.get_session(session_uid.to_string()).await {
+            Ok(session) => session,
             Err(err) => return refused(code::GIT_FAILED, Some(format!("{err:#}"))),
+        };
+        let row = if let Some(source) = sandbox {
+            Checkout::new(session_uid, &source.baseline.home.to_string_lossy())
+        } else if let Some(run) = &session {
+            Checkout::new(session_uid, &run.cwd)
+        } else if let Ok(Some(cwd)) = self.workspace_cwd(session_uid) {
+            Checkout::new(session_uid, &cwd)
+        } else {
+            return refused(code::UNKNOWN_SESSION, None);
         };
         // Preserve strict lock order (`session_control_gate` -> `git_gate`) without re-entering
         // Tokio's write-preferring `RwLock`: when `asking == true`, `Daemon::answer` already holds
@@ -7117,14 +7135,17 @@ impl Daemon {
         } else {
             match action {
                 GitAction::Commit { message } => {
-                    self.commit_outcome(session_uid, request_id, &row, message.trim())
+                    self.commit_outcome(&row, request_id, session.as_ref(), message.trim())
                         .await
                 }
                 GitAction::CreatePr | GitAction::Push { .. } | GitAction::Merge { .. } => {
                     self.github_action(&row, request_id, action, sandbox).await
                 }
                 GitAction::Archive { branch, head_oid } => {
-                    self.archive(request_id, &row, branch, head_oid).await
+                    let Some(run) = &session else {
+                        return refused(code::UNKNOWN_SESSION, None);
+                    };
+                    self.archive(request_id, run, branch, head_oid).await
                 }
             }
         };
@@ -7221,7 +7242,7 @@ impl Daemon {
                 refused(code::INDETERMINATE, Some(detail))
             }
         };
-        if sandbox.is_none() {
+        if sandbox.is_none() && session.is_some() {
             self.refresh_tree(session_uid);
         }
         result
@@ -7230,9 +7251,9 @@ impl Daemon {
     /// A commit of every change in `row`'s folder, and the notice it files.
     async fn commit_outcome(
         &self,
-        session_uid: &str,
+        row: &Checkout,
         request_id: &str,
-        row: &crate::store::SessionRow,
+        session: Option<&SessionRow>,
         message: &str,
     ) -> ActionOutcome {
         let outcome = crate::git::commit(
@@ -7249,25 +7270,27 @@ impl Daemon {
                 files,
                 message,
             } => {
-                let notice = PendingEvent::new(
-                    &SessionKey::new(session_uid, &row.session_id),
-                    EventKind::Notification,
-                    serde_json::json!({
-                        "notification_type": protocol::event::notice::COMMITTED,
-                        "oid": sha,
-                        "files": files,
-                        "message": message,
-                    }),
-                    Source::Daemon,
-                )
-                .with_source_event_id(format!("git_commit:{request_id}"));
+                let notice = session.map(|run| {
+                    PendingEvent::new(
+                        &SessionKey::new(&run.session_uid, &run.session_id),
+                        EventKind::Notification,
+                        serde_json::json!({
+                            "notification_type": protocol::event::notice::COMMITTED,
+                            "oid": sha,
+                            "files": files,
+                            "message": message,
+                        }),
+                        Source::Daemon,
+                    )
+                    .with_source_event_id(format!("git_commit:{request_id}"))
+                });
                 ActionOutcome::Done {
                     what: format!("committed {sha}"),
                     result: protocol::ws::GitActionResult::Done {
                         sha: Some(sha),
                         pr: None,
                     },
-                    notice: Some(Box::new(notice)),
+                    notice: notice.map(Box::new),
                 }
             }
             crate::git::CommitOutcome::Refused { code, detail } => {
@@ -7385,7 +7408,7 @@ impl Daemon {
         if let Err(refused) = still(self).await {
             return refused;
         }
-        let started = self.started_base(row).await;
+        let started = self.started_base(&row.session_uid).await;
         let ends = match crate::git::conflict_ends(&top, git_bin, started.as_ref(), timeout).await {
             Ok(ends) => ends,
             Err(_) => return ActionOutcome::Refused(code::BASE_UNKNOWN, None),
@@ -7397,7 +7420,10 @@ impl Daemon {
         let on_base =
             crate::git::on_reference(&top, git_bin, head_oid, &ends.base.reference, timeout).await;
         if on_base != Some(true) {
-            let (_, head, target) = match self.pr_repositories(row, branch).await {
+            let (_, head, target) = match self
+                .pr_repositories(&Checkout::new(&row.session_uid, &row.cwd), branch)
+                .await
+            {
                 Ok(repositories) => repositories,
                 Err(_) => return ActionOutcome::Refused(code::BRANCH_HAS_COMMITS, None),
             };
@@ -7557,13 +7583,13 @@ impl Daemon {
 
     async fn github_action(
         &self,
-        row: &SessionRow,
+        row: &Checkout,
         request_id: &str,
         action: &protocol::ws::GitAction,
         sandbox: Option<&SandboxSource>,
     ) -> ActionOutcome {
         use protocol::ws::{git_refusal as code, GitAction};
-        let started = self.started_base(row).await;
+        let started = self.started_base(&row.session_uid).await;
         let facts = if let Some(source) = sandbox {
             let reference =
                 (!matches!(action, GitAction::Merge { .. })).then_some(source.reference.as_str());
@@ -7609,7 +7635,7 @@ impl Daemon {
 
     async fn reconcile_pr(
         &self,
-        row: &SessionRow,
+        row: &Checkout,
         request_id: &str,
         action: &protocol::ws::GitAction,
     ) -> protocol::ws::GitActionResult {
@@ -7643,7 +7669,7 @@ impl Daemon {
 
     async fn merge(
         &self,
-        row: &crate::store::SessionRow,
+        row: &Checkout,
         branch: String,
         method: protocol::ws::MergeMethod,
         head_oid: &str,
@@ -7721,7 +7747,7 @@ impl Daemon {
     /// [`Self::run_git`] names them; refused `no_github_remote` when either is not on github.com.
     async fn pr_repositories(
         &self,
-        row: &crate::store::SessionRow,
+        row: &Checkout,
         branch: &str,
     ) -> Result<
         (
@@ -7752,7 +7778,7 @@ impl Daemon {
     /// opened with gh. Whatever the outcome, the branch's GitHub read is asked again next time.
     async fn create_pr(
         &self,
-        row: &SessionRow,
+        row: &Checkout,
         request_id: &str,
         git: protocol::ws::RunGit,
         source: String,
@@ -9012,6 +9038,21 @@ fn unavailable(why: crate::github::Unavailable) -> ActionOutcome {
 
 fn merge_claim(method: protocol::ws::MergeMethod, head_oid: &str, number: u64) -> String {
     format!("codeconnect.git_action.merge.v1\n{method:?}\n{head_oid}\n{number}")
+}
+
+/// The two facts shared by a run's repository, a sandbox checkout and its baseline at home.
+struct Checkout {
+    session_uid: String,
+    cwd: String,
+}
+
+impl Checkout {
+    fn new(uid: &str, cwd: &str) -> Self {
+        Self {
+            session_uid: uid.into(),
+            cwd: cwd.into(),
+        }
+    }
 }
 
 struct SandboxSource {
@@ -12293,7 +12334,7 @@ mod tests {
         assert_eq!(summary_of(&daemon, started_uid).await.started_by, None);
         let row = daemon.store.get_session(started_uid).unwrap().unwrap();
         assert_eq!(
-            daemon.started_base(&row).await,
+            daemon.started_base(&row.session_uid).await,
             None,
             "and its git reads use the remotes' base"
         );

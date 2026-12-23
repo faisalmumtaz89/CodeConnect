@@ -997,6 +997,8 @@ const SESSION_SCOPED_TABLES: &[&str] = &[
     "session_rewind_cuts",
     "rewind_ops",
     "session_place",
+    "remote_baselines",
+    "sandbox_workspaces",
 ];
 
 /// One run removed by `codeconnect sessions prune`, and what went with it.
@@ -1603,13 +1605,33 @@ fn fill_run_titles(conn: &Connection) -> Result<()> {
 }
 
 impl Store {
+    pub(crate) fn workspace_cwd(&self, uid: &str) -> Result<Option<String>> {
+        let sql = "SELECT workspace_cwd FROM sandbox_workspaces WHERE session_uid=?1";
+        Ok(self.read().query_row(sql, [uid], |r| r.get(0)).optional()?)
+    }
+
+    pub(crate) fn remote_baseline(&self, uid: &str) -> Result<Option<crate::transfer::Baseline>> {
+        let sql = "SELECT baseline FROM remote_baselines WHERE session_uid=?1";
+        let saved: Option<String> = self.read().query_row(sql, [uid], |r| r.get(0)).optional()?;
+        Ok(saved.map(|json| serde_json::from_str(&json)).transpose()?)
+    }
+
     pub(crate) fn github_baseline(
         &self,
         uid: &str,
         epoch: u64,
     ) -> Result<crate::transfer::Baseline> {
-        let baseline = self
-            .place(uid)?
+        let place = self.place(uid)?;
+        if epoch == 1
+            && place
+                .as_ref()
+                .is_none_or(|p| p.epoch == epoch && p.at != "home" && p.move_id.is_none())
+        {
+            if let Some(baseline) = self.remote_baseline(uid)? {
+                return Ok(baseline);
+            }
+        }
+        let baseline = place
             .filter(|place| !place.here && place.epoch == epoch && place.move_id.is_none())
             .and_then(|place| place.baseline)
             .context("The session moved or is moving.")?;
@@ -1805,6 +1827,7 @@ impl Store {
         // it**: the runs the tmux-era engine made, which nothing in this build can host,
         // end or answer. Every start, so a crash between the drops above and this commit
         // is finished by the next open. The children first, then the identity rows.
+        // A checkout and its Git actions outlive a restart without a local agent host.
         let mut removed = 0usize;
         for table in SESSION_SCOPED_TABLES.iter().chain(SESSION_TABLES) {
             // A compile-time list in this file; nothing a caller supplies reaches the
@@ -1812,7 +1835,9 @@ impl Store {
             let gone = tx.execute(
                 &format!(
                     "DELETE FROM {table}
-                      WHERE session_uid NOT IN (SELECT session_uid FROM run_hosts)"
+                      WHERE session_uid NOT IN (SELECT session_uid FROM run_hosts)
+                        AND session_uid NOT IN (SELECT session_uid FROM remote_baselines)
+                        AND session_uid NOT IN (SELECT session_uid FROM sandbox_workspaces)"
                 ),
                 [],
             )?;
@@ -7610,15 +7635,17 @@ impl Store {
         let claim = match existing {
             None => {
                 let inserted = tx.execute(
-                    // Same rule as `answers`/`text_mutations`: no new claim for a
-                    // session deleted while the request was in flight. The claimed
-                    // material is written once, here, and never updated.
+                    // A claim needs a session that still exists. A checkout alone permits a
+                    // commit in the sandbox and GitHub actions on the folder's computer.
                     "INSERT INTO mutation_ledger(operation_kind, session_uid, client_request_id,
                                                  claimed_hash, thread_id, generation, route,
                                                  target_turn_id, status, outcome, started_at,
                                                  settled_at, question_decision)
                      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'applying', NULL, ?9, NULL, ?10
-                      WHERE EXISTS (SELECT 1 FROM all_sessions WHERE session_uid = ?2)",
+                      WHERE EXISTS (SELECT 1 FROM all_sessions WHERE session_uid = ?2)
+                         OR (?1 = 'git_action' AND (
+                             (?7 = 'commit' AND EXISTS (SELECT 1 FROM sandbox_workspaces WHERE session_uid = ?2))
+                             OR (?7 IN ('create_pr','push','merge') AND EXISTS (SELECT 1 FROM remote_baselines WHERE session_uid = ?2))))",
                     params![
                         operation_kind,
                         session_uid,
@@ -8769,6 +8796,8 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             month TEXT PRIMARY KEY,
             vcpu_ms INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS remote_baselines(session_uid TEXT PRIMARY KEY NOT NULL, baseline TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS sandbox_workspaces(session_uid TEXT PRIMARY KEY NOT NULL, workspace_cwd TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS session_place(
             session_uid TEXT PRIMARY KEY,
             here        INTEGER NOT NULL,

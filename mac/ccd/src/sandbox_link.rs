@@ -18,6 +18,7 @@ use tokio_tungstenite::WebSocketStream;
 const CONNECT_WAIT: Duration = Duration::from_secs(30);
 
 /// A sandbox, as a device handed it to home for one move.
+#[derive(Default)]
 pub(crate) struct Target {
     /// `https://…`, or `http://…` on a test's loopback.
     pub address: String,
@@ -46,7 +47,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 pub(crate) struct Link {
     socket: WebSocketStream<Box<dyn Io>>,
     /// The session the sandbox serves, as its hello's answer names it.
-    pub serves: Option<String>,
+    pub sandbox: Option<protocol::ws::SandboxReadiness>,
+    pub minor: u32,
 }
 
 impl Link {
@@ -91,7 +93,8 @@ impl Link {
         let (socket, _) = tokio_tungstenite::client_async(request, stream).await?;
         let mut link = Link {
             socket,
-            serves: None,
+            sandbox: None,
+            minor: 0,
         };
         let mut token = target.token.lock().await;
         let hello = ClientMessage::Hello {
@@ -127,7 +130,8 @@ impl Link {
                     if let Some(minted) = device_token {
                         *token = Some(minted);
                     }
-                    link.serves = sandbox.map(|sandbox| sandbox.session_uid);
+                    link.minor = protocol_minor;
+                    link.sandbox = sandbox;
                     return Ok(link);
                 }
                 ServerMessage::Error { message, .. } => {

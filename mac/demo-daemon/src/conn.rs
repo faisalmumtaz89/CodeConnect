@@ -238,6 +238,7 @@ where
         }
         // Its runs are scripted on this computer: none moves to a sandbox.
         ClientMessage::ClaimMove { move_id, .. }
+        | ClientMessage::WorkspaceMove(protocol::ws::WorkspaceMove { move_id, .. })
         | ClientMessage::LoseMove { move_id, .. }
         | ClientMessage::RunMove { move_id, .. }
         | ClientMessage::GetMove { move_id }

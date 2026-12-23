@@ -821,6 +821,9 @@ pub enum ClientMessage {
         #[serde(default)]
         place: String,
     },
+    /// Move just the folder (minor 101). A paired device asks the folder's computer. The answer is a
+    /// [`ServerMessage::MoveState`] with the workspace epoch on departure and the landed cwd on return.
+    WorkspaceMove(WorkspaceMove),
     /// **Hand home the sandbox of a claimed move** (minor 94): its `https` address, the provider's headers that
     /// reach it and its secret, which home keeps in memory for this move only. Home then moves the session, and
     /// answers [`ServerMessage::MoveState`] at each stage to every device, ending `moved` (out) or `home` (back), or
@@ -1434,6 +1437,19 @@ impl ServerMessage {
         }
         state
     }
+}
+
+/// A single checkout and the sandbox that serves it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceMove {
+    pub move_id: String,
+    pub session_uid: String,
+    pub direction: MoveDirection,
+    pub cwd: String,
+    pub workspace_cwd: String,
+    pub address: String,
+    pub headers: std::collections::BTreeMap<String, String>,
+    pub secret: String,
 }
 
 /// Which way a move goes ([`ClientMessage::ClaimMove`], minor 94).
@@ -2403,6 +2419,9 @@ pub struct SandboxSignInState {
 pub struct SandboxReadiness {
     /// The one session this daemon serves; every other is refused.
     pub session_uid: String,
+    /// Present only when the sandbox serves the checkout of an agent running on a computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_cwd: Option<String>,
     /// The agent host beside the daemon.
     pub agent_host: bool,
     /// Claude Code, and Codex, where a login shell finds them.
@@ -3956,10 +3975,14 @@ mod tests {
             crate::PROTOCOL_MINOR >= 99,
             "GitHub through home is minor 99"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 100,
+            "Sessions an agent starts in sandboxes are minor 100"
+        );
         assert_eq!(
             crate::PROTOCOL_MINOR,
-            100,
-            "Sessions an agent starts in sandboxes are minor 100"
+            101,
+            "A sandbox serving the checkout alone is minor 101"
         );
     }
 

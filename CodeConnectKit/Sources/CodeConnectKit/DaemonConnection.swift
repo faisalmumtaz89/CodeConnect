@@ -1824,6 +1824,11 @@ public final class DaemonConnection {
         case .claimMove(let moveID, _, _, _, _), .getMove(let moveID), .cancelMove(let moveID),
              .loseMove(let moveID, _): id = moveID
         case .runMove(let moveID, _, _, _, _, _): (id, running) = (moveID, true)
+        case .workspaceMove(let moveID, _, _, _, _, _):
+            guard profile.protocolMinor >= Wire.workspaceMinor else {
+                throw ConnectionError.incompatible(Self.differentVersion(named: nil))
+            }
+            (id, running) = (moveID, true)
         default: throw ConnectionError.transport("Not a move")
         }
         if running { movesRunning.insert(id) }

@@ -182,6 +182,9 @@ pub(crate) async fn handle(
         _ => {}
     }
     Some(match message {
+        ClientMessage::WorkspaceMove(m) => workspace_move(daemon, m)
+            .await
+            .unwrap_or_else(|e| refused(&m.move_id, &format!("{e:#}"))),
         ClientMessage::ClaimMove {
             move_id,
             direction,
@@ -246,6 +249,69 @@ pub(crate) async fn handle(
 // ---------------------------------------------------------------------------------------------------------------------
 // Home
 // ---------------------------------------------------------------------------------------------------------------------
+
+/// The folder's computer keeps only the checkout baseline. The sandbox serves this UID at epoch one.
+async fn workspace_move(daemon: &Daemon, m: &protocol::ws::WorkspaceMove) -> Result<ServerMessage> {
+    let (id, uid) = (&m.move_id, &m.session_uid);
+    if daemon.sandbox.get().is_some() || !protocol::uid::is_well_formed(uid) {
+        bail!("Ask the folder's computer with the session's uid.");
+    }
+    let _gate = daemon.move_gate(uid).await.lock_owned().await;
+    let target = Target {
+        address: m.address.clone(),
+        headers: m.headers.clone(),
+        secret: m.secret.clone(),
+        session_uid: uid.clone(),
+        ..Default::default()
+    };
+    let link = Link::open(&target).await?;
+    if link.minor < 101 {
+        bail!("Update the sandbox before moving this session.");
+    }
+    if serves(&link, uid).is_err() {
+        bail!("This sandbox serves another session.");
+    }
+    let saved = daemon.store.remote_baseline(uid)?;
+    let (home, there) = (Path::new(&m.cwd), Path::new(&m.workspace_cwd));
+    if let Some(b) = &saved {
+        let served = link.sandbox.and_then(|s| s.workspace_cwd);
+        if b.home != home || b.sandbox != there || served.as_ref() != Some(&m.workspace_cwd) {
+            bail!("This sandbox does not hold the expected checkout.");
+        }
+    }
+    let remote = remote(&target);
+    let (stage, landed) = match m.direction {
+        MoveDirection::Out => {
+            if saved.is_none() {
+                if daemon.store.place(uid)?.is_some()
+                    || daemon.db.get_session(uid.clone()).await?.is_some()
+                {
+                    bail!("This session already exists.");
+                }
+                let baseline = remote.send(id, home, there, Some(uid)).await?;
+                daemon.store.write().execute(
+                    "INSERT INTO remote_baselines VALUES (?1, ?2)",
+                    [uid, &serde_json::to_string(&baseline)?],
+                )?;
+            }
+            (MoveStage::Moved, None)
+        }
+        MoveDirection::Home => {
+            let baseline = saved.context("This computer has no checkout to bring home.")?;
+            let landing = remote.receive(uid, id, &baseline).await?;
+            let sql = "DELETE FROM remote_baselines WHERE session_uid=?1";
+            daemon.store.write().execute(sql, [uid])?;
+            let cwd = landing.path.to_string_lossy().into_owned();
+            (MoveStage::Home, Some(cwd))
+        }
+    };
+    let mut reply = state(id, stage, Some(uid));
+    if let ServerMessage::MoveState { epoch, cwd, .. } = &mut reply {
+        *epoch = landed.is_none().then_some(1);
+        *cwd = landed;
+    }
+    Ok(reply)
+}
 
 /// Claim a move at the session's home ([`ClientMessage::ClaimMove`]).
 pub(crate) async fn claim(
@@ -567,7 +633,7 @@ where
         // device to cancel or run again.
         let folder = Path::new(&row.cwd);
         crate::log_info!("{uid}: its move {move_id} sends its code");
-        let baseline = remote(target).send(move_id, folder, folder).await?;
+        let baseline = remote(target).send(move_id, folder, folder, None).await?;
         crate::log_info!("{uid}: its move {move_id} sent its code");
         let (u, m, kept) = (
             uid.to_string(),
@@ -778,7 +844,7 @@ where
                 .context("home kept no record of the code it sent")?,
         )
         .context("the baseline")?;
-        let landing = remote(target).receive(move_id, &baseline).await?;
+        let landing = remote(target).receive(uid, move_id, &baseline).await?;
         crate::log_info!(
             "{uid}: its move {move_id} landed its code at {}",
             landing.path.display()
@@ -944,7 +1010,7 @@ async fn end(daemon: &Daemon, uid: &str, move_id: &str, stage: &'static str) {
 /// The sandbox on `link` serves the session `uid`, as its hello's answer names it: a sandbox of another session is
 /// sent nothing and asked nothing, and the move holds for the right one.
 fn serves(link: &Link, uid: &str) -> Result<(), Stop> {
-    match link.serves.as_deref() {
+    match link.sandbox.as_ref().map(|s| s.session_uid.as_str()) {
         Some(served) if served == uid => Ok(()),
         _ => Err(Stop::Again(
             "The sandbox home was handed serves another session; nothing was sent or taken.".into(),
@@ -1784,6 +1850,10 @@ async fn activate(daemon: &Arc<Daemon>, move_id: &str, epoch: u64) -> ServerMess
     let Some(uid) = served(daemon) else {
         return refused(move_id, "Only a sandbox takes a session in.");
     };
+    let _gate = daemon.move_gate(&uid).await.lock_owned().await;
+    if !matches!(daemon.store.workspace_cwd(&uid), Ok(None)) {
+        return refused(move_id, "The agent runs on a computer.");
+    }
     if let Ok(Some(place)) = daemon.store.place(&uid) {
         if place.last_move.as_deref() == Some(move_id) && place.epoch == epoch {
             return sandbox_stage(daemon, move_id).await;

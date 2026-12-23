@@ -23,7 +23,7 @@ public struct SandboxCleanup: Sendable {
         /// A session a computer lists, by the place it reports.
         public init(_ place: SessionPlace?) {
             guard let place else { self = .atHome; return }
-            self = place.here && place.moving == nil ? .atHome : .away
+            self = place.at == "home" && place.here && place.moving == nil ? .atHome : .away
         }
     }
 

@@ -268,6 +268,15 @@ final class SandboxMoveTests: XCTestCase {
             """#.utf8))
         guard case .moveState(let decoded) = state else { return XCTFail("\(state)") }
         XCTAssertEqual(decoded, MoveState(moveID: "m", stage: .claimed, sessionUID: "U", root: "/r", cwd: "/c"))
+        let reach = SandboxReach(address: URL(string: "https://sbx.example")!, headers: [:], secret: "s")
+        let move = ClientMessage.workspaceMove(moveID: "m", sessionUID: "U", direction: .out, cwd: "/c",
+                                              workspaceCWD: "/w", reach: reach)
+        let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(move)) as! [String: Any]
+        XCTAssertEqual(sent["type"] as? String, "workspace_move")
+        XCTAssertEqual(sent["workspace_cwd"] as? String, "/w")
+        XCTAssertEqual(sent["session_uid"] as? String, "U")
+        let moved = try JSONDecoder().decode(MoveState.self, from: Data(#"{"move_id":"m","stage":"moved","epoch":1}"#.utf8))
+        XCTAssertEqual(moved.epoch, 1)
         let later = try JSONDecoder().decode(MoveState.self, from: Data(#"{"move_id":"m","stage":"teleported"}"#.utf8))
         XCTAssertEqual(later.stage, .unknown, "a stage this build does not know")
     }

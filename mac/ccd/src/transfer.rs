@@ -1,7 +1,7 @@
 //! Minor 93. One sandbox listener, with the device-supplied traffic headers used
 //! only for HTTPS and the sandbox secret checked separately on every request.
 use crate::{git::package, secret::hex};
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use bytes::Bytes;
 use futures_util::{stream, TryStreamExt};
 use http::{Request, Response};
@@ -121,9 +121,31 @@ async fn endpoint(
             })
             .await??;
         }
-        ["install"] => {
-            let p = serde_json::from_slice(&data)?;
+        ["install"] | ["install", _] => {
+            let p: Package = serde_json::from_slice(&data)?;
+            let mut workspace = None;
+            if let Some(&uid) = route.get(4) {
+                let daemon = daemon.context("A workspace needs a sandbox.")?;
+                let gate = daemon.move_gate(uid).await.lock_owned().await;
+                let cwd = p.path.to_str().context("Invalid path")?.to_owned();
+                ensure!(
+                    daemon.sandbox.get().is_some_and(|s| s.session_uid == uid)
+                        && daemon.store.place(uid)?.is_none(),
+                    "Wrong sandbox for this workspace."
+                );
+                if let Some(saved) = daemon.store.workspace_cwd(uid)? {
+                    ensure!(saved == cwd, "This sandbox already has a workspace.");
+                }
+                workspace = Some((uid, daemon, cwd, gate));
+            }
             spawn_blocking(move || assemble(&dir, p)).await??;
+            if let Some((uid, daemon, cwd, _gate)) = workspace {
+                daemon.store.write().execute(
+                    "INSERT OR IGNORE INTO sandbox_workspaces VALUES (?1, ?2)",
+                    [uid, &cwd],
+                )?;
+                return Ok(full(uid.to_owned()));
+            }
         }
         ["prepare"] => {
             let (path, tip): (PathBuf, String) = serde_json::from_slice(&data)?;
@@ -281,7 +303,13 @@ impl Remote {
         Ok(key)
     }
 
-    pub(crate) async fn send(&self, id: &str, home: &Path, sandbox: &Path) -> Result<Baseline> {
+    pub(crate) async fn send(
+        &self,
+        id: &str,
+        home: &Path,
+        sandbox: &Path,
+        workspace: Option<&str>,
+    ) -> Result<Baseline> {
         let dir = folder(id)?;
         let (home, sandbox) = (home.to_owned(), sandbox.to_owned());
         let (baseline, temp) = spawn_blocking(move || -> Result<_> {
@@ -308,11 +336,12 @@ impl Remote {
             manifest: fs::read(src.join("manifest"))?,
             hashes,
         };
+        let install = workspace.map_or_else(|| "install".into(), |uid| format!("install/{uid}"));
         let ack = self
-            .request(&c, id, "install", serde_json::to_vec(&p)?.into())
+            .request(&c, id, &install, serde_json::to_vec(&p)?.into())
             .await?;
         ensure!(
-            limited(ack).await? == "ok",
+            limited(ack).await? == workspace.unwrap_or("ok"),
             "Sandbox did not confirm the checkout."
         );
         Ok(baseline)
@@ -358,7 +387,13 @@ impl Remote {
             .await??;
         Ok(facts)
     }
-    pub(crate) async fn receive(&self, id: &str, baseline: &Baseline) -> Result<Landing> {
+    pub(crate) async fn receive(
+        &self,
+        uid: &str,
+        move_id: &str,
+        baseline: &Baseline,
+    ) -> Result<Landing> {
+        let id = &format!("{uid}-{move_id}");
         let dir = folder(id)?;
         let done = dir.join("done");
         if done.exists() {

@@ -24,6 +24,10 @@ public struct SandboxRecord: Codable, Equatable, Sendable {
     public let size: SandboxSize
     public let sessionID: String
     public let home: String?
+    /// Daemon identities for a computer-hosted session. Its folder and its agent may be on different computers.
+    public var folderComputerID: String?
+    public var agentComputerID: String?
+    public var workspaceCWD: String?
     public let secret: String
     /// The state root of the session's home, which its sandbox's daemon keeps (minor 94); none for a record made
     /// before moves.

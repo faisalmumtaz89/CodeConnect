@@ -1175,7 +1175,9 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     child's turn finish says so ([`ws::ClientMessage::ChildFinished`]), and the session comes home to be reported
 ///     at home. A session's place names its epoch ([`event::SessionPlace::epoch`]), which a device sends home to read
 ///     its GitHub.
-pub const PROTOCOL_MINOR: u32 = 100;
+///   * `101` — [`ws::ClientMessage::WorkspaceMove`] transfers a checkout independently of the conversation.
+///     The sandbox serves its changes and shell. The folder's computer keeps the baseline for GitHub and return.
+pub const PROTOCOL_MINOR: u32 = 101;
 
 /// The effort that stands for an agent's own default (minor 87): no level of a run's menu, but the way back to that
 /// default for a running Claude Code or Codex run ([`ws::ClientMessage::SetModel`] `effort`).

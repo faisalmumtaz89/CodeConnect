@@ -1621,6 +1621,7 @@ where
         | ClientMessage::ConfirmHandoff { .. }
         | ClientMessage::CancelHandoff { .. }
         | ClientMessage::ClaimMove { .. }
+        | ClientMessage::WorkspaceMove(_)
         | ClientMessage::RunMove { .. }
         | ClientMessage::GetMove { .. }
         | ClientMessage::CancelMove { .. }
@@ -2474,6 +2475,7 @@ fn is_move(message: &ClientMessage) -> bool {
     matches!(
         message,
         ClientMessage::ClaimMove { .. }
+            | ClientMessage::WorkspaceMove(_)
             | ClientMessage::RunMove { .. }
             | ClientMessage::GetMove { .. }
             | ClientMessage::CancelMove { .. }
@@ -9924,6 +9926,117 @@ mod tests {
         std::fs::write(folder.join("a.txt"), "three\n").unwrap();
         std::fs::write(folder.join("new.txt"), "untracked\n").unwrap();
         folder
+    }
+
+    /// The folder's computer and the sandbox serve a checkout without either owning the conversation.
+    #[tokio::test]
+    async fn workspace_moves_without_session_rows() -> anyhow::Result<()> {
+        use serde_json::{json, Value};
+        async fn ask(
+            socket: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
+            frame: Value,
+            expected: &str,
+        ) -> Value {
+            socket.send(ask_frame(frame)).await.unwrap();
+            loop {
+                let reply = next_json(socket).await.unwrap();
+                assert_ne!(reply["type"], "error", "{reply}");
+                assert_ne!(reply["type"], "terminal_closed", "{reply}");
+                if reply["type"] == expected {
+                    return reply;
+                }
+            }
+        }
+        let _env = crate::ProcessEnvRead::take();
+        let root = tempfile::tempdir()?;
+        let folder = moving_folder(root.path());
+        let checkout = root.path().join("workspace");
+        let (home, _) = live_server(Default::default()).await;
+        let (sandbox, _) = live_server(Default::default()).await;
+        let uid = sandboxed(&sandbox);
+        let (mut device, _) = home
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        let address = format!("http://{}", sandbox.addr);
+        let transfer = |direction: &str| {
+            json!({
+                "type":"workspace_move", "session_uid":uid, "move_id":format!("{uid}-{direction}"),
+                "direction":direction, "cwd":folder, "workspace_cwd":checkout,
+                "address":address, "headers":{}, "secret":sandbox.token.as_str()
+            })
+        };
+        let moved = ask(&mut device, transfer("out"), "move_state").await;
+        assert_eq!(moved["stage"], "moved", "{moved}");
+        assert_eq!(moved["epoch"], 1);
+        assert!(home.store.list_sessions()?.is_empty());
+        assert!(sandbox.store.list_sessions()?.is_empty());
+        assert_eq!(std::fs::read_to_string(checkout.join("a.txt"))?, "three\n");
+        let (mut there, _) = sandbox
+            .hello_with_frame(hello_as(&sandbox.token, "CodeConnect"))
+            .await;
+        let changes = json!({"type":"get_diff","session_id":uid});
+        let diff = ask(&mut there, changes, "diff").await;
+        assert!(
+            diff["unified"].as_str().unwrap().contains("+three"),
+            "{diff}"
+        );
+        let repository = json!({"type":"get_run_git","session_id":uid});
+        let git = ask(&mut there, repository, "run_git").await;
+        assert_eq!(git["git"]["branch"], "feature", "{git}");
+        for (name, value) in [
+            ("user.name", "test"),
+            ("user.email", "test@example.invalid"),
+        ] {
+            assert!(std::process::Command::new("git")
+                .current_dir(&checkout)
+                .args(["config", name, value])
+                .status()?
+                .success());
+        }
+        let commit = json!({"type":"git_action","session_uid":uid,"request_id":"c",
+            "action":{"kind":"commit","message":"Change a"}});
+        let committed = ask(&mut there, commit.clone(), "git_action_result").await;
+        assert_eq!(committed["result"]["status"], "done", "{committed}");
+        crate::store::Store::open(home.store.temp_db().path())?;
+        crate::store::Store::open(sandbox.store.temp_db().path())?;
+        assert_eq!(
+            ask(&mut there, commit, "git_action_result").await,
+            committed
+        );
+        let opened = ask(
+            &mut there,
+            json!({"type":"terminal_open","attachment_id":"t","session_id":uid,
+            "cols":80,"rows":24,"output_credit":65536}),
+            "terminal_opened",
+        )
+        .await;
+        assert_eq!(opened["folder"], checkout.to_string_lossy().as_ref());
+        sandbox.daemon.terminals.end_all().await;
+        assert_eq!(ask(&mut device, transfer("out"), "move_state").await, moved);
+        let mut wrong = transfer("out");
+        wrong["workspace_cwd"] = json!(root.path().join("other"));
+        assert_eq!(
+            ask(&mut device, wrong, "move_state").await["stage"],
+            "failed"
+        );
+        let github = json!({"type":"sandbox_github","session_uid":uid,"epoch":1,
+            "address":address,"headers":{},"secret":sandbox.token.as_str()});
+        let facts = ask(&mut device, github, "run_git").await;
+        assert_eq!(
+            facts["git"]["head_oid"], committed["result"]["sha"],
+            "{facts}"
+        );
+        assert_ne!(facts["git"]["head_oid"], git["git"]["head_oid"]);
+        assert!(home.store.list_sessions()?.is_empty());
+        assert!(sandbox.store.list_sessions()?.is_empty());
+        assert!(sandbox.daemon.resolve(&uid).await.is_err());
+        assert!(sandbox.daemon.new_session_uid().await.is_err());
+        assert!(home.store.github_baseline(&uid, 0).is_err());
+        let landed = ask(&mut device, transfer("home"), "move_state").await;
+        assert_eq!(landed["stage"], "home", "{landed}");
+        assert_eq!(landed["cwd"], folder.to_string_lossy().as_ref());
+        assert!(home.store.github_baseline(&uid, 1).is_err());
+        Ok(())
     }
 
     /// An ended Claude run in `folder` with two messages and its record in the agent's home, as a move finds it.

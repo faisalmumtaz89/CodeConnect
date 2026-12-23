@@ -121,6 +121,7 @@ pub(crate) async fn readiness(
     let configured = |agent| daemon.config.agent_bin(&agent);
     protocol::ws::SandboxReadiness {
         session_uid: session_uid.to_string(),
+        workspace_cwd: daemon.store.workspace_cwd(session_uid).ok().flatten(),
         agent_host: crate::claude_host::host_binary(&daemon.config)
             .is_ok_and(|host| protocol::claude_bin::is_executable_file(&host)),
         claude: claude_path_in(

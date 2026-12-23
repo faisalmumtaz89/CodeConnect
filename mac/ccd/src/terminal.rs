@@ -445,24 +445,13 @@ impl Terminals {
     }
 }
 
-/// Open, or attach to, the run's shell, as [`protocol::ws::ClientMessage::TerminalOpen`] asks. `Err` is the reason
-/// the viewer is closed with.
-pub(crate) async fn open(
-    daemon: &Arc<Daemon>,
-    request: OpenRequest,
-) -> Result<Opened, &'static str> {
-    if !TERMINAL_COLS.contains(&request.cols)
-        || !TERMINAL_ROWS.contains(&request.rows)
-        || request.output_credit > TERMINAL_MAX_OUTSTANDING_CREDIT
+async fn shell_folder(daemon: &Daemon, uid: String) -> Result<String, &'static str> {
+    if let Some(cwd) = daemon
+        .workspace_cwd(&uid)
+        .map_err(|_| terminal_closed::NOT_LIVE)?
     {
-        return Err(terminal_closed::PROTOCOL_ERROR);
+        return Ok(cwd);
     }
-    let terminals = &daemon.terminals;
-    let _opening = terminals.opening.lock().await;
-    // Under the gate the run's end is recorded under, so a shell is never registered for a run that just ended.
-    let gate = daemon.registration_gate(&request.session_uid).await;
-    let _registering = gate.lock().await;
-    let uid = request.session_uid.clone();
     let row = daemon
         .db
         .get_session(uid.clone())
@@ -487,6 +476,28 @@ pub(crate) async fn open(
     {
         return Err(terminal_closed::NOT_READY);
     }
+    Ok(row.cwd)
+}
+
+/// Open, or attach to, the run's shell, as [`protocol::ws::ClientMessage::TerminalOpen`] asks. `Err` is the reason
+/// the viewer is closed with.
+pub(crate) async fn open(
+    daemon: &Arc<Daemon>,
+    request: OpenRequest,
+) -> Result<Opened, &'static str> {
+    if !TERMINAL_COLS.contains(&request.cols)
+        || !TERMINAL_ROWS.contains(&request.rows)
+        || request.output_credit > TERMINAL_MAX_OUTSTANDING_CREDIT
+    {
+        return Err(terminal_closed::PROTOCOL_ERROR);
+    }
+    let terminals = &daemon.terminals;
+    let _opening = terminals.opening.lock().await;
+    // Under the gate the run's end is recorded under, so a shell is never registered for a run that just ended.
+    let gate = daemon.registration_gate(&request.session_uid).await;
+    let _registering = gate.lock().await;
+    let uid = request.session_uid.clone();
+    let cwd = shell_folder(daemon, uid.clone()).await?;
     let existing = terminals.lock().get(&uid).cloned().filter(|shell| {
         let state = shell.lock();
         state.closed.is_none() && state.end.is_none()
@@ -497,11 +508,10 @@ pub(crate) async fn open(
             if terminals.lock().len() >= MAX_SHELLS {
                 return Err(terminal_closed::UNAVAILABLE);
             }
-            let shell =
-                start(daemon, &uid, &row.cwd, request.cols, request.rows).map_err(|err| {
-                    crate::log_error!("{uid}: could not start its shell: {err:#}");
-                    terminal_closed::UNAVAILABLE
-                })?;
+            let shell = start(daemon, &uid, &cwd, request.cols, request.rows).map_err(|err| {
+                crate::log_error!("{uid}: could not start its shell: {err:#}");
+                terminal_closed::UNAVAILABLE
+            })?;
             terminals.lock().insert(uid.clone(), Arc::clone(&shell));
             shell
         }

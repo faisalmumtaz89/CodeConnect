@@ -284,6 +284,17 @@ final class SandboxRemoveTests: XCTestCase {
         XCTAssertTrue(none.isEmpty)
     }
 
+    func testSweepKeepsTheSandboxWhenTheComputerRunsTheAgent() async throws {
+        let log = Log()
+        var provider = Provider(log: log)
+        provider.rows = [SandboxListing(id: "sbx-1", name: "cc-UID1", state: "running")]
+        let place = SessionPlace(at: "E2B", here: true)
+        let swept = try await cleanup(log, provider, ["UID1": .init(place)]).sweep()
+        XCTAssertTrue(swept.isEmpty, "Cleanup deleted the live workspace")
+        XCTAssertEqual(log.steps, [])
+        XCTAssertEqual(log.records, ["UID1"])
+    }
+
     /// **A listed session's place reads as home's standing.**
     func testHomesStandingReadsFromTheListedPlace() {
         XCTAssertEqual(SandboxCleanup.Standing(nil), .atHome)

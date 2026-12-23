@@ -30,6 +30,7 @@ public enum Wire {
     static let newSessionsOnlyMinor: UInt32 = 91
     /// First daemon minor that begins a session in a sandbox and moves it there and back, signed in by the person.
     public static let sandboxStartMinor: UInt32 = 100
+    public static let workspaceMinor: UInt32 = 101
     /// Matches `MAX_CLIENT_MESSAGE_BYTES`; the daemon closes anything larger.
     public static let maxClientMessageBytes = 1024 * 1024
     /// `MAX_COMPOSE_BYTES` (`ws.rs`), enforced at the Mac on `text.len()` —
@@ -3123,6 +3124,8 @@ public enum ClientMessage: Sendable {
     /// Claim a move of a session at its home before any sandbox is made (minor 94), answered `moveState`: `session` to
     /// move it, or `start` for one that begins in a sandbox; `place` is the provider's name.
     case claimMove(moveID: String, direction: MoveDirection, session: String?, start: SandboxStart?, place: String)
+    /// Move the checkout alone. The folder's computer answers with a MoveState.
+    case workspaceMove(moveID: String, sessionUID: String, direction: MoveDirection, cwd: String, workspaceCWD: String, reach: SandboxReach)
     /// Hand home the sandbox of a claimed move: its address, the provider's headers that reach it and its secret, which
     /// home keeps in memory for the move (minor 94). Home answers `moveState` at each stage.
     case runMove(moveID: String, address: URL, headers: [String: String], secret: String, timer: SandboxTimer? = nil,
@@ -3243,16 +3246,18 @@ public struct MoveState: Decodable, Equatable, Sendable {
     public let moveID: String
     public let stage: MoveStage
     public let sessionUID: String?
+    public let epoch: UInt64?
     public let reason: String?
     public let root: String?
     public let cwd: String?
 
     public init(moveID: String, stage: MoveStage, sessionUID: String? = nil, reason: String? = nil,
-                root: String? = nil, cwd: String? = nil) {
+                root: String? = nil, cwd: String? = nil, epoch: UInt64? = nil) {
         usage = nil
         self.moveID = moveID
         self.stage = stage
         self.sessionUID = sessionUID
+        self.epoch = epoch
         self.reason = reason
         self.root = root
         self.cwd = cwd
@@ -3262,7 +3267,7 @@ public struct MoveState: Decodable, Equatable, Sendable {
         case moveID = "move_id"
         case stage
         case sessionUID = "session_uid"
-        case reason, root, cwd, usage
+        case reason, root, cwd, usage, epoch
     }
 }
 
@@ -3366,6 +3371,8 @@ extension ClientMessage: Encodable {
         case epoch
         case moveID = "move_id"
         case direction, start, place, address, headers, secret, timer, interrupt, index, reason
+        case cwd
+        case workspaceCWD = "workspace_cwd"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -3711,6 +3718,16 @@ extension ClientMessage: Encodable {
             try c.encode("cancel_handoff", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(token, forKey: .token)
+        case .workspaceMove(let id, let uid, let direction, let cwd, let workspace, let reach):
+            try c.encode("workspace_move", forKey: .type)
+            try c.encode(id, forKey: .moveID)
+            try c.encode(uid, forKey: .sessionUID)
+            try c.encode(direction, forKey: .direction)
+            try c.encode(cwd, forKey: .cwd)
+            try c.encode(workspace, forKey: .workspaceCWD)
+            try c.encode(reach.address.absoluteString, forKey: .address)
+            try c.encode(reach.headers, forKey: .headers)
+            try c.encode(reach.secret, forKey: .secret)
         case .claimMove(let moveID, let direction, let session, let start, let place):
             try c.encode("claim_move", forKey: .type)
             try c.encode(moveID, forKey: .moveID)

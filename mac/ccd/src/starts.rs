@@ -1016,7 +1016,7 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
         (Ending::Stopped, None) => "you stopped it".into(),
         (Ending::Failed | Ending::Died, None) => "failed".into(),
     };
-    let base = daemon.started_base(&row).await;
+    let base = daemon.started_base(&row.session_uid).await;
     let git = crate::git::run_git(
         &row.cwd,
         daemon.config.git_bin.as_deref(),
