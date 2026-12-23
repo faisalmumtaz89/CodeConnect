@@ -8858,7 +8858,8 @@ pub(crate) mod tests {
             ))
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        // Ending the login may take all of `claude_host::TERM_GRACE`.
+        tokio::time::timeout(Duration::from_secs(15), async {
             while !dir.join("cleaning").exists() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
