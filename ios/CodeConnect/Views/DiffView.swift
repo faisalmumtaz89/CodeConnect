@@ -64,7 +64,7 @@ struct DiffSheet: View {
             // prose. It is also arbitrary text from a filesystem: a directory
             // may legitimately contain backticks or asterisks, and a title
             // rendered as markup would eat them.
-            "Changes · \(model.runLabel(for: key).project)",
+            "Changes · \(model.conversation.runLabel(for: key).project)",
             onClose: { dismiss() },
             closeLabel: "Done",
             trailing: { DiffRefreshButton(isLoading: state.isLoading) { start() } }
@@ -674,7 +674,7 @@ struct DiffDocumentView: View {
         }
         .sheet(item: $comment) { target in
             DiffCommentSheet(key: key, target: target)
-                .environment(model)
+                .environment(model.conversation)
         }
     }
 

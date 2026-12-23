@@ -35,6 +35,7 @@ public struct SessionSandbox: Equatable, Sendable {
         let reason = unavailable(summary, home: home, homeMinor: homeMinor, homeOffline: homeOffline, startedOpen: startedOpen)
         if let provider = summary.sandboxProvider {
             let size = record?.size ?? SandboxSize()
+            let home = record?.folderComputerID == nil ? home : record?.home ?? home
             return SessionSandbox(
                 size: SandboxSessionWords.size(provider, size),
                 ran: SandboxSessionWords.ran(vcpuMS: vcpuMS, cpus: size.cpus, paused: paused),
@@ -115,7 +116,7 @@ extension Machines {
         #endif
         return SessionSandbox.of(
             row.summary, home: home?.machineName ?? "your computer", homeMinor: home?.connection.profile.protocolMinor ?? 0,
-            homeOffline: home?.linkOffline == true, startedOpen: startedOpen, record: record,
+            homeOffline: home?.linkOffline == true || record?.folderComputerID.map { self.model(daemonID: $0)?.linkOffline != false } == true, startedOpen: startedOpen, record: record,
             paused: standing(session: row.id)?.paused == true,
             vcpuMS: rendered ?? record.map { SandboxBudget.current(for: $0.provider).vcpuMS(of: $0) } ?? 0,
             chosen: providers.rows.first { $0.isDefault && $0.added }?.provider)

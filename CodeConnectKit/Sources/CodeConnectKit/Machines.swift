@@ -125,6 +125,7 @@ public final class Machines {
         }
         model.sandboxWait = { [weak self] in self?.sandboxWait(for: $0) }
         model.sandboxPrompt = { [weak self] in self?.sandboxPrompt(session: $0) }
+        model.workspace = { [weak self] key in self?.workspaceModel(forSession: key) }
         return model
     }
 
@@ -260,6 +261,12 @@ public final class Machines {
             ?? sandboxes.first { $0.sandboxSession == key && ($0.connection.sandboxPaused || $0.connection.sandboxWaking) }
     }
 
+    public func workspaceModel(forSession key: String) -> AppModel? {
+        let writer = screenModel(forSession: key)
+        guard writer?.sandboxSession == nil, writer?.summary(for: key)?.sandboxProvider != nil else { return writer }
+        return sandboxes.first { $0.sandboxSession == key }
+    }
+
     public func model(for machineID: String?) -> AppModel? {
         models.first { $0.machineID == machineID }
     }
@@ -324,11 +331,11 @@ public final class Machines {
     /// was chosen stays: its sandbox goes only by its own card.
     public func removeSessions(keys: [String]) async -> [String: String] {
         var refused: [String: String] = [:]
-        for key in keys where sandboxes.contains(where: { $0 === model(forSession: key) }) {
+        for key in keys where sandboxes.contains(where: { $0 === model(forSession: key) }) || model(forSession: key)?.summary(for: key)?.sandboxProvider != nil {
             refused[key] = FleetWords.changedSinceChosen
         }
         for model in models {
-            let own = keys.filter { self.model(forSession: $0) === model }
+            let own = keys.filter { refused[$0] == nil && self.model(forSession: $0) === model }
             guard !own.isEmpty else { continue }
             refused.merge(await model.removeSessions(keys: own)) { $1 }
         }
@@ -341,25 +348,37 @@ public final class Machines {
     /// `dropSandbox`, for the sandbox `sandboxID` names (the session's record's). It pairs with nothing and is no computer,
     /// and its cache is its session's home's. Nil when no computer lists the session.
     @discardableResult
-    public func holdSandbox(session: String, sandboxID: String? = nil) -> AppModel? {
+    public func holdSandbox(session: String, sandboxID: String? = nil, record: SandboxRecord? = nil) -> AppModel? {
         if let held = sandboxes.first(where: { $0.sandboxSession == session }) { return held }
         guard let home = models.first(where: { $0.lists(session) }) else { return nil }
         let model = AppModel(
             sandboxSession: session, pairing: pairing, cache: home.cache, settings: settings,
             relayEnrollment: relayEnrollment, codexSpentLedger: codexSpentLedger, draftsBook: draftsBook)
+        let folder = record?.folderComputerID
+        let destination: () -> AppModel? = { [weak self, weak home] in
+            if let folder { return self?.model(daemonID: folder) }
+            return home
+        }
+        if let row = home.summary(for: session), !row.isCopy, row.sandboxProvider != nil, row.place?.moving == nil {
+            model.workspaceOwner = home
+            model.connection.workspaceBusy = { [weak home] in
+                guard let home, !home.linkOffline, let row = home.fleet.first(where: { $0.id == session }) else { return true }
+                return row.status == .running || row.status == .blocked
+            }
+        }
         model.sandboxGithub = SandboxGithub(
             reach: { try await SandboxGithub.reach(session: session, wake: $0) },
             epoch: { [weak home] in home?.summary(for: session)?.place?.epoch },
-            read: { [weak home] epoch, reach in
-                guard let home else { throw ConnectionError.notConnected }
+            read: { epoch, reach in
+                guard let home = destination() else { throw ConnectionError.notConnected }
                 return try await home.connection.sandboxRunGit(session: session, epoch: epoch, reach: reach)
             },
-            act: { [weak home] epoch, reach, action, requestID in
-                guard let home else { throw ConnectionError.notConnected }
+            act: { epoch, reach, action, requestID in
+                guard let home = destination() else { throw ConnectionError.notConnected }
                 return try await home.connection.sandboxGitAction(
                     session: session, epoch: epoch, reach: reach, action: action, requestID: requestID)
             },
-            home: { [weak home] in (home?.machineName ?? "your computer", home?.linkHealth.level == .offline) })
+            home: { (destination()?.machineName ?? record?.home ?? "your computer", destination()?.linkOffline ?? true) })
         model.onChildFinished = { [weak self] in self?.childFinished($0) }
         model.sandboxWait = { [weak self] in self?.sandboxWait(for: $0) }
         model.sandboxPrompt = { [weak self] in self?.sandboxPrompt(session: $0) }

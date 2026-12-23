@@ -381,6 +381,13 @@ public final class DaemonConnection {
     private static let handshakeTimeout: Duration = .seconds(15)
     nonisolated private static let maxBackoff: Double = 30
 
+    @ObservationIgnored var workspaceBusy: () -> Bool = { false }
+    func workspaceReach() async throws -> SandboxReach {
+        try await wakeSandboxIfPaused()
+        guard let sandbox, let box = sandbox.box, !sandboxAtCap, phase.isConnected else { throw ConnectionError.notConnected }
+        return SandboxReach(address: box.address, headers: box.headers, secret: sandbox.record.secret)
+    }
+
     private var sandbox: SandboxLink?
     public private(set) var sandboxPaused = false
     /// The paused sandbox is being woken, by a reply or Try Again, and has not answered yet.
@@ -969,7 +976,7 @@ public final class DaemonConnection {
                 sandboxHours = Double(time.vcpu_ms) / 3_600_000
                 do { try SandboxBudget.record(month: time.month, vcpuMS: time.vcpu_ms, for: sandbox.record) }
                 catch { lastErrorMessage = error.localizedDescription }
-                if time.quiet || time.capped {
+                if time.capped || time.quiet && !workspaceBusy() {
                     sandboxQuietAt = try await sandbox.pause(capped: time.capped)
                     sandboxAtCap = time.capped
                     throw CancellationError()
@@ -1037,7 +1044,7 @@ public final class DaemonConnection {
                 guard ack.protocolMinor >= 95 else {
                     throw ConnectionError.incompatible(Self.differentVersion(named: nil))
                 }
-                try await sandbox.refresh(socket, starting: true)
+                try await sandbox.refresh(socket, starting: true, startsTurn: workspaceBusy())
             }
             handle(decoded)
         }
@@ -1084,7 +1091,7 @@ public final class DaemonConnection {
             if ticks % 3 == 0, let sandbox, self.socket === socket, phase.isConnected {
                 let renew = ticks % 6 == 0
                 Task {
-                    do { try await sandbox.refresh(socket, starting: false, renew: renew) }
+                    do { try await sandbox.refresh(socket, starting: false, startsTurn: workspaceBusy(), renew: renew) }
                     catch { socket.cancel(with: .goingAway, reason: nil) }
                 }
             }
@@ -1824,11 +1831,14 @@ public final class DaemonConnection {
         case .claimMove(let moveID, _, _, _, _), .getMove(let moveID), .cancelMove(let moveID),
              .loseMove(let moveID, _): id = moveID
         case .runMove(let moveID, _, _, _, _, _): (id, running) = (moveID, true)
-        case .workspaceMove(let moveID, _, _, _, _, _):
+        case .workspaceControl(let moveID, _, _), .fetchMove(let moveID, _), .stageMove(let moveID, _, _, _, _, _),
+             .sandboxReach(let moveID, _, _, _, _), .workspaceMove(let moveID, _, _, _, _, _):
             guard profile.protocolMinor >= Wire.workspaceMinor else {
                 throw ConnectionError.incompatible(Self.differentVersion(named: nil))
             }
-            (id, running) = (moveID, true)
+            id = moveID
+            if case .workspaceMove = message { running = true }
+            if case .workspaceControl(_, _, "freeze") = message { running = true }
         default: throw ConnectionError.transport("Not a move")
         }
         if running { movesRunning.insert(id) }

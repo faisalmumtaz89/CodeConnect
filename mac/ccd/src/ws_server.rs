@@ -742,6 +742,7 @@ where
                 }
 
                 if let ClientMessage::OpenToolStream { uid: session_uid, helper } = parsed {
+                    let mut stop = daemon.moves.tools.subscribe();
                     let Some(cwd) = daemon.workspace_cwd(&session_uid)? else { anyhow::bail!("Unknown workspace") };
                     if !private_transport || device_id.is_none() || daemon.timer.lock().unwrap().capped() {
                         anyhow::bail!("Tool stream refused");
@@ -765,12 +766,13 @@ where
                     return tokio::select! {
                         r = crate::sandbox_link::pump(ws, pipe) => r,
                         r = run => r,
+                        _ = stop.changed() => Ok(()),
                         _ = revocations.recv() => Ok(()),
                     };
                 }
                 // A move's messages, off the loop: a move waits for a turn and sends a session.
                 if is_move(&parsed) {
-                    if device_id.is_none() || (!private_transport && matches!(parsed, ClientMessage::SandboxReach(_))) {
+                    if device_id.is_none() || (!private_transport && matches!(parsed, ClientMessage::SandboxReach(_) | ClientMessage::WorkspaceControl { .. } | ClientMessage::FetchMove { .. } | ClientMessage::StageMove { .. })) {
                         send(&mut sink, &ServerMessage::Error {
                             code: "not_authorised".into(),
                             message: "only a paired device moves a session".into(),
@@ -1650,6 +1652,7 @@ where
         | ClientMessage::ClaimMove { .. }
         | ClientMessage::WorkspaceMove(_)
         | ClientMessage::SandboxReach(_)
+        | ClientMessage::WorkspaceControl { .. }
         | ClientMessage::OpenToolStream { .. }
         | ClientMessage::RunMove { .. }
         | ClientMessage::GetMove { .. }
@@ -2506,6 +2509,7 @@ fn is_move(message: &ClientMessage) -> bool {
         ClientMessage::ClaimMove { .. }
             | ClientMessage::WorkspaceMove(_)
             | ClientMessage::SandboxReach(_)
+            | ClientMessage::WorkspaceControl { .. }
             | ClientMessage::RunMove { .. }
             | ClientMessage::GetMove { .. }
             | ClientMessage::CancelMove { .. }
@@ -10076,6 +10080,199 @@ mod tests {
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();
         crate::moves::handle(&restarted, &fresh, &tx).await;
         assert!(restarted.tool_stream(&uid, ClaudeTools).await.is_ok());
+        Ok(())
+    }
+
+    async fn moving(server: &LiveServer, m: &serde_json::Value) -> serde_json::Value {
+        let request = serde_json::from_value(m.clone()).unwrap();
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        serde_json::to_value(
+            crate::moves::handle(&server.daemon, &request, &tx)
+                .await
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    async fn workspace(root: &std::path::Path) -> (LiveServer, LiveServer, serde_json::Value) {
+        use serde_json::json;
+        let (home, _) = mode_home(root, &root.join("no-host")).await;
+        let (sandbox, _) = live_server(Default::default()).await;
+        let uid = sandboxed(&sandbox);
+        let mut m = json!({"type":"workspace_move","move_id":uid,"session_uid":uid,"direction":"out",
+            "cwd":moving_folder(root),"workspace_cwd":root.join("checkout"),
+            "address":format!("http://{}",sandbox.addr),"headers":{},"secret":sandbox.token.as_str()});
+        assert_eq!(moving(&home, &m).await["stage"], "moved");
+        m["move_id"] = json!(format!("home-{uid}"));
+        m["direction"] = json!("home");
+        (home, sandbox, m)
+    }
+
+    #[tokio::test]
+    async fn workspace_return_rejects_commits() -> anyhow::Result<()> {
+        let _env = crate::ProcessEnvRead::take();
+        let root = tempfile::tempdir()?;
+        let (f, s, m) = workspace(root.path()).await;
+        let uid = m["session_uid"].as_str().unwrap();
+        assert_eq!(moving(&f, &m).await["stage"], "home");
+        let commit = protocol::ws::GitAction::Commit {
+            message: "late".into(),
+        };
+        let result = s.daemon.git_action(uid, "late", &commit).await;
+        assert!(
+            matches!(result,protocol::ws::GitActionResult::Refused{ref code,..} if code==protocol::ws::git_refusal::UNKNOWN_SESSION),
+            "{result:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn workspace_return_closes_the_shell_before_fetch() -> anyhow::Result<()> {
+        let _env = crate::ProcessEnvRead::take();
+        let root = tempfile::tempdir()?;
+        let (f, s, m) = workspace(root.path()).await;
+        let req = crate::terminal::OpenRequest {
+            attachment_id: "t".into(),
+            session_uid: m["session_uid"].as_str().unwrap().into(),
+            cols: 80,
+            rows: 24,
+            output_credit: 65536,
+            resume_after: None,
+            takeover: false,
+            device_id: "d".into(),
+        };
+        let shell = crate::terminal::open(&s.daemon, req).await.unwrap();
+        assert_eq!(moving(&f, &m).await["stage"], "home");
+        let _ = shell.attachment.input(b"echo late > late\n".to_vec());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!root.path().join("checkout/late").exists());
+        assert!(s.daemon.terminals.none_open());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn workspace_return_replays_the_landing() -> anyhow::Result<()> {
+        let _env = crate::ProcessEnvRead::take();
+        let root = tempfile::tempdir()?;
+        let (f, s, m) = workspace(root.path()).await;
+        let project = root.path().join("project");
+        let hidden = root.path().join("hidden");
+        std::fs::rename(&project, &hidden)?;
+        assert_eq!(moving(&f, &m).await["stage"], "failed");
+        assert!(s
+            .daemon
+            .diff(m["session_uid"].as_str().unwrap(), false)
+            .await
+            .is_ok());
+        std::fs::write(root.path().join("checkout/after"), "retry")?;
+        std::fs::rename(hidden, &project)?;
+        let landed = moving(&f, &m).await;
+        assert_eq!(landed["stage"], "home");
+        assert_eq!(std::fs::read_to_string(project.join("after"))?, "retry");
+        drop(s);
+        assert_eq!(moving(&f, &m).await, landed);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn workspace_remove_clears_the_folder_and_baseline() -> anyhow::Result<()> {
+        let _env = crate::ProcessEnvRead::take();
+        let root = tempfile::tempdir()?;
+        let (f, _s, mut m) = workspace(root.path()).await;
+        m["type"] = "sandbox_reach".into();
+        m["agent"] = "claude".into();
+        m["place"] = "E2B".into();
+        assert_eq!(moving(&f, &m).await["stage"], "moved");
+        let uid = m["session_uid"].as_str().unwrap();
+        f.daemon.remove_session(uid).await?;
+        assert!(f.store.get_session(uid)?.is_none());
+        assert!(f.store.remote_baseline(uid)?.is_none());
+        assert!(!protocol::root_dir().join("remote").join(uid).exists());
+        assert!(f.daemon.sandbox_target(uid).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn workspace_cap_stops_open_tools() -> anyhow::Result<()> {
+        use tokio::io::AsyncReadExt;
+        let _env = crate::ProcessEnvRead::take();
+        let root = tempfile::tempdir()?;
+        let (f, s, mut m) = workspace(root.path()).await;
+        m["type"] = "sandbox_reach".into();
+        m["agent"] = "claude".into();
+        m["place"] = "E2B".into();
+        assert_eq!(moving(&f, &m).await["stage"], "moved");
+        let uid = m["session_uid"].as_str().unwrap();
+        let mut pipe = f
+            .daemon
+            .tool_stream(uid, protocol::ws::ToolHelper::ClaudeTools)
+            .await?;
+        let timer = serde_json::from_value(
+            serde_json::json!({"deadline_ms":i64::MAX,"cpus":2,"warning":"","allowance_seconds":0}),
+        )?;
+        crate::sandbox::refresh(&s.daemon, timer).await;
+        assert!(tokio::time::timeout(Duration::from_secs(2), pipe.read_u8())
+            .await?
+            .is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn workspace_returns_the_conversation_to_its_folder_computer() -> anyhow::Result<()> {
+        use serde_json::json;
+        let _env = crate::ProcessEnvRead::take();
+        for same in [true, false] {
+            let root = tempfile::tempdir()?;
+            let (f, s, m) = workspace(root.path()).await;
+            let (other, _) = live_server(Default::default()).await;
+            let a = if same { &f } else { &other };
+            let uid = m["session_uid"].as_str().unwrap().to_owned();
+            let cwd = protocol::root_dir()
+                .join("remote")
+                .join(&uid)
+                .join("checkout");
+            protocol::fsperm::private_dir(&cwd)?;
+            ended_claude_run(&a.store, &cwd, &uid);
+            a.store.write().execute("INSERT INTO session_place(session_uid,here,at,epoch,arrived_seq,frozen_seq) VALUES (?1,1,'E2B',1,0,0)",[&uid])?;
+            let control = |step: &str| json!({"type":"workspace_control","step":step,"session_uid":uid,"move_id":m["move_id"]});
+            if !same {
+                let frozen = loop {
+                    let r = moving(a, &control("freeze")).await;
+                    if r["stage"] != "waiting" {
+                        break r;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                };
+                assert_eq!(frozen["stage"], "frozen");
+                for part in 0..frozen["parts"].as_u64().unwrap() {
+                    let chunk = moving(
+                        a,
+                        &json!({"type":"fetch_move","move_id":m["move_id"],"part":part}),
+                    )
+                    .await;
+                    let stage = json!({"type":"stage_move","session_uid":uid,"move_id":m["move_id"],
+                        "part":part,"parts":frozen["parts"],"digest":frozen["digest"],"data":chunk["data"]});
+                    assert_ne!(moving(&f, &stage).await["stage"], "failed");
+                }
+                let auth = root.path().join("claude/bin/claude.auth");
+                std::fs::write(auth.with_extension("auth_exit"), "1")?;
+                std::fs::write(&auth, r#"{"loggedIn":false}"#)?;
+                let refused = moving(&f, &m).await;
+                assert_eq!(refused["stage"], "failed", "{refused}");
+                assert!(s.daemon.diff(&uid, false).await.is_ok());
+                std::fs::write(auth.with_extension("auth_exit"), "0")?;
+                std::fs::write(auth, r#"{"loggedIn":true}"#)?;
+            }
+            let landed = moving(&f, &m).await;
+            assert_eq!(landed["stage"], "home", "{landed}");
+            if !same {
+                assert_eq!(moving(a, &control("release")).await["stage"], "released");
+                assert!(a.store.get_session(&uid)?.is_none());
+            }
+            assert_eq!(f.store.get_session(&uid)?.unwrap().cwd, m["cwd"]);
+            assert!(!f.daemon.remote_run(&uid));
+            assert_eq!(f.daemon.sessions().await?[0].last_seq, 3);
+        }
         Ok(())
     }
 

@@ -210,7 +210,11 @@ extension Machines {
     /// Wakes the sandbox of the session `key`, as a reply does, with nothing sent.
     @MainActor
     public func resume(session key: String) {
-        sandboxes.first { $0.sandboxSession == key }?.connection.retrySandbox()
+        if let box = workspaceModel(forSession: key), let agent = box.workspaceOwner {
+            Task { _ = await agent.wakeSandbox(for: key) }
+        } else {
+            sandboxes.first { $0.sandboxSession == key }?.connection.retrySandbox()
+        }
     }
 
     /// Why a reply to `key` cannot go: its move or its start is under way, or its sandbox is at its cap or waits for a

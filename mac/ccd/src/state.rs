@@ -6415,12 +6415,16 @@ impl Daemon {
             }
         }
         let uid = session_uid.to_string();
+        let remote = self.remote_run(&uid);
         let outcome = self.db.delete_exited_session(uid).await?;
         Ok(match outcome {
             crate::store::DeleteOutcome::Deleted { events } => {
                 crate::log_info!("deleted session {session_uid} and {events} event(s) on request");
                 // Nothing left to ring about, and stale latches must not leak
                 // onto a future run.
+                if remote {
+                    self.forget_workspace(session_uid).await;
+                }
                 self.push_gate.evict_session(session_uid);
                 self.terminals
                     .end(session_uid, protocol::ws::terminal_closed::RUN_ENDED);
@@ -6564,7 +6568,14 @@ impl Daemon {
 
     pub(crate) fn workspace_cwd(&self, uid: &str) -> Result<Option<String>> {
         if self.sandbox.get().is_some_and(|s| s.session_uid == uid) {
-            return self.store.workspace_cwd(uid);
+            let sql = "SELECT EXISTS(SELECT 1 FROM workspace_returns WHERE session_uid=?1)";
+            if !self
+                .store
+                .read()
+                .query_row(sql, [uid], |row| row.get::<_, bool>(0))?
+            {
+                return self.store.workspace_cwd(uid);
+            }
         }
         Ok(None)
     }
@@ -7070,15 +7081,6 @@ impl Daemon {
         if sandbox.is_none() && self.remote_run(session_uid) {
             return refused(code::BAD_REQUEST, None);
         }
-        let row = if let Some(source) = sandbox {
-            Checkout::new(session_uid, &source.baseline.home.to_string_lossy())
-        } else if let Some(run) = &session {
-            Checkout::new(session_uid, &run.cwd)
-        } else if let Ok(Some(cwd)) = self.workspace_cwd(session_uid) {
-            Checkout::new(session_uid, &cwd)
-        } else {
-            return refused(code::UNKNOWN_SESSION, None);
-        };
         // Preserve strict lock order (`session_control_gate` -> `git_gate`) without re-entering
         // Tokio's write-preferring `RwLock`: when `asking == true`, `Daemon::answer` already holds
         // `session_control_gate(session_uid).read_owned()`.
@@ -7091,6 +7093,15 @@ impl Daemon {
                     .read_owned()
                     .await,
             )
+        };
+        let row = if let Some(source) = sandbox {
+            Checkout::new(session_uid, &source.baseline.home.to_string_lossy())
+        } else if let Some(run) = &session {
+            Checkout::new(session_uid, &run.cwd)
+        } else if let Ok(Some(cwd)) = self.workspace_cwd(session_uid) {
+            Checkout::new(session_uid, &cwd)
+        } else {
+            return refused(code::UNKNOWN_SESSION, None);
         };
         let gate = self.git_gate(&row.cwd).await;
         let _one_at_a_time = gate.lock().await;

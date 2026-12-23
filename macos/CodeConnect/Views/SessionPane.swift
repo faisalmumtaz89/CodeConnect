@@ -157,7 +157,10 @@ struct SessionPane: View {
             if !inPlace { Rectangle().fill(Theme.hairline).frame(width: 1) }
             // The panel ends with the run's shell at its foot, sized by itself: its bar closed, its screen open. In the
             // conversation's place, its tabs row gives the conversation back.
-            ChangesPanel(row: row, model: model, back: inPlace ? { changesOpen = false } : nil)
+            if let workspace = machines.workspaceModel(forSession: row.id) {
+                ChangesPanel(row: row, model: workspace, back: inPlace ? { changesOpen = false } : nil)
+                    .id(ObjectIdentifier(workspace))
+            }
         }
         .frame(width: inPlace ? nil : Self.panelWidth)
         // Not up into the window's toolbar band: the run's header stands there.

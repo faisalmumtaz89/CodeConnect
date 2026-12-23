@@ -153,12 +153,12 @@ final class SandboxLink {
         let active = try await client.wake(record.id)
         quietAt = nil
         keepQuietAt(nil)
+        box = active
         if !attachOnly() {
             try await client.connect(active, record: record) { @Sendable [client] box in
                 _ = try await client.command("pgrep -x ccd", in: box)
             }
         }
-        box = active
         return active.address.replacingSchemeWithWSS
     }
 

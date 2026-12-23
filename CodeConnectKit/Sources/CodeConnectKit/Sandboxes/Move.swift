@@ -128,6 +128,41 @@ public struct SandboxMove: Sendable {
     /// paused: a turn a pause froze cannot go on. A sandbox the provider no longer has is `gone`.
     public func home(_ record: SandboxRecord, moveID: String = SandboxMove.newID()) async throws {
         let listed = try await existing(record)
+        if let workspace = record.workspaceCWD {
+            let (uid, id) = (record.sessionID, "home-" + record.sessionID)
+            let box = try await client.wake(record.id)
+            let reach = SandboxReach(address: box.address, headers: box.headers, secret: record.secret)
+            let transfer = record.agentComputerID != record.folderComputerID
+            if transfer {
+                let frozen = try await home(.workspaceControl(id, uid, "freeze"))
+                guard frozen.stage == .frozen, let count = frozen.parts, let digest = frozen.digest else {
+                    throw Failure.refused(frozen.reason ?? FleetWords.refusedPlainly)
+                }
+                do {
+                    for i in 0..<count {
+                        guard let data = try await home(.fetchMove(id, i)).data else { throw SandboxError.invalidResponse }
+                        let step = try await home(.stageMove(id, uid, i, count, digest, data))
+                        guard step.stage == .staging || step.stage == .staged else { throw Failure.refused(step.reason ?? FleetWords.refusedPlainly) }
+                    }
+                } catch {
+                    _ = try await home(.workspaceControl(id, uid, "resume"))
+                    throw error
+                }
+            }
+            let landed = try await home(.workspaceMove(moveID: id, sessionUID: uid, direction: .home, cwd: "",
+                                                       workspaceCWD: workspace, reach: reach))
+            guard landed.stage == .home else {
+                if transfer && landed.stage == .failed { _ = try await home(.workspaceControl(id, uid, "resume")) }
+                throw Failure.refused(landed.reason ?? FleetWords.refusedPlainly)
+            }
+            if transfer {
+                let release = try await home(.workspaceControl(id, uid, "release"))
+                guard release.stage == .released else { throw Failure.refused(release.reason ?? FleetWords.refusedPlainly) }
+            }
+            if let usage = landed.usage { try SandboxBudget.record(month: usage.month, vcpuMS: usage.vcpu_ms, for: record) }
+            await delete(record)
+            return
+        }
         let claimed = try await home(.claimMove(moveID: moveID, direction: .home, session: record.sessionID, start: nil,
                                                 place: ""))
         guard claimed.stage == .claimed else {

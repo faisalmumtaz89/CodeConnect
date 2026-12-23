@@ -11,6 +11,77 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
     private let studio = DaemonEndpoint(
         host: "studio.tail1234.ts.net", port: 8787, credential: .token("studio-token"), useTLS: false)
 
+    private var remote: SandboxRecord {
+        var record = sandboxRecord("sbx-1")
+        record.folderComputerID = "F"
+        record.agentComputerID = "A"
+        record.workspaceCWD = "/work/app"
+        return record
+    }
+
+    func testWorkspaceUsesFolderComputerAndKeepsTheConversation() throws {
+        let (machines, _) = machines()
+        let agent = machines.current
+        live(agent, minor: Wire.workspaceMinor)
+        agent.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        let box = try sandbox(of: machines)
+        box.connection.injectForTesting(.sessions([]))
+        XCTAssertTrue(machines.model(forSession: uid) === agent)
+        XCTAssertTrue(machines.workspaceModel(forSession: uid) === box)
+        XCTAssertTrue(box.conversation === agent)
+        let block = SessionSandbox.of(try XCTUnwrap(agent.summary(for: uid)), home: "Agent", homeMinor: Wire.workspaceMinor,
+            homeOffline: false, startedOpen: false, record: remote, paused: false, vcpuMS: 0, chosen: nil)
+        XCTAssertEqual(block?.move.title, "Move to Studio")
+    }
+
+    func testWorkspaceLinksWithoutACopy() throws {
+        let (machines, _) = machines()
+        let agent = machines.current
+        live(agent, minor: Wire.workspaceMinor)
+        agent.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        XCTAssertEqual(SandboxCleanup.Standing(agent.summary(for: uid)?.place), .away)
+        XCTAssertEqual(machines.sandboxesToLink(record: { _ in self.remote }), [remote])
+        _ = try sandbox(of: machines)
+        XCTAssertTrue(machines.sandboxesToDrop(record: { _ in self.remote }).isEmpty)
+    }
+
+    func testWorkspaceReplyWakesBeforeRefreshingReach() async throws {
+        let (machines, _) = machines()
+        let agent = machines.current
+        live(agent, minor: Wire.workspaceMinor)
+        agent.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        let box = try sandbox(of: machines)
+        let said = SandboxWakeOnReplyTests.Said()
+        box.connection.startSandbox(remote, client: SandboxWakeOnReplyTests.Provider(said: said), wake: false,
+            budget: { SandboxBudget(used: 0) }, keepQuietAt: { _ in })
+        await until { box.connection.sandboxPaused }
+        agent.connection.sendStub = { [weak agent] frame in
+            let data = try JSONEncoder().encode(frame)
+            let json = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+            guard let id = json["move_id"] as? String else { return }
+            said.add(json["type"] as! String)
+            agent?.connection.injectForTesting(.moveState(MoveState(moveID: id, stage: .moved)))
+        }
+        let task = Task { await agent.wakeSandbox(for: uid) }
+        await until { !said.lines.isEmpty }
+        box.connection.simulateSandboxForTesting()
+        live(box, minor: Wire.workspaceMinor)
+        let why = await task.value
+        XCTAssertNil(why)
+        XCTAssertEqual(said.lines, ["wake", "sandbox_reach"])
+    }
+
+    func testWorkspaceRemoveWaitsForTheFolderComputer() async throws {
+        let (machines, _) = machines()
+        live(machines.current, minor: Wire.workspaceMinor)
+        machines.current.connection.injectForTesting(listing(inSandbox, lastSeq: 1))
+        let ask = machines.removeAsk(for: try XCTUnwrap(rows(machines).first))
+        let log = SandboxRemoveTests.Log()
+        let why = await remove(ask, machines, log, record: remote)
+        XCTAssertEqual(why, "Studio is offline.")
+        XCTAssertTrue(log.steps.isEmpty)
+    }
+
     // MARK: - The rig
 
     /// The home computer paired, over a cache and settings of their own; or the pairing and cache of `earlier`, as the

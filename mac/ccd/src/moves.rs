@@ -57,6 +57,7 @@ const STOP_WAIT: Duration = Duration::from_secs(30);
 #[derive(Default)]
 pub(crate) struct Moves {
     pub(crate) reach: Mutex<HashMap<String, Arc<Target>>>,
+    pub(crate) tools: tokio::sync::watch::Sender<()>,
     /// Home: each running move, by id, with the stage it is at and the way to stop it.
     running: Mutex<HashMap<String, (MoveStage, tokio::task::AbortHandle)>>,
     /// Home: the sandbox each move reaches, by id, as a device handed it.
@@ -183,6 +184,13 @@ pub(crate) async fn handle(
         _ => {}
     }
     Some(match message {
+        ClientMessage::WorkspaceControl {
+            move_id,
+            session_uid,
+            step,
+        } => workspace_control(daemon, session_uid, move_id, step)
+            .await
+            .unwrap_or_else(|e| refused(move_id, &format!("{e:#}"))),
         ClientMessage::SandboxReach(m) => reach(daemon, m)
             .await
             .unwrap_or_else(|e| refused(&m.move_id, &format!("{e:#}"))),
@@ -312,13 +320,164 @@ async fn reach(daemon: &Daemon, m: &protocol::ws::SandboxReach) -> Result<Server
     Ok(state(&m.move_id, MoveStage::Moved, Some(uid)))
 }
 
+impl Daemon {
+    pub(crate) async fn forget_workspace(&self, uid: &str) {
+        self.moves.reach.lock().await.remove(uid);
+        let folder = protocol::root_dir().join("remote").join(uid);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
+async fn workspace_control(
+    d: &Arc<Daemon>,
+    uid: &str,
+    id: &str,
+    step: &str,
+) -> Result<ServerMessage> {
+    use anyhow::ensure;
+    use MoveStage::*;
+    let store = &d.store;
+    ensure!(protocol::uid::is_well_formed(uid), "Unknown session");
+    let _control = if d.sandbox.get().is_some() || step == "release" {
+        Some(d.session_control_gate(uid).await.write_owned().await)
+    } else {
+        None
+    };
+    let _gate = d.move_gate(uid).await.lock_owned().await;
+    let reply = |stage| state(id, stage, Some(uid));
+    if let Some(s) = d.sandbox.get() {
+        ensure!(
+            uid == s.session_uid && store.workspace_cwd(uid)?.is_some(),
+            "Wrong workspace"
+        );
+        let args = [uid, id];
+        let hold = "INSERT INTO workspace_returns VALUES (?1,?2,NULL,NULL)
+            ON CONFLICT(session_uid) DO UPDATE SET move_id=?2 WHERE move_id=?2 AND cwd IS NULL";
+        let change = match step {
+            "freeze" => {
+                let _register = d.registration_gate(uid).await.lock_owned().await;
+                ensure!(
+                    store.write().execute(hold, args)? == 1,
+                    "Another move owns this checkout."
+                );
+                d.moves.tools.send_replace(());
+                d.terminals.end_all().await;
+                d.moves.tools.closed().await;
+                ensure!(d.terminals.none_open(), "A shell is still running.");
+                return Ok(reply(Frozen));
+            }
+            "resume" => {
+                "DELETE FROM workspace_returns WHERE session_uid=?1 AND move_id=?2 AND cwd IS NULL"
+            }
+            "release" => "UPDATE workspace_returns SET cwd='' WHERE session_uid=?1 AND move_id=?2",
+            _ => bail!("Unknown move"),
+        };
+        ensure!(
+            store.write().execute(change, args)? == 1,
+            "Another move owns this checkout."
+        );
+        let mut r = reply(if step == "resume" { Active } else { Released });
+        if let ServerMessage::MoveState {
+            stage: Released,
+            usage,
+            ..
+        } = &mut r
+        {
+            *usage = Some(d.timer.lock().unwrap().finish(store)?);
+        }
+        return Ok(r);
+    }
+    if step == "forget" {
+        store
+            .write()
+            .execute("DELETE FROM remote_baselines WHERE session_uid=?1", [uid])?;
+        return Ok(reply(Home));
+    }
+    let place = store.place(uid)?.context("Unknown session")?;
+    ensure!(
+        place.at != HOME && (place.here || place.move_id.as_deref() == Some(id)),
+        "This session has moved."
+    );
+    if step == "stop" {
+        stop_agent(d, uid).await?;
+        d.moves.reach.lock().await.remove(uid);
+        return Ok(reply(Frozen));
+    }
+    if step == "resume" || step == "release" {
+        ensure!(store.unfreeze(uid, id)?, "The session is not moving.");
+        d.moves.frozen.lock().await.remove(id);
+        if step == "resume" {
+            return Ok(reply(Active));
+        }
+        d.delete_exited_session(uid).await?;
+        ensure!(
+            store.get_session(uid)?.is_none(),
+            "The session is still running."
+        );
+        return Ok(reply(Released));
+    }
+    ensure!(step == "freeze", "Unknown move");
+    until_quiet(d, uid).await;
+    stop_agent(d, uid).await?;
+    d.title_written(uid).await;
+    store.freeze_here(uid, id)?;
+    let packed = async {
+        let pkg = store.package_home(uid, id)?;
+        let row = store.get_session(uid)?.context("No session")?;
+        let pkg = if row.claude_session_id.is_none()
+            && row.codex_thread_id.is_none()
+            && pkg.events.is_empty()
+        {
+            pkg
+        } else {
+            with_files(d, uid, &row, pkg).await?
+        };
+        Ok::<_, anyhow::Error>(serde_json::to_vec(&pkg)?)
+    }
+    .await;
+    let bytes = match packed {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            store.unfreeze(uid, id)?;
+            return Err(e);
+        }
+    };
+    let mut r = reply(Frozen);
+    if let ServerMessage::MoveState { digest, parts, .. } = &mut r {
+        *digest = Some(protocol::hash::sha256_hex(&bytes));
+        *parts = Some(bytes.len().div_ceil(PART_BYTES) as u32);
+    }
+    let data = Some(Arc::new(bytes));
+    d.moves.frozen.lock().await.insert(id.into(), data);
+    Ok(r)
+}
+
 /// The folder's computer keeps only the checkout baseline. The sandbox serves this UID at epoch one.
-async fn workspace_move(daemon: &Daemon, m: &protocol::ws::WorkspaceMove) -> Result<ServerMessage> {
+async fn workspace_move(
+    daemon: &Arc<Daemon>,
+    m: &protocol::ws::WorkspaceMove,
+) -> Result<ServerMessage> {
     let (id, uid) = (&m.move_id, &m.session_uid);
     if daemon.sandbox.get().is_some() || !protocol::uid::is_well_formed(uid) {
         bail!("Ask the folder's computer with the session's uid.");
     }
     let _gate = daemon.move_gate(uid).await.lock_owned().await;
+    use anyhow::ensure;
+    use rusqlite::OptionalExtension;
+    use ServerMessage::MoveState;
+    let store = &daemon.store;
+    let sql = "SELECT cwd,usage FROM workspace_returns WHERE session_uid=?1 AND move_id=?2";
+    let read = |r: &rusqlite::Row| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?));
+    let result = store.read().query_row(sql, [uid, id], read).optional()?;
+    if let Some((path, total)) = result {
+        let mut r = state(id, MoveStage::Home, Some(uid));
+        if let MoveState { cwd, usage, .. } = &mut r {
+            *cwd = Some(path);
+            *usage = total.map(|s| serde_json::from_str(&s)).transpose()?;
+        }
+        return Ok(r);
+    }
+    let mut final_usage = None;
     let target = Target {
         address: m.address.clone(),
         headers: m.headers.clone(),
@@ -326,18 +485,21 @@ async fn workspace_move(daemon: &Daemon, m: &protocol::ws::WorkspaceMove) -> Res
         session_uid: uid.clone(),
         ..Default::default()
     };
-    let link = Link::open(&target).await?;
+    let mut link = Link::open(&target).await?;
     if link.minor < 101 {
         bail!("Update the sandbox before moving this session.");
     }
     if serves(&link, uid).is_err() {
         bail!("This sandbox serves another session.");
     }
-    let saved = daemon.store.remote_baseline(uid)?;
+    let saved = store.remote_baseline(uid)?;
     let (home, there) = (Path::new(&m.cwd), Path::new(&m.workspace_cwd));
     if let Some(b) = &saved {
-        let served = link.sandbox.and_then(|s| s.workspace_cwd);
-        if b.home != home || b.sandbox != there || served.as_ref() != Some(&m.workspace_cwd) {
+        let served = link.sandbox.as_ref().and_then(|s| s.workspace_cwd.as_ref());
+        if (!m.cwd.is_empty() && b.home != home)
+            || b.sandbox != there
+            || served != Some(&m.workspace_cwd)
+        {
             bail!("This sandbox does not hold the expected checkout.");
         }
     }
@@ -345,13 +507,13 @@ async fn workspace_move(daemon: &Daemon, m: &protocol::ws::WorkspaceMove) -> Res
     let (stage, landed) = match m.direction {
         MoveDirection::Out => {
             if saved.is_none() {
-                if daemon.store.place(uid)?.is_some()
+                if store.place(uid)?.is_some()
                     || daemon.db.get_session(uid.clone()).await?.is_some()
                 {
                     bail!("This session already exists.");
                 }
                 let baseline = remote.send(id, home, there, Some(uid)).await?;
-                daemon.store.write().execute(
+                store.write().execute(
                     "INSERT INTO remote_baselines VALUES (?1, ?2)",
                     [uid, &serde_json::to_string(&baseline)?],
                 )?;
@@ -360,15 +522,157 @@ async fn workspace_move(daemon: &Daemon, m: &protocol::ws::WorkspaceMove) -> Res
         }
         MoveDirection::Home => {
             let baseline = saved.context("This computer has no checkout to bring home.")?;
-            let landing = remote.receive(uid, id, &baseline).await?;
-            let sql = "DELETE FROM remote_baselines WHERE session_uid=?1";
-            daemon.store.write().execute(sql, [uid])?;
-            let cwd = landing.path.to_string_lossy().into_owned();
-            (MoveStage::Home, Some(cwd))
+            let local = store.get_session(uid)?;
+            let mut package = None;
+            let mut files = Vec::new();
+            let mut agent = AgentKind::Claude;
+            let mut sessions = Default::default();
+            let mut thread = None;
+            if let Some(row) = local.as_ref() {
+                ensure!(daemon.remote_run(uid), "This session has moved.");
+                until_quiet(daemon, uid).await;
+                stop_agent(daemon, uid).await?;
+                agent = row.agent.clone();
+                if row.claude_session_id.is_some() {
+                    let home = agent_home(daemon, uid, &agent)?.context("No agent home")?;
+                    sessions = claude_sessions(daemon, uid, row).await?;
+                    let record = Record::Claude {
+                        sessions: &sessions,
+                    };
+                    files = agent_record::read_record(&home, &record)?;
+                }
+            } else if let Some(s) = {
+                let mut parts = daemon.moves.staging.lock().await;
+                parts.remove(id)
+            } {
+                ensure!(
+                    s.session_uid == *uid && s.parts.iter().all(Option::is_some),
+                    "Missing conversation"
+                );
+                let bytes: Vec<u8> = s.parts.iter().flatten().flatten().copied().collect();
+                let mut pkg: Package = serde_json::from_slice(&bytes)?;
+                ensure!(pkg.session_uid == *uid && pkg.at == HOME, "Wrong session");
+                let row = pkg.session.as_ref().context("No session")?;
+                let name = row
+                    .get("agent")
+                    .and_then(serde_json::Value::as_str)
+                    .context("No agent")?;
+                agent = AgentKind::from_str_lossy(name);
+                if let Err(why) = can_start(daemon, uid, &agent).await {
+                    daemon.moves.staging.lock().await.insert(id.clone(), s);
+                    bail!("{why} It stays in the sandbox.");
+                }
+                (thread, sessions) = carried(&pkg, None, Vec::new())?;
+                files = std::mem::take(&mut pkg.files);
+                run_folder(daemon, uid)?;
+                package = Some(pkg);
+            } else if m.cwd.is_empty() {
+                bail!("Missing conversation");
+            }
+            let control = |step: &str| ClientMessage::WorkspaceControl {
+                move_id: id.clone(),
+                session_uid: uid.clone(),
+                step: step.into(),
+            };
+            let frozen = link.ask(id, &control("freeze"), ASK_WAIT).await?;
+            let ready = matches!(
+                frozen,
+                MoveState {
+                    stage: MoveStage::Frozen,
+                    ..
+                }
+            );
+            ensure!(ready, "The sandbox did not stop.");
+            let result = remote
+                .receive(uid, &crate::secret::device_id()?, &baseline)
+                .await;
+            let landing = match result {
+                Ok(landed) => landed,
+                Err(e) => {
+                    link.ask(id, &control("resume"), ASK_WAIT).await?;
+                    return Err(e);
+                }
+            };
+            let path = landing.path.to_string_lossy().into_owned();
+            let home = agent_home(daemon, uid, &agent)?;
+            let slug = path.replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+            for file in &mut files {
+                if let Some(rest) = file.path.strip_prefix("projects/") {
+                    let (_, name) = rest.split_once('/').context("Invalid project")?;
+                    if !name.starts_with("memory/") {
+                        file.path = format!("projects/{slug}/{name}");
+                    }
+                }
+            }
+            let record = match thread.as_deref() {
+                Some(thread) => Record::Codex { thread },
+                None => Record::Claude {
+                    sessions: &sessions,
+                },
+            };
+            agent_record::write_files(
+                home.as_deref(),
+                &protocol::root_dir(),
+                &files,
+                uid,
+                &record,
+            )?;
+            if let Some(mut pkg) = package {
+                pkg.session
+                    .as_mut()
+                    .unwrap()
+                    .insert("cwd".into(), path.clone().into());
+                store.activate(id, 2, &pkg)?;
+                daemon.rebuild_session_facts(uid).await;
+            }
+            {
+                let mut conn = store.write();
+                let tx = conn.transaction()?;
+                if local.is_some() {
+                    for table in ["sessions", "codex_sessions"] {
+                        tx.execute(
+                            &format!("UPDATE {table} SET cwd=?2 WHERE session_uid=?1"),
+                            [uid, &path],
+                        )?;
+                    }
+                    tx.execute(
+                        "UPDATE session_place SET at='home',epoch=epoch+1 WHERE session_uid=?1",
+                        [uid],
+                    )?;
+                }
+                tx.execute("DELETE FROM remote_baselines WHERE session_uid=?1", [uid])?;
+                tx.execute(
+                    "INSERT INTO workspace_returns VALUES(?1,?2,?3,NULL)",
+                    [uid, id, &path],
+                )?;
+                tx.commit()?;
+            }
+            if local.is_some() {
+                daemon.forget_workspace(uid).await;
+            }
+            daemon.read_tree(uid).await;
+            // Once home owns the session, a lost release answer must never restart its old writer.
+            let released = link.ask(id, &control("release"), ASK_WAIT).await;
+            if let Ok(MoveState {
+                stage: MoveStage::Released,
+                usage,
+                ..
+            }) = released
+            {
+                let sql = "UPDATE workspace_returns SET usage=?2 WHERE session_uid=?1";
+                let total = serde_json::to_string(&usage)?;
+                store.write().execute(sql, [uid, &total])?;
+                final_usage = usage;
+            }
+            (MoveStage::Home, Some(path))
         }
     };
     let mut reply = state(id, stage, Some(uid));
-    if let ServerMessage::MoveState { epoch, cwd, .. } = &mut reply {
+    if let MoveState {
+        epoch, cwd, usage, ..
+    } = &mut reply
+    {
+        *usage = final_usage;
         *epoch = landed.is_none().then_some(1);
         *cwd = landed;
     }
@@ -1202,10 +1506,19 @@ async fn package_out(
     row: &crate::store::SessionRow,
 ) -> Result<Package> {
     let (u, m) = (uid.to_string(), move_id.to_string());
-    let mut pkg = daemon
+    let pkg = daemon
         .db
         .run(move |store| store.package_out(&u, &m))
         .await?;
+    with_files(daemon, uid, row, pkg).await
+}
+
+async fn with_files(
+    daemon: &Daemon,
+    uid: &str,
+    row: &crate::store::SessionRow,
+    mut pkg: Package,
+) -> Result<Package> {
     let home = agent_home(daemon, uid, &row.agent)?.context("this agent keeps no record here")?;
     let sessions = claude_sessions(daemon, uid, row).await?;
     let (agent, thread) = (row.agent.clone(), row.codex_thread_id.clone());
@@ -1854,8 +2167,17 @@ async fn stage(
     digest: &str,
     data: &str,
 ) -> ServerMessage {
-    let Some(uid) = served(daemon) else {
-        return refused(move_id, "Only a sandbox takes a session in.");
+    if daemon.sandbox.get().is_none()
+        && matches!(daemon.store.place(session_uid), Ok(Some(p)) if p.at == HOME && p.last_move.as_deref() == Some(move_id))
+    {
+        return state(move_id, MoveStage::Staged, Some(session_uid));
+    }
+    let uid = match served(daemon) {
+        Some(uid) => uid,
+        None if matches!(daemon.store.remote_baseline(session_uid), Ok(Some(_))) => {
+            session_uid.into()
+        }
+        None => return refused(move_id, "Only a sandbox takes a session in."),
     };
     if session_uid != uid {
         return refused(move_id, &format!("This sandbox serves only session {uid}."));
@@ -1885,6 +2207,9 @@ async fn stage(
                 parts: vec![None; parts as usize],
             };
         }
+        if entry.session_uid != uid {
+            return refused(move_id, "Wrong session");
+        }
         entry.parts[part as usize] = Some(bytes);
         if entry.parts.iter().all(Option::is_some) {
             let whole: Vec<u8> = entry.parts.iter().flatten().flatten().copied().collect();
@@ -1893,6 +2218,9 @@ async fn stage(
                 return refused(move_id, "The package did not arrive whole.");
             }
         }
+    }
+    if daemon.sandbox.get().is_none() {
+        return state(move_id, MoveStage::Staged, Some(&uid));
     }
     sandbox_stage(daemon, move_id).await
 }
@@ -2024,7 +2352,7 @@ async fn freeze(daemon: &Arc<Daemon>, move_id: &str, interrupt: bool) -> ServerM
                 return Ok(None);
             }
             let (u, m) = (uid.clone(), move_id.clone());
-            let mut pkg = daemon
+            let pkg = daemon
                 .db
                 .run(move |store| store.package_home(&u, &m))
                 .await?;
@@ -2033,26 +2361,7 @@ async fn freeze(daemon: &Arc<Daemon>, move_id: &str, interrupt: bool) -> ServerM
                 .get_session(uid.clone())
                 .await?
                 .context("the session is gone")?;
-            let home = agent_home(&daemon, &uid, &row.agent)?
-                .context("this agent keeps no record here")?;
-            let sessions = claude_sessions(&daemon, &uid, &row).await?;
-            let (agent, thread, u) = (row.agent.clone(), row.codex_thread_id.clone(), uid.clone());
-            pkg.files = tokio::task::spawn_blocking(move || {
-                let record = match agent {
-                    AgentKind::Codex => Record::Codex {
-                        thread: thread
-                            .as_deref()
-                            .context("Codex named no thread for this session")?,
-                    },
-                    _ => Record::Claude {
-                        sessions: &sessions,
-                    },
-                };
-                let mut files = agent_record::read_record(&home, &record)?;
-                files.extend(agent_record::read_uploads(&protocol::root_dir(), &u)?);
-                Ok::<_, anyhow::Error>(files)
-            })
-            .await??;
+            let pkg = with_files(&daemon, &uid, &row, pkg).await?;
             Ok::<_, anyhow::Error>(Some(serde_json::to_vec(&pkg)?))
         };
         match packed.await {

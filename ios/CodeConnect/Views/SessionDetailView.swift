@@ -1167,9 +1167,11 @@ struct SessionDetailView: View {
                 .environment(model)
         }
         .sheet(isPresented: $showDiff) {
-            DiffSheet(key: key)
-                .environment(model)
-                .environment(machines)
+            if let workspace = machines.workspaceModel(forSession: key) {
+                DiffSheet(key: key)
+                    .environment(workspace)
+                    .environment(machines)
+            }
         }
         .sheet(isPresented: $showLinkDetail) { LinkHealthSheet() }
         .onAppear {

@@ -23,7 +23,7 @@ struct ChangesPanel: View {
         self.model = model
         self.back = back
         let key = row.id
-        _hunks = State(initialValue: HunkActions(model: model, key: key))
+        _hunks = State(initialValue: HunkActions(model: model.conversation, key: key))
     }
 
     /// The run's computer is offline: the panel keeps what it last read, says so and how old it is, and asks nothing
@@ -711,9 +711,9 @@ private struct ConflictBlock: View {
                 // Its hunks, once read, are what is sent.
                 if active || hovered, let hunks = reply?.hunks {
                     SendToRun(
-                        model: model, key: key,
+                        model: model.conversation, key: key,
                         title: ChangesWords.askToResolve(
-                            model.shownSummary(for: key)?.agent.displayName ?? "the agent"),
+                            model.conversation.shownSummary(for: key)?.agent.displayName ?? "the agent"),
                         id: "changes.conflict.resolve.\(path)"
                     ) {
                         select()
@@ -1112,8 +1112,8 @@ private struct CheckRow: View {
                     }
                     HStack(spacing: Theme.size(8)) {
                         SendToRun(
-                            model: model, key: key,
-                            title: ChangesWords.sendTo(model.shownSummary(for: key)?.agent.displayName ?? "the agent"),
+                            model: model.conversation, key: key,
+                            title: ChangesWords.sendTo(model.conversation.shownSummary(for: key)?.agent.displayName ?? "the agent"),
                             id: "changes.check.send.\(check.name)"
                         ) { ChangesWords.sendCheck(nil, check: check) }
                         if let url = check.url.flatMap(URL.init(string:)) {

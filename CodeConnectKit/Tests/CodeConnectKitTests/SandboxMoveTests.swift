@@ -171,6 +171,16 @@ final class SandboxMoveTests: XCTestCase {
         XCTAssertEqual(steps, ["home claim_move"])
     }
 
+    func testWorkspaceMoveHomeUsesTheCheckoutAndSkipsSignOut() async throws {
+        var box = record
+        box.agentComputerID = "F"
+        box.folderComputerID = "F"
+        box.workspaceCWD = "/work/app"
+        let log = Log()
+        try await move(log, ["workspace_move": MoveState(moveID: "m", stage: .home, cwd: "/project")]).home(box, moveID: "m")
+        XCTAssertEqual(log.steps, ["wake sbx-1", "home workspace_move secret=6 https://8787-sbx-1.example", "delete sbx-1"])
+    }
+
     func testMoveHomeKeepsSandboxUntilUsageIsKnown() async throws {
         let log = Log()
         let back = MoveState(moveID: "m", stage: .home)
@@ -267,7 +277,7 @@ final class SandboxMoveTests: XCTestCase {
             {"type":"move_state","move_id":"m","stage":"claimed","session_uid":"U","root":"/r","cwd":"/c","parts":2}
             """#.utf8))
         guard case .moveState(let decoded) = state else { return XCTFail("\(state)") }
-        XCTAssertEqual(decoded, MoveState(moveID: "m", stage: .claimed, sessionUID: "U", root: "/r", cwd: "/c"))
+        XCTAssertEqual(decoded, MoveState(moveID: "m", stage: .claimed, sessionUID: "U", root: "/r", cwd: "/c", parts: 2))
         let reach = SandboxReach(address: URL(string: "https://sbx.example")!, headers: [:], secret: "s")
         let move = ClientMessage.workspaceMove(moveID: "m", sessionUID: "U", direction: .out, cwd: "/c",
                                               workspaceCWD: "/w", reach: reach)

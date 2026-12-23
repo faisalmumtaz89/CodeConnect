@@ -187,6 +187,9 @@ public final class AppModel {
     /// The sandbox this model's link is held to, by its provider's id; nil when held without its record. The list kept for
     /// a cold launch says which sandbox kept it, and only this sandbox's is restored.
     @ObservationIgnored var sandboxID: String?
+    @ObservationIgnored weak var workspaceOwner: AppModel?
+    public var conversation: AppModel { workspaceOwner ?? self }
+    @ObservationIgnored var workspace: ((String) -> AppModel?)?
     /// Whether the home of `sandboxSession` writes the session again, for a sandbox's model.
     @ObservationIgnored var sandboxHomeWrites: () -> Bool = { false }
     /// Where this sandbox's session reads and does its GitHub: its home. Set when the model is made; nil for a computer's.
@@ -4036,6 +4039,15 @@ public final class AppModel {
     /// A paused sandbox has no hello. Both Codex message paths need it back before checking compose support, and a file
     /// sent again needs it back before it can go.
     func wakeSandbox(for key: String) async -> String? {
+        if sandboxSession == nil, let row = summary(for: key), let provider = row.sandboxProvider, !row.isCopy {
+            if let wait = sandboxWait?(key) { return wait }
+            guard let box = workspace?(key), box.sandboxSession == key else { return SandboxMoveWords.noKeyToSandbox }
+            do {
+                let reach = try await box.connection.workspaceReach()
+                let reply = try await connection.move(.sandboxReach(SandboxMove.newID(), key, row.agent.rawValue, provider, reach))
+                return reply.stage == .moved ? nil : reply.reason ?? FleetWords.refusedPlainly
+            } catch { return error.localizedDescription }
+        }
         guard sandboxSession == key, connection.sandboxPaused || connection.sandboxWaking else { return nil }
         if let wait = sandboxWait?(key) { return wait }
         do {
@@ -4875,6 +4887,7 @@ public final class AppModel {
             session: key, text: trimmed, submit: submit, attachments: files)
         let moving = summary(for: key)?.switching != nil
         do {
+            if sandboxSession == nil, let why = await wakeSandbox(for: key) { return .failed(why) }
             let result = try await connection.sendText(
                 session: key, text: trimmed, submit: submit,
                 requestID: requestID, payloadHash: payloadHash, attachments: files)

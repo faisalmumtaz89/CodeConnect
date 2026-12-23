@@ -998,6 +998,7 @@ const SESSION_SCOPED_TABLES: &[&str] = &[
     "rewind_ops",
     "session_place",
     "remote_baselines",
+    "workspace_returns",
     "sandbox_workspaces",
 ];
 
@@ -8816,6 +8817,7 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             month TEXT PRIMARY KEY,
             vcpu_ms INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS workspace_returns(session_uid TEXT PRIMARY KEY NOT NULL, move_id TEXT NOT NULL, cwd TEXT, usage TEXT);
         CREATE TABLE IF NOT EXISTS remote_baselines(session_uid TEXT PRIMARY KEY NOT NULL, baseline TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS sandbox_workspaces(session_uid TEXT PRIMARY KEY NOT NULL, workspace_cwd TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS session_place(

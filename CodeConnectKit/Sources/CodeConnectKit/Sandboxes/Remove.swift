@@ -7,14 +7,23 @@ extension SandboxMove {
     /// paused one is never woken for it. One the provider no longer has is deleted already; any other failure throws in its
     /// cause's words and keeps the session, its sandbox and the record.
     public func remove(_ record: SandboxRecord, moveID: String = SandboxMove.newID()) async throws {
+        if record.workspaceCWD != nil {
+            let stopped = try await home(.workspaceControl(moveID, record.sessionID, "stop"))
+            guard stopped.stage == .frozen else { throw Failure.refused(stopped.reason ?? FleetWords.refusedPlainly) }
+        }
         do {
             let listed = try await existing(record)
-            if !provider.paused(listed.state) {
+            if record.workspaceCWD == nil && !provider.paused(listed.state) {
                 signedOut(await SandboxSignOut.run(client: client, id: record.id, box: nil))
             }
             try await client.delete(record.id)
         } catch {
             if case SandboxError.gone = gone(error) {} else { throw error }
+        }
+        if record.workspaceCWD != nil {
+            let reply = try await home(.workspaceControl(moveID, record.sessionID, "forget"))
+            guard reply.stage == .home else { throw Failure.refused(reply.reason ?? FleetWords.refusedPlainly) }
+            return
         }
         let said = try await home(.loseMove(moveID: moveID, session: record.sessionID))
         guard said.stage == .home else {
@@ -36,6 +45,7 @@ extension Machines {
     public func removeBlocked(_ row: FleetRow) -> String? {
         if canRemoveStart(row) { return nil }
         if flows[row.id]?.outcome == .running || startUnderWay(row.id) { return SandboxMoveWords.isMoving }
+        if let folder = workspaceModel(forSession: row.id)?.githubHome, folder.offline { return SandboxSessionWords.offline(folder.name) }
         guard row.summary.sandboxProvider != nil, let home = model(for: row.machineID), home.linkOffline else { return nil }
         return SandboxSessionWords.offline(home.machineName ?? "your computer")
     }
@@ -63,7 +73,7 @@ extension Machines {
         return RemoveAsk(
             row: row,
             words: SandboxMoveWords.removeAsk(
-                title: row.title, agent: agent, home: model(for: row.machineID)?.machineName ?? "your computer",
+                title: row.title, agent: agent, home: workspaceModel(forSession: row.id)?.githubHome?.name ?? model(for: row.machineID)?.machineName ?? "your computer",
                 working: working),
             start: false)
     }
@@ -101,7 +111,24 @@ extension Machines {
             }
             if row.summary.sandboxProvider != nil {
                 guard let record = record(row.id) else { return SandboxMoveWords.noKeyToSandbox }
-                try await move(record) { try await home.connection.move($0) }.remove(record)
+                let folder: AppModel
+                if let id = record.folderComputerID {
+                    guard let linked = model(daemonID: id), !linked.linkOffline else {
+                        return SandboxSessionWords.offline(record.home ?? "your computer") + "."
+                    }
+                    folder = linked
+                } else { folder = home }
+                let removal = try await move(record) { frame in
+                    if case .workspaceControl(_, _, "forget") = frame { return try await folder.connection.move(frame) }
+                    return try await home.connection.move(frame)
+                }
+                try await removal.remove(record)
+                if record.workspaceCWD != nil {
+                    if let why = FleetWords.removalRefused(await home.removeSession(row.summary)) { return why }
+                    try removal.records.remove(row.id)
+                    dropSandbox(session: row.id)
+                    return nil
+                }
                 await handedHome(row.id, to: home)
             }
         } catch {

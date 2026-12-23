@@ -380,7 +380,7 @@ struct FleetView: View {
                     .environment(model)
             }
             .sheet(item: $diffRoute) { route in
-                if let model = machines.screenModel(forSession: route.key) {
+                if let model = machines.workspaceModel(forSession: route.key) {
                     DiffSheet(key: route.key)
                         .environment(model)
                         .environment(machines)

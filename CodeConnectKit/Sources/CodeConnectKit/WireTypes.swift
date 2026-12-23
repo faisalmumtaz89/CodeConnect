@@ -3124,6 +3124,10 @@ public enum ClientMessage: Sendable {
     /// Claim a move of a session at its home before any sandbox is made (minor 94), answered `moveState`: `session` to
     /// move it, or `start` for one that begins in a sandbox; `place` is the provider's name.
     case claimMove(moveID: String, direction: MoveDirection, session: String?, start: SandboxStart?, place: String)
+    case sandboxReach(String, String, String, String, SandboxReach)
+    case workspaceControl(String, String, String)
+    case fetchMove(String, Int)
+    case stageMove(String, String, Int, Int, String, String)
     /// Move the checkout alone. The folder's computer answers with a MoveState.
     case workspaceMove(moveID: String, sessionUID: String, direction: MoveDirection, cwd: String, workspaceCWD: String, reach: SandboxReach)
     /// Hand home the sandbox of a claimed move: its address, the provider's headers that reach it and its secret, which
@@ -3242,6 +3246,9 @@ public struct MoveState: Decodable, Equatable, Sendable {
         let vcpu_ms: UInt64
     }
 
+    let parts: Int?
+    let digest: String?
+    let data: String?
     let usage: Usage?
     public let moveID: String
     public let stage: MoveStage
@@ -3252,7 +3259,10 @@ public struct MoveState: Decodable, Equatable, Sendable {
     public let cwd: String?
 
     public init(moveID: String, stage: MoveStage, sessionUID: String? = nil, reason: String? = nil,
-                root: String? = nil, cwd: String? = nil, epoch: UInt64? = nil) {
+                root: String? = nil, cwd: String? = nil, epoch: UInt64? = nil, parts: Int? = nil, data: String? = nil) {
+        self.parts = parts
+        digest = nil
+        self.data = data
         usage = nil
         self.moveID = moveID
         self.stage = stage
@@ -3267,7 +3277,7 @@ public struct MoveState: Decodable, Equatable, Sendable {
         case moveID = "move_id"
         case stage
         case sessionUID = "session_uid"
-        case reason, root, cwd, usage, epoch
+        case reason, root, cwd, usage, epoch, parts, digest, data
     }
 }
 
@@ -3370,7 +3380,7 @@ extension ClientMessage: Encodable {
         case brief
         case epoch
         case moveID = "move_id"
-        case direction, start, place, address, headers, secret, timer, interrupt, index, reason
+        case direction, start, place, address, headers, secret, timer, interrupt, index, reason, part, parts, digest, step
         case cwd
         case workspaceCWD = "workspace_cwd"
     }
@@ -3718,6 +3728,32 @@ extension ClientMessage: Encodable {
             try c.encode("cancel_handoff", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(token, forKey: .token)
+        case .sandboxReach(let id, let uid, let agent, let place, let reach):
+            try c.encode("sandbox_reach", forKey: .type)
+            try c.encode(id, forKey: .moveID)
+            try c.encode(uid, forKey: .sessionUID)
+            try c.encode(agent, forKey: .agent)
+            try c.encode(place, forKey: .place)
+            try c.encode(reach.address.absoluteString, forKey: .address)
+            try c.encode(reach.headers, forKey: .headers)
+            try c.encode(reach.secret, forKey: .secret)
+        case .workspaceControl(let id, let uid, let step):
+            try c.encode("workspace_control", forKey: .type)
+            try c.encode(id, forKey: .moveID)
+            try c.encode(uid, forKey: .sessionUID)
+            try c.encode(step, forKey: .step)
+        case .fetchMove(let id, let part):
+            try c.encode("fetch_move", forKey: .type)
+            try c.encode(id, forKey: .moveID)
+            try c.encode(part, forKey: .part)
+        case .stageMove(let id, let uid, let part, let parts, let digest, let data):
+            try c.encode("stage_move", forKey: .type)
+            try c.encode(id, forKey: .moveID)
+            try c.encode(uid, forKey: .sessionUID)
+            try c.encode(part, forKey: .part)
+            try c.encode(parts, forKey: .parts)
+            try c.encode(digest, forKey: .digest)
+            try c.encode(data, forKey: .data)
         case .workspaceMove(let id, let uid, let direction, let cwd, let workspace, let reach):
             try c.encode("workspace_move", forKey: .type)
             try c.encode(id, forKey: .moveID)
@@ -4137,6 +4173,7 @@ extension ServerMessage: Decodable {
         case note
         case conflicts
         case hunks
+        case moveID = "move_id"
         case hunksComplete = "hunks_complete"
         case gh, login
         case children
@@ -4335,6 +4372,9 @@ extension ServerMessage: Decodable {
                 sessionID: try c.decode(String.self, forKey: .sessionID),
                 requestID: try c.decode(String.self, forKey: .requestID),
                 result: try c.decode(RewindResult.self, forKey: .result))
+        case "move_part":
+            self = .moveState(MoveState(moveID: try c.decode(String.self, forKey: .moveID), stage: .frozen,
+                                        data: try c.decode(String.self, forKey: .data)))
         case "move_state":
             self = .moveState(try MoveState(from: decoder))
         case "started_children":

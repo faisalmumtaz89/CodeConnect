@@ -24,14 +24,14 @@ public enum SandboxMoveWords {
     /// and vCPU-hours) and, when one is left in it, the stashes that go with it (`stashes`, nil when it could not be
     /// asked).
     public static func moveHomeAsk(
-        title: String, home: String, agent: StartAgent, mode: String?, working: Bool, ran: String?, stashes: Int?
+        title: String, home: String, agent: StartAgent, mode: String?, working: Bool, ran: String?, stashes: Int?, workspace: Bool = false
     ) -> AskWords {
         AskWords(
             title: "Move “\(title)” to \(home)?",
             items: (working ? [.init(mark: "clock", words: "\(agent.shortName) finishes its turn first")] : []) + [
                 .init(mark: "arrow.right", words: "Brings back all the code and \(agent.shortName)’s conversation"),
                 .init(mark: "terminal", words: "\(agent.shortName) carries on there in \(mode ?? "its mode from home")"),
-                .init(mark: "trash", words: "Signs \(agent.shortName) out and deletes the sandbox"),
+                .init(mark: "trash", words: workspace ? "Deletes the sandbox" : "Signs \(agent.shortName) out and deletes the sandbox"),
             ],
             note: [ran.map { "It ran \($0)." }, lost(stashes)].compactMap { $0 }.joined(separator: " "),
             cancel: "Cancel", confirm: "Move")

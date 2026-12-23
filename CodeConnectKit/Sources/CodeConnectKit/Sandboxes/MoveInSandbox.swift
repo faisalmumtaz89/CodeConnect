@@ -25,14 +25,14 @@ extension Machines {
         if row.summary.sandboxProvider != nil {
             let record = (try? SandboxRecords.load(row.id)) ?? nil
             var stashes: Int?
-            if let record { stashes = await self.stashes(in: record, folder: row.summary.cwd) }
+            if let record { stashes = await self.stashes(in: record, folder: record.workspaceCWD ?? row.summary.cwd) }
             let modes = StartContext(model: homeModel).modes(agent) + (row.summary.menus?.modes ?? [])
             return SandboxMoveWords.moveHomeAsk(
-                title: row.title, home: home, agent: agent,
+                title: row.title, home: record?.folderComputerID == nil ? home : record?.home ?? home, agent: agent,
                 mode: SandboxMoveWords.homeMode(homeModel.summary(for: row.id), modes: modes), working: working,
                 ran: record.map {
                     SandboxMoveWords.ranInAll(vcpuMS: SandboxBudget.current(for: $0.provider).vcpuMS(of: $0), cpus: $0.size.cpus)
-                }, stashes: stashes)
+                }, stashes: stashes, workspace: record?.workspaceCWD != nil)
         }
         guard let provider = providers.rows.first(where: { $0.isDefault && $0.added })?.provider else { return nil }
         return SandboxMoveWords.moveOutAsk(
@@ -55,14 +55,29 @@ extension Machines {
             guard let record = try SandboxRecords.load(row.id) else {
                 throw SandboxMove.Failure.refused(SandboxMoveWords.noKeyToSandbox)
             }
+            let folder: AppModel
+            if let id = record.folderComputerID {
+                guard let linked = model(daemonID: id), !linked.linkOffline else {
+                    throw SandboxMove.Failure.refused(SandboxSessionWords.offline(record.home ?? "your computer"))
+                }
+                folder = linked
+            } else { folder = home }
             flow = SandboxFlow(
-                provider: record.provider, agent: agent, folder: row.label.project, home: home.machineName ?? "your computer",
+                provider: record.provider, agent: agent, folder: row.label.project, home: folder.machineName ?? "your computer",
                 message: "",
                 doing: .init(
                     client: { try await Machines.providerClient(record.provider) },
-                    home: { try await home.connection.move($0) }, job: .moveHome(record),
+                    home: { frame in
+                        switch frame {
+                        case .workspaceControl, .fetchMove: return try await home.connection.move(frame)
+                        default: return try await folder.connection.move(frame)
+                        }
+                    }, job: .moveHome(record),
                     link: { SandboxDaemonLink(client: $0) },
-                    open: { [weak self] record, _ in await self?.handedHome(record.sessionID, to: home) }))
+                    open: { [weak self] record, _ in
+                        if folder !== home { home.refreshFleet() }
+                        await self?.handedHome(record.sessionID, to: folder)
+                    }))
         } else {
             guard let provider = providers.rows.first(where: { $0.isDefault && $0.added })?.provider else {
                 throw SandboxMove.Failure.refused("No sandbox provider is added.")
@@ -107,7 +122,7 @@ extension Machines {
     func sandboxesToLink(record: (String) -> SandboxRecord? = { (try? SandboxRecords.load($0)) ?? nil }) -> [SandboxRecord] {
         let ownUnknown = starts.contains { $0.outcome == .running && $0.session == nil }
         return models.flatMap(\.fleet).compactMap { row in
-            guard row.summary.sandboxProvider != nil, row.summary.isCopy || startsElsewhere(row.id) && !ownUnknown,
+            guard row.summary.sandboxProvider != nil, row.summary.isCopy || row.summary.place?.moving == nil || startsElsewhere(row.id) && !ownUnknown,
                 !sandboxes.contains(where: { $0.sandboxSession == row.id }), !linking.contains(row.id),
                 flows[row.id]?.outcome != .running
             else { return nil }
@@ -154,7 +169,7 @@ extension Machines {
             linking.insert(uid)
             Task {
                 defer { linking.remove(uid) }
-                guard let client = try? await Self.providerClient(record.provider), let model = holdSandbox(session: uid, sandboxID: record.id) else { return }
+                guard let client = try? await Self.providerClient(record.provider), let model = holdSandbox(session: uid, sandboxID: record.id, record: record) else { return }
                 model.connection.startSandbox(record, client: client, wake: false, attachOnly: { [weak self] in
                     self?.startUnderWay(uid) == true
                 })

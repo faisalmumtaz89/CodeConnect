@@ -826,6 +826,11 @@ pub enum ClientMessage {
     WorkspaceMove(WorkspaceMove),
     /// Start or refresh a computer-hosted run. Only the paired device supplies reach.
     SandboxReach(SandboxReach),
+    WorkspaceControl {
+        move_id: String,
+        session_uid: String,
+        step: String,
+    },
     /// Hand this authenticated connection to one helper in the sandbox's checkout.
     OpenToolStream {
         uid: String,

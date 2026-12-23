@@ -480,7 +480,7 @@ pub(crate) async fn refresh(daemon: &Daemon, update: protocol::ws::SandboxTimer)
     let uid = &daemon.sandbox.get().unwrap().session_uid;
     let working = match daemon.db.get_session(uid.clone()).await {
         Ok(Some(row)) => daemon.may_be_working(&row).await,
-        Ok(None) => false,
+        Ok(None) => update.starts_turn || daemon.moves.tools.receiver_count() > 0,
         Err(_) => true,
     };
     let waiting = daemon.has_pending_card(uid).await;
@@ -509,6 +509,9 @@ pub(crate) async fn refresh(daemon: &Daemon, update: protocol::ws::SandboxTimer)
     }
     if let Err(err) = timer.save(&daemon.store, now) {
         crate::log_error!("could not record sandbox use: {err:#}");
+    }
+    if timer.capped {
+        daemon.moves.tools.send_replace(());
     }
     ServerMessage::SandboxTime {
         month: timer.month.clone(),
@@ -564,6 +567,7 @@ pub(crate) async fn watch(daemon: Arc<Daemon>) {
             }
         };
         if stop {
+            daemon.moves.tools.send_replace(());
             daemon.stop_run(uid).await;
         }
         if let Some((kind, message)) = notice {
@@ -589,6 +593,45 @@ pub(crate) async fn watch(daemon: Arc<Daemon>) {
 mod clock_tests {
     use super::*;
     use protocol::ws::ClientMessage;
+
+    #[tokio::test]
+    async fn workspace_turn_is_not_quiet_after_six_minutes() {
+        let daemon = Daemon::new(
+            Default::default(),
+            Arc::new(crate::store::Store::open_temp("remote-time")),
+            Arc::new(crate::apns::LoggingPushSender::new()),
+            crate::state::Endpoint {
+                host: "localhost".into(),
+                port: 1,
+                tls: false,
+            },
+        );
+        let uid = protocol::uid::new().unwrap();
+        assert!(daemon
+            .sandbox
+            .set(Sandbox {
+                session_uid: uid.clone(),
+                secret: "s".into()
+            })
+            .is_ok());
+        daemon
+            .store
+            .write()
+            .execute(
+                "INSERT INTO sandbox_workspaces VALUES (?1,'/project')",
+                [uid],
+            )
+            .unwrap();
+        daemon.timer.lock().unwrap().last = Some(Instant::now() - Duration::from_secs(360));
+        let timer = serde_json::from_value(
+            serde_json::json!({"starts_turn":true,"deadline_ms":i64::MAX,"warning":"","cpus":2}),
+        )
+        .unwrap();
+        assert!(matches!(
+            refresh(&daemon, timer).await,
+            ServerMessage::SandboxTime { quiet: false, .. }
+        ));
+    }
 
     #[test]
     fn a_finished_command_starts_five_minutes_of_activity() {
