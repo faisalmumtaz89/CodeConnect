@@ -115,13 +115,18 @@ fn stamp(m: &Metadata, bytes: &[u8]) -> Stamp {
     (m.ino(), m.mtime(), m.mtime_nsec(), hash)
 }
 
-fn load(path: &Path) -> Result<(Vec<u8>, Metadata)> {
+fn regular_file(path: &Path) -> Result<(File, Metadata)> {
     let mut opts = File::options();
     let f = opts.read(true).custom_flags(libc::O_NONBLOCK).open(path)?;
     let m = f.metadata()?;
     let name = path.display();
     ensure!(!m.is_dir(), "[Errno 21] Is a directory: '{name}'");
     ensure!(m.is_file(), "Use a regular file.");
+    Ok((f, m))
+}
+
+fn load(path: &Path) -> Result<(Vec<u8>, Metadata)> {
+    let (f, m) = regular_file(path)?;
     let mut data = Vec::new();
     f.take(MAX as u64 + 1).read_to_end(&mut data)?;
     ensure!(data.len() <= MAX, "Too large. Read a slice with Bash.");
@@ -316,6 +321,28 @@ pub(crate) async fn serve(
                     "initialize" => json!({"protocolVersion":p["protocolVersion"],"capabilities":{"tools":{}},
                         "serverInfo":{"name":"sbx","version":"1"}}),
                     "tools/list" => list(),
+                    "codeconnect/instructions" => {
+                        let path = root.join("CLAUDE.md");
+                        let mut bytes = Vec::new();
+                        if path.try_exists()? {
+                            regular_file(&path)?.0.take(100_001).read_to_end(&mut bytes)?;
+                        }
+                        let mut md = String::from_utf8_lossy(&bytes).into_owned();
+                        if bytes.len() > 100_000 {
+                            md.pop();
+                            md.push_str("\nUse Read on CLAUDE.md to read the rest.");
+                        }
+                        json!(md)
+                    }
+                    "codeconnect/plan" => {
+                        let plan = fs::read_dir(protocol::root_dir().join("plans").join(uid))?
+                            .flatten()
+                            .filter(|f| f.path().extension().is_some_and(|ext| ext=="md")
+                                && f.file_type().is_ok_and(|t| t.is_file()))
+                            .max_by_key(|f| f.metadata().and_then(|m| m.modified()).ok())
+                            .context("No saved plan")?;
+                        json!(String::from_utf8(load(&plan.path())?.0)?)
+                    }
                     "tools/call" => match name {
                         "Read" | "Edit" | "Write" => file(&cwd, uid, &mut seen, name, a)?,
                         "BashStop" => {

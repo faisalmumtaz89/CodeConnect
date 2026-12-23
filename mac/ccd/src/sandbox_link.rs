@@ -259,18 +259,25 @@ where
     let mut buf = [0; 32768];
     tokio::select! {
         r = async {
-            while let Some(frame) = rx.next().await {
+            let minute = Duration::from_secs(60);
+            let mut by = tokio::time::Instant::now() + minute;
+            while let Some(frame) = tokio::time::timeout_at(by,rx.next()).await? {
                 match frame? {
                     Message::Binary(data) => { touch(); write.write_all(&data).await?; }
-                    Message::Ping(_) | Message::Pong(_) => (),
+                    Message::Pong(_) => by = tokio::time::Instant::now() + minute,
+                    Message::Ping(_) => (),
                     _ => break,
                 }
             }
             Ok(())
         } => r,
         r = async {
+            let mut ping = tokio::time::interval(Duration::from_secs(20));
             loop {
-                let n = read.read(&mut buf).await?;
+                let n = tokio::select! {
+                    n = read.read(&mut buf) => n?,
+                    _ = ping.tick() => { tx.send(Message::Ping(Vec::new())).await?; continue; }
+                };
                 if n == 0 { return Ok(()); }
                 touch();
                 tx.send(Message::Binary(buf[..n].into())).await?;

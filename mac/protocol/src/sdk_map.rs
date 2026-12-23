@@ -203,6 +203,25 @@ pub fn map(session: &SessionKey, turn: Option<&str>, message: &Value) -> Mapped 
             if let (Some(kind), Some(content)) = (kind, content) {
                 let mut payload = json!({"message": {"content": content}});
                 if kind == EventKind::ToolResult {
+                    let sandbox_image = |text: &Value| {
+                        text.as_str().is_some_and(|s| {
+                            s.starts_with("[Image: source: ")
+                                && s.contains("/mcp-sbx-blob-")
+                                && s.ends_with(']')
+                        })
+                    };
+                    for block in payload["message"]["content"].as_array_mut().unwrap() {
+                        if !is_tool_result(block) {
+                            continue;
+                        }
+                        if sandbox_image(&block["content"]) {
+                            block["content"] = json!([]);
+                        } else if let Some(parts) =
+                            block.get_mut("content").and_then(Value::as_array_mut)
+                        {
+                            parts.retain(|p| !sandbox_image(&p["text"]));
+                        }
+                    }
                     if let Some(details) = message
                         .get("tool_use_result")
                         .map(|r| r.pointer("/_meta/codeconnect~1details").unwrap_or(r))
@@ -396,6 +415,29 @@ mod tests {
 
     fn session() -> SessionKey {
         SessionKey::new("01K1B3XQ8ZC0DE5FGH7JKMNPQR", "cc-1")
+    }
+
+    #[test]
+    fn remote_claude_picture_keeps_the_image_without_the_host_path() {
+        let image = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"aW1n"}});
+        let result = |blocks: Value| {
+            map(
+                &session(),
+                None,
+                &json!({"type":"user","uuid":"r","message":{
+             "content":[{"type":"tool_result","tool_use_id":"t","content":blocks}]}}),
+            )
+            .events
+            .remove(0)
+            .payload
+        };
+        let path = json!({"type":"text","text":"[Image: source: /home/a/.claude/tool-results/mcp-sbx-blob-123.png]"});
+        assert_eq!(result(json!([image, path])), result(json!([image])));
+        assert_eq!(result(path["text"].clone()), result(json!([])));
+        assert_eq!(
+            result(json!([path]))["message"]["content"][0]["content"],
+            json!([])
+        );
     }
 
     fn messages() -> Vec<Value> {

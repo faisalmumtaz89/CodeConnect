@@ -1,6 +1,6 @@
 //! The Claude host's stdio server stays connected here while its sandbox sleeps.
 use crate::state::Daemon;
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result};
 use protocol::ws::ToolHelper::ClaudeTools;
 use serde_json::{json, Value};
 use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
@@ -8,9 +8,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::time::timeout;
 
-async fn read(stream: &mut DuplexStream, path: &str) -> Result<String> {
-    let call = json!({"jsonrpc":"2.0","id":0,"method":"tools/call",
-        "params":{"name":"Read","arguments":{"file_path":path,"limit":100000}}});
+async fn read(stream: &mut DuplexStream, method: &str) -> Result<String> {
+    let call = json!({"jsonrpc":"2.0","id":0,"method":method});
     stream.write_all(format!("{call}\n").as_bytes()).await?;
     let mut line = String::new();
     timeout(
@@ -19,26 +18,18 @@ async fn read(stream: &mut DuplexStream, path: &str) -> Result<String> {
     )
     .await??;
     let response: Value = serde_json::from_str(&line)?;
-    let result = &response["result"];
-    let text = result["content"][0]["text"]
+    Ok(response["result"]
         .as_str()
-        .context("Expected text from the sandbox")?;
-    if result["isError"] == true {
-        ensure!(
-            path == "CLAUDE.md" && text.starts_with("[Errno 2]"),
-            "{text}"
-        );
-        return Ok(String::new());
-    }
-    Ok(text
-        .split('\n')
-        .map(|line| line.split_once('\t').map_or(line, |(_, s)| s))
-        .collect::<Vec<_>>()
-        .join("\n"))
+        .context("Expected text from the sandbox")?
+        .to_owned())
 }
 
-pub(crate) async fn plan(d: &Daemon, uid: &str, path: &str) -> Result<String> {
-    read(&mut d.tool_stream(uid, ClaudeTools).await?.0, path).await
+pub(crate) async fn plan(d: &Daemon, uid: &str) -> Result<String> {
+    read(
+        &mut d.tool_stream(uid, ClaudeTools).await?.0,
+        "codeconnect/plan",
+    )
+    .await
 }
 
 pub(crate) async fn open(
@@ -48,7 +39,7 @@ pub(crate) async fn open(
     mut stream: DuplexStream,
     cwd: &Path,
 ) -> Result<String> {
-    let md = read(&mut stream, "CLAUDE.md").await?;
+    let md = read(&mut stream, "codeconnect/instructions").await?;
     let socket = dir.join("sbx.sock");
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(socket)?;

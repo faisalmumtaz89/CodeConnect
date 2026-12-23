@@ -381,6 +381,7 @@ async fn bring_up(
             options: options.clone(),
             prompt: prompt.clone(),
             instructions,
+            workspace: cwd,
         };
         &restricted
     } else {
@@ -1697,10 +1698,7 @@ async fn link(
             }
             Ok(FromHost::Permission { seq, mut request }) if live => {
                 if request.tool_name == "ExitPlanMode" && daemon.remote_run(&uid) {
-                    if let Some(path) = request.input["planFilePath"].as_str() {
-                        let plan = crate::claude_bridge::plan(&daemon, &uid, path)
-                            .await
-                            .unwrap_or_else(|_| "The sandbox did not return the plan.".into());
+                    if let Ok(plan) = crate::claude_bridge::plan(&daemon, &uid).await {
                         request.input["plan"] = plan.into();
                     }
                 }

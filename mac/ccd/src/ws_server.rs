@@ -10214,12 +10214,104 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "CODECONNECT_TEST_AGENT_HOST names the built native host"]
-    async fn remote_claude_modes_cards_and_reconnect() -> anyhow::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+    async fn remote_claude_restart_ends_the_detached_host() -> anyhow::Result<()> {
+        use protocol::event::Lifecycle;
+        use protocol::proc_identity::{boot_identity, read_birth_identity, ProcessIdentity};
         let _env = crate::ProcessEnvRead::take();
-        let tmp = tempfile::tempdir()?;
-        let root = tmp.path();
+        let root = tempfile::tempdir()?;
+        let (a, _s, reach) = remote_claude(root.path(), &silent_host(root.path()), "2.1.357").await;
+        let uid = reach["session_uid"].as_str().unwrap();
+        let mut child = tokio::process::Command::new("/bin/sleep")
+            .arg("90")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()?;
+        let pid = child.id().unwrap() as i32;
+        let host = ProcessIdentity {
+            pid,
+            birth: read_birth_identity(pid).unwrap(),
+        };
+        let ended = tokio::spawn(async move { child.wait().await });
+        a.store.record_host(uid, &host, boot_identity())?;
+        a.store.set_lifecycle(uid, Lifecycle::Live)?;
+        a.daemon.moves.reach.lock().await.clear();
+        a.daemon.recover_hosted_runs(root.path()).await;
+        assert_eq!(
+            a.store.get_session(uid)?.unwrap().lifecycle,
+            Lifecycle::Exited
+        );
+        assert!(ended.is_finished());
+        assert!(listed_lifecycle(&a.daemon, uid).await.1);
+        assert!(!runs_folder(&a, uid).join("stub.pid").exists());
+        assert!(a
+            .daemon
+            .tool_stream(uid, protocol::ws::ToolHelper::ClaudeTools)
+            .await
+            .is_err());
+        assert_eq!(moving(&a, &reach).await["stage"], "moved");
+        assert!(a
+            .daemon
+            .tool_stream(uid, protocol::ws::ToolHelper::ClaudeTools)
+            .await
+            .is_ok());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn remote_claude_large_instructions_keep_the_prefix() -> anyhow::Result<()> {
+        let _env = crate::ProcessEnvRead::take();
+        let root = tempfile::tempdir()?;
+        let (a, _s, reach) = remote_claude(root.path(), &silent_host(root.path()), "2.1.357").await;
+        let uid = reach["session_uid"].as_str().unwrap();
+        std::fs::write(
+            root.path().join("project/CLAUDE.md"),
+            format!("FIRST {}LAST", "猫".repeat(105000)),
+        )?;
+        let (stream, cwd) = a
+            .daemon
+            .tool_stream(uid, protocol::ws::ToolHelper::ClaudeTools)
+            .await?;
+        let prompt = crate::claude_bridge::open(&a.daemon, uid, root.path(), stream, &cwd).await?;
+        assert!(prompt.contains("FIRST 猫") && !prompt.contains("LAST"));
+        assert!(prompt.lines().last().unwrap().contains("read the rest"));
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn remote_claude_silent_stream_outlives_a_lost_peer() -> anyhow::Result<()> {
+        use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+        let (wire, peer) = duplex(65536);
+        let (mut app, io) = duplex(65536);
+        let (mut tools, pipe) = duplex(65536);
+        let (lost, _blackhole) = duplex(65536);
+        let (mut stalled, other) = duplex(65536);
+        for (wire, role, io) in [
+            (wire, Role::Client, io),
+            (peer, Role::Server, pipe),
+            (lost, Role::Client, other),
+        ] {
+            let socket = WebSocketStream::from_raw_socket(wire, role, None).await;
+            tokio::spawn(crate::sandbox_link::pump(socket, io, || {}));
+        }
+        stalled.write_all(b"pending").await?;
+        app.write_all(b"c").await?;
+        assert_eq!(tools.read_u8().await?, b'c');
+        let closed = tokio::time::timeout(Duration::from_secs(75), stalled.read_u8()).await;
+        tokio::time::sleep(Duration::from_secs(180)).await;
+        tools.write_all(b"done").await?;
+        assert_eq!(app.read_u8().await?, b'd');
+        assert!(
+            matches!(closed, Ok(Err(_))),
+            "lost peer still holds the call: {closed:?}"
+        );
+        Ok(())
+    }
+
+    async fn native_remote(
+        root: &std::path::Path,
+    ) -> anyhow::Result<(LiveServer, LiveServer, serde_json::Value)> {
+        use std::os::unix::fs::PermissionsExt;
         let host = root.join("host");
         let config = root.join(".claude");
         std::fs::create_dir(&config)?;
@@ -10236,8 +10328,7 @@ pub(crate) mod tests {
             ),
         )?;
         std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o700))?;
-        let (a, s, reach) = remote_claude(root, &host, "2.1.357").await;
-        let uid = reach["session_uid"].as_str().unwrap();
+        let servers = remote_claude(root, &host, "2.1.357").await;
         let claude = root.join("claude/bin/claude");
         let script =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/remote_claude.py");
@@ -10250,6 +10341,149 @@ pub(crate) mod tests {
             ),
         )?;
         std::fs::write(root.join("project/CLAUDE.md"), "sandbox instructions")?;
+        Ok(servers)
+    }
+
+    #[tokio::test]
+    #[ignore = "CODECONNECT_TEST_AGENT_HOST names the built native host"]
+    async fn remote_claude_restarts_only_for_a_new_message() -> anyhow::Result<()> {
+        let _env = crate::ProcessEnvRead::take();
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let (a, _s, reach) = native_remote(root).await?;
+        let uid = reach["session_uid"].as_str().unwrap();
+        let prompts = root.join("prompts");
+        std::fs::write(&prompts, "")?;
+        let sent = first_remote_message(&a, uid).await;
+        assert!(
+            matches!(sent, protocol::ws::SendTextResult::Sent { .. }),
+            "{sent:?}"
+        );
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while a
+                .store
+                .get_session(uid)
+                .unwrap()
+                .unwrap()
+                .claude_session_id
+                .is_none()
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+        let restarted = Daemon::new(
+            a.daemon.config.clone(),
+            Arc::new(crate::store::Store::open(a.store.temp_db().path())?),
+            Arc::new(crate::apns::LoggingPushSender::new()),
+            crate::state::Endpoint {
+                host: "test.ts.net".into(),
+                port: 8787,
+                tls: false,
+            },
+        );
+        let _ = restarted
+            .relaunch_from
+            .set(a.daemon.relaunch_from.get().unwrap().clone());
+        restarted.recover_hosted_runs(root).await;
+        assert_eq!(std::fs::read_to_string(&prompts)?, "first\n");
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        crate::moves::handle(&restarted, &serde_json::from_value(reach.clone())?, &tx).await;
+        let hash = protocol::hash::send_text_hash(uid, "@secret again", true);
+        let sent = restarted
+            .send_text(
+                uid,
+                "@secret again".into(),
+                Some("again"),
+                Some(&hash),
+                true,
+                7,
+                &[],
+            )
+            .await;
+        if !matches!(sent, protocol::ws::SendTextResult::Sent { .. }) {
+            a.daemon.stop_run(uid).await;
+        }
+        assert!(
+            matches!(sent, protocol::ws::SendTextResult::Sent { .. }),
+            "{sent:?}"
+        );
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while std::fs::read_to_string(&prompts).unwrap().lines().count() < 2 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+        restarted.stop_run(uid).await;
+        assert_eq!(std::fs::read_to_string(prompts)?, "first\nagain\n");
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "CODECONNECT_TEST_AGENT_HOST names the built native host"]
+    async fn remote_claude_plan_after_restart_and_without_a_file() -> anyhow::Result<()> {
+        let _env = crate::ProcessEnvRead::take();
+        let mut plans = vec![];
+        for saved in [true, false] {
+            let tmp = tempfile::tempdir()?;
+            let root = tmp.path();
+            let (a, _s, reach) = native_remote(root).await?;
+            let uid = reach["session_uid"].as_str().unwrap();
+            if saved {
+                let dir = protocol::root_dir().join("plans").join(uid);
+                std::fs::create_dir_all(&dir)?;
+                let old = dir.join("z.md");
+                std::fs::write(&old, "old")?;
+                std::fs::File::open(old)?.set_modified(std::time::SystemTime::UNIX_EPOCH)?;
+                std::fs::write(dir.join("a.md"), "# Saved on S")?;
+            }
+            std::fs::write(
+                root.join("plan-probe"),
+                if saved { "saved" } else { "missing" },
+            )?;
+            let sent = first_remote_message(&a, uid).await;
+            assert!(
+                matches!(sent, protocol::ws::SendTextResult::Sent { .. }),
+                "{sent:?}"
+            );
+            let card = tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    if let Some(row) = a
+                        .store
+                        .list_pending_approvals()
+                        .unwrap()
+                        .into_iter()
+                        .find(|c| c.request_id == "plan")
+                    {
+                        return serde_json::from_str::<protocol::ws::ApprovalCard>(&row.card)
+                            .unwrap();
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await?;
+            plans.push(card.tool_input);
+            a.daemon.stop_run(uid).await;
+        }
+        assert_eq!(
+            plans,
+            vec![
+                serde_json::json!({"plan":"# Saved on S"}),
+                serde_json::json!({})
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "CODECONNECT_TEST_AGENT_HOST names the built native host"]
+    async fn remote_claude_modes_cards_and_reconnect() -> anyhow::Result<()> {
+        let _env = crate::ProcessEnvRead::take();
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let config = root.join(".claude");
+        let (a, s, reach) = native_remote(root).await?;
+        let uid = reach["session_uid"].as_str().unwrap();
         std::fs::write(root.join("project/a"), "one\n")?;
         std::fs::write(root.join("secret"), "private")?;
         let sent = first_remote_message(&a, uid).await;
@@ -10310,7 +10544,11 @@ pub(crate) mod tests {
             disabled.is_empty() && search,
             "unexpected launch overrides [{disabled}], Plan Bash card present = {search}"
         );
-        assert!(cards.iter().all(|c| !c.allow_for_session));
+        assert!(card("personal").allow_for_session);
+        assert!(cards
+            .iter()
+            .filter(|c| c.tool_name == "Bash")
+            .all(|c| !c.allow_for_session));
         assert_eq!(card("plan").tool_input["plan"], "# From S\nstep");
         assert_eq!(std::fs::read_to_string(root.join("project/a"))?, "two\n");
         assert!(!root.join("read-secret").exists());

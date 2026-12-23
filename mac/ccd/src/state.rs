@@ -5008,6 +5008,7 @@ impl Daemon {
         };
         for watch in recorded {
             if self.remote_run(&watch.session_uid) {
+                self.end_remote_host(&watch).await;
                 continue;
             }
             if protocol::proc_identity::liveness(&watch.host)
@@ -5029,6 +5030,18 @@ impl Daemon {
             ));
         }
         self.recover_codex_runs(root, codex_launcher()).await;
+    }
+
+    // A restarted daemon has neither the old relay nor fresh sandbox reach.
+    async fn end_remote_host(self: &Arc<Self>, watch: &crate::store::WatchedHost) {
+        if protocol::proc_identity::liveness(&watch.host)
+            == protocol::proc_identity::Liveness::Alive
+        {
+            if let Some(boot) = watch.boot {
+                crate::claude_host::stop_group(watch.host, boot).await;
+            }
+        }
+        crate::claude_host::end_if_host_gone(self, &watch.session_uid).await;
     }
 
     /// The Codex half of [`Self::recover_hosted_runs`], before any socket is open. Every
@@ -5096,15 +5109,9 @@ impl Daemon {
         // A run its switch was ending has its app-server's stop finished, not its link again: its end is the switch's.
         let mut moving = Vec::new();
         for run in &live {
-            // A restarted daemon has neither the old relay nor fresh sandbox reach.
             if self.remote_run(&run.session_uid) {
                 if let Some(watch) = &run.host {
-                    if protocol::proc_identity::liveness(&watch.host)
-                        == protocol::proc_identity::Liveness::Alive
-                    {
-                        crate::codex_host::stop(&watch.session_uid, watch.host, watch.boot).await;
-                    }
-                    crate::claude_host::end_if_host_gone(self, &watch.session_uid).await;
+                    self.end_remote_host(watch).await;
                 }
                 continue;
             }

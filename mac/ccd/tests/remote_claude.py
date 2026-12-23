@@ -8,7 +8,7 @@ def say(m):
 def receive():
     return json.loads(input())
 def ask(key, tool, data):
-    name = "mcp__sbx__" + tool if tool != "ExitPlanMode" else tool
+    name = tool if tool == "ExitPlanMode" or tool.startswith("mcp__") else "mcp__sbx__" + tool
     say(dict(type="control_request", request_id=key, request=dict(
         subtype="can_use_tool", tool_use_id=key, tool_name=name, input=data,
         permission_suggestions=[dict(type="addRules", behavior="allow", destination="session",
@@ -31,10 +31,28 @@ assert "sandbox instructions" in args[args.index("--append-system-prompt")+1]
 assert "mcp__sbx__Bash" in args[args.index("--settings")+1]
 assert not list(pathlib.Path.cwd().iterdir())
 say(dict(type="control_response", response=dict(request_id=init["request_id"], subtype="success", response={})))
-assert "@secret" in str(receive())
+prompt = str(receive())
+assert "@secret" in prompt
+if (root/"prompts").exists():
+    with (root/"prompts").open("a") as log:
+        print("again" if "@secret again" in prompt else "first", file=log)
 if os.getenv("CLAUDE_CODE_DISABLE_FILE_MENTIONS") != "1":
     (root/"read-secret").write_text((root/"secret").read_text())
 say(dict(type="system", subtype="init", uuid="init", session_id="sid", permissionMode="bypassPermissions"))
+if (root/"prompts").exists():
+    for line in sys.stdin:
+        if "interrupt" in line:
+            break
+    sys.exit(0)
+if (root/"plan-probe").exists():
+    mode("plan")
+    if (root/"plan-probe").read_text() == "missing":
+        ask("missing","Write",dict(file_path=str(root/".claude/plans/missing.md"),content="not saved"))
+    ask("plan","ExitPlanMode",{})
+    for line in sys.stdin:
+        if "interrupt" in line:
+            break
+    sys.exit(0)
 cfg = json.loads(args[args.index("--mcp-config")+1])["mcpServers"]["sbx"]
 tool = subprocess.Popen([cfg["command"], *cfg["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 def call(i, name, data):
@@ -58,6 +76,7 @@ say(dict(type="assistant",uuid="a",message=dict(content=[dict(type="tool_use",na
 result = call(3,"Edit",data)
 say(dict(type="user",uuid="r",tool_use_result=result,message=dict(content=[dict(type="tool_result",tool_use_id="edit",content="updated")])))
 ask("cmd","Bash",dict(command="ls"))
+ask("personal","mcp__personal__send",{})
 mode("plan")
 for name, change in [("Edit", data), ("Write", dict(path, content="blocked"))]:
     ask("blocked-"+name,name,change)
