@@ -150,7 +150,7 @@ fn file(cwd: &Path, seen: &mut Seen, name: &str, a: &Value) -> Result<Value> {
         ensure!(name == "Write", "{missing}");
         (vec![], 0o644, None, path.clone())
     };
-    let changed = seen.get(&path).is_some_and(|s| Some(s) != prior.as_ref());
+    let changed = exists && seen.get(&path).is_some_and(|s| Some(s) != prior.as_ref());
     let old = std::str::from_utf8(&data)?;
     ensure!(!old.contains('\0'), "This tool cannot edit binary files.");
     let mut details = json!({"structuredPatch":[]});
@@ -163,8 +163,19 @@ fn file(cwd: &Path, seen: &mut Seen, name: &str, a: &Value) -> Result<Value> {
         let content = a["content"].as_str().context("Missing content")?;
         (content.to_owned(), text(format!("{msg}{p}")))
     } else {
-        let from = a["old_string"].as_str().context("Missing old_string")?;
-        let to = a["new_string"].as_str().context("Missing new_string")?;
+        let windows = old.matches("\r\n").count();
+        let crlf = windows > 0 && windows == old.matches('\n').count();
+        // Read shows Windows line endings as plain ones, so the edit names them so.
+        let given = |key: &str| -> Result<String> {
+            let text = a[key].as_str().with_context(|| format!("Missing {key}"))?;
+            let plain = crlf && !text.contains('\r');
+            Ok(if plain {
+                text.replace('\n', "\r\n")
+            } else {
+                text.to_owned()
+            })
+        };
+        let (from, to) = (&*given("old_string")?, &*given("new_string")?);
         let n = old.matches(from).count();
         const MISSING: &str = "String to replace not found in file.";
         if n == 0 && changed {
@@ -256,24 +267,27 @@ pub(crate) async fn serve(
     input: impl io::AsyncRead + Unpin,
     mut output: impl io::AsyncWrite + Unpin,
 ) -> Result<()> {
-    let (mut cwd, mut seen) = (cwd.as_ref().to_owned(), Seen::new());
+    let root = cwd.as_ref().canonicalize()?;
+    let (mut cwd, mut seen) = (root.clone(), Seen::new());
     let logs = tempfile::tempdir()?;
     let (mut jobs, mut next) = (tokio::task::JoinSet::new(), 0u64);
     let (mut running, mut stops) = (HashMap::new(), HashMap::new());
     let (finished, mut replies) =
-        mpsc::channel::<(Value, Result<Value>, tempfile::NamedTempFile)>(8);
+        mpsc::channel::<(Value, Result<Value>, tempfile::NamedTempFile, PathBuf)>(8);
     let mut lines = BufReader::new(input).take(MAX as u64).lines();
     loop {
         let (id, result): (Value, Result<Value>) = tokio::select! {
             Some(done) = jobs.join_next() => { done?; continue; }
-            Some((key, result, pwd)) = replies.recv() => {
+            Some((key, result, pwd, from)) = replies.recv() => {
                 running.remove(&key);
                 if key.is_array() {
                     let Some(id) = stops.remove(&key) else { continue };
                     (id, Ok(text("stopped")))
                 } else {
                     let mut dir = String::new();
-                    if pwd.as_file().take(4096).read_to_string(&mut dir).is_ok() && !dir.trim().is_empty() {
+                    let _ = pwd.as_file().take(4096).read_to_string(&mut dir);
+                    // Of calls side by side, one that stayed where it was moves nobody back.
+                    if !dir.trim().is_empty() && Path::new(dir.trim()) != from {
                         cwd = dir.trim().into();
                     }
                     (key, result)
@@ -308,6 +322,7 @@ pub(crate) async fn serve(
                             text("stopped")
                         }
                         "Bash" => {
+                            if !cwd.is_dir() { cwd = root.clone(); }
                             let pwd = tempfile::NamedTempFile::new_in(logs.path())?;
                             let command = a["command"].as_str().context("Missing command")?;
                             let mut cmd = tokio::process::Command::new("bash");
@@ -316,24 +331,17 @@ pub(crate) async fn serve(
                             let path = logs.path().join(format!("{label}.out"));
                             let log = if bg { File::create_new(&path)? } else { tempfile::tempfile()? };
                             // Bash pins the group number on fd 4 until its last server exits.
-                            let report = if bg { "" } else { "echo $? >&3;" };
-                            let script = format!("exec 3>&1 >&2 4<&0 </dev/null\ntrap '{report} wait; exec 3>&-; read -r <&4' EXIT\n{command}\n__rc=$?; pwd -P > \"$CC_PWD\"; exit $__rc");
-                            cmd.args(["-c", &script]).current_dir(&cwd).env("CC_PWD", pwd.path()).process_group(0)
+                            let report = if bg { "" } else { "__rc=$?; pwd -P 2>/dev/null > \"$CC_PWD\"; echo $__rc >&3;" };
+                            let script = format!("exec 3>&1 >&2 4<&0 </dev/null\ntrap '{report} wait; exec 3>&-; read -r <&4' EXIT\n{command}");
+                            cmd.args(["-c", &script]).current_dir(&cwd).env("CC_PWD", pwd.path()).env("GIT_EDITOR", "true").process_group(0)
                                 .stdin(Stdio::piped()).stdout(Stdio::piped())
-                                .stderr(if bg { Stdio::piped() } else { log.try_clone()?.into() });
+                                .stderr(log.try_clone()?);
                             let mut group = Group(crate::spawn::spawn(&mut cmd)?);
-                            if let Some(mut pipe) = group.0.stderr.take() {
-                                let mut out = tokio::fs::File::from_std(log.try_clone()?);
-                                jobs.spawn(async move {
-                                    let _ = io::copy(&mut (&mut pipe).take(MAX as u64), &mut out).await;
-                                    let _ = io::copy(&mut pipe, &mut io::sink()).await;
-                                });
-                            }
                             let key = if bg { json!([label]) } else { id.clone() };
                             let (tx, rx) = oneshot::channel();
                             running.insert(key.clone(), tx);
-                            let ms = a["timeout"].as_u64().unwrap_or(if bg { u64::MAX } else { 120000 });
-                            let finished = finished.clone();
+                            let ms = if bg { u64::MAX } else { a["timeout"].as_u64().unwrap_or(120000) };
+                            let (finished, from) = (finished.clone(), cwd.clone());
                             let (report, reply) = oneshot::channel();
                             let (pid, hold) = (group.0.id().unwrap() as i32, group.0.stdin.take());
                             let mut status = BufReader::new(group.0.stdout.take().unwrap()).take(16).lines();
@@ -347,7 +355,7 @@ pub(crate) async fn serve(
                             });
                             jobs.spawn(async move {
                                 let result = bash(&mut group.0, reply, log, ms, rx).await;
-                                let _ = finished.send((key, result, pwd)).await;
+                                let _ = finished.send((key, result, pwd, from)).await;
                                 let _ = group.0.wait().await;
                             });
                             if !bg { return Ok(None) }
