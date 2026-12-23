@@ -56,6 +56,7 @@ const STOP_WAIT: Duration = Duration::from_secs(30);
 /// The moves this daemon is running or taking part in, in memory.
 #[derive(Default)]
 pub(crate) struct Moves {
+    pub(crate) reach: Mutex<HashMap<String, Arc<Target>>>,
     /// Home: each running move, by id, with the stage it is at and the way to stop it.
     running: Mutex<HashMap<String, (MoveStage, tokio::task::AbortHandle)>>,
     /// Home: the sandbox each move reaches, by id, as a device handed it.
@@ -182,6 +183,9 @@ pub(crate) async fn handle(
         _ => {}
     }
     Some(match message {
+        ClientMessage::SandboxReach(m) => reach(daemon, m)
+            .await
+            .unwrap_or_else(|e| refused(&m.move_id, &format!("{e:#}"))),
         ClientMessage::WorkspaceMove(m) => workspace_move(daemon, m)
             .await
             .unwrap_or_else(|e| refused(&m.move_id, &format!("{e:#}"))),
@@ -249,6 +253,64 @@ pub(crate) async fn handle(
 // ---------------------------------------------------------------------------------------------------------------------
 // Home
 // ---------------------------------------------------------------------------------------------------------------------
+
+fn dormant(uid: String, agent: AgentKind, cwd: String) -> crate::store::SessionRow {
+    let now = protocol::time::now_rfc3339();
+    crate::store::SessionRow {
+        session_uid: uid.clone(),
+        session_id: uid,
+        cwd,
+        claude_session_id: None,
+        transcript_path: None,
+        lifecycle: Lifecycle::Exited,
+        created_at: now.clone(),
+        updated_at: now,
+        agent,
+        codex_thread_id: None,
+    }
+}
+
+async fn reach(daemon: &Daemon, m: &protocol::ws::SandboxReach) -> Result<ServerMessage> {
+    let (uid, store, reach) = (&m.session_uid, &daemon.store, &daemon.moves.reach);
+    if daemon.sandbox.get().is_some()
+        || !protocol::uid::is_well_formed(uid)
+        || !matches!(m.agent, AgentKind::Claude | AgentKind::Codex)
+        || m.place.is_empty()
+        || m.place == HOME
+    {
+        bail!("This computer cannot host that session.");
+    }
+    let _gate = daemon.move_gate(uid).await.lock_owned().await;
+    reach.lock().await.remove(uid);
+    let target = Target {
+        address: m.address.clone(),
+        headers: m.headers.clone(),
+        secret: m.secret.clone(),
+        session_uid: uid.clone(),
+        ..Default::default()
+    };
+    let (_, workspace) = Link::workspace(&target).await?;
+    let name = workspace.file_name().context("Missing project name")?;
+    let cwd = protocol::root_dir().join("remote").join(uid).join(name);
+    if let Some(row) = daemon.db.get_session(uid.clone()).await? {
+        let place = store.place(uid)?.context("Session at home")?;
+        let here = place.here && place.at == m.place && place.move_id.is_none();
+        if !here || Path::new(&row.cwd) != cwd || row.agent != m.agent {
+            bail!("The session moved or is moving.");
+        }
+    } else {
+        protocol::fsperm::private_dir(&cwd)?;
+        let empty = std::fs::read_dir(&cwd)?.next().is_none();
+        anyhow::ensure!(empty, "The session folder is not empty.");
+        let cwd = cwd.to_string_lossy().into_owned();
+        let row = dormant(uid.clone(), m.agent.clone(), cwd);
+        let id = format!("remote:{uid}");
+        let existing = store.record_run(&row, &id, None, None, Some(&m.place))?;
+        anyhow::ensure!(existing.is_none(), "This session already exists.");
+    }
+    reach.lock().await.insert(uid.clone(), Arc::new(target));
+    Ok(state(&m.move_id, MoveStage::Moved, Some(uid)))
+}
 
 /// The folder's computer keeps only the checkout baseline. The sandbox serves this UID at epoch one.
 async fn workspace_move(daemon: &Daemon, m: &protocol::ws::WorkspaceMove) -> Result<ServerMessage> {
@@ -404,6 +466,9 @@ pub(crate) async fn claim(
 /// Why the session `uid` does not move out to a sandbox: another session started it and is listed as its starter (here
 /// and not archived), or it started sessions that are still open (live, or in a sandbox or on the way to one).
 async fn stays_home(daemon: &Arc<Daemon>, uid: &str) -> Option<String> {
+    if daemon.remote_run(uid) {
+        return Some("This session is already in a sandbox.".into());
+    }
     if let Ok(Some(started)) = daemon.db.started_session(uid.to_string()).await {
         let main = started.main_uid;
         let archived = daemon.db.archived_runs().await;
@@ -450,19 +515,7 @@ async fn begin(
         ));
     }
     let uid = protocol::uid::new().map_err(|err| err.to_string())?;
-    let now = protocol::time::now_rfc3339();
-    let row = crate::store::SessionRow {
-        session_uid: uid.clone(),
-        session_id: uid,
-        cwd: start.cwd.clone(),
-        claude_session_id: None,
-        transcript_path: None,
-        lifecycle: Lifecycle::Exited,
-        created_at: now.clone(),
-        updated_at: now,
-        agent: start.agent.clone(),
-        codex_thread_id: None,
-    };
+    let row = dormant(uid, start.agent.clone(), start.cwd.clone());
     // Home takes it in its agent's own default mode: the mode a new session starts in.
     let kept = row.clone();
     let (move_id, place) = (move_id.to_string(), place.to_string());
@@ -987,7 +1040,7 @@ fn run_folder(daemon: &Daemon, uid: &str) -> Result<()> {
 }
 
 /// The sandbox `target`, for its code.
-fn remote(target: &Target) -> crate::transfer::Remote {
+pub(crate) fn remote(target: &Target) -> crate::transfer::Remote {
     crate::transfer::Remote {
         address: target.address.clone(),
         headers: target.headers.clone(),

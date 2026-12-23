@@ -3110,6 +3110,17 @@ impl Store {
         start: Option<&str>,
         account: Option<(&str, &str)>,
     ) -> Result<Option<HostedRun>> {
+        self.record_run(row, request_id, start, account, None)
+    }
+
+    pub(crate) fn record_run(
+        &self,
+        row: &SessionRow,
+        request_id: &str,
+        start: Option<&str>,
+        account: Option<(&str, &str)>,
+        remote: Option<&str>,
+    ) -> Result<Option<HostedRun>> {
         let (table, _) = session_tables_for(&row.agent);
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -3151,6 +3162,15 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![row.session_uid, request_id, start, account, slot],
         )?;
+        if let Some(at) = remote {
+            tx.execute(
+                "INSERT INTO session_place(session_uid,here,at,epoch,arrived_seq,frozen_seq)
+                        VALUES (?1,1,?2,1,0,0)",
+                params![row.session_uid, at],
+            )?;
+            tx.commit()?;
+            return Ok(None);
+        }
         tx.execute(
             &format!("{RECORD_PROJECTS} VALUES (?1, ?2, ?3) {RECORD_PROJECTS_NEWEST}"),
             params![row.cwd, row.created_at, row.agent.as_str()],

@@ -1720,9 +1720,11 @@ async fn hosted_start(
 }
 
 /// Whether the phone may name `path`, for a listing, a new folder, a start or a git
-/// read alike: any absolute path, as a terminal may `cd` anywhere. Every other
-/// refusal is the system's own, from the call that uses the path.
+/// read alike. A remote run's empty folder is reserved for its host.
 fn may_name(path: &str) -> Result<(), String> {
+    if Path::new(path).starts_with(protocol::root_dir().join("remote")) {
+        return Err("Open the sandbox instead.".into());
+    }
     if Path::new(path).is_absolute() {
         Ok(())
     } else {

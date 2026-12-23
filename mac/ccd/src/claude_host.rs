@@ -3022,6 +3022,11 @@ async fn relaunch(
     text: &str,
     deadline: Instant,
 ) -> SendTextResult {
+    if daemon.remote_run(uid) {
+        return SendTextResult::Refused {
+            reason: "This run needs its sandbox.".into(),
+        };
+    }
     let not_running = "This session isn’t running, so nothing was sent.";
     let ended = match daemon.db.claude_relaunch(uid.to_string()).await {
         Ok(Some(ended)) => ended,
@@ -3257,7 +3262,7 @@ async fn relaunch(
     };
     // A run started by another session starts none, relaunched too, and neither does one in a sandbox.
     let starts = match daemon.db.started_sessions().await {
-        Ok(started) => !started.contains_key(uid) && daemon.sandbox.get().is_none(),
+        Ok(started) => !started.contains_key(uid) && daemon.offers_starts(uid),
         Err(err) => {
             crate::log_error!("{uid}: could not read whether it was started: {err:#}");
             let reason = "This session could not start again (whether another session started it could not be \
@@ -3567,7 +3572,7 @@ pub(crate) async fn relaunch_for_rewind(
     );
     let effort = facts.effort.or(facts.ended_with).map(|fact| fact.value);
     let starts = match daemon.db.started_sessions().await {
-        Ok(started) => !started.contains_key(uid) && daemon.sandbox.get().is_none(),
+        Ok(started) => !started.contains_key(uid) && daemon.offers_starts(uid),
         Err(err) => {
             return Err(RelaunchRewindError::Definitive(format!(
                 "could not check started_sessions for rewind launch: {err:#}"

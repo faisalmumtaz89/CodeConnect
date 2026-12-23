@@ -239,6 +239,7 @@ where
         // Its runs are scripted on this computer: none moves to a sandbox.
         ClientMessage::ClaimMove { move_id, .. }
         | ClientMessage::WorkspaceMove(protocol::ws::WorkspaceMove { move_id, .. })
+        | ClientMessage::SandboxReach(protocol::ws::SandboxReach { move_id, .. })
         | ClientMessage::LoseMove { move_id, .. }
         | ClientMessage::RunMove { move_id, .. }
         | ClientMessage::GetMove { move_id }
@@ -299,6 +300,7 @@ where
         | ClientMessage::SandboxSignIn { .. }
         | ClientMessage::SandboxSignInCode { .. }
         | ClientMessage::CancelSandboxSignIn => {}
+        ClientMessage::OpenToolStream { .. } => anyhow::bail!("This is not a sandbox."),
         ClientMessage::Ping => send(sink, &ServerMessage::Pong).await?,
         // Not advertised (`start_session` is false): answered as a daemon below
         // minor 28 answers them.

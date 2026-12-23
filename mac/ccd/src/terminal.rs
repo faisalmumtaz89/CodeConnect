@@ -446,6 +446,9 @@ impl Terminals {
 }
 
 async fn shell_folder(daemon: &Daemon, uid: String) -> Result<String, &'static str> {
+    if daemon.remote_run(&uid) {
+        return Err(terminal_closed::NOT_LIVE);
+    }
     if let Some(cwd) = daemon
         .workspace_cwd(&uid)
         .map_err(|_| terminal_closed::NOT_LIVE)?

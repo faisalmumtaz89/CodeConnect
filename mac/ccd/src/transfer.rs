@@ -2,6 +2,7 @@
 //! only for HTTPS and the sandbox secret checked separately on every request.
 use crate::{git::package, secret::hex};
 use anyhow::{bail, ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use bytes::Bytes;
 use futures_util::{stream, TryStreamExt};
 use http::{Request, Response};
@@ -147,6 +148,22 @@ async fn endpoint(
                 return Ok(full(uid.to_owned()));
             }
         }
+        ["attachment"] => {
+            let uid = route[2];
+            let daemon = daemon.context("Missing sandbox")?;
+            ensure!(daemon.workspace_cwd(uid)?.is_some(), "Wrong workspace");
+            let (id, name, bytes): (String, String, String) = serde_json::from_slice(&data)?;
+            use crate::uploads::is_component;
+            ensure!(is_component(&id) && is_component(&name), "Invalid upload");
+            let dir = crate::uploads::session_folder(&crate::uploads::root(), uid)?
+                .join(format!("remote-{id}"));
+            protocol::fsperm::private_dir(&dir)?;
+            let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+            file.write_all(&STANDARD.decode(bytes)?)?;
+            let path = dir.join(name);
+            file.persist(&path)?;
+            return Ok(full(path.to_string_lossy().into_owned()));
+        }
         ["prepare"] => {
             let (path, tip): (PathBuf, String) = serde_json::from_slice(&data)?;
             let bytes = spawn_blocking(move || -> Result<Vec<u8>> {
@@ -249,6 +266,16 @@ fn client() -> Result<Client> {
 }
 
 impl Remote {
+    pub(crate) async fn attach(&self, uid: &str, path: &Path) -> Result<PathBuf> {
+        let name = path.file_name().context("Missing name")?.to_string_lossy();
+        let parent = path.parent().context("Missing upload")?;
+        let id = parent.file_name().context("Missing id")?.to_string_lossy();
+        let data = STANDARD.encode(tokio::fs::read(path).await?);
+        let body = serde_json::to_vec(&(id, name, data))?;
+        let c = client()?;
+        let reply = self.request(&c, uid, "attachment", body.into()).await?;
+        Ok(PathBuf::from(std::str::from_utf8(&limited(reply).await?)?))
+    }
     async fn request(&self, c: &Client, id: &str, action: &str, data: Bytes) -> Result<Incoming> {
         let mut req = Request::post(format!(
             "{}/transfer/{id}/{action}",

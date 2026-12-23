@@ -1093,6 +1093,9 @@ impl Daemon {
         let _control = self.session_control_gate(run_uid).await.read_owned().await;
         let gate = self.move_gate(run_uid).await;
         let _moving = gate.lock().await;
+        if self.remote_run(run_uid) {
+            return;
+        }
         let row = match self.db.get_session(run_uid.to_string()).await {
             Ok(Some(row)) => row,
             Ok(None) => return,

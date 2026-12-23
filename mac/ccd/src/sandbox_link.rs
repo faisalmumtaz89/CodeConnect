@@ -6,10 +6,12 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use crate::state::Daemon;
 use anyhow::{bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
-use protocol::ws::{ClientMessage, ServerMessage};
-use tokio::io::{AsyncRead, AsyncWrite};
+use protocol::ws::{ClientMessage, ServerMessage, ToolHelper};
+use std::{path::PathBuf, process::Stdio, sync::Arc};
+use tokio::io::{self, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
@@ -52,6 +54,19 @@ pub(crate) struct Link {
 }
 
 impl Link {
+    pub(crate) async fn workspace(target: &Target) -> Result<(Self, PathBuf)> {
+        if !cfg!(test) && !target.address.starts_with("https://") {
+            bail!("A remote workspace requires HTTPS.");
+        }
+        let link = Self::open(target).await?;
+        let sandbox = link.sandbox.as_ref().context("Expected a sandbox")?;
+        if link.minor < 101 || sandbox.session_uid != target.session_uid {
+            bail!("This sandbox cannot serve this session.");
+        }
+        let cwd = sandbox.workspace_cwd.clone().context("No checkout")?;
+        Ok((link, cwd.into()))
+    }
+
     /// Connect to `target` and say hello as one of its devices.
     pub(crate) async fn open(target: &Target) -> Result<Link> {
         tokio::time::timeout(CONNECT_WAIT, Self::connect(target))
@@ -195,5 +210,85 @@ fn answers(reply: &ServerMessage, move_id: &str) -> bool {
         ServerMessage::MoveState { move_id: id, .. }
         | ServerMessage::MovePart { move_id: id, .. } => id == move_id,
         _ => false,
+    }
+}
+
+impl Daemon {
+    pub(crate) async fn sandbox_target(&self, uid: &str) -> Result<Arc<Target>> {
+        let target = self.moves.reach.lock().await.get(uid).cloned();
+        target.context("Reconnect to the sandbox.")
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) async fn tool_stream(&self, uid: &str, helper: ToolHelper) -> Result<DuplexStream> {
+        let target = self.sandbox_target(uid).await?;
+        let (mut link, _) = Link::workspace(&target).await?;
+        let uid = uid.to_owned();
+        link.send(&ClientMessage::OpenToolStream { uid, helper })
+            .await?;
+        let reply = tokio::time::timeout(CONNECT_WAIT, link.next()).await??;
+        if !matches!(reply, ServerMessage::ToolStreamOpened) {
+            bail!("The sandbox refused the tool stream.");
+        }
+        let (client, io) = io::duplex(65536);
+        tokio::spawn(pump(link.socket, io));
+        Ok(client)
+    }
+}
+
+pub(crate) async fn pump<S>(ws: WebSocketStream<S>, io: DuplexStream) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut tx, mut rx) = ws.split();
+    let (mut read, mut write) = io::split(io);
+    let mut buf = [0; 32768];
+    tokio::select! {
+        r = async {
+            while let Some(frame) = rx.next().await {
+                match frame? {
+                    Message::Binary(data) => write.write_all(&data).await?,
+                    Message::Ping(_) | Message::Pong(_) => (),
+                    _ => break,
+                }
+            }
+            Ok(())
+        } => r,
+        r = async {
+            loop {
+                let n = read.read(&mut buf).await?;
+                if n == 0 { return Ok(()); }
+                tx.send(Message::Binary(buf[..n].into())).await?;
+            }
+        } => r,
+    }
+}
+
+pub(crate) async fn serve(bin: Option<&str>, cwd: &str, io: DuplexStream) -> Result<()> {
+    let (mut input, mut output) = io::split(io);
+    use crate::start_session::{codex_path, phone_environment};
+    let env = phone_environment();
+    let bin = codex_path(&env, bin).await.context("Missing Codex")?;
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.current_dir(cwd).process_group(0);
+    cmd.args(["exec-server", "--listen", "stdio"]);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = Exec(crate::spawn::spawn(&mut cmd)?);
+    let mut stdin = child.0.stdin.take().unwrap();
+    let mut stdout = child.0.stdout.take().unwrap();
+    tokio::select! {
+        r = io::copy(&mut input,&mut stdin) => r?,
+        r = io::copy(&mut stdout,&mut output) => r?,
+    };
+    Ok(())
+}
+
+struct Exec(tokio::process::Child);
+impl Drop for Exec {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.id() {
+            // SAFETY: the unreaped child leads the process group we created for this stream.
+            unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+        }
     }
 }

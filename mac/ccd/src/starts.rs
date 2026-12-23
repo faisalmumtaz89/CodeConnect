@@ -137,7 +137,7 @@ pub(crate) async fn start_sessions(
     closed: impl std::future::Future<Output = ()>,
 ) -> (String, bool) {
     let refused = |text: &str| (text.to_string(), true);
-    if daemon.sandbox.get().is_some() {
+    if !daemon.offers_starts(from_uid) {
         return refused("A session in a sandbox cannot start sessions; nothing was started.");
     }
     if !sessions

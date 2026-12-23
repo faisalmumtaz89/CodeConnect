@@ -741,9 +741,36 @@ where
                     daemon.start_devices.answering(request_id, replies_tx.clone());
                 }
 
+                if let ClientMessage::OpenToolStream { uid: session_uid, helper } = parsed {
+                    let Some(cwd) = daemon.workspace_cwd(&session_uid)? else { anyhow::bail!("Unknown workspace") };
+                    if !private_transport || device_id.is_none() || daemon.timer.lock().unwrap().capped() {
+                        anyhow::bail!("Tool stream refused");
+                    }
+                    #[cfg(not(test))]
+                    if matches!(helper, protocol::ws::ToolHelper::ClaudeTools) {
+                        anyhow::bail!("Claude tools are unavailable.");
+                    }
+                    send(&mut sink, &ServerMessage::ToolStreamOpened).await?;
+                    let ws = sink.reunite(source).ok().context("Tool stream closed")?;
+                    let (io, pipe) = tokio::io::duplex(65536);
+                    let run = async {
+                        #[cfg(test)]
+                        if matches!(helper, protocol::ws::ToolHelper::ClaudeTools) {
+                            let (input, output) = tokio::io::split(io);
+                            return crate::claude_tools::serve(cwd.as_ref(), &session_uid, input, output).await;
+                        }
+                        let bin = daemon.config.agent_bin(&protocol::agent::AgentKind::Codex);
+                        crate::sandbox_link::serve(bin, &cwd, io).await
+                    };
+                    return tokio::select! {
+                        r = crate::sandbox_link::pump(ws, pipe) => r,
+                        r = run => r,
+                        _ = revocations.recv() => Ok(()),
+                    };
+                }
                 // A move's messages, off the loop: a move waits for a turn and sends a session.
                 if is_move(&parsed) {
-                    if device_id.is_none() {
+                    if device_id.is_none() || (!private_transport && matches!(parsed, ClientMessage::SandboxReach(_))) {
                         send(&mut sink, &ServerMessage::Error {
                             code: "not_authorised".into(),
                             message: "only a paired device moves a session".into(),
@@ -1622,6 +1649,8 @@ where
         | ClientMessage::CancelHandoff { .. }
         | ClientMessage::ClaimMove { .. }
         | ClientMessage::WorkspaceMove(_)
+        | ClientMessage::SandboxReach(_)
+        | ClientMessage::OpenToolStream { .. }
         | ClientMessage::RunMove { .. }
         | ClientMessage::GetMove { .. }
         | ClientMessage::CancelMove { .. }
@@ -2476,6 +2505,7 @@ fn is_move(message: &ClientMessage) -> bool {
         message,
         ClientMessage::ClaimMove { .. }
             | ClientMessage::WorkspaceMove(_)
+            | ClientMessage::SandboxReach(_)
             | ClientMessage::RunMove { .. }
             | ClientMessage::GetMove { .. }
             | ClientMessage::CancelMove { .. }
@@ -9926,6 +9956,127 @@ mod tests {
         std::fs::write(folder.join("a.txt"), "three\n").unwrap();
         std::fs::write(folder.join("new.txt"), "untracked\n").unwrap();
         folder
+    }
+
+    #[tokio::test]
+    async fn a_remote_workspace_needs_fresh_reach_after_restart() -> anyhow::Result<()> {
+        use protocol::ws::ToolHelper::{ClaudeTools, CodexExecServer};
+        use serde_json::json;
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let _env = crate::ProcessEnvRead::take();
+        let root = tempfile::tempdir()?;
+        let project = root.path().join("Orchard");
+        std::fs::create_dir(&project)?;
+        let bin = root.path().join("codex-stub");
+        std::fs::write(&bin, "#!/bin/sh\n[ \"$*\" = 'exec-server --listen stdio' ] || exit 1\necho $$ > exec.pid\n/bin/sleep 10 &\nexec /bin/cat\n")?;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700))?;
+        let mut config = protocol::config::Config::default();
+        config
+            .agent_bins
+            .insert("codex".into(), bin.display().to_string());
+        let (sandbox, _) = live_server(config).await;
+        let uid = sandboxed(&sandbox);
+        sandbox.store.write().execute(
+            "INSERT INTO sandbox_workspaces VALUES (?1, ?2)",
+            [&uid, &project.display().to_string()],
+        )?;
+        let (agent, _) = live_server(Default::default()).await;
+        let (mut device, _) = agent
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        let reach = json!({"type":"sandbox_reach","move_id":"here","session_uid":uid,
+            "agent":"claude","place":"E2B","address":format!("http://{}",sandbox.addr),
+            "headers":{},"secret":sandbox.token.as_str()});
+        device.send(ask_frame(reach.clone())).await?;
+        let reply = loop {
+            let frame = next_json(&mut device).await.unwrap();
+            assert_ne!(frame["type"], "error", "{frame}");
+            if frame["type"] == "move_state" {
+                break frame;
+            }
+        };
+        assert_eq!(reply["stage"], "moved", "{reply}");
+        let cwd = protocol::root_dir()
+            .join("remote")
+            .join(&uid)
+            .join("Orchard");
+        assert_eq!(std::fs::metadata(&cwd)?.permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::read_dir(&cwd)?.count(), 0);
+        let row = agent.daemon.sessions().await?.pop().unwrap();
+        assert_eq!(row.project_label, "Orchard");
+        assert_eq!(row.cwd, cwd.to_string_lossy());
+        let place = row.place.unwrap();
+        assert!(place.here && place.at == "E2B");
+        assert!(!agent.daemon.offers_starts(&uid));
+        assert!(agent
+            .daemon
+            .tool_stream("other", ClaudeTools)
+            .await
+            .is_err());
+        for (helper, data) in [(ClaudeTools, b"{}\n"), (CodexExecServer, b"\0\xff\x01")] {
+            let mut tools = agent.daemon.tool_stream(&uid, helper).await?;
+            tools.write_all(data).await?;
+            let mut line = [0; 3];
+            tokio::time::timeout(Duration::from_secs(3), tools.read_exact(&mut line)).await??;
+            assert_eq!(&line, data);
+        }
+        let pid = std::fs::read_to_string(project.join("exec.pid"))?
+            .trim()
+            .parse()?;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while protocol::proc_identity::group_has_members(pid) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        assert!(agent.store.folder_trust(&row.cwd)?.is_none());
+        assert!(agent.daemon.diff(&uid, false).await.is_err());
+        let edit = agent.daemon.preview_rewind(&uid, 1, 1).await;
+        assert!(
+            matches!(edit, protocol::rewind::RewindResult::Refused { reason }
+            if reason == "A Claude message is edited at home. Move this session home to edit it.")
+        );
+        assert!(agent.store.watched_host(&uid)?.is_none());
+        let uploads = crate::uploads::root();
+        agent
+            .daemon
+            .uploads
+            .put(&uploads, 7, &uid, "a", "a.txt", 4, 0, b"data")
+            .unwrap();
+        agent
+            .daemon
+            .send_text(&uid, "read".into(), None, None, true, 7, &["a".into()])
+            .await;
+        assert_eq!(
+            std::fs::read(uploads.join(&uid).join("remote-a/a.txt"))?,
+            b"data"
+        );
+        let store = Arc::new(crate::store::Store::open(agent.store.temp_db().path())?);
+        let restarted = Daemon::new(
+            Default::default(),
+            store.clone(),
+            Arc::new(crate::apns::LoggingPushSender::new()),
+            crate::state::Endpoint {
+                host: "test.ts.net".into(),
+                port: 8787,
+                tls: false,
+            },
+        );
+        restarted.recover_hosted_runs(root.path()).await;
+        let refused = restarted
+            .send_text(&uid, "reply".into(), None, None, true, 7, &[])
+            .await;
+        assert!(
+            matches!(refused, protocol::ws::SendTextResult::Refused { reason } if reason.contains("sandbox"))
+        );
+        assert!(store.watched_host(&uid)?.is_none());
+        assert!(restarted.tool_stream(&uid, ClaudeTools).await.is_err());
+        let fresh = serde_json::from_value(reach)?;
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        crate::moves::handle(&restarted, &fresh, &tx).await;
+        assert!(restarted.tool_stream(&uid, ClaudeTools).await.is_ok());
+        Ok(())
     }
 
     /// The folder's computer and the sandbox serve a checkout without either owning the conversation.

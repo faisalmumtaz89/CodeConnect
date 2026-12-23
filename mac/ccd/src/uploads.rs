@@ -93,7 +93,7 @@ pub fn attached(text: String, paths: &[PathBuf]) -> String {
 /// One path component a person's device chose: not empty, not starting with a dot, no
 /// separator, no control character (a name is a line of the agent's message), at most
 /// [`MAX_NAME_BYTES`].
-fn is_component(value: &str) -> bool {
+pub(crate) fn is_component(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_NAME_BYTES
         && !value.starts_with('.')

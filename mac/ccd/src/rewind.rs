@@ -64,6 +64,17 @@ const REWIND_STOP_WAIT: Duration = Duration::from_secs(12);
 const CODEX_RECOVER_ATTACH_WAIT: Duration = Duration::from_secs(5);
 /// Why a Codex message is not edited in a sandbox: its rewind would not come home whole.
 const CODEX_AT_HOME: &str = "A Codex message is edited at home. Move this session home to edit it.";
+fn edit_refusal(daemon: &Daemon, uid: &str, agent: &AgentKind) -> Option<&'static str> {
+    match agent {
+        AgentKind::Codex if daemon.sandbox.get().is_some() || daemon.remote_run(uid) => {
+            Some(CODEX_AT_HOME)
+        }
+        AgentKind::Claude if daemon.remote_run(uid) => {
+            Some("A Claude message is edited at home. Move this session home to edit it.")
+        }
+        _ => None,
+    }
+}
 const HOSTED_RECOVER_SETTLE_WAIT: Duration = Duration::from_secs(5);
 const STOP_POLL: Duration = Duration::from_millis(50);
 
@@ -698,8 +709,8 @@ impl Daemon {
         epoch: u64,
     ) -> Result<RewindFiles, String> {
         let row = self.resolve(session_ref).await.map_err(|e| e.to_string())?;
-        if row.agent == AgentKind::Codex && self.sandbox.get().is_some() {
-            return Err(CODEX_AT_HOME.into());
+        if let Some(why) = edit_refusal(self, &row.session_uid, &row.agent) {
+            return Err(why.into());
         }
         let uid = row.session_uid;
         let _guard = self.session_control_gate(&uid).await.read_owned().await;
@@ -936,8 +947,8 @@ impl Daemon {
         if !matches!(row.agent, AgentKind::Claude | AgentKind::Codex) {
             return refuse("Only Claude and Codex sessions can be rewound.".into());
         }
-        if row.agent == AgentKind::Codex && self.sandbox.get().is_some() {
-            return refuse(CODEX_AT_HOME.into());
+        if let Some(why) = edit_refusal(self, &row.session_uid, &row.agent) {
+            return refuse(why.into());
         }
         if restore_files.is_some() && !row.agent.is_claude() {
             return refuse("Only Claude Code can restore files.".into());

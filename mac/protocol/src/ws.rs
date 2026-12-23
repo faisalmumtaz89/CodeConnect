@@ -824,6 +824,13 @@ pub enum ClientMessage {
     /// Move just the folder (minor 101). A paired device asks the folder's computer. The answer is a
     /// [`ServerMessage::MoveState`] with the workspace epoch on departure and the landed cwd on return.
     WorkspaceMove(WorkspaceMove),
+    /// Start or refresh a computer-hosted run. Only the paired device supplies reach.
+    SandboxReach(SandboxReach),
+    /// Hand this authenticated connection to one helper in the sandbox's checkout.
+    OpenToolStream {
+        uid: String,
+        helper: ToolHelper,
+    },
     /// **Hand home the sandbox of a claimed move** (minor 94): its `https` address, the provider's headers that
     /// reach it and its secret, which home keeps in memory for this move only. Home then moves the session, and
     /// answers [`ServerMessage::MoveState`] at each stage to every device, ending `moved` (out) or `home` (back), or
@@ -1409,6 +1416,7 @@ pub enum ServerMessage {
         capped: bool,
         vcpu_ms: u64,
     },
+    ToolStreamOpened,
     Pong,
 }
 
@@ -1437,6 +1445,24 @@ impl ServerMessage {
         }
         state
     }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolHelper {
+    ClaudeTools,
+    CodexExecServer,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SandboxReach {
+    pub move_id: String,
+    pub session_uid: String,
+    pub place: String,
+    pub agent: crate::agent::AgentKind,
+    pub address: String,
+    pub headers: std::collections::BTreeMap<String, String>,
+    pub secret: String,
 }
 
 /// A single checkout and the sandbox that serves it.

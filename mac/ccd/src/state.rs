@@ -3184,7 +3184,10 @@ impl Daemon {
         let text = if recorded {
             text
         } else {
-            match self.claim_uploads(connection, &row.session_uid, attachments, text) {
+            match self
+                .claim_uploads(connection, &session.uid, attachments, text)
+                .await
+            {
                 Ok(text) => text,
                 Err(reason) => return refuse(reason),
             }
@@ -3941,7 +3944,10 @@ impl Daemon {
                 let text = if recorded {
                     text
                 } else {
-                    match self.claim_uploads(connection, &session_uid, attachments, text) {
+                    match self
+                        .claim_uploads(connection, &session_uid, attachments, text)
+                        .await
+                    {
                         Ok(text) => text,
                         Err(reason) => return SendTextResult::Refused { reason },
                     }
@@ -3974,22 +3980,27 @@ impl Daemon {
 
     /// `text` with `attachments`' paths, once `connection` has handed them to this message
     /// ([`crate::uploads::Uploads::claim`]); why not, with nothing attached.
-    fn claim_uploads(
+    async fn claim_uploads(
         &self,
         connection: u64,
         session_uid: &str,
         attachments: &[String],
         text: String,
     ) -> std::result::Result<String, String> {
-        if attachments.is_empty() {
-            return Ok(text);
-        }
-        let paths = self.uploads.claim(
+        let words = |e: anyhow::Error| e.to_string();
+        let mut paths = self.uploads.claim(
             &crate::uploads::root(),
             connection,
             session_uid,
             attachments,
         )?;
+        if self.remote_run(session_uid) {
+            let target = self.sandbox_target(session_uid).await.map_err(words)?;
+            let remote = crate::moves::remote(&target);
+            for path in &mut paths {
+                *path = remote.attach(session_uid, path).await.map_err(words)?;
+            }
+        }
         Ok(crate::uploads::attached(text, &paths))
     }
 
@@ -4564,7 +4575,7 @@ impl Daemon {
             let begun = session.lifecycle == Lifecycle::Exited && session.last_seq == 0;
             let place = places.get(&session.session_uid);
             if moved.contains(&session.session_uid)
-                || begun && place.is_some_and(|place| !place.here && place.move_id.is_none())
+                || begun && place.is_some_and(|place| place.at != "home" && place.move_id.is_none())
             {
                 session.lifecycle = Lifecycle::Live;
                 session.relaunchable = false;
@@ -4990,6 +5001,9 @@ impl Daemon {
             }
         };
         for watch in recorded {
+            if self.remote_run(&watch.session_uid) {
+                continue;
+            }
             if protocol::proc_identity::liveness(&watch.host)
                 != protocol::proc_identity::Liveness::Alive
             {
@@ -5087,7 +5101,7 @@ impl Daemon {
                 }
             }
         }
-        live.retain(|run| !moving.contains(&run.session_uid));
+        live.retain(|run| !moving.contains(&run.session_uid) && !self.remote_run(&run.session_uid));
         if live.is_empty() {
             return;
         }
@@ -6537,6 +6551,17 @@ impl Daemon {
         }
     }
 
+    pub(crate) fn remote_run(&self, uid: &str) -> bool {
+        let sql = "SELECT EXISTS(SELECT 1 FROM session_place
+                                 WHERE session_uid = ?1 AND here = 1 AND at != 'home')";
+        let db = self.store.read();
+        self.sandbox.get().is_none() && db.query_row(sql, [uid], |r| r.get(0)).unwrap_or(true)
+    }
+
+    pub(crate) fn offers_starts(&self, uid: &str) -> bool {
+        self.sandbox.get().is_none() && !self.remote_run(uid)
+    }
+
     pub(crate) fn workspace_cwd(&self, uid: &str) -> Result<Option<String>> {
         if self.sandbox.get().is_some_and(|s| s.session_uid == uid) {
             return self.store.workspace_cwd(uid);
@@ -6549,6 +6574,7 @@ impl Daemon {
             return Ok(Checkout::new(reference, &cwd));
         }
         let row = self.resolve(reference).await?;
+        anyhow::ensure!(!self.remote_run(&row.session_uid), "Open the sandbox.");
         Ok(Checkout::new(&row.session_uid, &row.cwd))
     }
 
@@ -7041,6 +7067,9 @@ impl Daemon {
             Ok(session) => session,
             Err(err) => return refused(code::GIT_FAILED, Some(format!("{err:#}"))),
         };
+        if sandbox.is_none() && self.remote_run(session_uid) {
+            return refused(code::BAD_REQUEST, None);
+        }
         let row = if let Some(source) = sandbox {
             Checkout::new(session_uid, &source.baseline.home.to_string_lossy())
         } else if let Some(run) = &session {
@@ -7941,7 +7970,11 @@ impl Daemon {
         let timeout = Duration::from_millis(self.config.diff_timeout_ms);
         let session_uid = session_uid.to_string();
         let gates = Arc::clone(&self.git_gates);
+        let remote = self.remote_run(&session_uid);
         async move {
+            if remote {
+                return;
+            }
             let Ok(Some(row)) = db.get_session(session_uid.clone()).await else {
                 return;
             };

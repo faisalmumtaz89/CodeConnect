@@ -2741,7 +2741,7 @@ async fn resume_thread(
     }
     params["threadId"] = json!(run.thread);
     // A run started by another session starts none, resumed too, and neither does one in a sandbox.
-    let starts = daemon.sandbox.get().is_none()
+    let starts = daemon.offers_starts(uid)
         && !daemon
             .db
             .started_sessions()
@@ -2966,6 +2966,9 @@ pub(crate) async fn relaunch(
     first: Option<ComposeAsk>,
     deadline: tokio::time::Instant,
 ) -> bool {
+    if daemon.remote_run(uid) {
+        return false;
+    }
     let Some((root, launcher)) = daemon.relaunch_from.get() else {
         return false;
     };
