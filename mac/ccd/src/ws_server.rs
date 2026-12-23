@@ -11531,6 +11531,100 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[tokio::test]
+    async fn moving_claude_home_preserves_another_sessions_project_memory() -> anyhow::Result<()> {
+        use std::fs;
+        let _env = crate::ProcessEnvRead::take();
+        let original = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let edited = original + Duration::from_millis(123);
+        let write = |path: &std::path::Path, text: &str, time| {
+            fs::write(path, text)?;
+            fs::File::open(path)?.set_modified(time)
+        };
+        let mut landed = Vec::new();
+        let mut times = Vec::new();
+        for (case, home_edit, sandbox_edit) in [
+            ("home only", true, None),
+            ("sandbox only", false, Some("MEMORY.md")),
+            ("different files", true, Some("other.md")),
+        ] {
+            let root = tempfile::tempdir()?;
+            let (home, mut device) = mode_home(root.path(), &root.path().join("no-host")).await;
+            let folder = moving_folder(root.path());
+            let account = crate::accounts::AccountEnv::for_account(
+                &protocol::root_dir(),
+                &home.store.fixture_account("claude"),
+            )?
+            .unwrap();
+            // The two daemons share a process. Only home uses the account slot.
+            let sandbox_home = crate::agent_record::agent_home(
+                &protocol::agent::AgentKind::Claude,
+                None,
+                &crate::start_session::phone_environment(),
+            )
+            .unwrap();
+            let projects = sandbox_home.join("projects");
+            fs::create_dir_all(&projects)?;
+            let remote = tempfile::tempdir_in(projects)?;
+            let project = account
+                .folder()
+                .join("projects")
+                .join(remote.path().file_name().unwrap());
+            let local = project.join("memory");
+            let away = remote.path().join("memory");
+            fs::create_dir_all(&local)?;
+            let session = || -> anyhow::Result<String> {
+                let uid = ended_claude_session(&home.store, &folder);
+                home.store.write().execute(
+                    "UPDATE sessions SET claude_session_id = session_uid WHERE session_uid = ?1",
+                    [&uid],
+                )?;
+                fs::write(project.join(format!("{uid}.jsonl")), "{}\n")?;
+                Ok(uid)
+            };
+            let a = session()?;
+            let b = session()?;
+            let sandbox = sandbox_for(&a).await;
+            let note = local.join("MEMORY.md");
+            write(&note, "original", original)?;
+            write(&local.join("other.md"), "other", original)?;
+            move_by(&mut device, &sandbox, &a, "out", true, false).await;
+            assert!(remote.path().join(format!("{a}.jsonl")).exists());
+            assert!(!remote.path().join(format!("{b}.jsonl")).exists());
+            let copy = away.join("MEMORY.md");
+            assert_eq!(fs::read_to_string(&copy)?, "original");
+            let sent = copy.metadata()?.modified()?;
+            if let Some(name) = sandbox_edit {
+                write(&away.join(name), "A in sandbox", edited)?;
+            }
+            if home_edit {
+                write(&note, "B at home", edited)?;
+            }
+            move_by(&mut device, &sandbox, &a, "home", false, false).await;
+            assert!(home.store.place(&a)?.unwrap().here);
+            let after = fs::read_to_string(&note)?;
+            let other = fs::read_to_string(local.join("other.md"))?;
+            let received = note.metadata()?.modified()?;
+            println!(
+                "{case}: MEMORY.md={after:?} other.md={other:?} times preserved={}",
+                sent == original && received == edited
+            );
+            assert_eq!(
+                other,
+                if sandbox_edit == Some("other.md") {
+                    "A in sandbox"
+                } else {
+                    "other"
+                }
+            );
+            landed.push(after);
+            times.push((sent, received));
+        }
+        assert_eq!(landed, ["B at home", "A in sandbox", "B at home"]);
+        assert_eq!(times, [(original, edited); 3]);
+        Ok(())
+    }
+
     /// Two daemons on loopback, a session at home in a git folder, and the sandbox serving it with the token as its
     /// secret; a device said hello at home.
     async fn moving_pair(
