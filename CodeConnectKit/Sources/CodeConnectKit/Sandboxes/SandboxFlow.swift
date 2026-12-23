@@ -217,7 +217,9 @@ public final class SandboxFlow: SandboxSignInApproval {
     static func sessionID(at date: Date = .now) -> String {
         let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
         let ms = Int(date.timeIntervalSince1970 * 1000)
-        return String((0..<10).reversed().map { alphabet[(ms >> ($0 * 5)) & 31] } + (0..<16).map { _ in alphabet.randomElement()! })
+        let time = stride(from: 45, through: 0, by: -5).map { (shift: Int) -> Character in alphabet[(ms >> shift) & 31] }
+        let random = (0..<16).map { _ -> Character in alphabet.randomElement()! }
+        return String(time + random)
     }
 
     private func go() async throws {
