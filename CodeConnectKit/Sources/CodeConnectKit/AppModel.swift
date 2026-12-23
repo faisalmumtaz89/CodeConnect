@@ -4058,6 +4058,11 @@ public final class AppModel {
         }
     }
 
+    /// The session's agent runs on this model's computer, its commands in a sandbox.
+    private func runsInSandboxFromHere(_ summary: SessionSummary) -> Bool {
+        sandboxSession == nil && summary.sandboxProvider != nil
+    }
+
     /// **Say something to this Codex session.**
     @discardableResult
     /// `files`: the run's tray goes with it, every file once all have arrived (the reply box's send); no other caller
@@ -4115,7 +4120,8 @@ public final class AppModel {
         let moving = summary.switching != nil
         do {
             let result = try await connection.compose(
-                session: reference, requestID: requestID, text: text, payloadHash: hash, attachments: files)
+                session: reference, requestID: requestID, text: text, payloadHash: hash, attachments: files,
+                mayInstall: runsInSandboxFromHere(summary))
             controls.settleCompose(result, material: hash)
             listAgainAfterAMove(moving)
             switch result {
@@ -4158,7 +4164,7 @@ public final class AppModel {
         do {
             let result = try await connection.compose(
                 session: reference, requestID: "say-" + hash + (card.map { "-" + CodexHash.afterDeny(card: $0) } ?? ""),
-                text: text, payloadHash: hash)
+                text: text, payloadHash: hash, mayInstall: runsInSandboxFromHere(summary))
             listAgainAfterAMove(moving)
             states[key]?.codexTurnsChanged()
             return Self.commentAttempt(for: result, matched: runLabel(for: key).project)

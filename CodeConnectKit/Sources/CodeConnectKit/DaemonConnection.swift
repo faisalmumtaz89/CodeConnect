@@ -359,7 +359,7 @@ public final class DaemonConnection {
     private static let requestTimeout: Duration = .seconds(20)
     /// A rewind can stop and relaunch an agent's host before it answers.
     private static let rewindTimeout: Duration = .seconds(90)
-    /// A summary is made and answered within this.
+    /// A summary is made and answered within this, and a message whose sandbox first installs the agent's version.
     static var handoffTimeout: Duration = .seconds(100)
     /// How long a commit is waited for: the computer gives staging and the commit 120 s each, for the repository's
     /// hooks, then names and counts it.
@@ -1728,8 +1728,11 @@ public final class DaemonConnection {
     /// `ComposeResult`. A phone that sent one would register a waiter for a
     /// typed reply that is never coming and sit there until the 20-second
     /// timeout — once per tap, on a control that looks like it works.
+    ///
+    /// `mayInstall`: the computer may first install the agent's version in the session's sandbox.
     public func compose(
-        session: String, requestID: String, text: String, payloadHash: String, attachments: [String] = []
+        session: String, requestID: String, text: String, payloadHash: String, attachments: [String] = [],
+        mayInstall: Bool = false
     ) async throws -> ComposeResult {
         try await wakeSandboxIfPaused()
         guard capabilities?.codexCompose == true else {
@@ -1747,7 +1750,8 @@ public final class DaemonConnection {
             store: \.composeWaiters,
             send: .compose(
                 session: session, requestID: requestID, text: text, payloadHash: payloadHash,
-                attachments: attachments))
+                attachments: attachments),
+            timeout: mayInstall ? Self.handoffTimeout : Self.requestTimeout)
     }
 
     // MARK: - Rewind (minor 77)

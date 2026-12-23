@@ -143,4 +143,22 @@ final class ProviderHandoffTests: XCTestCase {
         let result = try await confirming.value
         XCTAssertEqual(result, .refused(detail: "Cancelled."))
     }
+
+    /// A message to an agent whose sandbox may first install its version is waited for as long as that takes.
+    @MainActor
+    func testAMessageThatMayInstallInTheSandboxWaitsForItsAnswer() async throws {
+        let shortened = DaemonConnection.handoffTimeout
+        DaemonConnection.handoffTimeout = .milliseconds(100)
+        defer { DaemonConnection.handoffTimeout = shortened }
+        let connection = connected()
+        connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["codex_compose": .bool(true)]), minor: Wire.workspaceMinor)
+        connection.sendStub = { _ in }
+        let asked = ContinuousClock.now
+        do {
+            _ = try await connection.compose(session: "s1", requestID: "r", text: "go", payloadHash: "h", mayInstall: true)
+            XCTFail("nobody answered")
+        } catch ConnectionError.sentButUnanswered {}
+        XCTAssertLessThan(ContinuousClock.now - asked, .seconds(5), "it waits as long as handoffTimeout says")
+    }
 }
