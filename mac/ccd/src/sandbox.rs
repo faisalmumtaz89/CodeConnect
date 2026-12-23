@@ -480,7 +480,7 @@ pub(crate) async fn refresh(daemon: &Daemon, update: protocol::ws::SandboxTimer)
     let uid = &daemon.sandbox.get().unwrap().session_uid;
     let working = match daemon.db.get_session(uid.clone()).await {
         Ok(Some(row)) => daemon.may_be_working(&row).await,
-        Ok(None) => update.starts_turn || daemon.moves.tools.receiver_count() > 0,
+        Ok(None) => update.starts_turn,
         Err(_) => true,
     };
     let waiting = daemon.has_pending_card(uid).await;
@@ -630,6 +630,17 @@ mod clock_tests {
         assert!(matches!(
             refresh(&daemon, timer).await,
             ServerMessage::SandboxTime { quiet: false, .. }
+        ));
+        // Tools that are connected and idle cost as much as a sandbox nobody uses.
+        let _tools = daemon.moves.tools.subscribe();
+        daemon.timer.lock().unwrap().last = Some(Instant::now() - Duration::from_secs(360));
+        let timer = serde_json::from_value(
+            serde_json::json!({"deadline_ms":i64::MAX,"warning":"","cpus":2}),
+        )
+        .unwrap();
+        assert!(matches!(
+            refresh(&daemon, timer).await,
+            ServerMessage::SandboxTime { quiet: true, .. }
         ));
     }
 

@@ -17,20 +17,7 @@ mod agent_record;
 mod apns;
 mod apns_sender;
 mod claude_host;
-#[cfg(test)]
-mod claude_tools {
-    use tokio::io::{AsyncRead, AsyncWrite};
-    pub(crate) async fn serve(
-        _: &std::path::Path,
-        _: &str,
-        input: impl AsyncRead + Unpin,
-        output: impl AsyncWrite + Unpin,
-    ) -> anyhow::Result<()> {
-        let (mut input, mut output) = (input, output);
-        tokio::io::copy(&mut input, &mut output).await?;
-        Ok(())
-    }
-}
+mod claude_tools;
 mod codex_adapter;
 mod codex_approval;
 mod codex_client;

@@ -524,6 +524,11 @@ pub fn tool_groups(group: i32) -> Vec<ProcessIdentity> {
     led_by_members(group, &process_table())
 }
 
+/// Whether a process other than the leader still belongs to this group.
+pub fn group_has_others(id: i32) -> bool {
+    process_table().iter().any(|p| p.pgid == id && p.pid != id)
+}
+
 /// Whether the process group `group` holds a process whose parent is none of the group's, other than its leader: one a
 /// command started with `&` and left, whose own shell is gone. A program the leader runs has its parent in the group.
 pub fn group_left_running(group: i32) -> bool {

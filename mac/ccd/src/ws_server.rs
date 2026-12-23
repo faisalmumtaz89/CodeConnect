@@ -747,18 +747,13 @@ where
                     if !private_transport || device_id.is_none() || daemon.timer.lock().unwrap().capped() {
                         anyhow::bail!("Tool stream refused");
                     }
-                    #[cfg(not(test))]
-                    if matches!(helper, protocol::ws::ToolHelper::ClaudeTools) {
-                        anyhow::bail!("Claude tools are unavailable.");
-                    }
                     send(&mut sink, &ServerMessage::ToolStreamOpened).await?;
                     let ws = sink.reunite(source).ok().context("Tool stream closed")?;
                     let (io, pipe) = tokio::io::duplex(65536);
                     let run = async {
-                        #[cfg(test)]
                         if matches!(helper, protocol::ws::ToolHelper::ClaudeTools) {
                             let (input, output) = tokio::io::split(io);
-                            return crate::claude_tools::serve(cwd.as_ref(), &session_uid, input, output).await;
+                            return crate::claude_tools::serve(&cwd, &session_uid, input, output).await;
                         }
                         let bin = daemon.config.agent_bin(&protocol::agent::AgentKind::Codex);
                         crate::sandbox_link::serve(bin, &cwd, io).await
@@ -10023,12 +10018,20 @@ mod tests {
             .tool_stream("other", ClaudeTools)
             .await
             .is_err());
-        for (helper, data) in [(ClaudeTools, b"{}\n"), (CodexExecServer, b"\0\xff\x01")] {
+        let (ping, pong) = (
+            b"{\"id\":1}\n",
+            b"{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{}}\n",
+        );
+        let bytes = b"\0\xff\x01";
+        for (helper, data, answer) in [
+            (ClaudeTools, &ping[..], &pong[..]),
+            (CodexExecServer, bytes, bytes),
+        ] {
             let mut tools = agent.daemon.tool_stream(&uid, helper).await?;
             tools.write_all(data).await?;
-            let mut line = [0; 3];
+            let mut line = vec![0; answer.len()];
             tokio::time::timeout(Duration::from_secs(3), tools.read_exact(&mut line)).await??;
-            assert_eq!(&line, data);
+            assert_eq!(line, answer);
             // Another device unpaired from the sandbox leaves this stream alone.
             let _ = sandbox.daemon.revocations_tx.send("another-device".into());
             tools.write_all(data).await?;
