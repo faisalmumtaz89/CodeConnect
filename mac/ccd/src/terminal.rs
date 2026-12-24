@@ -693,7 +693,7 @@ fn open_fd(path: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
 }
 
 /// The slave's path. `ptsname` keeps it in a buffer of its own, so its callers take turns.
-fn slave_name(master: RawFd) -> io::Result<CString> {
+pub(crate) fn slave_name(master: RawFd) -> io::Result<CString> {
     static NAMING: Mutex<()> = Mutex::new(());
     let _turn = NAMING.lock().unwrap_or_else(|held| held.into_inner());
     // SAFETY: the returned pointer is read before anyone else may call ptsname.

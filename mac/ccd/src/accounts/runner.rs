@@ -6,6 +6,8 @@ use protocol::ws::ServerMessage;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{
@@ -99,8 +101,8 @@ pub(super) struct BrowserLogin {
     output: AsyncFd<File>,
     input: AsyncFd<File>,
     agent: String,
-    /// The program draws a terminal screen, and Return ends a line there.
-    terminal: bool,
+    /// The terminal the program draws its screen on, kept open for the program to open; Return ends a line there.
+    terminal: Option<OwnedFd>,
 }
 
 /// `agent`'s arguments that sign it in by `method`; OpenCode's, those of its major version `opencode`.
@@ -225,13 +227,19 @@ impl BrowserLogin {
             argv.push(home.folder().as_os_str());
         }
         home.prepare_claude(env).await?;
-        let terminal = matches!(agent, "qwen-code" | "copilot") || *args == super::sandboxes::SETUP;
-        let (output, input, child) = if terminal {
+        let draws = matches!(agent, "qwen-code" | "copilot") || *args == super::sandboxes::SETUP;
+        let (output, input, child, terminal) = if draws {
             // Only the agent is on the terminal, which is its own once it opens it by name: a question from the login
             // shell's files, as oh-my-zsh's when an update is due, would wait there unseen.
-            let on_terminal = ["/bin/sh", "-c", r#"exec "$@" <"$(tty <&2)" >&2"#, "sh"];
-            argv.splice(..0, on_terminal.map(OsStr::new));
             let (master, slave) = crate::terminal::open_terminal(240, 40)?;
+            let name = crate::terminal::slave_name(master.as_raw_fd())?;
+            let own = [
+                OsStr::new("/bin/sh"),
+                OsStr::new("-c"),
+                OsStr::new(r#"exec "$@" <>"$0" >&0 2>&0"#),
+                OsStr::from_bytes(name.to_bytes()),
+            ];
+            argv.splice(..0, own);
             let input = master.try_clone()?;
             let mut command = crate::start_session::agent_command(env, Some(home), &argv);
             command
@@ -239,12 +247,18 @@ impl BrowserLogin {
                 .env("TERM", "xterm-256color")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(slave);
-            (master, input, crate::spawn::spawn(&mut command)?)
+                .stderr(Stdio::null());
+            (
+                master,
+                input,
+                crate::spawn::spawn(&mut command)?,
+                Some(slave),
+            )
         } else {
             let mut command = crate::start_session::login_shell_command(env, Some(home), &argv);
             command.current_dir(home.folder()).kill_on_drop(true);
-            crate::spawn::spawn_login(command)?
+            let (output, input, child) = crate::spawn::spawn_login(command)?;
+            (output, input, child, None)
         };
         Ok((
             Self {
@@ -307,7 +321,7 @@ impl BrowserLogin {
                     }
                 }, if !eof => {
                     let n = match read {
-                        Err(e) if e.raw_os_error() == Some(libc::EIO) && self.terminal => 0,
+                        Err(e) if e.raw_os_error() == Some(libc::EIO) && self.terminal.is_some() => 0,
                         other => other?,
                     };
                     if n == 0 { eof = true; continue; }
@@ -318,7 +332,7 @@ impl BrowserLogin {
                         anyhow::bail!("Qwen declined the sign-in. Try again.");
                     }
                     // Claude Code's terminal says why and waits to try again.
-                    if let Some((why, _)) = text.split_once("OAuth error: ").filter(|_| self.terminal).and_then(|(_, rest)| rest.split_once('\r')) {
+                    if let Some((why, _)) = text.split_once("OAuth error: ").filter(|_| self.terminal.is_some()).and_then(|(_, rest)| rest.split_once('\r')) {
                         anyhow::bail!("{why}");
                     }
                     if !exited && self.agent == "qwen-code" && !selected && text.contains("Qwen Account with Subscription") {
@@ -363,7 +377,7 @@ impl BrowserLogin {
                         continue;
                     }
                     // A terminal marks what it pastes; without the marks Claude Code drops the Return after a long code.
-                    let typed = if self.terminal {
+                    let typed = if self.terminal.is_some() {
                         format!("\x1b[200~{value}\x1b[201~\r")
                     } else {
                         format!("{value}\n")
