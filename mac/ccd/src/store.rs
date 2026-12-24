@@ -3065,17 +3065,19 @@ impl Store {
     }
 
     /// The folders sessions have started in, most recent first, at most
-    /// [`MAX_PROJECTS`].
+    /// [`MAX_PROJECTS`]. The folder ccd makes for an agent whose project is in a
+    /// sandbox is no project.
     pub fn projects(&self) -> Result<Vec<ProjectRow>> {
+        let made = format!("{}/", protocol::root_dir().join("remote").display());
         let conn = self.read();
         let mut stmt = conn.prepare(
             "SELECT path, last_used, last_agent FROM projects
-              WHERE path != ''
+              WHERE path != '' AND substr(path, 1, length(?2)) != ?2
               ORDER BY last_used DESC, path
               LIMIT ?1",
         )?;
         let rows = stmt
-            .query_map(params![MAX_PROJECTS], |row| {
+            .query_map(params![MAX_PROJECTS, made], |row| {
                 Ok(ProjectRow {
                     path: row.get(0)?,
                     last_used: row.get(1)?,
@@ -11134,7 +11136,8 @@ mod tests {
 
     /// **A folder stays on the project list after its runs are removed and the
     /// daemon restarts**, it covers both agents' tables, keeps the newest start,
-    /// and a run filed by a build without the table is folded in on open.
+    /// a run filed by a build without the table is folded in on open, and the
+    /// folder of a sandbox session's agent never is.
     #[test]
     fn projects_outlive_their_sessions_and_a_restart() {
         let (store, path) = temp_store();
@@ -11201,6 +11204,16 @@ mod tests {
             store.delete_exited_session(&old).unwrap(),
             DeleteOutcome::Deleted { .. }
         ));
+        // A sandbox session's agent runs here in a folder of its own, which is no project.
+        let workspace = SessionKey::new(protocol::uid::new().unwrap(), "cc-2");
+        let mut row = session_row(&workspace);
+        row.cwd = protocol::root_dir()
+            .join("remote/uid/app")
+            .to_string_lossy()
+            .into();
+        store
+            .record_run(&row, &workspace.uid, None, None, Some("E2B"))
+            .unwrap();
         drop(store);
         // A build without the table filed this run.
         let raw = Connection::open(&path).unwrap();
