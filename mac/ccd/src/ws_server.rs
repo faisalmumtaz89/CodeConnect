@@ -1173,10 +1173,7 @@ where
                             let previous = last_login.take();
                             last_login = Some(tokio::spawn(async move {
                                 if let Some(previous) = previous { let _ = previous.await; }
-                                daemon.timer.lock().unwrap().signing_in(true);
-                                let result = crate::start_session::account_change(&daemon, parsed, Some(flow)).await;
-                                daemon.timer.lock().unwrap().signing_in(false);
-                                let _ = replies.send(result);
+                                let _ = replies.send(crate::start_session::account_change(&daemon, parsed, Some(flow)).await);
                             }));
                             continue;
                         }

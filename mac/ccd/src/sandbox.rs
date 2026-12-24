@@ -329,8 +329,6 @@ pub(crate) fn meaningful(message: &ClientMessage) -> bool {
 pub(crate) struct Timer {
     last: Option<Instant>,
     waiting: Option<Instant>,
-    login: Option<Instant>,
-    sign_ins: usize,
     job: Option<(i32, Instant)>,
     month: String,
     previous: u64,
@@ -361,18 +359,6 @@ impl Timer {
         self.capped = true;
     }
 
-    pub(crate) fn signing_in(&mut self, started: bool) {
-        if started {
-            self.login.get_or_insert_with(Instant::now);
-            self.sign_ins += 1;
-        } else {
-            self.sign_ins -= 1;
-            if self.sign_ins == 0 {
-                self.login = None;
-            }
-        }
-    }
-
     fn quiet(&mut self, now: Instant, working: bool, waiting: bool, job: Option<i32>) -> bool {
         const HOUR: Duration = Duration::from_secs(3600);
         if (working && !waiting) || (self.job.is_some() && job.is_none()) {
@@ -386,7 +372,7 @@ impl Timer {
         if self.job.map(|(id, _)| id) != job {
             self.job = job.map(|id| (id, now));
         }
-        if [self.waiting, self.login, self.job.map(|(_, since)| since)]
+        if [self.waiting, self.job.map(|(_, since)| since)]
             .into_iter()
             .flatten()
             .any(|since| now.duration_since(since) < HOUR)
@@ -690,14 +676,9 @@ mod clock_tests {
         assert!(!timer.quiet(at(3901), false, false, Some(43)));
         assert!(!timer.quiet(at(3902), true, true, None));
         assert!(timer.quiet(at(7502), true, true, None));
-        timer.signing_in(true);
-        timer.login = Some(at(7503));
-        assert!(!timer.quiet(at(7503), false, false, None));
-        assert!(timer.quiet(at(11103), false, false, None));
-        timer.signing_in(false);
-        assert!(!timer.quiet(at(11104), true, false, None));
-        assert!(!timer.quiet(at(11403), false, false, None));
-        assert!(timer.quiet(at(11404), false, false, None));
+        assert!(!timer.quiet(at(7503), true, false, None));
+        assert!(!timer.quiet(at(7802), false, false, None));
+        assert!(timer.quiet(at(7803), false, false, None));
     }
 
     #[test]
