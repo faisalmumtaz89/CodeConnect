@@ -59,7 +59,7 @@ struct ModelButton: View {
 
     /// The model held, or why there is none.
     private var name: String { checking ? StartContext.checkingTitle : pick.map(context.title) ?? StartContext.noAgentTitle }
-    private var effortLabel: String? { checking ? nil : pick?.listed(effort).map { EffortChoice($0).label } }
+    private var effortLabel: String? { pick?.listed(effort).map { EffortChoice($0).label } }
     private var label: String { effortLabel.map { "\(name) · \($0)" } ?? name }
 
     /// The picker, as tall as what fits above the composer, up to 360 pt.

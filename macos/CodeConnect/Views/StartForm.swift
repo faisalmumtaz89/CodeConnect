@@ -497,7 +497,8 @@ struct StartForm: View {
     /// adds a computer.
     private func computerChip(_ context: StartContext) -> some View {
         ComputerButton(
-            computers: contexts.map(StartComputer.init), chosen: StartComputer(context), open: $computerMenuOpen, sandboxes: sandboxes, destination: destination,
+            computers: contexts.map(StartComputer.init), chosen: StartComputer(context), open: $computerMenuOpen, room: room, sandboxes: sandboxes,
+            destination: destination,
             add: addComputer, openSandboxSettings: openSandboxSettings,
             choose: {
                 draft.computerID = $0
@@ -524,7 +525,9 @@ struct StartForm: View {
         } label: {
             HStack(spacing: Theme.size(5)) {
                 StartGlyph.folder
+                // A name past 240 pt fades, so the computer and the branch keep room for theirs.
                 Text(folder?.name ?? Self.chooseFolder).font(InputBoxChip.font).foregroundStyle(Theme.text).fadingLine()
+                    .frame(maxWidth: Theme.size(240), alignment: .leading)
                 StartGlyph.chevron
             }
             // While none is chosen, the folder is the piece still missing: the row's one bordered chip.
@@ -1133,6 +1136,8 @@ struct ComputerButton: View {
     let computers: [StartComputer]
     let chosen: StartComputer
     @Binding var open: Bool
+    /// How tall the pane is; its panel ends inside it.
+    let room: CGFloat
     /// The Sandboxes the chosen computer, as home, offers; and the one chosen, which the chip names.
     let sandboxes: StartSandboxes
     let destination: SandboxProvider?
@@ -1143,9 +1148,11 @@ struct ComputerButton: View {
     let chooseSandbox: (SandboxProvider) -> Void
 
     @Environment(\.startBox) private var startBox
-    /// The chip's leading edge in `StartForm.space`, where its panel starts when it fits.
-    @State private var minX: CGFloat = 0
-    private var placed: (x: CGFloat, width: CGFloat) { PanelPlace.place(widest: Theme.size(460), leading: minX, box: startBox) }
+    /// The chip in `StartForm.space`: its panel starts at its leading edge when it fits, and stands below it.
+    @State private var chip: CGRect = .zero
+    /// How tall the panel's rows are, uncut.
+    @State private var rowsHeight: CGFloat = 0
+    private var placed: (x: CGFloat, width: CGFloat) { PanelPlace.place(widest: Theme.size(460), leading: chip.minX, box: startBox) }
 
     var body: some View {
         Button {
@@ -1168,17 +1175,29 @@ struct ComputerButton: View {
         .help(destination.map { "\($0.listName) · \(chosen.name)" } ?? chosen.name)
         .accessibilityIdentifier("start.computer")
         .accessibilityValue(open ? "open" : "closed")
-        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(StartForm.space)).minX } action: { minX = $0 }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(StartForm.space)) } action: { chip = $0 }
         // Below the chip, as every menu of the row over the box opens.
         .overlay(alignment: .topLeading) {
-            if open { panel.openPanel().offset(x: placed.x - minX, y: InputBoxMetrics.start.chipHeight + Theme.panelGap) }
+            if open { panel.openPanel().offset(x: placed.x - chip.minX, y: InputBoxMetrics.start.chipHeight + Theme.panelGap) }
         }
         .closesPanel($open)
     }
 
     /// The computers, the Sandboxes under them, and Sandbox Settings. A computer chosen is the start's home and clears the
-    /// sandbox; a sandbox chosen keeps the computer as home, and both carry the check.
+    /// sandbox; a sandbox chosen keeps the computer as home, and both carry the check. As tall as its rows, or the room
+    /// the pane has under the chip, then it scrolls.
     private var panel: some View {
+        PanelScroll {
+            rows.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
+        }
+        .frame(
+            width: placed.width - 2 * MenuMetrics.inset,
+            height: min(max(rowsHeight, 1), room - chip.maxY - Theme.panelGap - PanelPlace.margin - 2 * MenuMetrics.inset)
+        )
+        .menuCard()
+    }
+
+    private var rows: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(computers.enumerated()), id: \.element.id) { index, computer in
                 let pick = {
@@ -1230,8 +1249,6 @@ struct ComputerButton: View {
                 settingsRow(StartSandboxWords.settings, index: computers.count + 1 + sandboxes.rows.count, id: "start.sandboxes.settings")
             }
         }
-        .frame(width: placed.width - 2 * MenuMetrics.inset)
-        .menuCard()
     }
 
     private func sandboxRow(_ row: StartSandboxes.Row, index: Int) -> some View {

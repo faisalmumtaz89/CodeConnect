@@ -33,7 +33,7 @@ struct SandboxStartRender {
                 StartComputer(id: "mac", name: "Jordan’s Mac Studio", os: "macos"),
                 StartComputer(id: "lumen", name: "lumen5090", os: "linux"),
             ],
-            chosen: StartComputer(id: "lumen", name: "lumen5090", os: "linux"), open: .constant(true), sandboxes: sandboxes,
+            chosen: StartComputer(id: "lumen", name: "lumen5090", os: "linux"), open: .constant(true), room: 560, sandboxes: sandboxes,
             destination: destination, add: {}, openSandboxSettings: {}, choose: { _ in }, chooseSandbox: { _ in }
         )
         .padding(.leading, 40)
