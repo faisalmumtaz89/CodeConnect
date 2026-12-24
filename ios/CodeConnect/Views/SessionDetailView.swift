@@ -1072,9 +1072,7 @@ struct SessionDetailView: View {
                 if let flow = machines.flow(session: key) {
                     SandboxMoveSteps(flow: flow) { machines.dismissFlow(session: key) }
                 }
-                if machines.standing(session: key) != nil, let row = machines.fleet.first(where: { $0.id == key }) {
-                    SandboxStandingBand(row: row)
-                }
+                SandboxStandingBand(session: key)
                 // An edit takes the reply box's place, and that line's: ccd rewinds a hosted Claude run whose process
                 // is gone. One editor per message: Edit on another message starts from that message's words.
                 if let target = rewindTarget {

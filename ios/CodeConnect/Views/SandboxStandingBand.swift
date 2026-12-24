@@ -5,7 +5,7 @@ import SwiftUI
 /// paused, with Resume; at the provider's monthly cap, the cap and what to do (the cap is raised on a Mac, or the session moves
 /// home); or that its agent's sign-in ran out and what to do.
 struct SandboxStandingBand: View {
-    let row: FleetRow
+    let session: String
     @Environment(Machines.self) private var machines
     @State private var providers = SandboxProviders.app()
     @State private var moving: FleetRow?
@@ -13,20 +13,24 @@ struct SandboxStandingBand: View {
     @State private var allowing: String?
 
     var body: some View {
-        if let standing = machines.standing(session: row.id) {
-            VStack(alignment: .leading, spacing: CC.space.sm) {
-                if let band = standing.band {
-                    fix(band, standing)
-                } else if standing.paused {
-                    pause(standing)
+        // The windows hang on this place, not on what stands here: a link that drops while the person approves takes the
+        // band away for a moment, and must not take the window.
+        VStack(spacing: 0) {
+            if let standing = machines.standing(session: session) {
+                VStack(alignment: .leading, spacing: CC.space.sm) {
+                    if let band = standing.band {
+                        fix(band, standing)
+                    } else if standing.paused {
+                        pause(standing)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, CC.space.md)
+                .padding(.top, CC.space.sm)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, CC.space.md)
-            .padding(.top, CC.space.sm)
-            .movesSession($moving, providers: providers) { _ in }
-            .allowsInSandboxes($allowing)
         }
+        .movesSession($moving, providers: providers) { _ in }
+        .allowsInSandboxes($allowing)
     }
 
     /// The pause, then what resuming costs, then Resume, on the title's column.
@@ -39,7 +43,7 @@ struct SandboxStandingBand: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("session-standing-paused")
-        ResumeControl(session: row.id, standing: standing).padding(.leading, 22)
+        ResumeControl(session: session, standing: standing).padding(.leading, 22)
     }
 
     @ViewBuilder
@@ -58,7 +62,7 @@ struct SandboxStandingBand: View {
                 .fixedSize(horizontal: false, vertical: true)
             if standing.offersResume {
                 Spacer(minLength: CC.space.sm)
-                ResumeControl(session: row.id, standing: standing).fixedSize()
+                ResumeControl(session: session, standing: standing).fixedSize()
             }
         }
         if band == .cap {
@@ -70,7 +74,8 @@ struct SandboxStandingBand: View {
             .fixedSize(horizontal: false, vertical: true)
         if band == .cap {
             HStack(spacing: CC.space.sm) {
-                if let block = machines.sandboxBlock(for: row, providers: providers) {
+                if let row = machines.fleet.first(where: { $0.id == session }),
+                    let block = machines.sandboxBlock(for: row, providers: providers) {
                     CCButton(
                         block.move.title, variant: .secondary,
                         disabledReason: block.move.unavailable.map(CCDisabledReason.init)

@@ -27,17 +27,19 @@ struct SandboxStandingBand: View {
     @State private var allowing: String?
 
     var body: some View {
-        if let standing = machines.standing(session: row.id) {
-            VStack(spacing: 0) {
+        // The windows hang on this place, not on what stands here: a link that drops while the person approves takes the
+        // band away for a moment, and must not take the window.
+        VStack(spacing: 0) {
+            if let standing = machines.standing(session: row.id) {
                 if let band = standing.band {
                     fix(band, standing)
                 } else if standing.paused {
                     pause(standing)
                 }
             }
-            .movesSession($moving, providers: providers) { _ in }
-            .allowsInSandboxes($allowing)
         }
+        .movesSession($moving, providers: providers) { _ in }
+        .allowsInSandboxes($allowing)
     }
 
     /// The pause, then what resuming costs and Resume, which the open panel holds instead.

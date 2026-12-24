@@ -193,14 +193,13 @@ extension Machines {
     /// cannot make is answered in words so the agent's call does not wait.
     @MainActor
     func begin(_ children: [StartedChild], of requestID: String, from model: AppModel) {
+        let older = model.connection.profile.protocolMinor < Wire.sandboxStartMinor
         for child in children where flows[child.sessionUID] == nil {
-            guard let provider = SandboxProvider(place: child.place), let agent = StartAgent(rawValue: child.agent),
+            guard !older, let provider = SandboxProvider(place: child.place), let agent = StartAgent(rawValue: child.agent),
                 let row = model.startRows[requestID]?[safe: child.index]
             else {
-                Task {
-                    try? await model.connection.childSandbox(
-                        requestID: requestID, index: child.index, reason: "This device could not make the sandbox.")
-                }
+                let reason = older ? StartSandboxWords.olderHome(model.machineName ?? "your computer") : "This device could not make the sandbox."
+                Task { try? await model.connection.childSandbox(requestID: requestID, index: child.index, reason: reason) }
                 continue
             }
             let flow = SandboxFlow(

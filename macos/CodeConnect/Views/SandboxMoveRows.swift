@@ -2,8 +2,9 @@ import CodeConnectKit
 import SwiftUI
 
 /// A session's move between a computer and a sandbox, as rows in its own pane (C9, C11): where it is going and when the
-/// person asked, the steps ticking off, and Cancel until home has the code. Once the session is there the rows fold into one line; a move that failed says so in the step's words. Each line
-/// stands as the timeline's notices do: its mark at the column's side, its words where theirs are.
+/// person asked, the steps ticking off, and Cancel until home has the code. Once the session is there the rows fold into
+/// one line; a move that failed says so in the step's words. Each line stands as the timeline's notices do: its mark at
+/// the column's side, its words where theirs are.
 struct SandboxMoveRows: View {
     let flow: SandboxFlow
     /// The notice of a failed move was read.

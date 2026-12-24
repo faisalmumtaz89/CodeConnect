@@ -1822,8 +1822,9 @@ public final class DaemonConnection {
         var running = false
         var timeout = Self.requestTimeout
         switch message {
-        case .claimMove(let moveID, _, _, _, _), .getMove(let moveID), .cancelMove(let moveID),
-             .loseMove(let moveID, _): id = moveID
+        // Home reads the accounts' usage before it answers, when it spreads the usage over them.
+        case .claimMove(let moveID, _, _, _, _): (id, timeout) = (moveID, Self.handoffTimeout)
+        case .getMove(let moveID), .cancelMove(let moveID), .loseMove(let moveID, _): id = moveID
         case .runMove(let moveID, _, _, _, _, _): (id, running) = (moveID, true)
         case .workspaceControl(let moveID, _, _), .fetchMove(let moveID, _), .stageMove(let moveID, _, _, _, _, _),
              .sandboxReach(let moveID, _, _, _, _, _, _), .workspaceMove(let moveID, _, _, _, _, _):

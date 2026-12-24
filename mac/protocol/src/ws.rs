@@ -1510,14 +1510,17 @@ pub enum MoveDirection {
 }
 
 /// A session that begins in a sandbox ([`ClientMessage::ClaimMove`] `start`, minor 94): the folder at home its code
-/// comes from, its agent, and the first message it starts with, which titles it from the claim on as a start's prompt
-/// titles a session that starts at home. Absent from an older app, whose start has no title until it starts.
+/// comes from, its agent, the first message it starts with, which titles it from the claim on as a start's prompt
+/// titles a session that starts at home, and the model it was asked for, which its account must offer (minor 102). An
+/// older app names neither: its start has no title until it starts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxStart {
     pub cwd: String,
     pub agent: crate::agent::AgentKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// One child a `sessions_start` card starts in a sandbox ([`ServerMessage::StartedChildren`], minor 100).
@@ -1568,6 +1571,8 @@ pub enum MoveStage {
     Frozen,
     /// A sandbox gave the session back: its copy refuses every change.
     Released,
+    /// A sandbox's agent was refused with this very sign-in: home gives it another (minor 102).
+    Refused,
     /// This daemon never saw the move.
     Unknown,
 }

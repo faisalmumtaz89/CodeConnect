@@ -44,7 +44,7 @@ public struct SandboxStanding: Equatable, Sendable {
     /// The reply box's words, or nil when its own stand.
     public var prompt: String? {
         if capped { return SandboxStateWords.capPrompt }
-        if let signIn { return SandboxStateWords.signInPrompt(signIn, home: home) }
+        if let signIn { return SandboxStateWords.signInPrompt(signIn, agent: agent, home: home) }
         return paused ? SandboxStateWords.replyToWake(agent, provider) : nil
     }
 
@@ -57,7 +57,10 @@ public struct SandboxStanding: Equatable, Sendable {
     public enum Band: Equatable, Sendable { case cap, signIn(SignIn) }
 
     public func title(_ band: Band) -> String {
-        band == .cap ? SandboxStateWords.capTitle(provider) : SandboxStateWords.signInTitle(agent)
+        switch band {
+        case .cap: SandboxStateWords.capTitle(provider)
+        case .signIn(let why): SandboxStateWords.signInTitle(why, agent: agent)
+        }
     }
 
     /// Under the title: what the cap stopped, or what gives the agent a new sign-in.
@@ -161,9 +164,11 @@ public enum SandboxStateWords {
     public static func allowLine(_ computer: String) -> String { "Approve with this account. It lasts a year on \(computer)." }
     public static let allowFailed = "Couldn’t allow Claude in sandboxes"
     public static let allowAgain = "Allow Again"
-    public static func signInTitle(_ agent: StartAgent) -> String {
-        agent == .claude ? "Claude Code needs your approval again" : "\(agent.displayName)’s sign-in ran out"
+    public static func signInTitle(_ signIn: SandboxStanding.SignIn, agent: StartAgent) -> String {
+        if case .refused = signIn { return signInRanOut(agent) }
+        return agent == .claude ? "Claude Code needs your approval again" : signInRanOut(agent)
     }
+    private static func signInRanOut(_ agent: StartAgent) -> String { "\(agent.displayName)’s sign-in ran out" }
     /// What to do about it, for the agent of a session whose home is `home`.
     public static func signInLine(_ signIn: SandboxStanding.SignIn, agent: StartAgent, home: String) -> String {
         switch signIn {
@@ -173,11 +178,11 @@ public enum SandboxStateWords {
         case .refused(let why): why
         }
     }
-    public static func signInPrompt(_ signIn: SandboxStanding.SignIn, home: String) -> String {
+    public static func signInPrompt(_ signIn: SandboxStanding.SignIn, agent: StartAgent, home: String) -> String {
         switch signIn {
         case .homeOff: "Turn on \(home) to carry on"
         case .allow: "Allow Claude again to carry on"
-        case .refused: "Sign in again to carry on"
+        case .refused: signInRanOut(agent)
         }
     }
     public static func olderHome(_ home: String) -> String { "Update CodeConnect on \(home), then send your message again." }

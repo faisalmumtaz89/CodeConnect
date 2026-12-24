@@ -928,6 +928,24 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(ComputerRemoval.inSandboxes(2), "2 sessions are in sandboxes")
     }
 
+    /// **A session an agent starts in a sandbox is made only for a computer that gives it its sign-in**: an older one's row
+    /// is answered in words. Must-fail: made all the same, its agent starts signed out.
+    func testAnOlderComputersChildIsAnsweredInWordsAndNotMade() async throws {
+        let (machines, _) = machines()
+        let home = machines.models[0]
+        var answers: [String?] = []
+        home.connection.sendStub = { if case .childSandbox("ask", 0, let reason) = $0 { answers.append(reason) } }
+        home.startRows["ask"] = [
+            StartAsk.Row(title: "t", agent: .codex, model: nil, effort: nil, mode: nil, brief: "b", branch: "main", place: "e2b")
+        ]
+        let child = StartedChild(index: 0, moveID: "ask-0", sessionUID: "child", cwd: "/w/app", agent: "codex", place: "E2B")
+        live(home, minor: Wire.sandboxStartMinor - 1)
+        machines.begin([child], of: "ask", from: home)
+        await until { !answers.isEmpty }
+        XCTAssertEqual(answers, [StartSandboxWords.olderHome(home.machineName ?? "your computer")])
+        XCTAssertNil(machines.flows["child"])
+    }
+
     // MARK: - A session already in a sandbox
 
     private var record: SandboxRecord {

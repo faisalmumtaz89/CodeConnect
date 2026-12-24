@@ -19914,6 +19914,25 @@ pub(crate) mod tests {
         ) {
             return;
         }
+        refused_claude_starts_again(true).await;
+    }
+
+    /// **So does one refused with a login of its own**, in a sandbox an older app made and this one's service now serves.
+    /// Must-fail: it runs on with that login, and its next refusal costs the token home just gave.
+    #[tokio::test]
+    async fn a_first_token_stops_a_claude_refused_with_its_own_login() {
+        if crate::ran_alone(
+            "claude_host::tests::a_first_token_stops_a_claude_refused_with_its_own_login",
+        ) {
+            return;
+        }
+        refused_claude_starts_again(false).await;
+    }
+
+    /// The sandbox's idle Claude Code is refused, with a token it was `given` or a login of its own, and stops for a new
+    /// token.
+    async fn refused_claude_starts_again(given: bool) {
+        use protocol::ws::MoveStage;
         let _env = crate::ProcessEnvRead::take();
         let (rig, mut played) = idle_run().await;
         let daemon = &rig.daemon;
@@ -19928,13 +19947,21 @@ pub(crate) mod tests {
             let token = protocol::secret::Redacted::from(token.to_owned());
             async move { crate::sandbox_signin::take(daemon, &AgentKind::Claude, &token).await }
         };
-        for token in ["sk-ant-oat01-one", "sk-ant-oat01-one"] {
-            take(token).await.unwrap();
+        let tokens: &[&str] = if given {
+            &["sk-ant-oat01-one", "sk-ant-oat01-one"]
+        } else {
+            &[]
+        };
+        for token in tokens {
+            assert_eq!(take(token).await.unwrap(), MoveStage::Active);
             assert_eq!(host_hears(&mut played).await, None, "it runs on");
         }
         crate::sandbox_signin::refused(daemon, AgentKind::Claude, "401".into()).await;
-        assert!(take("sk-ant-oat01-one").await.is_err(), "refused with it");
-        take("sk-ant-oat01-two").await.unwrap();
+        if given {
+            let again = take("sk-ant-oat01-one").await.unwrap();
+            assert_eq!(again, MoveStage::Refused, "refused with it");
+        }
+        assert_eq!(take("sk-ant-oat01-two").await.unwrap(), MoveStage::Active);
         tokio::time::timeout(Duration::from_secs(20), host_stops(played, 6))
             .await
             .expect("it is stopped");

@@ -53,8 +53,9 @@ struct SandboxFlowSteps: View {
 }
 
 /// A session's move between a computer and a sandbox, as the steps above its reply box (C9, C11): where it is going and
-/// when the person asked, and the steps ticking off. Once the session is there the steps fold into one line; a move that failed says so in the step's words. Each line stands as the timeline's
-/// notices do, its mark in the gutter and its words on the content column, where the steps' words are.
+/// when the person asked, and the steps ticking off. Once the session is there the steps fold into one line; a move that
+/// failed says so in the step's words. Each line stands as the timeline's notices do, its mark in the gutter and its
+/// words on the content column, where the steps' words are.
 struct SandboxMoveSteps: View {
     let flow: SandboxFlow
     /// The notice of a failed move was read.

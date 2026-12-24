@@ -108,8 +108,8 @@ struct StartDestinationList: View {
 
 // MARK: - The start's page
 
-/// Where a start in a sandbox lands the moment it is sent: its steps ticking off, and at the sign-in step what the
-/// person does to approve the agent's sign-in (C5). The session opens in its place once it is there.
+/// Where a start in a sandbox lands the moment it is sent: its steps ticking off, and the window that allows its Claude
+/// account in sandboxes when it needs one. The session opens in its place once it is there.
 struct SandboxStartingView: View {
     let flow: SandboxFlow
     /// The session is open in its sandbox: show its screen.

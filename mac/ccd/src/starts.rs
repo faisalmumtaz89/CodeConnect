@@ -696,6 +696,7 @@ async fn begin_child(
         cwd: worktree.to_string(),
         agent: session.agent.clone(),
         prompt: None,
+        model: session.model.clone(),
     };
     let claimed = crate::moves::claim(
         daemon,

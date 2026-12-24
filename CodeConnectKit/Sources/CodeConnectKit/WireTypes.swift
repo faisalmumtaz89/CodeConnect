@@ -3160,11 +3160,13 @@ public struct SandboxStart: Codable, Equatable, Sendable {
     public let cwd: String
     public let agent: String
     public let prompt: String?
+    public let model: String?
 
-    public init(cwd: String, agent: String, prompt: String? = nil) {
+    public init(cwd: String, agent: String, prompt: String? = nil, model: String? = nil) {
         self.cwd = cwd
         self.agent = agent
         self.prompt = prompt
+        self.model = model
     }
 }
 
@@ -4075,7 +4077,7 @@ public enum ServerMessage: Sendable {
     /// The sandboxes the device that answered a `sessions_start` card is to make (minor 100), one per row that names a
     /// place, each child's move claimed at home already.
     case startedChildren(requestID: String, children: [StartedChild])
-    /// Where a sandbox's sign-in stands (minor 96), pushed to every device as it changes.
+    /// Where a sandbox's sign-in stands (minor 102), pushed to every device as it changes.
     case sandboxSignIn(SandboxSignInState)
     case error(code: String, message: String)
     case pong

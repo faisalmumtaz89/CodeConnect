@@ -4,8 +4,8 @@ import Foundation
 ///
 /// The device that answers a `sessions_start` card makes each child's sandbox. Home has already made the child's
 /// branch and worktree and claimed its move; the device answers each row as soon as its sandbox exists or the provider
-/// refuses it, and only then sends the code and starts the child there. A child comes home when its turn finished: the device says so, and the first device online
-/// moves it, which files its report at home.
+/// refuses it, and only then sends the code and starts the child there. A child comes home when its turn finished: the
+/// device says so, and the first device online moves it, which files its report at home.
 public struct SandboxChildren: Sendable {
     let move: SandboxMove
     /// Says a message to the computer that holds the card.

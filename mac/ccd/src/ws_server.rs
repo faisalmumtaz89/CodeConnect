@@ -12546,7 +12546,9 @@ pub(crate) mod tests {
 
     /// **Codex in a sandbox runs on its session's account at home, which alone can renew it.** The sandbox gets the
     /// login as the session goes there, never what renews it; a day later it says its login is due, and home gives it a
-    /// newer one; once Codex was refused with one, home renews it however new it is. Must-fail: a login passed on whole.
+    /// newer one, or, while home cannot renew it, leaves it due; once Codex was refused with one, home renews it however
+    /// new it is. Must-fail: a login passed on whole; the same login again called a new one, which has two devices ask in
+    /// turn without end.
     #[tokio::test]
     async fn codex_in_a_sandbox_runs_on_the_login_its_home_renews() {
         if crate::ran_alone(
@@ -12567,6 +12569,7 @@ pub(crate) mod tests {
 while IFS= read -r line; do case "$line" in
   *'"id":1,'*) echo '{"id":1,"result":{"userAgent":"stand-in"}}';;
   *'"refreshToken":true'*)
+    if [ -e "$(dirname "$0")/offline" ]; then echo '{"id":2,"error":{"code":-32000,"message":"offline"}}'; continue; fi
     echo renewed >> "$(dirname "$0")/renewals"
     n=$(grep -c . "$(dirname "$0")/renewals")
     printf '{"auth_mode":"chatgpt","last_refresh":"%s","tokens":{"id_token":"id-%s","access_token":"access-%s","refresh_token":"refresh-%s","account_id":"fixture-account"}}'       "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$n" "$n" "$n" > "$CODEX_HOME/auth.json"
@@ -12625,9 +12628,21 @@ esac; done
             std::fs::write(path, login.to_string()).unwrap();
         }
         assert_eq!(stands(&sandbox), Some(SignInStep::Due));
+        let offline = root.path().join("offline");
+        std::fs::write(&offline, "").unwrap();
+        let told = sandbox.daemon.sign_in.subscribe();
+        let answered = signs_in(&mut device, &sandbox, &uid).await;
+        assert_eq!(answered["stage"], "active", "{answered}");
+        assert_eq!((given().as_str(), renewals()), ("fixture-access", 0));
+        assert!(
+            !told.has_changed().unwrap(),
+            "no device is told to ask again"
+        );
+        std::fs::remove_file(&offline).unwrap();
         let answered = signs_in(&mut device, &sandbox, &uid).await;
         assert_eq!(answered["stage"], "active", "{answered}");
         assert_eq!((given().as_str(), renewals()), ("access-1", 1));
+        assert!(told.has_changed().unwrap());
         assert_eq!(stands(&sandbox), Some(SignInStep::SignedIn));
 
         // Refused with a login renewed just now: home renews it again.
@@ -12641,7 +12656,8 @@ esac; done
 
     /// **Claude Code goes to a sandbox only on an account the person allowed there.** One not allowed yet is named in
     /// the refusal, before anything is made; an allowed one gives the sandbox its token, and once Claude Code is refused
-    /// with that token, the account has to be allowed again. Must-fail: a refusal that keeps the token.
+    /// with that token, the account has to be allowed again. A sandbox that cannot write the token costs nothing.
+    /// Must-fail: a refusal that keeps the token; a full disk that discards it.
     #[tokio::test]
     async fn claude_goes_to_a_sandbox_only_on_an_account_allowed_there() {
         if crate::ran_alone(
@@ -12689,6 +12705,18 @@ esac; done
         let token = environment.get(std::ffi::OsStr::new("CLAUDE_CODE_OAUTH_TOKEN"));
         assert_eq!(token.unwrap(), "sk-ant-oat01-allowed");
 
+        // A folder in the token's place stands for a disk that takes no file.
+        let there = protocol::root_dir().join("claude-token");
+        std::fs::remove_file(&there).unwrap();
+        std::fs::create_dir(&there).unwrap();
+        let answered = signs_in(&mut device, &sandbox, &uid).await;
+        assert_eq!(answered["stage"], "failed", "{answered}");
+        assert!(answered["allow_account"].is_null(), "{answered}");
+        assert!(crate::accounts::sandboxes::token(&account.id).is_some());
+        std::fs::remove_dir(&there).unwrap();
+        let answered = signs_in(&mut device, &sandbox, &uid).await;
+        assert_eq!(answered["stage"], "active", "{answered}");
+
         crate::sandbox_signin::refused(&sandbox.daemon, AgentKind::Claude, "401".into()).await;
         assert_eq!(stands(&sandbox), Some(SignInStep::Expired));
         let answered = signs_in(&mut device, &sandbox, &uid).await;
@@ -12698,6 +12726,77 @@ esac; done
         let answered = signs_in(&mut device, &sandbox, &uid).await;
         assert_eq!(answered["stage"], "active", "{answered}");
         assert_eq!(stands(&sandbox), Some(SignInStep::SignedIn));
+    }
+
+    /// **A session that begins in a sandbox runs on an account that offers its model**, as any start does when an agent's
+    /// usage is spread over its accounts. Must-fail: the account chosen without the model.
+    #[tokio::test]
+    async fn a_sandbox_start_takes_an_account_that_offers_its_model() {
+        if crate::ran_alone(
+            "ws_server::tests::a_sandbox_start_takes_an_account_that_offers_its_model",
+        ) {
+            return;
+        }
+        use protocol::agent::AgentKind;
+        let _env = crate::ProcessEnvRead::take();
+        let root = tempfile::tempdir().unwrap();
+        let codex = root.path().join("codex");
+        std::fs::write(
+            &codex,
+            r#"#!/bin/sh
+[ "$1" = --version ] && echo 'codex-cli 9.9.9'
+[ "$1" = app-server ] || exit 0
+extra=; [ -e "$CODEX_HOME/extra" ] && extra=',{"model":"extra","displayName":"Extra"}'
+while IFS= read -r line; do case "$line" in
+  *'"id":1,'*) echo '{"id":1,"result":{"userAgent":"stand-in"}}';;
+  *model/list*) echo '{"id":2,"result":{"data":[{"model":"basic","displayName":"Basic","isDefault":true}'"$extra"']}}';;
+  *account/read*) echo '{"id":2,"result":{"account":{"type":"chatgpt"}}}';;
+  *rateLimits/read*) echo '{"id":3,"result":{"rateLimits":{}}}';;
+esac; done
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&codex, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let (home, _) = live_server(protocol::config::Config {
+            codex_bin: Some(codex.to_string_lossy().into_owned()),
+            ..Default::default()
+        })
+        .await;
+        let extra = home.store.add_account("codex", "Extra").unwrap();
+        let basic = home.store.add_account("codex", "Basic").unwrap();
+        for account in [&extra, &basic] {
+            home.store.select_account("codex", &account.id).unwrap();
+            let folder = crate::sandbox_signin::signed_in(&home.store, &AgentKind::Codex);
+            if account.id == extra.id {
+                std::fs::write(folder.join("extra"), "").unwrap();
+            }
+        }
+        home.store
+            .update_placement(
+                &AgentKind::Codex,
+                Some(&basic.id),
+                None,
+                Some(0),
+                Some(true),
+            )
+            .unwrap();
+        let folder = moving_folder(root.path());
+        let (mut device, _) = home
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        for (model, account) in [("basic", &basic), ("extra", &extra)] {
+            let start = serde_json::json!({"type": "claim_move", "move_id": model, "direction": "out",
+                "place": "E2B", "start": {"cwd": folder, "agent": "codex", "model": model}});
+            device.send(ask_frame(start)).await.unwrap();
+            let claimed = move_state_at(&mut device, model, &["claimed"]).await;
+            let on = home
+                .store
+                .run_account(claimed["session_uid"].as_str().unwrap())
+                .unwrap()
+                .unwrap();
+            assert_eq!(on.label, account.label, "{model}");
+        }
     }
 
     /// A turn of the Claude run `uid` in `store`, its claude's init reporting `mode`, as claude's init is filed.

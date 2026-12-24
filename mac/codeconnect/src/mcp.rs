@@ -203,7 +203,7 @@ fn tools(starts: bool) -> Value {
                 current work, while you go on. Each gets its title and its brief, the first message it is sent; \
                 the person approves first, and may edit them. The answer says which started and where, or why \
                 none did. A started session reports to you as a message when its turn ends. A row with a place runs \
-                in a sandbox of that provider instead of on your computer: it is signed in first, and comes home \
+                in a sandbox of that provider instead of on your computer, on your computer's accounts, and comes home \
                 when it finishes.",
             "inputSchema": {
                 "type": "object",
@@ -219,7 +219,7 @@ fn tools(starts: bool) -> Value {
                                     "type": "string",
                                     "enum": ["e2b", "daytona", "vercel"],
                                     "description": "Where it runs: a sandbox of that provider, made for it; leave it out to run on \
-                                        your own computer. It signs in there first, and comes home when it finishes.",
+                                        your own computer. It comes home when it finishes.",
                                 },
                                 "size": {
                                     "type": "object",

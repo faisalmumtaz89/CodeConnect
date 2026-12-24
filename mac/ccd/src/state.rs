@@ -24624,6 +24624,7 @@ mod tests {
                 "Load-test the router at 200 concurrent requests against mock backends, and find where it falls over."
                     .into(),
             ),
+            model: None,
         };
         let claimed = crate::moves::claim(
             &daemon,
@@ -24752,6 +24753,7 @@ mod tests {
             cwd: folder.to_string_lossy().into_owned(),
             agent: protocol::agent::AgentKind::Claude,
             prompt: Some("Load-test the router".into()),
+            model: None,
         };
         let mut uids = Vec::new();
         for move_id in ["m-failed", "m-lost"] {
@@ -24822,6 +24824,7 @@ mod tests {
             cwd: folder.to_string_lossy().into_owned(),
             agent: protocol::agent::AgentKind::Claude,
             prompt: Some("Load-test the router".into()),
+            model: None,
         };
         let claimed = crate::moves::claim(
             &daemon,
@@ -24905,6 +24908,7 @@ mod tests {
             cwd: folder.to_string_lossy().into_owned(),
             agent: protocol::agent::AgentKind::Claude,
             prompt: Some("Load-test the router".into()),
+            model: None,
         };
         crate::moves::claim(
             &daemon,

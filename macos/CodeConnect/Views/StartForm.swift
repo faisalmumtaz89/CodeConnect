@@ -403,7 +403,7 @@ struct StartForm: View {
                     .zIndex(1)
             }
             if let context {
-                // Why an agent of the computer's can't start on it; a start in a sandbox signs its agent in there.
+                // Why an agent of the computer's can't start on it; home answers for the account of a start in a sandbox.
                 if destination == nil {
                     if let computer, let book = computer.accountBook {
                         let empty = context.startAgents.filter { context.missingReason($0) == nil && book.accounts(for: $0).isEmpty }

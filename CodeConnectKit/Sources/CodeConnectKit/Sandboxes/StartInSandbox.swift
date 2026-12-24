@@ -25,7 +25,7 @@ extension Machines {
             throw SandboxMove.Failure.refused(StartAskWords.keyMissing(provider))
         }
         let home = context.model.connection
-        let start = SandboxStart(cwd: folder.path, agent: agent.rawValue, prompt: message)
+        let start = SandboxStart(cwd: folder.path, agent: agent.rawValue, prompt: message, model: model)
         let job: SandboxFlow.Job
         let host = computer(place)
         if case .computer(let id, let name) = place {

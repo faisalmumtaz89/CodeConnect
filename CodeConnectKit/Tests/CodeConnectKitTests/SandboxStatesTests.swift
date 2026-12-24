@@ -32,7 +32,8 @@ final class SandboxStatesTests: XCTestCase {
             "500 of 500 vCPU-hours · resets Jan 1")
     }
 
-    /// **A sign-in that ran out says what gives the agent a new one**: its computer on, or Claude allowed for another year.
+    /// **A sign-in that ran out says what gives the agent a new one**: its computer on, Claude allowed for another year, or
+    /// what its computer gave as the reason, which asks for no approval.
     func testTheWordsOfASignInThatRanOut() {
         for (agent, signIn, title, line, prompt) in [
             (StartAgent.codex, SandboxStanding.SignIn.homeOff, "Codex’s sign-in ran out",
@@ -42,7 +43,9 @@ final class SandboxStatesTests: XCTestCase {
             (.claude, .allow(account: "a"), "Claude Code needs your approval again",
              "Allow it for another year, then send your message again.", "Allow Claude again to carry on"),
             (.codex, .refused("Codex isn’t signed in on lumen5090."), "Codex’s sign-in ran out",
-             "Codex isn’t signed in on lumen5090.", "Sign in again to carry on"),
+             "Codex isn’t signed in on lumen5090.", "Codex’s sign-in ran out"),
+            (.claude, .refused("Update CodeConnect on lumen5090, then send your message again."), "Claude Code’s sign-in ran out",
+             "Update CodeConnect on lumen5090, then send your message again.", "Claude Code’s sign-in ran out"),
         ] {
             let standing = standing(signIn: signIn, agent: agent)
             XCTAssertEqual(standing.band, .signIn(signIn))

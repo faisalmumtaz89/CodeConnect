@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, Context, Result};
 use protocol::agent::AgentKind;
 use protocol::secret::Redacted;
 use protocol::ws::{ClientMessage, MoveStage, SandboxSignInState, ServerMessage, SignInStep};
@@ -128,8 +128,8 @@ async fn credential(
             crate::accounts::sandboxes::forget(account.id());
             crate::start_session::push_accounts(daemon).await;
         }
-        ready(agent, account)?;
-        return crate::accounts::sandboxes::token(account.id()).context("the token");
+        return Ok(crate::accounts::sandboxes::token(account.id())
+            .ok_or_else(|| Denied::Allow(account.id().to_string()))?);
     }
     let _one = RENEWING.lock().await;
     let mut login = codex_login(account).ok_or_else(|| signed_out(agent))?;
@@ -173,13 +173,19 @@ pub(crate) async fn give(
             agent: agent.clone(),
             credential: credential(daemon, agent, &account, refused).await?,
         };
-        if let ServerMessage::MoveState {
-            stage: MoveStage::Active,
-            ..
-        } = link.ask(move_id, &message, GIVE_WAIT).await?
-        {
-            crate::log_info!("{uid}: gave its sandbox {}'s sign-in", agent.as_str());
-            return Ok(());
+        match link.ask(move_id, &message, GIVE_WAIT).await? {
+            ServerMessage::MoveState {
+                stage: MoveStage::Active,
+                ..
+            } => {
+                crate::log_info!("{uid}: gave its sandbox {}'s sign-in", agent.as_str());
+                return Ok(());
+            }
+            ServerMessage::MoveState {
+                stage: MoveStage::Refused,
+                ..
+            } => {}
+            other => bail!("the sandbox did not take the sign-in: {other:?}"),
         }
     }
     Err(signed_out(agent).into())
@@ -218,13 +224,14 @@ fn account_and_token(agent: &AgentKind, credential: &str) -> (String, String) {
     (part("account_id"), part("access_token"))
 }
 
-/// Keep what home gave this sandbox for `agent`, unless it is what the agent was refused with. An agent running on
-/// another account is stopped once its turn has ended; the next message starts it on this one.
+/// Keep what home gave this sandbox for `agent`. What it holds already changes nothing, and is refused once the agent
+/// was refused with it. An agent running on another account, or refused with a sign-in of its own (a sandbox an older app
+/// made), is stopped once its turn has ended; the next message starts it on this one.
 pub(crate) async fn take(
     daemon: &Arc<Daemon>,
     agent: &AgentKind,
     credential: &Redacted,
-) -> Result<()> {
+) -> Result<MoveStage> {
     let uid = daemon
         .sandbox
         .get()
@@ -241,23 +248,26 @@ pub(crate) async fn take(
         .borrow()
         .as_ref()
         .is_some_and(|state| state.step == SignInStep::Expired);
-    ensure!(
-        !expired || held.as_ref().is_none_or(|(_, last)| *last != token),
-        "The agent was refused with this sign-in."
-    );
-    keep(&path, credential.expose())?;
+    if held.as_ref().is_some_and(|(_, last)| *last == token) {
+        return Ok(if expired {
+            MoveStage::Refused
+        } else {
+            MoveStage::Active
+        });
+    }
+    keep(&path, credential.expose()).context("The sandbox could not keep the sign-in")?;
     daemon.sign_in.send_replace(Some(SandboxSignInState {
         agent: agent.clone(),
         step: SignInStep::SignedIn,
     }));
-    if held.is_some_and(|(last, _)| last != account) {
+    if held.map_or(expired, |(last, _)| last != account) {
         let daemon = Arc::clone(daemon);
         tokio::spawn(async move {
             crate::moves::until_quiet(&daemon, &uid).await;
             daemon.stop_through_link(&uid).await;
         });
     }
-    Ok(())
+    Ok(MoveStage::Active)
 }
 
 /// A receiver whose first `changed` is where the sign-in stands now, if anything is to be said, and then each change. A

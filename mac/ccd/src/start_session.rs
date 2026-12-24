@@ -164,6 +164,9 @@ pub(crate) async fn account_change(
     let changes = !matches!(message, ClientMessage::ListAccounts { .. });
     let reply = match message {
         message @ (ClientMessage::SignInAccount { .. } | ClientMessage::AddAccount { .. }) => {
+            // Allowing an account in sandboxes leaves its own sign-in as it was.
+            let allows = matches!(&message, ClientMessage::SignInAccount { method: Some(method), .. }
+                if method == protocol::ws::SANDBOXES);
             let reply = crate::accounts::staged_login(
                 &daemon.store,
                 &daemon.sign_ins,
@@ -174,11 +177,14 @@ pub(crate) async fn account_change(
                 flow,
             )
             .await;
-            if let ServerMessage::Accounts {
-                signed_in_account_id: Some(id),
-                accounts,
-                ..
-            } = &reply
+            if let (
+                false,
+                ServerMessage::Accounts {
+                    signed_in_account_id: Some(id),
+                    accounts,
+                    ..
+                },
+            ) = (allows, &reply)
             {
                 // What the agent offered under the old sign-in (its models) is asked again.
                 if let Some(account) = accounts.iter().find(|account| &account.id == id) {

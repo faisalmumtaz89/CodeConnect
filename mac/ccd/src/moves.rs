@@ -236,7 +236,7 @@ pub(crate) async fn handle(
             agent,
             credential,
         } => match crate::sandbox_signin::take(daemon, agent, credential).await {
-            Ok(()) => state(move_id, MoveStage::Active, None),
+            Ok(stage) => state(move_id, stage, None),
             Err(why) => refused(move_id, &format!("{why:#}")),
         },
         ClientMessage::ClaimMove {
@@ -926,7 +926,7 @@ async fn begin(
         daemon,
         &protocol::root_dir(),
         &start.agent,
-        None,
+        start.model.as_deref(),
         &crate::start_session::phone_environment(),
         None,
     )
