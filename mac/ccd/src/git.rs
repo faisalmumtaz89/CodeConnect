@@ -2623,6 +2623,18 @@ mod tests {
         dir
     }
 
+    /// Writes the program `path` from a child process. Written by this one, a program that another test starts at that
+    /// moment may still hold the file open for writing, and Linux refuses to run it ("Text file busy").
+    fn write_program(path: &Path, text: &str) {
+        let written = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf %s "$1" > "$0" && chmod 755 "$0""#])
+            .arg(path)
+            .arg(text)
+            .status()
+            .unwrap();
+        assert!(written.success());
+    }
+
     fn git_sync(dir: &Path, args: &[&str]) {
         let git = git_bin(None).expect("git must be installed");
         let status = std::process::Command::new(git)
@@ -2684,19 +2696,13 @@ mod tests {
             ),
         ] {
             let wrapper = bin.join(case.replace(' ', "-"));
-            std::fs::write(
+            write_program(
                 &wrapper,
-                format!(
+                &format!(
                     "#!/bin/sh\ncase \" $* \" in\n  {slow}\nesac\nexec '{}' \"$@\"\n",
                     git.display()
                 ),
-            )
-            .unwrap();
-            std::fs::set_permissions(
-                &wrapper,
-                std::os::unix::fs::PermissionsExt::from_mode(0o755),
-            )
-            .unwrap();
+            );
             let begun = std::time::Instant::now();
             let diff = collect(
                 dir.to_str().unwrap(),
@@ -2738,19 +2744,13 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "b\n").unwrap();
         let bin = temp_dir("listing-fails-bin");
         let wrapper = bin.join("git");
-        std::fs::write(
+        write_program(
             &wrapper,
-            format!(
+            &format!(
                 "#!/bin/sh\ncase \" $* \" in\n  *\" --numstat \"*) echo broken >&2; exit 1 ;;\n  *\" for-each-ref \"*) exec sleep 5 ;;\nesac\nexec '{}' \"$@\"\n",
                 git_bin(None).unwrap().display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(
-            &wrapper,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
+        );
         let begun = std::time::Instant::now();
         let read = run_git(
             dir.to_str().unwrap(),
