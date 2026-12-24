@@ -185,10 +185,17 @@ pub(crate) async fn give(
                 stage: MoveStage::Refused,
                 ..
             } => {}
+            ServerMessage::MoveState {
+                reason: Some(why), ..
+            } => bail!("{why}"),
             other => bail!("the sandbox did not take the sign-in: {other:?}"),
         }
     }
-    Err(signed_out(agent).into())
+    bail!(
+        "{}’s sign-in could not be renewed on {}.",
+        agent.display_name(),
+        crate::start_session::this_computer()
+    )
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -259,6 +266,7 @@ pub(crate) async fn take(
     daemon.sign_in.send_replace(Some(SandboxSignInState {
         agent: agent.clone(),
         step: SignInStep::SignedIn,
+        due: false,
     }));
     if held.map_or(expired, |(last, _)| last != account) {
         let daemon = Arc::clone(daemon);
@@ -280,11 +288,12 @@ pub(crate) fn subscribe(daemon: &Daemon) -> watch::Receiver<Option<SandboxSignIn
         let due = old
             && state
                 .as_ref()
-                .is_none_or(|state| state.step == SignInStep::SignedIn);
+                .is_none_or(|state| state.step == SignInStep::SignedIn && !state.due);
         if due {
             *state = Some(SandboxSignInState {
                 agent: AgentKind::Codex,
-                step: SignInStep::Due,
+                step: SignInStep::SignedIn,
+                due: true,
             });
         }
         due
@@ -330,6 +339,7 @@ pub(crate) async fn refused(daemon: &Arc<Daemon>, agent: AgentKind, words: Strin
     let expired = Some(SandboxSignInState {
         agent: agent.clone(),
         step: SignInStep::Expired,
+        due: false,
     });
     let told = daemon.sign_in.send_if_modified(|state| {
         let new = *state != expired;

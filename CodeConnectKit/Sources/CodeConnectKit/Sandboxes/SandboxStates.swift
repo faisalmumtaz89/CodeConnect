@@ -346,7 +346,7 @@ extension Machines {
     func renewSignIns() {
         for held in sandboxes {
             guard let uid = held.sandboxSession else { continue }
-            guard let state = held.connection.sandboxSignIn, state.step != .signedIn else {
+            guard let state = held.connection.sandboxSignIn, state.step != .signedIn || state.due else {
                 renewals[uid] = nil
                 continue
             }

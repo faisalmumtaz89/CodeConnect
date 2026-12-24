@@ -3183,7 +3183,7 @@ public enum MoveStage: String, Codable, Sendable {
 /// How the sign-in a sandbox was given stands: home gave it a new one, it works and home has a newer one to give, or its
 /// agent was refused with it.
 public enum SandboxSignInStep: String, Decodable, Equatable, Sendable {
-    case signedIn = "signed_in", due, expired
+    case signedIn = "signed_in", expired
 
     /// A word this build does not know asks nothing.
     public init(from decoder: Decoder) throws {
@@ -3195,10 +3195,22 @@ public enum SandboxSignInStep: String, Decodable, Equatable, Sendable {
 public struct SandboxSignInState: Decodable, Equatable, Sendable {
     public let agent: String
     public let step: SandboxSignInStep
+    /// It works, and home has a newer one to give.
+    public let due: Bool
 
-    public init(agent: String, step: SandboxSignInStep) {
+    public init(agent: String, step: SandboxSignInStep, due: Bool = false) {
         self.agent = agent
         self.step = step
+        self.due = due
+    }
+
+    private enum CodingKeys: String, CodingKey { case agent, step, due }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        agent = try c.decode(String.self, forKey: .agent)
+        step = try c.decode(SandboxSignInStep.self, forKey: .step)
+        due = try c.decodeIfPresent(Bool.self, forKey: .due) ?? false
     }
 }
 

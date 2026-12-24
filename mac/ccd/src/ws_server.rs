@@ -12509,10 +12509,10 @@ pub(crate) mod tests {
     }
 
     /// Where the sign-in in `sandbox` stands, as a device that connects now is told.
-    fn stands(sandbox: &LiveServer) -> Option<protocol::ws::SignInStep> {
+    fn stands(sandbox: &LiveServer) -> serde_json::Value {
         let seen = crate::sandbox_signin::subscribe(&sandbox.daemon);
-        let step = seen.borrow().as_ref().map(|state| state.step);
-        step
+        let state = serde_json::to_value(&*seen.borrow()).unwrap();
+        state
     }
 
     /// **Home asks a sandbox just made until its service answers.** Its port opens a moment after home first asks.
@@ -12557,7 +12557,6 @@ pub(crate) mod tests {
             return;
         }
         use protocol::agent::AgentKind;
-        use protocol::ws::SignInStep;
         let _env = crate::ProcessEnvRead::take();
         let root = tempfile::tempdir().unwrap();
         let codex = root.path().join("codex");
@@ -12617,7 +12616,7 @@ esac; done
 
         move_by(&mut device, &sandbox, &uid, "m-out", true, false).await;
         assert_eq!((given().as_str(), renewals()), ("fixture-access", 0));
-        assert_eq!(stands(&sandbox), Some(SignInStep::SignedIn));
+        assert_eq!(stands(&sandbox)["step"], "signed_in");
 
         // A day later: both copies are as old.
         let own =
@@ -12627,7 +12626,11 @@ esac; done
             login["last_refresh"] = "2026-01-01T00:00:00Z".into();
             std::fs::write(path, login.to_string()).unwrap();
         }
-        assert_eq!(stands(&sandbox), Some(SignInStep::Due));
+        assert_eq!(
+            stands(&sandbox),
+            serde_json::json!({"agent": "codex", "step": "signed_in", "due": true}),
+            "an app before minor 102 reads it too"
+        );
         let offline = root.path().join("offline");
         std::fs::write(&offline, "").unwrap();
         let told = sandbox.daemon.sign_in.subscribe();
@@ -12643,15 +12646,20 @@ esac; done
         assert_eq!(answered["stage"], "active", "{answered}");
         assert_eq!((given().as_str(), renewals()), ("access-1", 1));
         assert!(told.has_changed().unwrap());
-        assert_eq!(stands(&sandbox), Some(SignInStep::SignedIn));
+        assert_eq!(stands(&sandbox)["step"], "signed_in");
 
         // Refused with a login renewed just now: home renews it again.
         crate::sandbox_signin::refused(&sandbox.daemon, AgentKind::Codex, "401".into()).await;
-        assert_eq!(stands(&sandbox), Some(SignInStep::Expired));
+        assert_eq!(stands(&sandbox)["step"], "expired");
+        std::fs::write(&offline, "").unwrap();
+        let answered = signs_in(&mut device, &sandbox, &uid).await;
+        let why = answered["reason"].as_str().unwrap();
+        assert!(why.contains("sign-in could not be renewed on"), "{why}");
+        std::fs::remove_file(&offline).unwrap();
         let answered = signs_in(&mut device, &sandbox, &uid).await;
         assert_eq!(answered["stage"], "active", "{answered}");
         assert_eq!((given().as_str(), renewals()), ("access-2", 2));
-        assert_eq!(stands(&sandbox), Some(SignInStep::SignedIn));
+        assert_eq!(stands(&sandbox)["step"], "signed_in");
     }
 
     /// **Claude Code goes to a sandbox only on an account the person allowed there.** One not allowed yet is named in
@@ -12666,7 +12674,6 @@ esac; done
             return;
         }
         use protocol::agent::AgentKind;
-        use protocol::ws::SignInStep;
         let _env = crate::ProcessEnvRead::take();
         let root = tempfile::tempdir().unwrap();
         let (home, _) = live_server(Default::default()).await;
@@ -12711,6 +12718,11 @@ esac; done
         std::fs::create_dir(&there).unwrap();
         let answered = signs_in(&mut device, &sandbox, &uid).await;
         assert_eq!(answered["stage"], "failed", "{answered}");
+        let why = answered["reason"].as_str().unwrap();
+        assert!(
+            why.starts_with("The sandbox could not keep the sign-in: "),
+            "{why}"
+        );
         assert!(answered["allow_account"].is_null(), "{answered}");
         assert!(crate::accounts::sandboxes::token(&account.id).is_some());
         std::fs::remove_dir(&there).unwrap();
@@ -12718,14 +12730,14 @@ esac; done
         assert_eq!(answered["stage"], "active", "{answered}");
 
         crate::sandbox_signin::refused(&sandbox.daemon, AgentKind::Claude, "401".into()).await;
-        assert_eq!(stands(&sandbox), Some(SignInStep::Expired));
+        assert_eq!(stands(&sandbox)["step"], "expired");
         let answered = signs_in(&mut device, &sandbox, &uid).await;
         assert_eq!(answered["allow_account"], account.id.as_str(), "{answered}");
         assert!(crate::accounts::sandboxes::token(&account.id).is_none());
         crate::accounts::sandboxes::keep(&account.id, "sk-ant-oat01-again").unwrap();
         let answered = signs_in(&mut device, &sandbox, &uid).await;
         assert_eq!(answered["stage"], "active", "{answered}");
-        assert_eq!(stands(&sandbox), Some(SignInStep::SignedIn));
+        assert_eq!(stands(&sandbox)["step"], "signed_in");
     }
 
     /// **A session that begins in a sandbox runs on an account that offers its model**, as any start does when an agent's

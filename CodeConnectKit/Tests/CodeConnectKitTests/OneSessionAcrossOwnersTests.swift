@@ -1352,8 +1352,8 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
                  "accounts":[{"id":"acct","agent":"claude","label":"a","signed_out":false,"signing_in":false,"sandboxes":\#(allowed)}]}
                 """#.utf8)))
         }
-        func says(_ step: SandboxSignInStep) {
-            sandbox.connection.injectForTesting(.sandboxSignIn(SandboxSignInState(agent: "claude", step: step)))
+        func says(_ step: SandboxSignInStep, due: Bool = false) {
+            sandbox.connection.injectForTesting(.sandboxSignIn(SandboxSignInState(agent: "claude", step: step, due: due)))
         }
         await until {
             sandbox.connection.simulateConnectedForTesting()
@@ -1361,7 +1361,7 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         }
 
         try accounts(allowed: true)
-        says(.due)
+        says(.signedIn, due: true)
         await until { asked.count == 1 }
         XCTAssertEqual(asked.first?.secret, sandboxRecord("sbx-1").secret)
         XCTAssertNil(machines.standing(session: uid), "one only due shows nothing")

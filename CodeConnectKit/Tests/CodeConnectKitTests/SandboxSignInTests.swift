@@ -9,7 +9,7 @@ final class SandboxSignInTests: XCTestCase {
 
     /// **Every step ccd names decodes, and one it does not know reads as signed in**, which asks for nothing.
     func testEveryStepDecodes() throws {
-        for (word, step) in [("signed_in", SandboxSignInStep.signedIn), ("due", .due), ("expired", .expired), ("later", .signedIn)] {
+        for (word, step) in [("signed_in", SandboxSignInStep.signedIn), ("expired", .expired), ("later", .signedIn)] {
             guard case .sandboxSignIn(let state) = try decode(#"{"type":"sandbox_sign_in","agent":"codex","step":"\#(word)"}"#) else {
                 return XCTFail(word)
             }
@@ -34,8 +34,8 @@ final class SandboxSignInTests: XCTestCase {
         let connection = DaemonConnection()
         connection.simulateConnectedForTesting()
         XCTAssertNil(connection.sandboxSignIn)
-        connection.injectForTesting(try decode(#"{"type":"sandbox_sign_in","agent":"claude","step":"due"}"#))
-        XCTAssertEqual(connection.sandboxSignIn?.step, .due)
+        connection.injectForTesting(try decode(#"{"type":"sandbox_sign_in","agent":"codex","step":"signed_in","due":true}"#))
+        XCTAssertEqual(connection.sandboxSignIn, SandboxSignInState(agent: "codex", step: .signedIn, due: true))
         connection.injectForTesting(try decode(#"{"type":"sandbox_sign_in","agent":"claude","step":"signed_in"}"#))
         XCTAssertEqual(connection.sandboxSignIn?.step, .signedIn)
         connection.stop()

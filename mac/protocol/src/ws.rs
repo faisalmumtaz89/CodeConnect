@@ -2437,8 +2437,6 @@ pub struct ChangedFiles {
 pub enum SignInStep {
     /// Home gave the sandbox a new one.
     SignedIn,
-    /// It works, and home has a newer one to give.
-    Due,
     /// The agent was refused with it: the session waits for a new one.
     Expired,
 }
@@ -2448,6 +2446,9 @@ pub enum SignInStep {
 pub struct SandboxSignInState {
     pub agent: crate::agent::AgentKind,
     pub step: SignInStep,
+    /// It works, and home has a newer one to give. Not a step: an app before minor 102 reads none it does not know.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub due: bool,
 }
 
 /// A sandbox's daemon on [`ServerMessage::HelloAck`] (minor 92): the session it serves and whether each thing a
