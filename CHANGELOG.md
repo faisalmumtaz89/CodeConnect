@@ -3,10 +3,11 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
-## CodeConnect 0.19.85, with the iPhone app 1.1.63
+## CodeConnect 0.19.86, with the iPhone app 1.1.63
 
 - Codex and Claude Code in a sandbox use the account you added in CodeConnect, so a sandbox no longer asks for its own sign-in. Claude asks you to approve sandboxes once a year for each account: when you first start one there, or with Allow in Sandboxes in the account's menu.
 - On the Mac, New Session shows the computer, folder and worktree above the input box, and the model and permissions on its left.
+- Starting or moving a session into an E2B sandbox no longer fails now and then with “502 Bad Gateway”.
 
 ## CodeConnect 0.19.83, with the iPhone app 1.1.62
 
