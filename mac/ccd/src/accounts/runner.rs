@@ -530,8 +530,10 @@ fn validate_response(agent: &str, link: &str, value: &str) -> Result<()> {
                 && param(&url, "state") == param(&source, "state"),
             "This URL belongs to another sign-in."
         );
-    } else if agent == "claude" && value.contains('#') {
-        let (_, state) = value.rsplit_once('#').unwrap();
+    } else if agent == "claude" {
+        let (_, state) = value
+            .rsplit_once('#')
+            .context("Copy all of the code, including the # in the middle.")?;
         let uri: http::Uri = link.parse()?;
         if let Some(expected) = param(&uri, "state") {
             ensure!(expected == state, "This code belongs to another sign-in.");
@@ -829,5 +831,16 @@ mod tests {
         ] {
             assert!(validate_response("antigravity", link, &invalid).is_err());
         }
+    }
+
+    #[test]
+    fn half_a_claude_code_is_asked_for_again() {
+        let link = "https://claude.ai/oauth/authorize?opaque";
+        assert!(validate_response("claude", link, "code#state").is_ok());
+        let half = validate_response("claude", link, "code").unwrap_err();
+        assert_eq!(
+            half.to_string(),
+            "Copy all of the code, including the # in the middle."
+        );
     }
 }
