@@ -10,7 +10,7 @@ import SwiftUI
 struct SandboxMoveRender {
     /// The view drawn in a window nobody sees, `size` wide and tall (as tall as it is when 0), after `wait` seconds.
     @MainActor static func snapshot<V: View>(_ view: V, size: CGSize, wait: Double) -> NSBitmapImageRep {
-        let host = NSHostingView(rootView: view.environment(\.colorScheme, .dark))
+        let host = NSHostingView(rootView: view.environment(Machines(holding: AppModel())).environment(\.colorScheme, .dark))
         let size = size.height == 0 ? CGSize(width: size.width, height: host.fittingSize.height.rounded(.up)) : size
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = host
@@ -51,6 +51,7 @@ struct SandboxMoveRender {
     }
 
     @MainActor static func main() throws {
+        Keychain.service = nil
         _ = NSApplication.shared.setActivationPolicy(.prohibited)
         let products = URL(fileURLWithPath: CommandLine.arguments[1])
         let out = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
@@ -106,7 +107,7 @@ struct SandboxMoveRender {
         NSApp.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
         for (step, drawn) in [(SandboxFlow.Step.configuring, 1), (.sending, 0)] {
             let flow = SandboxFlow.fixture(step: step, job: .moveOut(session: "u"), asked: asked)
-            let host = NSHostingView(rootView: rows(flow).environment(\.colorScheme, .dark))
+            let host = NSHostingView(rootView: rows(flow).environment(Machines(holding: AppModel())).environment(\.colorScheme, .dark))
             let window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: column.width, height: 600), styleMask: .borderless, backing: .buffered,
                 defer: false)

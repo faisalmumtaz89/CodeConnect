@@ -9,6 +9,8 @@ struct SandboxStandingBand: View {
     @Environment(Machines.self) private var machines
     @State private var providers = SandboxProviders.app()
     @State private var moving: FleetRow?
+    /// The Claude account the person is asked to allow again.
+    @State private var allowing: String?
 
     var body: some View {
         if let standing = machines.standing(session: row.id) {
@@ -23,6 +25,7 @@ struct SandboxStandingBand: View {
             .padding(.horizontal, CC.space.md)
             .padding(.top, CC.space.sm)
             .movesSession($moving, providers: providers) { _ in }
+            .allowsInSandboxes($allowing)
         }
     }
 
@@ -41,7 +44,6 @@ struct SandboxStandingBand: View {
 
     @ViewBuilder
     private func fix(_ band: SandboxStanding.Band, _ standing: SandboxStanding) -> some View {
-        let block = machines.sandboxBlock(for: row, providers: providers)
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if band == .cap {
                 UsageRing(percent: 100, red: true)
@@ -66,23 +68,27 @@ struct SandboxStandingBand: View {
         Text(standing.line(band))
             .ccType(CC.type.footnote).foregroundStyle(CC.text.secondary).padding(.leading, 22)
             .fixedSize(horizontal: false, vertical: true)
-        HStack(spacing: CC.space.sm) {
-            if let block {
-                CCButton(
-                    block.move.title, variant: .secondary,
-                    disabledReason: block.move.unavailable.map(CCDisabledReason.init)
-                ) { moving = row }
-                .accessibilityIdentifier("session-standing-move")
-            }
-            if band == .cap {
+        if band == .cap {
+            HStack(spacing: CC.space.sm) {
+                if let block = machines.sandboxBlock(for: row, providers: providers) {
+                    CCButton(
+                        block.move.title, variant: .secondary,
+                        disabledReason: block.move.unavailable.map(CCDisabledReason.init)
+                    ) { moving = row }
+                    .accessibilityIdentifier("session-standing-move")
+                }
                 CCButton(
                     SandboxStateWords.raiseCap, variant: .secondary,
                     disabledReason: CCDisabledReason(SandboxStateWords.raiseCapOnMac)
                 ) {}
                 .accessibilityIdentifier("session-standing-raise-cap")
             }
+            .padding(.leading, 22)
+        } else if case .signIn(.allow(let account)) = band {
+            CCButton(SandboxStateWords.allowAgain, variant: .secondary) { allowing = account }
+                .accessibilityIdentifier("session-standing-allow")
+                .padding(.leading, 22)
         }
-        .padding(.leading, 22)
     }
 }
 

@@ -398,12 +398,9 @@ enum Fixtures {
             ackJSON = ackJSON.replacingOccurrences(of: #""send_text":true,"#, with: #""send_text":true,"uploads":true,"#)
         }
         #if DEBUG
-            // `-CC_SANDBOX_MOVE`, or `-CC_SANDBOX_STANDING start-sign-in`, in `timeline`: the computer is lumen5090, the
-            // Linux box the Mac's move and start renders draw as the session's home.
-            if variant == .timeline,
-                UserDefaults.standard.string(forKey: "CC_SANDBOX_MOVE") != nil
-                    || UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING") == "start-sign-in"
-            {
+            // `-CC_SANDBOX_MOVE` in `timeline`: the computer is lumen5090, the Linux box the Mac's move and start renders
+            // draw as the session's home.
+            if variant == .timeline, UserDefaults.standard.string(forKey: "CC_SANDBOX_MOVE") != nil {
                 ackJSON = ackJSON.replacingOccurrences(
                     of: "\"machine_name\":\"Jordan’s Mac Studio\",\"machine_os\":\"macos\"",
                     with: "\"machine_name\":\"lumen5090\",\"machine_os\":\"linux\"")
@@ -1110,13 +1107,11 @@ enum Fixtures {
             var lastSeq = 10
             var (label, folder) = (projectLabel(index), cwd(index))
             #if DEBUG
-                // `-CC_SANDBOX_STANDING start-sign-in`: the session that standing names is listed as home lists one
+                // `-CC_SANDBOX_MOVE start`: the session that move names is listed as home lists one
                 // another device is starting in E2B (`fixtures/wire/sandbox-start-wire.json`'s `claimed`): starting,
                 // on its way out, in its project, titled by its first message, with nothing recorded and nothing changed
                 // yet.
-                if UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING") == "start-sign-in"
-                    && UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING_SESSION") == id
-                    || UserDefaults.standard.string(forKey: "CC_SANDBOX_MOVE") == "start"
+                if UserDefaults.standard.string(forKey: "CC_SANDBOX_MOVE") == "start"
                     && UserDefaults.standard.string(forKey: "CC_SANDBOX_MOVE_SESSION") == id
                 {
                     lifecycle = "starting"
@@ -1126,9 +1121,9 @@ enum Fixtures {
                     hosted += #""place":{"at":"E2B","here":true,"moving":"out","move_id":"m-start","epoch":0,"going_to":"E2B"},"#
                         + #""title":"Load-test the router at 200 concurrent requests against mock backends, and find…","#
                 }
-                // Any other standing: the session it is drawn for, there, lists the mode a sandbox runs it in, as ccd
-                // lists it from the move on, so its screen says it asks nothing.
-                let standing = UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING").map { $0 != "start-sign-in" } == true
+                // A standing: the session it is drawn for, there, lists the mode a sandbox runs it in, as ccd lists it
+                // from the move on, so its screen says it asks nothing.
+                let standing = UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING") != nil
                     && UserDefaults.standard.string(forKey: "CC_SANDBOX_STANDING_SESSION") == id
                 if standing { hosted += #""permission_mode":{"value":"bypassPermissions","seq":1},"# }
                 // In `timeline`, the session drawn standing or moving (`-CC_SANDBOX_MOVE_SESSION`) is the session the

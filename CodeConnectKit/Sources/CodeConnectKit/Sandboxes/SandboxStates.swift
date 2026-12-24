@@ -155,6 +155,11 @@ public enum SandboxStateWords {
     }
 
     // The sign-in (C14).
+    // Claude Code's approval for sandboxes: the account menu's row, its window and the band's button.
+    public static let allow = "Allow in Sandboxes"
+    public static let allowTitle = "Allow Claude in sandboxes"
+    public static func allowLine(_ computer: String) -> String { "Approve with this account. It lasts a year on \(computer)." }
+    public static let allowFailed = "Couldn’t allow Claude in sandboxes"
     public static let allowAgain = "Allow Again"
     public static func signInTitle(_ agent: StartAgent) -> String {
         agent == .claude ? "Claude Code needs your approval again" : "\(agent.displayName)’s sign-in ran out"
@@ -312,6 +317,24 @@ extension Machines {
 
     // MARK: The sign-in
 
+    /// The Claude account `id` and the computer that keeps it.
+    public func account(_ id: String) -> (computer: AppModel, account: AgentAccount)? {
+        for model in models {
+            if let account = model.accountBook?.accounts.first(where: { $0.id == id }) { return (model, account) }
+        }
+        return nil
+    }
+
+    /// Where a sandbox's sign-in stands or a computer's accounts changed: the starts and moves that waited for an account
+    /// now allowed in sandboxes go on, and the sandboxes that need one get a new sign-in.
+    @MainActor
+    func signInsChanged() {
+        for flow in Array(flows.values) + starts {
+            if let waited = flow.allowing, account(waited)?.account.sandboxes == true { flow.allowed() }
+        }
+        renewSignIns()
+    }
+
     /// Each sandbox whose agent's sign-in is due or was refused gets a new one from its session's home, asked by any device
     /// that reaches both: once for each change of a link, of where the sign-in stands or of the home's accounts.
     @MainActor
@@ -384,7 +407,7 @@ extension AppModel {
             guard let state = defaults.string(forKey: "CC_SANDBOX_STANDING"), defaults.string(forKey: "CC_SANDBOX_STANDING_SESSION") == key
             else { return nil }
             let quiet = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 17, minute: 2))
-            let signIn: SandboxStanding.SignIn? = state == "allow" ? .allow(account: "") : state == "home-off" ? .homeOff : nil
+            let signIn: SandboxStanding.SignIn? = state == "allow" ? .allow(account: "acct") : state == "home-off" ? .homeOff : nil
             return SandboxStanding(
                 provider: .e2b, agent: state == "home-off" ? .codex : .claude, home: "lumen5090", paused: signIn == nil,
                 waking: state == "waking", quietAt: state == "paused" ? quiet : nil, capped: state == "cap", signIn: signIn)

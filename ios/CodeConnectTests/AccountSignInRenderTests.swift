@@ -30,7 +30,7 @@ final class AccountSignInRenderTests: XCTestCase {
                                   "device", "device-waiting", "chatgpt-handoff", "paste", "paste-filled", "paste-retry",
                                   "paste-edited", "paste-multiline", "paste-too-long", "claude-paste",
                                   "browser-unavailable", "verifying", "reconciling", "reconnect",
-                                  "refused", "reconnect-refused", "expired"] {
+                                  "refused", "reconnect-refused", "expired", "sandboxes", "sandboxes-refused"] {
                         try await render(state, narrow: narrow, dark: dark)
                     }
                     try await renderFinished(narrow: narrow, dark: dark)
@@ -47,7 +47,7 @@ final class AccountSignInRenderTests: XCTestCase {
         case "opencode-starting", "chatgpt-handoff": .opencode
         case "device", "device-waiting": .copilot
         case "callback", "callback-waiting": .codex
-        case "reconnect", "reconnect-refused", "claude-paste": .claude
+        case "reconnect", "reconnect-refused", "claude-paste", "sandboxes", "sandboxes-refused": .claude
         default: .antigravity
         }
         let model = AppModel()
@@ -62,11 +62,12 @@ final class AccountSignInRenderTests: XCTestCase {
             }
         }
         var row: AgentAccount?
-        if state == "reconnect" || state == "reconnect-refused" {
+        let forSandboxes = state.hasPrefix("sandboxes")
+        if state == "reconnect" || state == "reconnect-refused" || forSandboxes {
             row = try JSONDecoder().decode(AgentAccount.self, from: Data(
                 #"{"id":"existing","agent":"claude","label":"","email":"person@example.test","signed_in":false}"#.utf8))
         }
-        let form = AccountSignIn(model: model, agent: agent, row: row)
+        let form = AccountSignIn(model: model, agent: agent, row: row, forSandboxes: forSandboxes)
         defer {
             form.cancel()
             if let listing { model.connection.injectForTesting(.accounts(requestID: listing, book: AccountBook(accounts: [], active: []))) }
@@ -97,13 +98,13 @@ final class AccountSignInRenderTests: XCTestCase {
             case "device", "device-waiting":
                 model.connection.injectForTesting(.accountLoginStarted(requestID: id, link: page, needsCode: false,
                                                                       hint: "Enter this code on the website.", userCode: "ABCD-EFGH"))
-            case "paste", "paste-filled", "paste-retry", "paste-edited", "paste-multiline", "paste-too-long", "claude-paste", "reconnect", "browser-unavailable", "verifying":
+            case "paste", "paste-filled", "paste-retry", "paste-edited", "paste-multiline", "paste-too-long", "claude-paste", "reconnect", "browser-unavailable", "verifying", "sandboxes":
                 model.connection.injectForTesting(.accountLoginStarted(requestID: id, link: page, needsCode: true,
                                                                       hint: agent == .claude ? "Paste the code from Claude here." : "After signing in, copy the final page address.", userCode: nil))
             case "expired":
                 model.connection.injectForTesting(.accountsRefused(requestID: id, code: "login_expired",
                                                                   message: "Sign-in timed out. Try again."))
-            case "refused", "reconnect-refused":
+            case "refused", "reconnect-refused", "sandboxes-refused":
                 model.connection.injectForTesting(.accountsRefused(requestID: id, code: "identity_unavailable",
                                                                   message: "The provider did not return a verified email address."))
             default: break
@@ -164,7 +165,7 @@ final class AccountSignInRenderTests: XCTestCase {
             .mainCard().confirmationHost().environment(RowMenu())
         #else
         let page = CCSheetChrome("Account for new sessions", subtitle: "Claude", onClose: {}) {
-            StartAccounts(model: model, agent: .claude, signIn: { _ in }, selected: {})
+            StartAccounts(model: model, agent: .claude, signIn: { _ in }, allowInSandboxes: { _ in }, selected: {})
         }
         .ccConfirmationHost().background(CC.color.bg)
         #endif

@@ -5,6 +5,7 @@ struct StartAccounts: View {
     let model: AppModel
     let agent: StartAgent
     let signIn: (AgentAccount?) -> Void
+    let allowInSandboxes: (AgentAccount) -> Void
     let selected: () -> Void
     @State private var removing: AgentAccount?
 
@@ -84,6 +85,12 @@ struct StartAccounts: View {
         }
         .contentShape(Rectangle())
         .contextMenu {
+            if model.allowsInSandboxes(agent) {
+                Button { allowInSandboxes(row) } label: {
+                    Label("Allow in sandboxes", systemImage: row.sandboxes ? "checkmark" : "cloud")
+                }
+                .disabled(row.signingIn)
+            }
             Button(role: .destructive) { removing = row } label: { Label("Remove account", systemImage: "trash") }
         }
         .disabled(model.accountsBusy)

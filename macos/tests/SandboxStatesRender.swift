@@ -235,6 +235,11 @@ struct SandboxStatesRender {
             snapshot(StatesBand(machines: signMachines, row: try row(signMachines)), size: CGSize(width: 696, height: 0), wait: 1)
         }
         try write(signBand, "band-sign-in", in: out)
+        let allowMachines = try machines()
+        let allowBand = try ranOut("allow") {
+            snapshot(StatesBand(machines: allowMachines, row: try row(allowMachines)), size: CGSize(width: 696, height: 0), wait: 1)
+        }
+        try write(allowBand, "band-allow", in: out)
         let awayMachines = try machines(paused: true, atCap: true, homeOffline: true)
         let awayBand = snapshot(StatesBand(machines: awayMachines, row: try row(awayMachines)), size: CGSize(width: 696, height: 0), wait: 1)
         try write(awayBand, "band-cap-home-away", in: out)

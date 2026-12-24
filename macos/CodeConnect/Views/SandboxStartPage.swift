@@ -17,6 +17,7 @@ struct SandboxStartPage: View {
                 starting
             }
         }
+        .allowsInSandboxes(flow)
         .onChange(of: flow.outcome) { _, outcome in finish(outcome) }
         .task { if !flow.holdsStartPage { close() } }
     }

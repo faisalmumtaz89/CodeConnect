@@ -33,17 +33,17 @@ final class AccountLoginTests: XCTestCase {
     }
 
     @MainActor
-    func testMissingIdentityRefusesACorrelatedFinishedRow() async throws {
+    func testAFinishedReplyThatNamesNoAccountIsRefused() async throws {
         let connection = DaemonConnection()
         connection.simulateCapabilitiesForTesting(Capabilities(), minor: 84)
         connection.sendStub = { _ in }
         let login = connection.startAccountLogin(agent: .antigravity, label: "")
-        let json = #"{"type":"accounts","request_id":"\#(login.requestID)","signed_in_account_id":"new","accounts":[{"id":"new","agent":"antigravity","label":"","signed_in":true}],"active":[]}"#
+        let json = #"{"type":"accounts","request_id":"\#(login.requestID)","accounts":[{"id":"new","agent":"antigravity","label":"","signed_in":true}],"active":[]}"#
         connection.injectForTesting(try JSONDecoder().decode(ServerMessage.self, from: Data(json.utf8)))
         var events = login.events.makeAsyncIterator()
         do {
             _ = try await events.next()
-            XCTFail("expected an unverified row to fail")
+            XCTFail("expected a reply that names no account to fail")
         } catch let error as ConnectionError {
             guard case .transport = error else { return XCTFail("unexpected error") }
         }

@@ -10,7 +10,7 @@ import SwiftUI
 struct SandboxStartRender {
     /// The view drawn in a window nobody sees, `size` wide and tall (as tall as it is when 0), after `wait` seconds.
     @MainActor static func snapshot<V: View>(_ view: V, size: CGSize, wait: Double) -> NSBitmapImageRep {
-        let host = NSHostingView(rootView: view.environment(\.colorScheme, .dark))
+        let host = NSHostingView(rootView: view.environment(Machines(holding: AppModel())).environment(\.colorScheme, .dark))
         let size = size.height == 0 ? CGSize(width: size.width, height: host.fittingSize.height.rounded(.up)) : size
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = host
@@ -57,6 +57,7 @@ struct SandboxStartRender {
     }
 
     @MainActor static func main() throws {
+        Keychain.service = nil
         _ = NSApplication.shared.setActivationPolicy(.prohibited)
         let products = URL(fileURLWithPath: CommandLine.arguments[1])
         let out = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)

@@ -1389,6 +1389,7 @@ public final class AppModel {
     /// Held in memory only: no account's email is written to the cache or the store.
     public private(set) var accountBook: AccountBook? {
         didSet {
+            onSignIns?()
             if let ms = accountBook?.factsRetryAfterMS {
                 accountsRefreshDue = .now + .milliseconds(min(60_000, max(0, ms)))
             } else if accountBook?.accounts.map(\.facts?.readAt) != oldValue?.accounts.map(\.facts?.readAt) {
@@ -1585,6 +1586,14 @@ public final class AppModel {
             if fixtureAccountBook != nil { return true }
         #endif
         return supportsAccountSettings && connection.profile.descriptor(for: AgentKind(agent))?.supportsAccounts == true
+    }
+
+    /// Whether an account of `agent` on this computer is one the person allows in sandboxes: Claude Code's are.
+    public func allowsInSandboxes(_ agent: StartAgent) -> Bool {
+        #if DEBUG
+            if fixtureAccountBook != nil, UserDefaults.standard.bool(forKey: "CC_FIXTURE_SANDBOX_HOME") { return agent == .claude }
+        #endif
+        return agent == .claude && connection.profile.protocolMinor >= Wire.sandboxStartMinor
     }
 
     private func accountsRequest(reportProblem: Bool = true, _ ask: (DaemonConnection) async throws -> AccountBook) async -> Bool {
@@ -2780,7 +2789,6 @@ public final class AppModel {
         case .accounts(nil, let book):
             // Pushed when the list changes on the computer (from any device, or a sign-in's end): the latest is kept.
             accountBook = book
-            onSignIns?()
         case .sandboxSignIn:
             // Kept by the connection.
             onSignIns?()

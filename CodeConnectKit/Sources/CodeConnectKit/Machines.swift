@@ -122,7 +122,7 @@ public final class Machines {
             self?.reconcileSandboxes()
             if let model { self?.sweepOrphans(after: model) }
         }
-        model.onSignIns = { [weak self] in self?.renewSignIns() }
+        model.onSignIns = { [weak self] in self?.signInsChanged() }
         model.onStartedChildren = { [weak self, weak model] requestID, children in
             guard let self, let model else { return }
             self.begin(children, of: requestID, from: model)
@@ -395,7 +395,7 @@ public final class Machines {
             },
             home: { (destination()?.machineName ?? record?.home ?? "your computer", destination()?.linkOffline ?? true) })
         model.onChildFinished = { [weak self] in self?.childFinished($0) }
-        model.onSignIns = { [weak self] in self?.renewSignIns() }
+        model.onSignIns = { [weak self] in self?.signInsChanged() }
         model.sandboxWait = { [weak self] in self?.sandboxWait(for: $0) }
         model.sandboxPrompt = { [weak self] in self?.sandboxPrompt(session: $0) }
         model.sandboxPlace = { [weak self] in self?.standing(session: $0)?.place }

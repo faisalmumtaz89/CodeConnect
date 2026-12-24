@@ -79,6 +79,60 @@ import SwiftUI
         }
         menu.close()
 
+        // A Claude account's menu allows it in sandboxes: the sign-in window for that account, which takes the computer's
+        // word that it is allowed. No other agent's account has it.
+        model.connection.simulateCapabilitiesForTesting(Capabilities(canApproveReliably: true, sendText: true),
+                                                        minor: Wire.sandboxStartMinor)
+        var allowing: String?
+        model.connection.sendStub = { message in
+            if case .signInAccount(let id, "work", true, "sandboxes") = message { allowing = id }
+        }
+        func workMenu() -> RowMenu.Item {
+            precondition(pressed(work + ".more"), "The ⋯ of a row must open its menu.")
+            guard let shown = menu.shown, shown.items.map(\.id) == [".use", ".sandboxes", ".remove"].map({ work + $0 })
+            else { fatalError("Allow in Sandboxes stands between Use for New Sessions and Remove: \(menu.shown?.items.map(\.title) ?? [])") }
+            menu.close()
+            return shown.items[1]
+        }
+        let allow = workMenu()
+        precondition(allow.title == "Allow in Sandboxes" && allow.symbol == "cloud" && allow.enabled)
+        precondition(pressed(onlyCodex + ".more") && menu.shown?.items.count == 2, "Codex needs no approval for sandboxes.")
+        menu.close()
+        allow.perform()
+        try await Task.sleep(for: .milliseconds(300))
+        // The window is hidden, so its sheet is made and never attached.
+        guard let allowing, let sheet = NSApp.windows.first(where: { $0 !== window }) else { fatalError("Allow in Sandboxes must open the sign-in window.") }
+        model.connection.injectForTesting(.accountLoginStarted(
+            requestID: allowing, link: URL(string: "https://example.test/sign-in")!, needsCode: true,
+            hint: "Paste the code from Claude here.", userCode: nil))
+        try await Task.sleep(for: .milliseconds(100))
+        func says(_ words: String) -> Bool {
+            func holds(_ object: NSObject, _ depth: Int = 0) -> Bool {
+                func attr(_ name: String) -> AnyObject? {
+                    let sel = NSSelectorFromString(name)
+                    return object.responds(to: sel) ? object.perform(sel)?.takeUnretainedValue() : nil
+                }
+                if attr("accessibilityLabel") as? String == words || attr("accessibilityValue") as? String == words { return true }
+                return depth < 50 && (attr("accessibilityChildren") as? [NSObject] ?? []).contains { holds($0, depth + 1) }
+            }
+            return holds(sheet)
+        }
+        for words in ["Allow Claude in sandboxes", "Claude Code · Work subscriptions",
+                      "Approve with this account. It lasts a year on \(model.machineName ?? "your computer")."] {
+            precondition(says(words), "The window must say: \(words)")
+        }
+        let allowed = AccountBook(
+            accounts: try book.accounts.map { row in
+                guard row.id == "work" else { return row }
+                return try JSONDecoder().decode(AgentAccount.self, from: Data(
+                    #"{"id":"work","agent":"claude","label":"Work subscriptions","signed_in":true,"sandboxes":true}"#.utf8))
+            }, active: book.active, settings: book.settings, signedInAccountID: "work")
+        model.connection.injectForTesting(.accounts(requestID: nil, book: allowed))
+        model.connection.injectForTesting(.accounts(requestID: allowing, book: allowed))
+        try await Task.sleep(for: .milliseconds(500))
+        precondition(!says("Couldn’t allow Claude in sandboxes"), "An account the computer lists allowed must not be refused.")
+        host.layoutSubtreeIfNeeded()
+
         // A sign-in that no longer matches is asked for again by pressing its row.
         model.connection.simulateCapabilitiesForTesting(Capabilities(canApproveReliably: true, sendText: true),
                                                         minor: Wire.accountLoginMinor)
@@ -208,6 +262,7 @@ import SwiftUI
         print("Removing the last Codex account required confirmation and sent only its ID.")
         precondition(!window.isVisible)
         print("The sign-in sheet requested the changed account.")
+        print("Allow in Sandboxes opened the sign-in window for that Claude account alone and took the computer's word.")
         print("Work's secondary click and an account's ⋯ both open its menu: Use for New Sessions and Remove.")
     }
 }

@@ -16,6 +16,7 @@ struct SandboxFlowSteps: View {
             }
             if flow.canCancel { cancel }
         }
+        .allowsInSandboxes(flow)
     }
 
     private static let markSize = CCProgressRing.Size.sm.rawValue

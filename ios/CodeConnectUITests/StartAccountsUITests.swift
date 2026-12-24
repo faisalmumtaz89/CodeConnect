@@ -3,10 +3,11 @@ import XCTest
 final class StartAccountsUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
-    private func agents(_ book: String, installed: String? = nil) -> XCUIApplication {
+    private func agents(_ book: String, installed: String? = nil, more: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-CC_FIXTURE", "deck", "-CC_FIXTURE_REAL_NAMES", "YES", "-CC_ACCOUNTS_WIRE", book]
         if let installed { app.launchArguments += ["-CC_START_AGENTS_WIRE", installed] }
+        app.launchArguments += more
         app.launch()
         tap(app.buttons["start-entry"])
         tap(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'start-computer-'")).firstMatch)
@@ -79,6 +80,25 @@ final class StartAccountsUITests: XCTestCase {
         XCTAssertEqual(message.label.split(whereSeparator: \.isWhitespace).joined(separator: " "), "This removes Personal from CodeConnect.")
         tap(app.buttons["accounts.remove.cancel"])
         XCTAssertTrue(row.exists)
+    }
+
+    /// A Claude account's menu allows it in sandboxes, over Remove; the window is the sign-in's, in this use's words, which
+    /// a refusal says too.
+    func testAClaudeAccountsMenuAllowsItInSandboxes() {
+        let app = agents(#"{"type":"accounts","accounts":[{"id":"one","agent":"claude","label":"Studio","signed_in":true}],"active":[{"agent":"claude","account_id":"one"}]}"#,
+                         more: ["-CC_FIXTURE_SANDBOX_HOME", "YES"])
+        tap(app.buttons["agent-model-row-claude-default"])
+        tap(app.buttons["start-place-main"])
+        tap(app.buttons["start-summary-Account"])
+        let row = app.buttons["start-account-one"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.press(forDuration: 0.9)
+        XCTAssertTrue(app.buttons["Remove account"].waitForExistence(timeout: 10))
+        capture("iphone-allow-menu")
+        tap(app.buttons["Allow in sandboxes"])
+        XCTAssertTrue(app.staticTexts["Couldn’t allow Claude in sandboxes"].waitForExistence(timeout: 10))
+        tap(app.buttons["accounts.login.ok"])
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
     }
 
     func testOneNamedAccountWearsActive() {

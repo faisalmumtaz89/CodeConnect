@@ -929,6 +929,8 @@ struct AccountsPage: View {
     let model: AppModel
     let book: AccountBook
     @State private var reconnecting: AgentAccount?
+    /// The Claude account being allowed in sandboxes.
+    @State private var allowing: AgentAccount?
     @State private var removing: AgentAccount?
 
     private var agents: [StartAgent] {
@@ -949,7 +951,10 @@ struct AccountsPage: View {
                 if agents.isEmpty, model.projectsProblem == nil {
                     SettingsRow(title: "No agents available", line: nil) { EmptyView() }
                 }
-                ForEach(agents) { AgentAccounts(model: model, book: book, agent: $0, reconnecting: $reconnecting, removing: $removing) }
+                ForEach(agents) {
+                    AgentAccounts(
+                        model: model, book: book, agent: $0, reconnecting: $reconnecting, allowing: $allowing, removing: $removing)
+                }
             }
         }
         .sheet(item: $reconnecting) { row in
@@ -957,6 +962,7 @@ struct AccountsPage: View {
                 AddAccountSheet(model: model, agent: agent, reconnecting: row)
             }
         }
+        .sheet(item: $allowing) { AddAccountSheet(model: model, allowingInSandboxes: $0) }
         .confirmation($removing) { account in
             Confirmation(
                 title: "Remove \(account.rowTitle)?", message: "This removes \(account.rowTitle) from CodeConnect.",
@@ -977,6 +983,7 @@ private struct AgentAccounts: View {
     let book: AccountBook
     let agent: StartAgent
     @Binding var reconnecting: AgentAccount?
+    @Binding var allowing: AgentAccount?
     @Binding var removing: AgentAccount?
 
     var body: some View {
@@ -1000,7 +1007,7 @@ private struct AgentAccounts: View {
                 ForEach(rows) { row in
                     AccountRow(
                         model: model, book: book, agent: agent, row: row, rows: rows, columns: columns,
-                        reconnecting: $reconnecting, removing: $removing)
+                        reconnecting: $reconnecting, allowing: $allowing, removing: $removing)
                 }
                 HStack {
                     AddAccountButton(model: model, agent: agent)
@@ -1050,6 +1057,7 @@ private struct AccountRow: View {
     let rows: [AgentAccount]
     let columns: [Int]
     @Binding var reconnecting: AgentAccount?
+    @Binding var allowing: AgentAccount?
     @Binding var removing: AgentAccount?
     @Environment(RowMenu.self) private var menu
 
@@ -1103,21 +1111,28 @@ private struct AccountRow: View {
 
     private var moreID: String { row.settingsID + ".more" }
 
-    /// The row's menu: Use for New Sessions, checked when new sessions use the account, and Remove, in red and set apart.
+    /// The row's menu: Use for New Sessions, checked when new sessions use the account; for a Claude account Allow in
+    /// Sandboxes, checked while it is allowed; and Remove, in red and set apart.
     private func open(at rect: CGRect, trailing: Bool) {
         guard !model.accountsBusy else { return }
         let used = book.usesForNewSessions(row, for: agent)
         let spread = book.placement(for: agent).spread
-        let items: [RowMenu.Item] = [
+        var items: [RowMenu.Item] = [
             .init(
                 id: row.settingsID + ".use", title: "Use for New Sessions", symbol: used ? "checkmark" : "", destructive: false,
                 // Without Spread usage the account in use can only be left by choosing another.
                 enabled: !row.needsSignIn && !row.signingIn && (spread || !used)
-            ) { Task { await model.setUsedForNewSessions(row, !used) } },
-            .init(
-                id: row.settingsID + ".remove", title: "Remove \(row.rowTitle)", symbol: PanelSymbol.remove, destructive: true
-            ) { removing = row },
+            ) { Task { await model.setUsedForNewSessions(row, !used) } }
         ]
+        if model.allowsInSandboxes(agent) {
+            items.append(.init(
+                id: row.settingsID + ".sandboxes", title: SandboxStateWords.allow, symbol: row.sandboxes ? "checkmark" : "cloud",
+                destructive: false, enabled: !row.signingIn
+            ) { allowing = row })
+        }
+        items.append(.init(
+            id: row.settingsID + ".remove", title: "Remove \(row.rowTitle)", symbol: PanelSymbol.remove, destructive: true
+        ) { removing = row })
         menu.toggle(rect, owner: moreID, items: items, trailing: trailing)
     }
 

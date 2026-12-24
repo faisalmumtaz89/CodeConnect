@@ -15,6 +15,13 @@ struct AddAccountSheet: View {
         _signIn = State(initialValue: AccountSignIn(model: model, agent: agent, row: reconnecting))
     }
 
+    /// The same window to allow the Claude account `account` in sandboxes.
+    init(model: AppModel, allowingInSandboxes account: AgentAccount) {
+        self.model = model
+        added = { _ in }
+        _signIn = State(initialValue: AccountSignIn(model: model, agent: .claude, row: account, forSandboxes: true))
+    }
+
     var body: some View {
         AccountSignInContent(signIn: signIn, begin: begin, cancel: {
             signIn.cancel()
@@ -28,7 +35,8 @@ struct AddAccountSheet: View {
         #endif
         .onDisappear { signIn.cancel() }
         #if os(iOS)
-        .ccResizableSheet()
+        // The approval's sentence makes it taller than a sign-in: six tenths of the screen shows it whole.
+        .presentationDetents([signIn.forSandboxes ? .fraction(0.61) : .medium, CCSheetDetents.expanded])
         #endif
     }
 
@@ -37,6 +45,30 @@ struct AddAccountSheet: View {
             model.listProjects()
             added(row)
             dismiss()
+        }
+    }
+}
+
+extension View {
+    /// The window that allows a Claude account in sandboxes, over this view while `account` names one; closed, it names
+    /// none.
+    func allowsInSandboxes(_ account: Binding<String?>) -> some View { modifier(AllowsInSandboxes(account: account)) }
+
+    /// The same while `flow` waits for its account to be allowed; closed without that, the flow is given up.
+    func allowsInSandboxes(_ flow: SandboxFlow) -> some View {
+        allowsInSandboxes(Binding { flow.allowing } set: { _ in if flow.allowing != nil { flow.cancel() } })
+    }
+}
+
+private struct AllowsInSandboxes: ViewModifier {
+    @Binding var account: String?
+    @Environment(Machines.self) private var machines
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: Binding { account.flatMap(machines.account) != nil } set: { if !$0 { account = nil } }) {
+            if let found = account.flatMap(machines.account) {
+                AddAccountSheet(model: found.computer, allowingInSandboxes: found.account)
+            }
         }
     }
 }
@@ -50,7 +82,10 @@ struct AccountSignInContent: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     #endif
 
-    private var title: String { signIn.row == nil ? "Add account" : "Sign in again" }
+    private var title: String {
+        if signIn.forSandboxes { return SandboxStateWords.allowTitle }
+        return signIn.row == nil ? "Add account" : "Sign in again"
+    }
     var context: String {
         var parts = [signIn.agent.displayName]
         if let method = signIn.method { parts.append(method.title) }
@@ -79,7 +114,8 @@ struct AccountSignInContent: View {
     }
 
     @ViewBuilder private func notice(_ reason: String) -> some View {
-        let heading = signIn.row.map { "Couldn’t sign in as “\($0.displayName)”" } ?? "\(signIn.agent.displayName) sign-in failed"
+        let heading = signIn.forSandboxes ? SandboxStateWords.allowFailed
+            : signIn.row.map { "Couldn’t sign in as “\($0.displayName)”" } ?? "\(signIn.agent.displayName) sign-in failed"
         #if os(macOS)
         ConfirmationCard(confirmation: Confirmation(title: heading, message: reason, answers: signIn.canRetry
             ? [.init(title: "Cancel", kind: .cancel, id: "accounts.add.cancel", perform: cancel),
@@ -134,6 +170,7 @@ struct AccountSignInContent: View {
     }
 
     @ViewBuilder private var content: some View {
+        if signIn.forSandboxes { supporting(SandboxStateWords.allowLine(signIn.computer)) }
         switch signIn.phase {
         case .provider:
             #if os(macOS)

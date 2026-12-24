@@ -1359,8 +1359,13 @@ final class OneSessionAcrossOwnersTests: XCTestCase {
         XCTAssertEqual(machines.standing(session: uid)?.signIn, .allow(account: "acct"))
         XCTAssertEqual(asked.count, 2)
 
+        // A start or a move on this device that waits for the account goes on as well.
+        machines.flows["other"] = .fixture(step: .making, allowing: "acct", job: .moveOut(session: "other"))
+        try accounts(allowed: false)
+        XCTAssertEqual(machines.flows["other"]?.allowing, "acct")
         answer = MoveState(moveID: "", stage: .active)
         try accounts(allowed: true)
+        XCTAssertNil(machines.flows["other"]?.allowing)
         await until { asked.count == 3 }
         XCTAssertNil(machines.standing(session: uid), "allowed, home gives the new sign-in")
         says(.signedIn)

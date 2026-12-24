@@ -30,6 +30,7 @@ struct SandboxMoveRows: View {
         .padding(.horizontal, Theme.size(28))
         .padding(.bottom, Theme.panelGap)
         .onConversationColumn()
+        .allowsInSandboxes(flow)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("session.move")
     }

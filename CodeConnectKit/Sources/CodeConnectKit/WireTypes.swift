@@ -30,6 +30,8 @@ public enum Wire {
     static let newSessionsOnlyMinor: UInt32 = 91
     /// First daemon minor that begins a session in a sandbox and moves it there and back, on the account it has at home.
     public static let sandboxStartMinor: UInt32 = 102
+    /// `SANDBOXES`: the way of signing in to a Claude account that allows it in sandboxes.
+    public static let sandboxesMethod = "sandboxes"
     public static let workspaceMinor: UInt32 = 101
     /// Matches `MAX_CLIENT_MESSAGE_BYTES`; the daemon closes anything larger.
     public static let maxClientMessageBytes = 1024 * 1024

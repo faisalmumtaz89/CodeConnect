@@ -56,6 +56,14 @@ extension RenderCatalog {
                 try driver.requireExists(driver.text(containing: "Turn on lumen5090", in: app), "what to do")
             },
             RenderScenario(
+                name: "sandbox-state-allow", purpose: "A session whose Claude account must be allowed in sandboxes again: Allow Again",
+                arguments: standing("allow")
+            ) { app, driver in
+                try driver.requireExists(driver.text(containing: "needs your approval again", in: app), "what happened")
+                try driver.requireExists(app.buttons["session-standing-allow"], "Allow Again")
+                XCTAssertFalse(app.buttons["session-standing-move"].exists)
+            },
+            RenderScenario(
                 name: "sandbox-state-waking", purpose: "A sandbox being woken: Resuming, off", arguments: standing("waking")
             ) { app, driver in
                 let resume = try driver.requireExists(app.buttons["session-standing-resume"], "Resume")

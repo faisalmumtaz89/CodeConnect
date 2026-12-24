@@ -2191,9 +2191,7 @@ public final class DaemonConnection {
             logins[id]?.yield(.started(link: link, needsCode: needsCode, hint: hint, userCode: userCode))
         case .accounts(let requestID, let book):
             if let id = requestID, let login = logins.removeValue(forKey: id) {
-                if let accountID = book.signedInAccountID,
-                   let row = book.accounts.first(where: { $0.id == accountID }),
-                   row.signedIn == true, row.providerID?.isEmpty == false {
+                if let accountID = book.signedInAccountID {
                     login.yield(.finished(accountID: accountID, book: book))
                     login.finish()
                 } else {

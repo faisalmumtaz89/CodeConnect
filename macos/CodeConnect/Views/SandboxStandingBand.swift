@@ -23,6 +23,8 @@ struct SandboxStandingBand: View {
     @Environment(\.openSandboxSettings) private var openSettings
     @State private var providers = SandboxProviders.app()
     @State private var moving: FleetRow?
+    /// The Claude account the person is asked to allow again.
+    @State private var allowing: String?
 
     var body: some View {
         if let standing = machines.standing(session: row.id) {
@@ -34,6 +36,7 @@ struct SandboxStandingBand: View {
                 }
             }
             .movesSession($moving, providers: providers) { _ in }
+            .allowsInSandboxes($allowing)
         }
     }
 
@@ -69,8 +72,7 @@ struct SandboxStandingBand: View {
     }
 
     private func fix(_ band: SandboxStanding.Band, _ standing: SandboxStanding) -> some View {
-        let block = machines.sandboxBlock(for: row, providers: providers)
-        return VStack(alignment: .leading, spacing: Theme.size(10)) {
+        VStack(alignment: .leading, spacing: Theme.size(10)) {
             HStack(spacing: Theme.size(8)) {
                 if band == .cap {
                     UsageRing(percent: 100, red: true)
@@ -88,16 +90,20 @@ struct SandboxStandingBand: View {
                 Text(standing.line(band)).font(Theme.ui(12)).foregroundStyle(Theme.text3).fadingLine()
                 Spacer(minLength: Theme.size(8))
                 if standing.offersResume, !panelOpen { ResumeButton(session: row.id, standing: standing) }
-                if let block {
-                    ActionButton(
-                        title: block.move.title, key: nil, prominent: false, usesTitleStyle: false, id: "session.standing.move"
-                    ) { moving = row }
-                    .disabled(block.move.unavailable != nil)
-                    .help(block.move.unavailable ?? "")
-                }
                 if band == .cap {
+                    if let block = machines.sandboxBlock(for: row, providers: providers) {
+                        ActionButton(
+                            title: block.move.title, key: nil, prominent: false, usesTitleStyle: false, id: "session.standing.move"
+                        ) { moving = row }
+                        .disabled(block.move.unavailable != nil)
+                        .help(block.move.unavailable ?? "")
+                    }
                     ActionButton(title: SandboxStateWords.raiseCap, key: nil, prominent: false, id: "session.standing.raiseCap") {
                         openSettings(standing.provider)
+                    }
+                } else if case .signIn(.allow(let account)) = band {
+                    ActionButton(title: SandboxStateWords.allowAgain, key: nil, prominent: false, id: "session.standing.allow") {
+                        allowing = account
                     }
                 }
             }

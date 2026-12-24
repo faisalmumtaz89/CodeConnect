@@ -42,7 +42,11 @@ final class AccountSignIn {
     }
     let agent: StartAgent
     let row: AgentAccount?
+    /// Claude Code's approval for sandboxes, which the computer keeps beside the account's own sign-in.
+    let forSandboxes: Bool
     private let model: AppModel
+    /// The name of the computer the account is on.
+    var computer: String { model.machineName ?? "your computer" }
     private var requestID: String?
     private var waiter: Task<Void, Never>?
     private(set) var phase: Phase
@@ -58,10 +62,11 @@ final class AccountSignIn {
         pageOpened = opened
     }
 
-    init(model: AppModel, agent: StartAgent, row: AgentAccount?) {
+    init(model: AppModel, agent: StartAgent, row: AgentAccount?, forSandboxes: Bool = false) {
         self.model = model
         self.agent = agent
         self.row = row
+        self.forSandboxes = forSandboxes
         phase = .starting
         let prefix = row?.providerID?.split(separator: ":", maxSplits: 1).first
         if choices.count == 1 {
@@ -120,7 +125,9 @@ final class AccountSignIn {
     func begin(finished: @escaping (AgentAccount?) -> Void) {
         guard phase == .starting, requestID == nil, waiter == nil else { return }
         let connection = model.connection
-        let login = row.map { connection.reconnectAccountLogin(accountID: $0.id, method: method?.rawValue) }
+        let login = row.map {
+            connection.reconnectAccountLogin(accountID: $0.id, method: forSandboxes ? Wire.sandboxesMethod : method?.rawValue)
+        }
             ?? connection.startAccountLogin(agent: agent, label: "", method: method?.rawValue)
         requestID = login.requestID
         waiter = Task {
@@ -141,7 +148,7 @@ final class AccountSignIn {
                         input = ""
                         requestID = nil
                         guard let account = book.accounts(for: agent).first(where: { $0.id == id }),
-                              account.providerID?.isEmpty == false,
+                              forSandboxes ? account.sandboxes : account.signedIn == true && account.providerID?.isEmpty == false,
                               row == nil || row?.id == id else {
                             waiter = nil
                             refuse("The computer could not verify the account.")

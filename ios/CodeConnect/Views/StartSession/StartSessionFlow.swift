@@ -56,6 +56,8 @@ struct StartStepsSheet: View {
     }
 
     @State private var signInTarget: SignInTarget?
+    /// The Claude account being allowed in sandboxes.
+    @State private var allowing: AgentAccount?
     /// The model chosen on the Agent and model step, as the start names it; nil until
     /// one is chosen, which is the agent's Default (`pick`).
     @State private var modelValue: String?
@@ -181,6 +183,9 @@ struct StartStepsSheet: View {
                 }
             }
         }
+        .sheet(item: $allowing) { account in
+            if let computer { AddAccountSheet(model: computer, allowingInSandboxes: account) }
+        }
         .sheet(isPresented: $showsIntegrations, onDismiss: { providers.reload() }) {
             NavigationStack {
                 IntegrationsView().toolbar {
@@ -235,7 +240,10 @@ struct StartStepsSheet: View {
         case .agent: agentStep
         case .account:
             if let computer, let agent {
-                StartAccounts(model: computer, agent: agent, signIn: { signInTarget = SignInTarget(agent: agent, row: $0) }) {
+                StartAccounts(
+                    model: computer, agent: agent, signIn: { signInTarget = SignInTarget(agent: agent, row: $0) },
+                    allowInSandboxes: { allowing = $0 }
+                ) {
                     if trail.contains(.start) { revisit(.start) } else { go(sandbox == nil && branchAhead ? .branch : .start) }
                 }
             }

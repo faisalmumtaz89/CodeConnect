@@ -414,6 +414,26 @@ final class AccountSignInTests: XCTestCase {
         }
     }
 
+    /// **Allowing a Claude account in sandboxes finishes once the computer lists it allowed**: the account named is asked
+    /// for in the way for sandboxes, and a list that does not have it allowed is no approval. The account's own sign-in,
+    /// here run out and of an account that names no person, has no say in it.
+    func testAllowingAnAccountInSandboxesFinishesOnceItIsAllowed() async throws {
+        for allowed in [true, false] {
+            let host = Host(minor: Wire.sandboxStartMinor)
+            func row(_ allowed: Bool) throws -> AgentAccount {
+                try JSONDecoder().decode(AgentAccount.self, from: Data(
+                    #"{"id":"mine","agent":"claude","label":"Work","signed_in":false,"sandboxes":\#(allowed)}"#.utf8))
+            }
+            let form = AccountSignIn(model: host.model, agent: .claude, row: try row(false), forSandboxes: true)
+            host.begin(form)
+            let id = try XCTUnwrap(host.id)
+            guard case .signInAccount(_, "mine", true, "sandboxes")? = host.sent.first else { return XCTFail("\(host.sent)") }
+            host.receive(.accounts(requestID: id, book: AccountBook(accounts: [try row(allowed)], active: [], signedInAccountID: "mine")))
+            try await wait { allowed ? host.finished : form.phase == .refused("The computer could not verify the account.") }
+            XCTAssertEqual(host.finished, allowed)
+        }
+    }
+
     func testDisconnectEndsThePendingSheetWithoutReportingAnAccount() async throws {
         let host = Host()
         let form = AccountSignIn(model: host.model, agent: .hermes, row: nil)
