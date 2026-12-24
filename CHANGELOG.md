@@ -3,6 +3,11 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.84, with the iPhone app 1.1.63
+
+- Codex and Claude Code in a sandbox use the account you added in CodeConnect, so a sandbox no longer asks for its own sign-in. Claude asks you to approve sandboxes once a year for each account: when you first start one there, or with Allow in Sandboxes in the account's menu.
+- On the Mac, New Session shows the computer, folder and worktree above the input box, and the model and permissions on its left.
+
 ## CodeConnect 0.19.83, with the iPhone app 1.1.62
 
 - A session in a sandbox can keep its agent on one of your computers. Claude Code or Codex then uses the sign-in, MCP servers and hooks it has there, and its commands and file changes happen in the sandbox. CodeConnect asks at each start; set a default in Settings › Integrations › Where agents run.

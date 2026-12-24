@@ -1,1 +1,1 @@
-A session in a sandbox can now keep its agent on one of your computers: Claude Code or Codex uses the sign-in, MCP servers and hooks it already has there, and its commands and file changes happen in the sandbox. CodeConnect asks when you start one, or you can set a default in Settings › Integrations › Where agents run.
+Sign in once for cloud sandboxes: Codex and Claude Code there now use the account you already added in CodeConnect. Claude asks for your approval once a year. New Session on the Mac has a tidier input box.
